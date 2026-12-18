@@ -90,7 +90,8 @@ export function mediaDraft({api,hint,locked,changed,model}) {
     toggle.type="checkbox";toggle.checked=!!entry.analyze;
     toggle.onchange=()=>{
       if(locked()){toggle.checked=!!entry.analyze;return;}
-      if(toggle.checked&&!confirm("Share this original with OpenAI once per current recipient within 24 hours? "+
+      if(toggle.checked&&!confirm("Share this original with OpenAI once per current recipient using "+model()+" within 24 hours? "+
+        "Other routes receive neither the original nor a preview. Check Analysis for each recipient. "+
         "This can increase token costs for each reply. "+
         (entry.mime.startsWith("video/")?
           "Video and sound use unrestricted hosted processing. Studio requests file deletion after the reply and a 1-hour file expiry. ":
@@ -173,15 +174,18 @@ export function mediaDraft({api,hint,locked,changed,model}) {
 
 function evidence(rows,name){
   const detail=node("details","analysis");
-  const warning=rows.some(r=>r.cleanup==="expiry_requested")?" · check deletion":
-    rows.some(r=>r.gaps||["unconfirmed","unknown"].includes(r.state))?" · incomplete":"";
+  const warning=(rows.some(r=>r.state==="unavailable")?" · original unavailable":"")+
+    (rows.some(r=>r.cleanup==="expiry_requested")?" · check deletion":
+    rows.some(r=>r.gaps||["unconfirmed","unknown"].includes(r.state))?" · incomplete":"");
+  if(rows.some(r=>r.state==="unavailable"))detail.open=true;
   detail.append(node("summary","","Analysis · "+rows.length+(rows.length===1?" recipient":" recipients")+warning));
   const descriptions={pending:"Waiting for a reply",expired:"Permission expired",processing:"Reading",
     audio_sent:"Audio sent inline · no timeline receipt",unconfirmed:"Analysis unconfirmed",
-    unknown:"Coverage unknown",sampled:"Samples returned"};
+    unavailable:"Original unavailable",unknown:"Coverage unknown",sampled:"Samples returned"};
   const stamp=n=>Number(n.toFixed(3))+"s";
   for(const row of rows){
     const lines=[name(row.actor)+" · "+(descriptions[row.state]||"Unknown")];
+    if(row.state==="unavailable"&&row.reason)lines.push(row.reason);
     if(row.duration!=null)lines.push(stamp(row.duration)+(row.has_audio?" · audio track":" · no audio track"));
     for(const sample of row.samples||[]){
       const pics=sample.frames.map(stamp);

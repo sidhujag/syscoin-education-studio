@@ -82,7 +82,7 @@ def read(swarm, now=None, *, kind="", page=1, project_page=None):
             WHERE NOT EXISTS(SELECT 1 FROM org_coding j WHERE j.case_id=c.id)
             ORDER BY c.status='answered',c.updated_at DESC,c.id DESC LIMIT 40""")
         cards.extend(dict(r,category="Case") for r in cases)
-        from . import org_sessions
+        from . import org_research, org_sessions
         cards.extend(org_sessions.cards(db,now))
         inbox=org_chat.index(db,now,kind=kind,page=page)
         threads=[{k:row[k] for k in ("thread","preview","created_at","title","revision","unread",
@@ -92,7 +92,10 @@ def read(swarm, now=None, *, kind="", page=1, project_page=None):
                                 not r.get("review"),r["status"]!="blocked",
                                 r["status"] in ("done","paused","answered","accepted","historical","cancelled","completed"),
                                 -r["updated_at"]))
-        return dict(items=cards,threads=threads,owner_wait=owner_wait,retired=inbox["retired"],more_threads=inbox["more"],
+        readers=[r[0] for r in db.execute("SELECT member_id FROM org_reading ORDER BY member_id")]
+        return dict(items=cards,research=org_research.board(db,now),research_readers=readers,
+                    threads=threads,owner_wait=owner_wait,
+                    retired=inbox["retired"],more_threads=inbox["more"],
                     more_projects=more_projects,
                     stale_groups=inbox["stale_groups"],archived_groups=inbox["archived_groups"])
 
@@ -186,9 +189,11 @@ def details(swarm,item,now=None):
                                     "The storyboard changed or is no longer available.")
                         else:
                             detail["work"]={k:result[k] for k in result.keys() if k!="kind"}
-                        from . import org_projects
+                        from . import org_projects, org_signoffs
                         if not org_projects.confirmed(db,key,work):
                             detail["unconfirmed_work"] = True
+                        if follow:=org_signoffs.next_action(db,detail,detail.get("work")):
+                            detail["reconfirmation"] = follow
                 return detail
     raise org_store.Conflict("That item is no longer available. Refresh Work.")
 

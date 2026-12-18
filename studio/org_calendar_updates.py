@@ -58,6 +58,13 @@ def _changes(db, swarm, who, now, since):
 def _conversation(db,actor,now):
     # Only this guest's recent owner conversation helps evaluate a commitment.
     items=org_chat.history(db,now,"dm:"+actor)["items"]
+    # The owner can still see private exchanges and service receipts in chat.
+    # Reapply the worker's event filter before taking the six recent messages.
+    if items and (exclude:=org_chat.replay_filter(db)):
+        ids=org_store.compact([m["id"] for m in items])
+        allowed={r[0] for r in db.execute(f"""SELECT e.id FROM org_events e
+            WHERE e.id IN (SELECT value FROM json_each(?)) {exclude}""",(ids,))}
+        items=[m for m in items if m["id"] in allowed]
     return [dict(id=m["id"],sender=m["member_id"],body=m["body"][:900],created_at=m["created_at"])
             for m in items if m["kind"] in ("message","progress","owner_update")
             and not m.get("held") and not m["simulated"] and m["created_at"]>now-org_store.DAY][-6:]
@@ -66,14 +73,15 @@ def _conversation(db,actor,now):
 def candidate(db, swarm, now, ctl, unavailable):
     if not getattr(swarm,"org_calendar",None) or not _installed(db):
         return
-    rows=db.execute("""SELECT u.actor,u.observed,u.shown FROM org_calendar_updates u
+    rows=db.execute(f"""SELECT u.actor,u.observed,u.shown FROM org_calendar_updates u
         JOIN org_members m ON m.id=u.actor AND m.active AND m.rank!='staff'
         WHERE u.epoch=? AND u.observed>? AND u.observed<=? AND u.observed>coalesce(u.shown,0)
         AND (u.woken IS NULL OR u.woken<=?)
         AND NOT EXISTS(SELECT 1 FROM org_reading WHERE member_id=u.actor)
         AND NOT EXISTS(SELECT 1 FROM org_events WHERE peer_id=u.actor AND unread)
-        AND EXISTS(SELECT 1 FROM org_events WHERE member_id='owner' AND kind='message'
-                   AND peer_id=u.actor AND created_at>? AND created_at<=u.observed)
+        AND EXISTS(SELECT 1 FROM org_events e WHERE e.member_id='owner' AND e.kind='message'
+                   AND e.peer_id=u.actor AND e.created_at>? AND e.created_at<=u.observed
+                   {org_chat.replay_filter(db)})
         ORDER BY u.observed,u.actor""",(ctl["epoch"],now-3600,now,now-900,now-org_store.DAY))
     for actor, observed, since in rows:
         if actor in unavailable or not org_chat.owner_update_available(db,now,actor):

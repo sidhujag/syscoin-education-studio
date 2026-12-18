@@ -13,7 +13,7 @@ import time
 import uuid
 
 from . import cloud_github, cloud_snapshot, cloud_source, org_coding, org_engineering as eng, org_patch
-from . import org_runtime, org_store
+from . import cloud_revision, org_runtime, org_store
 from .org_store import compact, database
 
 _LEASE=420
@@ -81,12 +81,20 @@ def unresolved_case(db,repo,base,description=None,*,case_id=None):
     """Match original issue text even after owner review notes change a revision."""
     if not installed(db):
         return
-    row=db.execute("""WITH issues(description) AS (
+    # A correction has a known number even when the ref write is unresolved.
+    # Keep both cases on hold until the one-shot claim has a definite receipt.
+    correction=""
+    if cloud_revision.installed(db):
+        correction=""" UNION ALL SELECT j.id FROM org_draft_revisions x JOIN org_drafts child
+            ON child.job=x.child JOIN org_grant_claims c ON c.id=child.claim JOIN org_coding j ON j.id IN (x.original,x.child)
+            WHERE c.outcome IN ('pending','unknown')"""
+    row=db.execute(f"""WITH issues(description) AS (
             SELECT :description UNION ALL
-            SELECT description FROM org_coding WHERE case_id=:case_id AND repo=:repo AND base=:base)
-        SELECT sent.case_id FROM org_drafts d JOIN org_coding sent ON sent.id=d.job
-        WHERE d.number=0 AND d.state IN ('dispatch','unknown','unresolved')
-          AND (sent.case_id=:case_id OR (sent.repo=:repo AND sent.base=:base AND EXISTS (
+            SELECT description FROM org_coding WHERE case_id=:case_id AND repo=:repo AND base=:base),
+        pending(job) AS (SELECT job FROM org_drafts WHERE number=0 AND state IN ('dispatch','unknown','unresolved')
+            {correction})
+        SELECT sent.case_id FROM pending d JOIN org_coding sent ON sent.id=d.job
+        WHERE (sent.case_id=:case_id OR (sent.repo=:repo AND sent.base=:base AND EXISTS (
               SELECT 1 FROM org_coding issue WHERE issue.case_id=sent.case_id AND issue.repo=sent.repo
               AND issue.base=sent.base AND issue.description IN (SELECT description FROM issues))))
         ORDER BY d.job DESC LIMIT 1""",dict(case_id=case_id,repo=repo,base=base,description=description)).fetchone()
@@ -101,6 +109,8 @@ def _binding(job):
 
 
 def _permitted(db,now,task):
+    if "advance" in task.keys():
+        return cloud_revision.permitted(db,now,task)
     grant=_grants().find(db,now,task["engineer_id"],"draft_pr",task["repo"])
     return bool(grant and grant["id"]==task["grant_id"] and grant["revision"]==task["grant_revision"])
 
@@ -135,6 +145,7 @@ def bind(db,now,job):
                (job["id"],grant["id"],grant["revision"],scope,_binding(job),older[0] if older else 0,now))
     from . import org_ci_followup
     org_ci_followup.arm(db,job,now)
+    cloud_revision.arm(db,now,job)
 
 
 def retire(db,changed,now):
@@ -167,8 +178,10 @@ def record(db,job,now,head,raw):
         db.execute("UPDATE org_drafts SET state='held',head=?,updated=? WHERE job=? AND state='waiting'",
                    (head,now,job["id"]))
         return
-    db.execute("""UPDATE org_drafts SET state='queued',head=?,raw=?,due=?,updated=?
+    saved=db.execute("""UPDATE org_drafts SET state='queued',head=?,raw=?,due=?,updated=?
                   WHERE job=? AND state='waiting'""",(head,raw,now,now,job["id"]))
+    if saved.rowcount and cloud_revision.installed(db):
+        db.execute("UPDATE org_draft_revisions SET raw=? WHERE original=?",(raw,job["id"]))
 
 
 def capture(work,head):
@@ -179,7 +192,8 @@ def capture(work,head):
 
 def _objects(repo,task):
     """Rebuild the tree by applying the retained, screened diff to the pinned parent."""
-    commit=_commit(task["raw"],task["base"],task["head"])
+    parent=task["advance"]["parent"] if "advance" in task else task["base"]
+    commit=_commit(task["raw"],parent,task["head"])
     with cloud_source.checkout(repo) as source, TemporaryDirectory(prefix="studio-draft-") as temp:
         work=Path(temp).resolve()/"checkout"
         org_patch.checkout(source,task["base"],work)
@@ -250,17 +264,37 @@ def _claim(service,now):
         grants=_grants()
         initial=row["state"]=="queued"
         pending=row["state"] in ("dispatch","unknown")
-        if repo and not _permitted(db,now,task):
+        revision=cloud_revision.installed(db) and db.execute("""SELECT original,token
+            FROM org_draft_revisions JOIN org_drafts ON job=original WHERE child=?""",(row["job"],)).fetchone()
+        if revision:
+            if initial and revision["token"]:
+                # Let the in-flight original poll commit its new evidence (or recover its lease) first.
+                db.execute("UPDATE org_drafts SET due=? WHERE job=?",(now+5,task["job"]))
+                return
+            task["parked"]=not initial
+            if repo and not cloud_revision.permitted(db,now,task):
+                repo=None
+        elif initial and row["number"]:
+            repo=None  # An existing draft can never fall through to new-branch creation.
+        elif repo and not _permitted(db,now,task):
             repo=None
+        elif repo and cloud_revision.installed(db):
+            task["collect_runs"]=bool(db.execute(
+                "SELECT 1 FROM org_draft_revisions WHERE original=?",(row["job"],)).fetchone())
         if repo and initial and unresolved_case(db,row["repo"],row["base"],case_id=row["case_id"]):
             # A duplicate case may already be queued by a previous release.
             repo=None
         if repo and initial:
             key=_request_id(row)
-            task["claim"]=grants.claim(db,now,row["engineer_id"],"draft_pr",row["repo"],key,
+            target=task["advance"]["target"] if revision else row["repo"]
+            task["claim"]=grants.claim(db,now,row["engineer_id"],"draft_pr",target,key,
                                        evidence=row["head"],grant_id=row["grant_id"])
             if task["claim"] is None:
                 repo=None
+            elif revision:
+                # Keep the first observed failure as historical evidence. Only the child polls this PR now.
+                db.execute("UPDATE org_drafts SET state='prior' WHERE job=?",(revision["original"],))
+                task["parked"]=True
         if not repo:
             if row["state"]=="dispatch":
                 grants.finish(db,now,row["claim"],"unknown")
@@ -280,6 +314,9 @@ def _save(service,task,now,report,sent):
         if not row:
             return
         pending=row["state"] in ("dispatch","unknown")
+        if report and "advance" in task and (row["due"]<=now or not _valid(db,service.swarm,now,task)
+                or not _permitted(db,now,task)):
+            report=None
         previous=json.loads(row["report"])
         verified=False
         if report:
@@ -299,6 +336,9 @@ def _save(service,task,now,report,sent):
                     _grants().finish(db,now,row["claim"],"failed" if state=="held" else "unknown")
             if row["tries"]>=11:
                 state="unresolved"
+            if state=="held" and "advance" in task:
+                db.execute("UPDATE org_drafts SET state='draft',due=? WHERE job=? AND state='prior'",
+                           (now,task["advance"]["original"]))
             delay=min(3600,60*2**min(row["tries"],6))
         changed=report!=previous if report else row["state"]!=state
         db.execute("""UPDATE org_drafts SET state=?,token='',raw='',number=?,tries=?,due=?,
@@ -310,13 +350,20 @@ def _save(service,task,now,report,sent):
         followup=org_ci_followup.observe(db,task,now,verified and not pending and row["due"]>now
                                         and not service.swarm.org_shutdown.is_set()
                                         and org_runtime.api_authorized(db,service.swarm))
+        if followup and task.get("collect_runs"):
+            db.execute("UPDATE org_draft_revisions SET runs=? WHERE original=? AND runs=''",
+                       (compact(report.get("check_runs",{})),task["job"]))
         if changed:
             body=f"Engineering case #{task['case_id']} · tested {task['head']}"
             if not report:
                 detail="Draft delivery needs review. Check the provider. Studio will not repost."
+            elif report.get("ci_note"):
+                detail=f"Pull request #{number} · CI {report['ci']}. "+report["ci_note"]
             elif report["ci"]=="failed":
                 detail=f"Draft #{number} has failing checks. Review the tested head and propose a revision."
-                if followup:
+                if "advance" in task:
+                    detail=f"Draft #{number} still has failing checks. Review it manually. No further update is authorized."
+                elif followup:
                     detail=(f"Draft #{number} has failing checks. Only the assigned engineer can propose "
                             "a private revision using failed_draft. The lead reviews it independently.")
             else:
@@ -359,7 +406,11 @@ def tick(service,clock=time.time):
     report=None
     try:
         guard(False)
-        if task["state"]=="queued":
+        if "advance" in task:
+            if task["state"]=="queued":
+                client.revise(task,_objects(task["source"],task),guard)
+            report=client.check_revision(task,guard)
+        elif task["state"]=="queued":
             objects=_objects(task["source"],task)
             number=client.publish(task,objects,guard)
             report=dict(number=number,status="draft",head=task["head"],ci="pending",failed=[])

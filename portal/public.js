@@ -209,6 +209,26 @@ export function projectAccounts({api,members,fresh,visible,saving,saved}){
       box.append(node("summary","",ref+" · "+status+(old?" · Previous account "+row.account_id:"")));
       return box;
     }
+    for(const r of state.channels||[]){
+      const local=r.provider==="folder";
+      const title=(local?"Local feed":"Mastodon")+" · @"+r.handle+(r.id?" · "+r.mode+" #"+r.id:"");
+      const delivery=r.state||r.account_state;
+      const block=item({},title,delivery==="verified"?(local?"local file verified":"status verified"):delivery);
+      block.append(node("p","",[r.destination,r.account_id&&"Account "+r.account_id,r.revision&&"v"+r.revision,
+        "By "+name(r.author||r.operator),r.reviewer&&"Reviewer "+name(r.reviewer),
+        r.remote&&"Receipt "+r.remote,r.media&&"Attachment "+r.media].filter(Boolean).join(" · ")));
+      if(["unknown","sending","uploading","checking"].includes(delivery))
+        block.append(node("p","","Check the original account with the custodian before any further action."));
+      else if(delivery==="verified"){
+        const counts=Object.entries(r.counters||{}).map(([k,v])=>k.replaceAll("_"," ")+" "+v);
+        block.append(node("p","",counts.join(" · ")||"No audience counters available."));
+      }else if(delivery==="accepted")block.append(node("p","","Awaiting an independent read of the exact copy."));
+      else if(delivery==="processing")block.append(node("p","","Check processing using the existing attachment ID."));
+      else if(delivery==="requested")block.append(node("p","","The custodian must check the project identity and platform policy."));
+      else if(delivery==="allowed")block.append(node("p","","Grant access in Learning and verify the project identity."));
+      else if(delivery==="held")block.append(node("p","","Check current permissions and evidence before drafting a revision."));
+      list.append(block);
+    }
     for(const p of state.posts.filter(p=>p.provider===provider())){
       const status={sent:"provider accepted",review:"awaiting manager review",unknown:"delivery unconfirmed",
         handoff:"custodian handoff",attested:"custodian report · unverified"}[p.state]||p.state;
@@ -217,6 +237,12 @@ export function projectAccounts({api,members,fresh,visible,saving,saved}){
         "Reviewer "+name(p.reviewer)].filter(Boolean).join(" · ")),node("p","project-copy",p.text));
       if(p.issue)block.append(node("p","",p.issue));
       if(p.url)block.append(citation(p.url,"Post"));
+      if(p.measurement){
+        const m=p.measurement;
+        const when=m.next_at&&["scheduled","retry"].includes(m.state)?
+          " Next read from "+new Date(m.next_at*1000).toLocaleString()+".":"";
+        block.append(node("p","",m.recorded+"/2 observations. "+m.note+when));
+      }
       for(const s of p.samples){
         const measures=Object.entries(s.counters).map(([k,v])=>k.replaceAll("_"," ")+" "+v).join(" · ");
         block.append(node("p","",new Date(s.at*1000).toLocaleString()+" · "+(measures||"Content verified, counters unavailable")));

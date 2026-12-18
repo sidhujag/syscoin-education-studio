@@ -30,7 +30,7 @@ def arm(db,job,now):
         return
 
 
-def _proof(db,job,now):
+def _proof(db,job,now,*,parked=False):
     """Use only a settled publication and its own current, locally tested bytes."""
     row=db.execute("""SELECT d.*,j.repo,j.engineer_id,j.patch,j.base,c.evidence,c.receipt,
         s.grant_id AS authority,g.target
@@ -40,7 +40,7 @@ def _proof(db,job,now):
         JOIN org_grants g ON g.id=s.grant_id
         JOIN org_grant_claims c ON c.id=d.claim AND c.grant_id=d.grant_id AND c.revision=d.grant_revision
           AND c.action='draft_pr' AND c.actor=j.engineer_id AND c.target=j.repo AND c.outcome='succeeded'
-        WHERE d.job=? AND d.state='draft' AND d.tries=0 AND d.number>0""",(job,)).fetchone()
+        WHERE d.job=? AND d.state=? AND d.tries=0 AND d.number>0""",(job,"prior" if parked else "draft")).fetchone()
     if not row or not cloud_github.factory():
         return
     authority=org_grants.find(db,now,row["engineer_id"],"draft_pr",row["target"])
@@ -136,12 +136,15 @@ def review_hold(db,row,now):
 def receipt(db,job,now):
     if not installed(db):
         return
-    row=db.execute("""SELECT f.*,p.decision,p.case_id,j.status FROM org_ci_followups f
+    row=db.execute("""SELECT f.*,p.decision,p.case_id,j.status,d.state AS draft FROM org_ci_followups f
+        JOIN org_drafts d ON d.job=f.job
         LEFT JOIN org_patch_proposals p ON p.id=f.proposal
         LEFT JOIN org_coding j ON j.id=(SELECT max(id) FROM org_coding WHERE case_id=p.case_id)
         WHERE f.job=? AND f.proof!=''""",(job,)).fetchone()
     if row:
         if row["case_id"]:
+            if row["draft"]=="prior":
+                return f"Historical failure. Check correction case #{row['case_id']} for the latest delivery."
             return f"Private follow-up · case #{row['case_id']} · {row['status']}"
         if row["decision"]=="decline":
             return f"Private proposal #{row['proposal']} · declined"

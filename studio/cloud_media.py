@@ -188,8 +188,12 @@ class Preview:
     slot: int
     mime: str
     jpeg: bytes
+    withheld: bool = False
 
     def content(self):
+        if self.withheld:
+            return [dict(type="input_text",text=f"Original recording on message {self.event} unavailable. "
+                         "No preview was substituted. Say that you could not inspect it.")]
         if self.mime.startswith("audio/"):
             return [dict(type="input_text",text=f"Audio attachment on message {self.event}. "
                          "You can hear it only if an input_audio part is supplied.")]

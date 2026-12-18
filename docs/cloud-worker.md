@@ -14,7 +14,11 @@ Each time you start work, choose how many turns can run at once. The initial sel
 
 If OpenAI returns a rate limit (HTTP 429) or reports no remaining requests or tokens in its response headers, Studio pauses new calls across all teams. It halves the current turn limit, down to one, then gradually restores it as calls succeed. **Settings** shows both limits and the next retry time. Stopping and starting work preserves the pause. Studio never retries through a different key. Adding keys grants no extra quota.
 
-## Optional models for private checks
+## Optional primary models and private checks
+
+For ordinary turns, members can [choose a primary provider and model](agent-inference.md#hosted-turns)
+as soon as the owner approves a primary route. The explicit `primary` and `private` flags
+allow a full, role-filtered text request. Existing check-only entries keep their narrower access.
 
 Members normally answer directly. A member can ask for one private text check with their own instructions, input and reasoning effort. They can also request relevant notes. This needs room for three calls in the same budget, including the original turn and the final answer. The private call has no tools. Its output returns to that member for the answer. Studio records the chosen model, effort and usage. Its internal prompt and intermediate output are omitted from the receipt.
 
@@ -38,7 +42,7 @@ Additional providers require trusted application code. Supply a named `org_route
 [{"provider":"anthropic","model":"claude-sonnet-5-5","actors":["engineering"],"efforts":["low","medium"]}]
 ```
 
-Set `CLOUD_ANTHROPIC_API_KEY` only in the server deployment’s secret settings. Use a [developer key scoped to one workspace](https://platform.claude.com/docs/en/manage-claude/api-keys) in the [developer API key format](https://platform.claude.com/docs/en/cli-sdks-libraries/cli/authentication). Studio ignores local CLI credentials, ambient provider keys and endpoint overrides. Changing the key invalidates the current selection. The owner must select each route at **Start**. A member must then choose that approved route for the child call. A blank choice stays on the original model. The parent handles the final answer. No route changes anyone’s default model.
+Set `CLOUD_ANTHROPIC_API_KEY` only in the server deployment’s secret settings. Use a [developer key scoped to one workspace](https://platform.claude.com/docs/en/manage-claude/api-keys) in the [developer API key format](https://platform.claude.com/docs/en/cli-sdks-libraries/cli/authentication). Studio ignores local CLI credentials, ambient provider keys and endpoint overrides. Changing the key invalidates the current selection. The owner must select each route at **Start**. A member must then choose that approved route for the child call. A blank choice stays on the original model. The parent handles the final answer. This child-only example leaves the default model unchanged.
 
 `studio.cloud_anthropic.contract()` returns the public recipe, independent of any account or permission. Members can share the model ID and how to run a check. Keep credentials, private examples and selected notes out of shared guides. The transport accepts these [pinned model IDs](https://platform.claude.com/docs/en/about-claude/models/model-ids-and-versions) and [effort levels](https://platform.claude.com/docs/en/build-with-claude/effort).
 

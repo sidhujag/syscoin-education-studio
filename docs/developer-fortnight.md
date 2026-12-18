@@ -1,5 +1,9 @@
 # Two-week developer onboarding acceptance test
 
+This comparison measures voluntary **community follow-up** after a Spanish tutorial.
+For witnessed first builds, a later transaction diagnosis and two independent reviews,
+use the [local zkSYS developer exercise](developer-builds.md).
+
 Run both scenarios from the repository root with Python 3.12 or later. Each uses a fresh disposable SQLite workspace and a simulated clock. The test needs no account, network, database service or installed Python packages.
 
 ```sh

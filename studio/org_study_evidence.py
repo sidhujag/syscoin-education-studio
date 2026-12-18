@@ -8,7 +8,7 @@ from hashlib import sha256
 import json
 import re
 
-from . import org_store as store
+from . import org_store as store, org_study_expenses
 
 
 def _digest(data):
@@ -36,9 +36,13 @@ def _control(db, row, now, *, ancestors=True, audience=None):
         FROM org_study_samples WHERE study=?""",(row["id"],)).fetchone()
     if not sample[1] or sample[2]:
         return
+    delta,unsettled=org_study_expenses.adjustment(db,row["id"])
+    if unsettled and data.get("budget_micros") is not None:
+        return
+    price=None if unsettled or sample[3] is None else sample[3]+delta
     return dict(baseline_ref=f"study:{row['id']}",subject=data["subject"],metric=row["metric"],
                 direction=data["direction"],baseline=dict(numerator=sample[0],denominator=sample[1]),
-                cost_micros=sample[3],start=row["start"],end=row["end"])
+                cost_micros=price,start=row["start"],end=row["end"])
 
 
 def controls(db, now, actor):

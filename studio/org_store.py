@@ -141,7 +141,7 @@ def connect(db_path):
 
 def init(path, now=None):
     now = int(time.time() if now is None else now)
-    from . import org_chat, org_decisions
+    from . import org_chat, org_decisions, org_signoffs
     from . import org_readers, org_projects, org_growth, org_semantic, org_personality, org_agenda, org_recall, org_inboxes
     from . import org_coordination, org_lineage, org_cases, org_engineering, org_weekly, org_coding, org_improve
     with closing(connect(path)) as db, db:
@@ -162,6 +162,12 @@ def init(path, now=None):
         roster.bootstrap(db, now)
         db.execute("INSERT OR IGNORE INTO org_minds(id) SELECT id FROM org_members")
         org_chat.upgrade(db)
+        org_signoffs.upgrade(db,now)
+        from . import org_cost_sources, org_evidence, org_study_expenses
+        org_evidence.upgrade_claims(db)
+        org_cost_sources.recover(db)
+        if db.execute("SELECT 1 FROM sqlite_master WHERE name='org_studies'").fetchone():
+            org_study_expenses.install(db, reconcile=True)
 
 
 def settings(db):

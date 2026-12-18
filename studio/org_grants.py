@@ -222,7 +222,10 @@ def claim(db, now, actor, action, target, request_id, *, max_micros=0, evidence,
     row = db.execute("""INSERT INTO org_grant_claims(grant_id,revision,actor,action,target,
         request_id,evidence,started,max_micros) VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING""",
         (grant["id"], grant["revision"], actor, action, target, request, proof, now, max_micros))
-    return row.lastrowid if row.rowcount else None
+    if row.rowcount:
+        from . import org_expenses
+        org_expenses.bind(db,now,f"operation:{row.lastrowid}",action,actor)
+        return row.lastrowid
 
 
 def current(db, now, claim_id):

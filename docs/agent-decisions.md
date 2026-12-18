@@ -1,0 +1,95 @@
+# One personal decision
+
+Pass `--decide` on a run to let the selected model choose the first step of a fresh personal goal. Leave it off for [the regular CLI and Agent.run](independent-agent.md). A decision needs an approved private structured model, such as an existing local llama.cpp server or an approved Responses or Messages route. See [setting up a model](agent-inference.md). Authoring and running tools also needs the [optional Wasm engine](agent-tools.md).
+
+## Headless use
+
+With a private `llama:qwen-local` grant already on the device, try this on an idle agent. Use `--goal ID` to target a specific goal.
+
+```sh
+python -B -m studio.agent --db builder.db goal "Which package failed?" --text "Build failed on crate[mylib] source.rs"
+python -B -m studio.agent --db builder.db run --decide --route llama:qwen-local
+python -B -m studio.agent --db builder.db inspect
+```
+
+In Python use `a.run(goal=g, decide=True, route=route)`. The fleet equivalent is `fleet.tick(["builder", "reviewer"], decide=True)`. A fleet tick uses each slot's own preference and permissions. Set an agent's preference once with `a.prefer(route)` or the `prefer` command to omit the per-run route. Neither enabling the flag nor granting a provider selects a paid model by itself. A selected hosted model can incur charges.
+
+* With a built-in statistical model selected, this runs the ordinary local steps. There is no search for a generator. A missing selected grant holds the goal. Restore permission and explicitly name that goal to continue. Use the regular run for minimal context or selected notebook entries.
+* One decision takes one step, including local example checks. The default stops there. Use `--steps 3` or `steps=3` to allow a tested tool and a summary on that same goal. The returned summary includes the first decision under `decision` when both run together. A summary can be a second inference with its own allowance check.
+* While using `--decide`, a route or effort override on the initial decision does not carry into the summary. Repeating the flag on a later step honors the current preference. A regular run can explicitly override the summary route.
+* The flag supplies no contacts. Only the separate Python `studio.agent_decisions.decide` call below can offer an approved question. Neither entry point delivers it.
+
+## Try a real local model
+
+Run this at the repository root with a compatible model already served on loopback. Set the alias and port to match your own server. The temporary store and local CPU grant in this example are disposable. It makes at most one model request to that server. The final summary explicitly selects the built-in passage ranker.
+
+```sh
+LLAMA_ALIAS=qwen-local LLAMA_PORT=8080 python -B - <<'PY'
+import os
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from studio.agent import Agent
+from studio import agent_inference
+
+with TemporaryDirectory() as home:
+    path = Path(home) / "builder.db"
+    a = Agent.create(path, "Builder")
+    route = "llama:" + os.environ["LLAMA_ALIAS"]
+    with a.store(write=True) as db:
+        agent_inference.grant(db, a.actor, route=route, private=True,
+                              port=int(os.environ["LLAMA_PORT"]), calls=3)
+    g = a.goal("Which package failed? I want a reusable extractor for future logs.",
+               text="Build failed on crate[mylib] source.rs",
+               examples=[dict(input="a crate[zip] @1", output="zip"),
+                         dict(input="b crate[second]!2", output="second")])
+    choice = a.run(goal=g, decide=True, route=route)
+    print(choice)
+    if choice["state"] == "ready":
+        print(Agent(path).run(goal=g, steps=2, route="bm25:passages"))
+    print(a.inspect()["costs"])
+PY
+```
+
+A model can answer, decline or request clarification. A valid decline confirms the decision path only. To exercise the parser deterministically, run the scripted decision test below. It uses real local synthesis, execution, checkpoints and model selection with synthetic HTTP replies.
+
+```sh
+python -B -m unittest tests.test_agent_decisions tests.test_agent_decision_cli
+```
+
+## What the choice authorizes
+
+* `answer` completes the goal. `clarify`, `propose` and `decline` return a suggestion or request for input and leave the goal on hold. They cannot create additional goals.
+* `practice` checks or authors a private method using two to five labeled examples from `Agent.goal(..., examples=...)`. `use` selects one of the agent's own active tools. With fresh examples, `use` runs practice with that candidate first. A mismatch can lead to another tested method or a new parser. A chosen method must pass every example. Use `args=` for an explicit local input. Otherwise a method takes one line from the brief. The model cannot invent a different input. A successful choice pins the ID, version and digest for later tool and summary steps. A rollback can hold them.
+* `ask` requires a current, connected [Studio relay](independent-agent.md), delegation on the selected model route, and a caller-supplied mapping of up to eight contact IDs to exact approved questions. For instance, `decide(a, g, route=route, contacts={"coordinator": "Which example may I share?"})` can queue just that question. The model sees the eligible ID. The message body stays local until a separate sync, including a connection with reconciliation enabled. The outbox and decision commit together. Inspect `a.outbox()` before syncing. Delivery needs current Studio permission.
+* The default permits a fixed preference for this objective only. Choices are private-capable routes and efforts available under the same payer. A loopback decision cannot select a paid model. Each future send still checks the current grant and allowance. Use `allow_preference=False` on the separate `decide` call to omit this choice or `a.undo_preference(objective=...)` to revert it. A preference can affect the next summary and later goals with that same objective. No grant, payer, price or spending limit is edited.
+
+The private model gets the objective, brief, available action names and any relevant local method descriptions. The decision prompt omits private notebooks, example bodies, separate arguments, message bodies, credentials, grant records and Studio history. Only include material approved for that destination in your brief. Responses are validated against the offered actions. A provider failure can still incur cost. Inspect the returned receipt and `a.inspect()["costs"]`; missing prices remain unknown.
+
+## Direct implementation without Studio
+
+For data processing, give the agent a typed local argument or choose `--tool auto` with a text input. The `--decide` path can then ask the selected model to choose between using an existing method, authoring a new private program and revising a specific offered version. It can also answer, defer or ask for clarification. This uses one structured inference. A plain chat without a local argument or auto selection keeps the shorter schema. Labelled examples use the separate practice path, which always checks those examples.
+
+```sh
+studio-agent --cloud builder goal "Write a reusable method to count UTF-8 bytes." --args '"résumé"'
+studio-agent --cloud builder run --decide
+studio-agent --cloud builder inspect
+```
+
+The worker sends the argument type. The separate argument stays local. A brief supplied with `--text` is visible to the selected primary. The model writes a name, purpose, output type, WebAssembly text and two to six distinct typed tests. The [isolated runner](agent-tools.md) accepts only a pure module. A revision keeps the same name and types and includes the prior tests within the six-case limit. Failed checks leave the active method alone. The initial receipt never grants shared status. For a ready tool, another `run` executes the selected version. The following summary may make a second inference.
+
+To try three descriptions without supplying examples or code, run the following command against an existing local server from the repository root.
+
+```sh
+work=$(mktemp -d)
+python -B -m scripts.local_choices "$work/typed" --typed --alias qwen-local --port 8080
+```
+
+Only an exact typed observation from an actual new program scores. A proposal, correct prose answer or failed test scores zero. Qwen2.5 0.5B Instruct proposed all three and implemented none in the CPU run. With a scripted model response, a real module doubled an unseen single-digit input and held a revision that passed its two new tests but failed the previous two. The small local model did better on [learning a parser from examples](agent-inference.md#try-the-same-decision-with-six-phrasings). A larger model may behave differently.
+
+## Recovery
+
+`inspect` includes an `unreconciled` list of the agent's outstanding request IDs, charge references, start times, states and known amounts. A missing price can survive a completed goal. A timeout can survive a tool rollback. Match the original receipt before changing an unconfirmed operation. Replanning stays blocked until its outcome is known.
+
+Repeating the separate `decide` call on a committed goal returns the original checkpoint. A scheduled `run --decide` can advance a pending tool or summary instead. For an interrupted write, reopen the original agent and repeat the call with the same options. Studio checks the recorded request and current permissions before reusing a response. If a worker stopped before recording a request, the next automatic run holds that goal for an explicit route check. An uncertain call needs [receipt reconciliation](agent-inference.md) using the request ID from `inspect`. A receipt without a confirmed action cannot authorize work.
+
+If an ordinary run has already started a request, switching to a decision cannot replace that attempt. Recover the original step. After transfer a restored goal can continue locally or return its saved choice. Only a new goal originating on that device can make a new decision request. If the agent asked for a missing log, use `provide GOAL TEXT` before continuing. This preserves any supplied practice examples. An oversized decision prompt is held before a request. Use a shorter brief on a new goal or explicitly run the original locally.

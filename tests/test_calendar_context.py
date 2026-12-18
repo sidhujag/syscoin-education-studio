@@ -52,10 +52,13 @@ class Calendar(TestCase):
         self.assertNotIn("calendar",f.sent[0])
 
     def background_change(self):
-        from studio import org_calendar_updates
         f=self.fixture(worker.OrganizationRuntime)
         f.ask("coordinator","Do you see my invite?")
         f.tick(report="I see the invitation.")
+        return self.queue_change(f)
+
+    def queue_change(self,f):
+        from studio import org_calendar_updates
         self.state=dict(EMPTY,recent_changes=[dict(change="cancelled",title="Test invitation")])
         f.update("UPDATE org_minds SET next_at=?",f.now+3600)
         with store.database(f.path,write=True) as db:
@@ -63,6 +66,49 @@ class Calendar(TestCase):
         f.restart()
         f.swarm.org_calendar=self.read
         return f
+
+    def test_private_exchanges_neither_trigger_nor_enter_a_calendar_review(self):
+        from tests.test_org_personal import MEMO
+        from tests.test_org_private_delivery import records
+        from tests.test_org_private_notes import SAVE, TEXT
+        f=self.fixture(worker.OrganizationRuntime)
+        f.swarm.org_private_records=records()
+        private=["Save a private note. "+TEXT,"Remember my Design contact "+MEMO["identifier"]]
+        for body,action in zip(private,[dict(private_note=SAVE),dict(personal_account=MEMO)]):
+            f.ask("coordinator",body)
+            self.assertTrue(f.tick(after=6,**action))
+        self.queue_change(f)
+        self.assertFalse(f.tick(after=31))
+        self.assertEqual(f.usage()["calls"],2)
+
+        self.state=CHECKED
+        f.ask("coordinator","Will you attend the demo?")
+        self.assertTrue(f.tick(after=6,report="I plan to attend."))
+        self.queue_change(f)
+        self.assertTrue(f.tick(after=31))
+        self.assertIn("calendar_changes",f.sent[-1])
+        self.assertEqual([m["body"] for m in f.sent[-1]["direct_history"]],
+                         ["Will you attend the demo?","I plan to attend."])
+        with store.database(f.path) as db:
+            owner=org_chat.history(db,f.now,"dm:coordinator",owner=True)
+            self.assertTrue(set(private)<={m["body"] for m in owner["items"]})
+
+    def test_review_keeps_the_question_when_its_answer_loses_its_source(self):
+        from studio import org_calendar_updates
+        from tests import test_org_quality, test_org_review_memory as review
+        t=review.ReviewMemory()
+        self.addCleanup(t.doCleanups)
+        t.setUp()
+        job,source=t.result()
+        question="Which client did we review?"
+        t.turn(t.boss,question,report=review.FACT,quality=test_org_quality.vote(job))
+        def history():
+            with store.database(t.f.path) as db:
+                return [m["body"] for m in org_calendar_updates._conversation(db,t.boss,t.f.now)]
+        self.assertEqual(history(),[question,review.FACT])
+        t.withdraw(source)
+        t.f.restart()
+        self.assertEqual(history(),[question])
 
     def test_one_proactive_opportunity_without_authorizing_attendance(self):
         f=self.background_change()

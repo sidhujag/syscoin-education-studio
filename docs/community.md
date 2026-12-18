@@ -2,7 +2,12 @@
 
 The owner can invite an existing, individually approved Google viewer from **Work → Community projects**. The feature creates its first project only on the first approved invitation. Studio never sends an invitation email. A person needs their own Google sign-in, their exact address in the existing `CLOUD_VIEWERS` list and an invitation to that project. Only enroll people who already qualify for the shared viewer dashboard.
 
-## Run a project
+For an independently witnessed exercise, choose **zkSYS local build and return**.
+Follow the [developer protocol](developer-builds.md) instead of the reporting steps
+below. That project has a 24-hour enrollment period and its own measure,
+`developer_retention_7d`. Existing viewers retain their usual access limits.
+
+## Run a feedback or onboarding project
 
 1. Open **Start an opt-in project**. Choose community feedback or Spanish zkSYS testnet onboarding. Give the project a short label and a brief safe for every invited participant to read. Include a vetted Spanish testnet guide for onboarding. You can select a completed earlier cohort of the same type for comparison.
 2. Enter one approved viewer address and confirm. Sharing a brief or owner reply requires a recent owner sign-in. Use **Invite one more viewer** to include another person in the same cohort. The scope and dates stay fixed.
@@ -52,6 +57,10 @@ Reports stay inconclusive until the observation window closes, with at least fiv
 | `repeat_questions` | Questions for which the requester asked again at least once | Questions with requester feedback by the end of week two | Questions awaiting feedback |
 
 Late replies can still help the requester. They do not change a closed measurement. Withdrawal can revise a closed observation or make it inconclusive again.
+
+Studio still shows follow-ups when participants fail to finish setup. A Spanish
+onboarding guide cannot advance on follow-ups alone. Both cohorts must have
+complete setup reports and at least one reported success for this comparison.
 
 ## Register and review a two-week comparison
 

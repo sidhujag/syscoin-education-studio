@@ -1,4 +1,4 @@
-"""Scoped GitHub App installation transport for a new, uniquely named draft only."""
+"""Scoped GitHub App delivery for new drafts and separately permitted corrections."""
 from base64 import b64encode
 from hashlib import sha256
 from http.client import HTTPSConnection
@@ -16,6 +16,8 @@ _BRANCH = re.compile(r"codex/studio-[1-9]\d*-[0-9a-f]{16}")
 _REF = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9._/-]{0,127}")
 _ERROR = "Check the deployment's approved draft repositories, branches and required checks."
 _MISMATCH = "GitHub did not confirm the exact repository, branch and tested commit."
+_PAGE_SIZE = 100
+_MAX_PAGES = 10
 
 
 def _ref(value):
@@ -96,7 +98,7 @@ def _send(filename,method,path,body,guard):
 
 
 class Client:
-    """Only a verified commit can be published. No update-ref, merge, or deploy method."""
+    """Only a verified commit can be published. No merge, force or deployment path."""
     def __init__(self,transport):
         self.transport=transport
 
@@ -111,17 +113,11 @@ class Client:
             return self.transport("GET" if body is None else "POST","/repos/"+name+path,body,guard)
         return entry,request
 
-    def publish(self,task,objects,guard):
-        entry,request=self._scope(task,guard)
-        branch=entry["branch"]
-        def check_base():
-            ref=request("/git/ref/heads/"+quote(branch,safe="/"))
-            if ref["object"]["type"]!="commit" or ref["object"]["sha"]!=task["base"]:
-                raise Refused("The approved target branch moved.")
+    @staticmethod
+    def _objects(request,task,objects):
         def create(path,body,expected):
             if request(path,body)["sha"]!=expected:
                 raise Refused(_MISMATCH)
-        check_base()
         seen=set()
         for file in objects["files"]:
             if file["sha"] not in seen:
@@ -130,6 +126,16 @@ class Client:
         tree=[dict(path=f["path"],mode=f["mode"],type="blob",sha=f["sha"]) for f in objects["files"]]
         create("/git/trees",dict(base_tree=objects["base_tree"],tree=tree),objects["commit"]["tree"])
         create("/git/commits",objects["commit"],task["head"])
+
+    def publish(self,task,objects,guard):
+        entry,request=self._scope(task,guard)
+        branch=entry["branch"]
+        def check_base():
+            ref=request("/git/ref/heads/"+quote(branch,safe="/"))
+            if ref["object"]["type"]!="commit" or ref["object"]["sha"]!=task["base"]:
+                raise Refused("The approved target branch moved.")
+        check_base()
+        self._objects(request,task,objects)
         check_base()
         ref="refs/heads/"+task["branch"]
         receipt=request("/git/refs",dict(ref=ref,sha=task["head"]))
@@ -161,19 +167,61 @@ class Client:
             raise Refused(_MISMATCH)
 
     @staticmethod
-    def _ci(request,entry,head):
-        page=request("/commits/"+head+"/check-runs?filter=latest&per_page=100")
-        checks=page["check_runs"]
+    def _ci(request,entry,head,*,confirm=None,runs=None):
+        """Read a bounded set, without treating a partial result as permission for repair."""
+        path=f"/commits/{head}/check-runs?filter=latest&per_page={_PAGE_SIZE}"
         found={}
-        for run in checks:
-            name=run["name"]
-            if name not in entry["checks"] or not run.get("app") or run["app"]["slug"]!=entry["checks"][name]:
-                continue
-            if run["head_sha"]!=head or name in found:
-                return "unknown",[],False
-            found[name]=run.get("conclusion") if run.get("status")=="completed" else None
+        seen=set()
+        using_ids=None
+        total=None
+        complete=False
+        for index in range(_MAX_PAGES):
+            page=request(path if index==0 else f"{path}&page={index+1}")
+            if not isinstance(page,dict) or not isinstance(page.get("check_runs"),list):
+                break
+            count=page.get("total_count")
+            if type(count) is not int or count<0 or total is not None and count!=total:
+                break
+            total=count
+            checks=page["check_runs"]
+            if len(checks)>_PAGE_SIZE:
+                break
+            # A page can shift between reads. Count distinct run IDs, and separately
+            # reject two results for a required name from the configured App.
+            for run in checks:
+                if not isinstance(run,dict) or run.get("head_sha")!=head:
+                    return "unknown",[],False
+                name=run.get("name")
+                app=run.get("app")
+                slug=app.get("slug") if isinstance(app,dict) else None
+                if (not isinstance(name,str) or not name or not isinstance(slug,str) or not slug
+                        or "id" in run and (type(run["id"]) is not int or run["id"]<=0)):
+                    return "unknown",[],False
+                # Clients returning only identities still need a unique (name, App)
+                # pair for every row. Never mix missing IDs with full run records.
+                if using_ids is None:
+                    using_ids="id" in run
+                if using_ids!=("id" in run):
+                    return "unknown",[],False
+                identity=run.get("id",(name,slug))
+                if identity in seen:
+                    return "unknown",[],False
+                seen.add(identity)
+                if entry["checks"].get(name)!=slug:
+                    continue
+                if name in found:
+                    return "unknown",[],False
+                found[name]=run.get("conclusion") if run.get("status")=="completed" else None
+                if runs is not None and using_ids:
+                    runs[name]=run["id"]
+            if len(checks)!=min(_PAGE_SIZE,total-index*_PAGE_SIZE) or total>_PAGE_SIZE*_MAX_PAGES:
+                break
+            if len(seen)==total:
+                complete=True
+                break
+        if complete and total>_PAGE_SIZE and confirm:
+            confirm()
         failed=[name for name,result in found.items() if result not in (None,"success")]
-        complete=type(page.get("total_count")) is int and page["total_count"]==len(checks)
         if failed:
             # A cancelled, partial or still-running suite can merit attention
             # without demonstrating a regression worth spending calls on.
@@ -229,7 +277,24 @@ class Client:
         state="closed" if row["state"]=="closed" else "draft" if row["draft"] else "open"
         data=dict(number=row["number"],status=state,head=task["head"],ci="unknown",failed=[])
         if task["number"]:
-            data["ci"],data["failed"],verified=self._ci(request,entry,task["head"])
+            # A complete suite can belong to a draft that changed while we
+            # paged through its checks. Revalidate through the guarded reader.
+            # A closed or merged pull can omit the open-draft flag. Its
+            # release still needs verification but can never trigger repair.
+            status,draft,base=row["state"],row.get("draft"),row["base"].get("sha")
+            def confirm():
+                latest=request("/pulls/"+str(task["number"]))
+                self._verify(task,entry,latest)
+                if (latest["state"]!=status or latest.get("draft") is not draft
+                        or latest["base"].get("sha")!=base):
+                    raise Refused(_MISMATCH)
+            runs={} if task.get("collect_runs") else None
+            data["ci"],data["failed"],verified=self._ci(request,entry,task["head"],confirm=confirm,runs=runs)
+            if runs is not None and verified and runs.keys()==entry["checks"].keys():
+                data["check_runs"]=runs
+            if data["ci"]=="unknown" or (data["ci"]=="failed" and not verified):
+                data["ci_note"]=("Automatic repair held. Check the required results and their Apps on GitHub "
+                                 "for this exact commit. Studio needs a complete, consistent set.")
             if (verified and row["state"]=="open" and row["draft"] is True
                     and row["base"].get("sha")==task["base"]):
                 data["_failed_base"]=task["base"]
@@ -240,3 +305,52 @@ class Client:
             except Missing:
                 pass
         return data
+
+    def check_revision(self,task,guard,*,before=False):
+        """Read the same open draft around all required checks, even with one page."""
+        entry,request=self._scope(task,guard)
+        change=task["advance"]
+        sha=change["parent"] if before else task["head"]
+        expected=dict(task,head=sha)
+        def confirm():
+            for ref,oid in ((entry["branch"],task["base"]),(task["branch"],sha)):
+                current=request("/git/ref/heads/"+quote(ref,safe="/"))
+                if (current.get("ref")!="refs/heads/"+ref or current["object"]["type"]!="commit"
+                        or current["object"]["sha"]!=oid):
+                    raise Refused(_MISMATCH)
+            row=request("/pulls/"+str(task["number"]))
+            self._verify(expected,entry,row)
+            if (row.get("draft") is not True or row["state"]!="open" or row["base"]["sha"]!=task["base"]
+                    or row["user"]["type"]!="Bot" or row["user"]["login"]!=change["author"]
+                    or any(row[k]["repo"]["id"]!=change["repository_id"] for k in ("base","head"))):
+                raise Refused(_MISMATCH)
+        confirm()
+        runs={}
+        status,failed,verified=self._ci(request,entry,sha,runs=runs)
+        confirm()
+        if before:
+            if not verified or sorted(failed)!=change["failed"] or runs!=change["runs"]:
+                raise Refused(_MISMATCH)
+            return
+        if (status=="unknown" or status=="failed" and not verified
+                or set(change["runs"].values()).intersection(runs.values())
+                or status in ("failed","passed") and runs.keys()!=entry["checks"].keys()):
+            raise Refused(_MISMATCH)
+        return dict(number=task["number"],status="draft",head=sha,ci=status,failed=failed,check_runs=runs)
+
+    def revise(self,task,objects,guard):
+        """One fast-forward of an existing Studio branch. Never create a ref or another PR."""
+        entry,request=self._scope(task,guard)
+        change=task["advance"]
+        if (not task["number"] or task["branch"]==entry["branch"] or change["parent"]==task["head"]
+                or objects["commit"]["parents"]!=[change["parent"]]):
+            raise Refused(_MISMATCH)
+        self.check_revision(task,guard,before=True)
+        self._objects(request,task,objects)
+        self.check_revision(task,guard,before=True)
+        path="/repos/"+task["repo"]+"/git/refs/heads/"+quote(task["branch"],safe="/")
+        guard(True)
+        result=self.transport("PATCH",path,dict(sha=task["head"],force=False),guard)
+        if (result.get("ref")!="refs/heads/"+task["branch"] or result["object"]["type"]!="commit"
+                or result["object"]["sha"]!=task["head"]):
+            raise Refused(_MISMATCH)

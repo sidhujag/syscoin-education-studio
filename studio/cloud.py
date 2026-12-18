@@ -24,10 +24,10 @@ SESSION = "__Host-studio"
 NONCE = "__Host-nonce"
 ROOT = Path(__file__).resolve().parents[1]
 READS = {"session", "snapshot", "settings", "messages", "engineering", "resources", "briefing", "conversation",
-         "inbox","cleanup","community","learning"}
+         "inbox","cleanup","community","learning","member-inspection"}
 WRITES = {"storyboard", "nonce", "login", "logout", "save-key", "reveal-key", "control", "message", "reply", "decision", "assignment", "seen", "cleanup",
           "resource", "heartbeat", "compute", "batch", "group", "group-message", "upload", "media", "remove-media", "sessions", "voice", "steer", "maintenance", "browser", "contribute", "learning_action","public",
-          "member-preferences"}
+          "member-preferences", "research-scope"}
 
 
 @dataclass(frozen=True)
@@ -72,10 +72,13 @@ class Service:
         self.config, self.pool = config,pool
         self.identity = cloud_identity.Identity(config.google_id,config.owner,config.viewers,pool=pool)
         self.vault = cloud_vault.Vault(pool,config.encryption)
-        if inference_adapters is None and any(r.provider=="anthropic" for r in config.inference_routes):
-            from . import cloud_anthropic
+        if inference_adapters is None and config.inference_routes:
+            from . import cloud_anthropic, org_primary
+            inference_adapters={}
             if driver:=cloud_anthropic.adapter(config.inference_routes,os.environ):
-                inference_adapters={cloud_anthropic.PROVIDER:driver}
+                inference_adapters[cloud_anthropic.PROVIDER]=driver
+            if driver:=org_primary.llama(config.inference_routes,os.environ):
+                inference_adapters["llama"]=driver
         self.swarm = SimpleNamespace(
             db_path=Workspace(pool,ROOT/"sources"), catalog=_load_catalog(ROOT/"sources"),
             model_provider="api",
@@ -175,6 +178,8 @@ class Service:
         if op=="public":
             from . import cloud_public
             return response(cloud_public.edit(self,data))
+        if op=="research-scope":
+            return response(organization.act(self.swarm,dict(data,action="research_scope")))
         if op=="decision":
             if set(data)!={"request_id","version","event_id","revision","member_id","work_id","work_version","body"}:
                 raise ValueError("Choose a current decision and supply your answer.")
@@ -444,6 +449,13 @@ class Service:
                 return error(403, "This action needs an individual invitation and the right role.")
         if user.role != "owner":
             return error(403, "Owner permission required.")
+        if op=="member-inspection":
+            from . import cloud_inspection
+            with org_store.database(self.swarm.db_path) as db:
+                details=cloud_inspection.view(db,self.swarm,member,int(time.time()))
+                if auth.validate(session)!=user:
+                    return error(401, "Sign in to Studio.")
+                return response(details)
         if op in ("learning","learning_action"):
             from . import cloud_learning
             receipt={}
@@ -507,7 +519,7 @@ def _valid_body(op, data):
     if not isinstance(data,dict):
         return False
     lists = ({"members","teams","selected"} if op=="group" else {"media"} if op in ("message","group-message")
-             else {"selected"} if op=="cleanup" else set())
+             else {"selected"} if op=="cleanup" else {"subjects"} if op=="research-scope" else set())
 
     def strings(value):
         return isinstance(value,list) and all(isinstance(i,str) for i in value)
@@ -567,6 +579,7 @@ def routes(service=None):
         if op not in (WRITES if write else READS):
             return error(404, "Unknown operation.")
         allowed = ({"op","member","before"} if op in ("messages","conversation") else
+                   {"op","member"} if op=="member-inspection" else
                    {"op","job","before"} if op=="engineering" else
                    {"op","kind","page","project_page","item"} if op=="briefing" else {"op"})
         if any(k not in allowed or len(query.getlist(k))!=1 for k in query):

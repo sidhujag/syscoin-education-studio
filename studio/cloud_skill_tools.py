@@ -1,7 +1,8 @@
 """Wire adapters for Studio's approved, local, read-only numerical skills.
 
 Hosted search and program execution are provider operations. Studio never runs
-provider code. Its only executable entry point is org_skills.call.
+provider code from these calls. The separate agent_tool action runs only
+inside the restricted WebAssembly process.
 """
 from dataclasses import dataclass
 import json

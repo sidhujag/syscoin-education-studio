@@ -2,7 +2,7 @@
 import json
 import re
 
-from . import org_brain as brain, org_evidence, org_growth, org_lineage, org_sessions as tasks, org_store as store
+from . import org_brain as brain, org_evidence, org_growth, org_lineage, org_research, org_sessions as tasks, org_store as store
 
 BATCH = 3
 
@@ -20,6 +20,7 @@ def install(db):
             db.execute(f"ALTER TABLE org_quality ADD COLUMN {name} {definition}")
     db.execute("CREATE INDEX IF NOT EXISTS org_quality_inbox ON org_quality(reviewer,status,job)")
     _install_tests(db)
+    org_research.install(db)
     if org_evidence.installed(db):
         org_evidence.install(db)  # Upgrade previous proof records before a new Start.
 
@@ -50,10 +51,10 @@ def targets(items,criterion):
             raise ValueError("Choose the result that would satisfy each test.")
         subject=store.clean(item["subject"],60,"subject")
         test=store.clean(item["test"],160,"test")
-        if (_key(subject) in names or _key(test)==_key(subject)
+        if (org_evidence.subject_key(subject) in names or _key(test)==_key(subject)
                 or not any(c.isalnum() for c in test) or not any(c.isalnum() for c in subject)):
             raise ValueError("Give each distinct subject a separate test.")
-        names.add(_key(subject))
+        names.add(org_evidence.subject_key(subject))
         planned.append(dict(subject=subject,test=test,accept=item["accept"]))
     return planned
 
@@ -177,7 +178,7 @@ def _open(db, actor, inputs, now, ids=None):
         supervisor=_supervisor(db,row["lead"],row["depth"])
         state=_status(row,supervisor)
         recipient=supervisor if state=="pending" else row["actor"]
-        if recipient!=actor or seen[state]>=BATCH:
+        if recipient!=actor or seen[state]>=BATCH or org_evidence.route_held(db,row["id"]):
             continue
         if not tasks.sources_current(db,row,now,inputs) or inputs.filter(db,now,"note",[row["note"]]):
             continue
@@ -196,6 +197,11 @@ def _items(db,actor,inputs,now,ids=None):
                   brief=row["original_brief"] or row["brief"],targets=json.loads(row["targets"]),
                   assessment=_assessment(row["receipt"],row["session"]))
         data.update(org_evidence.review_packet(db,row))
+        if row["kind"]=="research":
+            if scope:=org_research.binding(db,row["id"]):
+                data["research_scope"]=scope
+            else:
+                data["unbound_evidence"]=True
         if row["original"] and row["brief"]!=data["brief"]:
             data["additional_instructions"]=row["brief"]
         if previous:=json.loads(row["evidence"]):
@@ -226,7 +232,7 @@ def offer(db,who,now,context,schema,inputs):
         return ("\nAnswer the pending questions independently. A separate review was not recorded. "
                 "It remains pending for a later turn. Do not claim a verdict.")
     reviews,returns=_items(db,who["id"],inputs,now)
-    guide=""
+    guide=org_research.offer(db,who,context,schema)
     if reviews:
         context["quality_inbox"]=reviews
         finding=brain._object(target={"type":"integer"},disposition=brain._choice("yes","no","unknown"),
@@ -281,6 +287,8 @@ manager instead of repeating the same test. Set followup to zero for unrelated w
 
 def current(db, context, now):
     # Re-resolve reporting lines, withdrawal, and exact evidence at send and commit.
+    if not org_research.current(db,context):
+        return False
     if context.get("method_choices"):
         from . import org_method_cases
         who=store.member(db,context["you"]["id"],active=False)
@@ -434,6 +442,14 @@ def details(db, jobs):
         return
     visible={job["id"] for job in jobs}
     for job in jobs:
+        if job.get("verify") and org_evidence.route_held(db,job["id"]):
+            job["quality"]=dict(status="unscored")
+            continue
+        if job.get("kind")=="research" and job.get("verify"):
+            job["research_scope"]=org_research.binding(db,job["id"])
+            if not job["research_scope"] and job["status"]=="completed":
+                job["quality"]=dict(status="unscored")
+                continue
         receipt=db.execute("SELECT receipt FROM org_task_outcomes WHERE job=?",(job["id"],)).fetchone()
         if receipt and job["status"] in ("running","completed"):
             job["assessment"]=_assessment(receipt["receipt"],job.get("session"))
@@ -452,6 +468,10 @@ def details(db, jobs):
                                reviewer=supervisor if row["active"] else None,reviewed=None,route="",cents=0)
         elif row["followup"] and row["followup"] not in visible:
             details.update(status="archived",followup=None,route="",cents=0)
+        if job.get("research_scope") and details["status"]=="met":
+            details["credit"]=bool(db.execute(f"""SELECT 1 FROM org_milestones WHERE kind='verified'
+                AND member_id=? AND reference=? AND {org_growth.current(db)}""",
+                (job["lead_id"],str(job["id"]))).fetchone())
         if details["reviewed"] and details["status"]!="archived":
             results=json.loads(row["evidence"])
             details.update(targets=len(results),unknown=sum(not isinstance(e,dict) or

@@ -1,0 +1,388 @@
+"""An optional Studio service bound to one *authenticated* member.
+
+Construct on the trusted side of the workspace boundary. A portable ID,
+archive, operation key or model response never authenticates a member.
+No vendor credential is passed to a client or stored in a transfer.
+"""
+from contextlib import contextmanager
+from dataclasses import dataclass, field
+import json
+import time
+from uuid import uuid4
+
+from . import agent_tools, org_expenses
+from .agent_store import database, digest, encode, identifier, text
+
+
+_KINDS = {"memory", "result", "tool", "read", "use", "publication", "relay"}
+_SCHEMA = (
+    """CREATE TABLE IF NOT EXISTS org_portable_space (
+        singleton INTEGER PRIMARY KEY CHECK(singleton=1), id TEXT NOT NULL)""",
+    """CREATE TABLE IF NOT EXISTS org_portable_access (
+        actor TEXT PRIMARY KEY REFERENCES org_members(id), identity TEXT UNIQUE NOT NULL,
+        revision INTEGER NOT NULL, kinds TEXT NOT NULL, expires INTEGER NOT NULL)""",
+    """CREATE TABLE IF NOT EXISTS org_portable_operations (
+        operation TEXT PRIMARY KEY, actor TEXT NOT NULL REFERENCES org_members(id), identity TEXT NOT NULL,
+        kind TEXT NOT NULL, digest TEXT NOT NULL, revision INTEGER NOT NULL, objective TEXT NOT NULL,
+        state TEXT NOT NULL, material TEXT NOT NULL, receipt TEXT NOT NULL, created INTEGER NOT NULL)"""
+)
+
+
+def install(db):
+    for statement in _SCHEMA:
+        db.execute(statement)
+    db.execute("INSERT OR IGNORE INTO org_portable_space VALUES(1,?)", (uuid4().hex,))
+    return db.execute("SELECT id FROM org_portable_space").fetchone()[0]
+
+
+def _present(db):
+    return db.execute("SELECT 1 FROM sqlite_master WHERE name='org_portable_access'").fetchone()
+
+
+class Unavailable(ValueError):
+    """Authorization or selected material changed. No new write is allowed."""
+
+
+class WorkspaceOffline(Unavailable):
+    """A disconnected store has not revoked any previously received handoff."""
+
+
+@dataclass(frozen=True, slots=True)
+class Binding:
+    workspace: str
+    actor: str
+    identity: str
+    revision: int
+    relay: bool = field(default=False, compare=False)
+    peers: tuple = field(default=(), compare=False)
+
+
+def _live(db, actor, identity, now):
+    return db.execute("""SELECT a.* FROM org_portable_access a JOIN org_members m ON m.id=a.actor
+        WHERE a.actor=? AND a.identity=? AND a.expires>? AND m.active=1 AND NOT EXISTS(
+            SELECT 1 FROM org_reading r WHERE r.member_id=m.id)""", (actor, identity, now)).fetchone()
+
+
+@contextmanager
+def _hosted_database(workspace, write):
+    # The base personal wheel and local adapters need no PostgreSQL driver.
+    try:
+        from psycopg import OperationalError
+    except ImportError:
+        with workspace.org_database(write=write) as db:
+            yield db
+        return
+    opened = False
+    try:
+        with workspace.org_database(write=write) as db:
+            opened = True
+            yield db
+    except OperationalError:
+        if write and opened:
+            raise OSError("The Studio commit is unconfirmed. Check the original operation.") from None
+        raise WorkspaceOffline("Studio is offline. Reconnect to the original workspace.") from None
+
+
+def workspace_database(workspace, *, write=False):
+    """Use an existing store only, including across disconnects and mount changes."""
+    if hasattr(workspace, "org_database"):
+        return _hosted_database(workspace, write)
+    from pathlib import Path
+    if not Path(workspace).is_file():
+        raise WorkspaceOffline("The Studio workspace is offline. Reconnect to the original workspace.")
+    return database(workspace, write=write)
+
+
+class Studio:
+    def __init__(self, workspace, actor, *, transport=None, verify_outcome=None, clock=time.time):
+        self.workspace, self.actor = workspace, identifier(actor)
+        self.transport, self.clock = transport, clock
+        self.verify_outcome = verify_outcome
+
+    def _db(self, write=False):
+        return workspace_database(self.workspace, write=write)
+
+    def _now(self):
+        return int(self.clock())
+
+    def authorize(self, agent, *, kinds, expires, peers=(), hosted_peers=()):
+        """Owner operation only. This never grants a role or provider access."""
+        kinds = sorted(set(kinds))
+        if (not kinds or not set(kinds) <= _KINDS or type(expires) is not int or expires <= self._now()):
+            raise ValueError("Specify the allowed operations and an expiration time.")
+        with self._db(write=True) as db:
+            install(db)
+            prior = db.execute("SELECT * FROM org_portable_access WHERE actor=?", (self.actor,)).fetchone()
+            revision = 1
+            if prior:
+                if prior["identity"] != agent.identity and prior["expires"] > self._now():
+                    raise Unavailable("Revoke the earlier association before switching agents.")
+                revision = prior["revision"] + 1
+            if not db.execute("SELECT 1 FROM org_members WHERE id=? AND active=1", (self.actor,)).fetchone():
+                raise Unavailable("Choose an active Studio member.")
+            db.execute("""INSERT INTO org_portable_access VALUES(?,?,?,?,?)
+                ON CONFLICT(actor) DO UPDATE SET identity=excluded.identity, revision=excluded.revision,
+                kinds=excluded.kinds, expires=excluded.expires""",
+                (self.actor, agent.identity, revision, encode(kinds), expires))
+            from . import agent_relay
+            agent_relay.configure(db, self.actor, kinds, peers, hosted_peers)
+            return self._check(db, agent.identity)
+
+    def revoke(self, agent):
+        with self._db(write=True) as db:
+            if not _present(db):
+                return False
+            return bool(db.execute("""UPDATE org_portable_access SET revision=revision+1,expires=0,kinds='[]'
+                WHERE actor=? AND identity=? AND expires>0""", (self.actor, agent.identity)).rowcount)
+
+    def bump(self, agent):
+        """Invalidate offline selections after a change to scope or destination."""
+        with self._db(write=True) as db:
+            self._check(db, agent.identity)
+            db.execute("UPDATE org_portable_access SET revision=revision+1 WHERE actor=?", (self.actor,))
+            return self._check(db, agent.identity)
+
+    def _check(self, db, identity, *kinds, expected=None):
+        row = _present(db) and _live(db, self.actor, identity, self._now())
+        if not row or not set(kinds) <= set(json.loads(row["kinds"])):
+            raise Unavailable("Reconnect with current Studio permission for this operation.")
+        space = db.execute("SELECT id FROM org_portable_space").fetchone()[0]
+        binding = Binding(space, self.actor, identity, row["revision"], "relay" in json.loads(row["kinds"]))
+        if expected and binding != expected:
+            raise Unavailable("The Studio revision changed. Reconnect and review this selection.")
+        return binding
+
+    def session(self, identity):
+        with self._db() as db:
+            binding = self._check(db, identity)
+            if binding.relay:
+                from dataclasses import replace
+                from . import agent_relay
+                binding = replace(binding, peers=agent_relay.contacts(db, self.actor, self._now()))
+            return binding
+
+    def _entries(self, db, binding, *, operation=""):
+        self._check(db, binding.identity, "read", expected=binding)
+        tools = {}
+        for card in agent_tools.discover(db, self.actor, shared_only=True, now=self._now()):
+            tools[(card["author"], card["id"], card["version"], card["digest"])] = card
+        for row in db.execute("""SELECT * FROM org_portable_operations
+            WHERE state='shared' AND (?='' OR operation=?) ORDER BY rowid DESC""", (operation, operation)):
+            grant = _live(db, row["actor"], row["identity"], self._now())
+            if (not grant or grant["revision"] != row["revision"]
+                    or row["kind"] not in json.loads(grant["kinds"])):
+                continue
+            base = dict(operation=row["operation"], actor=row["actor"], kind=row["kind"],
+                        digest=row["digest"], revision=row["revision"])
+            if row["kind"] == "tool":
+                ref = json.loads(row["receipt"])
+                card = tools.get((row["actor"], ref["id"], ref["version"], ref["digest"]))
+                if card:
+                    yield dict(base, **card)
+            elif row["kind"] in ("memory", "result"):
+                yield dict(base, text=row["material"])
+
+    def search(self, binding, query):
+        query = text(query, 512).casefold()
+        with self._db() as db:
+            found = []
+            for item in self._entries(db, binding):
+                topic = " ".join(item.get(k, "") for k in ("text", "name", "purpose"))
+                if query in topic.casefold():
+                    found.append({k: v for k, v in item.items() if k != "text"})
+            return found
+
+    def _resolve(self, db, binding, entry):
+        if not isinstance(entry, dict) or not entry.get("operation"):
+            raise ValueError("Select a specific search result.")
+        item = next(self._entries(db, binding, operation=entry["operation"]), None)
+        if not item or any(item.get(k) != entry.get(k) for k in ("actor", "kind", "digest", "revision", "id", "version")):
+            raise Unavailable("That contribution is no longer current. Search again.")
+        return item
+
+    def retrieve(self, binding, entry):
+        with self._db() as db:
+            return self._resolve(db, binding, entry)
+
+    def use_shared(self, binding, entry, value, *, objective, operation):
+        with self._db(write=True) as db:
+            self._check(db, binding.identity, "read", "use", expected=binding)
+            item = self._resolve(db, binding, entry)
+            if item["kind"] != "tool":
+                raise ValueError("Select an independently approved tool.")
+            return agent_tools.execute(db, self.actor, item["id"], item["version"], value,
+                    objective=org_expenses.objective_id(objective),
+                    request_id=digest([binding.identity, identifier(operation)]),
+                    now=self._now(), shared_only=True)
+
+    def withdrawn(self, binding, operation):
+        """Check for cancellation before a restored queue sends any content."""
+        with self._db() as db:
+            self._check(db, binding.identity, expected=binding)
+            return bool(db.execute("""SELECT 1 FROM org_portable_operations
+                WHERE operation=? AND actor=? AND identity=? AND state='withdrawn'""",
+                (operation, self.actor, binding.identity)).fetchone())
+
+    def withdraw(self, binding, operation, selection=None):
+        """Retire one author's selection, even if its transfer is still in flight."""
+        with self._db(write=True) as db:
+            self._check(db, binding.identity, expected=binding)
+            row = db.execute("""SELECT kind,state,receipt FROM org_portable_operations
+                WHERE operation=? AND actor=? AND identity=?""",
+                (operation, self.actor, binding.identity)).fetchone()
+            if not row:
+                if selection is None:
+                    return False
+                kind = selection["kind"]
+                if (kind not in ("memory", "result", "tool") or selection["workspace"] != binding.workspace
+                        or operation != operation_key(binding, kind, selection["ref"], selection["version"])):
+                    raise Unavailable("Reconnect to the original workspace to withdraw this selection.")
+                self._check(db, binding.identity, kind, expected=binding)
+                # A delayed sender or an older personal archive can still hold the
+                # original selection. Fence it before accepting any material.
+                db.execute("INSERT INTO org_portable_operations VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                    (operation, self.actor, binding.identity, kind, selection["digest"], binding.revision,
+                     "", "withdrawn", "", "{}", self._now()))
+                return True
+            if row["state"] != "shared":
+                return row["state"] in ("withdrawn", "failed")
+            if row["kind"] == "tool":
+                details = json.loads(row["receipt"])
+                agent_tools.withdraw(db, self.actor, details["id"], details["version"],
+                                     now=self._now(), reason="The contributor withdrew this version.")
+            db.execute("UPDATE org_portable_operations SET state='withdrawn',material='' WHERE operation=?",
+                       (operation,))
+            return True
+
+    def send(self, binding, item, payload):
+        """Publish a selected item once. Only approved external writes leave the transaction."""
+        operation, kind = item["operation"], item["kind"]
+        if (kind not in ("result", "memory", "tool", "publication")
+                or binding.workspace != item["workspace"] or digest(payload) != item["digest"]
+                or operation != operation_key(binding, kind, item["ref"], item["version"])):
+            raise Unavailable("The selected item or workspace changed. Review the selection.")
+        with self._db(write=True) as db:
+            self._check(db, binding.identity, kind, expected=binding)
+            prior = db.execute("SELECT * FROM org_portable_operations WHERE operation=?", (operation,)).fetchone()
+            if prior:
+                if (prior["actor"], prior["identity"], prior["kind"], prior["digest"]) != (
+                        self.actor, binding.identity, kind, item["digest"]):
+                    raise Unavailable("This operation is already bound to different material.")
+                if prior["state"] != "unknown":
+                    if prior["state"] == "withdrawn":
+                        return dict(operation=operation, state="withdrawn")
+                    if prior["state"] == "shared" and prior["revision"] != binding.revision:
+                        if binding.revision != item["revision"]:
+                            raise Unavailable("Reselect this item for the new workspace revision.")
+                        # Only a new, explicit and byte-identical selection can
+                        # refresh visibility. Retain the prior review and receipt.
+                        db.execute("UPDATE org_portable_operations SET revision=? WHERE operation=?",
+                                   (binding.revision, operation))
+                    return _receipt(prior)
+                # A process might have died at any instruction after reserving
+                # this operation. Even the first subsequent caller can only look.
+                dispatch = False
+                metadata = json.loads(prior["receipt"])
+                approval = metadata["approval"]
+            else:
+                if binding.revision != item["revision"]:
+                    raise Unavailable("The Studio revision changed. Reselect the item before sharing.")
+                now = self._now()
+                metadata, material, state = {}, "", "shared"
+                objective = payload.get("objective") or org_expenses.current(db)
+                if kind == "tool":
+                    result = agent_tools.import_candidate(db, self.actor, payload["tool"],
+                                      objective=objective, request_id=operation, now=now)
+                    metadata = {k: result[k] for k in ("id", "version", "digest")}
+                    if result["ok"]:
+                        metadata["review"] = "pending"
+                        metadata["reviewer"] = agent_tools.submit(db, self.actor, result["id"],
+                                                                  result["version"], now=now)
+                    else:
+                        state, metadata["reason"] = "failed", "The receiving workspace could not validate this version."
+                elif kind == "publication":
+                    # The operator adapter checks the existing provider grant
+                    # and the precise approved content. A connector permission
+                    # alone can never authorize publication.
+                    if self.transport is None:
+                        raise Unavailable("Attach the authorized publication service and its receipt reader.")
+                    approval = self.transport.authorize(db, self.actor, item["digest"], now)
+                    if not approval:
+                        raise Unavailable("The destination needs approval for this exact publication.")
+                    metadata["approval"] = identifier(approval)
+                    dispatch, state = True, "unknown"
+                    metadata["native"] = getattr(self.transport, "accounted_by_grant", False) is True
+                    if not metadata["native"]:
+                        org_expenses.record(db, now, objective=objective, kind="publication", actor=self.actor,
+                                            usage_ref="publication:" + operation, state="pending")
+                else:
+                    material = text(payload["text"], 64000)
+                db.execute("INSERT INTO org_portable_operations VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                    (operation, self.actor, binding.identity, kind, item["digest"], binding.revision,
+                     objective, state, material, encode(metadata), now))
+                if kind != "publication":
+                    return dict(metadata, operation=operation, state=state)
+        try:
+            return self._settle(operation, item["digest"], approval, metadata["native"],
+                                payload["text"] if dispatch else None)
+        except WorkspaceOffline:
+            # A submission or readback may already have reached its destination.
+            # Only a confirmed Studio receipt can settle the reservation.
+            return dict(operation=operation, state="unknown",
+                        reason="Reconnect to reconcile the original provider receipt.")
+
+    def _settle(self, operation, checksum, approval, native, body):
+        """Only definitive receipts settle. A missing result is never proof of absence."""
+        unknown = dict(operation=operation, state="unknown",
+                       reason="Awaiting the original provider receipt. Reconnect to check again.")
+        if self.transport is None or native != (getattr(self.transport, "accounted_by_grant", False) is True):
+            return unknown
+        args = dict(operation=operation, actor=self.actor, digest=checksum, approval=approval)
+        try:
+            receipt = (self.transport.lookup(**args) if body is None
+                       else self.transport.submit(text=body, **args))
+        except OSError:
+            return unknown
+        if receipt is None:
+            return unknown
+        with self._db(write=True) as db:
+            old = db.execute("SELECT * FROM org_portable_operations WHERE operation=?", (operation,)).fetchone()
+            if old["state"] != "unknown":
+                return _receipt(old)
+            if (not isinstance(receipt, dict) or any(receipt.get(k) != value for k, value in args.items())
+                    or self.transport.verify(db, receipt) is not True):
+                return unknown
+            # Verification is a trusted service operation. A public ID alone
+            # never constitutes a successful independent outcome.
+            if receipt.get("state") not in ("accepted", "refused"):
+                return unknown
+            accepted = receipt["state"] == "accepted"
+            try:
+                details = {"reference": identifier(receipt.get("reference"))}
+                if native and (accepted or receipt.get("usage_ref")):
+                    # Native operators already account through their grant.
+                    details["usage_ref"] = identifier(receipt.get("usage_ref"))
+            except ValueError:
+                return unknown
+            now = self._now()
+            if not native:
+                org_expenses.record(db, now, actor=self.actor, objective=old["objective"],
+                    kind="publication", usage_ref="publication:" + operation,
+                    state="completed" if accepted else "failed", cost_micros=receipt.get("cost_micros"))
+            if accepted and self.verify_outcome:
+                evidence = self.verify_outcome(db, old["objective"], receipt)
+                if evidence:
+                    org_expenses.outcome(db, now, objective=old["objective"], evidence_ref=identifier(evidence))
+            db.execute("UPDATE org_portable_operations SET state=?,receipt=? WHERE operation=?",
+                       (receipt["state"], encode(details), operation))
+            return dict(details, operation=operation, state=receipt["state"])
+
+
+def _receipt(row):
+    return dict(json.loads(row["receipt"]), operation=row["operation"], state=row["state"])
+
+
+def operation_key(binding, kind, ref, version):
+    # Revision fences eligibility, never idempotency. Refreshing permission
+    # must not give an older request a second publication identity.
+    return digest([binding.workspace, binding.actor, binding.identity, kind, ref, version])

@@ -1,4 +1,4 @@
-"""Optional one-shot Anthropic Messages transport for authorized private checks."""
+"""One-shot Anthropic Messages transport with distinct grants for checks and primary turns."""
 from contextlib import closing
 from http.client import HTTPSConnection
 import hmac
@@ -116,7 +116,14 @@ def adapter(routes,env):
             return issue.INVALID,counts
         return (text if key not in text else issue.INVALID),counts
 
-    return org_routes.Adapter(revision,lambda model,sector:bool(credential(model,sector)),infer)
+    def primary(*,sector,model,**packet):
+        from .agent_models import generated
+        key=credential(model,sector)
+        if not key or not allowed[model].primary or packet["effort"] not in allowed[model].efforts:
+            raise limits.StepError(cloud_provider._CONFIG,unspent=True)
+        return generated(provider=PROVIDER,name=model,key=key,port=0,**packet)
+
+    return org_routes.Adapter(revision,lambda model,sector:bool(credential(model,sector)),infer,primary)
 
 
 def _body(model,system,prompt,notes,effort,max_tokens):

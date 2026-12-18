@@ -255,6 +255,14 @@ class Assignment:
             proposal = org_coder.solve(work,issue,ask=self.ask,feedback=feedback)
             self.guard()
             head = org_patch.commit(work,job["base"],proposal["changes"],subject=proposal["title"])
+            self.advance=None
+            if self.private and (issue.get("previous") or {}).get("pull"):
+                from . import cloud_revision
+                with database(self.path) as db:
+                    revision=cloud_revision.prepare(db,self.now(),job)
+                if revision:
+                    head=cloud_revision.parent(work,job["base"],head,revision)
+                    self.advance=revision[2]
             patch = eng._diff(work,job["base"],head)
             previous = issue.get("previous")
             if previous and previous.get("pull") and patch==previous["patch"].encode():
@@ -304,7 +312,7 @@ class Assignment:
                 raise eng.Refused("The local test evidence changed.")
         evidence["automated"] = True
         from . import cloud_pull
-        raw = None if self.private else cloud_pull.capture(work,head)
+        raw = cloud_pull.capture(work,head) if not self.private or self.advance else None
         with database(self.path,write=True) as db:
             job = self.live(db)
             now = self.now()
@@ -329,6 +337,9 @@ class Assignment:
             self.finish(db,"ready", "Hosted checks passed. Review the patch.")
             if not self.private:
                 cloud_pull.record(db,job,now,head,raw)
+            elif self.advance:
+                from . import cloud_revision
+                cloud_revision.record(db,now,job,head,raw,self.advance)
             return True
 
     def finish(self,db,status,detail,url=""):

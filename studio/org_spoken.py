@@ -83,7 +83,16 @@ def usage(db, call, now, payload):
         data=[r.get(k) for k in ("inputs","outputs","cached")]
         if any(n is not None and (type(n) is not int or not 0<=n<=10**8) for n in data):
             raise ValueError("Invalid token usage.")
-        db.execute("INSERT OR IGNORE INTO org_voice_usage VALUES(?,?,?,?,?)",(call["id"],r["id"],*data))
+        # A late response may complete a partial receipt. Keep every known
+        # count intact, including zero, and ignore conflicting replays.
+        db.execute("""INSERT INTO org_voice_usage VALUES(?,?,?,?,?)
+            ON CONFLICT(call,response) DO UPDATE SET
+                inputs=coalesce(inputs,excluded.inputs),outputs=coalesce(outputs,excluded.outputs),
+                cached=coalesce(cached,excluded.cached)
+            WHERE (inputs IS NULL OR excluded.inputs IS NULL OR inputs=excluded.inputs)
+              AND (outputs IS NULL OR excluded.outputs IS NULL OR outputs=excluded.outputs)
+              AND (cached IS NULL OR excluded.cached IS NULL OR cached=excluded.cached)""",
+            (call["id"],r["id"],*data))
 
 
 def _with_quotes(db, actor, now, items, *, replaced_events=()):
@@ -349,13 +358,13 @@ def acknowledge(db, actor, now, context, turn, report_id=None):
     return bool(_pending(db,actor,now))
 
 
-def attach(db, who, now, context, trace):
+def attach(db, who, now, context, trace, *, include_history=True):
     if not installed(db) or "huddle" in context:
         return
     asked=any(m.get("body") and db.execute("""SELECT 1 FROM org_events WHERE id=? AND member_id='owner'
         AND peer_id=? AND kind IN ('message','decision')""",(m.get("id"),who["id"])).fetchone()
         for m in context.get("messages",()))
-    items=history(db,who["id"],now,include_text=False,limit=6) if asked else []
+    items=history(db,who["id"],now,include_text=False,limit=6) if asked and include_history else []
     # A spoken commitment should reach the next ordinary turn even when
     # nothing was typed. Reading it never turns it into an owner instruction.
     for row in _pending(db,who["id"],now):

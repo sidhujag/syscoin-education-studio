@@ -31,7 +31,7 @@ def start(db, limit, now, *, deployment, ceiling):
     if type(limit) is not int or not 1 <= limit <= len(SLOTS):
         raise ValueError("Choose a valid number of simultaneous turns.")
     from . import org_reviews, org_quality
-    org_reviews.install(db)
+    org_reviews.install(db,now)
     org_quality.install(db)
     # Older workspaces treat all extra slot labels as a single exclusive slot.
     # Upgrade just the hosted index, atomically, without changing any live turns.

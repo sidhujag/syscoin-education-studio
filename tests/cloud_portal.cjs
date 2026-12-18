@@ -58,15 +58,15 @@ async function portal(t,{role="owner",width=1150,timezoneId}={}){
       }
       assert.equal(url.origin,origin);
       if(url.pathname!=="/api/studio"){
-        assert.match(url.pathname,/^\/(index\.html|signin\.html|app\.js|chat\.js|public\.js|community\.js|inbox\.js|learning\.js|media\.js|groups\.js|ui\.js|access\.js|work\.js|storyboard\.js|voice\.js|resources\.js|engineering\.js|signin\.js|style\.css|syscoin\.svg)?$/);
+        assert.match(url.pathname,/^\/(index\.html|signin\.html|app\.js|chat\.js|oversight\.js|public\.js|research\.js|community\.js|inbox\.js|learning\.js|media\.js|groups\.js|ui\.js|access\.js|work\.js|storyboard\.js|voice\.js|resources\.js|engineering\.js|signin\.js|style\.css|syscoin\.svg)?$/);
         const rules=headers.filter(rule=>new RegExp("^"+rule.source+"$").test(url.pathname));
         return route.fulfill({path:path.join(__dirname,"../portal",url.pathname==="/"?"index.html":url.pathname),
           headers:Object.fromEntries(rules.flatMap(rule=>rule.headers.map(h=>[h.key,h.value])))});
       }
       const op=url.searchParams.get("op"),member=url.searchParams.get("member");
-      const read=["inbox","community","session","snapshot","messages","conversation","briefing","settings","engineering","resources","learning"].includes(op)
+      const read=["inbox","community","session","snapshot","messages","conversation","briefing","settings","engineering","resources","learning","member-inspection"].includes(op)
         ||(op==="cleanup"&&req.method()==="GET");
-      const expected=["messages","conversation"].includes(op)?["op","member"]:["op"];
+      const expected=["messages","conversation","member-inspection"].includes(op)?["op","member"]:["op"];
       if(["messages","conversation","engineering"].includes(op)&&url.searchParams.has("before")) {
         expected.push("before");assert.match(url.searchParams.get("before"),/^[1-9][0-9]{0,17}$/);
       }else if(op==="engineering"&&url.searchParams.has("job")){
@@ -309,6 +309,97 @@ test("Community owner confirms one invitation without exposing Studio management
   await area.getByText("Prueba · zkSYS en español").click();
   await area.getByText(/Contributor #8 · Invited/).waitFor();
   assert.doesNotMatch(await area.innerText(),/viewer@example.invalid/);
+});
+
+for(const width of [320,1180])test("zkSYS developer exercise · consent and signed observation at "+width,async t=>{
+  const {p,open,user,handlers,posts}=await portal(t,{role:"viewer",width});
+  user.community=true;
+  const member={id:8,state:"invited",revision:1,credit:"",posts:[]};
+  const challenge="zk1."+"1".repeat(64);
+  const project={id:"pilot",kind:"zksys-build",label:"Genesis",protocol:{sample:"zksys-genesis-1.0.0"},
+    observer:"ed25519:"+"a".repeat(64),start:now,enroll_until:now+86400,
+    initial_end:now+604800,end:now+1209600,brief:"Try Genesis offline.",members:[member]};
+  handlers.community=()=>({owner:false,can_invite:false,now,projects:[project]});
+  const receipt={challenge,signature:"synthetic-browser-example"};
+  handlers.contribute=body=>{
+    assert.equal(body.member,member.id);assert.equal(body.revision,member.revision);
+    if(body.action==="join"){
+      assert.ok(body.consent&&body.developer_consent);
+      member.state="active";member.developer={state:"build",challenge,closes:project.initial_end};
+    }else{
+      assert.equal(body.action,"developer_result");assert.deepEqual(body.receipt,receipt);
+      member.developer={state:"built",opens:now+86400,closes:project.initial_end};
+    }
+    member.revision++;return handlers.community();
+  };
+  await open("/#activity");await p.click("#community > summary");
+  const area=p.locator("#community-panel"),join=area.getByText("Consent and join the exercise");
+  p.once("dialog",d=>d.dismiss());await join.click();assert.equal(posts.length,0);
+  p.once("dialog",d=>d.accept());await join.click();
+  await area.getByText(challenge,{exact:true}).waitFor();
+  assert.equal(await area.evaluate(e=>e.scrollWidth-e.clientWidth),0);
+  const input=area.locator("[name=receipt]"),verify=area.getByText("Verify observation");
+  await input.fill("incomplete");await verify.click();await area.getByText(/complete JSON/).waitFor();
+  assert.equal(posts.length,1);
+  await input.fill(JSON.stringify(receipt));await verify.click();
+  await area.getByText(/First build verified/).waitFor();
+  assert.equal(await input.count(),0);
+  assert.ok(!(await area.innerText()).includes(challenge));
+  assert.deepEqual(posts.map(row=>row.body.action),["join","developer_result"]);
+});
+
+test("zkSYS developer exercise · owner pins observer and prior cohort",async t=>{
+  const {p,open,user,handlers,posts}=await portal(t,{width:320});
+  user.community=true;
+  const key="ed25519:"+"a".repeat(64),prior={id:"control",kind:"zksys-build",label:"Earlier Genesis",
+    protocol:{sample:"zksys-genesis-1.0.0"},observer:key,start:now-1209600,enroll_until:now-1123200,
+    initial_end:now-604800,end:now,brief:"First guide",members:[],evidence:[]};
+  handlers.community=()=>({owner:true,can_invite:true,now,projects:[prior]});
+  handlers.contribute=body=>{
+    assert.equal(body.action,"invite");assert.equal(body.approved,true);
+    assert.equal(body.kind,"zksys-build");assert.equal(body.observer,key);
+    assert.equal(body.baseline,prior.id);assert.equal(body.brief,"Select Genesis.");
+    return handlers.community();
+  };
+  await open("/#activity");await p.click("#community > summary");
+  const area=p.locator("#community-panel");
+  await area.getByText("Start an opt-in project").click();
+  const observer=area.locator("[name=observer]");
+  assert.ok(await observer.isDisabled());
+  await area.locator("[name=kind]").selectOption("zksys-build");
+  assert.ok(await observer.isVisible());
+  await area.locator("[name=label]").fill("Second guide");
+  await area.locator("[name=brief]").fill("Select Genesis.");
+  await area.locator("[name=email]").fill("viewer@example.invalid");
+  await area.locator("[name=baseline]").selectOption(prior.id);
+  const submit=area.getByRole("button",{name:"Invite in Studio"});
+  await observer.fill("not a public key");await submit.click();
+  assert.equal(posts.length,0);
+  await observer.fill(key);
+  await area.getByText("Refresh projects").click();
+  await p.waitForFunction(()=>!document.querySelector("#community-panel").inert);
+  assert.equal(await observer.inputValue(),key);
+  assert.equal(await area.locator("[name=baseline]").inputValue(),prior.id);
+  assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+  p.once("dialog",d=>d.accept());await submit.click();
+  await area.getByText("Invitation saved in Studio.").waitFor();
+  assert.equal(posts.length,1);
+  assert.ok(await observer.isDisabled());
+});
+
+test("zkSYS developer exercise · owner sees aggregate return task and retired recommendation",async t=>{
+  const {p,inspect,posts}=await learningPage(t,320,"activity",board=>{
+    Object.assign(board.studies[3],{source:"community",metric:"developer_retention_7d",minimum:5,developer:{
+      protocol:{sample:"zksys-genesis-1.0.0",coverage_percent:100,completion_floor_percent:60},
+      baseline:{attempts:6,enrolled:6,builds:5,recorded:2},observed:{attempts:6,enrolled:6,builds:6,recorded:5},
+      elapsed_seconds:1209600,owner_study_actions:1,retired:true}});
+  });
+  await inspect("Saved method");
+  const text=await p.innerText("#experiments");
+  for(const value of ["Verified local exercises","5 built · 2 returned","6 built · 5 returned","336 hours",
+      "100% observed","at least 60% built","same build","offline data","retired this recommendation"])assert.ok(text.includes(value),value);
+  assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+  assert.equal(posts.length,0);
 });
 
 async function inboxFixture(t,width){
@@ -1594,6 +1685,7 @@ for(const enabled of [true,false])test("Previous Studio patch can close without 
 test("Patch and checks load only when opened. Download matches exact source and acceptance binds the reviewed head",async t=>{
   const {p,open,job,extra,requests,posts}=await engineering(t,{width:390});
   extra.drafts=[{channel:"X",text:"A private draft <b>for review</b>."}];
+  extra.pull={state:"draft",ci:"unknown",failed:[],ci_note:"Automatic repair held. Check required results."};
   await open("/#engineering");
   assert.deepEqual(requests,[{before:null,id:null}]);
   assert.equal(await p.locator("#job pre").count(),0);
@@ -1607,6 +1699,7 @@ test("Patch and checks load only when opened. Download matches exact source and 
   assert.equal(await p.locator("#job-content b").count(),0);
   assert.match(await p.textContent("#job-content"),/Sam · 2 API calls · 5 sandbox attempts/);
   assert.match(await p.textContent("#job-content"),/reproduction.*passed.*full.*passed/s);
+  assert.match(await p.textContent("#job-content"),/Required checks · unknown.*Automatic repair held/s);
   const download=p.waitForEvent("download");
   await p.click("#download");
   const file=await download;
@@ -3337,6 +3430,32 @@ for(const width of [320,1180]){
   });
 }
 
+for(const width of [320,1180])test("Unconfirmed credit requests stay editable and unsent at "+width,async t=>{
+  const {p,user,handlers,open,posts}=await portal(t,{width});
+  user.briefing=true;
+  const card={id:7,category:"Project",lead_id:"dev-1",title:"Checkout",status:"done",updated_at:now,revision:3};
+  const item={manager_id:"eng",work:{id:11,version:2,title:"Receipt",body:"Matched twice."},unconfirmed_work:true,
+    reconfirmation:{stage:"submit",actor:"dev-1",notice:"Credit needs an explicit submission.",
+      draft:"Check Work #11 (v2) and explicitly attach it to Project #7 if appropriate."}};
+  handlers.briefing=(_a,_b,_c,q)=>q.has("item")?{...card,...item}:{items:[card],threads:[],retired:[]};
+  for(const action of ["Draft resubmission request","Draft review request"]){
+    await open("/#activity");
+    await p.locator("#initiatives summary").click();
+    if(item.unconfirmed_work)await p.getByText(/Earlier link · unconfirmed/).waitFor();
+    await p.getByRole("button",{name:action}).click();
+    await p.getByText("Private note for "+item.reconfirmation.actor).waitFor();
+    assert.equal(await p.inputValue("#draft"),item.reconfirmation.draft);
+    await p.fill("#draft","Let me check first.");
+    assert.deepEqual(posts,[]);
+    await p.fill("#draft","");
+    card.status="active";card.revision++;
+    item.unconfirmed_work=false;
+    item.reconfirmation={stage:"review",actor:"eng",notice:"The new submission needs a manager review.",
+      draft:"Independently review Work #11 (v2) as submitted for Project #7."};
+    await p.reload();
+  }
+});
+
 for(const width of [320,390,1180])test("Briefs load on demand and keep questions editable at "+width,async t=>{
   const {p,user,handlers,open,posts}=await portal(t,{width});
   user.briefing=true;
@@ -3850,6 +3969,24 @@ for(const [width,video] of [[320,false],[390,true],[1180,false]])test("Native re
   assert.equal(await toggle.isChecked(),false);
 });
 
+test("Native recording shows a refused recipient beside a completed group analysis",async t=>{
+  const {p,user,open,handlers,posts}=await portal(t,{width:320});
+  user.briefing=true;
+  handlers.briefing=()=>({items:[],threads:[{thread:"group:4",title:"Lesson",preview:"Notes",created_at:now}],retired:[]});
+  handlers.conversation=thread=>({thread,group:{id:4,revision:1,members:["eng","dev-1"]},
+    items:[{id:9,body:"Listen to the two steps.",member_id:"owner",created_at:now,
+      media:[{id:"clip",mime:"audio/wav",size:100,analysis:[
+        {actor:"eng",state:"unavailable",reason:"test-alternate cannot use this permission for gpt-6.3-astra."},
+        {actor:"dev-1",state:"audio_sent"}]}]}]});
+  await open("/#activity");await p.click("#conversations button");
+  await p.locator(".analysis[open] p").first().waitFor();
+  assert.match(await p.textContent(".analysis summary"),/2 recipients · original unavailable/);
+  assert.match(await p.textContent(".analysis"),/Sam.*Original unavailable\s+test-alternate/);
+  assert.match(await p.textContent(".analysis"),/Alex Reed.*Audio sent inline/);
+  assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+  assert.equal(posts.filter(r=>["media","group-message"].includes(r.op)).length,0);
+});
+
 test("Recording stays private unless the owner chooses the original on this exact message",async t=>{
   const {p,open,handlers,posts,user}=await portal(t);
   user.direct_model="gpt-6.3-astra";
@@ -3945,6 +4082,27 @@ function extraModels(){
      actors:["dev-1"],efforts:["low","medium"],member:false}
   ]};
 }
+
+for(const width of [320,1180])test("Primary model consent names the recipient and data at "+width,async t=>{
+  const {p,open,config,posts}=await routed(t,{width});
+  const spec=config.inference_routes=extraModels();
+  spec.choices.push({...spec.choices[1],id:"anthropic:test",provider:"anthropic",
+    model:"test",private:true,primary:true,initial:true});
+  spec.choices.push({...spec.choices[1],id:"llama:test",provider:"llama",
+    model:"test",private:true,primary:true});
+  await open("/#settings");
+  await p.click("#model-options summary");
+  const panel=p.locator("#model-options");
+  for(const name of [/Anthropic.*Alex Reed.*Primary from first turn.*private messages/,
+                     /Local llama.cpp.*Alex Reed.*Optional primary.*private messages/]){
+    const box=panel.getByRole("checkbox",{name});
+    assert.equal(await box.isChecked(),false);
+    await box.check();
+  }
+  assert.equal(await panel.locator("input:checked").count(),2);
+  assert.equal(await panel.evaluate(el=>el.scrollWidth<=el.clientWidth+1),true);
+  assert.equal(posts.length,0);
+});
 
 test("Extra model options separate proposals from current grants",async()=>{
   const {modelOptions}=await import("../portal/access.js");
@@ -4462,6 +4620,118 @@ for(const width of [320,1180]){
     assert.equal(await form(3).locator("input[type=file]").evaluate(f=>f.files.length),0);
     assert.ok(await form(3).locator("button").isDisabled());
     assert.equal(posts.length,1);
+  });
+  test("Objective costs · shared invoice allocation stays exact "+width,async t=>{
+    const {p,inspect,click,posts}=await learningPage(t,width,"activity");
+    await inspect("Faster first transfer");await inspect("Add observation");await inspect("Shared invoice");
+    await p.fill("[name=numerator]","5");await p.fill("[name=denominator]","6");
+    await p.fill("[name=source_ref]","aggregate-1");await p.fill("[name=cost]","1.25");
+    await p.fill("[name=allocation]","1.250001");
+    const submit='#experiments button:text-is("Record observation")';
+    assert.ok(await p.isDisabled(submit));
+    await p.fill("[name=expense_ref]","invoice-17");
+    assert.ok(await p.isDisabled(submit));
+    await p.fill("[name=allocation]","0.500001");
+    let prompt;
+    p.once("dialog",d=>{prompt=d.message();return d.accept();});
+    await click(submit);
+    await p.getByText(/Observation recorded/).waitFor();
+    assert.match(prompt,/invoice-17.*\$0\.500001/);
+    assert.equal(posts.length,1);
+    assert.deepEqual(posts[0].body,{action:"observe",id:7,revision:2,numerator:5,denominator:6,
+      source_ref:"aggregate-1",cost_micros:1250000,expense_ref:"invoice-17",allocation_micros:500001,
+      request_id:posts[0].body.request_id});
+  });
+  test("Objective costs · reuse a confirmed price without adding an invoice "+width,async t=>{
+    const {p,inspect,click,posts}=await learningPage(t,width,"activity",board=>{
+      const objective="goal:"+"a".repeat(32);
+      board.objectives=[{objective,current:true,attempts:1,charges:1,inputs:6,outputs:1,unknown:0,
+        reported_micros:701,outcomes:0,per_outcome_micros:null,kinds:{ordinary:1}}];
+      board.confirmed_usage=[{objective,member:"eng",usage_ref:"turn:12",cost_micros:701,started:1800000000}];
+    });
+    await inspect("Cost by objective");await inspect("Recent confirmed charges");
+    const text=await p.innerText("#experiments");
+    assert.ok(text.includes("usage:turn:12")&&text.includes("$0.000701"));
+    assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+    await inspect("Faster first transfer");await inspect("Add observation");await inspect("Shared invoice");
+    await p.fill("[name=numerator]","3");await p.fill("[name=denominator]","4");
+    await p.fill("[name=source_ref]","cross-reference");
+    await p.fill("[name=cost]","0.000701");await p.fill("[name=expense_ref]","usage:turn:12");
+    p.once("dialog",d=>d.accept());
+    await click('#experiments button:text-is("Record observation")');
+    await p.getByText(/Observation recorded/).waitFor();
+    assert.equal(posts.length,1);
+    assert.equal(posts[0].body.expense_ref,"usage:turn:12");
+    assert.equal(posts[0].body.cost_micros,701);
+  });
+  test("Objective costs · late invoice confirms a formerly blank observation "+width,async t=>{
+    const {p,inspect,click,posts,data,handlers}=await learningPage(t,width,"activity",board=>{
+      board.objectives=[{objective:"goal:"+"a".repeat(32),current:true,attempts:1,charges:1,
+        unknown:1,inputs:0,outputs:0,outcomes:1,reported_micros:null,per_outcome_micros:null,kinds:{studies:1}}];
+      board.unpriced_studies=[7];
+    });
+    await inspect("Cost by objective");await inspect("Record a late study invoice");
+    const button='#experiments button:text-is("Confirm invoice")';
+    await p.selectOption("[name=price_study]","7");
+    await p.fill("[name=price_ref]","summer-cohort-1");
+    assert.ok(await p.isDisabled(button));
+    await p.fill("[name=price_total]","1.25");p.once("dialog",d=>d.accept());
+    handlers.learning_action=b=>{
+      data.unpriced_studies=[];
+      Object.assign(data.objectives[0],{reported_micros:1250000,unknown:0,per_outcome_micros:1250000});
+      return {...data,request_id:b.request_id,result:{id:7,cost_micros:1250000}};
+    };
+    await click(button);await p.getByText(/Invoice recorded for study #7/).waitFor();
+    assert.deepEqual(posts[0].body,{action:"study_price",id:7,source_ref:"summer-cohort-1",
+      cost_micros:1250000,request_id:posts[0].body.request_id});
+    await inspect("Cost by objective");
+    assert.match(await p.innerText("#experiments"),/\$1\.25 per verified result/);
+    assert.equal(await p.locator("[name=price_study]").count(),0);
+  });
+  test("Objective costs · exact older receipt when recent selection is full "+width,async t=>{
+    const {p,inspect,click,posts,data,handlers}=await learningPage(t,width,"activity",board=>{
+      const objective="goal:"+"a".repeat(32);
+      board.objectives=[{objective,current:true,attempts:51,charges:51,unknown:51,inputs:51,outputs:51,
+        reported_micros:null,outcomes:0,per_outcome_micros:null,kinds:{ordinary:51}}];
+      board.unpriced=Array.from({length:50},(_,i)=>({objective,member:"eng",usage_ref:"turn:"+(i+2),kind:"ordinary"}));
+    });
+    await inspect("Cost by objective");await inspect("Record a missing price");
+    await p.fill("[name=earlier_usage]","turn:1");await p.fill("[name=receipt_cost]","0");
+    p.once("dialog",d=>d.accept());
+    handlers.learning_action=b=>({...data,request_id:b.request_id,result:{usage_ref:"turn:1",cost_micros:0}});
+    await click('#experiments button:text-is("Confirm price")');await p.getByText(/Recorded .*turn:1/).waitFor();
+    assert.equal(posts[0].body.usage_ref,"turn:1");
+    assert.equal(posts[0].body.cost_micros,0);
+  });
+  test("Objective costs · unknown usage, late receipt and lost acknowledgment "+width,async t=>{
+    const {p,inspect,click,posts,data,handlers}=await learningPage(t,width,"activity",board=>{
+      const objective="goal:"+"f".repeat(32);
+      board.objectives=[{objective,current:true,attempts:4,failed:1,pending:0,charges:4,
+        reported_micros:1250000,unknown:1,inputs:258,outputs:71,outcomes:2,
+        per_outcome_micros:null,kinds:{ordinary:2,helper:1,studies:1}}];
+      board.unpriced=[{objective,member:"eng",usage_ref:"turn:12",kind:"helper"}];
+    });
+    await inspect("Cost by objective");await inspect("Current objective");await inspect("Record a missing price");
+    const text=await p.innerText("#experiments");
+    assert.ok(text.includes("Unknown per verified result")&&text.includes("258 in · 71 out"));
+    assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+    await p.selectOption("[name=usage_ref]","turn:12");await p.fill("[name=receipt_cost]","0.000001");
+    p.on("dialog",d=>d.accept());
+    handlers.learning_action=b=>{
+      Object.assign(data.objectives[0],{reported_micros:1250001,unknown:0,per_outcome_micros:625001});
+      data.unpriced=[];
+      return posts.length===1?"drop":{...data,request_id:b.request_id,
+        result:{usage_ref:"turn:12",cost_micros:1}};
+    };
+    await click('#experiments button:text-is("Confirm price")');await p.getByText(/No confirmation/).waitFor();
+    await click('#experiments button:text-is("Retry same request")');
+    await p.getByText(/Recorded .*turn:12/).waitFor();
+    await inspect("Cost by objective");
+    assert.match(await p.innerText("#experiments"),/\$0\.625001 per verified result/);
+    assert.equal(await p.locator("[name=usage_ref]").count(),0);
+    assert.deepEqual(posts,[posts[0],posts[0]]);
+    assert.deepEqual(posts[0].body,{action:"cost_receipt",usage_ref:"turn:12",cost_micros:1,
+      request_id:posts[0].body.request_id});
   });
   test("Learning · cost per outcome keeps unconfirmed spend distinct and shows member attribution "+width,async t=>{
     const {p,inspect,posts}=await learningPage(t,width,"activity",board=>{
@@ -5184,6 +5454,33 @@ for(const width of [320,1180]){
   });
 }
 
+for(const width of [320,1180])test("Owner surface · separate project channel receipts "+width,async t=>{
+  const {p,inventory,posts}=await resourcesPage(t,{width});
+  const base={provider:"mastodon",destination:"bot.example",handle:"SyscoinGuide",account_state:"ready",account_id:"42",revision:1,
+    operator:"marketing",reviewer:"coordinator",mode:"reply",author:"community"};
+  inventory.public={accounts:[],posts:[],questions:[],channels:[
+    {...base,id:4,state:"unknown"},
+    {...base,id:3,state:"verified",counters:{replies_count:2,reblogs_count:0}},
+    {...base,id:2,state:"accepted"},
+    {...base,id:1,state:"verified",provider:"folder",destination:"Local folder 1234",mode:"media",
+      remote:"770559625447353811218567920499489431645",media:"804",counters:{}}
+  ]};
+  await p.click("#resource-refresh");await p.click("#project-accounts > summary");
+  const receipts=p.locator("#project-receipts");
+  for(const summary of await receipts.locator("summary").all())await summary.click();
+  const lines=await receipts.innerText();
+  assert.match(lines,/reply #4 · unknown/);
+  assert.match(lines,/bot.example · Account 42 · v1/);
+  assert.match(lines,/Check the original account with the custodian/);
+  assert.match(lines,/reply #3 · status verified/);
+  assert.match(lines,/replies count 2 · reblogs count 0/);
+  assert.match(lines,/Awaiting an independent read/);
+  assert.match(lines,/media #1 · local file verified/);
+  assert.match(lines,/No audience counters available/);
+  assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+  assert.equal(posts.length,0);
+});
+
 for(const width of [320,1180])test("Owner surface · unconfirmed Reddit post keeps its reviewed destination "+width,async t=>{
   const {p,inventory,posts}=await resourcesPage(t,{width});
   const account=projectAccount({provider:"reddit",account_id:"acct1",state:"ready",subreddit:"syscoinhelp"});
@@ -5200,6 +5497,34 @@ for(const width of [320,1180])test("Owner surface · unconfirmed Reddit post kee
   await p.click("#resource-refresh");
   await receipts.getByText("Check native post ID").waitFor();
   assert.equal(posts.length,0);
+});
+
+for(const width of [320,1180])test("Owner surface · X measurement retry stays separate from delivery "+width,async t=>{
+  const {p,inventory,posts}=await resourcesPage(t,{width});
+  const post={id:10,provider:"x",account_id:"42",state:"sent",text:"Check the guide.",stage:"guide",
+    digest:"sent",author:"eng",reviewer:"coordinator",samples:[],url:"https://x.com/StudioMember/status/111",
+    issue:"Public counters temporarily unavailable.",
+    measurement:{state:"retry",next_at:now+120,recorded:0,missing:2,
+      note:"First observation missing. A read-only retry is scheduled."}};
+  inventory.public={accounts:[projectAccount({state:"ready"})],posts:[post],questions:[]};
+  await p.click("#resource-refresh");await p.click("#project-accounts > summary");
+  const list=p.locator("#project-receipts");
+  await list.getByText("Post #10 · provider accepted").click();
+  await list.getByText(/0\/2 observations.*read-only retry.*Next read from/).waitFor();
+  assert.equal(await list.locator("button").count(),0);
+  post.measurement={...post.measurement,state:"blocked",note:"Observation missing. Check read permission and remaining budget."};
+  await p.click("#resource-refresh");
+  await list.getByText(/Observation missing.*read permission/).waitFor();
+  assert.doesNotMatch(await list.innerText(),/Next read from|impression count 0|retry is scheduled/);
+  post.measurement={...post.measurement,state:"scheduled",recorded:1,missing:1,next_at:now+86400,
+    note:"Follow-up observation pending."};
+  post.issue="";
+  post.samples=[{at:now,counters:{impression_count:82,reply_count:0}}];
+  await p.click("#resource-refresh");
+  await list.getByText(/1\/2 observations.*Follow-up/).waitFor();
+  await list.getByText(/impression count 82.*reply count 0/).waitFor();
+  assert.equal(posts.length,0);
+  assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
 });
 
 test("Owner surface · old account receipts and unconfirmed IDs stay distinct",async t=>{
@@ -6123,9 +6448,11 @@ test("Voice and memory · hidden after retirement and unavailable in group or le
   const snap=handlers.snapshot();
   handlers.snapshot=()=>({...snap,members:snap.members.filter(m=>m.id!=="eng")});
   await p.clock.fastForward(3800);await p.waitForSelector("#former-note");
+  assert.ok(await p.isHidden("#member-inspection"));
   assert.ok(await p.isHidden("#member-preferences"));assert.equal(await p.inputValue("#draft"),"Keep for copying");
   p.once("dialog",d=>d.accept());await p.click("#close");await p.click("#root button");
   await p.waitForSelector("#messages article");await p.click("#profile-toggle");
+  assert.ok(await p.isHidden("#member-inspection"));
   assert.ok(await p.isHidden("#member-preferences"));
   user.briefing=true;
   handlers.briefing=()=>({items:[],retired:[],threads:[{thread:"group:4",title:"Launch",created_at:now}]});
@@ -6133,6 +6460,7 @@ test("Voice and memory · hidden after retirement and unavailable in group or le
     preferences:memberChoices("eng"),items:[]});
   await p.click("#close");await p.click("#team-threads");await p.click("#conversations button");
   await p.waitForSelector("#manage-group");await p.click("#profile-toggle");
+  assert.ok(await p.isHidden("#member-inspection"));
   assert.ok(await p.isHidden("#member-preferences"));assert.deepEqual(posts,[]);
 });
 test("Voice and memory · no viewer control or chat request",async t=>{
@@ -6678,4 +7006,209 @@ test("Prepare CPU jobs · lost receipt also survives a failed "+kind+" read",asy
   await p.click("#resource-refresh");await p.waitForSelector("#cpu-status:has-text('unconfirmed')");
   assert.ok(await p.isDisabled("#prepare-cpu"));
   assert.equal(posts.length,1);
+});
+
+for(const width of [320,1180])test("Research assignment keeps its subjects and version through a lost receipt at "+width,async t=>{
+  const {p,user,open,handlers,posts}=await portal(t,{width});
+  user.briefing=true;
+  let research=[];
+  handlers.briefing=()=>({items:[],threads:[],retired:[],research,research_readers:["eng"]});
+  handlers["research-scope"]=body=>{
+    if(posts.length===1)return "drop";
+    research=[{...body,scope_id:7,author:body.member_id,title:"Client comparison",
+      scope_revision:posts.length===2?1:2,reviewer:"owner"}];
+    return {ok:true,scope_id:7,scope_revision:research[0].scope_revision,decision:body.decision};
+  };
+  await open("/#activity");
+  await p.click("#research-scopes summary");
+  await p.click("#research-scopes button");
+  const form=p.locator("dialog[open] form");
+  assert.equal(await form.locator('select option[value="eng"]').count(),0);
+  await form.locator("select").selectOption("dev-1");
+  await form.locator('[name="title"]').fill("Client comparison");
+  await form.locator('[name="brief"]').fill("Compare all clients.");
+  await form.locator('[name="criterion"]').fill("Report method support.");
+  await form.locator('[name="subjects"]').fill("Red\nＲＥＤ");
+  await form.getByRole("button",{name:"Assign research"}).click();
+  assert.equal(posts.length,0);
+  await form.locator('[name="subjects"]').fill("Red\nBlue\nGreen\nAmber");
+  await form.getByRole("button",{name:"Assign research"}).click();
+  await form.getByText(/Save unconfirmed/).waitFor();
+  await p.clock.fastForward(4000);
+  assert.equal(posts.length,1);
+  await form.getByRole("button",{name:"Check save"}).click();
+  await p.getByText(/Required subjects · Red, Blue, Green, Amber/).waitFor();
+  assert.deepEqual(posts[0],posts[1]);
+  assert.deepEqual(posts[0],{op:"research-scope",body:{version:7,request_id:posts[0].body.request_id,
+    member_id:"dev-1",decision:"assign",title:"Client comparison",brief:"Compare all clients.",
+    criterion:"Report method support.",subjects:["Red","Blue","Green","Amber"]}});
+  await p.getByRole("button",{name:"Amend scope"}).click();
+  await form.locator('[name="subjects"]').fill("Blue");
+  await form.locator('[name="brief"]').fill("Check Blue only.");
+  await form.locator('[name="reason"]').fill("One client per assignment.");
+  assert.ok(await form.evaluate(e=>e.scrollWidth<=e.clientWidth));
+  await form.getByRole("button",{name:"Save new version"}).click();
+  await p.getByText(/Required subjects · Blue/).waitFor();
+  assert.deepEqual(posts[2].body,{version:7,request_id:posts[2].body.request_id,
+    member_id:"dev-1",decision:"amend",scope_id:7,scope_revision:1,brief:"Check Blue only.",
+    criterion:"Report method support.",subjects:["Blue"],reason:"One client per assignment."});
+  assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+});
+
+test("Research proposal review, stale version and task credit remain distinct",async t=>{
+  const {p,user,open,handlers,posts}=await portal(t,{width:390});
+  user.briefing=true;
+  const subjects=["Red","Blue","Green","Amber"];
+  let assignment={scope_id:9,scope_revision:1,author:"dev-1",decision:"propose",title:"Compare four clients",
+    subjects:["Red"],brief:"Check the method.",criterion:"Cover Red, Blue, Green and Amber."};
+  const items=[true,false,null].map((credit,i)=>({
+    id:4+i,title:"Client comparison "+i,lead_id:"dev-1",category:"Task",status:"completed",updated_at:now,
+    quality:credit===null?{status:"unscored"}:{status:"met",credit},
+    research_scope:credit===null?null:{scope_id:i+1,scope_revision:2,subjects,reviewer:"eng"}
+  }));
+  handlers.briefing=()=>({items,threads:[],retired:[],research:[assignment]});
+  handlers["research-scope"]=body=>{
+    assignment={...assignment,scope_revision:assignment.scope_revision+1,reviewer:"owner",
+      decision:"confirm",subjects,reason:"All clients independently checked."};
+    if(body.decision==="decline")return {status:409,error:"Assignment changed"};
+    return {ok:true,scope_id:9,scope_revision:2,decision:"confirm"};
+  };
+  await open("/#activity");
+  await p.getByText(/Research assignments · 1 awaiting review/).click();
+  await p.getByRole("button",{name:"Review subjects"}).click();
+  const form=p.locator("dialog[open] form");
+  await form.locator('[name="subjects"]').fill("Blue");
+  await form.locator('[name="reason"]').fill("Include all four.");
+  await form.getByRole("button",{name:"Confirm subjects"}).click();
+  await form.getByText(/Use Amend scope/).waitFor();
+  assert.equal(posts.length,0);
+  await form.locator('[name="subjects"]').fill(subjects.join("\n"));
+  await form.getByRole("button",{name:"Confirm subjects"}).click();
+  await p.getByText(/Required subjects · Red, Blue, Green, Amber/).waitFor();
+  assert.deepEqual(posts[0].body,{member_id:"dev-1",decision:"confirm",request_id:posts[0].body.request_id,
+    version:7,scope_id:9,scope_revision:1,subjects,reason:"Include all four."});
+  await p.getByRole("button",{name:"Close assignment"}).click();
+  await form.locator('[name="reason"]').fill("This tab is stale.");
+  await form.getByRole("button",{name:"Close assignment"}).click();
+  await form.getByText(/assignment changed/).waitFor();
+  assert.equal(await form.locator("[type=submit]").isDisabled(),true);
+  await form.getByRole("button",{name:"Cancel"}).click();
+  await p.getByText(/#9 v3/).waitFor();
+  const receipts=p.locator("#initiatives details");
+  for(const [i,phrase] of ["Earned one research milestone","No additional research credit","No independently confirmed scope"].entries()){
+    await receipts.nth(i).locator("summary").click();
+    await receipts.nth(i).getByText(phrase,{exact:false}).waitFor();
+    if(i<2)await receipts.nth(i).getByText("Required subjects confirmed by Sam.").waitFor();
+  }
+  assert.equal(posts.length,2);
+});
+
+function inspectionReceipt(member,route="lab:local-one"){
+  return {member,as_of:now,mode:"running",settings:{voice:"ash",recall:3},
+    model:{route,effort:"low",context:"current",reason:"Next turn override.",available:true,tools:[],
+      shared:{calls:3,limit:8},choices:["local:alternate"],checks:[{route,checked:3,passed:2}],
+      recent:[{turn:8,route:"openai:previous",status:"completed",effort:"medium",input_tokens:23,
+        output_tokens:8,cost_micros:null,elapsed_ms:900,at:now-1,step:"child"},
+        {turn:7,route,status:"completed",effort:"low",input_tokens:10,output_tokens:2,cost_micros:0,at:now-2}]},
+    attention:["Turn #6 is unconfirmed. Check the provider receipt before using Resume in Settings."],
+    decisions:[{kind:"tool",tool:"12345678",version:2,action:"rollback",at:now-4}],
+    tools:[{id:"12345678",name:"Parser",version:2,state:"rolled_back",tested:3,passed:3,restored:1,
+      independent:{tested:2,passed:2}},{id:"12345678",name:"Parser",version:1,state:"approved",shared:true}],
+    permissions:[{id:4,action:"service_read",team:true,status:"active",calls_left:2,
+      max_micros:1,remaining_micros:5,expires_at:now+86400}],
+    usage:[{kind:"tasks",attempts:2,unknown:0,outcomes:1,negative:1,reported_micros:1250000,per_outcome_micros:1250000},
+      {kind:"helper",attempts:1,unknown:1,outcomes:0,reported_micros:null}]};
+}
+
+for(const width of [320,1180])test("Member inspection · owner only, explicit reads preserve chat at "+width,async t=>{
+  const {p,handlers,reads,posts}=await preferenceChat(t,width);
+  const count=()=>reads.filter(op=>op==="member-inspection").length;
+  handlers["member-inspection"]=member=>inspectionReceipt(member);
+  await p.click("#member-preferences summary");
+  await p.click("#messages .reply-action");await p.fill("#draft","Check this first");
+  await p.clock.fastForward(3800);
+  assert.equal(count(),0);
+  await p.click("#member-inspection > summary");
+  const report=p.locator("#inspection-report");
+  await report.getByText("lab:local-one",{exact:true}).waitFor();
+  assert.match(await report.innerText(),/Check the provider receipt/);
+  for(const summary of await report.locator("summary").all())await summary.click();
+  const shown=await report.innerText();
+  for(const value of ["23 in / 8 out","Price unknown","$0.00","Saved voice ash","local:alternate","child","Next turn override.",
+    "Rolled back tool 12345678 v2","Restored v1","Shared now","Independent 2/2","Read from a service",
+    "$0.000001 per call","$1.25 per outcome","1 negative","3 of 8","1 unpriced"])assert.ok(shown.includes(value),value);
+  assert.ok(await p.locator("#person-more").evaluate(e=>e.scrollWidth<=e.clientWidth));
+  assert.ok(await p.locator("#detail").evaluate(e=>e.scrollWidth<=e.clientWidth));
+  await p.clock.fastForward(8000);
+  assert.equal(count(),1);
+  handlers["member-inspection"]=member=>({...inspectionReceipt(member,"openai:changed"),permissions:[],attention:[]});
+  await p.click("#inspection-refresh");
+  await report.getByText("openai:changed",{exact:true}).waitFor();
+  assert.doesNotMatch(await report.textContent(),/provider receipt|Read from a service/);
+  assert.equal(count(),2);
+  assert.equal(await p.inputValue("#draft"),"Check this first");
+  assert.ok(await p.isVisible("#quote"));
+  await p.click("#profile-toggle");
+  assert.equal(await report.textContent(),"");
+  await p.click("#profile-toggle");
+  assert.ok(await p.isHidden("#inspection-refresh"));
+  assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])test("Member inspection · switch, late result and retry at "+width,async t=>{
+  const {p,handlers,posts}=await preferenceChat(t,width);
+  const pending=Promise.withResolvers(),started=Promise.withResolvers(),ids=[];
+  handlers["member-inspection"]=member=>{
+    ids.push(member);
+    if(ids.length===1){started.resolve();return pending.promise;}
+    if(ids.length===2)return inspectionReceipt("eng","lab:wrong-person");
+    if(ids.length===3)return {error:"Private response withheld",status:503};
+    return inspectionReceipt(member,"lab:developer");
+  };
+  await p.click("#member-inspection > summary");await started.promise;
+  assert.ok(await p.isDisabled("#inspection-refresh"));
+  await p.click("#reports button");await p.click("#profile-toggle");
+  await p.click("#member-inspection > summary");
+  const status=p.locator("#inspection-status"),report=p.locator("#inspection-report");
+  await status.getByText(/Refresh to retry/).waitFor();
+  assert.equal(await report.textContent(),"");
+  await p.click("#inspection-refresh");
+  await status.getByText(/Refresh to retry/).waitFor();
+  assert.doesNotMatch(await status.textContent(),/Private response/);
+  await p.click("#inspection-refresh");await report.getByText("lab:developer",{exact:true}).waitFor();
+  const reply=p.waitForResponse(r=>r.url().endsWith("member-inspection&member=eng"));
+  pending.resolve(inspectionReceipt("eng","lab:stale"));await reply;
+  await p.clock.fastForward(3800);
+  assert.doesNotMatch(await report.textContent(),/wrong-person|stale/);
+  assert.match(await report.textContent(),/lab:developer/);
+  assert.deepEqual(ids,["eng","dev-1","dev-1","dev-1"]);
+  assert.deepEqual(posts,[]);
+});
+
+test("Member inspection · viewer never offers or loads private profile",async t=>{
+  const {p,open,reads}=await portal(t,{role:"viewer",width:320});
+  await open();await p.click("#branches button");await p.waitForSelector("#person-more");
+  assert.ok(await p.isHidden("#member-inspection"));
+  assert.ok(!reads.includes("member-inspection"));
+});
+
+test("Member inspection · reopening the same profile invalidates a previous read",async t=>{
+  const {p,handlers,posts}=await preferenceChat(t,320);
+  const pending=Promise.withResolvers(),started=Promise.withResolvers();
+  let count=0;
+  handlers["member-inspection"]=member=>{
+    if(++count===1){started.resolve();return pending.promise;}
+    return inspectionReceipt(member,"lab:current");
+  };
+  await p.click("#member-inspection > summary");await started.promise;
+  await p.click("#profile-toggle");await p.click("#profile-toggle");
+  await p.click("#member-inspection > summary");
+  const report=p.locator("#inspection-report");
+  await report.getByText("lab:current",{exact:true}).waitFor();
+  const response=p.waitForResponse(r=>r.url().endsWith("member-inspection&member=eng"));
+  pending.resolve(inspectionReceipt("eng","lab:earlier"));await response;
+  await p.clock.fastForward(3800);
+  assert.match(await report.textContent(),/lab:current/);
+  assert.doesNotMatch(await report.textContent(),/lab:earlier/);
+  assert.equal(count,2);assert.deepEqual(posts,[]);
 });

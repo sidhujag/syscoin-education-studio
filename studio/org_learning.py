@@ -11,7 +11,7 @@ import json
 import re
 from unicodedata import normalize
 
-from . import org_community, org_store as store, org_study_evidence as pins
+from . import org_community, org_developers as developers, org_expenses, org_store as store, org_study_evidence as pins, org_study_expenses
 
 MAX = 2**53-1
 COUNT = 10**9
@@ -48,7 +48,7 @@ _FIELDS = {
                "stop_rule","lead_id","collaborators","start","end","budget_micros","direction","prior_id",
                "artifact","consequential","tools","cases","stop_loss","baseline_ref"},
     "start":{"reviewers"},
-    "observe":{"numerator","denominator","missing","source_ref","cost_micros"},
+    "observe":{"numerator","denominator","missing","source_ref","cost_micros","expense_ref","allocation_micros"},
     "review":{"decision","reason","receipt","evidence_ref"},
     "challenge":{"reason"},
     "resolve":{"reason","reviewers"},
@@ -65,6 +65,8 @@ def installed(db) -> bool:
 def install(db) -> None:
     for stmt in _SCHEMA:
         db.execute(stmt)
+    org_expenses.install(db)
+    org_study_expenses.install(db)
 
 
 def _digest(value):
@@ -132,15 +134,20 @@ def _sample(data):
     return dict(numerator=n,denominator=d,missing=missing)
 
 
+def metrics(kind):
+    return (developers.METRIC,) if kind==developers.KIND else METRICS
+
+
 def _community(db, subject, metric, now):
-    if not org_community.installed(db) or metric not in METRICS:
+    if not org_community.installed(db):
         raise ValueError("Choose a live community project and a supported metric.")
     project=db.execute("""SELECT p.id,p.started,p.kind,p.baseline,b.kind AS prior_kind,b.started AS prior_start
         FROM org_community_projects p LEFT JOIN org_community_projects b ON p.baseline=b.id
         WHERE p.id=? AND p.started<=?""",(subject,now)).fetchone()
     week=org_community.WEEK
-    if (not project or (metric=="onboarding_completion" and project["kind"]!="es-zksys")
-            or now>=project["started"]+week):
+    if (not project or metric not in metrics(project["kind"])
+            or (metric=="onboarding_completion" and project["kind"]!="es-zksys")
+            or now>=project["started"]+org_community._enrollment(project["kind"])):
         raise ValueError("Choose the matching project during initial enrollment.")
     if (project["baseline"] and (project["prior_kind"]!=project["kind"]
             or project["prior_start"]+2*week>project["started"])):
@@ -171,6 +178,8 @@ def _proposal(db, now, actor, data, evidence):
     metric=store.clean(data.get("metric"),64,"metric")
     if not re.fullmatch("[a-z][a-z0-9_]{0,63}",metric):
         raise ValueError("Use a short lowercase metric code.")
+    if metric==developers.METRIC and source!="community":
+        raise ValueError("Developer retention requires signed exercise evidence.")
     subject=store.clean(data.get("subject"),120,"subject")
     direction=data.get("direction","down" if metric=="repeat_questions" else "up")
     if direction not in ("up","down") or (source=="community" and
@@ -190,6 +199,11 @@ def _proposal(db, now, actor, data, evidence):
             raise ValueError("The community source supplies its own windows and comparison.")
         design.update(_community(db,subject,metric,now))
         design["minimum"]=max(design["minimum"],org_community.MIN_PEOPLE)
+        if metric==developers.METRIC:
+            baseline=evidence.get((design["baseline_subject"],metric),{})
+            if baseline.get("status")!="observed" or baseline.get("builds",0)<design["minimum"]:
+                raise store.Conflict("Choose a complete, verified developer control at the declared minimum.")
+            design.update(consequential=True,guide_digest=developers.plan(db,subject)["guide"])
     else:
         baseline=data.get("baseline")
         if not isinstance(baseline,dict) or set(baseline)-{"numerator","denominator","missing","cost_micros","start","end"}:
@@ -208,7 +222,10 @@ def _proposal(db, now, actor, data, evidence):
             raise store.Conflict("A guide trial needs one volunteer and a window of at most 14 days.")
     method=dict(method=store.clean(data.get("method"),1200,"method"),
                 tools=_strings(data.get("tools",[]),100,"tools"),cases=_strings(data.get("cases",[]),200,"cases"))
-    fingerprint=_digest(dict(**method,artifact=design["artifact"]))
+    method_key=dict(**method,artifact=design["artifact"])
+    if metric==developers.METRIC:
+        method_key.update(guide_digest=design["guide_digest"],protocol=developers.RULES)
+    fingerprint=_digest(method_key)
     prior=store.integer(data.get("prior_id",0),0,MAX,"previous study")
     version=1
     if prior:
@@ -218,10 +235,14 @@ def _proposal(db, now, actor, data, evidence):
                 or old["simulated"]!=simulated or previous["source"]!=source):
             raise ValueError("Choose a closed study with the same evidence type and metric.")
         version=old["method_version"]+(fingerprint!=old["method_digest"])
+        if (metric==developers.METRIC and old.get("guide_digest")!=design["guide_digest"]
+                and method["method"]==old["method"] and design["artifact"]==old["artifact"]):
+            raise store.Conflict("An exact repeat needs the original guide. Register a new method for changed text.")
         if fingerprint==old["method_digest"] and previous["decision"]=="adopt":
             origin=_report(db,now,previous,evidence,actor)
-            from . import org_guides
+            from . import org_experiments, org_guides
             if (not origin["shared"] or origin["end"]>design["start"]
+                    or org_experiments._retired(db,now,origin,evidence)
                     or not org_guides.recommendations(db,now,actor)(origin,repeat=True)
                     or old.get("cohort")!=design.get("cohort") or (source=="owner" and old["subject"]!=subject)
                     or (source=="community" and not related(old,design["baseline_subject"]))
@@ -230,6 +251,8 @@ def _proposal(db, now, actor, data, evidence):
                 raise store.Conflict("Use a shared, verified method in a matching later trial.")
             design["adoption"]=dict(id=prior,revision=previous["revision"],receipt=origin["receipt"])
     pins.pin(db,now,actor,design,source,metric,evidence)
+    if metric==developers.METRIC:
+        developers.bind(db,design)
     if source=="community":
         from . import org_exposure
         org_exposure.register(db,design,metric)
@@ -248,6 +271,8 @@ def _proposal(db, now, actor, data, evidence):
                                         design["start"],design["end"],now,now)).lastrowid
     db.execute("""INSERT INTO org_study_history VALUES(?,1,?,?,'propose',1,'','','','','')""",
                (ident,now,actor))
+    if not simulated:
+        org_expenses.bind(db,now,f"study:{ident}","studies",lead)
     return ident
 
 
@@ -282,8 +307,11 @@ def _evidence(db, now, *, new_cohort=False):
 def _aggregate(entry):
     if not entry:
         return dict(numerator=0,denominator=0,missing=0,status="inconclusive")
-    return {k:entry[k] for k in ("numerator","denominator","missing","people","status","withdrawn",
-            "attempts","first_stops","recorded","started_at","ended_at","observed_at") if k in entry}
+    fields=("numerator","denominator","missing","people","status","withdrawn",
+            "attempts","first_stops","recorded","started_at","ended_at","observed_at")
+    if entry["metric"]==developers.METRIC:
+        fields+=("enrolled","builds","reason")
+    return {k:entry[k] for k in fields if k in entry}
 
 
 def measurement_started(sample):
@@ -292,7 +320,7 @@ def measurement_started(sample):
         return False
     # Joining the onboarding project adds a missing outcome until the person
     # starts and reports a stop or completion. It is not itself an attempt.
-    if sample.get("metric")=="onboarding_completion":
+    if sample.get("metric") in ("onboarding_completion",developers.METRIC):
         return bool(sample.get("attempts") or sample["denominator"])
     # A return needs a first contribution. Questions count before a reply.
     return bool(sample.get("initial") or sample["denominator"] or sample["missing"])
@@ -353,12 +381,13 @@ def _measure(db, row, design, evidence, now, *, ancestors=True):
         primary=row["metric"]
         target=design["subject"]
         control=design["baseline_subject"]
-        observations={m:evidence.get((target,m)) for m in METRICS}
-        previous={m:evidence.get((control,m)) for m in METRICS}
+        available=metrics(design["cohort"])
+        observations={m:evidence.get((target,m)) for m in available}
+        previous={m:evidence.get((control,m)) for m in available}
         before=_aggregate(previous[primary])
         after=_aggregate(observations[primary])
         extra["measures"]={m:dict(observed=_aggregate(observations[m]),baseline=_aggregate(previous[m]))
-                           for m in METRICS if m!=primary and observations[m]}
+                           for m in available if m!=primary and observations[m]}
         refs=[e["id"] for e in (*previous.values(),*observations.values()) if e]
         extra["withdrawn"]=any(e.get("withdrawn",0) for e in (before,after))
         extra["community_receipts"]=refs
@@ -381,11 +410,27 @@ def _measure(db, row, design, evidence, now, *, ancestors=True):
         extra["unknown_costs"]=sum(r["cost_micros"] is None for r in samples)
         if samples and not extra["unknown_costs"]:
             spent=known
-        extra.update(reports=len(samples),withdrawn=False)
+        # Older owner studies could choose any metric name. No attestation
+        # under this reserved name can stand in for a signed exercise.
+        extra.update(reports=len(samples),withdrawn=row["metric"]==developers.METRIC)
         refs=_digest(samples)
     complete=all(r["denominator"]>=design["minimum"] and not r["missing"] and
                    (not community or (r["status"]=="observed" and r["people"]>=design["minimum"]))
                    for r in (before,after))
+    # A deliberate community follow-up is useful even if setup failed. Keep
+    # the raw count, but never endorse an onboarding guide on that basis.
+    if community and design["cohort"]=="es-zksys" and primary=="return_7d":
+        if any(not side.get("numerator") or side.get("missing") or side.get("status")!="observed"
+               for side in (previous.get("onboarding_completion") or {},observations.get("onboarding_completion") or {})):
+            complete=False
+            extra["inconclusive_reason"]="No complete setup evidence with successful participants in both groups. Community follow-ups alone cannot validate a guide."
+    if community and primary==developers.METRIC:
+        sides=(previous[primary],observations[primary])
+        if (design.get("protocol")!=developers.RULES or any(side and side.get("archived") for side in sides)
+                or (observations[primary] and observations[primary]["guide_digest"]!=design.get("guide_digest"))):
+            extra["withdrawn"]=True
+        if not complete:
+            extra["inconclusive_reason"]=after.get("reason") or before.get("reason") or "The minimum number of distinct builders was not met."
     difference=after["numerator"]*before["denominator"]-before["numerator"]*after["denominator"]
     scale=before["denominator"]*after["denominator"]
     gain=difference if design["direction"]=="up" else -difference
@@ -397,6 +442,11 @@ def _measure(db, row, design, evidence, now, *, ancestors=True):
         baseline_cost_per_success_micros=_per_success(before,design.get("baseline_cost_micros"),design["direction"]),
         change_pp=change,complete=complete,meets_threshold=reaches(design["threshold"],gain) if complete else None,
         regression=bool(design["stop_loss"] and reaches(design["stop_loss"],-gain)),**extra)
+    if community and primary==developers.METRIC and complete:
+        # Raising the return rate by losing first-time builders is not a win.
+        if (after["builds"]<before["builds"] or
+                after["builds"]*before["enrolled"] < before["builds"]*after["enrolled"]):
+            result.update(meets_threshold=False, completion_regressed=True)
     if (not pins.current(db,now,row,design,evidence)
             or (ancestors and not _sources_current(db,now,row,design,evidence))):
         result["withdrawn"]=True
@@ -404,7 +454,20 @@ def _measure(db, row, design, evidence, now, *, ancestors=True):
             and row["decision"]!="stop" and row["status"]!="withdrawn"):
         from . import org_exposure
         result["exposure"]=org_exposure.summary(db,row,design,now)
-    result["digest"]=_digest([row["id"],row["started"],row["design"],row["source"],row["metric"],refs,result])
+    # A cumulative settlement can change after the signed sample. Show
+    # current costs everywhere, but only a declared budget makes the new
+    # amount a condition of the original evidence and votes.
+    signed=result
+    delta,unsettled=org_study_expenses.adjustment(db,row["id"])
+    if delta or unsettled:
+        known+=delta
+        final=None if unsettled or spent is None else known
+        result=dict(result,spend_micros=final,known_spend_micros=known,
+                    cost_per_success_micros=_per_success(after,final,design["direction"]),
+                    unsettled_usage=unsettled)
+        if design["budget_micros"] is not None:
+            signed=result
+    result["digest"]=_digest([row["id"],row["started"],row["design"],row["source"],row["metric"],refs,signed])
     return result
 
 
@@ -414,6 +477,9 @@ def _transition(row, now, design, result):
     if state=="withdrawn":
         return
     unsupported=state=="kept" and design["consequential"] and not (design.get("work_pin") or design["artifact"]=="activity")
+    if row["receipt"] and result.get("unsettled_usage") and design["budget_micros"] is not None:
+        return dict(status="withdrawn",reason="A linked usage charge is no longer settled.",
+                    decision="withdrawn",shared=0,lesson="",contested=0,receipt="")
     if unsupported or result["withdrawn"] or (row["receipt"] and (row["receipt"]!=result["digest"]
                                or (row["source"]=="owner" and not design.get("control_pin")))):
         return dict(status="withdrawn",reason="A source, control, deliverable or adopted method changed.",
@@ -421,7 +487,7 @@ def _transition(row, now, design, result):
     if state not in ("proposed","running"):
         return
     if state=="proposed":
-        cutoff=row["start"]+org_community.WEEK if row["source"]=="community" else row["end"]
+        cutoff=row["start"]+org_community._enrollment(design["cohort"]) if row["source"]=="community" else row["end"]
         if now>=cutoff:
             return dict(status="inconclusive",reason="The proposal missed the enrollment window.")
         return
@@ -431,12 +497,15 @@ def _transition(row, now, design, result):
         return dict(status="stopped",reason="The prespecified regression limit was reached.",decision="stop")
     if now<row["end"]:
         return
+    if result.get("unsettled_usage") and design["budget_micros"] is not None:
+        return dict(status="inconclusive",reason="A linked usage charge is no longer settled.")
     if not row["predeclared"]:
         return dict(status="inconclusive",reason="Measurement began before registration. Use the counts descriptively.")
     if row["source"]=="owner" and not design.get("control_pin"):
         return dict(status="inconclusive",reason="No confirmed comparison. Use this owner report as a future control.")
     if not result["complete"]:
-        return dict(status="inconclusive",reason="The control or trial is missing outcomes or below the minimum.")
+        return dict(status="inconclusive",reason=result.get("inconclusive_reason") or
+                    "The control or trial is missing outcomes or below the minimum.")
     reason="The comparison needs independent review."
     if _awaiting_cost(row,design,result):
         reason="Record the final study cost to check the budget before independent review."
@@ -505,7 +574,8 @@ def _report(db, now, row, evidence, actor, *, ancestors=True):
         result["waiting_for"]="owner_final_cost"
     if status=="withdrawn" or (row["source"]=="community" and row["decision"]=="stop"):
         # Do not keep sampling participants after a stop or expose a stale verdict.
-        result.pop("exposure",None)
+        for field in ("exposure","completion_regressed","inconclusive_reason"):
+            result.pop(field,None)
         result.update(observed=_aggregate(None),baseline=_aggregate(None),measures={},community_receipts=[],
                       meets_threshold=None,change_pp=None,complete=False,regression=False,
                       cost_per_success_micros=None,baseline_cost_per_success_micros=None)
@@ -540,6 +610,8 @@ def _report(db, now, row, evidence, actor, *, ancestors=True):
     if reuse:
         use=("withdrawn" if result["withdrawn"] else "planned" if not row["started"] else
              "observed" if result["observed"].get("denominator") else "registered")
+    if row["metric"]==developers.METRIC and "protocol" in design and not result["withdrawn"] and row["decision"]!="stop":
+        result["developer"]=developers.panel(db,row["id"],{**design,**result},now)
     return {**design,**fields,**result,"lead_id":row["lead"],"proposer_id":row["author"],
             "baseline_source":baseline,"artifact_verified":artifact,"method_use":use,"reused_from":reuse,
             "predeclared":bool(row["predeclared"]) if row["predeclared"] is not None else None,
@@ -655,9 +727,12 @@ def view(db, now: int, actor: str="owner", *, limit: int=100) -> list[dict]:
         ORDER BY status IN ('proposed','running','review') DESC,updated DESC,id DESC LIMIT ?""",
         (store.integer(limit,1,500,"study count"),)) if visible(report:=_report(db,now,row,evidence,actor))]
     if actor=="owner":
+        from . import org_experiments
         for report in reports:
             if panel:=comparison(db,now,report,actor,evidence=evidence):
                 report["comparison"]=panel
+            if "developer" in report and org_experiments._retired(db,now,report,evidence):
+                report["developer"]["retired"]=True
     return reports
 
 
@@ -667,12 +742,12 @@ def lessons(db, now: int, *, limit: int=8, actor="coordinator") -> list[dict]:
     if not installed(db):
         return []
     evidence=_evidence(db,now)
-    from . import org_guides
+    from . import org_experiments, org_guides
     eligible=org_guides.recommendations(db,now,actor)
     result=[]
     for row in db.execute("SELECT * FROM org_studies WHERE shared=1 ORDER BY updated DESC,id DESC"):
         report=_report(db,now,row,evidence,"coordinator")
-        if report["shared"] and eligible(report):
+        if report["shared"] and eligible(report) and not org_experiments._retired(db,now,report,evidence):
             result.append({k:report[k] for k in ("id","subject","source","metric","method","method_version",
                  "baseline","observed","threshold","decision","lesson","reason","receipt","artifact","end")})
             if report.get("deployment"):
@@ -682,10 +757,13 @@ def lessons(db, now: int, *, limit: int=8, actor="coordinator") -> list[dict]:
     return result
 
 
-def summary(db, now: int, *, on_started=None) -> dict:
+def summary(db, now: int, *, on_started=None, bills=None) -> dict:
     """Do not pool heterogeneous denominators, unconfirmed dollars or private simulations."""
     counts={}
     verified=unknown=exercises=known=0
+    if bills is None:
+        bills=org_study_expenses.rollup(db)
+    billed,unresolved=org_study_expenses.exposure(bills)
     if installed(db):
         evidence=_evidence(db,now)
         for row in db.execute("SELECT * FROM org_studies"):
@@ -696,10 +774,10 @@ def summary(db, now: int, *, on_started=None) -> dict:
             counts[report["status"]]=counts.get(report["status"],0)+1
             verified+=int(report["verified"])
             if row["started"] is not None:
-                unknown+=int(report["spend_micros"] is None)
-                known+=report["known_spend_micros"]
+                unknown+=int(row["id"] in unresolved if row["id"] in billed else report["spend_micros"] is None)
                 if on_started is not None:
                     on_started(report)
+    known=sum(price for _,price,_,_ in bills if price is not None)
     return dict(counts=counts,verified=verified,simulations=exercises,unknown_costs=unknown,
                 known_spend_micros=known,spend_micros=None if unknown else known)
 
@@ -721,6 +799,8 @@ def _assign(db, actor, report, data):
         raise store.Conflict("Aster must assign two independent reviewers.")
     involved={report["lead_id"],report["proposer_id"],report.get("guide_author"),
               report.get("deployment_author"),*report["collaborators"]}
+    if report["metric"]==developers.METRIC:
+        involved.update(("coordinator",*report.get("guide_team",())))
     for reviewer in reviewers:
         _member(db,reviewer)
         if reviewer in involved:
@@ -745,6 +825,8 @@ def _start(db, now, actor, row, report, data, evidence):
         raise store.Conflict("This cohort already has a study of that measure.")
     sample=evidence.get((report["subject"],row["metric"])) if row["source"]=="community" else None
     prior=measurement_started(sample)
+    if row["metric"]==developers.METRIC and (prior or now>=row["start"]+store.DAY):
+        raise store.Conflict("Register the developer comparison before enrollment closes.")
     reference="method:"+report["method_digest"] if report["reused_from"] else ""
     if reference and prior:
         raise store.Conflict("Register a repeated method before the first observation.")
@@ -766,8 +848,10 @@ def _final_cost(db, now, actor, row, report, data, evidence):
                                        *(r["evidence_ref"] for r in report["reviewers"]))}:
         raise store.Conflict("Use a separate reference for the final cost.")
     # The same bill must not be counted again for other measures on this cohort.
+    fingerprint=_digest([row["scope"],_key(ref)])
+    amount=org_study_expenses.record(db,row,data,fingerprint,ref,amount)
     saved=db.execute("""INSERT INTO org_study_costs VALUES(?,?,?,?,?) ON CONFLICT DO NOTHING""",
-                     (row["id"],ref,_digest([row["scope"],_key(ref)]),amount,now))
+                     (row["id"],ref,fingerprint,amount,now))
     if not saved.rowcount:
         raise store.Conflict("That study cost is already recorded.")
     if amount>report["budget_micros"]:
@@ -794,7 +878,7 @@ def _observe(db, now, actor, row, report, data, evidence):
     if _key(ref)==_key(report["baseline_ref"]):
         raise store.Conflict("The comparison cannot also be a trial observation.")
     fingerprint=_digest([row["scope"],row["metric"],_key(ref)])
-    cost=_amount(data.get("cost_micros"))
+    cost=org_study_expenses.record(db,row,data,fingerprint,ref,_amount(data.get("cost_micros")))
     if (report["known_spend_micros"]+(cost or 0)>MAX or
             sum(sample[k]+report["observed"][k] for k in ("denominator","missing"))>COUNT):
         raise ValueError("The study total is too large.")
@@ -836,7 +920,7 @@ def _review(db, now, actor, row, report, data):
 
 
 def _decide(db, now, actor, row, report, data):
-    if not _can_manage(db,actor,row):
+    if not _can_manage(db,actor,row) or (row["metric"]==developers.METRIC and actor!="coordinator"):
         raise PermissionError()
     choice=data.get("decision")
     if not isinstance(choice,str) or choice not in _DECISIONS:

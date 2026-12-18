@@ -37,7 +37,7 @@ def _study(report,db=None):
         from . import org_study_evidence
         item["evidence_verified"]=report["artifact_verified"]
         item.update(org_study_evidence.owner_details(db,report))
-    for field in ("exposure","comparison"):
+    for field in ("exposure","comparison","developer","completion_regressed"):
         if field in report:
             item[field]=report[field]
     return item
@@ -57,9 +57,16 @@ def _drafts(db):
         if policy:
             yield (dict(action="draft_pr",target=name,label=f"{name} · {repo['base'][:12]}",
                         minimum_micros=0),[repo["registration"],policy])
+            from . import cloud_revision
+            if revision:=cloud_revision.mandate(name,repo["base"],repo["registration"]):
+                label=f"{name} · {repo['base']} · {revision['author']} · one update per failed draft"
+                yield (dict(action="draft_pr",target=revision["target"],label=label,minimum_micros=0),
+                       revision["target"])
 
 
 def _accounts(db,now):
+    from . import org_distribution
+    yield from org_distribution.targets(db,now)
     for provider in org_public.PROVIDERS:
         a=org_public.account(db,provider)
         if (not a or a["state"] not in ("pending","ready") or a["issue"] or a["retry_at"]>now
@@ -182,6 +189,12 @@ def suspend(db,now,action,key,revision):
 
 def _apply(db,now,data):
     action=data.get("action")
+    if action=="study_price":
+        from . import org_study_expenses
+        return org_study_expenses.confirm(db,now,data)
+    if action=="cost_receipt":
+        from . import org_cost_sources
+        return org_cost_sources.confirm(db,now,data)
     if action=="service_review":
         from . import org_service_receipts
         return org_service_receipts.record(db,now,data)
@@ -218,10 +231,13 @@ def decide(db,now,data):
 
 def view(db,now):
     """Always read current state, including after a retry of an older decision."""
-    from . import org_correspondence, org_outcome_costs, org_service_receipts
+    from . import org_correspondence, org_cost_sources, org_outcome_costs, org_service_receipts
     board=_scope(db,now)
-    studies,costs=org_outcome_costs.snapshot(db,now,members=True)
+    objectives=[]
+    receipts=org_cost_sources.ReceiptWindow()
+    studies,costs=org_outcome_costs.snapshot(db,now,members=True,objectives=objectives,receipts=receipts)
     return dict(now=now,**board,actions=list(org_grants.ACTIONS),costs=costs,
+                objectives=objectives,**receipts.view(),
                 progress=org_outcome_costs.progress(db,now,studies),
                 mail=org_correspondence.view(db,now),service_reviews=org_service_receipts.reviews(db),
                 studies=[_study(s,db) for s in org_learning.view(db,now)],

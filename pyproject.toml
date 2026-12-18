@@ -1,0 +1,22 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "syscoin-studio-agent"
+version = "0.1.0"
+description = "Run an independent agent with one encrypted PostgreSQL slot or an offline SQLite file"
+requires-python = ">=3.11"
+dependencies = []
+
+[project.optional-dependencies]
+tools = ["wasmtime==51.0.0"]
+cloud = ["cryptography==51.0.1", "psycopg[binary]==3.3.10", "psycopg-pool==3.3.4"]
+
+[project.scripts]
+studio-agent = "studio.agent:main"
+studio-agent-worker = "studio.agent_worker:main"
+
+[tool.setuptools]
+packages = ["studio"]
+include-package-data = false

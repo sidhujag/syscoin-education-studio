@@ -113,11 +113,12 @@ def configure(db,now,provider,revision,data):
             raise ValueError("Name the human custodian without contact details.")
         # One explicit ceiling for the entire bounded operation including identity.
         fee = store.integer(data["fee"], 385000 if provider=="x" else 0, 100000000, "per-operation ceiling in USD micros")
+        retry=previous["retry_at"] if previous and previous["account_id"]==data["account_id"] else 0
         db.execute("""INSERT OR REPLACE INTO org_public_accounts(provider,revision,account_id,handle,
-            subreddit,member_id,custodian,purpose,writable,fee,state,connected,next_at,cursor)
-            VALUES(?,?,?,?,?,?,?,?,?,?,'pending',?,?,?)""",
+            subreddit,member_id,custodian,purpose,writable,fee,state,connected,next_at,cursor,retry_at)
+            VALUES(?,?,?,?,?,?,?,?,?,?,'pending',?,?,?,?)""",
             (provider,revision,data["account_id"],data["handle"],data["subreddit"],data["member_id"],
-             custodian,data["purpose"],data["writable"],fee,now,now,now))
+             custodian,data["purpose"],data["writable"],fee,now,now,now,retry))
     db.execute("""UPDATE org_public_posts SET state='held',issue='Connection changed. Review a new draft.'
         WHERE provider=? AND state IN ('review','queued','checking','handoff')""",(provider,))
     # Keep the uncertain write. A queued lookup cannot follow a changed destination.
@@ -178,6 +179,52 @@ def _status(db,row):
     return item
 
 
+def _reserved_sample(db,now,a,job):
+    from . import org_grants
+    # A cooldown can interrupt preflight after the last available read
+    # was reserved. The continuation still has to pass the worker checks.
+    row=db.execute("""SELECT claim FROM org_public_attempts
+        WHERE job=? AND operation='sample' AND ended IS NULL AND status='waiting'
+        AND provider=? AND revision=? AND account_id=? AND epoch=?""",
+        (job,a["provider"],a["revision"],a["account_id"],store.settings(db)["epoch"])).fetchone()
+    return bool(row and _actor(db,a["member_id"]) and org_grants.current(db,now,row["claim"]))
+
+
+def _measurement(db,now,item):
+    """Separate provider acceptance from the two planned public observations."""
+    if item["state"]!="sent":
+        return
+    count,empty=db.execute("""SELECT count(*),count(*) FILTER (WHERE counters='{}')
+        FROM org_public_samples WHERE post=?""",(item["id"],)).fetchone()
+    due=item["next_at"]
+    if count>=2:
+        state="missing" if empty else "complete"
+        note="Both reads finished." if empty else "Both observations recorded."
+    elif due is None:
+        reading=db.execute("""SELECT 1 FROM org_public_attempts
+            WHERE job=? AND operation='sample' AND ended IS NULL""",(item["id"],)).fetchone()
+        state="reading" if reading else "missing"
+        note="Checking the published post." if reading else "Observation missing. No more reads scheduled."
+    else:
+        a=account(db,item["provider"])
+        if (not a or a["account_id"]!=item["account_id"] or a["subreddit"].lower()!=item["subreddit"]
+                or a["state"]!="ready"):
+            state="blocked"
+            note="Observation missing. Check the original project account."
+        elif not grant(db,now,a,"social_read") and not _reserved_sample(db,now,a,item["id"]):
+            state="blocked"
+            note="Observation missing. Check read permission and remaining budget."
+        else:
+            due=max(due,a["retry_at"])
+            state="retry" if item["issue"] else "scheduled"
+            sample="Follow-up" if count else "First"
+            note=(sample+" observation missing. A read-only retry is scheduled." if state=="retry"
+                  else sample+" observation pending.")
+    if empty:
+        note+=" At least one verified read returned no counters."
+    item["measurement"]=dict(state=state,recorded=count-empty,missing=max(0,2-count+empty),next_at=due,note=note)
+
+
 def offer(db,who,context,schema,now):
     if not _eligible(db,who,context):
         return ""
@@ -206,12 +253,15 @@ def offer(db,who,context,schema,now):
             else:
                 r["media"]=proof["media"]
     recent=[_status(db,r) for r in db.execute("""SELECT id,revision,provider,state,url,prior,issue,stage,
+            account_id,subreddit,next_at,
             (SELECT counters FROM org_public_samples WHERE post=p.id ORDER BY at DESC LIMIT 1) AS observed
         FROM org_public_posts p WHERE author=? OR reviewer=? OR ?='coordinator' ORDER BY id DESC LIMIT 6""",
         (actor,actor,actor))]
     if recent:
         for item in recent:
-            del item["revision"]
+            _measurement(db,now,item)
+            for key in ("revision","account_id","subreddit","next_at"):
+                del item[key]
         context["public_results"]=recent
     guidance=support.offer(db,who,context,schema,now)
     if not available and not reviews:
@@ -571,6 +621,9 @@ def outcomes(db,now,a):
 
 def view(db,now,*,focus=None):
     result=dict(accounts=[],posts=[],questions=[])
+    from . import org_distribution
+    if channels:=org_distribution.view(db):
+        result["channels"]=channels
     result["operators"]=[r[0] for r in db.execute(
         "SELECT id FROM org_members WHERE id!='coordinator' AND "+cases.LEADS+" ORDER BY id")]
     if not installed(db):
@@ -580,11 +633,13 @@ def view(db,now,*,focus=None):
         a["outcomes"]=outcomes(db,now,a)
         result["accounts"].append(a)
     for row in db.execute("""SELECT id,provider,account_id,subreddit,revision,author,reviewer,stage,title,text,
-            prior,digest,state,created,reviewed,remote,url,sent,issue,candidate
+            prior,digest,state,created,reviewed,remote,url,sent,issue,candidate,next_at
             FROM org_public_posts ORDER BY state IN ('unknown','handoff') DESC,id DESC LIMIT 16"""):
         samples=[dict(at=s[0],counters=json.loads(s[1])) for s in db.execute(
             "SELECT at,counters FROM org_public_samples WHERE post=? ORDER BY at DESC LIMIT 2",(row["id"],))]
         item=dict(_status(db,row),samples=samples)
+        _measurement(db,now,item)
+        del item["next_at"]
         if m:=media.get(db,row["id"]):
             p=db.execute("SELECT * FROM org_public_posts WHERE id=?",(row["id"],)).fetchone()
             item["media"]=media.describe(db,now,p,m)

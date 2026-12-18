@@ -1,0 +1,214 @@
+"""Stateless model adapters. No discovery requests, session handles, tools with side effects or retries."""
+
+from collections import Counter
+from contextlib import closing
+from http.client import HTTPConnection, HTTPSConnection
+import json
+import math
+import re
+from time import monotonic
+
+from . import model
+
+
+LOCAL = ("local:extractive", "bm25:passages")
+EFFORTS = ("low", "medium", "high", "xhigh")
+_WORD = re.compile(r"[\w]+(?:[.-]\w+)*", re.UNICODE)
+
+
+def _words(line):
+    return _WORD.findall(line.casefold())
+
+
+def _rank(route, prompt, effort):
+    """A query on line one, material to rank on subsequent lines. Keep evidence verbatim."""
+    query, _, material = prompt.strip().partition("\n")
+    material = material.strip() or query
+    # A tool's serialized list is one observation. Ranking sentences inside
+    # its strings can produce incomplete JSON even when the tool succeeded.
+    if material.startswith("[") and material.endswith("]") and "\n" not in material:
+        try:
+            items = json.loads(material)
+        except (ValueError, RecursionError):
+            pass
+        else:
+            if isinstance(items, list) and all(isinstance(item, str) for item in items):
+                return material, (len(_words(prompt)), len(_words(material)))
+    paragraphs = route == "bm25:passages"
+    lines = [s.strip() for s in re.split(r"\n+" if paragraphs else r"\n+|(?<=[.!?])\s+(?=[A-Z])", material)
+             if s.strip()]
+    vectors = [Counter(_words(s)) for s in lines]
+    df = Counter(word for vector in vectors for word in vector)
+    n = len(vectors)
+    mean = max(1, sum(map(Counter.total, vectors)) / n)
+    question = Counter(_words(query))
+    if paragraphs:
+        # Okapi BM25, k1=1.2, b=0.75. Longer passages get a smaller term-frequency bonus.
+        def score(v):
+            length = 1.2 * (0.25 + 0.75 * v.total() / mean)
+            return sum(math.log1p((n - df[w] + 0.5)/(df[w] + 0.5)) * 2.2*v[w]/(v[w]+length)
+                       for w in v.keys() & question.keys())
+    else:
+        weights = {w: (1 + math.log((n+1)/(count+1)))**2 for w, count in df.items()}
+        # Cosine similarity to the query. The query's norm is constant across sentences.
+        def score(v):
+            return (sum(count * question[w] * weights[w] for w, count in v.items()) /
+                    math.sqrt(sum(count**2 * weights[w] for w, count in v.items()) or 1))
+    scores = [score(v) for v in vectors]
+    ranked = sorted(range(n), key=scores.__getitem__, reverse=True)
+    keep = [i for i in ranked if scores[i]] or ranked
+    # Offer an actual breadth choice without inventing chain-of-thought tokens.
+    selected = sorted(keep[:{"low": 1, "medium": 2, "high": 4}[effort]])
+    text = "\n".join(lines[i] for i in selected)
+    return text, (len(_words(prompt)), len(_words(text)))
+
+
+def capabilities(route):
+    """Capabilities implemented here, narrowed further by the owner's explicit grant."""
+    if not isinstance(route, str):
+        raise ValueError("Specify provider:model.")
+    provider, _, name = route.partition(":")
+    if not model._MODEL_NAME.fullmatch(name):
+        raise ValueError("Specify provider:model.")
+    if route in LOCAL:
+        efforts = EFFORTS[:3]
+    elif provider == "llama":
+        efforts = ("low",)
+    elif provider == "openai":
+        efforts = EFFORTS
+    elif provider == "anthropic":
+        from .cloud_anthropic import _MODELS
+        efforts = _MODELS.get(name)
+    else:
+        efforts = None
+    if not efforts:
+        raise ValueError("No compatible model adapter.")
+    return dict(route=route, provider=provider, model=name, efforts=list(efforts),
+                modalities=["text"], external=route not in LOCAL, structured=route not in LOCAL,
+                tools=[] if route in LOCAL else ["propose_tool"], delegate=route not in LOCAL)
+
+
+def _json(value):
+    return json.dumps(value, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+
+
+def _issue(reason, counts=None):
+    raise model.StepError(reason, usage=model._usage(counts), uncertain=not model._usage(counts))
+
+
+def generated(*, provider, name, key, port, instructions, prompt, effort, limit, timeout, schema=None):
+    """One Messages or llama.cpp request. Both accept the same portable JSON contract."""
+    from . import cloud_provider as errors
+    # Studio's full work schema can exceed a provider's compiled grammar limits.
+    # Ask for one object, then validate it locally against exactly the offered schema.
+    if schema:
+        instructions += ("\nReturn only one JSON object matching this schema. Omit no required fields, "
+                         "include no markdown or reasoning.\n" + _json(schema))
+    headers = {"Content-Type": "application/json"}
+    messages = [dict(role="user", content=prompt)]
+    data = dict(model=name, messages=messages, max_tokens=limit, stream=False)
+    if provider == "anthropic":
+        from . import cloud_anthropic as claude
+        if (not key or effort not in claude._MODELS.get(name, ())):
+            raise model.StepError(errors._CONFIG, unspent=True)
+        headers.update({"anthropic-version": claude._VERSION, "Authorization": "Bearer "+key})
+        data.update(output_config=dict(effort=effort))
+        if instructions:
+            data.update(system=instructions)
+        path = claude._PATH
+    elif provider == "llama" and effort == "low" and not key and type(port) is int and 1 <= port <= 65535:
+        if instructions:
+            messages.insert(0, dict(role="system", content=instructions))
+        if schema:
+            data["response_format"] = {"type": "json_object"}
+            # Constrain compact decisions, including an optional authored
+            # implementation. Keep the large hosted schema in JSON mode.
+            properties = schema.get("properties", {})
+            authoring = "author" in properties.get("action", {}).get("enum", ())
+            if (schema.get("type") == "object" and 0 < len(properties) <= 8
+                    and (authoring or all(field.get("type") in ("string", "integer", "boolean")
+                                         for field in properties.values()))
+                    and len(_json(schema).encode()) <= 4096):
+                data["response_format"]["schema"] = schema
+        path = "/v1/chat/completions"
+    else:
+        raise model.StepError(errors._CONFIG, unspent=True)
+    raw = _json(data).encode()
+    if len(raw) > model.MAX_REQUEST_BYTES or key and key.encode() in raw:
+        raise model.StepError(errors._SIZE, unspent=True)
+    deadline = monotonic() + timeout
+    # Fixed endpoints. Never follow redirects, environment proxies or model-provided URLs.
+    client = (HTTPSConnection(claude._HOST, timeout=timeout) if provider == "anthropic"
+              else HTTPConnection("127.0.0.1", port, timeout=timeout))
+    with closing(client):
+        client.set_debuglevel(0)
+        client.request("POST", path, body=raw, headers=headers)
+        with client.getresponse() as response:
+            status = response.status
+            raw = response.read(model.MAX_RESPONSE_BYTES+1)
+    if len(raw) > model.MAX_RESPONSE_BYTES:
+        _issue(errors._LARGE)
+    try:
+        doc = json.loads(raw.decode(), object_pairs_hook=errors._unique)
+        if not isinstance(doc, dict):
+            raise ValueError
+    except (ValueError, RecursionError):
+        _issue(errors._REPLY)
+    usage = doc.get("usage")
+    if provider == "anthropic":
+        counts = claude._usage(usage)
+    else:
+        counts = (dict(input_tokens=usage.get("prompt_tokens"), output_tokens=usage.get("completion_tokens"))
+                  if isinstance(usage, dict) else None)
+    if status != 200 or doc.get("error") is not None:
+        _issue(errors._SERVICE, counts)
+    if monotonic() > deadline:
+        _issue(errors._TIMEOUT, counts)
+    if not model._usage(counts):
+        _issue(errors._USAGE)
+    if counts["output_tokens"] > limit:
+        _issue(errors._LIMIT, counts)
+    try:
+        if doc.get("model") != name:
+            raise ValueError
+        if provider == "anthropic":
+            text = claude._answer(doc, name)
+        else:
+            choice, = doc["choices"]
+            msg = choice["message"]
+            if (choice["finish_reason"] != "stop" or msg["role"] != "assistant"
+                    or msg.get("tool_calls") or msg.get("refusal")):
+                raise ValueError
+            text = msg["content"]
+        if (not isinstance(text, str) or not text.strip() or key and key in text or
+                "<think>" in text.casefold() or "</think>" in text.casefold()):
+            raise ValueError
+        text.encode()
+    except (KeyError, TypeError, ValueError, RecursionError):
+        _issue(errors._REPLY, counts)
+    return text, counts
+
+
+def complete(route, prompt, *, effort, key="", port=0, limit=1024, instructions="", schema=None):
+    if route in LOCAL:
+        return _rank(route, prompt, effort)
+    provider, _, name = route.partition(":")
+    if provider == "openai":
+        # Same stateless Responses implementation and usage/error validation as Studio.
+        from .cloud_provider import Provider
+        payload = dict(model=name, store=False, input=prompt, max_output_tokens=limit,
+                       reasoning=dict(effort=effort))
+        if instructions:
+            payload["instructions"] = instructions
+        if schema:
+            payload["text"] = {"format": dict(type="json_schema", name="next_step", schema=schema, strict=True)}
+        raw = _json(payload).encode()
+        if not key or key.encode() in raw or len(raw) > model.MAX_REQUEST_BYTES:
+            raise model.StepError("Check the approved model settings.", unspent=True)
+        result, counts = Provider(lambda: key)._send(payload, raw, schema, limit, 90, lambda: True,
+                                                    plain=schema is None)
+        return (_json(result) if schema else result), counts
+    text, counts = generated(provider=provider, name=name, key=key, port=port,
+                             instructions=instructions, prompt=prompt, effort=effort, limit=limit,
+                             timeout=90, schema=schema)
+    return text, model._usage(counts)

@@ -439,6 +439,8 @@ def admit(db, who, key, now, context, choice):
         VALUES(?,?,?,?,?,?,?,?,?,'queued',?,?,?,?,?,?)""",
         (actor,key,ctl["epoch"],plan["revision"],now,action,purpose,program,digest,
          int(fresh),seed,inputs,benchmark,replica,commit)).lastrowid
+    from . import org_expenses
+    org_expenses.bind(db,now,f"compute:{ident}","compute",actor,parent_ref=f"turn:{key}")
     if prior and _available(db,prior):
         _reuse(db,ident,actor,now,prior)
         return Receipt("reused",f"Job #{ident} reused execution #{prior['id']}. No new run started.",ident)

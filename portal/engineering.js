@@ -135,6 +135,7 @@ export function engineeringPanel({api,access,change,notice}){
         if(pr.prior)details.append(node("p","","Revision of #"+pr.prior));
         if(!pr.unconfirmed&&pr.ci){
           box.append(node("p","","Required checks · "+[pr.ci,...pr.failed].join(" · ")));
+          if(pr.ci_note)box.append(node("p","",pr.ci_note));
           if(pr.merge)details.append(node("p","pin","Merge "+pr.merge));
           if(pr.tag)details.append(node("p","pin","Included in "+pr.tag+" · "+pr.release));
           if(pr.deployment)details.append(node("p","","Deployment #"+pr.deployment+" · "+pr.environment));

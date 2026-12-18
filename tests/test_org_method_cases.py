@@ -43,7 +43,17 @@ class Methods(TestCase):
                 "verify":q.CRITERION.replace("Amber",subject),**changes}
 
     def send(self,method=BASE,subject="Amber",**changes):
-        return self.f.launch(self.db,choice=self.task(method,subject,**changes))
+        # In production these assignments are separate decisions. Keep failed
+        # synthetic launches from occupying the next case's assignment slot.
+        self.db.execute("SAVEPOINT method_fixture")
+        try:
+            return self.f.launch(self.db,choice=self.task(method,subject,**changes),
+                assignment=dict(required=["Red","Blue","Green",subject],criterion=q.CRITERION.replace("Amber",subject)))
+        except ValueError:
+            self.db.execute("ROLLBACK TO method_fixture")
+            raise
+        finally:
+            self.db.execute("RELEASE method_fixture")
 
     def answer(self,job,label="success",subject="Amber",*,revise=False):
         text=q.REPORT.replace("Amber",subject)

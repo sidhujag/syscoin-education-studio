@@ -5,6 +5,7 @@ a separate decision against each direct report's current evidence. A missed
 review never counts as a negative review of the person waiting for feedback.
 """
 from hashlib import sha256
+import time
 
 from . import org_brain as brain, org_growth, org_store as store
 
@@ -12,7 +13,9 @@ INTERVAL=2*store.DAY
 BATCH=6
 
 
-def install(db):
+def install(db,now=None):
+    from . import org_signoffs
+    org_signoffs.upgrade(db,int(time.time()) if now is None else now)
     for ddl in (
         """CREATE TABLE IF NOT EXISTS org_review_cycles(
            manager TEXT PRIMARY KEY, due INTEGER NOT NULL, escalated INTEGER NOT NULL DEFAULT 0,
@@ -61,8 +64,15 @@ def level(db,actor):
 
 
 def _reassess(db,actor):
-    return [dict(row) for row in db.execute(f"""SELECT id,level,at FROM org_advances
-        WHERE actor=? AND NOT {supported(db)} ORDER BY level""",(actor,))]
+    pending = []
+    for row in db.execute(f"""SELECT id,level,at,milestone FROM org_advances
+            WHERE actor=? AND NOT {supported(db)} ORDER BY level""",(actor,)):
+        item = dict(row)
+        if db.execute("""SELECT 1 FROM org_milestones WHERE id=? AND kind IN ('accepted','review')""",
+                      (row["milestone"],)).fetchone():
+            item["reason"] = "Project signoff unconfirmed. Seek an explicit submission and independent review."
+        pending.append(item)
+    return pending
 
 
 def _proof(db,actor,now=None,proof=None):
@@ -84,7 +94,10 @@ def _proof(db,actor,now=None,proof=None):
         return item["id"]
 
 
-def _advance(db,who,reviewer,now,proof,reason):
+def _advance(db,who,reviewer,now,proof,reason,*,commissioned=False):
+    # An absent milestone from a failed lookup must never commission an expert.
+    if proof is None and not commissioned:
+        return False
     who=store.member(db,who["id"],active=False)
     if (not who["active"] or reviewer!=(who["parent_id"] or "owner") or who["id"]==reviewer
             or who["reading_project"] is not None):
@@ -96,7 +109,7 @@ def _advance(db,who,reviewer,now,proof,reason):
         if held:=_reassess(db,who["id"]):
             # A new independent milestone restores one unsupported award. Preserve
             # its original receipt without counting the replacement as a second raise.
-            install(db)
+            install(db,now)
             prior=held[0]["id"]
             db.execute("""INSERT INTO org_advance_history(milestone,advance_id,reviewer,at,reason)
                 SELECT milestone,id,reviewer,at,reason FROM org_advances WHERE id=?""",(prior,))
@@ -114,7 +127,7 @@ def _advance(db,who,reviewer,now,proof,reason):
 
 
 def expert(db,manager,hire,now,reason):
-    if not _advance(db,store.member(db,hire),manager,now,None,reason):
+    if not _advance(db,store.member(db,hire),manager,now,None,reason,commissioned=True):
         raise ValueError("Choose an eligible specialist.")
 
 
@@ -157,6 +170,9 @@ def _evidence(db,actor,now=None):
     if proof:
         data["proof"]=dict(db.execute("SELECT kind,created_at,work_id,title FROM org_milestones WHERE id=?",
                                       (proof,)).fetchone())
+        if data["proof"]["kind"] in ("accepted","review"):
+            from . import org_signoffs
+            data["proof"]["signoff"]=org_signoffs.receipt(db,proof)
         if data["proof"]["kind"]=="verified":
             # A performance assessment can follow a change of manager. Include a
             # verifiable receipt without recirculating the private notebook entry.

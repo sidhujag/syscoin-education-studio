@@ -10,7 +10,7 @@ from unittest.mock import patch
 from uuid import UUID
 
 from studio import (cloud_direct,cloud_media,cloud_provider,cloud_understand as clips,
-                    org_runtime,org_store as store,organization)
+                    org_growth,org_reviews,org_routes,org_runtime,org_store as store,organization)
 from tests.hosted_fixture import hosted
 from tests.test_cloud_provider import reply,response
 
@@ -157,8 +157,8 @@ class Understanding(unittest.TestCase):
         self.assertEqual(result,organization.act(self.swarm,message,now=self.now))
         return result
 
-    def submit(self,*,opt=True,mime="video/mp4",group=None):
-        fields=dict(media=[ID],body="Locate the first visible marker and the bell.")
+    def submit(self,*,opt=True,mime="video/mp4",group=None,attachment=ID):
+        fields=dict(media=[attachment],body="Locate the first visible marker and the bell.")
         if opt:
             fields["analyze"]=MODEL
         if group is not None:
@@ -168,13 +168,36 @@ class Understanding(unittest.TestCase):
         self.file_id=out["event_id"]
         audio=mime.startswith("audio/")
         self.files.files[self.file_id]=SimpleNamespace(mime=mime,data=AUDIO if audio else VIDEO,
-                                                       id=UUID(ID),preview=b"" if audio else STILL)
+                                                       id=UUID(attachment),preview=b"" if audio else STILL)
         self.ticket=dict(member_id="coordinator",event_id=self.file_id,model=MODEL,
                          version=out["version"],confirm_spend=True)
 
     def start(self):
         self.live=True
         self.act("start",budget=96)
+
+    def enable_alternate(self):
+        self.live=True
+        route=org_routes.Route("openai","test-alternate",actors=("coordinator",),member=True)
+        self.swarm.org_routes=(route,)
+        self.swarm.org_deployment="test-build"
+        with self.files.org_database() as db:
+            rev=org_routes.settings(db,self.swarm)["revision"]
+        self.act("start",budget=96,inference_routes=dict(revision=rev,routes=[route.id]))
+
+    def select_alternate(self):
+        actor="coordinator"
+        with self.files.org_database(write=True) as db:
+            org_reviews.install(db)
+            org_growth._record(db,self.now,actor,"owner_accept","reviewed-artifact",
+                               "Checked task","Independent acceptance.")
+            proof=org_reviews._proof(db,actor,self.now)
+            self.assertTrue(org_reviews._advance(db,store.member(db,actor),"owner",self.now,proof,"Checked"))
+            plan=org_routes.reviewed(db,self.swarm,actor,self.now)
+            context={}
+            org_routes.offer_choice(plan,context,dict(properties={},required=[]))
+            self.assertIn("test-alternate",plan.options)
+            org_routes.choose(db,actor,self.now,context,dict(preferred_model="test-alternate"))
 
     def ask(self):
         if self.live:
@@ -348,6 +371,125 @@ class Understanding(unittest.TestCase):
         self.assertEqual(self.ask()["state"],"answered")
         self.assertFalse(self.uploaded)
         self.assertNotIn("video_read",json.dumps(self.sent))
+        self.assertFalse(any(p["type"]=="input_image" for p in self.parts()))
+        row=self.media()["analysis"][0]
+        self.assertEqual(row["state"],"unavailable")
+        self.assertIn("route changed",row["reason"])
+
+    def alternate(self,mime,*,queued=False):
+        self.enable_alternate()
+        if not queued:
+            self.select_alternate()
+        self.submit(mime=mime)
+        self.assertEqual(self.media()["analysis"][0]["state"],"pending" if queued else "unavailable")
+        if queued:
+            self.select_alternate()
+        self.assertTrue(self.ask())
+        self.assertFalse(self.uploaded or self.removed)
+        self.assertEqual(self.sent[-1]["model"],"test-alternate")
+        self.assertEqual({p["type"] for p in self.parts()},{"input_text"})
+        self.assertIn("unavailable",str(self.parts()))
+        row=self.media()["analysis"][0]
+        self.assertEqual(row["state"],"unavailable")
+        self.assertIn("test-alternate",row["reason"])
+        with self.files.org_database() as db:
+            self.assertFalse(clips.pending(db,"coordinator",[self.file_id]))
+            self.assertEqual(tuple(db.execute("SELECT status,charged FROM org_turns").fetchone()),("completed",1))
+
+    def test_effective_model_audio_at_consent(self):
+        self.alternate("audio/wav")
+
+    def test_effective_model_video_at_consent(self):
+        self.alternate("video/mp4")
+
+    def test_effective_model_video_queued_change(self):
+        self.alternate("video/mp4",queued=True)
+
+    def test_effective_model_audio_queued_change(self):
+        self.alternate("audio/wav",queued=True)
+
+    def test_group_per_recipient_media_and_receipts(self):
+        self.enable_alternate()
+        self.select_alternate()
+        self.act("create_group",title="Lesson",members=["coordinator","engineering"],teams=[])
+        self.submit(group=1)
+        statuses=lambda:{r["actor"]:r["state"] for r in self.media()["analysis"]}
+        self.assertEqual(statuses(),{"coordinator":"unavailable","engineering":"pending"})
+        for _ in range(2):
+            self.now+=6
+            self.assertTrue(self.ask())
+        self.assertEqual(statuses(),{"coordinator":"unavailable","engineering":"sampled"})
+        self.assertEqual(len(self.uploaded),1)
+        self.assertEqual({r["model"] for r in self.sent},{MODEL,"test-alternate"})
+        blocked=next(r for r in self.sent if r["model"]=="test-alternate")
+        for key in ("input_image","input_video_reference","video_read"):
+            self.assertNotIn(key,json.dumps(blocked))
+
+    def test_different_provider_with_same_model_name_does_not_inherit_consent(self):
+        self.start()
+        with patch.object(clips,"_route",return_value=("alternative",MODEL,"opaque")):
+            self.submit()
+        # Even if the recipient returns to OpenAI before the queue runs.
+        self.assertTrue(self.ask())
+        self.assertFalse(self.uploaded)
+        self.assertEqual({p["type"] for p in self.parts()},{"input_text"})
+        self.assertIn("alternative",self.media()["analysis"][0]["reason"])
+
+    def test_route_pin_changed_same_model_with_original_queued(self):
+        self.start()
+        with patch.object(clips,"_route",return_value=("openai",MODEL,"earlier-revision")):
+            self.submit(mime="audio/wav")
+        self.assertTrue(self.ask())
+        self.assertEqual({p["type"] for p in self.parts()},{"input_text"})
+        self.assertEqual(self.media()["analysis"][0]["state"],"unavailable")
+
+    @unittest.skipUnless(hasattr(org_routes,"effective"),"Requires the primary route catalog.")
+    def test_authorized_text_primary_does_not_inherit_group_recording(self):
+        from tests.test_cloud_infer import END
+        self.live=True
+        requests=[]
+        def send(**kwargs):
+            requests.append(kwargs)
+            answer=dict(END,report="The recording is unavailable.")
+            if "group_reply" in kwargs["schema"]["properties"]:
+                answer["group_reply"]=answer["report"]
+            return json.dumps(answer),dict(input_tokens=47,output_tokens=32)
+        # Same model spelling and an approved primary, with no elevated recording permission.
+        route=org_routes.Route("lab",MODEL,actors=("coordinator",),private=True,primary=True,initial=True)
+        self.swarm.org_routes=(route,)
+        self.swarm.org_deployment="demo"
+        self.swarm.org_inference_adapters={"lab":org_routes.Adapter("v1",lambda *args:True,send,primary=send)}
+        with self.files.org_database() as db:
+            revision=org_routes.settings(db,self.swarm)["revision"]
+        self.act("start",budget=96,inference_routes=dict(revision=revision,routes=[route.id]))
+        self.act("create_group",title="Lesson",members=["coordinator","engineering"],teams=[])
+        self.submit(mime="audio/wav",group=1)
+        for _ in range(2):
+            self.now+=6
+            self.assertTrue(self.ask())
+        self.assertEqual(len(requests),1)
+        self.assertIn("unavailable to you",requests[0]["instructions"])
+        self.assertNotIn("input_audio",json.dumps(requests))
+        self.assertEqual(len(self.sent),1)
+        self.assertEqual(b64decode(self.parts()[-1]["audio_url"].split(",",1)[1]),AUDIO)
+        self.assertEqual({r["actor"]:r["state"] for r in self.media()["analysis"]},
+                         {"coordinator":"unavailable","engineering":"audio_sent"})
+        with self.files.org_database() as db:
+            self.assertEqual([r[0] for r in db.execute("SELECT status FROM org_turns")],["completed"]*2)
+
+    def test_older_request_without_recipient_pin_requires_fresh_permission(self):
+        self.start()
+        self.submit()
+        with self.files.org_database(write=True) as db:
+            db.execute("ALTER TABLE org_clip_access DROP COLUMN route_pin")
+        self.assertEqual(self.media()["analysis"][0]["state"],"unavailable")
+        self.assertTrue(self.ask())
+        self.assertFalse(self.uploaded)
+        self.assertEqual({p["type"] for p in self.parts()},{"input_text"})
+        self.submit(attachment="562228a1-18cf-4bbb-bc45-07a8b7bbb424")
+        self.now+=6
+        self.assertTrue(self.ask())
+        self.assertEqual(self.media()["analysis"][0]["state"],"sampled")
 
     def test_unknown_model_cannot_select_extra_spend(self):
         self.swarm.org_api_model="gpt-6.3-sol"

@@ -17,7 +17,7 @@ def _allowed(db, swarm, row, plan, now, *, drained=False):
             and store.settings(db)["epoch"] == row["epoch"]
             and org_grants.current(db, now, row["claim"])
             and not db.execute("SELECT 1 FROM org_reading WHERE member_id=?", (row["actor"],)).fetchone()
-            and (row["scope"], plan) in operations.plans(db, now, drained=drained))
+            and operations.authorized(db,now,row,plan,drained=drained))
 
 
 class _Job:
@@ -48,7 +48,7 @@ class _Job:
                 status = reply.get("status")
                 # A drained node may legitimately look offline. Never let that
                 # block verified recovery. Every authorization check still runs.
-                if request.step == "drain" and status == "ok":
+                if request.step in ("drain","restart") and status == "ok":
                     self.drained = True
                 self.steps.append(dict(request_id=request_id, step=request.step, cost_micros=amount,
                                        status=status if status in ("ok", "declined") else "unknown"))
@@ -60,15 +60,31 @@ class _Job:
         return reply
 
 
+def _automatic(db, swarm, now):
+    choice = operations.automatic(db,now)
+    if choice and not swarm.org_shutdown.is_set() and org_runtime.api_authorized(db,swarm):
+        return choice
+
+
+def due(db, swarm, now):
+    return bool((operations.installed(db) and db.execute(_NEXT,(now,)).fetchone())
+                or _automatic(db,swarm,now))
+
+
 def tick(service, clock=time.time):
     """Reserve a single execution. Lost leases can only settle, never launch again."""
     swarm = service.swarm
     with store.database(swarm.db_path) as db:
-        if not operations.installed(db) or not db.execute(_NEXT, (int(clock()),)).fetchone():
+        if not due(db,swarm,int(clock())):
             return False
     with store.database(swarm.db_path, write=True) as db:
         now = int(clock())
-        row = db.execute(_NEXT, (now,)).fetchone()
+        row = db.execute(_NEXT, (now,)).fetchone() if operations.installed(db) else None
+        if not row:
+            choice = _automatic(db,swarm,now)
+            if not choice or not operations.queue(db,now,*choice):
+                return False
+            row = db.execute(_NEXT,(now,)).fetchone()
         if not row or not org_runtime.maintenance_allowed(db, swarm, epoch=row["epoch"]):
             return False
         if row["state"] == "dispatch":
@@ -76,7 +92,8 @@ def tick(service, clock=time.time):
             receipt = rpc.Receipt(**saved) if saved else rpc.Receipt("unknown", "worker_interrupted", (), 0, True)
             operations.report(db, now, row, receipt)
             return True
-        plan = rpc.Plan(**json.loads(row["plan"]))
+        payload = json.loads(row["plan"])
+        plan = rpc.Restart(**payload) if "incident" in payload else rpc.Plan(**payload)
         if not _allowed(db, swarm, row, plan, now):
             operations.report(db, now, row, rpc.Receipt("held", "authorization", (), 0, False))
             return True

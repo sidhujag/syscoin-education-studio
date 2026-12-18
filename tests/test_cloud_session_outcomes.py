@@ -66,7 +66,8 @@ class ManagedOutcomes(TestCase):
             name=f.swarm.org_api_model
             org_sessions.configure(db,f.now,dict(revision=0,daily=100,key_revision=1,model=name,
                                     confirm_spend=True),model=name,key_revision=1)
-        self.assertTrue(f.tick(task=quality.TASK))
+            task=dict(quality.TASK,**quality.assigned(db))
+        self.assertTrue(f.tick(task=task))
 
     def worker(self):
         swarm=self.f.swarm

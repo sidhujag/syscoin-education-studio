@@ -48,6 +48,7 @@
 <section class="panel"><h2 id="initiatives-title">Initiatives</h2>
 <button class="quiet" id="project-back" hidden>Previous page</button>
 <details class="trace" id="owner-wait" hidden></details>
+<details class="trace learn" id="research-scopes" hidden></details>
 <div id="initiatives"></div><button class="quiet" id="show-more" hidden>Show more</button></section>
 <section class="panel chats"><div class="row chat-heading"><h2>Conversations</h2><button type="button" class="quiet" id="open-inbox" hidden>Inbox<span class="count" id="inbox-count" aria-hidden="true" hidden></span></button><button type="button" id="new-group">New group</button></div>
 <div class="segments" id="chat-filter" aria-label="Filter conversations">
@@ -388,6 +389,14 @@
 <button type="button" id="preference-reset" class="quiet" hidden>Use saved</button>
 <button type="button" id="preference-save" disabled>Save</button>
 </div>
+</details>
+<details id="member-inspection" hidden>
+<summary>Model, tools and access</summary>
+<div class="row">
+<small id="inspection-status" role="status"></small>
+<button type="button" id="inspection-refresh">Refresh</button>
+</div>
+<div id="inspection-report"></div>
 </details>
 <div id="group-status" hidden></div>
 <div id="reports"></div>

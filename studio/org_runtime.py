@@ -342,7 +342,9 @@ def _claim(db, now, *, swarm, hosted_model):
     recipients = compact(_priority_recipients(db,now,private_only=bool(ctl["reserve"]))) if priority_only else None
     # Oldest unserved work gains priority. A constant exchange on one branch
     # cannot permanently consume the whole allowance. Owner messages take precedence.
-    unavailable = sorted(org_dispatch.blocked(db).union(_busy_engineers(db,now)))
+    from . import org_primary
+    held_routes = org_primary.unavailable(db,swarm,now)
+    unavailable = sorted(org_dispatch.blocked(db).union(_busy_engineers(db,now),held_routes))
     decision = org_decisions.pending(db,now)
     from . import org_improve, org_spoken, org_attendance
     from . import org_economy, org_skills
@@ -391,7 +393,7 @@ def _claim(db, now, *, swarm, hosted_model):
         if review:
             return (*_reserve(db,ctl,review.actor,now,slot=slot,model=hosted_model),review)
         lead = org_checkins.candidate(db,now,ctl,allowance(db,now)["calls"])
-        if lead:
+        if lead and lead not in held_routes:
             claim = _reserve(db,ctl,lead,now,slot=slot,model=hosted_model)
             org_checkins.reserve(db,now,claim[0],lead)
             return claim
@@ -418,8 +420,8 @@ def _claim(db, now, *, swarm, hosted_model):
     return _reserve(db,ctl,chosen["id"],now,slot=slot,model=hosted_model)
 
 
-def _reserve(db,ctl,actor,now,*,slot="",model=org_growth.MODEL):
-    effort, reason = org_growth.choose(db,member(db,actor))
+def _reserve(db,ctl,actor,now,*,slot="",model=org_growth.MODEL,reasoning=None):
+    effort, reason = reasoning or org_growth.choose(db,member(db,actor))
     key = db.execute("""INSERT INTO org_turns(member_id,epoch,started_at,deadline,model,status,result)
         VALUES(?,?,?,?,?,'preparing',?)""", (actor,ctl["epoch"],now,now+LEASE,model,slot)).lastrowid
     db.execute("INSERT INTO org_reasoning VALUES(?,?,?)", (key,effort,reason))
@@ -556,6 +558,7 @@ def _sending(path, key, now, *, identity, turn_model, brief_context=None, inputs
                     and _new_private_work(db,now,actor,claimed_through)):
                 raise Interrupted()
             if offer_lookup:
+                offer_infer=offer_infer and getattr(inputs,"delegate_inference",True)
                 urgent=priority and _owner_request(db,actor,brief_context,private_only=True)
                 offered=_offer_search(db,ctl,now,key,swarm,used,reserved=reserved,priority=urgent,
                                       held=held,infer=offer_infer)
@@ -576,6 +579,8 @@ def _sending(path, key, now, *, identity, turn_model, brief_context=None, inputs
                     raise _SupportChanged("Study opportunity changed")
                 org_experiments.sent(db,member(db,actor),now,brief_context,turn=key)
             cloud_presence.turn(db,actor,key,brief_context,lookup=lookup)
+        from . import org_expenses
+        org_expenses.bind(db,now,f"turn:{key}","ordinary",actor)
         db.execute("UPDATE org_turns SET status='working',charged=1,sent_at=? WHERE id=?", (now,key))
         if offer_lookup and not offered:
             from .cloud_provider import WITHOUT_LOOKUP
@@ -600,9 +605,11 @@ def _receipt(db, key, now, usage, status, result="", unspent=False, *, uncertain
         # A superseded check ended before the next send. Even if its search
         # was paid, the answer is known unsent and needs no retry.
         org_dispatch.settle(db,key,now,completed=status=="completed" or (unspent and status=="superseded"))
-    if changed.rowcount and hasattr(usage,"cached") and not unspent:
-        from .cloud_usage import record
-        record(db,key,usage)
+    if usage is not None and not unspent:
+        # A later provider callback can fill absent usage or a missing price
+        # without reopening a settled turn, repeating it or changing its status.
+        from . import cloud_usage
+        cloud_usage.record(db,key,usage,now=now,late=not changed.rowcount)
     if changed.rowcount and status=="completed" and usage and not unspent:
         org_capacity.observe(db,key,now,0)
     if changed.rowcount and status=="failed" and not unspent:
@@ -1267,6 +1274,18 @@ def _finish(db, key, now, context, result, usage, observation, spec, trace=(), i
     review_held = False
     pending_answer = None
     review_job = None
+    if held and (task:=result.get("task") or {}).get("kind"):
+        # A failed project signoff has no authority to start work. A separate
+        # public proposal from the owner's DM can still await its own review.
+        notice="No task started."
+        if task["kind"]=="research" and task.get("targets"):
+            notice="No research proposal was recorded. "+notice
+            if (action.get("action")=="update" and action.get("status")=="done"
+                    and not (scoped or media_submission or project_choice or spec or staffing or passed or reader)
+                    and org_replies.questions(delivery) and not context.get("group_request")):
+                from . import cloud_turn
+                notice=cloud_turn.stage(db,who,key,now,context,result,trace=trace,proposal_only=True).detail
+        held+=" "+notice
     if not held:
         if context.get("quality_inbox") or context.get("quality_followup"):
             from . import org_quality
@@ -1289,7 +1308,7 @@ def _finish(db, key, now, context, result, usage, observation, spec, trace=(), i
                 result=dict(result,other_answer="",follow_up="",team_lesson="",messages=[])
                 memory=""
         if not held and not passed:
-            if "compute" in result or "task" in result or "steer" in result:
+            if "compute" in result or "task" in result or "steer" in result or "research_review" in result:
                 from . import cloud_turn
                 correction=cloud_turn.stage(db,who,key,now,context,result,trace=trace,inputs=inputs)
                 if not correction:
@@ -1312,6 +1331,11 @@ def _finish(db, key, now, context, result, usage, observation, spec, trace=(), i
                 memory=""
         if not held:
             org_growth.capture(db,who,now,context,work_id,project_id,result["read"],observation)
+        elif project_id:
+            # The project change committed before the unrelated task or vote
+            # was held. Record only its pinned, independent signoff.
+            from . import org_signoffs
+            org_signoffs.capture(db,who,now,project_id)
     if review_mail and not pending_answer:
         org_delivery.acknowledge(db,actor,{"messages":review_mail},held or report,decision=action,now=now)
     if held:
@@ -1355,6 +1379,8 @@ def _finish(db, key, now, context, result, usage, observation, spec, trace=(), i
     from . import org_skills, org_economy, org_routes, org_guides
     if not held:
         org_routes.choose(db,actor,now,context,result)
+    from . import org_generated_tools
+    generated = None if held else org_generated_tools.apply(db,who,context,result,now,key,inputs)
     guide = None if held else org_guides.apply(db,who,context,result,now)
     skill = None if held else org_skills.apply(db,who,context,result,now,
         looked_up=inputs.skill_choices.get(actor,()) if inputs else ())
@@ -1374,9 +1400,10 @@ def _finish(db, key, now, context, result, usage, observation, spec, trace=(), i
               ("rpc_rollout",rollout,"RPC rollout"),("service_request",request,"Service request"),
               ("signup",registration,"Registration"),("correspondence",correspondence,"Email"),
               ("pause_grant",pause,"Permission pause"),("repo_change",proposal,"Engineering proposal"),
+              ("agent_tool",generated,"Local tool"),
               ("guide",guide,"Guide"),("skill",skill,"Skill"),("economy",contribution,"Credit"))
     external=(pause,experiment,post,rollout,request,proposal,account)
-    tools=(guide,skill,contribution)
+    tools=(generated,guide,skill,contribution)
     if any(external) or correspondence or registration:
         # These actions have their own delivery/review path. Do not circulate
         # the model's pre-execution claim as an independent status receipt.
@@ -1474,7 +1501,7 @@ def _finish(db, key, now, context, result, usage, observation, spec, trace=(), i
                "Study decision" if experiment else "Project account" if post else "RPC rollout" if rollout else
                "Service request" if request else "Email" if correspondence else
                "Account registration" if registration else
-               "Engineering proposal" if proposal else
+               "Engineering proposal" if proposal else "Local tool" if generated else
                "Reference guide" if guide else "Shared tool" if skill else "Contribution" if contribution else "Team change")
         # A late return can still answer an independent question. Apply the
         # usual length and content checks without repeating a settled receipt.
@@ -1599,6 +1626,8 @@ def _finish(db, key, now, context, result, usage, observation, spec, trace=(), i
             reply=org_replies.reply_target(context,mail)
             text=org_attendance.private_answer(db,actor,now,context,result,mail,attendance)
             reply=mail.get("attendance_for") or reply
+            from . import agent_relay
+            reply,destination=agent_relay.hosted_target(db,now,actor,recipient,mail,reply,attachment,context)
             org_replies.answering_check(db,actor,recipient,mail,reply)
             jobs=org_review_links.dependencies(db,context,mail,reply=reply,prior=True,attachment=attachment)
         except ValueError as error:
@@ -1628,10 +1657,13 @@ def _finish(db, key, now, context, result, usage, observation, spec, trace=(), i
             failed_message("Waiting on a reply","Two messages are already waiting with this person.")
             continue
         sent=event(db,now,actor,"handoff",subject,text,
-                   peer=recipient,notify=True,work_id=attachment,reply_to=reply)
+                   peer=recipient,notify=destination is None,work_id=attachment,reply_to=reply)
         org_review_links.bind(db,sent,jobs)
         org_inboxes.record_support(db,context,recipient,sent)
-        org_replies.handoff(db,now,sent,actor,recipient,reply,context,mail)
+        if destination:
+            agent_relay.from_hosted(db,now,destination,sent,actor,recipient,reply,context,mail)
+        else:
+            org_replies.handoff(db,now,sent,actor,recipient,reply,context,mail)
     if failures:
         # The model wrote its report before delivery. Don't use a rejected
         # action as a fact in the owner's chat, a lesson or a reflection.
@@ -1681,6 +1713,9 @@ def _finish(db, key, now, context, result, usage, observation, spec, trace=(), i
     # Bind what was actually delivered, including quoted evidence that
     # survived a separate action being held or a message failing to send.
     org_review_links.responses(db,context,report_id,group_answer)
+    if getattr(inputs,"primary_turn",None):
+        from . import org_primary
+        org_primary.evaluate(db,inputs.primary_turn,chat_report,inputs.generated_tools)
     if chat_report!=report_id:
         org_review_links.responses(db,context,chat_report,None)
     if not held and not rejected and not failures and not who["reading_project"]:
@@ -1816,16 +1851,21 @@ def process_one(swarm, *, clock=time.time):
         claim = _claim(db,now,swarm=swarm,hosted_model=hosted_model)
         if not claim:
             return False
-        from . import org_routes
         calendar_review=claim[3] if len(claim)>3 else None
-        profile=org_routes.reviewed(db,swarm,claim[1],now)
+        from . import org_primary
+        profile=org_primary.resolve(db,swarm,claim[1],now)
+        # Credentials can rotate between ranking candidates and preparing a packet.
+        if isinstance(profile,org_primary.Selection) and not profile.available:
+            _receipt(db,claim[0],now,None,"superseded",profile.reason,unspent=True)
+            return False
+        org_primary.bind(db,claim[0],profile)
         if profile and profile.model!=hosted_model:
             claim=(claim[0],claim[1],profile.model)
             db.execute("UPDATE org_turns SET model=? WHERE id=?",(profile.model,claim[0]))
         # Retain the reason for an early wake across the preparation boundary.
         chosen=member(db,claim[1])
         from . import org_pods
-        pod=org_pods.open_turn(db,swarm,claim[0],claim[1],chosen["sector"],claim[2],clock)
+        pod=org_pods.open_turn(db,swarm,claim[0],claim[1],chosen["sector"],claim[2],clock,profile=profile)
         study_wake=(chosen["next_at"]>now and not 0<chosen["review_at"]<=now
                     and chosen["id"] in org_experiments.due(db,now))
         # Event and notebook IDs distinguish arrivals even in the same second.
@@ -1841,14 +1881,14 @@ def _run_pod(pod,swarm,clock,now,hosted_model,profile,study_wake,claimed_through
     key,actor,model=pod.turn,identity.actor,pod.model
     usage = None
     looked_up = False
-    recording = None
+    recording = selection = None
     public_reviews = ()
     phase = "preparing the turn"
     try:
         if calendar_review:
             # Independent private review. No work, group, lookup or attendance
             # actions, and no change to any outstanding assignment or alarm.
-            from . import org_routes
+            from . import org_primary
             with database(path) as db:
                 who=pod.current_member(db)
                 effort=db.execute("SELECT effort FROM org_reasoning WHERE turn_id=?",(key,)).fetchone()[0]
@@ -1857,7 +1897,7 @@ def _run_pod(pod,swarm,clock,now,hosted_model,profile,study_wake,claimed_through
             inputs=org_lineage.Inputs()
             inputs.calendar_current=lambda db,at: calendar_review.current(db,swarm,pod.current_member(db),at)
             if profile:
-                inputs.member_route=lambda db,at: org_routes.reviewed(db,swarm,actor,at)==profile
+                inputs.member_route=lambda db,at: org_primary.current(db,swarm,actor,at,profile)
             def send_review():
                 return _sending(path,key,clock,identity=identity,turn_model=model,brief_context=internal,
                     inputs=inputs,claimed_through=claimed_through,exchange=calendar_review,
@@ -1880,16 +1920,21 @@ def _run_pod(pod,swarm,clock,now,hosted_model,profile,study_wake,claimed_through
             # original claim boundary for concurrent owner messages.
             now = max(now,int(clock()))
             who = pod.current_member(db)
-            effort = db.execute("SELECT effort FROM org_reasoning WHERE turn_id=?", (key,)).fetchone()[0]
+            reasoning = tuple(db.execute("SELECT effort,reason FROM org_reasoning WHERE turn_id=?", (key,)).fetchone())
+            effort = reasoning[0]
             # A pass covers all invitations waiting at the start, including subsequent pages.
             invited_through = db.execute("SELECT coalesce(max(id),0) FROM org_events").fetchone()[0]
             trace = []
             index = getattr(swarm,"org_index",None)
             early_improvement = False
-            from . import cloud_context, cloud_media
-            browse=cloud_context.available(db,swarm,who,now)
+            from . import cloud_context, cloud_media, org_primary
+            primary=isinstance(profile,org_primary.Selection)
+            browse=(not primary or profile.lookup) and cloud_context.available(db,swarm,who,now)
+            # Decide what to recall before recording sources or granting reply targets.
+            history=not primary or profile.context=="full"
             context, schema, instructions = brain.prepare(db,who,swarm.catalog,now,
-                            index=index,trace=trace,media=cloud_media.window(path,db,actor),browse=browse)
+                            index=index,trace=trace,media=cloud_media.window(path,db,actor),browse=browse,
+                            include_history=history)
             from . import cloud_turn, cloud_tools, org_routes
             available,offer_lookup = cloud_turn.offer(db,swarm,who,now,context,schema,browse=browse)
             routes=org_routes.offer(db,swarm,who) if offer_lookup else ()
@@ -1909,11 +1954,15 @@ def _run_pod(pod,swarm,clock,now,hosted_model,profile,study_wake,claimed_through
             instructions += _repair_hint(db,actor,key)
             inputs = org_lineage.Inputs()
             inputs.prepare(db,now,context,trace)
+            if primary:
+                inputs.primary_turn=key
+                inputs.delegate_inference=profile.delegate
             if profile:
-                inputs.member_route=lambda db,at: org_routes.reviewed(db,swarm,actor,at)==profile
-                instructions+=org_routes.offer_choice(profile,context,schema)
+                inputs.member_route=lambda db,at,pin=profile: org_primary.current(db,swarm,actor,at,pin)
+                instructions+=org_primary.offer(db,profile,context,schema)
             instructions+=org_replies.offer(db,who,now,context,schema,inputs,browse=offer_lookup)
-            instructions+=cloud_tools.private_dialogue(db,who,now,context,inputs,trace,browse=offer_lookup)
+            instructions+=cloud_tools.private_dialogue(db,who,now,context,inputs,trace,browse=offer_lookup,
+                                                        include_history=history)
             if offer_lookup:
                 # Group requests and reported checks now have their audience.
                 from . import org_access
@@ -1936,7 +1985,7 @@ def _run_pod(pod,swarm,clock,now,hosted_model,profile,study_wake,claimed_through
             from . import org_sessions, org_quality
             org_sessions.recall(db,who,now,context,inputs)
             instructions+=org_quality.offer(db,who,now,context,schema,inputs)
-            instructions+=org_experiments.offer(db,who,now,context,schema)
+            instructions+=org_experiments.offer(db,who,now,context,schema,inputs=inputs)
             from . import org_operations,org_public,org_requests,org_correspondence,org_enrollment_signup
             for capability in (org_operations,org_public,org_requests,org_correspondence,org_enrollment_signup):
                 instructions+=capability.offer(db,who,context,schema,now)
@@ -1987,15 +2036,19 @@ def _run_pod(pod,swarm,clock,now,hosted_model,profile,study_wake,claimed_through
                     _check_context(db,at,context,revisions)
                     return (not _shutdown(swarm) and _provider_current(db,swarm,hosted_model)
                             and inputs.current(db,at))
-                recording=cloud_understand.plan(db,swarm,actor,key,clock,images,model,current_media)
+                selection=cloud_understand.plan(db,swarm,actor,key,clock,images,model,current_media)
+                recording,images=selection.recording,selection.images
+                instructions+=selection.guidance
                 if recording:
                     offer_lookup=False # Hosted video cannot share a turn with client tools.
-            if images and not recording:
+            if any(not i.withheld for i in images) and not recording:
                 instructions += ("\nUse attached previews with their matching messages. Video frames are samples "
                                  "without sound. Say when you need more detail.")
             if not exchange:
                 # Wait for group routing, staff checks and the final tool allowance.
                 from . import org_candidates, org_personal
+                from . import org_generated_tools
+                instructions+=org_generated_tools.offer(db,who,context,schema,inputs,now,lookup=offer_lookup)
                 instructions+=org_candidates.offer(db,now,who,context,schema)
                 instructions+=org_personal.offer(db,who,context,schema,now,worker=inputs,browse=offer_lookup)
                 from . import org_calendar_updates
@@ -2006,22 +2059,32 @@ def _run_pod(pod,swarm,clock,now,hosted_model,profile,study_wake,claimed_through
                     instructions+=org_private_notes.offer(db,who,context,schema,now,records=records,
                                                           worker=inputs,browse=offer_lookup)
         phase = "checking the reply format"
-        program_continuation = False
+        from .agent_core import Step, Turn
+        from .agent_hosted import Hosted
+        turn = Turn(Step(key))
         def before_send(turn_model=model):
-            return _sending(path,key,clock,identity=identity,turn_model=turn_model,
-                     brief_context=context,inputs=inputs,lookup=looked_up,
+            return _sending(path,turn.key,clock,identity=identity,turn_model=turn_model,
+                     brief_context=context,inputs=inputs,lookup=turn.continued,
                      claimed_through=claimed_through,exchange=exchange,
-                     offer_lookup=offer_lookup and (not looked_up or program_continuation),
-                     offer_infer=offer_lookup and not looked_up,
+                     offer_lookup=offer_lookup and (not turn.continued or adapter.another_batch),
+                     offer_infer=offer_lookup and not turn.continued,
                      swarm=swarm,revisions=revisions,early_improvement=early_improvement,
                      hosted_model=hosted_model)
-        request = pod.request(key)
+        packet = context
         if exchange:
             packet,schema,instructions=exchange.request()
-            result,usage=request("organization_turn",model,packet,schema,instructions,
-                output_tokens=900,timeout=230,effort=effort,before_send=before_send)
-            if not contract._matches(result,schema):
-                raise ValueError("The exchange response was incomplete.")
+        def checkpoint(step,action,usage,observation):
+            return cloud_tools.continuation(swarm,step,clock,action,usage,who,context,
+                                            revisions,inputs,trace,reasoning=reasoning,reply=observation)
+        adapter=Hosted(pod,before_send,checkpoint,packet,schema,instructions,
+                       effort,images,recording,routes,offer_lookup,exchange=bool(exchange))
+        try:
+            result=turn.run(adapter)
+        finally:
+            # An exception can land after a charged helper and before the next send.
+            # Report against the step that still owns the slot.
+            key,usage,looked_up=turn.key,turn.usage,turn.continued
+        if exchange:
             with database(path,write=True) as db:
                 ended=int(clock())
                 if (_live(db,key,ended,identity=identity,model=model)!=actor or not _provider_current(db,swarm,hosted_model)
@@ -2030,34 +2093,8 @@ def _run_pod(pod,swarm,clock,now,hosted_model,profile,study_wake,claimed_through
                     raise Interrupted()
                 _complete_turn(db,settings(db),key,ended,usage,"Community exchange")
             return True
-        result, usage = request("organization_turn",
-            model,context,schema,instructions,
-            output_tokens=3400, timeout=230, effort=effort,
-            before_send=before_send,**({"images":images} if images else {}),
-            **({"recording":recording} if recording else {}),
-            **({"routes":routes} if routes else {}),
-            **({"lookup":True,"infer":True} if offer_lookup else {}))
-        while offer_lookup and isinstance(result,(cloud_tools.Search,cloud_tools.SkillCalls,cloud_tools.Inference)):
-            looked_up = True
-            program_continuation = isinstance(result,cloud_tools.SkillCalls) and result.another_batch
-            key,matches = cloud_tools.continuation(swarm,key,clock,result,usage,who,context,revisions,inputs,trace)
-            usage = None
-            request = pod.request(key)
-            if isinstance(result,cloud_tools.Inference):
-                child_model=matches["model"]
-                reply,usage=request.infer(result,before_send=lambda:before_send(child_model),**matches)
-                key,matches=cloud_tools.continuation(swarm,key,clock,result,usage,who,context,revisions,
-                                                    inputs,trace,reply=reply)
-                usage=None
-                request=pod.request(key)
-            result, usage = request("organization_turn",model,context,schema,instructions,
-                output_tokens=3400,timeout=230,effort=effort,before_send=before_send,
-                **({"routes":routes} if routes else {}),
-                continuation=(result,matches),**({"images":images} if images else {}))
-        # Daemon drain stops new sends. Finish a valid reply already paid for.
-        # Owner Stop, lease expiry and changed inputs still fence the commit.
-        if not contract._matches(result,schema):
-            raise ValueError("The turn did not match the member's role.")
+        # A daemon drain stops new sends. Owner Stop, lease expiry and changed
+        # inputs still fence the commit of a reply already paid for.
         if (inputs.personal_views or inputs.private_views or inputs.private_lookup or result.get("personal_account") is not None
                 or result.get("private_note") is not None):
             result=org_personal.private_reply(who,result,inputs=inputs)
@@ -2076,6 +2113,8 @@ def _run_pod(pod,swarm,clock,now,hosted_model,profile,study_wake,claimed_through
             ended = int(clock())
             if recording and not recording.available(db,ended):
                 raise Interrupted()
+            if selection:
+                selection.finish(db)
             from . import org_directory
             if (result.get("meet_action")=="leave" and "meet" in context and inputs.personal_scope
                     and (inputs.calendar_current and not inputs.calendar_current(db,ended)

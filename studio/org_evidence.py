@@ -4,7 +4,7 @@ from hashlib import sha256
 import json
 import re
 from unicodedata import normalize
-from urllib.parse import urlsplit
+from urllib.parse import parse_qsl, urlsplit
 
 from . import org_compute, org_knowledge, org_store as store
 
@@ -20,6 +20,7 @@ def install(db):
         job INTEGER NOT NULL REFERENCES org_task_tests(job), request INTEGER NOT NULL,
         execution INTEGER NOT NULL, source_note INTEGER NOT NULL, digest TEXT NOT NULL,
         PRIMARY KEY(job,request), UNIQUE(job,execution)) WITHOUT ROWID""")
+    upgrade_claims(db)
     # An execution correction bypasses ordinary notebook withdrawal. Retire
     # just the affected answer and its live derivatives in that same write.
     # Corrections to evidence after approval cannot inherit that approval.
@@ -66,6 +67,107 @@ def _digest(value):
 
 def key(text):
     return " ".join(normalize("NFKC",text).casefold().split())
+
+
+def subject_key(text):
+    # Only balanced outer wrappers are presentation. Preserve qualifiers
+    # inside names and language markers such as C++ and C#.
+    punctuation=" .,:;!?¡¿。！？、，’‘“”«»'\"*~`"
+    name=key(text).strip(punctuation)
+    while len(name)>1:
+        if span:=re.fullmatch(r"(_{1,2})(?![_\s])(.+?)(?<![_\s])\1",name):
+            name=span[2].strip(punctuation)
+        elif ((name[0],name[-1]) in (("(",")"),("[","]"),("{","}")) and
+              name[0] not in name[1:-1] and name[-1] not in name[1:-1]):
+            name=name[1:-1].strip(punctuation)
+        else:
+            break
+    return name
+
+
+_QUOTES=str.maketrans("“”«»‘’",'"'*4+"''")
+_URL=re.compile(r'https://[^\s<>"\]]+')
+_TITLE=r"""(?:[ \t]+(?:"[^"]*"|'[^']*'))?"""
+_SPANS=re.compile(_URL.pattern+_TITLE+r"""|(?<![\w*`])(\*{1,3}|_{1,3}|`{1,3}|["'])(?!\s)"""
+                  r"""((?:(?!\1).)+)(?<!\s)\1(?![\w*`])""")
+# Tokenize references before folding prose. Parentheses inside a page name
+# belong to the URL, while grouping punctuation around citations does not.
+_PART=r'(?:[^\s<>"()\[\]]|\([^\s<>"()]*\))'
+_ADDRESS=rf'https://{_PART}+'
+# A comma inside a path or query is meaningful. In unmarked lists only,
+# split immediately before a separator followed by another complete scheme.
+_BARE=rf'https://(?:(?![,;，；、]https://){_PART})+'
+_REFERENCE=re.compile(rf"""\[([^\[\]\n]+)\]\(({_ADDRESS}){_TITLE}\)"""
+                      rf"""|<({_ADDRESS})>|({_BARE})""")
+_SEPARATORS=" \t\r\n\"'_*`.,;:!?。！？，；、·•|/&–—-()[]{}（）【】"
+_OPEN=" \t\r\n\"'_*`([{（【"
+_PAIRS={"(":")","[":"]","{":"}","（":"）","【":"】"}
+
+
+def _detached(text,refs):
+    """Return the start of a trailing reference block, leaving inline findings intact."""
+    end=cut=len(text)
+    suffix=text[refs[-1].end():]
+    numbered=False
+    for ref in reversed(refs):
+        separator=text[ref.end():end].strip(_SEPARATORS)
+        if separator and (end==len(text) or separator.casefold() not in ("and","y")):
+            break
+        numbered |= any(c.isdigit() for c in ref[1] or "")
+        end=ref.start()
+        prefix=text[:end].rstrip(_OPEN)
+        # A bracketed bibliography may precede the final period. Without
+        # a sentence boundary, treat linked numbers as potential findings.
+        grouped=(ref is not refs[-1] and not numbered and
+                 any(_PAIRS[c] in suffix for c in text[len(prefix):end] if c in _PAIRS))
+        if grouped or prefix.endswith((".","!","?","。","！","？")):
+            cut=len(prefix)
+    return cut
+
+
+def _parts(text):
+    """Separate the natural claim from its unordered sources. Retain inline link text."""
+    refs=list(_REFERENCE.finditer(text))
+    if not refs:
+        return text,set()
+    links=set()
+    for ref in refs:
+        page=ref[2] or ref[3] or ref[4].rstrip(".,;!?:’”»。；，！？、）】}")
+        if _url(page):
+            links.add(page)
+    prose=_REFERENCE.sub(lambda m:m[1] or " ",text[:_detached(text,refs)])
+    return prose,links
+
+
+def _presentation(text):
+    """Fold ordinary formatting only for comparison. Keep original quotations and offsets."""
+    text=text.translate(_QUOTES)
+    # Skip URL paths. Strip balanced spans, retaining operators and signs.
+    for _ in range(2):
+        text=_SPANS.sub(lambda m:m[2] or m[0],text)
+    return text
+
+
+# A list label can introduce a number ("1) 4 clients"). Only a leading
+# arithmetic or comparison sign can itself belong to the next operand.
+# Dotted section numbers require a final delimiter and whitespace.
+_ORDINAL=r"(?:\d{1,9}\.)*\d{1,9}[.)]|\(\d{1,9}\)"
+_ITEM=re.compile(rf"(?m)^[ \t]*(?:(?:#{{1,6}}|\*|{_ORDINAL})[ \t]+"
+                 rf"|[>+-][ \t]+(?=[^\s\d.]|(?:{_ORDINAL})[ \t]))+(?=\S)")
+
+
+def text_key(text):
+    """Fold prose punctuation without changing quantities or version numbers."""
+    # A finding may itself start with a bullet. Keep signs on numbers.
+    text=re.sub(r"(?m)^[ \t]*(?:#{1,6}|[>*+-])[ \t]+(?=[^\s\d.])","",_presentation(text))
+    return re.sub(r"[.,!?;:。！？、，]+(?=\s|$)","",key(text)).strip()
+
+
+def assignment_key(text):
+    """Compare assignment wording, preserving material differences in source pages."""
+    prose,links=_parts(_presentation(text))
+    words=text_key(_ITEM.sub("",normalize("NFKC",prose)))
+    return words,sorted({_digest(_page(link)) for link in links})
 
 
 def recent(context):
@@ -256,7 +358,6 @@ def trials(db,job):
 
 
 _LINE=re.compile(r"^[ \t]*\[([1-9][0-9]*) (yes|no|unknown)\][ \t]+([^\r\n]+)",re.M)
-_URL=re.compile(r'https://[^\s<>"\]]+')
 
 
 def findings(text):
@@ -288,20 +389,25 @@ def _url(value):
         return
     try:
         parsed=urlsplit(value)
-        if parsed.hostname and parsed.username is None and not any(c.isspace() for c in value):
+        if (parsed.hostname and parsed.username is None and parsed.port!=0
+                and not any(c.isspace() for c in value)):
             return value
     except ValueError:
         return
 
 
-def _citation(line,opened):
-    if not opened:
-        return
+def _citations(line,opened):
+    """All receipts on this exact target line, without retaining the URLs twice."""
     for found in _URL.finditer(line[3]):
         raw=found[0]
-        for candidate in (raw,raw.rstrip(".,);")):
+        for candidate in (raw,raw.rstrip(".,);!?:’”»。；，！？")):
             if candidate in opened:
-                return line.start(3)+found.start(),len(candidate)
+                yield dict(start=line.start(3)+found.start(),length=len(candidate))
+                break
+
+
+def _citation(line,opened):
+    return opened and next(_citations(line,opened),None)
 
 
 def observed(session,turns,items,final,targets,*,web):
@@ -335,8 +441,11 @@ def observed(session,turns,items,final,targets,*,web):
     sources=[]
     for i in range(1,len(targets)+1):
         line=lines.get(str(i))
-        if line and bound(line,targets,i) and (match:=_citation(line,pages)):
-            sources.append(dict(target=i,start=match[0],length=match[1]))
+        if line and bound(line,targets,i) and (matches:=list(_citations(line,pages))):
+            source=dict(target=i,**matches[0])
+            if len(matches)>1:
+                source["also"]=matches[1:]
+            sources.append(source)
     independent=[]
     seen={key(answer)}
     for actor,text in helpers.items():
@@ -379,11 +488,10 @@ def review_packet(db,row):
         packet["compute_trials"]=runs
         if record and "trial_rule" in record.keys():
             packet.update(json.loads(record["trial_rule"]))
-    if row["hosted"]:
-        if row["kind"]=="research":
-            packet["opened_sources"]=facts.get("opened",[])
-        if row["helpers"]:
-            packet["helper_tests"]=facts.get("helper_tests",[])
+    if row["kind"]=="research":
+        packet["opened_sources"]=facts.get("opened",[])
+    if row["hosted"] and row["helpers"]:
+        packet["helper_tests"]=facts.get("helper_tests",[])
     # Corrections can change both the number of subjects and what would
     # satisfy them. Never infer an amended scoring contract from prose.
     events=list(db.execute("""SELECT s.event,s.state,e.created_at,e.member_id,e.body
@@ -432,13 +540,189 @@ def satisfied(item):
             return False
     if "helper_tests" in item and len(item["helper_tests"])<item["requested_helpers"]:
         return False
-    if "opened_sources" in item:
-        return [e["target"] for e in item["opened_sources"]]==list(range(1,len(item["targets"])+1))
+    if item.get("kind")=="research":
+        return bool(_claims(item))
     return True
+
+
+def _unreserved(match):
+    # RFC 3986. Encoded separators such as %2F can distinguish resources.
+    char=chr(int(match[1],16))
+    if char.isascii() and (char.isalnum() or char in "-._~"):
+        return char
+    return match[0].upper()
+
+
+def _path(raw):
+    # Normalize unreserved bytes before removing literal or encoded dot
+    # segments. Do not collapse interior empty segments or case-fold paths.
+    path=[]
+    for segment in re.sub(r"%([a-fA-F0-9]{2})",_unreserved,raw).split("/"):
+        if segment=="..":
+            if len(path)>1:
+                path.pop()
+        elif segment!=".":
+            path.append(segment)
+    return "/".join(path).rstrip("/") or "/"
+
+
+def _page(url):
+    """Canonical identity of a page observed by the SDK, independent of citation syntax."""
+    parsed=urlsplit(url)
+    # A fragment selects a section of the same page. Preserve meaningful
+    # query arguments, collapsing only known tracking and ordering changes.
+    query=sorted((k,v) for k,v in parse_qsl(parsed.query,keep_blank_values=True)
+                 if not k.lower().startswith("utm_") and k.lower() not in ("gclid","fbclid"))
+    return (parsed.hostname.lower().rstrip("."),parsed.port or 443,_path(parsed.path),query)
+
+
+def _claims(item):
+    """Use confirmed dispositions and opened pages, never investigator/reviewer phrasing.
+
+    The source ledger contains offsets into the exact, assessment-bound result.
+    All targets need evidence. Optional extra tests cannot inflate a repeated
+    assignment, and a different combination of old pages is not a new observation.
+    """
+    scope=item.get("research_scope")
+    if not scope or not scope.get("subjects"):
+        return
+    required={subject_key(s) for s in scope["subjects"]}
+    rows=item.get("opened_sources",())
+    targets=item["targets"]
+    if (not isinstance(rows,list) or len(rows)!=len(targets) or len(required)!=len(scope["subjects"])
+            or len({subject_key(t["subject"]) for t in targets})!=len(targets)):
+        return
+    answer=item["result"]
+    lines=findings(answer)
+    observations=set()
+    for i,(test,record) in enumerate(zip(targets,rows,strict=True),1):
+        line=lines.get(str(i))
+        if (not line or line[2]=="unknown" or not bound(line,targets,i)
+                or not isinstance(record,dict) or record.get("target")!=i):
+            return
+        subject=subject_key(test["subject"])
+        others=record.get("also",[])
+        if not isinstance(others,list):
+            return
+        for offset in [record,*others]:
+            if not isinstance(offset,dict):
+                return
+            start,length=offset.get("start"),offset.get("length")
+            if (type(start) is not int or type(length) is not int or start<line.start(3)
+                    or start+length>line.end(3) or not _url(url:=answer[start:start+length])):
+                return
+            if subject in required:
+                # Keep the disposition in the claim, but do not count opening the
+                # same page for an inverted question as another observation.
+                observations.add((_digest([subject,_page(url)]),line[2]))
+        required.discard(subject)
+    if not required:
+        return sorted(observations)
+
+
+def _review_claims(targets,answer):
+    """Bind a local review to actual findings, independent of numbering or test wording."""
+    lines=findings(answer)
+    claims=[]
+    for i,test in enumerate(targets,1):
+        line=lines.get(str(i))
+        if not line or not bound(line,targets,i):
+            return
+        subject=subject_key(test["subject"])
+        # Keep citations distinct from text so their order cannot change a claim.
+        prose,links=_parts(_presentation(line[3]))
+        body=key(prose)[len(key(_presentation(test["subject"]))):]
+        pages={_digest([subject,_page(link)]) for link in links}
+        claims.append((subject,line[2],text_key(body),sorted(pages)))
+    return sorted(claims)
+
+
+def _review_key(claims):
+    return _digest(["review",claims]) if claims else None
+
+
+def _already_credited(db,author,observations):
+    from . import org_growth, org_research
+    if not observations or not org_research.installed(db):
+        return False
+    known=db.execute(f"""SELECT count(DISTINCT c.observation) FROM org_research_claims c
+        WHERE c.observation IN (SELECT value FROM json_each(?)) AND c.job IN (
+            SELECT reference FROM org_milestones WHERE member_id=? AND kind='verified'
+            AND {org_growth.current(db)})""",(store.compact(sorted(observations)),author)).fetchone()[0]
+    return known==len(observations)
+
+
+def indexed(db):
+    return bool(db.execute("SELECT 1 FROM sqlite_master WHERE name='org_review_keys'").fetchone())
+
+
+def route_held(db,job):
+    return indexed(db) and bool(db.execute("SELECT 1 FROM org_review_keys WHERE job=? AND held",
+                                           (job,)).fetchone())
+
+
+def upgrade_claims(db):
+    """Index old receipts once. Do not infer approval or overwrite the original audit hashes."""
+    if not installed(db) or db.execute("SELECT 1 FROM sqlite_master WHERE name='org_review_digest_v5'").fetchone():
+        return
+    from . import org_growth, org_research
+    db.execute("""CREATE TABLE IF NOT EXISTS org_review_keys(
+        job INTEGER PRIMARY KEY REFERENCES org_task_provenance(job),
+        digest TEXT NOT NULL, held INTEGER NOT NULL)""")
+    db.execute("DROP INDEX IF EXISTS org_review_digest")
+    db.execute("DROP INDEX IF EXISTS org_review_digest_v2")
+    db.execute("DROP INDEX IF EXISTS org_review_digest_v3")
+    db.execute("DROP INDEX IF EXISTS org_review_digest_v4")
+    # Replay live awards in order. A withdrawn result cannot disqualify a
+    # later finding. Separate local executions have their own credit rule.
+    reviews=set()
+    pages=set()
+    for row in db.execute(f"""SELECT s.id,s.actor,s.title,s.brief,s.verify,s.created,s.kind,
+            s.answer,t.targets,p.observed,p.credit,a.id AS award,
+            EXISTS(SELECT 1 FROM org_task_runs WHERE job=s.id) AS measured
+            FROM org_task_provenance p
+            JOIN org_sessions s ON s.id=p.job JOIN org_task_tests t ON t.job=p.job
+            LEFT JOIN (SELECT id,member_id,reference FROM org_milestones
+                       WHERE kind='verified' AND {org_growth.current(db)}) a
+              ON a.member_id=s.actor AND a.reference=CAST(s.id AS TEXT)
+            WHERE p.credit!='' OR s.kind!='research' ORDER BY a.id"""):
+        job=row["id"]
+        targets=json.loads(row["targets"])
+        held=row["kind"]!="research" and org_research.reserved(db,row["actor"],row["title"],
+            row["brief"],row["verify"],targets,through=row["created"])
+        if not held and not row["credit"]:
+            continue
+        digest=_review_key(_review_claims(targets,row["answer"])) if not held else None
+        observations=set()
+        if row["kind"]=="research" and (scope:=org_research.binding(db,job)):
+            # Keep the original page hashes, adding normalized aliases only
+            # for already credited source observations on a bound scope.
+            claims=_claims(dict(targets=targets,result=row["answer"],research_scope=scope,
+                                opened_sources=json.loads(row["observed"]).get("opened",[])))
+            if claims:
+                observations={(row["actor"],obs) for obs,_ in claims}
+                db.executemany("INSERT OR IGNORE INTO org_research_claims VALUES(?,?)",
+                               ((job,obs) for obs,_ in claims))
+        if row["award"] and not held:
+            identity=(row["actor"],digest)
+            if not row["measured"]:
+                held=observations<=pages if row["kind"]=="research" else identity in reviews
+            if not held:
+                if digest:
+                    reviews.add(identity)
+                pages.update(observations)
+        db.execute("""INSERT INTO org_review_keys VALUES(?,?,?) ON CONFLICT(job) DO UPDATE SET
+            digest=excluded.digest,held=excluded.held WHERE org_review_keys.held=0""",
+            (job,digest or "",int(held)))
+    db.execute("CREATE INDEX org_review_digest_v5 ON org_review_keys(digest) WHERE digest!=''")
 
 
 def credit(db,item):
     """A repeated answer to identical tests cannot become a second experience."""
+    from . import org_growth
+    upgrade_claims(db)
+    review=_review_claims(item["targets"],item["result"])
+    identity=_review_key(review)
     executions=sorted(r["execution_id"] for r in item.get("compute_trials",[]))
     if executions:
         # The underlying work earns credit once per author, including older
@@ -452,11 +736,34 @@ def credit(db,item):
                 (item["author"],len(executions),store.compact(executions),len(executions))).fetchone():
             return False
         fingerprint=_digest(["executions",executions])
-    else:
-        fingerprint=_digest([item["targets"],key(item["result"]),[]])
-    if db.execute("""SELECT 1 FROM org_task_provenance p JOIN org_sessions s ON s.id=p.job
-        JOIN org_notes n ON s.note=n.id WHERE p.credit=? AND s.actor=? AND n.withdrawn_at IS NULL
-        AND n.superseded_by IS NULL""",(fingerprint,item["author"])).fetchone():
-        return False
+        if db.execute("""SELECT 1 FROM org_task_provenance p JOIN org_sessions s ON s.id=p.job
+            JOIN org_notes n ON s.note=n.id WHERE p.credit=? AND s.actor=? AND n.withdrawn_at IS NULL
+            AND n.superseded_by IS NULL""",(fingerprint,item["author"])).fetchone():
+            return False
+    elif item["kind"]!="research":
+        fingerprint=identity
+        if not fingerprint or db.execute(f"""SELECT 1 FROM org_review_keys r
+                WHERE r.digest!='' AND r.digest=? AND r.job IN (
+                    SELECT reference FROM org_milestones WHERE member_id=? AND kind='verified'
+                    AND {org_growth.current(db)}) LIMIT 1""",(identity,item["author"])).fetchone():
+            return False
+        # A quoted URL is not an attested page open. It can identify
+        # a replay of an earlier public observation but cannot create one.
+        if all(pages for *_,pages in review) and _already_credited(
+                db,item["author"],{page for *_,pages in review for page in pages}):
+            return False
+    if item["kind"]=="research":
+        claims=_claims(item)
+        if not claims:
+            return False
+        observations=[obs for obs,_ in claims]
+        if not executions:
+            if _already_credited(db,item["author"],set(observations)):
+                return False
+            fingerprint=_digest(["research",claims])
+        db.executemany("INSERT INTO org_research_claims(job,observation) VALUES(?,?)",
+                       ((item["task_id"],obs) for obs in observations))
+    if identity:
+        db.execute("INSERT INTO org_review_keys VALUES(?,?,0)",(item["task_id"],identity))
     db.execute("UPDATE org_task_provenance SET credit=? WHERE job=?",(fingerprint,item["task_id"]))
     return True

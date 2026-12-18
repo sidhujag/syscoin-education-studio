@@ -178,10 +178,12 @@ class Inputs:
         self.focus_source = None
         self.sessions = []
         self.service_receipts = []
+        self.usage_prices = None
         self.review_events = set()
         self.group_titles = set()
         self.project_fields = set()
         self.verified = ()
+        self.generated_tools = []
         self.skills = []
         self.skill_choices = {}
         self.skill_offer = None
@@ -249,6 +251,13 @@ class Inputs:
             from . import org_guides
             if not org_guides.current(db,self.guides,now):
                 return False
+        if self.usage_prices and not departure_only:
+            from . import org_cost_sources
+            kinds,earlier=self.usage_prices
+            # Only prices in the original snapshot matter. The current
+            # send, its helpers and later unrelated work are new usages.
+            if earlier and not earlier.items() <= org_cost_sources.usage_prices(db,kinds).items():
+                return False
         if self.service_receipts:
             from . import org_service_receipts
             if not org_service_receipts.current(db,now,self.service_receipts):
@@ -272,6 +281,10 @@ class Inputs:
                     db,*self.personal_scope,now,records=self.private_records)
                     or not org_private_notes.current(db,now,self.private_views+self.private_misses,
                                                      records=self.private_records)):
+                return False
+        if self.generated_tools:
+            from . import org_generated_tools
+            if not org_generated_tools.current(db, self.generated_tools, now):
                 return False
         if self.skills or self.skill_choices or self.skill_offer:
             from . import org_skills
@@ -309,7 +322,7 @@ class Inputs:
         if self.verified:
             from . import org_growth
             sql=f"""SELECT 1 FROM org_milestones WHERE id=? AND member_id=? AND reference=?
-                    AND kind='verified' AND {org_growth.current(db)}"""
+                    AND kind=? AND {org_growth.current(db)}"""
             if not all(db.execute(sql,key).fetchone() for key in self.verified):
                 return False
         for ident in self.note_ids:
@@ -373,12 +386,12 @@ class Inputs:
 
     def _practice(self, db, context):
         # The four recent milestones can outlive the one-time task delivery.
-        # Bind only the verified receipts actually shown, after project filtering.
+        # Bind only the evidence actually shown, after project filtering.
         if items:=context.get("practice"):
             ids=store.compact([item["id"] for item in items])
-            self.verified=tuple(tuple(row) for row in db.execute("""SELECT m.id,m.member_id,m.reference
+            self.verified=tuple(tuple(row) for row in db.execute("""SELECT m.id,m.member_id,m.reference,m.kind
                 FROM json_each(?) shown CROSS JOIN org_milestones m ON m.id=shown.value
-                WHERE m.member_id=? AND m.kind='verified'""",(ids,context["you"]["id"])))
+                WHERE m.member_id=? AND m.kind IN ('verified','accepted','review')""",(ids,context["you"]["id"])))
 
     def observe_skills(self,context):
         """Capture only the final selection visible on this turn."""

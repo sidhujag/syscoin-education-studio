@@ -43,9 +43,11 @@ def _record(db, now, key, kind, reference, title, detail, work_id=None):
     # A private panel is never trained to seek approval or agreement.
     if kind != "inquiry" and db.execute("""SELECT 1 FROM org_reading WHERE member_id=?""", (key,)).fetchone():
         return
-    db.execute("""INSERT INTO org_milestones(member_id,kind,reference,title,detail,created_at,work_id)
+    inserted = db.execute("""INSERT INTO org_milestones(member_id,kind,reference,title,detail,created_at,work_id)
                   VALUES(?,?,?,?,?,?,?) ON CONFLICT(member_id,kind,reference) DO NOTHING""",
                (key,kind,str(reference),title,detail,now,work_id))
+    if inserted.rowcount:
+        return inserted.lastrowid
 
 
 def capture(db, who, now, context, work_id, project_id, read, observation):
@@ -61,16 +63,8 @@ def capture(db, who, now, context, work_id, project_id, read, observation):
                     f"{item['title']} · v{item['version']} ran locally. The result still needs interpretation.",
                     work_id)
     if project_id:
-        # Credit the exact submission signed off by a different manager.
-        row = db.execute("""SELECT p.title,p.manager_id,w.root,w.id,w.member_id,w.version
-                   FROM org_projects p JOIN org_work w ON p.work_id=w.id
-                   WHERE p.id=? AND p.status='done' AND p.manager_id=?
-                   AND w.member_id!=p.manager_id AND w.ok IS NOT 0""",(project_id,key)).fetchone()
-        if row:
-            _record(db,now,row["member_id"],"accepted",row["root"],"Work accepted",
-                    f"{who['name']} signed off on version {row['version']} for {row['title']}.",row["id"])
-            _record(db,now,key,"review",row["root"],"Reviewed a colleague’s work",
-                    f"Signed off on version {row['version']} for {row['title']}.",row["id"])
+        from . import org_signoffs
+        org_signoffs.capture(db,who,now,project_id)
     # Give credit for applying a colleague's work in a different deliverable.
     # An attachment is evidence of a handoff, never evidence of external usage.
     if work_id and item["ok"] != 0:
@@ -93,8 +87,13 @@ def capture(db, who, now, context, work_id, project_id, read, observation):
 
 
 def current(db):
-    """Keep audit history but stop using a withdrawn result as experience."""
-    from . import org_evidence, org_quality, org_sessions
+    """Keep audit history but stop using unsupported results as experience."""
+    from . import org_signoffs
+    return f"({org_signoffs.current(db)} AND {_current_task(db)})"
+
+
+def _current_task(db):
+    from . import org_evidence, org_quality, org_research, org_sessions
     if not org_sessions.policy(db) or not org_quality.installed(db) or not org_evidence.installed(db):
         return "kind!='verified'"
     return f"""(kind!='verified' OR EXISTS (
@@ -117,7 +116,8 @@ def current(db):
                                         FROM json_each(t.evidence))
         AND NOT EXISTS(SELECT 1 FROM json_each(t.evidence)
                        WHERE coalesce(json_extract(value,'$.disposition'),'') NOT IN ('yes','no'))
-        AND q.status='met' AND q.reviewer!=actor AND {org_sessions.visible_sql(db)}))"""
+        AND q.status='met' AND q.reviewer!=actor AND {org_research.approved_sql(db)}
+        AND {org_sessions.visible_sql(db)}))"""
 
 
 def _at_work(db, key):

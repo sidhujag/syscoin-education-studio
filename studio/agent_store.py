@@ -1,0 +1,220 @@
+"""Private SQLite state and an explicit, versioned personal transfer format."""
+from contextlib import closing, contextmanager
+from hashlib import sha256
+import json
+import os
+from pathlib import Path
+import re
+import sqlite3
+from uuid import uuid4
+
+from . import agent_inference, agent_tools, org_expenses, text_rules
+
+# No raw database backups or SQL dumps. Keep the transfer list independent of
+# the tables installed by deployments and optional adapters.
+_FORMAT = "studio.agent/1"
+_LOCAL_MODELS = ("local:extractive", "bm25:passages")
+_SCHEMA = (
+    """CREATE TABLE person (
+       singleton INTEGER PRIMARY KEY CHECK(singleton=1), identity TEXT UNIQUE NOT NULL,
+       actor TEXT NOT NULL, name TEXT NOT NULL, preferences TEXT NOT NULL,
+       epoch INTEGER NOT NULL, paused INTEGER NOT NULL CHECK(paused IN (0,1)))""",
+    """CREATE TABLE memories (
+       id TEXT PRIMARY KEY, text TEXT NOT NULL, provenance TEXT NOT NULL, created INTEGER NOT NULL)""",
+    """CREATE TABLE goals (
+       id TEXT PRIMARY KEY, objective TEXT NOT NULL, brief TEXT NOT NULL, memories TEXT NOT NULL,
+       context TEXT NOT NULL CHECK(context IN ('minimal','private') AND (context='private' OR memories='[]')),
+       tool TEXT NOT NULL, arguments TEXT NOT NULL, step INTEGER NOT NULL, phase TEXT NOT NULL,
+       state TEXT NOT NULL, reason TEXT NOT NULL, result TEXT NOT NULL, created INTEGER NOT NULL,
+       lease TEXT NOT NULL DEFAULT '', deadline INTEGER NOT NULL DEFAULT 0)""",
+    """CREATE TABLE checkpoints (
+       goal TEXT REFERENCES goals(id), step INTEGER, phase TEXT NOT NULL, value TEXT NOT NULL,
+       receipt TEXT NOT NULL, recorded INTEGER NOT NULL, PRIMARY KEY(goal,step))""",
+    """CREATE TABLE selected (
+       operation TEXT PRIMARY KEY, kind TEXT NOT NULL, ref TEXT NOT NULL, version INTEGER NOT NULL,
+       digest TEXT NOT NULL, workspace TEXT NOT NULL, revision INTEGER NOT NULL,
+       state TEXT NOT NULL, reason TEXT NOT NULL, created INTEGER NOT NULL)""",
+    # The device's association, permission to call an external route and
+    # any return-to-Studio receipt are intentionally absent from the archive.
+    """CREATE TABLE device (
+       singleton INTEGER PRIMARY KEY CHECK(singleton=1), migration TEXT NOT NULL DEFAULT '')""",
+    """CREATE TABLE originated (goal TEXT PRIMARY KEY REFERENCES goals(id))""",
+)
+_COLUMNS = {
+    "person": "identity,actor,name,preferences,epoch,paused",
+    "memories": "id,text,provenance,created",
+    "goals": "id,objective,brief,memories,context,tool,arguments,step,phase,state,reason,result,created",
+    "checkpoints": "goal,step,phase,value,receipt,recorded",
+    "selected": "operation,kind,ref,version,digest,workspace,revision,state,reason,created",
+}
+_MAX_TRANSFER = 64 * 1024 * 1024
+
+
+def encode(data):
+    return json.dumps(data, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False)
+
+
+def digest(data):
+    return sha256(encode(data).encode()).hexdigest()
+
+
+def text(value, maximum, *, empty=False):
+    if (not isinstance(value, str) or len(value.encode()) > maximum
+            or not empty and not value.strip() or text_rules.CONTROLS.search(value)
+            or text_rules.SECRET.search(value) or text_rules.INLINE_SECRET.search(value)):
+        raise ValueError("Use plain text within the size limit. Keep credentials out of agent data.")
+    return value
+
+
+def identifier(value):
+    if not isinstance(value, str) or not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._:-]{0,99}", value):
+        raise ValueError("Use a short, stable agent or operation ID.")
+    return text(value, 100)
+
+
+def _check(data):
+    if isinstance(data, dict):
+        for key, value in data.items():
+            if key.casefold() in ("api_key", "key_env", "access_token", "password", "authorization"):
+                raise ValueError("Credentials do not belong in an agent archive.")
+            _check(value)
+    elif isinstance(data, list):
+        for value in data:
+            _check(value)
+    elif isinstance(data, str):
+        text(data, _MAX_TRANSFER, empty=True)
+
+
+def location(path):
+    if isinstance(path, (str, os.PathLike)):
+        return Path(path).resolve()
+    from .agent_postgres import Postgres
+    if not isinstance(path, Postgres):
+        raise ValueError("Choose an agent file or a personal PostgreSQL store.")
+    return path
+
+
+@contextmanager
+def database(path, *, write=False, detached=False):
+    path = location(path)
+    if not isinstance(path, Path):
+        if detached:
+            # The adapter enters a fresh transaction before and after its
+            # request. Never hold an agent lock across network I/O.
+            yield path
+        else:
+            with path.transaction(write=write) as db:
+                yield db
+        return
+    # mode=rw prevents a typo in an existing path creating a new identity.
+    uri = Path(path).resolve().as_uri() + "?mode=rw"
+    with closing(sqlite3.connect(uri, uri=True, timeout=15)) as db, db:
+        db.row_factory = sqlite3.Row
+        db.execute("PRAGMA foreign_keys=ON")
+        if not detached:
+            db.execute("BEGIN IMMEDIATE" if write else "BEGIN")
+        yield db
+
+
+@contextmanager
+def _create_store(path):
+    path = location(path)
+    if not isinstance(path, Path):
+        with path.transaction(write=True, create=True) as db:
+            yield db
+        return
+    os.close(os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600))
+    try:
+        with database(path, write=True) as db:
+            yield db
+    except BaseException:
+        path.unlink(missing_ok=True)
+        raise
+
+
+@contextmanager
+def _new(path):
+    with _create_store(path) as db:
+        for sql in _SCHEMA:
+            db.execute(sql)
+        db.execute("INSERT INTO device(singleton) VALUES(1)")
+        org_expenses.install(db)
+        agent_inference.install(db)
+        agent_tools.install(db)
+        yield db
+        actor = db.execute("SELECT actor FROM person").fetchone()[0]
+        for route in _LOCAL_MODELS:
+            agent_inference.grant(db, actor, route=route, payer="self")
+
+
+def create(path, name, actor, *, preferences=None, migration="", memories=()):
+    identity = uuid4().hex
+    with _new(path) as db:
+        db.execute("INSERT INTO person VALUES(1,?,?,?,?,0,0)",
+                   (identity, identifier(actor or identity), text(name, 200), encode(preferences or {})))
+        if migration:
+            db.execute("UPDATE device SET migration=?", (encode(migration),))
+        db.executemany("INSERT INTO memories VALUES(?,?,?,?)", memories)
+
+
+def _expenses(db, actor):
+    # Personal activities only. Invoice metadata, owner reports and team
+    # outcome evidence never follow the person.
+    return [dict(r) for r in db.execute("""SELECT u.usage_ref,u.objective,u.kind,u.actor,u.charge_ref,
+        u.started,u.state,u.inputs,u.outputs,r.cost_micros FROM org_cost_usage u
+        LEFT JOIN org_cost_receipts r ON r.charge_ref=u.charge_ref WHERE u.actor=?""", (actor,))]
+
+
+def export(db, path, *, include_outgoing=False):
+    """Read all modules under one snapshot. Never overwrite an older checkpoint."""
+    data = {table: [list(r) for r in db.execute(f"SELECT {fields} FROM {table} ORDER BY rowid")]
+            for table, fields in _COLUMNS.items()}
+    actor = data["person"][0][1]
+    data.update(format=_FORMAT, inference=agent_inference.export_state(db, actor),
+                tools=agent_tools.export_state(db, actor), expenses=_expenses(db, actor))
+    from . import agent_relay
+    if records := agent_relay.snapshot(db, include_outgoing):
+        data["relay"] = records
+    _check(data)
+    raw = encode(dict(data=data, sha256=digest(data))).encode()
+    if len(raw) > _MAX_TRANSFER:
+        raise ValueError("Agent archive exceeds 64 MiB.")
+    fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(raw)
+            handle.flush()
+            os.fsync(handle.fileno())
+    except BaseException:
+        Path(path).unlink(missing_ok=True)
+        raise
+    return {"archive": str(path), "sha256": digest(data)}
+
+
+def restore(path, archive):
+    with open(archive, "rb") as handle:
+        raw = handle.read(_MAX_TRANSFER + 1)
+    if len(raw) > _MAX_TRANSFER:
+        raise ValueError("Agent archive exceeds 64 MiB.")
+    record = json.loads(raw)
+    data = record["data"]
+    if (record["sha256"] != digest(data) or data["format"] != _FORMAT
+            or set(data) - {"relay"} != set(_COLUMNS) | {"format", "tools", "inference", "expenses"}
+            or len(data["person"]) != 1):
+        raise ValueError("Unsupported or damaged agent archive.")
+    _check(data)
+    with _new(path) as db:
+        for table, fields in _COLUMNS.items():
+            marks = ",".join("?" for _ in fields.split(","))
+            db.executemany(f"INSERT INTO {table}({fields}) VALUES({marks})", data[table])
+        from . import agent_relay
+        agent_relay.restore(db, data.get("relay", []))
+        actor = identifier(data["person"][0][1])
+        # Leases are process-local. Request IDs and pending operations are not.
+        db.execute("UPDATE person SET epoch=epoch+1")
+        agent_inference.restore_state(db, actor, data["inference"])
+        agent_tools.restore_state(db, actor, data["tools"])
+        for expense in data["expenses"]:
+            if expense["actor"] != actor:
+                raise ValueError("The receipt belongs to another agent.")
+            org_expenses.record(db, expense.pop("started"), **expense)

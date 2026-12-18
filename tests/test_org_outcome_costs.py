@@ -4,7 +4,7 @@ from unittest import TestCase
 from unittest.mock import patch
 
 from studio import cloud_learning, org_experiments, org_grants, org_knowledge, org_outcome_costs as costs
-from studio import org_sessions, org_store as store
+from studio import org_expenses, org_sessions, org_store as store
 from tests import (test_cloud_learning as desk, test_org_economy as economy,
                    test_org_experiments as agents, test_org_grants as permissions,
                    test_org_initiative as initiatives, test_org_learning as studies, test_org_quality as quality,
@@ -142,6 +142,104 @@ class OutcomeCosts(TestCase):
         self.assertFalse(org_experiments.current(db,now,question))
         self.assertTrue(org_experiments.current(db,now,routine))
 
+    def managed_review_change(self,phase,question,*,withdraw):
+        case=self.fixture(quality.Quality)
+        with store.database(case.path,write=True) as db:
+            job=case.launch(db)
+            db.execute("UPDATE org_sessions SET started=?,spent=7,peak_cents=7 WHERE id=?",(quality.NOW,job))
+            note=case.finish(db,job)
+            if withdraw:
+                self.assertEqual(case.review(db,quality.vote(job)),"met")
+            db.execute("UPDATE org_control SET enabled=1,budget=96")
+            org_experiments.install(db)
+        worker=self.fixture(scripted.OrganizationRuntime)
+        worker.path,worker.now=case.path,quality.NOW+5
+        worker.restart()
+        request=worker.ask("coordinator",question)
+        def change():
+            with store.database(case.path,write=True) as db:
+                if withdraw:
+                    org_knowledge.withdraw(db,note,now=worker.now)
+                else:
+                    self.assertEqual(case.review(db,quality.vote(job)),"met")
+        stale="One verified task cost seven cents." if withdraw else "There are no verified tasks."
+        self.assertTrue(worker.tick(after=5,report=stale,**{phase:change}))
+        worker.restart()
+        self.assertEqual(tuple(worker.one("SELECT status,charged FROM org_turns ORDER BY id DESC LIMIT 1")),
+                         ("interrupted",int(phase=="during")))
+        self.assertFalse(worker.rows("SELECT id FROM org_events WHERE body=?",stale))
+        self.assertTrue(worker.one("SELECT unread FROM org_events WHERE id=?",request)[0])
+        self.assertTrue(worker.tick(after=10,report="The verified task count changed."))
+        row=worker.sent[-1]["outcome_costs"]["categories"]["tasks"]
+        self.assertEqual((row["reported_micros"],row["outcomes"],row["per_outcome_micros"]),
+                         (70_000,int(not withdraw),None if withdraw else 70_000))
+        self.assertFalse(worker.one("SELECT unread FROM org_events WHERE id=?",request)[0])
+
+    def test_verification_before_pricing_avoids_sending_a_stale_answer(self):
+        self.managed_review_change("before","What is our cost per verified task?",withdraw=False)
+
+    def test_verification_withdrawn_during_owner_count_remains_unanswered(self):
+        self.managed_review_change("during","How many managed tasks are verified?",withdraw=True)
+
+    def test_overall_outcomes_include_concurrent_review(self):
+        self.managed_review_change("during","How many verified outcomes are there?",withdraw=False)
+
+    def test_task_verifications_that_cross_goals(self):
+        case=self.fixture(quality.Quality)
+        now=quality.NOW
+        with store.database(case.path,write=True) as db:
+            def job(actor,cents):
+                task=case.launch(db,actor)
+                db.execute("UPDATE org_sessions SET started=?,spent=?,peak_cents=? WHERE id=?",
+                           (now,cents,cents,task))
+                return task,case.finish(db,task)
+            past,_=job("rpc",11)
+            db.execute("UPDATE org_control SET goal='Verify the next release'")
+            live,note=job(quality.AUTHOR,7)
+            case.review(db,quality.vote(live))
+            shown=costs.oversight(db,now+5)
+            current,previous=shown["objectives"]
+            self.assertEqual(current["tasks"]["per_outcome_micros"],70_000)
+            self.assertIsNone(previous["tasks"]["per_outcome_micros"])
+            def fresh(body):
+                context=dict(outcome_costs=shown,messages=[dict(sender="owner",body=body)])
+                return org_experiments.current(db,now+5,context)
+            question="What is the current objective's cost per verified task?"
+            spanish="¿Cuántas tareas están verificadas para el objetivo actual?"
+            reviewer=db.execute("SELECT reviewer FROM org_quality WHERE job=?",(past,)).fetchone()[0]
+            case.review(db,quality.vote(past),reviewer)
+            self.assertTrue(fresh(question))
+            self.assertTrue(fresh(spanish))
+            self.assertFalse(fresh("Compare cost per verified task for the current objective and "
+                                   +previous["objective"]+"."))
+            self.assertFalse(fresh("Compara cada tarea verificada para el objetivo actual y "
+                                   +previous["objective"].upper()+"."))
+            self.assertFalse(fresh("How many verified tasks across current and previous goals?"))
+            org_knowledge.withdraw(db,note,now=now+4)
+            after=costs.oversight(db,now+5)
+            self.assertEqual(shown["categories"]["tasks"],after["categories"]["tasks"])
+            self.assertEqual([r["tasks"]["outcomes"] for r in after["objectives"]],[0,1])
+            self.assertFalse(fresh(question))
+            self.assertFalse(fresh(spanish))
+            self.assertTrue(fresh("How much did voice cost?"))
+
+    def test_named_objective_beyond_the_default_eight_is_available_for_comparison(self):
+        case=self.fixture(agents.AgentStudies)
+        db,now=case.db,case.now
+        active=org_expenses.current(db)
+        keys=sorted(org_expenses.objective_id(f"Goal {i}") for i in range(10))
+        for i,key in enumerate([active,*keys]):
+            org_expenses.record(db,now,objective=key,kind="ordinary",usage_ref=f"example-{i}",cost_micros=7)
+        self.assertNotIn(keys[-1],{o["objective"] for o in costs.oversight(db,now)["objectives"]})
+        for prefix in ("","prior objective "):
+            question=f"Compare cost per verified task for the current objective and {prefix}{keys[-1]}."
+            packet=case.offer("coordinator",voice_request=dict(source="Studio call",request=question))[0]
+            summary=packet["outcome_costs"]
+            rows=summary["objectives"]
+            self.assertEqual((len(rows),summary["other_objectives"]),(8,3))
+            self.assertEqual([r["objective"] for r in rows[:2]],[active,keys[-1]])
+            self.assertTrue(org_experiments.current(db,now,packet))
+
     def test_sessions_keep_failed_costs_and_retract_evidence_after_withdrawal(self):
         case=self.fixture(quality.Quality)
         now=quality.NOW
@@ -156,7 +254,13 @@ class OutcomeCosts(TestCase):
             db.execute("UPDATE org_sessions SET started=?,spent=17,peak_cents=17 WHERE id=?",(now,job))
             note=case.finish(db,job)
             self.assertEqual(read()["outcomes"],0)
+            before=costs.oversight(db,now+5)
             case.review(db,quality.vote(job))
+            for text,current in (("How much did voice cost?",True),("Pilot outcomes?",True),
+                                 ("¿Cuántas tareas están verificadas?",False),
+                                 ("What did all sessions cost per outcome?",False)):
+                context=dict(outcome_costs=before,messages=[dict(sender="owner",body=text)])
+                self.assertEqual(org_experiments.current(db,now+5,context),current,text)
             data=read()
             self.assertEqual((data["attempts"],data["failed"],data["outcomes"],data["negative"]),(2,1,1,1))
             self.assertEqual(data["per_outcome_micros"],480_000)
@@ -247,7 +351,12 @@ class OutcomeCosts(TestCase):
             self.assertNotIn("draft_pr",board["costs"])
             with store.database(case.f.path) as db:
                 self.assertEqual(org_grants._usage(db,case.f.now,1)[2],slots)
-                self.assertIsNone(costs.oversight(db,case.f.now))
+                # The proposal uses a real model call, never an external
+                # publication. Keep the former visible and unpriced.
+                categories=costs.oversight(db,case.f.now)["categories"]
+                self.assertNotIn("draft_pr",categories)
+                self.assertGreater(categories["ordinary"]["attempts"],0)
+                self.assertIsNone(categories["ordinary"]["reported_micros"])
         case.propose()
         check(1)
         self.assertTrue(case.f.tick(after=10,repo_change=initiatives.DECLINE))

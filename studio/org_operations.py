@@ -1,4 +1,4 @@
-"""One declared testnet RPC rollout. Only the operator can supply a plan.
+"""Declared testnet RPC rollouts. Only the operator can supply a plan.
 
 Owner grants bind the complete operator plan and both server registrations.
 Member decisions also bind the actor, permission revision and active epoch.
@@ -10,12 +10,13 @@ import json
 import os
 import re
 
-from . import org_fleet, org_grants, org_rpc_runbook as rpc, org_store as store
+from . import org_fleet, org_grants, org_rpc_maintenance as maintenance, org_rpc_runbook as rpc, org_store as store
 
 
 _ACTION = "rpc_rollout"
 _MAX = 2**53-1
 _DETAIL = {"verified": "Candidate serving verified.", "rolled_back": "Previous version serving verified.",
+           "recovered": "Service restarted and verified.",
            "held": "No change confirmed.", "attention": "Operator review required. Do not repeat.",
            "unknown": "Outcome unconfirmed. Check the operator journal. Do not repeat."}
 
@@ -70,12 +71,23 @@ def _manifest():
             return ()
         plans, jobs, slots = [], set(), set()
         for item in config["plans"]:
+            if type(item) is not dict:
+                return ()
+            standing = "maintenance" in item
+            policy = item.pop("maintenance", None)
             plan = rpc.Plan(**item)
             if (not rpc.valid(plan) or store.clean(plan.job_id, 96) != plan.job_id
                     or plan.max_cost_micros > _MAX or plan.revision > _MAX
                     or plan.expires_at > _MAX or plan.job_id in jobs or slots.intersection((plan.target, plan.peer))):
                 return ()
-            plans.append(plan)
+            if standing:
+                mandate = maintenance.Mandate.parse(plan, **policy)
+                if mandate.alternate.job_id in jobs:
+                    return ()
+                jobs.add(mandate.alternate.job_id)
+                plans.append(mandate)
+            else:
+                plans.append(plan)
             jobs.add(plan.job_id)
             slots.update((plan.target, plan.peer))
         return plans
@@ -86,7 +98,7 @@ def _manifest():
 def plans(db, now, *, drained=False):
     """Require fresh fleet health until drain. The controller observes both nodes thereafter."""
     for plan in _manifest():
-        if plan.expires_at <= now:
+        if type(plan) is not rpc.Plan or plan.expires_at <= now:
             continue
         pair = []
         for slot in (plan.target, plan.peer):
@@ -111,10 +123,62 @@ def available(db, now):
 
 
 def targets(db, now):
-    return [dict(action=_ACTION, target=scope, minimum_micros=plan.max_cost_micros,
+    legacy = [dict(action=_ACTION, target=scope, minimum_micros=plan.max_cost_micros,
                  label=f"Testnet RPC {plan.target} with standby {plan.peer} · revision {plan.revision}"
                        f" · {plan.previous[:12]} → {plan.candidate[:12]}")
             for scope, plan in available(db, now)]
+    for entry in _mandates():
+        pair = entry.binding(db, now)
+        if (pair and pair[1]["service"]=="active" and not pair[1]["issue"]
+                and (not _busy(db,entry.initial) or org_grants.find(db,now,entry.operator,_ACTION,pair[0]))):
+            legacy.append(entry.target(pair[0]))
+    return legacy
+
+
+def _mandates():
+    return (m for m in _manifest() if type(m) is maintenance.Mandate)
+
+
+def _reference(scope, plan, grant, epoch, reason):
+    return _digest([scope,asdict(plan),grant["id"],grant["revision"],epoch,reason])
+
+
+def automatic(db, now):
+    """Read-only scheduler choice. No model request can select automatic authority."""
+    for entry in _mandates():
+        pair = entry.binding(db,now)
+        if not pair:
+            continue
+        scope, primary = pair
+        grant = org_grants.find(db,now,entry.operator,_ACTION,scope)
+        if (not grant or not store.settings(db)["enabled"]
+                or db.execute("SELECT 1 FROM org_reading WHERE member_id=?",(entry.operator,)).fetchone()):
+            continue
+        selected = entry.choose(db,scope,primary,grant,installed(db))
+        if not selected or _busy(db,selected[0]):
+            continue
+        plan, reason = selected
+        spent, held, used = org_grants._usage(db,now,grant["id"])
+        if (plan.max_cost_micros<=grant["max_micros"] and used<grant["day_limit"]
+                and spent+held+plan.max_cost_micros<=grant["limit_micros"]):
+            epoch = store.settings(db)["epoch"]
+            ref = _reference(scope,plan,grant,epoch,reason)
+            return entry.operator, epoch, scope, plan, grant["id"], ref
+
+
+def authorized(db, now, row, plan, *, drained=False):
+    if not row["scope"].startswith(maintenance.PREFIX):
+        return (row["scope"],plan) in plans(db,now,drained=drained)
+    for entry in _mandates():
+        pair = entry.binding(db,now,drained=drained)
+        if not pair or pair[0]!=row["scope"] or row["actor"]!=entry.operator:
+            continue
+        scope, primary = pair
+        grant = org_grants.find(db,now,entry.operator,_ACTION,scope)
+        pick = grant and entry.choose(db,scope,primary,grant,True,before=row["id"],
+                                      isolated=plan if drained else None)
+        return bool(pick and plan==pick[0] and row["reference"]==_reference(scope,plan,grant,row["epoch"],pick[1]))
+    return False
 
 
 def _busy(db, plan):
@@ -172,17 +236,22 @@ def apply(db, who, context, result, now):
     for item, scope, plan, grant_id, epoch in _choices(db, actor, context, now):
         if item["reference"] != selected or item not in context.get("rpc_rollouts", ()):
             continue
-        _install(db)
-        claim = org_grants.claim(db, now, actor, _ACTION, scope, "rpc-"+plan.job_id,
-                                 evidence=selected, grant_id=grant_id, max_micros=plan.max_cost_micros)
-        if not claim:
+        key = queue(db, now, actor, epoch, scope, plan, grant_id, selected)
+        if not key:
             return store.Held("RPC rollout held. Check the permission, remaining budget and existing receipts.")
-        key = db.execute("""INSERT INTO org_operations(job_id,actor,target,peer,scope,plan,reference,claim,
-                         epoch,created,updated) VALUES(?,?,?,?,?,?,?,?,?,?,?)""",
-                         (plan.job_id, actor, plan.target, plan.peer, scope, store.compact(asdict(plan)),
-                          selected, claim, epoch, now, now)).lastrowid
         return f"Testnet RPC rollout #{key} queued for {plan.target}. Verification is pending."
     return store.Held("RPC rollout held. Check both servers, the current plan and the team permission.")
+
+
+def queue(db, now, actor, epoch, scope, plan, grant_id, selected):
+    _install(db)
+    claim = org_grants.claim(db, now, actor, _ACTION, scope, "rpc-"+plan.job_id,
+                             evidence=selected, grant_id=grant_id, max_micros=plan.max_cost_micros)
+    if claim:
+        return db.execute("""INSERT INTO org_operations(job_id,actor,target,peer,scope,plan,reference,claim,
+                          epoch,created,updated) VALUES(?,?,?,?,?,?,?,?,?,?,?)""",
+                          (plan.job_id, actor, plan.target, plan.peer, scope, store.compact(asdict(plan)),
+                           selected, claim, epoch, now, now)).lastrowid
 
 
 def report(db, now, row, receipt):
@@ -191,7 +260,7 @@ def report(db, now, row, receipt):
     if state in ("unknown", "attention"):
         outcome = "unknown"
     else:
-        outcome = "succeeded" if state == "verified" else "failed"
+        outcome = "succeeded" if state in ("verified","recovered") else "failed"
     proof = asdict(receipt)
     if not db.execute("""UPDATE org_operations SET state=?,reason=?,updated=?,receipt=?
              WHERE claim=? AND (state IN ('queued','dispatch') OR (state='unknown' AND reason='worker_interrupted'))""",
@@ -218,7 +287,10 @@ def reconcile(db, now, *, claim, reference, serving, spent_micros, journal_diges
     minimum = json.loads(row["receipt"])["known_cost_micros"]
     store.integer(spent_micros, minimum, _MAX, "confirmed cumulative spend in USD micros")
     result = dict(serving=serving, spent_micros=spent_micros, journal_digest=journal_digest)
-    outcome = "succeeded" if serving == "candidate" else "failed"
+    restart = "incident" in json.loads(row["plan"])
+    if restart and serving!="previous":
+        raise store.Conflict("A service restart can restore only the pinned version.")
+    outcome = "succeeded" if serving == "candidate" or restart else "failed"
     if not org_grants.finish(db, now, claim, outcome, spent_micros=spent_micros, receipt=journal_digest):
         raise store.Conflict("The original claim already changed.")
     db.execute("UPDATE org_operations SET state='reconciled',updated=?,resolution=? WHERE claim=?",

@@ -83,8 +83,10 @@ def adapted(adapter,sector,call,model,effort,notes,before_send):
         # No diagnostic, private text or credential may escape from an adapter.
         raise contract.StepError(api._NETWORK,uncertain=True) from None
     usage=contract._usage(counts)
-    if usage is not None and isinstance(counts.get("input_tokens_details"),dict):
-        usage=cloud_usage.Usage(usage,counts["input_tokens_details"])
+    if usage is not None:
+        details=counts.get("input_tokens_details")
+        usage=cloud_usage.Usage(usage,details if isinstance(details,dict) else {},
+                                cost_micros=counts.get("cost_micros"))
     if type(text) is api.PrivateIssue:
         raise contract.StepError(text.value,usage=usage,uncertain=usage is None)
     if usage is None:

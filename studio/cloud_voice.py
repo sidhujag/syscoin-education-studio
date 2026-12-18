@@ -263,11 +263,13 @@ def reserve(service, actor, ticket, *, room="", expiry=None, invitation=None):
             from . import org_dialogue_index
             org_dialogue_index.prepare(db,actor)
         profile=None if room else setup(db,who,now,service.config.model,swarm=service.swarm)
-        db.execute("""INSERT INTO org_calls(ticket,actor,channel,sector,start,expires,status,revision,
+        call=db.execute("""INSERT INTO org_calls(ticket,actor,channel,sector,start,expires,status,revision,
             deployment,room,usage_final,dm_cursor) VALUES(?,?,?,?,?,?,'opening',?,?,?,?,
             (SELECT coalesce(max(event_id),0) FROM org_chat_log WHERE thread=?))""",
             (ticket,actor,"Meet" if room else "Studio call",who["sector"],now,ends,key["revision"],
              service.config.deployment,room,0 if room else None,"dm:"+actor))
+        from . import org_expenses
+        org_expenses.bind(db,now,f"voice:{call.lastrowid}","voice",actor)
         return profile,who["sector"]
 
 

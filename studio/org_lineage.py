@@ -391,7 +391,8 @@ class Inputs:
             ids=store.compact([item["id"] for item in items])
             self.verified=tuple(tuple(row) for row in db.execute("""SELECT m.id,m.member_id,m.reference,m.kind
                 FROM json_each(?) shown CROSS JOIN org_milestones m ON m.id=shown.value
-                WHERE m.member_id=? AND m.kind IN ('verified','accepted','review')""",(ids,context["you"]["id"])))
+                WHERE m.member_id=? AND (m.kind IN ('verified','accepted','review','repair')
+                    OR m.work_id IS NOT NULL)""",(ids,context["you"]["id"])))
 
     def observe_skills(self,context):
         """Capture only the final selection visible on this turn."""

@@ -14,6 +14,12 @@ export function researchPanel({api,refresh,ready,members,version,memberName}){
     const b=node("button",cls,label);b.type="button";b.onclick=fn;
     return b;
   }
+  function measurement(parent,rule){
+    if(!rule)return;
+    const check={equal_output:"All outputs must match.",meet_target:"Every run must meet its target.",
+      miss_target:"Every run must miss its target.",observe:"Report the observed results."};
+    parent.append(node("p","","Minimum distinct executions · "+rule.minimum_executions+" · "+check[rule.trial_check]));
+  }
   function edit(items,decision,item){
     if(dialog||!ready())return;
     const assign=decision==="assign",amend=decision==="amend",decline=decision==="decline";
@@ -24,6 +30,8 @@ export function researchPanel({api,refresh,ready,members,version,memberName}){
     if(item){
       modal.append(node("p","",memberName(item.author)+" · #"+item.scope_id+" v"+item.scope_revision+" · "+item.title));
       if(!amend&&!decline)modal.append(node("p","",item.brief),node("p","",item.criterion));
+      measurement(modal,item.trial_rule);
+      if(amend&&item.trial_rule)modal.append(node("small","","Changing the criterion replaces the measurement requirement. Include any required check in the new criterion."));
     }
     if(!decline)modal.append(node("small","","Use public information only. This sets the scope. The member chooses the tests and may request a task within their existing allowance."));
     function field(label,name,max,value="",tag="textarea"){
@@ -130,6 +138,7 @@ export function researchPanel({api,refresh,ready,members,version,memberName}){
         row.append(node("small","needed",proposed?"Awaiting independent scope review":item.waiting||"Ready for a test plan"),
           node("p","",item.brief),node("p","","Success criterion · "+item.criterion),
           node("p","",(proposed?"Proposed":"Required")+" subjects · "+item.subjects.join(", ")));
+        measurement(row,item.trial_rule);
         if(item.reason)row.append(node("small","",(item.reviewer==="owner"?"You":memberName(item.reviewer))+" · "+item.reason));
         if(proposed)buttons.append(button("Review subjects",()=>edit(items,"confirm",item),"primary"));
         buttons.append(button("Amend scope",()=>edit(items,"amend",item)));

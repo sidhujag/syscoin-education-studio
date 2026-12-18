@@ -22,6 +22,7 @@ def install(db):
             scope INTEGER NOT NULL REFERENCES org_research_scopes(id), revision INTEGER NOT NULL,
             decision TEXT NOT NULL, reviewer TEXT NOT NULL, decided INTEGER NOT NULL, reason TEXT NOT NULL,
             title TEXT NOT NULL, brief TEXT NOT NULL, criterion TEXT NOT NULL, subjects TEXT NOT NULL,
+            trial_rule TEXT NOT NULL DEFAULT '{}',
             PRIMARY KEY(scope,revision)) WITHOUT ROWID""",
         """CREATE TABLE IF NOT EXISTS org_research_tasks(
             job INTEGER PRIMARY KEY REFERENCES org_task_tests(job), scope INTEGER NOT NULL,
@@ -32,6 +33,8 @@ def install(db):
             job INTEGER NOT NULL REFERENCES org_research_tasks(job), observation TEXT NOT NULL,
             PRIMARY KEY(observation,job)) WITHOUT ROWID"""):
         db.execute(statement)
+    if "trial_rule" not in {row[1] for row in db.execute("PRAGMA table_info(org_research_versions)")}:
+        db.execute("ALTER TABLE org_research_versions ADD COLUMN trial_rule TEXT NOT NULL DEFAULT '{}'")
 
 
 def installed(db):
@@ -78,18 +81,21 @@ def _waiting(db,now,actor):
     return ""
 
 
-def _save(db,now,scope,version,decision,reviewer,reason,title,brief,criterion,required):
+def _save(db,now,scope,version,decision,reviewer,reason,title,brief,criterion,required,rule=None):
     title=store.clean(title,100,"title")
     brief=store.clean(brief,2000,"public brief")
     criterion=store.clean(criterion,300,"success criterion")
     if not any(c.isalnum() for c in criterion):
         raise ValueError("State a success criterion.")
-    db.execute("""INSERT INTO org_research_versions VALUES(?,?,?,?,?,?,?,?,?,?)""",
-               (scope,version,decision,reviewer,now,reason,title,brief,criterion,store.compact(subjects(required))))
+    if rule is None:
+        rule=org_evidence._rule(dict(kind="research",title=title,brief=brief,criterion=criterion),False)
+    db.execute("""INSERT INTO org_research_versions VALUES(?,?,?,?,?,?,?,?,?,?,?)""",
+               (scope,version,decision,reviewer,now,reason,title,brief,criterion,store.compact(subjects(required)),
+                store.compact(rule)))
     return dict(scope_id=scope,scope_revision=version,decision=decision)
 
 
-def _create(db,now,who,title,brief,criterion,required,*,turn=None,notes=()):
+def _create(db,now,who,title,brief,criterion,required,*,turn=None,notes=(),rule=None):
     install(db)
     actor=who["id"]
     origin=actor if turn else "owner"
@@ -97,7 +103,7 @@ def _create(db,now,who,title,brief,criterion,required,*,turn=None,notes=()):
         raise store.Conflict("Review the open assignment before starting another.")
     ident=db.execute("""INSERT INTO org_research_scopes(actor,sector,origin,turn,revision,open,notes)
         VALUES(?,?,?,?,1,1,?)""",(actor,who["sector"],origin,turn,store.compact(notes))).lastrowid
-    result=_save(db,now,ident,1,"propose" if turn else "assign",origin,"",title,brief,criterion,required)
+    result=_save(db,now,ident,1,"propose" if turn else "assign",origin,"",title,brief,criterion,required,rule)
     recipient=who["parent_id"] if turn else actor
     if recipient and (turn or not _waiting(db,now,actor)):
         db.execute("UPDATE org_minds SET next_at=min(next_at,?) WHERE id=?",(now,recipient))
@@ -124,13 +130,20 @@ def _live(db,row):
                                               group_ids=store.ancestors(db,member))
 
 
+def _with_rule(item,row):
+    if "trial_rule" in row.keys() and (rule:=json.loads(row["trial_rule"])):
+        item["trial_rule"]=rule
+    return item
+
+
 def _view(row):
-    return dict(scope_id=row["id"],scope_revision=row["revision"],author=row["actor"],
-                title=row["title"],brief=row["brief"],criterion=row["criterion"],
-                subjects=json.loads(row["subjects"]),decision=row["decision"])
+    return _with_rule(dict(scope_id=row["id"],scope_revision=row["revision"],author=row["actor"],
+                           title=row["title"],brief=row["brief"],criterion=row["criterion"],
+                           subjects=json.loads(row["subjects"]),decision=row["decision"]),row)
 
 
 def _decide(db,now,reviewer,actor,data):
+    install(db)
     ident=store.integer(data["scope_id"],1,2**63-1,"scope")
     revision=store.integer(data["scope_revision"],1,2**63-1,"scope version")
     action=data["decision"]
@@ -156,7 +169,11 @@ def _decide(db,now,reviewer,actor,data):
         criterion=store.clean(data["criterion"],300,"success criterion")
         if brief==row["brief"] and criterion==row["criterion"] and not _covers(required,old):
             raise store.Conflict("Update the public assignment to reflect the narrower scope.")
-    result=_save(db,now,ident,revision+1,action,reviewer,reason,row["title"],brief,criterion,required)
+    # Confirmation carries forward the proposed measurement. A change to
+    # the success criterion requires a new, explicit owner amendment.
+    rule=json.loads(row["trial_rule"]) if criterion==row["criterion"] else None
+    result=_save(db,now,ident,revision+1,action,reviewer,reason,row["title"],brief,criterion,required,
+                 rule if action=="decline" else rule or None)
     db.execute("UPDATE org_research_scopes SET revision=?,open=? WHERE id=?",
                (revision+1,action!="decline",ident))
     store.event(db,now,reviewer,"review",f"Research scope #{ident} · v{revision+1}",
@@ -214,7 +231,8 @@ def attach(db,who,context,task):
         task["required"].append(field)
     return (" To accept research_assignment, use kind=research, copy scope_id, scope_revision, brief and "
             "criterion (as verify) exactly. Choose one test per required subject. Additional subjects are "
-            "allowed. Never relabel this assignment as a review, check or browser task. For unrelated work "
+            "allowed. Keep any approved trial_rule and link the required distinct executions. "
+            "Never relabel this assignment as a review, check or browser task. For unrelated work "
             "or a manager-authorized retry set both scope fields to zero.")
 
 
@@ -317,8 +335,9 @@ def prepare(db,who,turn,now,context,choice,targets,followup,notes):
     if not grant:
         if row or choice.get("scope_id") or choice.get("scope_revision"):
             raise store.Conflict("Review the current assignment before proposing a new one.")
+        rule=org_evidence._rule(choice,bool(choice.get("evidence_jobs")))
         return _create(db,now,who,choice["title"],choice["brief"],choice["verify"],
-                       [t["subject"] for t in targets],turn=turn,notes=notes)
+                       [t["subject"] for t in targets],turn=turn,notes=notes,rule=rule)
     if (not row or not current(db,context) or _view(row)!=grant or row["decision"]=="propose"
             or any(type(choice.get(k)) is not int or choice[k]!=grant[k] for k in ("scope_id","scope_revision"))
             or choice["brief"].strip()!=grant["brief"] or choice["verify"].strip()!=grant["criterion"]
@@ -338,7 +357,7 @@ def pin(db,job,grant,targets,followup):
         SELECT ?,'@research','',notes FROM org_research_scopes WHERE id=? AND notes!='[]'""",(job,scope))
 
 
-_VERIFIED="""SELECT b.scope AS scope_id,b.revision AS scope_revision,b.subjects,v.reviewer
+_VERIFIED="""SELECT b.scope AS scope_id,b.revision AS scope_revision,v.*
         FROM org_research_tasks b JOIN org_research_scopes a ON a.id=b.scope
         JOIN org_research_versions v ON v.scope=b.scope AND v.revision=b.revision
         JOIN org_task_tests t ON t.job=b.job JOIN org_sessions s ON s.id=b.job
@@ -356,7 +375,8 @@ def binding(db,job):
         return
     row=db.execute(_VERIFIED+" AND b.job=?",(job,)).fetchone()
     if row:
-        return dict(row,subjects=json.loads(row["subjects"]))
+        return _with_rule(dict(scope_id=row["scope_id"],scope_revision=row["scope_revision"],
+                               subjects=json.loads(row["subjects"]),reviewer=row["reviewer"]),row)
 
 
 def approved_sql(db):
@@ -366,4 +386,8 @@ def approved_sql(db):
         approved="("+approved+" OR EXISTS("+_VERIFIED+" AND b.job=org_sessions.id))"
     if org_evidence.indexed(db):
         approved+=" AND NOT EXISTS(SELECT 1 FROM org_review_keys WHERE job=org_sessions.id AND held)"
+    if held:=org_evidence.legacy_trial_holds(db):
+        # Read-only workspaces may precede the install transaction. These
+        # are integer session primary keys only, never user-provided text.
+        approved+=" AND org_sessions.id NOT IN ("+",".join(map(str,held))+")"
     return "("+approved+")"

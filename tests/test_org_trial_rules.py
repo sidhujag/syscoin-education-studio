@@ -1,0 +1,186 @@
+"""A trial rule is part of the approved assignment, including across upgrades."""
+import json
+from unittest import TestCase
+from unittest.mock import patch
+
+from studio import org_compute, org_evidence, org_growth, org_knowledge, org_outcome_costs
+from studio import org_quality, org_research, org_reviews, org_sessions, org_store as store
+from tests import test_org_evidence as evidence, test_org_quality as q
+
+
+EQUAL=dict(minimum_executions=2,trial_check="equal_output")
+OBSERVE=dict(EQUAL,trial_check="observe")
+
+
+class TrialRules(TestCase):
+    def setUp(self):
+        self.lab=lab=evidence.Evidence()
+        self.addCleanup(lab.doCleanups)
+        lab.setUp()
+
+    def finish(self,db,job):
+        db.execute("UPDATE org_sessions SET started=?,spent=7 WHERE id=?",(q.NOW,job))
+        self.lab.fixture.finish(db,job,"[1 yes] "+evidence.TRIAL_RESULT,helpers=0)
+
+    def standing(self,db):
+        charges=org_outcome_costs.snapshot(db,q.NOW+30,members=True)[1]["tasks"]
+        return (dict(org_growth._at_work(db,q.AUTHOR)).get("verified",0),org_reviews.level(db,q.AUTHOR),
+                charges["reported_micros"],charges["outcomes"],charges["per_outcome_micros"])
+
+    def test_incompatible_selections_never_reserve_and_mistaken_pass_stays_pending(self):
+        with self.lab.write() as db:
+            ctx=self.lab.runs(db,repeat="0.5")
+            for changes in (OBSERVE,dict(trial_check="miss_target"),dict(trial_check="meet_target"),
+                            dict(minimum_executions=1),dict(verify="Both runs must meet their targets.",**OBSERVE),
+                            dict(verify="Require two distinct executions with **equal** output values.",**OBSERVE),
+                            dict(verify="Comprueba dos ejecuciones independientes con el mismo resultado.",**OBSERVE),
+                            dict(verify="Both runs must miss their targets.",trial_check="equal_output")):
+                with self.subTest(choice=changes),self.assertRaises(store.Conflict):
+                    self.lab.trial_task(db,ctx,[1,3],**changes)
+            self.assertFalse(db.execute("SELECT 1 FROM org_sessions").fetchone())
+            self.assertEqual(org_sessions.reserved(db,q.NOW+10),0)
+            for rule in ("","equal_output"):
+                job=self.lab.trial_task(db,ctx,[2,3],trial_check=rule)
+                self.finish(db,job)
+                self.assertEqual(self.lab.fixture.review(db,evidence.trial_vote(job)),"pending")
+            self.assertIsNone(org_reviews._proof(db,q.AUTHOR))
+            self.assertEqual(self.standing(db),(0,0,140000,0,None))
+
+    def test_unrelated_wording_and_open_negative_observations_remain_eligible(self):
+        with self.lab.write() as db:
+            for task in (dict(kind="review",verify="Does the supplied copy mention equal output?"),
+                         dict(kind="research",verify="Cite the report's conclusion on equal output.")):
+                self.assertEqual(org_evidence.prepare(db,{},task),(True,[]))
+            ctx=self.lab.runs(db,repeat="0.5")
+            target=dict(subject="Replication",test="Did the observations agree?",accept="either")
+            job=self.lab.trial_task(db,ctx,[1,3],verify="Describe both executions.",targets=[target],**OBSERVE)
+            text="Replication returned 0.375 and 0.5 on execution IDs 1 and 3."
+            self.lab.fixture.finish(db,job,"[1 no] "+text,helpers=0)
+            vote=q.vote(job,evidence=[dict(target=1,disposition="no",quote=text)])
+            self.assertEqual(self.lab.fixture.review(db,vote),"met")
+            self.assertTrue(org_reviews._proof(db,q.AUTHOR))
+
+    def test_owner_assignment_keeps_its_requirement_and_failed_launch_leaves_it_open(self):
+        with self.lab.write() as db:
+            grant=org_research.owner(db,q.NOW,dict(action="research_scope",member_id=q.AUTHOR,decision="assign",
+                request_id="trial",version=1,title=q.TASK["title"],brief=q.BRIEF,
+                criterion=evidence.TRIAL["verify"],subjects=[t["subject"] for t in q.TARGETS]))
+            self.assertEqual(org_research.board(db)[0]["trial_rule"],EQUAL)
+        store.init(self.lab.db,q.NOW+1)
+        with self.lab.write() as db:
+            ctx=self.lab.runs(db)
+            task=dict(q.TASK,scope_id=grant["scope_id"],scope_revision=1,verify=evidence.TRIAL["verify"])
+            with self.assertRaises(store.Conflict):
+                self.lab.trial_task(db,ctx,[1,3],**task,**OBSERVE)
+            self.assertEqual(org_sessions.reserved(db,q.NOW+10),0)
+            job=self.lab.trial_task(db,ctx,[1,3],**task)
+            row=db.execute("SELECT trial_rule FROM org_task_provenance WHERE job=?",(job,)).fetchone()
+            self.assertEqual(json.loads(row[0]),EQUAL)
+            self.assertEqual(org_research.binding(db,job)["trial_rule"],EQUAL)
+
+    def test_measurement_survives_proposal_confirmation_and_retry(self):
+        lab=self.lab
+        task=dict(q.TASK,helpers=0,evidence_jobs=[1,3],**EQUAL)
+        with lab.write() as db:
+            ctx=lab.runs(db)
+            turn=db.execute("""INSERT INTO org_turns(member_id,epoch,started_at,deadline,model,status)
+                VALUES(?,1,?,?,'fixture','completed')""",(q.AUTHOR,q.NOW,q.NOW+60)).lastrowid
+            member=store.member(db,q.AUTHOR)
+            proposal=org_sessions.stage(db,member,turn,q.NOW,ctx,task)
+            self.assertEqual(proposal["decision"],"propose")
+            ctx=lab.fixture.offer(db,lab.boss)[0]
+            self.assertEqual(ctx["research_review"]["trial_rule"],EQUAL)
+            grant=org_research.review(db,store.member(db,lab.boss),q.NOW+1,ctx,
+                dict(proposal,decision="confirm",subjects=[t["subject"] for t in q.TARGETS],reason="Use both runs."))
+            self.assertEqual(org_sessions.reserved(db,q.NOW+2),0)
+        store.init(lab.db,q.NOW+9)
+        with lab.write() as db:
+            def offer():
+                ctx,schema=lab.fixture.offer(db,q.AUTHOR)
+                member=store.member(db,q.AUTHOR)
+                org_compute.attach(db,member,q.NOW+10,ctx,schema)
+                org_sessions.attach(db,member,q.NOW+10,ctx,schema)
+                return ctx
+            ctx=offer()
+            self.assertEqual(ctx["research_assignment"]["trial_rule"],EQUAL)
+            task.update(scope_id=grant["scope_id"],scope_revision=grant["scope_revision"])
+            for change in (OBSERVE,dict(minimum_executions=1),dict(evidence_jobs=[],minimum_executions=0,trial_check="")):
+                choice=dict(task,**change)
+                refs=choice.pop("evidence_jobs")
+                with self.subTest(change=change),self.assertRaises(store.Conflict):
+                    lab.trial_task(db,ctx,refs,**choice)
+            self.assertEqual(org_sessions.reserved(db,q.NOW+10),0)
+            task.pop("evidence_jobs")
+            first=lab.trial_task(db,ctx,[1,3],**task)
+            lab.fixture.finish(db,first,helpers=0)
+            vote=q.vote(first,outcome="revise",evidence=[],complete=False,route="max",cents=12)
+            self.assertEqual(lab.fixture.review(db,vote),"revise")
+            task.update(scope_id=0,scope_revision=0,followup=first,effort="max",cents=12,brief="Check another source.")
+            ctx=offer()
+            with self.assertRaises(store.Conflict):
+                lab.trial_task(db,ctx,[1,3],**dict(task,**OBSERVE))
+            job=lab.trial_task(db,ctx,[1,3],**task)
+            lab.fixture.finish(db,job,helpers=0)
+            item,=lab.fixture.offer(db,lab.boss)[0]["quality_inbox"]
+            self.assertEqual(item["research_scope"]["trial_rule"],EQUAL)
+            self.assertFalse(org_evidence.satisfied(dict(item,**OBSERVE)))
+            self.assertEqual(lab.fixture.review(db,q.vote(job)),"met")
+            self.assertTrue(org_reviews._proof(db,q.AUTHOR))
+
+    def legacy(self,db,repeat):
+        ctx=self.lab.runs(db,repeat=repeat)
+        # Reproduce the old selector and vote, then reopen without the
+        # upgrade marker. Leave all executions, receipts and charges intact.
+        with patch.object(org_evidence,"_rule",return_value=OBSERVE):
+            job=self.lab.trial_task(db,ctx,[1,3],**OBSERVE)
+            self.finish(db,job)
+            self.assertEqual(self.lab.fixture.review(db,evidence.trial_vote(job)),"met")
+            proof=org_reviews._proof(db,q.AUTHOR)
+            self.assertTrue(org_reviews._advance(db,store.member(db,q.AUTHOR),self.lab.boss,q.NOW+20,proof,"Verified."))
+        self.assertEqual(self.standing(db),(1,1,70000,1,70000))
+        db.execute("DROP TRIGGER org_freeze_trial_rule")
+        return job
+
+    def test_old_unsupported_raise_and_cost_retire_without_rewriting_audit(self):
+        audit="""SELECT s.answer,s.spent,t.trial_rule,t.credit,q.status,q.reason,q.reviewed,a.milestone
+                 FROM org_sessions s JOIN org_task_provenance t ON s.id=t.job
+                 JOIN org_quality q ON q.job=s.id JOIN org_advances a ON a.actor=s.actor"""
+        with self.lab.write() as db:
+            job=self.legacy(db,"0.5")
+            original=db.execute(audit).fetchall()
+        for phase in ("read-only","upgrade","reopen"):
+            if phase!="read-only":
+                store.init(self.lab.db,q.NOW+30)
+            with self.subTest(phase=phase),store.database(self.lab.db) as db:
+                db.execute("PRAGMA query_only=ON")
+                self.assertEqual(self.standing(db),(0,0,70000,0,None))
+                self.assertEqual(db.execute(audit).fetchall(),original)
+                self.assertTrue(org_evidence.route_held(db,job))
+                self.assertTrue(org_reviews._evidence(db,q.AUTHOR)["reassessment"])
+                self.assertEqual(org_sessions.cards(db,q.NOW+30)[0]["quality"]["status"],"unscored")
+
+    def test_old_equal_results_keep_their_award_until_withdrawal(self):
+        with self.lab.write() as db:
+            self.legacy(db,"0.375")
+        with self.lab.write() as db:
+            org_quality.install(db)
+            self.assertEqual(self.standing(db),(1,1,70000,1,70000))
+            note=db.execute("SELECT note FROM org_compute WHERE id=1").fetchone()[0]
+            org_knowledge.withdraw(db,note,now=q.NOW+40)
+        store.init(self.lab.db,q.NOW+41)
+        with self.lab.write() as db:
+            self.assertEqual(self.standing(db),(0,0,70000,0,None))
+
+    def test_old_queued_downgrade_is_held_before_dispatch(self):
+        with self.lab.write() as db:
+            ctx=self.lab.runs(db)
+            job=self.lab.trial_task(db,ctx,[1,3],**EQUAL)
+            db.execute("DROP TRIGGER org_freeze_trial_rule")
+            db.execute("UPDATE org_task_provenance SET trial_rule=? WHERE job=?",(json.dumps(OBSERVE),job))
+            self.assertTrue(org_evidence.route_held(db,job))
+        store.init(self.lab.db,q.NOW+15)
+        with self.lab.write() as db:
+            self.assertTrue(org_evidence.route_held(db,job))
+            db.execute("DROP TABLE org_review_keys")
+            org_evidence.upgrade_claims(db)
+            self.assertTrue(org_evidence.route_held(db,job))

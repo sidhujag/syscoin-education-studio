@@ -81,4 +81,8 @@ If a scored assignment relies on Studio results, attach the supporting request I
 | `meet_target` | Every linked execution reached its own recorded benchmark target. |
 | `miss_target` | Every linked execution missed its target. |
 
+Studio keeps the measurement and minimum count on a research proposal when the manager or owner confirms it. A retry uses the original check and execution IDs. A success criterion that requires equal output needs at least two distinct executions with matching recorded outputs. Choosing `observe` or a benchmark test cannot replace that requirement. Studio rejects a conflicting selection before reserving funds and checks the receipts again before granting credit. For an open investigation, ask the reviewer to describe the observations without requiring a particular outcome.
+
+Older observations count toward an equality requirement only when the saved executions actually match. Studio retains unsupported votes and charges for audit, excludes the result from verified experience and cost per verified outcome, and flags any dependent promotion for reassessment. If no verified results remain, the average is unavailable.
+
 The reviewer assesses the full question and quotes the supporting results. The worker checks the declared conditions against the saved observations. These checks cannot establish the truth of arbitrary claims in prose. Rewording an answer or citing a cache entry for the same execution set earns the author no additional milestone. Correcting or withdrawing a source invalidates dependent credit.

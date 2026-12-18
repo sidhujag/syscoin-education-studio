@@ -30,6 +30,8 @@ function version(t){
   return line(t.name+" · v"+t.version,approval,scope,
     t.tested!=null&&"Author tests "+t.passed+"/"+t.tested,
     t.independent&&"Independent "+t.independent.passed+"/"+t.independent.tested,
+    t.regression&&(t.regression.tested?"Previous cases "+t.regression.passed+"/"+t.regression.tested:
+      "Previous cases unavailable"),
     t.restored!=null&&(t.restored?"Restored v"+t.restored:"Disabled on rollback"),"ID "+t.id.slice(0,8));
 }
 function choice(item){
@@ -44,6 +46,12 @@ function permission(p){
     p.max_micros?dollars(p.remaining_micros)+" left, up to "+dollars(p.max_micros)+" per call":null,
     "Expires "+stamp(p.expires_at));
 }
+function usageCost(r){
+  if(!r.unknown)return money(r.reported_micros);
+  const unpriced=r.unknown-(r.unallocated_attempts||0);
+  return [unpriced&&unpriced+" unpriced",r.unallocated_attempts&&"Shared cost split unknown",
+    r.reported_micros>0&&dollars(r.reported_micros)+" reported"].filter(Boolean).join(" · ");
+}
 function report(data){
   const m=data.model,s=data.settings;
   const mode=data.mode==="stopped"?"Stopped · one-off replies only":data.mode==="restart"?
@@ -57,7 +65,11 @@ function report(data){
   if(m.shared)head.append(node("small","","Studio calls in 24h · "+m.shared.calls+" of "+m.shared.limit));
   if(m.retry_at)head.append(node("p","inspection-note","All teams paused. Wait until "+stamp(m.retry_at)+" before retrying."));
   if(m.choices?.length)head.append(node("small","","Other approved models · "+m.choices.join(", ")));
-  for(const check of m.checks)head.append(node("small","","Independent checks · "+check.route+" · "+check.passed+"/"+check.checked));
+  for(const check of m.checks){
+    const task=check.task==="owner"?"Owner messages":check.task==="legacy"?"Earlier turns":check.task;
+    head.append(node("small","",["Independent checks",check.route,check.effort&&check.effort+" effort",
+      task,check.passed+"/"+check.checked].filter(Boolean).join(" · ")));
+  }
   const permissions=data.permissions.map(permission);
   if(data.managed_cents!=null)permissions.unshift(line("Managed tasks",dollars(data.managed_cents*10000)+" available for this team"));
   const usage=data.usage.map(r=>line(names[r.kind]||r.kind,
@@ -65,8 +77,7 @@ function report(data){
     r.negative>0&&r.negative+" negative",r.adopted>0&&r.adopted+" adopted",r.failed>0&&r.failed+" failed",
     (r.inputs>0||r.outputs>0||(!r.missing_usage&&r.inputs===0))&&r.inputs+" in / "+r.outputs+" out",
     r.seconds>0&&r.seconds+" seconds",r.missing_usage>0&&"Usage incomplete",
-    r.pending>0&&r.pending+" pending",r.unknown>0?r.unknown+" unpriced":money(r.reported_micros),
-    r.unknown>0&&r.reported_micros>0&&dollars(r.reported_micros)+" reported",
+    r.pending>0&&r.pending+" pending",usageCost(r),
     r.held_micros>0&&dollars(r.held_micros)+" held",
     r.per_outcome_micros!=null&&(r.reported_micros>0&&!Number(r.per_outcome_micros)?
       "Under $0.000001 per outcome":dollars(r.per_outcome_micros)+" per outcome")));

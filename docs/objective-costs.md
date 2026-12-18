@@ -58,6 +58,10 @@ PY
 
 Reuse a usage reference only for the same execution. Distinct executions covered by one receipt may share a `charge_ref` within one objective. A trusted independent verifier alone should call `outcome`. Pass `withdrawn=True` to retire that evidence permanently. Use `summary(db, objective)` for a personal store, and `totals(db, now)` for combined hosted projections. Never import an already-accounted hosted operation as another personal charge on the same ledger.
 
+When RPC and Operations share a $1.25 portable receipt, Studio counts $1.25 once on the objective. Each category covered by the receipt shows it once. The desk marks the shared amount as unallocated and each member’s share as unknown, regardless of import order. Separate charges still appear in each member’s reported subtotal. A missing share keeps the member’s cost per outcome unknown. Avoid comparing members on these partial subtotals.
+
+Portable receipts carry a total only. Import separate receipts when the provider bills members separately. Multiple attempts by one member on a single receipt count the price once. A confirmed zero total means every attempt on that receipt was free. These accounting views leave spending permissions and limits unchanged.
+
 ## Migration and rollback
 
 The migration adds `org_cost_usage`, `org_cost_receipts`, `org_cost_outcomes` and, for workspaces with studies, `org_study_expenses`. It leaves source IDs, signed observations and historical prices intact. Older rows lacking objective links appear as **Unattributed**. Contradictory historical amounts stay unknown. A read of an old workspace computes the invoice grouping without writing. Hosted workspaces install the tables inside their normal serialized write transactions. Local workspace initialization also fills in missing links after an older writer. Repeating the migration is safe.
@@ -91,7 +95,7 @@ To roll back the rehearsal, run `export TARGET="$SOURCE"` and use the prior buil
 With repository dependencies installed, run the Python tests and then the offline browser checks with an installed Chromium executable and `playwright-core`.
 
 ```sh
-python -B -m unittest tests.test_org_expenses tests.test_org_outcome_costs tests.test_cloud_learning
+python -B -m unittest tests.test_org_expenses tests.test_portable_expenses tests.test_org_outcome_costs tests.test_cloud_learning
 CHROME_PATH=/path/to/chromium node --test --test-name-pattern='Objective costs|Learning · cost per|Learning · one cohort|community final cost' tests/cloud_portal.cjs
 ```
 

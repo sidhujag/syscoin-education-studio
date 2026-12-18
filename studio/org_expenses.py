@@ -193,11 +193,16 @@ class Ledger:
     def __init__(self, db):
         self.rows = {}
         self.prices = {}
+        self.portable_owners = {}
         if installed(db):
             for key, count in db.execute("""SELECT objective,count(*) FROM org_cost_outcomes
                                          WHERE withdrawn IS NULL GROUP BY objective"""):
                 self._row(key)["outcomes"] = count
-            for key, kind, _, ref, charge, price, state, inputs, outputs in portable(db):
+            for key, kind, actor, ref, charge, price, state, inputs, outputs in portable(db):
+                # The same invoice can cover several categories. Only a sole
+                # member can be assigned its full price, even on a later replay.
+                if self.portable_owners.setdefault(charge, actor) != actor:
+                    self.portable_owners[charge] = None
                 self.add(key, kind, charge, price, pending=state in _OPEN,
                          failed=state in _TERMINAL, inputs=inputs, outputs=outputs,
                          missing_usage=kind in ("ordinary", "helper") and (inputs is None or outputs is None))

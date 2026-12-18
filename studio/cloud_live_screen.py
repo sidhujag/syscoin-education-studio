@@ -24,6 +24,10 @@ def offer(config):
                         required=["screen"],additionalProperties=False)))
 
 
+class StatusUnavailable(Exception):
+    """Voice authority is current, but the optional participant status read failed."""
+
+
 class Screens:
     def __init__(self,source,refresh,authorized):
         self.source=source
@@ -62,13 +66,18 @@ class Screens:
             pass
         return call_id,choice,pin
 
-    async def current(self):
+    async def current(self,*,voice_only=False):
         """A withdrawn call cannot be revived by new pictures or a late tool result."""
         if not self.ended:
             try:
                 async with asyncio.timeout(2):
                     if await asyncio.to_thread(self.authorized):
-                        return True
+                        return not self.ended
+            except StatusUnavailable:
+                # Never release a picture or presenter list without a confirmed
+                # status. The regular participant monitor still governs audio.
+                self.source.clear()
+                return voice_only and not self.ended
             except Exception:
                 pass
             self.ended=True

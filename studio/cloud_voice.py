@@ -736,18 +736,29 @@ def process(service,ticket,payload,*,meeting=False,terminal=False):
         withdrawn=meeting and not org_attendance.allowed(db,ticket,now)
         closing=withdrawn or (not tasks and bool(payload.get("lines") or payload.get("responses")
                                    or payload.get("seconds") is not None))
-        call,who=current(db,service,ticket,now,revision=revision,closing=closing,settling=True)
+        call,who=current(db,service,ticket,now,revision=None if meeting else revision,closing=closing,settling=True)
         if bool(call["room"])!=meeting:
             raise store.Conflict("Wrong audience.")
-        org_spoken.usage(db,call,now,payload)
+        # Only the internal Meet relay can drain the original live ticket
+        # after key rotation. Keep its recorder alive for session.closed
+        # without refreshing the heartbeat or accepting any further actions.
+        revoked=meeting and call["revision"]!=revision
+        if revoked:
+            if call["channel"]!="Meet" or call["remote"] in ("","pending") or call["revision"]>revision:
+                raise store.Conflict("The call has ended or settings changed.")
+            if call["usage_final"] or not (terminal or payload.get("responses")):
+                return {"saved":0,"events":[],"leaving":True}
+            payload=dict(seconds=payload.get("seconds") if terminal else None,
+                         responses=payload.get("responses",[]))
+        org_spoken.usage(db,call,call["last_ping"] if revoked else now,payload)
         if meeting and terminal:
             # Only a final cumulative duration can confirm the amount. A
             # transport failure can still be followed by a valid receipt.
             db.execute("UPDATE org_calls SET usage_final=1 WHERE id=? AND live_seconds=?",
                        (call["id"],payload.get("seconds")))
-        if who is None:
-            # A retired member may settle this ticket only. Never write
-            # speech, advance message cursors or run tools for a successor.
+        if revoked or who is None:
+            # Settlement cannot save speech, advance cursors or run tools
+            # for a revoked call or a retired member's successor.
             return {"saved":0,"events":[],"leaving":True}
         draining=closing and now>=call["expires"]
         # A last fragment can straddle the cutoff. It cannot cancel a valid

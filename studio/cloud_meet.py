@@ -475,7 +475,7 @@ async def relay(socket,live,bot,actor,floor,record,*,confirmed=None,name=None,ca
                     del answer
                     # Leave can arrive while refreshing the roster or sending the tool item.
                     # Drain the original receipt without starting a fresh delegated response.
-                    if draining or not await screens.current():
+                    if draining or not await screens.current(voice_only=True):
                         draining=True
                         leaving.set()
                         continue
@@ -611,8 +611,16 @@ async def _close_start(live,service,ticket,remote):
 
 def _can_view(service,api,invite,bot,authorize):
     """The attendee, workspace, owner grant and invitation must still agree at lookup."""
-    if api("/"+bot,timeout=.8).get("state") not in _JOINED:
-        return False
+    from http.client import HTTPException
+    try:
+        status=api("/"+bot,timeout=.8)
+    except (OSError,HTTPException,RuntimeError):
+        # A transport error isn't evidence of departure. Check the lease and
+        # workspace *after* this read, even if it failed while someone left.
+        status=None
+    else:
+        if status.get("state") not in _JOINED:
+            return False
     if authorize:
         authorize()
     revision=service.vault.metadata()["revision"]
@@ -620,11 +628,14 @@ def _can_view(service,api,invite,bot,authorize):
         now=int(time.time())
         call,_=cloud_voice.current(db,service,invite.ticket,now,revision=revision)
         cloud_calendar.verify(db,invite.actor,invite.address)
-        return (call["channel"]=="Meet" and call["actor"]==invite.actor and call["room"]==invite.room
+        allowed=(call["channel"]=="Meet" and call["actor"]==invite.actor and call["room"]==invite.room
             and org_attendance.allowed(db,invite.ticket,now)
             and db.execute("""SELECT 1 FROM org_attendance WHERE ticket=? AND bot=? AND binding=?
                               AND actor=? AND room=?""",
                            (invite.ticket,bot,invite.binding,invite.actor,invite.room)).fetchone() is not None)
+    if allowed and status is None:
+        raise cloud_live_screen.StatusUnavailable
+    return allowed
 
 
 async def _watch_screen(presentation,ready):

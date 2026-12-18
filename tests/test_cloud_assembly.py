@@ -89,6 +89,7 @@ class Team(TestCase):
         initial=self.api()
         self.assertEqual((initial["state"],initial["hosted"],initial["cap"]),("new",42,3))
         self.assertTrue(initial["preview"],initial)
+        self.assertEqual(initial["goal"],"Grow the developer community")
         approval=dict(action="form",preview=initial["preview"])
         self.assertEqual(self.api(approval)["state"],"enrolling")
         self.api(approval,status=409)
@@ -163,6 +164,7 @@ class Team(TestCase):
         with self.assertRaisesRegex(ValueError,"independent worker"):
             cloud_voice.reserve(self.service,actor,"x"*32)
         self.assertEqual(agent_arrival.call(agent,"leave",{},self.send)["state"],"left")
+        self.assertEqual(self.api()["placed"],42)
         self.assertEqual(self.provider.request.call_count,2)
 
     def test_prepared_operator_activates_same_identities(self):

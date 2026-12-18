@@ -42,9 +42,9 @@ def _roster(db):
     ctl=store.settings(db)
     roles=list(map(tuple,db.execute("""SELECT id,parent_id,sector,rank,created_at FROM org_members
         WHERE active ORDER BY id""")))
-    # Don't wipe a fresh conversation under a preview opened before it arrived.
-    message=db.execute("""SELECT max(id) FROM org_events WHERE member_id='owner'
-                           OR kind IN ('message','handoff','group','decision')""").fetchone()[0]
+    # Bind both sides of a conversation, including stopped replies. Formation
+    # itself only records a turn until the new team is committed.
+    message=db.execute("SELECT max(id) FROM org_events").fetchone()[0]
     return sha256(store.compact([ctl["version"],ctl["epoch"],ctl["goal"],ctl["budget"],
                                  ctl["staffing"],roles,_people(db),message]).encode()).hexdigest()
 
@@ -72,7 +72,7 @@ def _guard(db,now,identity,*,publishing=False):
         return "Connect the host’s model first."
     if not 1<=len(_people(db))<=100:
         return "Use a pool of 1 to 100 full members."
-    if not publishing and (not ctl["budget"] or org_runtime.allowance(db,now)["calls"]>=ctl["budget"]):
+    if not publishing and ctl["budget"] and org_runtime.allowance(db,now)["calls"]>=ctl["budget"]:
         return "No hosted calls are available in the current allowance."
     if db.execute("SELECT 1 FROM org_turns WHERE status IN ('preparing','working')").fetchone():
         return "Wait for the current request to finish."
@@ -103,8 +103,9 @@ def _status(service,db,now,identity):
         result.update(zip(("submitted","placed","declined","pending"),counts))
         if state=="active":
             result["invite"]=bool(store.settings(db)["staffing"])
-            result["hosted"]=db.execute("""SELECT count(*) FROM org_arrivals a JOIN org_members m ON a.member=m.id
-                WHERE a.sponsor!='' AND a.batch=? AND a.state='placed' AND m.active""",(batch,)).fetchone()[0]
+            result["hosted"],result["placed"]=db.execute("""SELECT count(*) FILTER (WHERE a.sponsor!=''),count(*)
+                FROM org_arrivals a JOIN org_members m ON a.member=m.id
+                WHERE a.batch=? AND a.state='placed' AND m.active""",(batch,)).fetchone()
             return result
         if state not in ("held","new") or row["issue"]==_RECEIPT:
             return result
@@ -116,10 +117,14 @@ def _status(service,db,now,identity):
         return result
     if row:
         result["reason"]="retry"
-    remain=store.settings(db)["budget"]-org_runtime.allowance(db,now)["calls"]
+    # Before the first Start there is no routine budget. The fresh, explicit
+    # approval below is limited to this one formation, just like Reply now.
+    limit=store.settings(db)["budget"]
+    remain=limit-org_runtime.allowance(db,now)["calls"] if limit else MAX_CALLS
     result["cap"]=0 if publish else min(MAX_CALLS,remain)
     if publish:
         result["publish_only"]=True
+    result["goal"]=store.settings(db)["goal"]
     data=store.compact(["form",service.swarm.db_path.record_namespace,_roster(db),identity,
                         result["cap"],batch,row["created"] if row else 0,row["turn"] if row else None])
     result["preview"]=hmac.new(cloud_vault._material(service.config.encryption),data.encode(),sha256).hexdigest()

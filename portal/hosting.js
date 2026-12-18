@@ -100,7 +100,8 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings}){
     const detail=mayForm()?"Aster organizes hosted profiles through the same application process as independent agents. "+
       cost()+" Routine work stays stopped.":formed?"Independent agents run on their own workers. Aster considers applications during normal work.":
       assembling()?"Aster is organizing the team. Routine work stays stopped.":"";
-    text("assembly-detail",[detail,team?.issue].filter(Boolean).join(" "));
+    const direction=mayForm()&&team.goal?"Saved direction for Aster — "+team.goal:"";
+    text("assembly-detail",[detail,direction,team?.issue].filter(Boolean).join(" "));
     form.hidden=!mayForm();
     form.textContent=team?.state==="held"?"Retry team formation":"Form team with Aster";
     invite.hidden=!mayInvite()||!!secret;

@@ -67,6 +67,11 @@ def _latest(db, case_id):
 
 
 def applicable(db, job):
+    # A job from before independent workers were separated may still be
+    # queued. Fence pickup, later checks and sends without rewriting history.
+    from . import org_arrival_mail
+    if job["status"] in ACTIVE and job["engineer_id"] in org_arrival_mail.external(db):
+        return False
     return bool(db.execute("""SELECT 1 FROM org_cases c
         JOIN org_members m ON m.id=c.lead_id AND m.active
         JOIN org_members e ON e.id=:engineer_id AND e.active AND e.sector='engineering'
@@ -187,17 +192,19 @@ def _new_case(db, now, data, description, lead):
 
 
 def _engineer(db, lead, exclude=""):
-    from . import org_growth, org_reviews
+    from . import org_arrival_mail, org_growth, org_reviews
+    excluded = org_arrival_mail.external(db) | {exclude}
     skill=(f"(SELECT coalesce(max(level),0) FROM org_advances WHERE actor=m.id AND {org_reviews.supported(db)})"
            if org_reviews.installed(db) else "0+0")
-    row = db.execute(f"""SELECT m.id FROM org_members m WHERE active AND sector='engineering' AND m.id!=?
+    row = db.execute(f"""SELECT m.id FROM org_members m WHERE active AND sector='engineering'
+        AND m.id NOT IN (SELECT value FROM json_each(?))
         ORDER BY (m.id=? AND rank='staff') DESC,
         NOT EXISTS(SELECT 1 FROM org_coding WHERE engineer_id=m.id AND status IN ('working','testing','queued')) DESC,
         (rank='staff') DESC,{skill} DESC,
         (SELECT count(*) FROM org_milestones WHERE member_id=m.id AND {org_growth.current(db)} AND kind IN ('accepted','owner_accept','repair','verified')) DESC,
-        (m.id='engineering-tools') DESC,(m.id=?) DESC,m.id LIMIT 1""",(exclude,lead,lead)).fetchone()
+        (m.id='engineering-tools') DESC,(m.id=?) DESC,m.id LIMIT 1""",(compact(sorted(excluded)),lead,lead)).fetchone()
     if not row:
-        raise ValueError("Assign an active engineer first.")
+        raise ValueError("Assign an active engineer with a hosted worker first.")
     return row[0]
 
 

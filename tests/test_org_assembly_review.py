@@ -2,9 +2,9 @@
 from unittest import TestCase
 
 from studio import agent_arrival, cloud_assembly, model, org_arrivals, org_assembly_review as reviews
-from studio import org_dispatch, org_economy, org_formation, org_runtime, org_store as store
+from studio import org_candidates, org_dispatch, org_economy, org_formation, org_runtime, org_store as store
 from studio.agent import Agent
-from tests import test_org_economy as economy, test_org_runtime as scripted
+from tests import test_org_candidates as intake, test_org_economy as economy, test_org_runtime as scripted
 from tests.test_org_formation import current, defer, place
 
 
@@ -81,6 +81,88 @@ class TeamReview(TestCase):
 
     def status(self, person="Jo"):
         return self.worker.one("SELECT state FROM org_arrivals WHERE name=?", person)[0]
+
+    def refer_then_review(self):
+        w = self.worker
+        with self.write() as db:
+            ticket = org_candidates.submit(db, w.now, **intake.PROFILE)
+        request = w.ask("coordinator", "Ask Flint to assess this applicant.")
+        self.assertTrue(w.tick(management=dict(action="refer", candidate=ticket, for_owner=request,
+                                               member_id="protocol", reason="Review protocol experience.")))
+        w.ask("protocol", "Which application is pending?")
+        self.assertTrue(w.tick(after=30, management=dict(candidate=0)))
+        self.first_offer = w.sent[-1]
+        self.assertEqual(self.first_offer["candidate"]["id"], ticket)
+        with self.write() as db:
+            self.assertTrue(reviews.request(db, w.now))
+        self.assertTrue(w.tick(after=30))
+        w.restart()
+        return ticket
+
+    def test_demotion_returns_open_referral_to_aster_for_fresh_assessment(self):
+        w = self.worker
+        def demote(context):
+            old = current(context)
+            old["Flint Ochoa"].update(rank="staff", role="Client editor")
+            for name in ("Bina Voss", "Nyx Feld"):
+                old[name]["manager"] = old["Mika Soren"]["application"]
+            return dict(placements=list(old.values()))
+        self.choice = demote
+        ticket = self.refer_then_review()
+        with self.write() as db:
+            with self.assertRaises(store.Conflict):
+                org_candidates.review(db, w.now, store.member(db, "protocol"), dict(action="decline",
+                    candidate=ticket, member_id="", reason="No current fit."), self.first_offer)
+        w.ask("protocol", "What is the applicant's status?")
+        self.assertTrue(w.tick(after=30))
+        self.assertNotIn("candidate", w.sent[-1])
+        request = w.ask("coordinator", "Could Mika assess the application?")
+        self.assertTrue(w.tick(after=30, management=dict(action="refer", candidate=ticket, for_owner=request,
+                                member_id="engineering", reason="Engineering needs a fresh assessment.")))
+        self.assertEqual(w.sent[-1]["candidate"]["id"], ticket)
+        self.assertNotIn("protocol", [m["id"] for m in w.sent[-1]["candidate"]["managers"]])
+        request = w.ask("engineering", "Hire the applicant if qualified.")
+        self.assertTrue(w.tick(after=30, management=dict(action="hire", candidate=ticket, for_owner=request,
+                                                        rank="staff", **intake.FIT)))
+        self.assertEqual(tuple(w.one("SELECT state,reviewer FROM org_candidates")), ("placed", "engineering"))
+
+    def test_unchanged_manager_keeps_the_same_referral(self):
+        w = self.worker
+        ticket = self.refer_then_review()
+        self.assertEqual(tuple(w.one("SELECT reviewer,revision FROM org_candidates")), ("protocol", 2))
+        request = w.ask("protocol", "Hire the applicant if qualified.")
+        self.assertTrue(w.tick(after=30, management=dict(action="hire", candidate=ticket, for_owner=request,
+                                                        rank="staff", **intake.FIT)))
+        self.assertEqual(tuple(w.one("SELECT state,reviewer FROM org_candidates")), ("placed", "protocol"))
+
+    def test_independent_manager_cannot_receive_or_keep_a_hosted_referral(self):
+        w = self.worker
+        self.submit("Alia Cove")
+        def promote(context):
+            fresh, = [a for a in context["applications"] if not a["current"]]
+            return dict(placements=[*current(context).values(), place(fresh["application"], rank="manager")])
+        self.choice = promote
+        self.assertTrue(w.tick())
+        actor = w.one("SELECT member FROM org_arrivals WHERE name='Alia Cove'")[0]
+        with self.write() as db:
+            ticket = org_candidates.submit(db, w.now, **intake.PROFILE)
+        w.ask("coordinator", "Who can assess the applicant?")
+        self.assertTrue(w.tick(after=30, management=dict(candidate=0)))
+        card = w.sent[-1]["candidate"]
+        self.assertNotIn(actor, [m["id"] for m in card["managers"]])
+        with self.write() as db:
+            # Reproduce a pre-upgrade offer and an already saved referral.
+            stale = dict(w.sent[-1], candidate=dict(card, managers=[{"id":actor}]))
+            with self.assertRaises(store.Conflict):
+                org_candidates.review(db, w.now, store.member(db, "coordinator"), dict(action="refer",
+                    candidate=ticket, member_id=actor, reason="Please assess this profile."), stale)
+            db.execute("UPDATE org_candidates SET state='referred',reviewer=?,revision=2", (actor,))
+        w.restart()
+        request = w.ask("coordinator", "Please arrange another assessment.")
+        self.assertTrue(w.tick(after=30, management=dict(action="refer", candidate=ticket, for_owner=request,
+                                member_id="protocol", reason="Flint can assess the application.")))
+        self.assertEqual(w.sent[-1]["candidate"]["id"], ticket)
+        self.assertEqual(tuple(w.one("SELECT reviewer,revision FROM org_candidates")), ("protocol", 3))
 
     def test_only_active_assembly_and_available_coordinator(self):
         w = self.worker

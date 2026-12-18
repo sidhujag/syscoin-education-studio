@@ -62,11 +62,20 @@ def _state(db, row):
 
 def _available(db, identity, public_key, reference):
     # An archive contains the display identity but conveys no signing authority.
-    if not _hex(identity, 32) or not _hex(public_key, 64) or db.execute("""SELECT 1 FROM org_arrivals
-        WHERE reference!=? AND (identity=? OR public_key=?) AND
-        (identity!=? OR public_key!=? OR state IN ('invited','submitted','placed'))""",
-        (reference, identity, public_key, identity, public_key)).fetchone():
+    if not _hex(identity, 32) or not _hex(public_key, 64):
         raise ValueError(_DENIED)
+    retired = None
+    for row in db.execute("""SELECT id,identity,public_key,state,member FROM org_arrivals
+            WHERE reference!=? AND (identity=? OR public_key=?)""", (reference, identity, public_key)):
+        if ((row["identity"], row["public_key"]) != (identity, public_key)
+                or _state(db, row) not in ("left", "declined")):
+            raise ValueError(_DENIED)
+        if row["state"] == "placed":
+            retired = row["id"]
+    # Status is read-only. Release the unique active slot on the next matching
+    # write, keeping the retired member and its receipts on the original row.
+    if retired is not None:
+        db.execute("UPDATE org_arrivals SET state='left' WHERE id=?", (retired,))
 
 
 def invite(db, now, *, batch="", sponsor="", identity="", public_key=""):
@@ -76,7 +85,7 @@ def invite(db, now, *, batch="", sponsor="", identity="", public_key=""):
     if sponsor or identity or public_key:
         old = db.execute("""SELECT * FROM org_arrivals WHERE batch=? AND sponsor=?
             AND (identity=? OR sponsor!='') ORDER BY id DESC LIMIT 1""", (batch, sponsor, identity)).fetchone()
-        if old:
+        if old and (sponsor or old["state"] == "invited"):
             if old["state"] != "invited" or (old["identity"], old["public_key"]) != (identity, public_key):
                 raise ValueError(_DENIED)
             reference = old["reference"]
@@ -111,13 +120,14 @@ def _apply(db, now, row, fields):
 
 
 def _dispatch(db, now, row, action, data, handler):
+    state = _state(db, row)
     if action == "leave":
-        if row["state"] == "placed" and handler:
+        if state == "placed" and handler:
             handler(db, now, row, action, data)
         if row["state"] in ("submitted", "placed"):
             db.execute("UPDATE org_arrivals SET state='left' WHERE id=?", (row["id"],))
         return
-    if row["state"] != "placed" or not row["member"] or not handler:
+    if state != "placed" or not handler:
         raise ValueError(_DENIED)
     if action in ("poll", "post", "deliver"):
         # Mail owns durable event IDs and rechecks withdrawn sources on retry.
@@ -162,8 +172,6 @@ def exchange(db, now, request, *, handler=None):
     elif row["state"] == "invited":
         raise ValueError(_DENIED)
     elif action != "status":
-        if row["state"] != _state(db, row):
-            raise ValueError(_DENIED)
         if fields["serial"] <= row["serial"]:
             raise ValueError("Retry from the original agent with a fresh signature.")
         result = _dispatch(db, now, row, action, fields["data"], handler)

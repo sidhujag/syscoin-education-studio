@@ -248,6 +248,50 @@ class Journey(unittest.TestCase):
         self.assertEqual(self.pool.db.execute("SELECT count(*) FROM agent_snapshots").fetchone()[0],0)
         self.assertFalse(self.requests)
 
+    def test_reply_after_preview_or_while_forming_requires_new_approval(self):
+        def answer():
+            with self.workspace(write=True) as db:
+                return store.event(db,self.now,"coordinator","owner","Private reply","New answer",reply_to=self.old)
+        command = dict(action="form", preview=self.status()["preview"])
+        answer()
+        with self.assertRaises(store.Conflict):
+            assembly.change(self.service,command,authorize=lambda:True)
+        self.approve()
+        self.assertEqual(self.tick()["state"],"review")
+        report=answer()
+        self.restart()
+        self.assertEqual(self.tick()["state"],"held")
+        with self.workspace() as db:
+            self.assertEqual(db.execute("SELECT body FROM org_events WHERE id=?",(report,)).fetchone()[0],"New answer")
+        self.assertEqual(self.charges()["calls"],1)
+        self.old_team_intact()
+
+    def test_formation_before_first_start_does_not_enable_routine_work(self):
+        with self.workspace(write=True) as db:
+            db.execute("UPDATE org_control SET budget=0")
+        self.assertEqual(self.status()["cap"],3)
+        self.assertEqual(self.tick()["state"],"new")
+        self.assertFalse(self.sent)
+        self.approve()
+        self.assertEqual(self.tick()["state"],"review")
+        self.restart()
+        self.assertEqual(self.tick()["state"],"active")
+        self.assertEqual(self.charges()["calls"],1)
+        with self.workspace() as db:
+            self.assertEqual(tuple(db.execute("SELECT enabled,budget FROM org_control").fetchone()),(0,0))
+
+    def test_unconfigured_routine_work_does_not_remove_the_formation_limit(self):
+        with self.workspace(write=True) as db:
+            db.execute("UPDATE org_control SET budget=0")
+        self.approve()
+        self.reply=lambda packet: dict(placements=[])
+        for state in ("enrolling","enrolling","held","held"):
+            self.restart()
+            self.assertEqual(self.tick()["state"],state)
+        self.assertEqual(len(self.sent),3)
+        self.assertEqual(self.charges()["calls"],3)
+        self.old_team_intact()
+
     def test_expiry_at_claim(self):
         self.approve()
         self.assertEqual(self.tick(assembly._WINDOW)["state"],"held")

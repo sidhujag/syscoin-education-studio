@@ -255,6 +255,7 @@ class Formation(TestCase):
         packet = formation.packet(self.db,"launch",NOW)
         managers = {r["name"]:r["manager"] for r in packet["leads"]}
         key, = self.applications().values()
+        self.assertEqual(packet["rules"]["text_only"],[key])
         with self.assertRaises(ValueError):
             formation.apply(self.db,"launch",NOW,dict(placements=[place(key,managers["Mika Soren"],"engineering")]))
         placed = formation.apply(self.db,"launch",NOW,dict(placements=[
@@ -269,6 +270,7 @@ class Formation(TestCase):
         packet = formation.packet(self.db,"launch",NOW,reorganize=True)
         old = current(packet)
         new, = [a["application"] for a in packet["applications"] if not a["current"]]
+        self.assertEqual(packet["rules"]["text_only"],[new])
         with self.assertRaises(ValueError):
             formation.validate(self.db,"launch",NOW,dict(placements=[
                 defer(item["application"]) for item in packet["applications"]]),reorganize=True)
@@ -290,6 +292,9 @@ class Formation(TestCase):
         self.assertEqual(store.member(self.db, "engineering")["outlook"], "")
         self.assertNotIn("Private history", store.compact([packet, receipt]))
         self.assertEqual(store.member(self.db, "protocol")["parent_id"], "marketing")
+        next_offer=formation.packet(self.db,"launch",NOW,reorganize=True)
+        external,=[a["application"] for a in next_offer["applications"] if a["name"]=="Quin"]
+        self.assertEqual(next_offer["rules"]["text_only"],[external])
 
     def test_reorg_cannot_restore_a_stale_grant_without_owner_review(self):
         grants.issue(self.db)

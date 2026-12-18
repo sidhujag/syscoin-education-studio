@@ -8006,7 +8006,7 @@ async function assemblyPage(t,{width=390,status={},configuration={},fresh=300}={
   Object.assign(config,{budget:5000},configuration);
   user.fresh_until=now+fresh;
   f.team={state:"new",batch:"",hosted:42,
-    cap:3,preview:"exact-preview",model:"test-model",invite:false,...status};
+    cap:3,preview:"exact-preview",model:"test-model",invite:false,goal:"Check SDK builds.",...status};
   handlers.assembly=body=>body?f.submit(body):f.team;
   await open("/#settings");
   assert.ok(!reads.includes("assembly"));
@@ -8027,6 +8027,7 @@ for(const width of [320,1180])test("Team assembly · one approval and progress w
   };
   await stopped();
   assert.equal(await p.innerText("#assembly-counts"),"42 hosted");
+  assert.match(await p.innerText("#assembly-detail"),/Saved direction for Aster.*Check SDK builds/);
   assert.match(await p.innerText("#assembly-detail"),/same application process.*independent agents.*3 paid Aster calls.*work stays stopped/);
   assert.ok(await p.isHidden("#invite-agent")&&await p.isHidden("#assembly-team"));
   const prompt=p.waitForEvent("dialog");

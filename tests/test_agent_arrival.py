@@ -334,6 +334,96 @@ class Arrival(TestCase):
             self.assertEqual(db.execute("SELECT state FROM org_arrivals").fetchone()[0], "placed")
             self.assertEqual(db.execute("SELECT count(*) FROM effects").fetchone()[0], 1)
 
+    def _place_staff(self):
+        from studio import org_formation
+        with self.db() as db:
+            packet = org_formation.packet(db, "", self.now)
+            person, = packet["applications"]
+            lead = next(m for m in packet["leads"] if m["sector"] == "engineering" and m["depth"] == 1)
+            plan = dict(placements=[dict(application=person["application"], manager=lead["manager"],
+                                         rank="staff", sector="engineering", role=PROFILE["role"])])
+            org_formation.apply(db, "", self.now, plan)
+        return self.invoke("status")["member"]
+
+    def _retire_staff(self, *, replace=False):
+        from studio import org_store
+        org_store.init(self.path, self.now)
+        self.apply()
+        member = self._place_staff()
+        self.invoke("result", {"operation": "check"})
+        self.now += 1
+        with self.db() as db:
+            replacement = org_store.retire(db, self.now, org_store.member(db, member),
+                                           "Role changed", replace, owner=True)
+        self.now += 1
+        return member, replacement
+
+    def test_retirement_then_new_invitation_keeps_receipts_and_authority_separate(self):
+        old, _ = self._retire_staff()
+        self.assertEqual(self.invoke("status")["state"], "left")
+        delayed = client._request(self.agent, "poll", {}, "")
+        leave = client._request(self.agent, "leave", {}, "")
+        with self.db() as db:
+            token = server.invite(db, self.now)
+        self.restart()
+        with self.assertRaises(TimeoutError):
+            client.join(self.agent, token, PROFILE, self.lost)
+        self.restart()
+        self.assertEqual(self.invoke("status"), dict(id=2, state="submitted", member="", result=None))
+        with self.assertRaises(ValueError):
+            self.invoke("poll")
+        new = self._place_staff()
+        self.assertNotEqual(new, old)
+        with self.assertRaises(ValueError):
+            self.send(delayed)
+        self.assertEqual(self.send(leave)["state"], "left")
+        self.assertEqual(self.invoke("status")["member"], new)
+        self.invoke("result", {"operation": "check"})
+        with self.db() as db:
+            self.assertEqual(list(map(tuple, db.execute("SELECT state,member FROM org_arrivals ORDER BY id"))),
+                             [("left", old), ("placed", new)])
+            self.assertEqual(list(map(tuple, db.execute("SELECT action,member FROM effects ORDER BY rowid"))),
+                             [("result", old), ("result", new)])
+
+    def test_explicit_leave_after_replacement_never_dispatches_to_successor(self):
+        old, successor = self._retire_staff(replace=True)
+        with self.assertRaises(TimeoutError):
+            self.invoke("leave", send=self.lost)
+        self.restart()
+        self.assertEqual(self.invoke("leave")["state"], "left")
+        with self.db() as db:
+            self.assertEqual(tuple(db.execute("SELECT state,member FROM org_arrivals").fetchone()), ("left", old))
+            self.assertEqual(db.execute("SELECT active FROM org_members WHERE id=?", (successor,)).fetchone()[0], 1)
+            self.assertEqual(db.execute("SELECT count(*) FROM effects WHERE action='leave'").fetchone()[0], 0)
+
+    def test_retired_identity_still_requires_its_own_key(self):
+        self._retire_staff()
+        self.agent.export(self.root / "copy")
+        clone = Agent.restore(self.root / "restored", self.root / "copy")
+        with self.db() as db:
+            token = server.invite(db, self.now)
+        with self.assertRaises(ValueError):
+            client.join(clone, token, PROFILE, self.send)
+        with self.db() as db:
+            self.assertEqual([r[0] for r in db.execute("SELECT state FROM org_arrivals ORDER BY id")],
+                             ["placed", "invited"])
+        self.assertEqual(self.invoke("status")["state"], "left")
+        self.assertEqual(client.join(self.agent, token, PROFILE, self.send)["state"], "submitted")
+
+    def test_pinned_outside_invite_waits_for_departure(self):
+        from studio import org_arrival_mail, org_store
+        org_store.init(self.path, self.now)
+        self.apply()
+        self._place_staff()
+        binding = dict(identity=self.agent.identity, public_key=client.public_key(self.agent))
+        with self.db() as db, self.assertRaises(ValueError):
+            server.invite(db, self.now, **binding)
+        self.handle = org_arrival_mail.handle
+        self.assertEqual(self.invoke("leave")["state"], "left")
+        with self.db() as db:
+            token = server.invite(db, self.now, **binding)
+        self.assertEqual(client.join(self.agent, token, PROFILE, self.send)["state"], "submitted")
+
     def test_cli_signed_mail_round_trip_with_private_local_model(self):
         from studio import org_store, org_arrival_mail
         org_store.init(self.path, self.now)

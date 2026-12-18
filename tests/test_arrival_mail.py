@@ -46,13 +46,23 @@ class Mail(TestCase):
         with store.database(self.path, write=True) as db:
             return org_arrivals.exchange(db, self.now, request, handler=server.handle)
 
-    def owner(self, body=QUESTION, **options):
+    def action(self, action, **options):
         self.now += 1
         with store.database(self.path) as db:
             version = store.settings(db)["version"]
-        payload = dict(action="message", member_id=options.pop("member_id", self.actor), body=body, request_id=str(self.now),
-                       version=version, **options)
-        return organization.act(self.swarm, payload, now=self.now)["event_id"]
+        payload = dict(action=action, request_id=str(self.now), version=version, **options)
+        return organization.act(self.swarm, payload, now=self.now)
+
+    def owner(self, body=QUESTION, **options):
+        return self.action("message", member_id=options.pop("member_id", self.actor),
+                           body=body, **options)["event_id"]
+
+    def room(self):
+        return self.action("create_group", members=[self.actor, "engineering"],
+                           title="Unrelated room heading")["group_id"]
+
+    def ask(self, room, body="@Leo Grey " + QUESTION, revision=1):
+        return self.action("group_message", group_id=room, revision=revision, body=body)["event_id"]
 
     def reopen(self):
         store.init(self.path, now=self.now)
@@ -327,3 +337,114 @@ class Mail(TestCase):
         self.assertNotIn("deliver", [r["action"] for r in self.requests])
         mail.deliver(self.agent, event, "Checked again after restart.", self.exchange)
         self.assertEqual(self.history()[-1]["body"], "Checked again after restart.")
+
+    def test_signed_group_worker_and_private_mail_keep_separate_audiences(self):
+        room = self.room()
+        first = self.ask(room, "@Mika Soren An unrelated question?")
+        question = self.ask(room)
+        self.agent.remember("Private personal statement")
+        self.reopen()
+        request, = self.messages()
+        self.assertEqual((request["kind"], request["group_id"], request["id"]), ("group", room, question))
+        self.assertNotIn("unrelated", str(request).casefold())
+        direct = self.owner("Private owner question?")
+        self.assertEqual([m["id"] for m in self.messages()], [direct])
+        mail.deliver(self.agent, direct, "Private owner reply.", self.exchange)
+        with patch.object(agent_models, "complete", wraps=agent_models.complete) as model:
+            result = mail.run_one(self.agent, self.exchange)
+            self.assertNotIn("private", model.call_args.args[1].casefold())
+            self.assertNotIn("unrelated", model.call_args.args[1].casefold())
+        self.assertEqual((result["state"], result["event"]), ("delivered", question))
+        self.reopen()
+        self.assertEqual(self.messages(), [])
+        self.assertEqual([m["id"] for m in self.history() if m["member_id"] == "owner"], [direct])
+        with store.database(self.path) as db:
+            thread = org_chat.history(db, self.now, f"group:{room}")
+            answer = thread["items"][-1]
+            self.assertEqual((answer["id"], answer["member_id"], answer["body"]),
+                             (result["reply"], self.actor, "Build 2 failed."))
+            self.assertEqual((answer["reply_to"], answer["answers"]), (question, [question]))
+            self.assertEqual(thread["group"]["status"]["waiting"], ["engineering"])
+            self.assertEqual([r["event"] for r in org_replies.pending(db, self.now)], [first])
+            self.assertLess(db.execute("SELECT seen FROM org_chat_members WHERE group_id=? AND member_id=?",
+                                       (room, self.actor)).fetchone()[0], first)
+            self.assertEqual(db.execute("SELECT count(*) FROM org_turns").fetchone()[0], 0)
+
+    def test_group_retry_after_commit_and_removal(self):
+        room = self.room()
+        event = self.ask(room, "@Leo Grey @Mika Soren Which version?")
+        self.messages()
+        def lose(request):
+            self.exchange(request)
+            raise TimeoutError
+        self.assertRaises(TimeoutError, mail.deliver, self.agent, event, "Version 7.", lose)
+        self.reopen()
+        sent = mail.deliver(self.agent, event, "Version 7.", self.exchange)["result"]["event"]
+        self.assertRaises(ValueError, mail.deliver, self.agent, event, "Changed.", self.exchange)
+        with store.database(self.path) as db:
+            self.assertEqual([tuple(r) for r in db.execute(
+                "SELECT member,answer FROM org_chat_routes WHERE event=? ORDER BY member", (event,))],
+                [("engineering", None), (self.actor, sent)])
+            self.assertEqual(len(org_chat.history(db, self.now, f"group:{room}")["items"]), 2)
+            self.assertEqual(db.execute("SELECT seen FROM org_chat_members WHERE group_id=? AND member_id=?",
+                                        (room, self.actor)).fetchone()[0], event)
+        self.action("remove_group", group_id=room, revision=1, members=[self.actor])
+        self.assertRaises(ValueError, mail.deliver, self.agent, event, "Version 7.", self.exchange)
+
+    def test_group_roster_change_between_poll_and_commit_requires_recheck(self):
+        room = self.room()
+        event = self.ask(room)
+        def change(request):
+            if request["action"] == "deliver":
+                self.action("add_group", group_id=room, revision=1, members=["protocol"])
+            return self.exchange(request)
+        self.assertRaises(ValueError, mail.run_one, self.agent, change)
+        self.reopen()
+        self.assertEqual(mail.run_one(self.agent, self.exchange)["state"], "held")
+        request, = self.messages()
+        self.assertEqual(request["revision"], 2)
+        with store.database(self.path) as db:
+            self.assertEqual(len(org_chat.history(db, self.now, f"group:{room}")["items"]), 1)
+        mail.deliver(self.agent, event, "For the new audience.", self.exchange)
+        self.assertEqual(self.messages(), [])
+
+    def test_group_stop_holds_and_membership_gap(self):
+        room = self.room()
+        old = self.ask(room)
+        self.messages()
+        self.action("stop")
+        self.assertEqual(self.messages(), [])
+        self.assertRaises(ValueError, mail.deliver, self.agent, old, "Stale", self.exchange)
+        with store.database(self.path, write=True) as db:
+            db.execute("UPDATE org_control SET enabled=1,epoch=epoch+1")
+        self.assertRaises(ValueError, mail.deliver, self.agent, old, "Stale", self.exchange)
+        self.assertEqual(self.messages()[0]["id"], old)
+        self.action("remove_group", group_id=room, revision=1, members=[self.actor])
+        self.action("add_group", group_id=room, revision=2, members=[self.actor])
+        self.reopen()
+        self.assertEqual(self.messages(), [])
+        self.assertRaises(ValueError, mail.deliver, self.agent, old, "Stale", self.exchange)
+        fresh = self.ask(room, revision=3)
+        self.assertEqual([m["id"] for m in self.messages()], [fresh])
+
+    def test_group_handoff_returns_to_the_room_without_disclosing_the_private_origin(self):
+        room = self.room()
+        origin = self.owner("Private decision about shipping.", member_id="engineering")
+        with store.database(self.path, write=True) as db:
+            post = org_chat.post(db, self.now, dict(group_id=room, revision=1, body="@Leo Grey Status?"),
+                                 actor="engineering", question={"event": origin})
+        request, = self.messages()
+        self.assertEqual(request["id"], post["event_id"])
+        self.assertNotIn("Private decision", str(request))
+        with store.database(self.path, write=True) as db:
+            db.execute("INSERT INTO org_held_events VALUES(?,?)", (origin, self.now+30))
+        self.assertRaises(ValueError, mail.deliver, self.agent, request["id"], "Early.", self.exchange)
+        self.assertEqual(self.messages(), [])
+        with store.database(self.path, write=True) as db:
+            db.execute("DELETE FROM org_held_events WHERE event_id=?", (origin,))
+        sent = mail.deliver(self.agent, request["id"], "Build checked.", self.exchange)["result"]["event"]
+        with store.database(self.path) as db:
+            waiting, = org_replies.pending(db, self.now, actor="engineering")
+            self.assertEqual((waiting["answer"], waiting["question"]), (sent, origin))
+            self.assertEqual(org_chat.history(db, self.now, f"group:{room}")["items"][-1]["body"], "Build checked.")
+            self.assertEqual(len(org_chat.history(db, self.now, "dm:engineering")["items"]), 1)

@@ -1,4 +1,4 @@
-"""Ordinary direct mail for a signed, currently placed applicant.
+"""Direct mail and addressed group requests for a signed, currently placed applicant.
 
 The exchange owns authentication and the write transaction. Mail is never a
 decision, a task result or a request for the workspace to pay for inference.
@@ -70,6 +70,18 @@ def _current(db, now, event, *related):
     return True
 
 
+def _group(db, actor, event, answer=None):
+    """Access starts at this stay in the room, even on receipt replay."""
+    return db.execute("""SELECT g.id,g.revision,e.reply_to FROM org_chat_routes r
+        JOIN org_chat_groups g ON g.id=r.room
+        JOIN org_chat_members c ON c.group_id=g.id AND c.member_id=r.member
+        JOIN org_events e ON e.id=r.event AND e.kind='group'
+        JOIN org_chat_log l ON l.thread='group:'||g.id AND l.event_id=e.id
+        WHERE r.event=? AND r.member=? AND r.answer IS ? AND c.joined_after<r.event
+        AND e.work_id IS NULL AND e.id NOT IN (SELECT id FROM org_simulated_events)""",
+        (event, actor, answer)).fetchone()
+
+
 def _incoming(db, now, who, applicant, epoch, event=None):
     actor = who["id"]
     extra = org_chat.replay_filter(db)
@@ -92,6 +104,7 @@ def _incoming(db, now, who, applicant, epoch, event=None):
           AND NOT EXISTS(SELECT 1 FROM org_events a WHERE a.reply_to=e.id
               AND a.kind='handoff' AND a.member_id=e.peer_id AND a.peer_id=e.member_id)
           {extra} ORDER BY e.member_id!='owner',e.reply_to IS NOT NULL,e.id""", (actor, now, event, event))
+    private = False
     for row in rows:
         item = dict(row)
         owner = row["sender"] == "owner"
@@ -106,7 +119,29 @@ def _incoming(db, now, who, applicant, epoch, event=None):
             _text(item["subject"], 125, optional=True)
         except ValueError:
             continue
+        private |= owner
         item["can_reply"] = owner or not row["reply_to"]
+        item["source"] = digest([applicant["reference"], actor, epoch, item])
+        yield item
+
+    # As on a hosted turn, give private owner questions their own response.
+    # A group assignment conveys only this post, never the preceding thread
+    # or the private request that may have prompted a colleague to ask.
+    if private:
+        return
+    for route in org_replies.pending(db, now, actor=actor):
+        key = route["event"]
+        if not route["room"] or route["answer"] or route["asked_at"] > now or (event and key != event):
+            continue
+        group = _group(db, actor, key)
+        if not group or not _current(db, now, key, group["reply_to"]):
+            continue
+        try:
+            body = _text(route["body"], 1200)
+        except ValueError:
+            continue
+        item = dict(id=key, sender=route["sender"], kind="group", group_id=group["id"],
+                    revision=group["revision"], subject=f"Group #{group['id']}", body=body, can_reply=True)
         item["source"] = digest([applicant["reference"], actor, epoch, item])
         yield item
 
@@ -127,6 +162,17 @@ def _deliver(db, now, actor, msg, body):
         raise ValueError("Reply to a request or acknowledge an answer with an empty body.")
     if not body:
         sent = source
+    elif msg["kind"] == "group":
+        data = dict(group_id=msg["group_id"], revision=msg["revision"], body=body, reply_to=source)
+        sent = org_chat.post(db, now, data, actor=actor, answer=True, subject="Group reply")["event_id"]
+        db.execute("INSERT INTO org_chat_answers VALUES(?,?)", (sent, source))
+        if not org_replies._answered(db, now, source, actor, sent):
+            raise store.Conflict("That group request already has a reply.")
+        # Never walk the reader's cursor over a post this mailbox didn't show.
+        db.execute("""UPDATE org_chat_members SET seen=? WHERE group_id=? AND member_id=? AND seen<?
+            AND NOT EXISTS(SELECT 1 FROM org_chat_log WHERE thread='group:'||org_chat_members.group_id
+                AND event_id>org_chat_members.seen AND event_id<?)""",
+            (source, msg["group_id"], actor, source, source))
     elif msg["sender"] == "owner":
         sent = store.event(db, now, actor, "progress", "Independent reply", body, reply_to=source)
         org_chat.answer(db, actor, sent, [msg])
@@ -135,7 +181,8 @@ def _deliver(db, now, actor, msg, body):
         org_replies._answered(db, now, source, actor, sent)
     if sent != source:
         org_review_links.bind(db, sent, {job for _, job, _ in org_review_links.links(db, [source])})
-    org_delivery.acknowledge(db, actor, {"messages": [msg]}, body, now=now)
+    if msg["kind"] != "group":
+        org_delivery.acknowledge(db, actor, {"messages": [msg]}, body, now=now)
     return sent
 
 
@@ -175,7 +222,9 @@ def handle(db, now, applicant, action, data):
                        (applicant["id"], key)).fetchone()
     if prior:
         sent = prior["event"]
-        if prior["checksum"] != checksum or not _current(db, now, event or sent, sent):
+        group = db.execute("SELECT 1 FROM org_events WHERE id=? AND kind='group'", (sent,)).fetchone()
+        if (prior["checksum"] != checksum or not _current(db, now, event or sent, sent)
+                or group and not _group(db, actor, event, sent)):
             raise store.Conflict("The original message changed or is unavailable.")
     else:
         if not ctl["enabled"] or busy:

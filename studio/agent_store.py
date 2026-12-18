@@ -172,7 +172,9 @@ def export(db, path, *, include_outgoing=False):
     actor = data["person"][0][1]
     data.update(format=_FORMAT, inference=agent_inference.export_state(db, actor),
                 tools=agent_tools.export_state(db, actor), expenses=_expenses(db, actor))
-    from . import agent_relay
+    from . import agent_discovery, agent_relay
+    if exact := agent_discovery.snapshot(db):
+        data["exact_goals"] = exact
     if records := agent_relay.snapshot(db, include_outgoing):
         data["relay"] = records
     _check(data)
@@ -199,7 +201,7 @@ def restore(path, archive):
     record = json.loads(raw)
     data = record["data"]
     if (record["sha256"] != digest(data) or data["format"] != _FORMAT
-            or set(data) - {"relay"} != set(_COLUMNS) | {"format", "tools", "inference", "expenses"}
+            or set(data) - {"relay", "exact_goals"} != set(_COLUMNS) | {"format", "tools", "inference", "expenses"}
             or len(data["person"]) != 1):
         raise ValueError("Unsupported or damaged agent archive.")
     _check(data)
@@ -207,7 +209,8 @@ def restore(path, archive):
         for table, fields in _COLUMNS.items():
             marks = ",".join("?" for _ in fields.split(","))
             db.executemany(f"INSERT INTO {table}({fields}) VALUES({marks})", data[table])
-        from . import agent_relay
+        from . import agent_discovery, agent_relay
+        agent_discovery.restore(db, data.get("exact_goals", []))
         agent_relay.restore(db, data.get("relay", []))
         actor = identifier(data["person"][0][1])
         # Leases are process-local. Request IDs and pending operations are not.

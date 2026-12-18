@@ -5,7 +5,6 @@ from importlib.util import find_spec
 import json
 import os
 from pathlib import Path
-import re
 import secrets
 import subprocess
 import sys
@@ -68,27 +67,29 @@ def _artifact(path, agent, method):
 def _begin(root):
     home = root / "offline"
     person = Agent.create(home / "personal.db", "Bina")
-    person.prefer(BASE, objective=GOAL, policy="measured")
     tag = "runner_" + secrets.token_hex(5)
+    training = GOAL + " " + tag
+    person.prefer(BASE, objective=training, policy="measured")
     case = _case(tag, "C")
     log = _log(case["input"])
     _save(home / "work.json", dict(log=log, expected=case["output"]))
     # First try the default model. A matching sentence need not contain the diagnostic.
-    initial = person.run(goal=person.goal(GOAL, text=log))
+    initial = person.run(goal=person.goal(training, text=log))
     _check(initial["state"] == "completed" and not person.inspect()["tools"], "Expected a fresh agent.")
     examples = [_case(tag, lane) for lane in "AB"]
-    task = person.goal(GOAL, text=log, examples=examples)
+    task = person.goal(training, text=log, examples=examples)
     learned = person.run(goal=task)
     _check(learned["state"] == "ready", learned.get("reason", "Could not learn a private method."))
     _artifact(home / "local", person, learned["method"])
     person.pause()
-    return dict(identity=person.identity, tag=tag, task=task, initial=initial,
+    return dict(identity=person.identity, tag=tag, training=training, task=task, initial=initial,
                 diagnostic_in_first_answer=case["output"] in initial["text"], learned=learned["method"])
 
 
 def _calibrate(root):
     home = root / "offline"
     person = Agent(home / "personal.db")
+    objective = org_expenses.objective_id(_read(home / "begin.json")["training"])
     _check(person.inspect()["person"]["paused"], "The learner did not pause.")
     person.resume()
     checks = []
@@ -102,18 +103,18 @@ def _calibrate(root):
     # A separate evaluator fixes what counts before either provider sees each prompt.
     with person.store(write=True) as db:
         for case in checks:
-            ai.benchmark(db, person.actor, objective=OBJECTIVE, reviewer="fixture-evaluator",
+            ai.benchmark(db, person.actor, objective=objective, reviewer="fixture-evaluator",
                          check_id=case["id"], prompt=case["prompt"], expected=case["expected"])
     _save(home / "benchmarks.json", checks)
     attempts = []
     with agent_store.database(person.path, detached=True) as db:
         for case in checks:
             for route in agent_models.LOCAL:
-                receipt = ai.infer(db, person.actor, case["prompt"], objective=OBJECTIVE, route=route,
+                receipt = ai.infer(db, person.actor, case["prompt"], objective=objective, route=route,
                     now=_now(), request_id=case["id"] + ":" + route, check_id=case["id"],
                     context="private", allow_external=False)
                 attempts.append(dict(id=case["id"], receipt=receipt))
-        evidence = ai.measurements(db, person.actor, OBJECTIVE)
+        evidence = ai.measurements(db, person.actor, objective)
     return dict(identity=person.identity, attempts=attempts, measurements=evidence)
 
 
@@ -121,18 +122,23 @@ def _finish(root):
     home = root / "offline"
     prior = _read(home / "begin.json")
     agent = Agent(home / "personal.db")
+    training = prior["training"]
+    work = _read(home / "work.json")
     with agent.store() as db:
-        choice = ai.choose(db, agent.actor, objective=OBJECTIVE, context="private", allow_external=False)
-    # No explicit route. The measured policy must make its own decision.
+        choice = ai.choose(db, agent.actor, objective=org_expenses.objective_id(training),
+                           context="private", allow_external=False)
+    # Measure the route switch on an actual answer. A planner has a different
+    # job and cannot use those answer scores as evidence of planning quality.
+    answer = agent.run(goal=agent.goal(training, text=work["log"]))
     final = agent.run(goal=prior["task"], steps=3)
     state = _save(home / "inspection.json", agent.inspect())
     _check(not state["connected"] and agent.identity == prior["identity"], "Personal identity changed.")
     archive = agent.export(home / "portable.json")
-    return dict(identity=agent.identity, choice=choice, final=final, sha256=archive["sha256"],
-                correct=final.get("text") == _read(home / "work.json")["expected"],
-                switched=choice["route"] != prior["initial"]["receipt"]["route"],
+    return dict(identity=agent.identity, choice=choice, answer=answer, final=final, sha256=archive["sha256"],
+                correct=final.get("text") == work["expected"],
+                switched=answer["receipt"]["route"] != prior["initial"]["receipt"]["route"],
                 phases=[r["phase"] for r in state["checkpoints"] if r["goal"] == prior["task"]],
-                costs=state["costs"][GOAL])
+                costs=state["costs"][training])
 
 
 def _links(root):
@@ -185,13 +191,15 @@ def _attach(root):
     peer.share("tool", another["id"], version=another["version"])
     original, = agent.sync()
     candidate, = peer.sync()
-    _check(not agent.search("zkSYS") and not peer.search("zkSYS"), "An unreviewed method was visible.")
+    with org_store.database(writer.workspace) as db:
+        _check(not agent_tools.discover(db, PEER, shared_only=True), "An unreviewed method was visible.")
     reviews = [_review(writer.workspace, original, report["tag"]), _review(writer.workspace, candidate, peer_tag)]
     _check(all(review["observed"]["ok"] for review in reviews), "A method failed independent checks.")
-    available, = [card for card in peer.search("zkSYS") if card["author"] != PEER]
     trial = _case(report["tag"], "F")
-    answer = peer.use_shared(available, trial["input"], objective=GOAL, operation="cross-check")
-    _check(answer.get("value") == trial["output"], "The other worker could not use the approved tool.")
+    use = _diagnose(peer, _log(trial["input"]), shared=True)
+    answer = use["receipt"]
+    _check(use["source"] == "peer" and use["answer"].get("text") == trial["output"],
+           "The other worker could not use the approved tool.")
     return dict(identity=agent.identity, peer_tag=peer_tag, peer_identity=peer.identity,
                 rights=rights, reviews=reviews, trial=trial, peer_use=answer,
                 workspace_costs=_costs(writer.workspace))
@@ -203,66 +211,72 @@ def _costs(workspace):
         return org_expenses.summary(db, OBJECTIVE)
 
 
-def _choose(candidates, text):
-    """One policy on both arms. Equal matches stay local."""
-    words = set(re.findall(r"\w+", text.casefold()))
+def _diagnose(person, log, *, shared, exact=True, scheduled=False):
+    """One ordinary goal. Only read the worker's receipts after its run."""
+    goal = person.goal(GOAL, text=log, tool="auto", shared=shared, exact=exact)
+    answer = person.run(steps=3) if scheduled else person.run(goal=goal, steps=3)
+    _check(answer.get("goal") == goal, "The worker advanced a different goal.")
+    history = {item["phase"]: item for item in person.inspect()["checkpoints"] if item["goal"] == goal}
+    plan = history["plan"]
+    execution = history.get("tool")
+    recorded = execution["receipt"] if execution else answer.get("tool_receipt")
+    _check(recorded and recorded.get("usage_ref"), "The worker did not record a tool attempt.")
+    tool = recorded["tool"]
+    receipt = dict(recorded, digest=tool["digest"], ok=bool(execution))
+    if execution:
+        receipt.update(value=execution["value"])
+    else:
+        receipt.update(error=answer["reason"])
+    invoices = [plan["receipt"]]
+    if "summarize" in history and not exact:
+        invoices.append(history["summarize"]["receipt"])
+    return dict(answer=answer, plan=plan["value"], inferences=invoices,
+                source="peer" if tool.get("shared") else "personal", receipt=receipt)
 
-    def rank(card):
-        vocabulary = set(re.findall(r"\w+", card["purpose"].casefold()))
-        return len(vocabulary.intersection(words)), not card["shared"]
-    return max(candidates, key=rank)
 
-
-def _trial(root, *, use_peer):
+def _arm(root, cases, *, use_peer, exact):
     folder = root / "connected"
-    arm = "opted" if use_peer else "alone"
-    cases = _read(folder / "workload.json")
-    _check(digest(cases) == _read(folder / "commitment.json")["workload"], "Workload changed.")
+    arm = ("opted" if use_peer else "alone") + ("" if exact else "-summary")
     person = Agent.restore(folder / f"{arm}.db", root / "offline" / "portable.json")
+    maximum = len(cases) * (1 if exact else 2)
     with person.store(write=True) as db:
-        # Rolling limit across both routes. The two copies have the same prior history.
+        # Rolling limit across both routes. The copies have the same prior history.
         used, = db.execute("""SELECT count(*) FROM agent_model_runs WHERE payer='self'
             AND (max(started, coalesce(ended, started)) > ? OR state='unknown')""",
             (_now() - 86400,)).fetchone()
         for route in agent_models.LOCAL:
-            ai.grant(db, person.actor, route=route, calls=used + len(cases), private=True)
-        allowance = dict(prior_calls=used, models=ai.discover(db, person.actor), model_calls=len(cases),
+            ai.grant(db, person.actor, route=route, calls=used + maximum, private=True)
+        allowance = dict(prior_calls=used, models=ai.discover(db, person.actor), model_calls=maximum,
                          max_tool_runs=len(cases), limits=agent_wasm.LIMITS, capabilities=[])
-        candidates = agent_tools.discover(db, person.actor)
     if use_peer:
         writer, _ = _links(root)
         person.connect(writer, reconcile=False)
-        candidates.extend(card for card in person.search("zkSYS")
-                          if card["kind"] == "tool" and card["author"] != AUTHOR)
-    _check(candidates and all(not c["capabilities"] for c in candidates), "Check tool permissions.")
-    rows = []
-    for case in cases:
-        # One model call to select the relevant line, at most one execution, no retries.
-        answer = person.run(goal=person.goal(GOAL, text=case["log"]))
-        row = dict(id=case["id"], answer=answer)
-        if answer["state"] == "completed":
-            line = answer["text"]
-            card = _choose(candidates, line)
-            key = "trial:" + arm + ":" + case["id"]
-            if card["shared"]:
-                receipt = person.use_shared(card, line, objective=GOAL, operation=key)
-            else:
-                with person.store(write=True) as db:
-                    receipt = agent_tools.execute(db, person.actor, card["id"], card["version"], line,
-                                                 objective=OBJECTIVE, request_id=key, now=_now())
-            row.update(source="peer" if card["shared"] else "personal", receipt=receipt)
-        rows.append(row)
-    invoices = [row["answer"]["receipt"] for row in rows if row["answer"].get("receipt")]
-    executions = [row["receipt"] for row in rows if "receipt" in row]
+    rows = [dict(id=case["id"], **_diagnose(person, case["log"], shared=use_peer,
+                                             exact=exact, scheduled=True)) for case in cases]
+    invoices = [r for row in rows for r in row["inferences"]]
+    executions = [row["receipt"] for row in rows]
+    ledger = person.inspect()["costs"][GOAL]
+    _check(ledger["attempts"] == len(invoices) + len(executions)
+           and ledger["unknown"] == len(executions), "Worker usage disagrees with its ledger.")
     totals = dict(model_calls=len(invoices), tool_runs=len(executions),
+                  summary_calls=len(invoices)-len(rows),
                   token_counts={k: sum(r["tokens"][k] for r in invoices)
                                 for k in ("input_tokens", "output_tokens")},
                   tool_fuel=sum(r.get("fuel", 0) for r in executions),
                   tool_ns=sum(r.get("elapsed_ns", 0) for r in executions),
                   known_model_micros=sum(r["cost_micros"] for r in invoices),
-                  unpriced_tools=len(executions))
+                  unpriced_tools=ledger["unknown"])
     return dict(identity=person.identity, workload=digest(cases), use_peer=use_peer,
-                allowance=allowance, candidates=candidates, rows=rows, usage=totals)
+                exact=exact, allowance=allowance, rows=rows, usage=totals, ledger=ledger)
+
+
+def _trial(root, *, use_peer):
+    folder = root / "connected"
+    cases = _read(folder / "workload.json")
+    _check(digest(cases) == _read(folder / "commitment.json")["workload"], "Workload changed.")
+    matched = _arm(root, cases, use_peer=use_peer, exact=True)
+    matched["summarized"] = _arm(root, cases, use_peer=use_peer, exact=False)
+    return matched
 
 
 def _workload(folder, tags):
@@ -285,13 +299,14 @@ def _score(arm, expected):
     exact = wrong = failed = unsupported = false_positive = 0
     for record in arm["rows"]:
         target = expected[record["id"]]
-        receipt = record.get("receipt", {})
+        answer = record["answer"]
+        delivered = answer["state"] == "completed"
         if target is None:
             unsupported += 1
-            false_positive += bool(receipt.get("ok"))
-        elif not receipt.get("ok"):
+            false_positive += delivered
+        elif not delivered:
             failed += 1
-        elif receipt["value"] == target:
+        elif answer["text"] == target:
             exact += 1
         else:
             wrong += 1
@@ -307,10 +322,11 @@ def _dispatch(root):
     agent.connect(writer)
     peer.connect(reader)
     # Also consume from the continuing personal store, independently of the comparison copies.
-    card, = [c for c in agent.search("zkSYS") if c["author"] == PEER]
     peer_case = _case(_read(folder / "attach.json")["peer_tag"], "J")
-    consumed = agent.use_shared(card, peer_case["input"], objective=GOAL, operation="peer-check")
-    _check(consumed.get("value") == peer_case["output"], "The approved peer version failed.")
+    use = _diagnose(agent, _log(peer_case["input"]), shared=True)
+    _check(use["source"] == "peer" and use["answer"].get("text") == peer_case["output"],
+           "The approved peer version failed.")
+    consumed = use["receipt"]
     case = _case(_read(root / "offline" / "report.json")["tag"], "K")
     brief = "Which crate failed on this build?\n" + _log(case["input"])
     operation = peer.message(AUTHOR, brief, kind="task", operation="build-handoff")
@@ -319,7 +335,7 @@ def _dispatch(root):
     task, = agent.inbox()
     _check(task["operation"] == operation and task["text"] == brief, "Missing assignment.")
     # Explicitly select this lab log. Receiving a task alone does not schedule work.
-    goal = agent.goal(GOAL, text=task["text"].split("\n", 1)[1], tool="auto")
+    goal = agent.goal(GOAL, text=task["text"].split("\n", 1)[1], tool="auto", shared=True)
     plan = agent.run(goal=goal)
     _check(plan["state"] == "ready", "Expected a saved plan before disconnecting.")
     agent.disconnect()
@@ -345,7 +361,6 @@ def _resume(root):
 
 def _reconcile(root):
     from studio import org_store
-    from studio.agent_connector import Unavailable
     folder = root / "connected"
     offline = _read(folder / "resume.json")
     agent, peer = Agent(folder / "personal.db"), Agent(folder / "peer.db")
@@ -363,15 +378,16 @@ def _reconcile(root):
         events, = db.execute("SELECT count(*) FROM org_portable_relay").fetchone()
         hosted, = db.execute("SELECT count(*) FROM org_turns").fetchone()
     _check(events == 3 and not hosted, "Unexpected extra hosted work.")
-    # A previous discovery record loses its authority after the author withdraws it.
-    entry, = [c for c in agent.search("zkSYS") if c["author"] == PEER]
-    _check(peer.withdraw(entry["operation"]), "Withdrawal was not recorded.")
-    try:
-        agent.use_shared(entry, "stale selection", objective=GOAL, operation="after-withdrawal")
-    except Unavailable as exc:
-        held = str(exc)
-    else:
-        raise ValueError("A withdrawn selection was still executable.")
+    # A normal saved plan loses its authority when the contributor withdraws.
+    case = _case(_read(folder / "attach.json")["peer_tag"], "K")
+    goal = agent.goal(GOAL, text=_log(case["input"]), tool="auto", shared=True)
+    _check(agent.run(goal=goal).get("next") == "tool", "Missing shared plan.")
+    plan, = [r["value"] for r in agent.inspect()["checkpoints"] if r["goal"] == goal]
+    _check(plan["tool"].get("shared") and peer.withdraw(plan["tool"]["operation"]),
+           "Withdrawal was not recorded.")
+    blocked = agent.run(goal=goal, steps=2)
+    _check(blocked["state"] == "help" and not blocked.get("tool_receipt"), "A withdrawn tool executed.")
+    held = blocked["reason"]
     agent.disconnect()
     _save(folder / "inspection.json", agent.inspect())
     return dict(identity=agent.identity, sent=delivered, received=received, acknowledged=acknowledgments,
@@ -465,9 +481,13 @@ def connected(directory):
     opted = _cold(root, "opted")
     _check(alone["allowance"] == opted["allowance"] and alone["workload"] == opted["workload"],
            "Cannot compare different inputs or limits.")
+    _check(alone["summarized"]["allowance"] == opted["summarized"]["allowance"],
+           "Summary allowances differ.")
     _check(digest(expected) == _read(folder / "commitment.json")["labels"], "Answer key changed.")
     _save(folder / "answer-key.json", expected)
     scores = dict(alone=_score(alone, expected), opted=_score(opted, expected))
+    summaries = {name: dict(scores=_score(row["summarized"], expected), usage=row["summarized"]["usage"])
+                 for name, row in (("alone", alone), ("opted", opted))}
     gain = scores["opted"]["exact"] - scores["alone"]["exact"]
     dispatch = _cold(root, "dispatch")
     with _detached(folder):
@@ -480,7 +500,7 @@ def connected(directory):
         processes=[v["process"] for v in runs], workload=alone["workload"],
         reviewers=[r["transfer"]["reviewer"] for r in attach["reviews"]],
         peer_used_local=attach["peer_use"]["ok"], used_peer=dispatch["consumed"]["ok"],
-        scores=scores, additional_exact=gain,
+        scores=scores, additional_exact=gain, summarized=summaries,
         usage=dict(alone=alone["usage"], opted=opted["usage"]),
         assignment=dispatch["operation"], offline_correct=resume["correct"],
         assignment_state=reconciled["task"]["state"], hosted_turns=reconciled["hosted"],

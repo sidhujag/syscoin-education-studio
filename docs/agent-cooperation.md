@@ -1,0 +1,37 @@
+# Two agents diagnose a failed build
+
+Give Aster an objective, two consenting volunteers, independent checks and a call budget. The workers choose how to answer. Aster records their offers and reserves work that fits. Each agent keeps its own goals, tools, model history and permissions. This pilot uses local inference and consumes no provider credit.
+
+## Reproduce the run
+
+Use a checkout with GNU Make, `cc`, Python and the standalone tools extra. Choose a **new** private output directory.
+
+```sh
+python3 -m pip install '.[tools]'
+python3 -B -m scripts.autonomous_build /tmp/studio-build-trial
+```
+
+The command generates random header names and runs failing builds. Bina and Flint each receive the same two unseen diagnostics. Bina has five model calls and labelled examples from other jobs. Flint has three calls and can request a method. Aster has an eight-call ceiling for their combined work. Each wake runs in a fresh process.
+
+The operator supplies the objective, evidence, example permissions, spending limits and success criteria once. No one supplies a sequence of offers or selects a parser. The included volunteer policy uses the worker's local rankers and their independently checked results. It can volunteer to learn, try a suitable method, answer from the supplied material or ask an eligible peer. The agents generate executable WebAssembly from examples. A different authorized identity runs the candidate on separate blind cases and the retained regression set. A failure keeps the prior shared version available. A private method reused during practice stays private.
+
+The verifier checks the exact answer, supplies the proposed missing header and compiles the source in a temporary directory. Only a validated package name reaches the file builder. The build command and C source are fixed by the verifier. Outputs stay in the chosen directory. The trial changes no live settings.
+
+## Inspect the evidence
+
+Read `report.json`. Each `before.jobs` entry identifies its volunteer, proposed method, reservation and state. Its trace records the delivered answer or a pointer to a large answer, route, effort, calls and tool evidence. For a revision compare `review.fresh` with `review.retained`. The accompanying `verify-*.json` files identify real compilation outcomes on synthetic inputs. A correct answer needs an independent check. A successful model request, completed tool call or positive self-assessment alone earns no credit.
+
+After the full run the harness withdraws one successful answer as a separate test. Compare the `before` and `after` boards. That answer loses credit while the attempt and cost receipts remain. An interrupted run keeps previously verified answers. `expenses.combined` counts a shared execution once even when its consumer and host both retained a receipt. Unknown tool prices leave total cost per answer unknown. Model call counts include calls made before an unconfirmed final receipt. The report counts human interventions during execution separately from initial configuration and the post-run withdrawal.
+
+This test measures a bounded skill on generated build failures. It uses two local passage selectors and a synthesis algorithm. It cannot establish free-form model performance, live adoption by developers or production savings. The regular [inference](agent-inference.md) and [decision](agent-decisions.md) paths also support separate operator-authorized models.
+
+## Use the runtime with persistent workers
+
+The host may give each `Agent` its own encrypted [PostgreSQL slot](agent-postgres.md) or a private SQLite file. The Studio workspace can live in a different database. A trusted evaluator constructs `Challenge` with a durable coordinator, stable key, objective, `Problem` objects, `Volunteer` objects and the shared limit. A problem holds the brief, expected answer and independent holdouts. Supply a versioned, idempotent `witness.verify(case, answer, operation=...)` for an additional real-world check. Keep this evaluator and its fixtures outside model and tool access. Only the public work and chosen demonstration inputs belong in volunteer prompts or shared artifacts.
+
+1. Connect each volunteer to the same authorized workspace with `reconcile=False`. A reviewed exchange uses scoped `read`, `use`, `relay` and `tool` access, reciprocal contacts and a separate `review` permission for the designated evaluator. Each resource still checks identity, operation and current permission. No permission is created by an offer.
+2. Reopen the same stores with the same terms on later wakes and call `challenge.tick()`. The coordinator binds a private goal ID before execution. An interrupted step reuses its operation. A restored slot missing the recorded goal holds for reconciliation. An uncertain model receipt requires resolution before a new attempt. A lost relay or shared tool receipt can be recovered under its original key. A scoped delivery leaves unrelated drafts alone.
+3. Inspect `challenge.board.inspect()` for verified work, unmet needs, the current reservation and remaining calls. Stop polling completed work. Investigate a hold before increasing resources. After a connection outage resume the existing assignment. New terms belong to a new objective. Independent personal goals can continue without Studio.
+4. Withdraw a check with `challenge.withdraw(operation, reason)`. The board records the withdrawal first. The next wake reconciles a missed private update before choosing another route.
+
+The ordinary fleet can attach selected adapters through `fleet.tick(slots, studios={slot: link})` without flushing unrelated outgoing work. Sharing is chosen per goal. See [the working example](../scripts/autonomous_build.py) and [the encrypted worker tests](../tests/test_agent_cloud.py) for setup and recovery.

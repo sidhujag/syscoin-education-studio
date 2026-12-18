@@ -23,7 +23,7 @@ Bina starts with no parser. TF-IDF initially returns a failed status sentence th
 
 A second process registers three separate, predeclared checks for this objective. Two ask for a complete failing log line and one for the status sentence alone. Each provider gets the same inputs once. The evaluator supplies the expected outputs to the check registry only. The calibration runner requests both routes explicitly.
 
-A third process reopens the paused work after calibration. No route override is supplied to the goal. On the sample run, TF-IDF matched 1 of 3 checks and BM25 matched 2 of 3. The measured policy chose BM25. The worker selected the diagnostic, executed the learned module and returned the new package name. The workspace path was absent throughout.
+A third process reopens the paused work after calibration. No route override is supplied to the goal. On the sample run, TF-IDF matched 1 of 3 checks and BM25 matched 2 of 3. The measured policy chose BM25 for a fresh answer. Those checks evaluated answers, so the planning step kept its default route. The worker selected the diagnostic, executed the learned module and returned the new package name. The workspace path was absent throughout.
 
 | Evidence under `$work/offline` | What to verify |
 | --- | --- |
@@ -45,9 +45,9 @@ The command checks the archive digest and restores the same identity into a sepa
 
 ### Matched comparison
 
-The two comparison copies start from the same archive and identity. Both have the same local models, payer, call allowance, private parser, tool execution limits and empty WebAssembly capability lists. The isolated copy runs while the workspace file is moved away. The second opts into the approved catalog. Discovery is the treatment. No additional model calls, extra tool runs or retries are allowed.
+The two comparison copies start from the same archive and identity. Both have the same local models, payer, call allowance, private parser, tool execution limits and empty WebAssembly capability lists. The isolated copy runs while the workspace file is moved away. The second opts into the approved catalog for each goal. Each has a seven-call limit and runs one tool per input.
 
-The harness shuffles three cases of each format plus a case with no diagnostic. It saves the hashes of the inputs and expected labels before either worker starts. Both workers see only the input records. The answer key stays in the parent process until both exit. Each worker selects a log passage with measured inference. The same deterministic policy ranks tool descriptions by word overlap with that passage and prefers the personal tool on ties. Only the connected copy can also select Mika's parser by its format marker.
+The harness shuffles three cases of each format plus a case with no diagnostic. It saves the hashes of the inputs and expected labels before either worker starts. The answer key stays in the parent process until both exit. Each case uses an ordinary queued goal with `tool="auto"` and `exact=True`. The worker ranks the methods against the objective and supplied log, selects a line with local inference, runs its chosen parser and returns the exact observation. Only the connected copy can also select Mika's reviewed parser. The comparison scores the worker's completed answer. A successful tool attempt alone earns no credit.
 
 Observed on one run, with fresh values generated each time
 
@@ -57,23 +57,25 @@ Observed on one run, with fresh values generated each time
 | Failed executions on labelled inputs | 3 | 0 |
 | False positives on the missing diagnostic | 0/1 | 0/1 |
 | Model calls and tool runs | 7 each | 7 each |
-| Input and output tokens | 161 and 56 | 161 and 56 |
+| Input and output tokens | 161 and 28 | 161 and 28 |
 | WebAssembly fuel consumed | 5,255 | 5,606 |
 
-Both parsers trapped on the missing diagnostic. It counts separately. Local inference reports zero provider charges. WebAssembly runs are unpriced. The matched comparison counts work after setup, excluding training, review and the reciprocal checks. The extra exact answers here used more fuel. Six synthetic labels do not establish general quality, production reliability, savings or a latency improvement.
+Both workers encountered a trap on the missing diagnostic. It counts separately. A second comparison restores fresh copies and leaves summarization enabled under the same 14-call ceiling per copy. Each side still attempted seven tools. The isolated worker made three summary calls for a total of 10 model calls. The connected worker made six for a total of 13. The exact scores stayed at 3/6 and 6/6 respectively.
+
+Local inference reports zero provider charges. WebAssembly runs are unpriced. The matched comparison counts work after setup, excluding training, review and the reciprocal checks. The extra exact answers here used more fuel. Six synthetic labels do not establish general quality, production reliability, savings or a latency improvement.
 
 ### An assignment across an outage
 
-Mika sends a fresh assignment. Bina explicitly selects the log and saves a plan, then disconnects. The harness moves the SQLite workspace away between processes. A new worker accepts, runs the personal tool and queues the answer while the Studio path is absent. After reconnection the peer receives one acceptance and one answer. A second sync checks for duplicate delivery. The peer withdraws its tool and a stale execution request is held. The continuing personal agent ends disconnected.
+Mika sends a fresh assignment. Bina's worker considers the approved catalog and chooses its own parser for this log. It saves the plan and disconnects. The harness moves the SQLite workspace away between processes. A new worker accepts, runs the personal tool and queues the answer while the Studio path is absent. After reconnection the peer receives one acceptance and one answer. A second sync checks for duplicate delivery. On a separate goal, Bina's worker selects Mika's tool. Mika withdraws it before execution and the stale plan is held. The continuing personal agent ends disconnected.
 
 | Evidence under `$work/connected` | What to verify |
 | --- | --- |
 | `attach.json`, `peer.json`, `peer.wat` | Grants, submissions, reviewer identities, unseen checks, executable versions and peer use |
 | `commitment.json`, `workload.json`, `answer-key.json` | Input and label digests, matched cases and scoring key |
-| `alone.json`, `opted.json` | Allowances, candidates, per-input model and tool receipts, failures, elapsed time and fuel |
+| `alone.json`, `opted.json` | Allowances, chosen methods, per-input model and tool receipts, delivered answers, failures, elapsed time, fuel and separate `summarized` runs |
 | `dispatch.json`, `resume.json`, `reconcile.json` | Reverse use, saved plan, offline queue, acknowledgement IDs and withdrawal |
 | `inspection.json`, `report.json` | Final private state, matched counts, process evidence, costs and hosted turn count |
 
 Each run refuses to overwrite earlier evidence. Leave the original offline database and archive untouched for rollback. To repeat, select a fresh directory. These commands exercise in-process Studio coordination only. No PostgreSQL, hosted deployment, external publication, paid inference or live build is tested.
 
-See [personal state](independent-agent.md), [provider selection](agent-inference.md), [tool review](agent-tools.md) and [assignment delivery](agent-relay.md) for the corresponding APIs.
+See [personal state](independent-agent.md), [provider selection](agent-inference.md), [tool review](agent-tools.md), [peer discovery](agent-discovery.md) and [assignment delivery](agent-relay.md) for the corresponding APIs.

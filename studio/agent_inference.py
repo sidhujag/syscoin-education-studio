@@ -16,6 +16,8 @@ import time
 from uuid import uuid4
 
 from . import agent_models as models, model, org_expenses, text_rules
+from . import agent_outcomes
+from .agent_outcomes import deliveries, evaluate, tool_costs
 
 
 _SCHEMA = (
@@ -190,44 +192,56 @@ def benchmark(db, actor, *, objective, check_id, reviewer, prompt, expected):
 
 
 def withdraw(db, actor, check_id):
-    db.execute("UPDATE agent_model_checks SET withdrawn=1 WHERE actor=? AND check_id=?", (actor, check_id))
+    return bool(db.execute("UPDATE agent_model_checks SET withdrawn=1 WHERE actor=? AND check_id=? AND NOT withdrawn",
+                           (actor, check_id)).rowcount)
 
 
-def _measurements(db, actor, objective, routes):
-    stats = {r: dict(samples=0, successes=0, total_ms=0, cost=0, priced=0, estimate=0, checks={}) for r in routes}
-    rows = db.execute("""SELECT r.route,r.elapsed_ms,r.cost,r.state,r.text,c.expected,c.check_id,
-            coalesce(r.cost,r.estimate,r.reserve)
-            FROM agent_model_runs r LEFT JOIN agent_model_checks c ON c.actor=r.actor
-            AND c.check_id=r.check_id AND c.objective=r.objective AND NOT c.withdrawn
-            WHERE r.actor=? AND r.objective=? ORDER BY r.rowid DESC LIMIT 256""", (actor, objective))
-    for route, elapsed, cost, state, text, expected, check, estimate in rows:
-        if route not in stats:
-            continue
-        s = stats[route]
+def _measurements(db, actor, objective, now=None):
+    stats = {}
+    for key, costs, delivered, check in agent_outcomes.attempts(db, actor, objective, now):
+        s = stats.setdefault(key, dict(samples=0, successes=0, total_ms=0, cost=0, priced=0,
+                                       charges=0, estimate=0, unestimated=0, checks={}))
         s["samples"] += 1
-        s["successes"] += state == "completed"
-        s["total_ms"] += elapsed or 0
-        s["estimate"] += estimate
-        if cost is not None:
-            s["cost"] += cost
-            s["priced"] += 1
+        s["successes"] += delivered
+        for cost, estimate, elapsed in costs:
+            s["total_ms"] += elapsed or 0
+            s["charges"] += 1
+            s["estimate"] += estimate or 0
+            s["unestimated"] += estimate is None
+            if cost is not None:
+                s["cost"] += cost
+                s["priced"] += 1
         if check:
-            # One score per blind check and route. A retry cannot multiply the evidence.
-            s["checks"][check] = int(state == "completed" and _digest(text.strip()) == expected)
+            # Newest first. Keep the original outcome, even across fresh IDs.
+            s["checks"][check[0]] = check[1]
     return stats
 
 
 def measurements(db, actor, objective):
-    """Return compact policy evidence without inputs, answers or independent answer keys."""
-    routes = [c["route"] for c in discover(db, actor)]
-    return [dict(route=route, attempts=s["samples"], completed=s["successes"],
+    """Delivered attempts by task and effort, without inputs, answers or answer keys."""
+    routes = {c["route"] for c in discover(db, actor)}
+    stats = _measurements(db, actor, objective)
+    return [dict(route=route, effort=effort, task=task, attempts=s["samples"], completed=s["successes"],
                  mean_ms=s["total_ms"] // s["samples"], known_micros=s["cost"] if s["priced"] else None,
-                 missing_prices=s["samples"]-s["priced"], checked=len(s["checks"]), passed=sum(s["checks"].values()))
-            for route, s in _measurements(db, actor, objective, routes).items() if s["samples"]]
+                 charges=s["charges"], missing_prices=s["charges"]-s["priced"],
+                 checked=len(s["checks"]), passed=sum(s["checks"].values()))
+            for (route, effort, task), s in sorted(stats.items()) if route in routes]
 
 
-def _pick(db, actor, objective, candidates, anchor, policy):
-    stats = _measurements(db, actor, objective, candidates)
+def request_measurements(db, actor, objective):
+    """Raw model requests for diagnosis, including continuations. Never used as delivery credit."""
+    return [dict(row) for row in db.execute("""SELECT route,effort,kind,count(*) AS attempts,
+        sum(state='completed') AS completed,sum(state='failed') AS failed,sum(state='unknown') AS pending,
+        sum(cost) AS known_micros,count(*)-count(cost) AS missing_prices,
+        sum(coalesce(elapsed_ms,0))/count(*) AS mean_ms
+        FROM (SELECT * FROM agent_model_runs WHERE actor=? AND objective=? ORDER BY rowid DESC LIMIT 256)
+        GROUP BY route,effort,kind ORDER BY route,effort,kind""", (actor, objective))]
+
+
+def _pick(db, actor, objective, candidates, anchor, policy, task, now):
+    observed = _measurements(db, actor, objective, now)
+    empty = dict(samples=0, successes=0, total_ms=0, estimate=0, unestimated=0, checks={})
+    stats = {r: observed.get((r, c["effort"], task), empty) for r, c in candidates.items()}
     common = set(stats[anchor]["checks"])
     if policy == "measured":
         if not common:
@@ -241,8 +255,11 @@ def _pick(db, actor, objective, candidates, anchor, policy):
         count = s["samples"] or 1
         quality = sum(s["checks"].get(check, 0) for check in common)
         reliable = s["successes"]/count if s["samples"] else 0.5
-        price = ((s["estimate"]/count) if s["samples"] else
-                 (candidates[route]["input_rate"] or 0) + (candidates[route]["output_rate"] or 0))
+        option = candidates[route]
+        rate = (option["input_rate"] or 0) + (option["output_rate"] or 0)
+        price = s["estimate"]/count if s["samples"] else option.get("reserve_micros", rate)
+        if s["unestimated"]:
+            price = float("inf")
         latency = s["total_ms"]/count if s["samples"] else float("inf")
         metrics = (latency, price) if policy == "fast" else (price, latency)
         return (-quality, -reliable, *metrics, route != anchor, route)
@@ -250,16 +267,38 @@ def _pick(db, actor, objective, candidates, anchor, policy):
     best = min(candidates, key=rank)
     s = stats[best]
     return best, (f"{policy} policy · {len(common)} paired checks · "
-                  f"{s['successes']}/{s['samples']} completed · price and latency considered")
+                  f"{s['successes']}/{s['samples']} delivered · price and latency considered")
+
+
+def _window(db, payer, now):
+    return db.execute("""SELECT count(*),coalesce(sum(coalesce(cost,reserve)),0),
+             count(*) FILTER (WHERE state='unknown' AND reserve>0)
+             FROM agent_model_runs WHERE payer=? AND
+             (max(started,coalesce(ended,started))>? OR state='unknown')""", (payer, now-86400)).fetchone()
+
+
+def _allowance(option, window, inputs, outputs):
+    calls, used, unresolved = window
+    budget = option["budget_micros"]
+    reserve = _price(option, inputs, outputs)
+    return dict(remaining_calls=max(0, option["calls"] - calls),
+                remaining_micros=None if budget is None else max(0, budget - used), reserve_micros=reserve,
+                affordable=calls < option["calls"] and not (unresolved and reserve)
+                    and (budget is None or used + reserve <= budget))
 
 
 def choose(db, actor, *, objective="", route="", effort="", context="minimal",
-           tools=(), delegate=False, modality="text", now=None, allow_external=True):
-    """Read-only decision. Selection happens before the first call, including on a cold machine."""
+           tools=(), delegate=False, modality="text", now=None, allow_external=True,
+           task="answer", input_bound=None, output_limit=1024, for_decision=False):
+    """Read-only route choice. The dispatch transaction supplies the complete input bound."""
     tools = _tools(tools)
     if (type(delegate) is not bool or type(allow_external) is not bool
             or context not in ("minimal", "private") or not isinstance(route, str)):
         raise ValueError("Choose a supported inference scope.")
+    if input_bound is not None:
+        _positive(input_bound)
+        _positive(output_limit)
+        now = int(time.time()) if now is None else now
     if objective:
         _id(objective)
     pref = db.execute("""SELECT route,effort,policy FROM agent_model_preferences
@@ -292,12 +331,37 @@ def choose(db, actor, *, objective="", route="", effort="", context="minimal",
     if reason := held(selected):
         return dict(base, reason=reason)
     reason = "Explicit turn override." if route else "Agent preference." if pref else "Fast local default."
+    if for_decision and selected["structured"]:
+        task = "decision"
+    # A local selection cannot opt into an external adapter, including one
+    # whose grant happens to use the same payer label.
+    candidates = {k: dict(c, effort=effort or c["efforts"][0]) for k, c in routes.items()
+                  if c["payer"] == selected["payer"] and not held(c)
+                  and (selected["external"] or not c["external"])
+                  and (selected["input_rate"] or not c["input_rate"])
+                  and (task != "decision" or selected["structured"] == c["structured"])}
+    if input_bound is not None:
+        window = _window(db, selected["payer"], now)
+        for c in candidates.values():
+            c.update(_allowance(c, window, input_bound, output_limit))
+        anchor = candidates[chosen]
+        if window[2] and anchor["reserve_micros"]:
+            return dict(base, reason="Reconcile the previous provider request first.")
+        # Never increase the requested allowance via a more generous grant.
+        remaining = anchor["remaining_micros"]
+        candidates = {k: c for k, c in candidates.items() if c["affordable"] and anchor["remaining_calls"]
+                      and (remaining is None or c["reserve_micros"] <= remaining)}
+        if chosen not in candidates:
+            cheaper = [k for k, c in candidates.items() if c["structured"] == anchor["structured"]
+                       and (task != "decision" or bool(c["input_rate"]) == bool(anchor["input_rate"]))]
+            if route or not cheaper:
+                return dict(base, reason="The rolling call or spend allowance is exhausted.")
+            chosen = min(cheaper, key=lambda k: (candidates[k]["reserve_micros"], k))
+            reason = "Replanned before dispatch within the same payer's remaining allowance."
+            policy = "fixed"
     if policy != "fixed":
-        candidates = {k: c for k, c in routes.items() if c["payer"] == selected["payer"] and not held(c)}
-        chosen, reason = _pick(db, actor, objective, candidates, chosen, policy)
-        selected = candidates[chosen]
-    return dict(selected, effort=effort or selected["efforts"][0], tools=list(tools), delegate=delegate,
-                context=context, reason=reason)
+        chosen, reason = _pick(db, actor, objective, candidates, chosen, policy, task, now)
+    return dict(candidates[chosen], tools=list(tools), delegate=delegate, context=context, reason=reason)
 
 
 def _receipt(row):
@@ -365,9 +429,40 @@ def _contract(tools, delegate):
             dict(type="object", properties=fields, required=list(fields), additionalProperties=False))
 
 
+def _forecast(db, actor, prompt, instructions, schema, choices, objective, now, output_limit):
+    """Expose an affordability bit, never a payer label, grant, ceiling or account balance."""
+    offered = {r for r, _ in choices.preferences.values()}
+    offered_routes = {r["route"]: r for r in discover(db, actor) if r["route"] in offered}
+    windows = {payer: _window(db, payer, now) for payer in {r["payer"] for r in offered_routes.values()}}
+    last = [r for r, c in offered_routes.items() if c["calls"] - windows[c["payer"]][0] == 1]
+    if not last and all(not c["input_rate"] and _allowance(c, windows[c["payer"]], 0, 0)["affordable"]
+                        for c in offered_routes.values()):
+        # Keep the compact local-only contract unchanged when all options fit.
+        return prompt, instructions
+    body = json.loads(prompt)
+    body["affordable_now"] = flags = {r: 0 for r in offered_routes}
+    if last:
+        body["last_call_now"] = last
+    instructions += " For next, prefer affordable_now=1 (fits this request before charging)."
+    # Consider only current independent observations at the offered efforts.
+    observations = {item["route"] + "/" + item["effort"]:
+                    {k: item[k] for k in ("attempts", "completed", "checked", "passed")}
+                    for item in measurements(db, actor, objective)
+                    if item["task"] == "decision" and item["route"] + "/" + item["effort"] in choices.preferences}
+    if observations:
+        body["delivered_results"] = observations
+    # Use integer flags so the final byte count is identical after filling in the bits.
+    bound = len(_json([_json(body), instructions, schema]).encode()) + 512
+    for name, option in offered_routes.items():
+        allowance = _allowance(option, windows[option["payer"]], bound, output_limit)
+        flags[name] = int(allowance["affordable"])
+    return _json(body), instructions
+
+
 def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="", context="minimal",
           tools=(), delegate=False, modality="text", allow_external=True, check_id="", kind="ordinary",
-          output_limit=1024, before_send=None, plan_digest=None, select_line=False, personal=None):
+          output_limit=1024, before_send=None, plan_digest=None, select_line=False, personal=None,
+          goal="", replan=False):
     """Reserve once. Repeating a request, including after a crash, only returns the existing receipt."""
     if (not isinstance(prompt, str) or not prompt.strip() or len(prompt.encode()) > 64000 or _unsafe(prompt)
             or kind not in ("ordinary", "helper") or type(now) is not int or now < 0
@@ -408,10 +503,32 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
             if previous["digest"] != digest:
                 raise ValueError("That request ID belongs to a different inference.")
             return _receipt(previous)
-        decision = choose(db, actor, **options, allow_external=allow_external, now=now)
+        task = "helper" if kind == "helper" else "answer"
+        if goal:
+            task = agent_outcomes.worker_task(db, actor, goal, objective, request_id, personal is not None)
+        selection = options
+        # Dynamic statistics are attached only to a new send, after matching
+        # the stable request identity. A replay never needs yesterday's balance.
+        if personal is not None and personal.preferences:
+            prompt, instructions = _forecast(db, actor, prompt, instructions, schema, personal,
+                                               objective, now, output_limit)
+            if len(prompt.encode()) > 64000:
+                return _hold(route, "Shorten the decision brief or run this goal directly.")
+            if replan:
+                # Re-read the policy under the dispatch lock. Its evidence
+                # or remaining allowance could have changed since the offer.
+                selection = dict(options, route="")
+        size = len(_json([prompt, instructions, schema]).encode()) + 512
+        decision = choose(db, actor, **selection, allow_external=allow_external, now=now, task=task,
+                          input_bound=size, output_limit=output_limit)
         target = decision["route"]
         if not decision["available"]:
             return _hold(target, decision["reason"])
+        if personal is not None and target != route:
+            # Decision recovery names the route actually charged. The offer
+            # and consent pin must also match on this route before sending.
+            options["route"] = target
+            digest = _digest(request)
         if personal is not None and not decision["structured"]:
             return _hold(target, "Choose a structured model for a decision or run the goal directly.")
         row = db.execute("SELECT * FROM agent_model_grants WHERE actor=? AND route=?", (actor, target)).fetchone()
@@ -420,26 +537,16 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
                   (actor, objective, _id(check_id), _digest(prompt))).fetchone():
             return _hold(target, "The independent check is unavailable for this input.")
         if check_id and db.execute("""SELECT 1 FROM agent_model_runs
-                WHERE actor=? AND objective=? AND route=? AND check_id=?""",
-                (actor, objective, target, check_id)).fetchone():
+                WHERE actor=? AND objective=? AND route=? AND effort=? AND kind=? AND check_id=?""",
+                (actor, objective, target, decision["effort"], kind, check_id)).fetchone():
             return _hold(target, "This model has already attempted that check. Use its original receipt.")
         key = _key(db, row["key_env"], row["route"])
         if row["pin"] and (not key or _digest([target, key]) != row["pin"] or key in prompt):
             return _hold(target, "Check the approved provider settings.")
-        calls, used, unresolved = db.execute("""SELECT count(*),coalesce(sum(coalesce(cost,reserve)),0),
-             count(*) FILTER (WHERE state='unknown' AND reserve>0)
-             FROM agent_model_runs WHERE payer=? AND
-             (max(started,coalesce(ended,started))>? OR state='unknown')""", (row["payer"], now-86400)).fetchone()
-        # A byte per token plus a framing allowance is a conservative admission estimate.
-        # Retain this full reservation until the provider price is known.
-        size = len(_json([prompt, instructions, schema]).encode()) + 512
-        reserve = _price(row, size, output_limit)
-        if unresolved and reserve:
-            return _hold(target, "Reconcile the previous provider request first.")
-        if calls >= row["calls"] or row["budget"] is not None and used + reserve > row["budget"]:
-            return _hold(target, "The rolling call or spend allowance is exhausted.")
+        reserve = decision["reserve_micros"]
         if before_send is not None:
-            if (before_send(db) is False or not _ready(db, row) or row != db.execute(
+            current = before_send(db, target) if personal is not None else before_send(db)
+            if (current is False or not _ready(db, row) or row != db.execute(
                     "SELECT * FROM agent_model_grants WHERE actor=? AND route=?", (actor, target)).fetchone()):
                 return _hold(target, "Authorization changed before dispatch.")
         ref = "personal:" + _digest([actor, request_id])
@@ -453,6 +560,8 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
         if plan_digest:
             db.execute("UPDATE agent_model_runs SET plan_digest=? WHERE actor=? AND request_id=?",
                        (plan_digest, actor, request_id))
+        if goal:
+            agent_outcomes.bind(db, actor, goal, task, ref)
         _record(db, actor, request_id)
     start = time.monotonic_ns()
     unspent = False
@@ -546,15 +655,21 @@ _PORTABLE = ("agent_model_preferences", "agent_model_checks", "agent_model_runs"
 
 def export_state(db, actor):
     """For the agent's private backup only. Includes final answers, no raw prompts, grants or keys."""
+    tables = _PORTABLE + (agent_outcomes.TABLES if agent_outcomes.installed(db) else ())
     return {table: [{k: row[k] for k in row.keys() if k != "id"} for row in db.execute(
-            f"SELECT * FROM {table} WHERE actor=? ORDER BY rowid", (actor,))] for table in _PORTABLE}
+            f"SELECT * FROM {table} WHERE actor=? ORDER BY rowid", (actor,))] for table in tables}
 
 
 def restore_state(db, actor, data):
     """Caller authenticates the export and holds a transaction on a fresh database."""
-    if not isinstance(data, dict) or set(data) != set(_PORTABLE):
+    extended = _PORTABLE + agent_outcomes.TABLES
+    if not isinstance(data, dict) or set(data) not in (set(_PORTABLE), set(extended)):
         raise ValueError("Expected a personal inference snapshot.")
-    for table in _PORTABLE:
+    if set(data) == set(extended):
+        agent_outcomes.install(db)
+    for table in extended:
+        if table not in data:
+            continue
         columns = [r[1] for r in db.execute(f"PRAGMA table_info({table})") if r[1] != "id"]
         for record in data[table]:
             if table == "agent_model_runs" and isinstance(record, dict):

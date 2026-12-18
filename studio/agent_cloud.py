@@ -7,6 +7,7 @@ from contextlib import contextmanager
 from hmac import compare_digest
 import os
 import re
+import sqlite3
 
 from .agent_postgres import Postgres, StoreError
 from .agent_store import identifier
@@ -21,9 +22,10 @@ class Fleet:
     def slot(self, name):
         return Postgres(self._pool, name, self._key)
 
-    def tick(self, slots, *, steps=1, decide=False):
-        """Use each slot's own model selection. Never clear leases or retry failed actions."""
+    def tick(self, slots, *, steps=1, decide=False, studios=None):
+        """Advance personal work with optional per-slot adapters. Never upload a pending outbox."""
         from .agent import Agent
+        from .agent_connector import Unavailable
         names = list(dict.fromkeys(slots))
         if not names or len(names) > 100 or not all(identifier(name) for name in names):
             raise ValueError("Choose one to 100 agent slots.")
@@ -31,10 +33,20 @@ class Fleet:
             raise ValueError("Choose one to 16 steps per agent.")
         if type(decide) is not bool:
             raise ValueError("Choose whether to use personal decisions.")
+        if studios is not None and (not isinstance(studios, dict) or not set(studios) <= set(names)):
+            raise ValueError("Supply adapters only for the requested slots.")
         result = {}
         for name in names:
             try:
-                result[name] = Agent(self.slot(name)).run(steps=steps, decide=decide).get("state", "idle")
+                agent = Agent(self.slot(name))
+                if studios and name in studios:
+                    try:
+                        agent.connect(studios[name], reconcile=False)
+                    except (Unavailable, OSError, sqlite3.OperationalError):
+                        # A pinned shared step must still pass its version and
+                        # permission checks. Unrelated local work can continue.
+                        agent.disconnect()
+                result[name] = agent.run(steps=steps, decide=decide).get("state", "idle")
             except (OSError, ValueError, StoreError):
                 result[name] = "check slot"
         return result

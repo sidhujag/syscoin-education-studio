@@ -7,6 +7,7 @@ No vendor credential is passed to a client or stored in a transfer.
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 import json
+import re
 import time
 from uuid import uuid4
 
@@ -14,7 +15,7 @@ from . import agent_tools, org_expenses
 from .agent_store import database, digest, encode, identifier, text
 
 
-_KINDS = {"memory", "result", "tool", "read", "use", "publication", "relay"}
+_KINDS = {"memory", "result", "tool", "read", "use", "publication", "relay", "review"}
 _SCHEMA = (
     """CREATE TABLE IF NOT EXISTS org_portable_space (
         singleton INTEGER PRIMARY KEY CHECK(singleton=1), id TEXT NOT NULL)""",
@@ -161,13 +162,22 @@ class Studio:
                 binding = replace(binding, peers=agent_relay.contacts(db, self.actor, self._now()))
             return binding
 
-    def _entries(self, db, binding, *, operation=""):
+    def directory(self, binding):
+        """Return roles for live relay contacts only, keyed by their authorized destinations."""
+        from . import agent_relay
+        with self._db() as db:
+            self._check(db, binding.identity, "relay", expected=binding)
+            return {peer: (target, db.execute("SELECT role FROM org_members WHERE id=?", (peer,)).fetchone()[0])
+                    for peer, target in agent_relay.contacts(db, self.actor, self._now())}
+
+    def _entries(self, db, binding, *, operation="", tools_only=False):
         self._check(db, binding.identity, "read", expected=binding)
         tools = {}
         for card in agent_tools.discover(db, self.actor, shared_only=True, now=self._now()):
             tools[(card["author"], card["id"], card["version"], card["digest"])] = card
         for row in db.execute("""SELECT * FROM org_portable_operations
-            WHERE state='shared' AND (?='' OR operation=?) ORDER BY rowid DESC""", (operation, operation)):
+            WHERE state='shared' AND (?='' OR operation=?) AND (NOT ? OR kind='tool')
+            ORDER BY rowid DESC""", (operation, operation, tools_only)):
             grant = _live(db, row["actor"], row["identity"], self._now())
             if (not grant or grant["revision"] != row["revision"]
                     or row["kind"] not in json.loads(grant["kinds"])):
@@ -176,11 +186,28 @@ class Studio:
                         digest=row["digest"], revision=row["revision"])
             if row["kind"] == "tool":
                 ref = json.loads(row["receipt"])
-                card = tools.get((row["actor"], ref["id"], ref["version"], ref["digest"]))
+                card = tools.pop((row["actor"], ref["id"], ref["version"], ref["digest"]), None)
                 if card:
                     yield dict(base, **card)
             elif row["kind"] in ("memory", "result"):
                 yield dict(base, text=row["material"])
+        # A tool authored in Studio has no transfer operation. Give that exact
+        # release a stable reference. A transfer must always pass the grant
+        # checks above, even on a lookup restricted to a single operation.
+        for card in tools.values():
+            source = "studio:" + digest([binding.workspace, card["id"], card["version"], card["digest"]])
+            if operation and source != operation:
+                continue
+            origin, = db.execute("SELECT origin FROM agent_tool_versions WHERE tool=? AND version=?",
+                                 (card["id"], card["version"])).fetchone()
+            if origin != "transfer":
+                yield dict(card, operation=source, actor=card["author"], kind="tool", revision=card["version"])
+
+    def methods(self, binding):
+        """Fetch approved, executable descriptions without sending any personal query or input."""
+        with self._db() as db:
+            self._check(db, binding.identity, "read", "use", expected=binding)
+            return list(self._entries(db, binding, tools_only=True))
 
     def search(self, binding, query):
         query = text(query, 512).casefold()
@@ -204,14 +231,20 @@ class Studio:
         with self._db() as db:
             return self._resolve(db, binding, entry)
 
-    def use_shared(self, binding, entry, value, *, objective, operation):
+    def use_shared(self, binding, entry, value, *, operation, objective=None, objective_ref=None):
+        # The normal worker sends only a stable cost reference, never its private objective.
+        if isinstance(objective, str) and objective_ref is None:
+            objective_ref = org_expenses.objective_id(objective)
+        elif objective is not None or not isinstance(objective_ref, str) or not re.fullmatch(
+                r"goal:[0-9a-f]{32}", objective_ref):
+            raise ValueError("Choose one objective or its accounting reference.")
         with self._db(write=True) as db:
             self._check(db, binding.identity, "read", "use", expected=binding)
             item = self._resolve(db, binding, entry)
             if item["kind"] != "tool":
                 raise ValueError("Select an independently approved tool.")
             return agent_tools.execute(db, self.actor, item["id"], item["version"], value,
-                    objective=org_expenses.objective_id(objective),
+                    objective=objective_ref,
                     request_id=digest([binding.identity, identifier(operation)]),
                     now=self._now(), shared_only=True)
 

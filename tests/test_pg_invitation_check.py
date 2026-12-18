@@ -1,13 +1,13 @@
 """Two hosted instances, a temporary PostgreSQL workspace and synthetic Calendar responses."""
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import json
 import os
 from threading import Event
 import time
 from unittest import TestCase
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from tests import test_pg_dispatch as dispatch
 from studio import cloud_invitation_reader as reader, org_store as store
@@ -21,6 +21,7 @@ CONFIG = dict(CLOUD_CALENDAR_READER="reader@studio-fixture.iam.gserviceaccount.c
 class InvitationCheck(TestCase):
     def setUp(self):
         self.enterContext(patch.dict(os.environ, CONFIG))
+        self.read_pages = reader.Reader._fetch
         self.fetch = self.enterContext(patch.object(reader.Reader, "_fetch", autospec=True, return_value=[]))
         self.f = f = dispatch.SharedDispatch()
         self.addCleanup(f.doCleanups)
@@ -52,6 +53,43 @@ class InvitationCheck(TestCase):
         with self.f.pool.connection() as pg:
             pg.execute("""UPDATE studio_invitation_check SET started=started-interval '1 day',
                           seen=seen-interval '1 day'""")
+
+    def fresh_poll(self,events):
+        with self.f.pool.connection() as pg:
+            pg.execute("UPDATE studio_invitation_check SET started=started-interval '30 seconds'")
+        self.fetch.return_value=events
+        self.tick()
+
+    def test_explicit_cancellation_is_private_and_never_inferred_from_absence(self):
+        event=self.event()
+        self.fresh_poll([event,self.event("coordinator","Another call")])
+        self.fresh_poll([dict(id=event["id"],status="cancelled")])
+        self.assertEqual(self.status("checked")["matched"],0)
+        self.f.owner=self.f.cold()
+        first=self.member()
+        self.assertEqual(first["recent_changes"][0]["change"],"cancelled")
+        self.assertEqual(first["recent_changes"][0]["title"],"Engineering meeting")
+        self.assertNotIn("private-source",str(first))
+        self.assertEqual(self.member("coordinator")["recent_changes"][0]["change"],"no longer listed")
+        self.assertNotIn("Another call",str(first))
+        self.assertNotIn("meet",self.page("engineering"))
+        with store.database(self.f.owner.swarm.db_path,write=True) as db:
+            db.execute("UPDATE org_calendar_updates SET shown=observed")
+        self.fresh_poll([])
+        self.assertEqual(self.member(),first)
+        with store.database(self.f.owner.swarm.db_path) as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM org_calendar_updates WHERE shown IS NULL").fetchone()[0],0)
+        self.fresh_poll([event])
+        self.assertNotIn("recent_changes",self.member())
+
+    def test_replaced_invitation_and_rescheduling_do_not_claim_cancellation(self):
+        event=self.event()
+        self.fresh_poll([event])
+        self.fresh_poll([{**event,"id":"reissued"}])
+        self.assertNotIn("recent_changes",self.member())
+        self.fresh_poll([{**event,"id":"reissued","start":event["end"],
+                          "end":dict(dateTime=datetime.fromtimestamp(self.f.now+3600,timezone.utc).isoformat())}])
+        self.assertNotIn("recent_changes",self.member())
 
     def tick(self, service=None):
         service = service or self.f.worker
@@ -101,6 +139,32 @@ class InvitationCheck(TestCase):
         for private in ("@example.org","https://","private-source-","Do not retain"):
             self.assertNotIn(private,saved)
         self.assertEqual(f.owner.swarm.db_path.revision(),revision)
+
+    def test_cold_readers_preserve_google_offsets_and_legacy_utc_rows(self):
+        f=self.f
+        self.fetch.side_effect=self.read_pages
+        session=f.worker.calendar_reader.session=Mock()
+        item=self.event()
+        for part in ("start","end"):
+            dt=datetime.fromisoformat(item[part]["dateTime"])
+            item[part]["dateTime"]=dt.astimezone(timezone(-timedelta(hours=7))).isoformat()
+        session.get.return_value.status_code=200
+        session.get.return_value.json.return_value=dict(kind="calendar#events",accessRole="reader",
+            timeZone="America/Vancouver",items=[item])
+        self.tick()
+        f.owner=f.cold()
+        row,=self.page("engineering")["calendar"]["invitations"]
+        self.assertEqual((row["time_zone"],row["local_start"],row["local_end"]),
+                         ("America/Vancouver",item["start"]["dateTime"],item["end"]["dateTime"]))
+        self.assertEqual(self.status("checked")["matched"],1)
+        self.assertFalse(self.member("coordinator")["invitations"])
+        with f.pool.connection() as pg:
+            pg.execute("UPDATE studio_invitation_check SET matches=matches-'_local'")
+        f.owner=f.cold()
+        legacy,=self.member()["invitations"]
+        self.assertEqual(legacy,{k:row[k] for k in ("title","start","end")})
+        self.assertEqual(self.status("checked")["matched"],1)
+        session.get.assert_called_once()
 
     def test_stale_and_failed_checks_are_not_empty_successes(self):
         self.fetch.return_value = [self.event()]
@@ -217,3 +281,29 @@ class InvitationCheck(TestCase):
         self.tick()
         with self.f.pool.connection() as pg:
             self.assertEqual(pg.execute("SELECT count(*) FROM studio_invitation_check").fetchone()[0],1)
+
+    def test_invitation_reports_separate_connector_health_without_authorizing_attendance(self):
+        f=self.f
+        self.fetch.return_value=[self.event()]
+        self.tick()
+        def verify(expected):
+            calendar=self.member()
+            self.assertEqual(calendar["meet_connector"],expected)
+            self.assertEqual(calendar["state"],"checked")
+            self.assertEqual(f.owner.settings()["calendar"]["state"],expected)
+            page=self.page("engineering")
+            self.assertEqual(page["calendar"],calendar)
+            self.assertNotIn("meet",page)
+            self.assertNotIn("meet_connector",self.member("coordinator"))
+            self.assertEqual(self.fetch.call_count,1)
+        verify("unknown")
+        f.owner.calendar_checked(False)
+        verify("failed")
+        f.owner.calendar_checked(True)
+        verify("checked")
+        with f.pool.connection() as pg:
+            pg.execute("UPDATE studio_calendar_check SET deployment='another-release'")
+        verify("different build")
+        with f.pool.connection() as pg:
+            pg.execute("UPDATE studio_calendar_check SET seen=seen-interval '61 seconds'")
+        verify("stale")

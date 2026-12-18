@@ -134,7 +134,7 @@ class Service:
                 WHERE studio_calendar_check.seen<=excluded.seen""",(observed,self.config.deployment,ok))
 
     def settings(self):
-        from . import org_dispatch,org_sessions,cloud_usage,cloud_maintenance,org_inboxes,cloud_events
+        from . import org_dispatch,org_sessions,cloud_usage,cloud_maintenance,org_inboxes,cloud_events,cloud_invitation_reader
         with org_store.database(self.swarm.db_path) as db:
             ctl = org_store.settings(db)
             running = bool(ctl["enabled"])
@@ -155,10 +155,8 @@ class Service:
             readings=cloud_readings.status(db,now,running=authorized)
         with self.pool.connection() as pg:
             media=cloud_media.usage(pg)
-            calendar=pg.execute("""SELECT floor(extract(epoch FROM seen))::bigint,
-                 CASE WHEN seen<=clock_timestamp()-interval '60 seconds' THEN 'stale'
-                      WHEN deployment!=%s THEN 'different build'
-                      WHEN ok THEN 'checked' ELSE 'failed' END
+            calendar=pg.execute(f"""SELECT floor(extract(epoch FROM seen))::bigint,
+                 {cloud_invitation_reader.MEET_STATE_SQL}
                  FROM studio_calendar_check WHERE id=1""",(self.config.deployment,)).fetchone()
         last_seen, online = self.presence()
         routes = self.vault.routes()

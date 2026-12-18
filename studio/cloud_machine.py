@@ -11,6 +11,9 @@ import sys
 import time
 
 
+# Official Python 3.12.16 slim, multi-platform manifest. The optional owner
+# download uses the digest only, leaving the machine's existing tags alone.
+CPU_IMAGE = "docker.io/library/python@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016"
 IMAGE_ISSUES = {
     "client_missing":"Docker CLI not found for the Studio account",
     "client_denied":"Studio lacks permission to run the Docker CLI",
@@ -39,11 +42,11 @@ def metrics():
     return values
 
 
-def local_image():
+def local_image(ref="python:3.12-slim"):
     # Resolve a local, explicitly installed image. Jobs cannot change its
     # digest or pass arguments to the container manager.
     image = subprocess.check_output(["docker","image","inspect","--format={{.Id}}",
-                                     "python:3.12-slim"],timeout=10,text=True,errors="replace",stderr=subprocess.PIPE).strip()
+                                     ref],timeout=10,text=True,errors="replace",stderr=subprocess.PIPE).strip()
     if not re.fullmatch(r"sha256:[0-9a-f]{64}",image):
         raise ValueError("Missing batch image.")
     return image
@@ -72,16 +75,22 @@ def _image_issue(error):
             if ("cannot connect to the docker daemon" in line or "error during connect" in line
                     or re.search(r"failed to connect to (?:the )?docker (?:api|daemon)",line)):
                 return "daemon_unreachable"
-            if re.search(r"\bno such (?:image|object): (?:docker\.io/library/)?python:3\.12-slim(?:\s|$)",line):
+            missing = re.search(r"\bno such (?:image|object): (?:docker\.io/)?(?:library/)?(\S+)",line)
+            if missing and missing[1] in ("python:3.12-slim",CPU_IMAGE.rsplit("/",1)[1]):
                 return "image_missing"
     return ""
 
 
 def check_image():
-    try:
-        return local_image(), ""
-    except (OSError, ValueError, subprocess.SubprocessError) as error:
-        return "", _image_issue(error)
+    # Prefer a locally managed tag. Fall back only on a confirmed absence.
+    for ref in ("python:3.12-slim",CPU_IMAGE):
+        try:
+            return local_image(ref), ""
+        except (OSError, ValueError, subprocess.SubprocessError) as error:
+            issue = _image_issue(error)
+            if issue != "image_missing":
+                return "", issue
+    return "", "image_missing"
 
 
 def run_job(image,source):
@@ -136,7 +145,9 @@ def idle(sample):
 
 
 def inspect(unit, jobs):
-    sample = metrics()
+    # Local image checks can take 20 seconds. Recheck service health and
+    # capacity after them, just before any preparation or job.
+    image, issue = check_image() if jobs else ("","")
     status = ""
     if unit:
         if not re.fullmatch(r"[a-zA-Z0-9_][a-zA-Z0-9_@.:-]{0,110}\.service", unit):
@@ -149,19 +160,45 @@ def inspect(unit, jobs):
                 status = "unknown"
         except (OSError, subprocess.SubprocessError):
             status = "unknown"
-    image, issue = check_image() if jobs else ("","")
-    return {"metrics":sample, "status":status, "image":image, "image_issue":issue}
+    return {"metrics":metrics(), "status":status, "image":image, "image_issue":issue}
+
+
+def can_prepare(sample, status):
+    # Leave an extra GiB beyond the threshold for a normal job.
+    return (status in ("","active") and idle(sample)
+            and (sample["disk_free_mib"]-1024)*10 > sample["disk_total_mib"]
+            and sample["disk_free_mib"]>=5120)
+
+
+def prepare_cpu(unit):
+    before = inspect(unit,True)
+    if before["image_issue"]!="image_missing" or not can_prepare(before["metrics"],before["status"]):
+        return before
+    try:
+        subprocess.run(["docker","image","pull","--quiet",CPU_IMAGE],check=True,timeout=60,
+                       stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+    except subprocess.TimeoutExpired:
+        # The daemon could still finish the download. Let monitoring confirm.
+        raise
+    except (OSError,subprocess.CalledProcessError):
+        pass
+    return dict(inspect(unit,True),attempted=True)
 
 
 def serve():
     # The SSH command is identical on every host. Arguments are data on stdin.
     body = json.loads(sys.stdin.buffer.read(40000))
+    if "prepare_cpu" in body:
+        if body["prepare_cpu"] is not True or body["jobs"] is not True or set(body)!={"unit","jobs","prepare_cpu"}:
+            raise ValueError()
+        return prepare_cpu(body["unit"])
     info = inspect(body["unit"], body["jobs"])
     if "program" not in body:
         return info
     if (not info["image"] or info["image"] != body["image"] or not idle(info["metrics"])
             or info["status"] not in ("","active")):
-        return {"output":"failed"}
+        # Distinguish a refused start from a failure inside a running job.
+        return {"output":"unavailable"}
     return {"output":run_job(info["image"], body["program"])}
 
 

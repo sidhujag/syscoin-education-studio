@@ -69,6 +69,14 @@ class Transport(TestCase):
         self.enterContext(patch.object(transport,"PORT",listener.get_port()))
         self.enterContext(patch.object(transport,"address",return_value="127.0.0.1"))
 
+    def test_separate_owner_image_request_contains_no_program_or_external_target(self):
+        config=transport.profile(request(transport.identity("fixture"),self.client))
+        self.assertEqual(transport.prepare(config),(SAMPLE,"active",IMAGE))
+        self.assertEqual(self.seen[1],(transport.COMMAND,dict(unit="rpc.service",jobs=True,prepare_cpu=True)))
+        with self.assertRaises(ValueError):
+            transport.prepare({**config,"jobs":False})
+        self.assertEqual(len(self.seen),2)
+
     def test_real_ssh_encrypted_key_host_pin_and_fixed_program(self):
         trust=transport.identity("fixture")
         self.assertEqual(trust["fingerprint"],self.host.get_fingerprint())
@@ -92,6 +100,109 @@ class Transport(TestCase):
 class Access(TestCase):
     setUp,open,cold,identity,login = (web.VercelHTTP.setUp,web.VercelHTTP.open,web.VercelHTTP.cold,
                                      web.VercelHTTP.identity,web.VercelHTTP.login)
+
+    def offer(self):
+        self.login()
+        public=userkey()
+        raw=request(dict(fingerprint=public.get_fingerprint(),host_key=public.export_public_key().decode()),userkey())
+        raw["host"]="8.8.8.8"
+        missing=servers.cloud_machine.IMAGE_ISSUES["image_missing"]
+        poll=self.enterContext(patch.object(transport,"call",return_value=(SAMPLE,"active","",missing)))
+        page=self.client.post(web.API+"resource",json=raw).json()
+        slot=page["selected"]
+        row=page["servers"][slot]
+        self.assertTrue(row["prepare_cpu"])
+        poll.assert_called_once()
+        return dict(slot=slot,revision=1,action="prepare_cpu",observed=row["last_seen"],confirm=True)
+
+    def test_only_fresh_owner_can_prepare_one_confirmed_missing_image(self):
+        data=self.offer()
+        call=self.enterContext(patch.object(transport,"prepare",return_value=(SAMPLE,"active",IMAGE)))
+        reader=self.open()
+        self.login("reader",reader)
+        self.assertEqual(reader.post(web.API+"resource",json=data).status_code,403)
+        for change in (dict(revision=0),dict(observed=data["observed"]-1),dict(confirm=1),dict(image=IMAGE)):
+            self.assertIn(self.client.post(web.API+"resource",json={**data,**change}).status_code,(400,409))
+        with patch.object(self.service.identity,"_clock",return_value=int(time.time())+301):
+            self.assertEqual(self.client.post(web.API+"resource",json=data).status_code,428)
+        call.assert_not_called()
+        page=self.client.post(web.API+"resource",json=data).json()
+        self.assertEqual(page["preparation"],"ready")
+        row=page["servers"][data["slot"]]
+        self.assertEqual(row["revision"],1)
+        self.assertTrue(row["available"])
+        self.assertNotIn("prepare_cpu",row)
+        self.assertEqual(self.cold(self.client).post(web.API+"resource",json=data).status_code,409)
+        call.assert_called_once()
+
+    def during_prepare(self, report):
+        data=self.offer()
+        def delayed(info):
+            # A new sample starts and commits while the single pull is outside
+            # both databases. Its available reading may now be obsolete.
+            with patch.object(transport,"call",return_value=(SAMPLE,"active",IMAGE)):
+                self.assertTrue(servers._probe(self.service,data["slot"],1,info,monitor_only=True))
+            return SAMPLE,"failed",IMAGE
+        with patch.object(transport,"prepare",side_effect=delayed) as send, \
+             patch.object(transport,"call",side_effect=report) as read:
+            page=self.client.post(web.API+"resource",json=data).json()
+            send.assert_called_once()
+            read.assert_called_once_with(send.call_args.args[0],timeout=8)
+        return page["preparation"],page["servers"][data["slot"]]
+
+    def test_overlap_rechecks_current_service_and_withdraws_capacity(self):
+        state,row=self.during_prepare(lambda *a,**k:(SAMPLE,"failed",IMAGE))
+        self.assertEqual(state,"ready")
+        self.assertFalse(row["available"])
+        self.assertIn("failed",row["issue"])
+
+    def test_overlap_rechecks_current_capacity_once(self):
+        state,row=self.during_prepare(lambda *a,**k:(SAMPLE,"active",IMAGE))
+        self.assertEqual(state,"ready")
+        self.assertTrue(row["available"])
+
+    def test_overlap_lost_recheck_does_not_keep_an_old_offer(self):
+        state,row=self.during_prepare(ValueError("Unavailable"))
+        self.assertEqual(state,"unconfirmed")
+        self.assertFalse(row["available"])
+
+    def test_lost_receipt_no_retry_through_restart_or_another_tab(self):
+        data=self.offer()
+        other=self.cold(self.client)
+        def overlap(_):
+            self.assertEqual(other.post(web.API+"resource",json=data).status_code,409)
+            raise ValueError("private")
+        with patch.object(transport,"prepare",side_effect=overlap) as send:
+            page=self.client.post(web.API+"resource",json=data).json()
+            self.assertEqual(page["preparation"],"unconfirmed")
+            self.assertNotIn("prepare_cpu",page["servers"][data["slot"]])
+            self.assertEqual(self.cold(self.client).post(web.API+"resource",json=data).status_code,409)
+            send.assert_called_once()
+
+    def test_inspection_after_download_lost(self):
+        data=self.offer()
+        reason=servers.cloud_machine.IMAGE_ISSUES["daemon_unreachable"]
+        with patch.object(transport,"prepare",return_value=(SAMPLE,"active","",reason,True)):
+            page=self.client.post(web.API+"resource",json=data).json()
+        self.assertEqual(page["preparation"],"unconfirmed")
+        self.assertFalse(page["servers"][data["slot"]]["available"])
+
+    def test_login_change_after_dispatch_cannot_certify_the_new_target(self):
+        data=self.offer()
+        def sent(_):
+            self.enterContext(patch.object(servers,"_select",side_effect=servers.Conflict("Changed")))
+            return SAMPLE,"active",IMAGE
+        with patch.object(transport,"prepare",side_effect=sent) as send:
+            page=self.client.post(web.API+"resource",json=data).json()
+        self.assertEqual(page,{"selected":data["slot"],"preparation":"unconfirmed"})
+        send.assert_called_once()
+
+    def test_failed_pull_is_still_failed_when_load_rises(self):
+        data=self.offer()
+        reason=servers.cloud_machine.IMAGE_ISSUES["image_missing"]
+        with patch.object(transport,"prepare",return_value=({**SAMPLE,"load100":9999},"active","",reason,True)):
+            page=self.client.post(web.API+"resource",json=data).json()
+        self.assertEqual(page["preparation"],"failed")
 
     def test_fresh_file_login_revoke_and_private_inventory(self):
         public=userkey()
@@ -174,6 +285,61 @@ class Monitoring(TestCase):
             self.assertIn("overdue",str(org_delivery.packet(db,"engineering")))
             org_fleet.configure(db,"sequencer",2,"",now+203)
             self.assertNotIn("overdue",str(org_delivery.packet(db,"engineering")))
+
+    def test_declined_job_withdraws_the_offer_until_a_new_sample(self):
+        self._decline_job()
+
+    def test_report_committed_before_refusal_must_be_rechecked(self):
+        self._decline_job("failed")
+
+    def test_lost_recheck_does_not_restore_an_old_offer(self):
+        self._decline_job("lost")
+
+    def test_overlap_can_confirm_recovery_without_repeating_a_job(self):
+        self._decline_job("active")
+
+    def _decline_job(self, recheck=None):
+        public=userkey()
+        body=request(dict(fingerprint=public.get_fingerprint(),host_key=public.export_public_key().decode()),userkey())
+        body["host"]="8.8.8.8"
+        with patch.object(transport,"call",return_value=(SAMPLE,"active",IMAGE)):
+            self.f.action("resource",**body)
+            self.f.start(50)
+            now=int(time.time())
+            with store.database(self.path,write=True) as db:
+                actor=store.member(db,"operations")
+                ctx={}
+                org_compute.attach(db,actor,now,ctx,dict(properties={},required=[]))
+                org_compute.stage(db,actor,1,now,ctx,dict(job=0,action="cpu",program="print(42)",purpose="Check"))
+            config,=servers._configs(self.f.worker)
+            task=servers._probe(self.f.worker,*config)
+            slot,revision,_=config
+            def refuse(info,job=None,**options):
+                if job is None:
+                    self.assertEqual(options,{"timeout":8})
+                    if recheck=="lost":
+                        raise ValueError("Monitor timed out.")
+                    return SAMPLE,recheck,IMAGE
+                # The monitor reads healthy during handoff. Its reply can
+                # arrive on either side of the refused dispatch receipt.
+                with store.database(self.path,write=True) as db:
+                    self.late=org_fleet.begin_probe(db,slot,revision)
+                    if recheck:
+                        self.assertTrue(org_fleet.sample(db,slot,revision,"RPC",now,SAMPLE,
+                            service="active",offer=True,probe=self.late))
+                return "unavailable"
+            with patch.object(transport,"call",side_effect=refuse) as transport_call:
+                servers._execute(self.f.worker,*task)
+            self.assertEqual(transport_call.call_count,2 if recheck else 1)
+            self.assertEqual(sum(len(c.args)>1 for c in transport_call.call_args_list),1)
+            with store.database(self.f.cold().swarm.db_path,write=True) as db:
+                self.assertFalse(org_fleet.sample(db,slot,revision,"RPC",now+1,SAMPLE,
+                    service="active",offer=True,probe=self.late))
+                self.assertEqual(bool(db.execute("SELECT 1 FROM org_compute_hosts").fetchone()),recheck=="active")
+                self.assertEqual(org_compute.evidence(db,task[-1]["job"])["state"],"failed")
+            self.assertTrue(servers._probe(self.f.worker,*config,monitor_only=True))
+            with store.database(self.path) as db:
+                self.assertTrue(db.execute("SELECT 1 FROM org_compute_hosts").fetchone())
 
     def test_controlled_dispatch_backpressure_and_receipt(self):
         public=userkey()

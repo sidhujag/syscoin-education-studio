@@ -30,11 +30,14 @@ def install(db):
         # recreate a disconnected slot or close a newer incident.
         db.execute("""CREATE TABLE org_server_observations(
             slot TEXT PRIMARY KEY, revision INTEGER NOT NULL, generation INTEGER NOT NULL DEFAULT 0,
-            checked INTEGER NOT NULL DEFAULT 0, removed INTEGER NOT NULL DEFAULT 0)""")
+            checked INTEGER NOT NULL DEFAULT 0, removed INTEGER NOT NULL DEFAULT 0,
+            sampled INTEGER NOT NULL DEFAULT 0)""")
         db.execute("""INSERT INTO org_server_observations(slot,revision,checked)
             SELECT s.slot,s.revision,max(s.created,s.seen,coalesce(n.created_at,0),coalesce(g.created_at,0))
             FROM org_servers s LEFT JOIN org_events n ON s.notice=n.id
                                LEFT JOIN org_events g ON s.missing_notice=g.id""")
+    elif not db.execute("SELECT 1 FROM pragma_table_info('org_server_observations') WHERE name='sampled'").fetchone():
+        db.execute("ALTER TABLE org_server_observations ADD COLUMN sampled INTEGER NOT NULL DEFAULT 0")
 
 
 def begin_probe(db, slot, revision):
@@ -109,8 +112,10 @@ def sample(db, slot, revision, label, now, metrics, *, service="", offer=False, 
     elif row["service"] and not service:
         # A capacity-only sample cannot verify an already monitored service.
         service = "unknown"
-    db.execute("""UPDATE org_server_observations SET generation=generation+1,checked=?
-                  WHERE slot=?""",(now,slot))
+    # Track when the accepted reading began, separately from the latest
+    # check in flight. Several checks can share the same second.
+    db.execute("""UPDATE org_server_observations SET generation=generation+1,checked=?,
+                  sampled=coalesce(?,generation+1) WHERE slot=?""",(now,probe,slot))
     db.execute("""UPDATE org_servers SET seen=?,metrics=?,service=?,job_mode=? WHERE slot=?""",
                (now,store.compact(metrics),service,int(jobs or offer),slot))
     db.execute("DELETE FROM org_compute_hosts WHERE slot=?",(slot,))

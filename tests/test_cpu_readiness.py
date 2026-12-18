@@ -1,7 +1,8 @@
 """Fixed Docker preflight through the owner Resources response, fully offline."""
 from contextlib import redirect_stderr, redirect_stdout
 from importlib.util import find_spec
-from io import StringIO
+from io import BytesIO, StringIO
+import json
 from pathlib import Path
 import subprocess
 import sys
@@ -20,6 +21,91 @@ IMAGE = "sha256:"+"a"*64
 SAMPLE = dict(cores=4,load100=10,disk_total_mib=65536,disk_free_mib=48000,ram_available_mib=8192)
 
 
+class Preparation(TestCase):
+    """The exact fixed request at the host boundary, with no Docker process."""
+    def setUp(self):
+        self.enterContext(patch.object(cloud_machine,"metrics",return_value=SAMPLE))
+        self.inspect = self.enterContext(patch.object(subprocess,"check_output"))
+        self.commands = self.enterContext(patch.object(subprocess,"run"))
+        self.jobs = self.enterContext(patch.object(cloud_machine,"run_job"))
+        self.addCleanup(self.jobs.assert_not_called)
+        self.commands.return_value.returncode=0
+        self.missing=[subprocess.CalledProcessError(1,"docker",stderr="No such image: "+ref)
+                      for ref in ("python:3.12-slim",cloud_machine.CPU_IMAGE)]
+
+    def send(self,**args):
+        payload={"jobs":True,"unit":"","prepare_cpu":True,**args}
+        with patch.object(sys,"stdin",SimpleNamespace(buffer=BytesIO(json.dumps(payload).encode()))):
+            return cloud_machine.serve()
+
+    def test_pin_and_recheck_without_running_a_job(self):
+        self.inspect.side_effect=[*self.missing,self.missing[0],IMAGE]
+        self.assertEqual(self.send()["image"], IMAGE)
+        self.commands.assert_called_once_with(["docker","image","pull","--quiet",cloud_machine.CPU_IMAGE],
+            check=True,timeout=60,stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+        self.assertRegex(cloud_machine.CPU_IMAGE,r"^docker\.io/library/python@sha256:[a-f0-9]{64}$")
+        self.assertEqual(self.inspect.call_args.args[0][-1],cloud_machine.CPU_IMAGE)
+
+    def test_existing_images_and_normal_checks_never_pull(self):
+        self.inspect.side_effect=[IMAGE,self.missing[0],IMAGE,*self.missing]
+        self.assertEqual(self.send()["image"],IMAGE)
+        self.assertEqual(self.send()["image"],IMAGE)
+        self.assertEqual(cloud_machine.inspect("",True)["image_issue"],"image_missing")
+        self.commands.assert_not_called()
+
+    def test_ineligible_and_mixed_payloads_do_not_run(self):
+        for extra in (dict(jobs=False),dict(program="1"),dict(image=IMAGE),dict(prepare_cpu=1)):
+            with self.assertRaises(ValueError):
+                self.send(**extra)
+        self.inspect.assert_not_called()
+        self.commands.assert_not_called()
+
+    def test_busy_changed_service_and_ambiguous_absence(self):
+        with patch.dict(SAMPLE,load100=999):
+            self.inspect.side_effect=self.missing
+            self.assertFalse(self.send()["image"])
+        with patch.dict(SAMPLE,disk_free_mib=7200):
+            self.inspect.side_effect=self.missing
+            self.assertFalse(self.send()["image"])
+        self.assertFalse(cloud_machine.can_prepare(SAMPLE,"failed"))
+        self.inspect.side_effect=[self.missing[0],PermissionError("private")]
+        self.assertEqual(self.send()["image_issue"],"client_denied")
+        self.commands.assert_not_called()
+
+    def test_unknown_pull_never_retries(self):
+        self.inspect.side_effect=self.missing
+        self.commands.side_effect=subprocess.TimeoutExpired("docker",60)
+        with self.assertRaises(subprocess.TimeoutExpired):
+            self.send()
+        self.commands.assert_called_once()
+
+    def test_pressure_during_image_checks_prevents_pull(self):
+        def inspect(command,**_):
+            if command[-1]==cloud_machine.CPU_IMAGE:
+                cloud_machine.metrics.return_value={**SAMPLE,"ram_available_mib":800}
+            raise self.missing[int(command[-1]==cloud_machine.CPU_IMAGE)]
+        self.inspect.side_effect=inspect
+        self.assertEqual(self.send()["metrics"]["ram_available_mib"],800)
+        self.commands.assert_not_called()
+
+    def test_attempt_status_is_separate_from_last_check(self):
+        self.inspect.side_effect=[*self.missing,subprocess.TimeoutExpired("inspect",10)]
+        result=self.send()
+        self.assertTrue(result["attempted"])
+        self.assertEqual(result["image_issue"],"timeout")
+        with patch.object(cloud_ssh,"_call",return_value=result):
+            host=cloud_ssh.prepare({"jobs":True,"unit":""})
+        self.assertEqual(host[3:],(cloud_machine.IMAGE_ISSUES["timeout"],True))
+
+    def test_failed_pull_does_not_offer_capacity_or_emit_remote_errors(self):
+        self.inspect.side_effect=2*self.missing
+        self.commands.side_effect=subprocess.CalledProcessError(1,"docker",stderr="private")
+        result=self.send()
+        self.assertEqual(result["image_issue"],"image_missing")
+        self.assertNotIn("private",str(result))
+        self.commands.assert_called_once()
+
+
 class Readiness(TestCase):
     def setUp(self):
         self.path = Path(self.enterContext(TemporaryDirectory()))/"fixture.db"
@@ -32,11 +118,13 @@ class Readiness(TestCase):
 
     def report(self, result, *, jobs=True, override=None):
         info = dict(jobs=jobs,unit="",label="Fixture")
-        with patch.object(subprocess,"check_output",side_effect=[result]) as run:
+        missing = isinstance(result,subprocess.CalledProcessError) and cloud_machine._image_issue(result)=="image_missing"
+        with patch.object(subprocess,"check_output",side_effect=[result,result]) as run:
             raw = cloud_machine.inspect("",jobs)
         if jobs:
-            run.assert_called_once_with(["docker","image","inspect","--format={{.Id}}","python:3.12-slim"],
-                                        timeout=10,text=True,errors="replace",stderr=subprocess.PIPE)
+            self.assertEqual(run.call_count,2 if missing else 1)
+            run.assert_any_call(["docker","image","inspect","--format={{.Id}}","python:3.12-slim"],
+                                timeout=10,text=True,errors="replace",stderr=subprocess.PIPE)
         else:
             run.assert_not_called()
         self.assertNotIn("private-detail",str(raw))

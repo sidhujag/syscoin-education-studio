@@ -203,6 +203,17 @@ def update_work(db,events):
         WHERE message IN (SELECT value FROM json_each(?))""",(store.compact(events),)))
 
 
+def owner_update_available(db,now,actor,*,visible=None):
+    """Do not spend an optional review when neither private update slot is free."""
+    if visible is None:
+        ids=[r[0] for r in db.execute("""SELECT e.id FROM org_chat_log l JOIN org_events e ON e.id=l.event_id
+            LEFT JOIN org_chat_seen s ON s.thread=l.thread
+            WHERE l.thread=? AND e.member_id=? AND e.kind='owner_update'
+            AND e.id>coalesce(s.through,0)""",("dm:"+actor,actor))]
+        return len(ids)<2 or len(set(ids)-_held(db,now,ids))<2
+    return sum(row["kind"]=="owner_update" and row["pending"] for row in visible)<2
+
+
 def owner_update(db,now,who,context,mail,work_id,*,reports=()):
     """One optional private note. Reading it never resolves a decision or schedules a turn."""
     from . import org_review_links, org_work
@@ -244,7 +255,7 @@ def owner_update(db,now,who,context,mail,work_id,*,reports=()):
                 return
         if attachment in shown.values():
             return
-    if sum(row["kind"]=="owner_update" and row["pending"] for row in visible)>=2:
+    if not owner_update_available(db,now,actor,visible=visible):
         return
     jobs=org_review_links.dependencies(db,context,mail,prior=True,attachment=attachment)
     sent=store.event(db,now,actor,"owner_update",subject,body,peer="owner",work_id=attachment)

@@ -191,11 +191,13 @@ export function resourcePanel({api,visible,expires,members}){
     $("ssh-open").hidden=false;
     $("ssh-key").value=$("ssh-phrase").value="";
   }
+  let loginRevision;
   function showLogin(replace=false){
     if(!fresh()||requesting||!inventory)return;
     placeStatus();
     const server=inventory.servers[$("server").value];
     if(!replace){
+      loginRevision=server?.revision||0;
       $("ssh-label").value=server?.label||($("server").value==="new"?"":$("server").selectedOptions[0].textContent);
       $("ssh-host").value=server?.host||"";
       $("ssh-user").value=server?.username||"ubuntu";
@@ -222,9 +224,14 @@ export function resourcePanel({api,visible,expires,members}){
   async function connectServer(event){
     event.preventDefault();
     if(requesting||!fresh()||!resourceVisible()||!inventory||$("ssh").hidden)return;
-    const epoch=++resourceEpoch,slot=$("server").value;
+    const slot=$("server").value;
     const server=inventory.servers[slot];
     const revision=server?.revision||0, login=!$("ssh-login").hidden;
+    if(revision!==loginRevision){
+      text("resource-status","This server changed while you were editing. Cancel and reopen the editor to review it.");
+      return;
+    }
+    const epoch=++resourceEpoch;
     const payload={slot,revision,action:login?"connect":"update",unit:$("ssh-unit").value.trim(),
       label:$("ssh-label").value.trim(),jobs:$("ssh-jobs").checked};
     const current=()=>epoch===resourceEpoch&&resourceVisible()&&fresh()&&slot===$("server").value;
@@ -278,6 +285,100 @@ export function resourcePanel({api,visible,expires,members}){
   $("ssh-cancel").onclick=()=>{closeLogin();drawResources();nextReport();};
   $("ssh-replace").onclick=()=>showLogin(true);
   $("ssh-remove").onclick=()=>resourcesRequest("revoke");
+  // A report can confirm capacity, but cannot confirm the outcome of a lost
+  // preparation request. Keep that receipt with its server and login revision.
+  const preparations=new Map(), prepare=$("prepare-cpu");
+  const uncertainImage="Image preparation unconfirmed. Check the server before trying again. No automatic retry.";
+  // During a download the original reading can still be visible without its
+  // Prepare button. Only that reading can be superseded by a late success.
+  const awaitingReport=(s,current)=>current?.state==="ready"&&!s.available&&
+    s.last_seen===current.observed&&s.cpu_reason==="Local python:3.12-slim image missing";
+  function preparation(){
+    const slot=$("server").value, s=inventory?.servers[slot], receipt=preparations.get(slot);
+    if(!receipt||receipt.until!==expires()||receipt.revision!==s?.revision)return;
+    // Capacity limits alone do not contradict a verified image. An overdue
+    // report can invalidate it even without advancing last_seen.
+    const capacityOnly=s.cpu_reason==="Insufficient spare capacity"||
+      s.cpu_reason==="Available memory or CPU load was not reported";
+    if(receipt.state==="ready"&&(!s.online||!s.configured||!s.jobs||s.mode!=="ssh"||
+        (!s.available&&!capacityOnly&&!awaitingReport(s,receipt)))){
+      preparations.delete(slot);return;
+    }
+    return receipt;
+  }
+  // A read after reopening Resources can be newer for only some servers.
+  // With tied timestamps accept a withdrawal, never a new offer.
+  function newerReport(next,prior){
+    if(next.revision!==prior.revision)return next.revision>prior.revision;
+    if(next.last_seen!==prior.last_seen)return next.last_seen>prior.last_seen;
+    return prior.online&&(!next.online||((prior.available||prior.prepare_cpu)&&!next.available&&!next.prepare_cpu));
+  }
+  function preparationControls(wait){
+    const slot=$("server").value, s=inventory?.servers[slot];
+    const current=preparation();
+    prepare.hidden=slot==="new"||!$("ssh").hidden||s?.prepare_cpu!==true||s.mode!=="ssh"||
+      s.configured!==true||s.online!==true||s.jobs!==true||s.available||!Number.isSafeInteger(s.revision)||
+      s.revision<0||!Number.isSafeInteger(s.last_seen)||s.last_seen<=0||awaitingReport(s,current);
+    prepare.disabled=prepare.hidden||wait||keyEditing()||current?.state==="pending"||current?.observed>=s.last_seen;
+    const message=current&&({
+      pending:"Preparing the CPU job image…",
+      ready:s.available?"CPU job image ready.":"Image ready. CPU availability is checked separately.",
+      busy:"The server was busy. Check its status before trying again.",
+      failed:"Image preparation failed. Check the server before trying again.",
+      changed:"Server report changed. Preparation unconfirmed. Check the server before trying again.",
+      unconfirmed:uncertainImage
+    })[current.state];
+    $("cpu-status").hidden=!message;
+    text("cpu-status",message||"");
+  }
+  prepare.onclick=async()=>{
+    const slot=$("server").value, server=inventory?.servers[slot];
+    const allowed=()=>{
+      preparationControls(requesting||!fresh());
+      return resourceVisible()&&!prepare.disabled&&slot===$("server").value&&server===inventory?.servers[slot];
+    };
+    if(!allowed())return;
+    const name=$("server").selectedOptions[0].textContent;
+    if(!confirm("Prepare CPU jobs on "+name+"?\n\nDownload the pinned official Python 3.12 slim image once from Docker Hub. "+
+      "No services will restart. CPU jobs already enabled on this server can run when capacity is available. "+
+      "This makes no purchases or permission changes.")||!allowed())return;
+    const epoch=++resourceEpoch, revision=server.revision, observed=server.last_seen;
+    const receipt={revision,observed,until:expires(),state:"pending"};
+    const current=()=>resourceVisible()&&receipt.until===expires()&&
+      inventory?.servers[slot]?.revision===revision&&preparations.get(slot)===receipt;
+    preparations.set(slot,receipt);
+    clearTimeout(resourceTimer);requesting=true;resourceControls();
+    try{
+      const result=await api("resource",{action:"prepare_cpu",slot,revision,confirm:true,observed});
+      const row=result.servers?.[slot];
+      if(result.selected!==slot||row?.revision!==revision||row.mode!=="ssh"||
+         !["ready","busy","unconfirmed","failed"].includes(result.preparation))throw Error();
+      receipt.state=result.preparation;
+      if(receipt.state!=="ready"&&row.last_seen>observed)receipt.observed=row.last_seen;
+      // Other hosts may have changed while the image downloaded. Apply the
+      // server snapshot without replacing account settings or rental drafts.
+      if(!current())return;
+      if(epoch===resourceEpoch&&slot===$("server").value){
+        inventory.servers=result.servers;
+        syncServers(slot);
+      }else{
+        // Keep the reopened view's selection, roster and preparation target.
+        for(const [id,prior] of Object.entries(inventory.servers)){
+          const next=result.servers[id];
+          if(id!==slot&&next&&newerReport(next,prior))inventory.servers[id]=next;
+        }
+        syncServers();
+      }
+    }catch(error){
+      receipt.state=error.status===409?"changed":"unconfirmed";
+    }finally{
+      if(epoch===resourceEpoch){
+        requesting=false;drawServer();resourceControls();nextReport();
+      }else if(current()){
+        drawServer();preparationControls(requesting||!fresh());
+      }
+    }
+  };
   function hideResources(){
     entry.value="";
     clearTimeout(concealTimer);
@@ -297,6 +398,7 @@ export function resourcePanel({api,visible,expires,members}){
     $("resource-body").hidden=true;
     $("compute-receipts").open=false;
     drawReceipts([]);
+    preparationControls(true);
     for(const id of ["server-state","provider-state","resource-status"])text(id,"");
   }
   function resourceControls(){
@@ -304,6 +406,7 @@ export function resourcePanel({api,visible,expires,members}){
     if(!fresh()&&!$("ssh").hidden)closeLogin();
     const editing=!$("ssh").hidden;
     const wait=requesting||!fresh()||!inventory||editing;
+    preparationControls(wait);
     for(const el of $("ssh").elements)el.disabled=requesting||!fresh();
     const inactive=formerMember();
     if(!fresh()||inactive)$("compute-key").value=$("inbox-file").value=$("inbox-token").value="";
@@ -368,13 +471,8 @@ export function resourcePanel({api,visible,expires,members}){
       return row;
     }));
   }
-  function drawResources(refreshed=false){
-    projects.draw(inventory?.public,refreshed);
-    $("resource-body").hidden=!inventory;
-    drawReceipts(inventory?.compute?.jobs||[]);
-    if(!inventory){resourceControls();return;}
-    const target=$("server").value, provider=$("provider").value;
-    const s=inventory.servers[target]||{}, p=selectedProvider();
+  function drawServer(){
+    const target=$("server").value, s=inventory.servers[target]||{};
     const ssh=s.mode==="ssh";
     $("report-mode").hidden=ssh||target==="new"||!$("ssh").hidden;
     $("ssh-remove").hidden=!ssh||!$("ssh").hidden;
@@ -389,14 +487,25 @@ export function resourcePanel({api,visible,expires,members}){
     }
     if(s.service)detail.push("Service "+s.service);
     if(s.issue)detail.push(s.issue);
-    if(ssh)detail.push(!s.jobs?"Monitor only":s.available?"CPU available":"CPU unavailable");
-    if(ssh&&s.online&&s.jobs&&!s.available&&s.cpu_reason)detail.push(s.cpu_reason);
+    if(ssh&&awaitingReport(s,preparation()))detail.push("CPU availability pending");
+    else if(ssh){
+      detail.push(!s.jobs?"Monitor only":s.online&&s.available?"CPU available":"CPU unavailable");
+      if(s.online&&s.jobs&&!s.available&&s.cpu_reason)detail.push(s.cpu_reason);
+    }
     const badge=target==="new"?"Add a labeled machine for monitoring or shared compute.":!s.configured?"Unpaired":!s.last_seen?"Waiting for first report":
       (s.online?"Reporting":"Report overdue")+" · "+new Date(s.last_seen*1000).toLocaleTimeString();
     text("server-state",label+[badge,...detail].join(" · "));
     text("pair",s.configured?"Replace code":"Pair server");
     $("revoke").hidden=!s.configured;
     text("reporter","python3 scripts/studio_reporter.py --slot "+target+" --origin "+location.origin);
+  }
+  function drawResources(refreshed=false){
+    projects.draw(inventory?.public,refreshed);
+    $("resource-body").hidden=!inventory;
+    drawReceipts(inventory?.compute?.jobs||[]);
+    if(!inventory){resourceControls();return;}
+    drawServer();
+    const provider=$("provider").value, p=selectedProvider();
     text("provider-state",p.configured?"Saved "+p.hint+(p.existing_only?" · Existing inboxes only":""):"No key saved");
     const mail=mailService();
     $("inbox-reconnect").hidden=provider!=="botsinbox";
@@ -558,8 +667,10 @@ export function resourcePanel({api,visible,expires,members}){
       }
       if(file)unconfirmedLink={slot,revision:prev.revision+1,file};
       placeStatus();
+      const pendingImage=!action&&preparation()?.state==="unconfirmed";
       inventory=null;
-      text("resource-status",e.status?e.message:"No confirmation. Refresh before trying again.");
+      text("resource-status",pendingImage?uncertainImage+" Refresh Resources for the latest report.":
+        e.status?e.message:"No confirmation. Refresh before trying again.");
     }finally{
       if(epoch===resourceEpoch){
         requesting=false;drawResources(!action&&!poll);nextReport();

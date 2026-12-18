@@ -142,8 +142,11 @@ def _report(service, db, cipher):
         revisions={key:server["revision"] for key,server in result["servers"].items()}
         for item in org_fleet.inventory(org,now,revisions=revisions):
             if item["slot"] in result["servers"]:
-                result["servers"][item["slot"]].update({k:item[k] for k in
+                entry=result["servers"][item["slot"]]
+                entry.update({k:item[k] for k in
                     ("available","issue","service","cpu_reason") if k in item})
+                if hosts.can_prepare(org,entry,item,now):
+                    entry["prepare_cpu"]=True
     return result
 
 
@@ -239,6 +242,8 @@ def edit(service, data):
     slot, action, revision = (data.get(k) for k in ("slot", "action", "revision"))
     if action in cloud_signup.ACTIONS:
         return cloud_signup.manage(service,data)
+    if action=="prepare_cpu":
+        return hosts.prepare(service,data)
     mail=org_inboxes.provider_name(slot)
     if action in ("identify","connect","update"):
         return hosts.edit(service,data)

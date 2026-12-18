@@ -127,6 +127,106 @@ def edit(service, data):
         return {**vault._report(service,pg,cipher),"selected":slot}
 
 
+def can_prepare(db, entry, item, now):
+    """A current SSH observation must identify the missing image specifically."""
+    if (entry.get("mode")!="ssh" or not entry.get("online") or entry.get("jobs") is not True
+            or not item["recent"] or item["available"] or item["issue"]
+            or item.get("cpu_reason")!=cloud_machine.IMAGE_ISSUES["image_missing"]
+            or not cloud_machine.can_prepare(item,item.get("service",""))):
+        return False
+    if db.execute("SELECT 1 FROM sqlite_master WHERE name='org_cpu_preparations'").fetchone():
+        # Longer than both the request deadline and the 90s observation window.
+        # No retry on lost acknowledgements or during a slow transfer.
+        return not db.execute("SELECT 1 FROM org_cpu_preparations WHERE slot=? AND started>?",
+                              (item["slot"],now-150)).fetchone()
+    return True
+
+
+def prepare(service,data):
+    """Reserve one owner-confirmed download, never a job or a standing grant."""
+    from . import cloud_ssh
+    slot,rev,observed=(data.get(k) for k in ("slot","revision","observed"))
+    if (set(data)!={"slot","action","revision","confirm","observed"} or data["confirm"] is not True
+            or data["action"]!="prepare_cpu" or not server(slot) or type(rev) is not int
+            or rev<1 or type(observed) is not int):
+        raise ValueError("Confirm CPU setup for a current server.")
+    swarm=service.swarm
+    with vault._database(service) as (pg,cipher):
+        info=_select(pg,cipher,slot,rev)
+        if "private" not in info or info.get("jobs") is not True:
+            raise Conflict("Choose a connected SSH server sharing spare CPU.")
+        if not pg.execute("""SELECT 1 FROM studio_resources WHERE slot=%s AND revision=%s
+                AND floor(extract(epoch FROM last_seen))::bigint=%s
+                AND last_seen > statement_timestamp()-interval '90 seconds'
+                AND last_seen <= statement_timestamp()""",(slot,rev,observed)).fetchone():
+            raise Conflict("The server reading changed. Refresh before preparing CPU jobs.")
+        entry=dict(mode="ssh",online=True,jobs=True)
+        with org_store.database(swarm.db_path,write=True) as db:
+            now=int(time.time())
+            item=next(iter(org_fleet.inventory(db,now,revisions={slot:rev})),None)
+            if not item or not can_prepare(db,entry,item,now):
+                raise Conflict("CPU setup is unavailable. Check the latest server reading.")
+            probe=org_fleet.begin_probe(db,slot,rev)
+            if probe is None:
+                raise Conflict("Server settings changed. Refresh and review the server.")
+            db.execute("""CREATE TABLE IF NOT EXISTS org_cpu_preparations(
+                slot TEXT PRIMARY KEY, started INTEGER NOT NULL)""")
+            db.execute("INSERT OR REPLACE INTO org_cpu_preparations VALUES(?,?)",(slot,now))
+    # Neither a workspace lock nor a connection to Postgres spans either call.
+    try:
+        result=cloud_ssh.prepare(info)
+    except (ValueError,OSError):
+        result=None
+    for attempt in range(2):
+        state="unconfirmed"
+        recheck=False
+        with vault._database(service) as (pg,cipher):
+            try:
+                _select(pg,cipher,slot,rev)
+            except (Conflict,VaultError):
+                # Never pass a receipt or capacity to a replacement server.
+                return {"selected":slot,"preparation":state}
+            with org_store.database(swarm.db_path,write=True) as db:
+                if result and _record(pg,db,slot,rev,info,int(time.time()),result,probe):
+                    state=_preparation_state(result,check_only=bool(attempt))
+                else:
+                    # A monitor may have observed the host during the transfer.
+                    # Neither overlapping sample establishes current capacity.
+                    probe=_withhold(db,slot,rev)
+                    recheck=bool(result and not attempt and probe is not None)
+            if not recheck:
+                return {**vault._report(service,pg,cipher),"selected":slot,"preparation":state}
+        try:
+            result=cloud_ssh.call(info,timeout=8)
+        except (ValueError,OSError):
+            result=None
+
+
+def _withhold(db,slot,revision):
+    # Fence checks still in flight before withdrawing the last offer. Only a
+    # new reading can restore it. The caller may perform one such reading.
+    probe=org_fleet.begin_probe(db,slot,revision)
+    db.execute("DELETE FROM org_compute_hosts WHERE slot=? AND revision=?",(slot,revision))
+    return probe
+
+
+def _preparation_state(result,*,check_only):
+    if result[2]:
+        return "ready"
+    if check_only or (len(result)>4 and result[4]):
+        return ("failed" if len(result)>3 and result[3]==cloud_machine.IMAGE_ISSUES["image_missing"]
+                else "unconfirmed")
+    return "failed" if cloud_machine.can_prepare(result[0],result[1]) else "busy"
+
+
+def _record(pg,db,slot,revision,info,now,result,probe):
+    if not _sample(db,slot,revision,info,now,result,probe=probe):
+        return False
+    pg.execute("""UPDATE studio_resources SET last_seen=clock_timestamp(),metrics=%s
+                 WHERE slot=%s AND revision=%s""",(Jsonb(result[0]),slot,revision))
+    return True
+
+
 def _probe(service, slot, revision, info, *, monitor_only=False):
     from . import cloud_ssh
     swarm=service.swarm
@@ -157,10 +257,8 @@ def _probe(service, slot, revision, info, *, monitor_only=False):
             now=int(time.time())
             if not monitor_only and not org_runtime.maintenance_allowed(db,swarm):
                 return
-            if not _sample(db,slot,revision,info,now,result,probe=probe):
+            if not _record(pg,db,slot,revision,info,now,result,probe):
                 return
-            pg.execute("""UPDATE studio_resources SET last_seen=clock_timestamp(),metrics=%s
-                         WHERE slot=%s AND revision=%s""",(Jsonb(result[0]),slot,revision))
             if monitor_only:
                 return True
             if not info["jobs"] or swarm.org_shutdown.is_set() or not org_runtime.api_authorized(db,swarm):
@@ -187,19 +285,33 @@ def _execute(service, slot, revision, info, task):
                         j.epoch=c.epoch AND j.state='running' AND j.deadline>?""",
                         (task["job"],int(time.time()))).fetchone()):
                 return
+            observation=db.execute("""SELECT generation FROM org_server_observations
+                WHERE slot=? AND revision=? AND NOT removed""",(slot,revision)).fetchone()
     try:
         output=cloud_ssh.call(info,task)
+        recheck=False
         with vault._database(service,reporter=True) as (pg,_):
             if not pg.execute("SELECT 1 FROM studio_resources WHERE slot=%s AND revision=%s FOR UPDATE",
                               (slot,revision)).fetchone():
                 return
             with org_store.database(swarm.db_path,write=True) as db:
+                if output=="unavailable":
+                    # A monitor that completed during this handoff may have
+                    # sampled either side of the final refusal. Retire both
+                    # offers before one read-only check resolves the overlap.
+                    recheck=bool(observation and db.execute("""SELECT 1 FROM org_server_observations
+                        WHERE slot=? AND revision=? AND NOT removed AND sampled>?""",
+                        (slot,revision,observation[0])).fetchone())
+                    _withhold(db,slot,revision)
+                    output="failed"
                 org_compute.exchange(db,int(time.time()),f"{slot}:{revision}","cpu",
                                      dict(job=task["job"],output=output))
     except ValueError:
         # No second execution after an uncertain handoff. The job deadline
         # converts an absent or malformed receipt to unknown.
         return
+    if recheck:
+        _probe(service,slot,revision,info,monitor_only=True)
 
 
 def _configs(service):

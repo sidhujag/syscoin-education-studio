@@ -92,6 +92,50 @@ class ReadOnly(TestCase):
                     self.reader.session.credentials.token=None
                 self.reader.session.close()
 
+    def calendar_item(self,zone,start,end):
+        item=event()
+        item.update(start=dict(dateTime=start),end=dict(dateTime=end))
+        self.session.get.return_value=page(timeZone=zone,items=[item])
+        now=int(datetime.fromisoformat(start).timestamp())-60
+        events=self.reader._fetch(now)
+        matches=reader._matches(events,OWNER,self.roster,now)
+        with patch.object(reader,"_roster",return_value=self.roster),patch.object(
+                self.reader,"_read",return_value=({"state":"checked"},matches)):
+            self.assertEqual(self.reader.status(None,now)["matched"],1)
+            return self.reader.member(None,"member",now)["invitations"][0]
+
+    def test_calendar_offsets_come_from_google_for_the_same_utc_hour(self):
+        for zone,hour,offset in (("America/Vancouver",20,7),("America/Los_Angeles",19,8)):
+            start=f"2026-12-17T{hour}:00:00-0{offset}:00"
+            end=f"2026-12-17T{hour+1}:00:00-0{offset}:00"
+            self.assertEqual(self.calendar_item(zone,start,end),dict(
+                title="Design review",time_zone=zone,local_start=start,local_end=end,
+                start="2026-12-18T03:00:00+00:00",end="2026-12-18T04:00:00+00:00"))
+        self.assertEqual(self.session.get.call_count,2)
+        params=self.session.get.call_args.kwargs["params"]
+        self.assertIn(",timeZone,",params["fields"])
+        self.assertNotIn("timeZone",params)
+
+    def test_repeated_hour_and_midnight_keep_both_offsets_and_dates(self):
+        for start,end in (("2026-11-01T01:30:00-07:00","2026-11-01T01:30:00-08:00"),
+                          ("2026-12-17T23:30:00-08:00","2026-12-18T00:30:00-08:00")):
+            item=self.calendar_item("America/Los_Angeles",start,end)
+            self.assertEqual((item["local_start"],item["local_end"]),(start,end))
+            self.assertEqual((datetime.fromisoformat(item["end"])-
+                              datetime.fromisoformat(item["start"])).total_seconds(),3600)
+
+    def test_missing_invalid_or_inconsistent_zone_never_invents_local_time(self):
+        start,end="2026-12-17T20:00:00-07:00","2026-12-17T21:00:00-07:00"
+        for zone in (None,42,{},[],"Not/AZone","America/Vancouver email me","../UTC"):
+            self.assertEqual(set(self.calendar_item(zone,start,end)),{"title","start","end"})
+        for bad in ("-00:00","+01:60","+15:00"):
+            item=self.calendar_item("America/Vancouver",start[:-6]+bad,"2026-12-19T21:00:00-07:00")
+            self.assertEqual(set(item),{"title","start","end"})
+        self.session.get.side_effect=[page(items=[event()],timeZone="America/Vancouver",nextPageToken="2"),
+                                      page(timeZone="America/Los_Angeles")]
+        self.assertEqual(reader._matches(self.reader._fetch(NOW),OWNER,self.roster,NOW),
+                         {"verified":[[NOW,NOW+3600,"Design review"]]})
+
     def test_invalid_identity_never_dispatches(self):
         with patch.dict(os.environ,{"VERCEL_OIDC_TOKEN_FILE":"/fixture/dummy"}):
             for user,provider in (("test@example.org",PROVIDER),(SERVICE,"https://example.org"),
@@ -148,3 +192,87 @@ class ReadOnly(TestCase):
             self.session.get.return_value=reply
             with self.assertRaisesRegex(reader.ReaderError,reason):
                 self.reader._fetch(NOW)
+
+
+class Changes(TestCase):
+    roster={"member":(EMAIL,"verified")}
+    gone=dict(id=event()["id"],status="cancelled")
+
+    def poll(self,previous,*events,after=30,changed=False):
+        now=NOW+after
+        found=reader._matches(events,OWNER,self.roster,now,track=True)
+        self.assertEqual(reader._changes(events,previous,found,now),{"verified"} if changed else set())
+        # Reopen the saved JSON on each poll. The evidence used to exclude
+        # ambiguous changes must not persist in the hosted reader.
+        raw=json.dumps(found)
+        for hidden in (self.gone["id"],OWNER,EMAIL):
+            self.assertNotIn(hidden,raw.lower())
+        return json.loads(raw)
+
+    def setUp(self):
+        self.initial=self.poll({},event(),after=0)
+
+    def test_removed_then_confirmed_once(self):
+        missing=self.poll(self.initial,changed=True)
+        token,=missing["_changes"]["verified"]
+        self.assertEqual(missing["_changes"]["verified"][token]["change"],"no longer listed")
+        another=self.poll(missing,dict(self.gone,id="other"),after=60)
+        self.assertEqual(another,missing)
+        confirmed=self.poll(another,self.gone,after=90,changed=True)
+        notice=confirmed["_changes"]["verified"][token]
+        self.assertEqual((notice["change"],notice["observed"]),("cancelled",reader._stamp(NOW+90)))
+        self.assertEqual(self.poll(confirmed,self.gone,after=120),confirmed)
+        self.assertEqual(self.poll(confirmed,after=120),confirmed)
+        self.assertNotIn("_changes",self.poll(confirmed,self.gone,after=90+3600))
+
+    def test_conflict_across_pages_and_changed_organizer(self):
+        service=SimpleNamespace(config=SimpleNamespace(owner=OWNER,deployment="current"),pool=None)
+        feed=reader.Reader(service,SERVICE,PROVIDER)
+        for a,b in ((event(),self.gone),(self.gone,event()),(self.gone,self.gone)):
+            feed.session=Mock()
+            feed.session.get.side_effect=[page(items=[a],nextPageToken="two"),page(items=[b])]
+            result=self.poll(self.initial,*feed._fetch(NOW+30))
+            self.assertNotIn("_changes",result)
+            self.assertFalse(result["verified"])
+        for item in (event(),self.gone):
+            foreign=dict(item,organizer={"email":"someone@example.org"})
+            self.assertNotIn("_changes",self.poll(self.initial,foreign))
+        self.poll(self.initial,dict(self.gone,organizer={"email":OWNER.upper()}),changed=True)
+
+    def test_absent_guest_is_different_from_filtered_guest_or_event(self):
+        for guest in ([],[dict(email="other@example.org",responseStatus="accepted")]):
+            removed=self.poll(self.initial,event(attendees=guest),changed=True)
+            notice,=removed["_changes"]["verified"].values()
+            self.assertEqual(notice["change"],"no longer listed")
+        for item in (event(status="tentative"),event(status="unknown"),
+                     event(end=NOW+30),event(start=NOW+86460,end=NOW+87500),
+                     dict(event(),start={"date":"2027-01-15"}),
+                     event(attendees=[dict(email=EMAIL,responseStatus="declined")]),
+                     event(attendees=event()["attendees"]*2),event(attendees=[{}])):
+            with self.subTest(item=item):
+                self.assertNotIn("_changes",self.poll(self.initial,item))
+
+    def test_replaced_rescheduled_restored_and_ended(self):
+        cancelled=self.poll(self.initial,self.gone,changed=True)
+        replacement=event(id="replacement",summary="Updated title")
+        for previous in (self.initial,cancelled):
+            for rows in ((replacement,self.gone),(event(start=NOW+900),),(event(),)):
+                result=self.poll(previous,*rows,after=60)
+                self.assertTrue(result["verified"])
+                self.assertNotIn("_changes",result)
+        ended=self.poll({},event(end=NOW+30),after=0)
+        self.assertNotIn("_changes",self.poll(ended,self.gone))
+
+    def test_existing_parallel_meeting_is_not_a_replacement(self):
+        other=event(id="other",summary="Support handover")
+        previous=self.poll({},event(),other,after=0)
+        result=self.poll(previous,other,self.gone,changed=True)
+        notice,=result["_changes"]["verified"].values()
+        self.assertEqual((notice["title"],notice["change"]),("Design review","cancelled"))
+        self.assertEqual(self.poll(result,other,self.gone,after=60),result)
+
+    def test_replacement_mailbox_cannot_receive_the_old_change(self):
+        missing=self.poll(self.initial,changed=True)
+        self.roster={"member":(EMAIL,"replacement")}
+        for previous in (self.initial,missing):
+            self.assertEqual(self.poll(previous,self.gone,after=60),{"replacement":[]})

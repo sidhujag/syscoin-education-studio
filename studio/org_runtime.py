@@ -386,7 +386,10 @@ def _claim(db, now, *, swarm, hosted_model):
                 compact(sorted(due)),coordinator_due,now,64 if ordinary else 1))
     chosen = queue.fetchone()
     if not chosen and not priority_only and not active and not reserved:
-        from . import org_checkins
+        from . import org_calendar_updates, org_checkins
+        review=org_calendar_updates.candidate(db,swarm,now,ctl,unavailable)
+        if review:
+            return (*_reserve(db,ctl,review.actor,now,slot=slot,model=hosted_model),review)
         lead = org_checkins.candidate(db,now,ctl,allowance(db,now)["calls"])
         if lead:
             claim = _reserve(db,ctl,lead,now,slot=slot,model=hosted_model)
@@ -629,7 +632,7 @@ def _provider_delay(db, turn, now, wait):
 
 
 def _fail(path, key, now, message, *, wait=180, usage=None, unspent=False, member_only=False, uncertain=False,
-          measured=None):
+          measured=None, preserve_agenda=False):
     with database(path,write=True) as db:
         turn = db.execute("SELECT * FROM org_turns WHERE id=?", (key,)).fetchone()
         if turn["finished_at"] is not None:
@@ -655,8 +658,11 @@ def _fail(path, key, now, message, *, wait=180, usage=None, unspent=False, membe
                         measured INTEGER NOT NULL, maximum INTEGER NOT NULL)""")
                     db.execute("INSERT INTO org_work_lengths VALUES(?,?,?,?)",
                                (key,measured.label,measured.length,measured.limit))
-                from . import org_reviews
-                org_reviews.defer(db,turn["member_id"],now,now+900)
+                # A side review never owned the agenda. Keep even a new wake
+                # arriving mid-request. Global backoff still applies.
+                if not preserve_agenda:
+                    from . import org_reviews
+                    org_reviews.defer(db,turn["member_id"],now,now+900)
                 if turn["member_id"]=="coordinator":
                     db.execute("UPDATE org_decision_queue SET retry_at=? WHERE attempt_id=?",(now+900,key))
                 # Keep the member's natural retry and the three-failure stop.
@@ -1811,6 +1817,7 @@ def process_one(swarm, *, clock=time.time):
         if not claim:
             return False
         from . import org_routes
+        calendar_review=claim[3] if len(claim)>3 else None
         profile=org_routes.reviewed(db,swarm,claim[1],now)
         if profile and profile.model!=hosted_model:
             claim=(claim[0],claim[1],profile.model)
@@ -1824,10 +1831,10 @@ def process_one(swarm, *, clock=time.time):
         # Event and notebook IDs distinguish arrivals even in the same second.
         claimed_through=db.execute("""SELECT coalesce((SELECT max(id) FROM org_events),0),
                                            coalesce((SELECT max(id) FROM org_notes),0)""").fetchone()
-    return _run_pod(pod,swarm,clock,now,hosted_model,profile,study_wake,claimed_through)
+    return _run_pod(pod,swarm,clock,now,hosted_model,profile,study_wake,claimed_through,calendar_review)
 
 
-def _run_pod(pod,swarm,clock,now,hosted_model,profile,study_wake,claimed_through):
+def _run_pod(pod,swarm,clock,now,hosted_model,profile,study_wake,claimed_through,calendar_review):
     """One isolated member context, sharing the scheduler's existing accounting and tools."""
     path=swarm.db_path
     identity=pod.identity
@@ -1838,6 +1845,35 @@ def _run_pod(pod,swarm,clock,now,hosted_model,profile,study_wake,claimed_through
     public_reviews = ()
     phase = "preparing the turn"
     try:
+        if calendar_review:
+            # Independent private review. No work, group, lookup or attendance
+            # actions, and no change to any outstanding assignment or alarm.
+            from . import org_routes
+            with database(path) as db:
+                who=pod.current_member(db)
+                effort=db.execute("SELECT effort FROM org_reasoning WHERE turn_id=?",(key,)).fetchone()[0]
+                packet,schema,instructions=calendar_review.request(who,now)
+                internal=dict(packet,contacts=list(brain._contacts(db,who,[]).values()))
+            inputs=org_lineage.Inputs()
+            inputs.calendar_current=lambda db,at: calendar_review.current(db,swarm,pod.current_member(db),at)
+            if profile:
+                inputs.member_route=lambda db,at: org_routes.reviewed(db,swarm,actor,at)==profile
+            def send_review():
+                return _sending(path,key,clock,identity=identity,turn_model=model,brief_context=internal,
+                    inputs=inputs,claimed_through=claimed_through,exchange=calendar_review,
+                    swarm=swarm,revisions={},hosted_model=hosted_model)
+            result,usage=pod.request(key)("organization_turn",model,packet,schema,instructions,
+                output_tokens=600,timeout=230,effort=effort,before_send=send_review)
+            if not contract._matches(result,schema):
+                raise ValueError("Invalid Calendar response.")
+            with database(path,write=True) as db:
+                ended=int(clock())
+                if (_live(db,key,ended,identity=identity,model=model)!=actor
+                        or not _provider_current(db,swarm,hosted_model) or not inputs.current(db,ended)):
+                    raise Interrupted()
+                calendar_review.finish(db,who,packet,ended,result)
+                _complete_turn(db,settings(db),key,ended,usage,"Private calendar review")
+            return True
         with database(path) as db:
             # A reporter can refresh between claiming and opening this snapshot.
             # Judge availability against the preparation time, keeping the
@@ -1962,12 +1998,8 @@ def _run_pod(pod,swarm,clock,now,hosted_model,profile,study_wake,claimed_through
                 from . import org_candidates, org_personal
                 instructions+=org_candidates.offer(db,now,who,context,schema)
                 instructions+=org_personal.offer(db,who,context,schema,now,worker=inputs,browse=offer_lookup)
-                if inputs.personal_scope and getattr(swarm,"org_calendar",None):
-                    calendar=org_lineage.private_calendar(db,swarm,who,now)
-                    if calendar is not None:
-                        context["calendar"]=calendar
-                        instructions+=org_lineage.CALENDAR_GUIDE
-                    inputs.calendar_current=lambda db,at: org_lineage.private_calendar(db,swarm,who,at)==calendar
+                from . import org_calendar_updates
+                instructions+=org_calendar_updates.offer(db,swarm,who,context,inputs,now)
                 if inputs.personal_scope and (records:=pod.notes()) is not None:
                     from . import org_private_notes
                     inputs.private_records=records
@@ -2086,6 +2118,8 @@ def _run_pod(pod,swarm,clock,now,hosted_model,profile,study_wake,claimed_through
                 recovery = _finish(db,key,ended,context,result,usage,observation,spec,trace,
                                    invited_through,revisions=revisions,early_improvement=early_improvement,
                                    inputs=inputs,identity=identity,model=model)
+                if not exchange:
+                    org_calendar_updates.acknowledge(db,actor,ended,context)
             if recovery:
                 # Recording consumed the prior wake. An archive or reassignment
                 # can now cancel this correction without advancing ordinary work.
@@ -2126,7 +2160,7 @@ def _run_pod(pod,swarm,clock,now,hosted_model,profile,study_wake,claimed_through
         if not unspent and exc.usage is None:
             cause += " Token usage was not reported."
         _fail(path,key,int(clock()),waiting if unspent else cause,
-              wait=exc.wait or 60,usage=exc.usage,unspent=unspent,
+              wait=exc.wait or 60,usage=exc.usage,unspent=unspent,preserve_agenda=bool(calendar_review),
               uncertain=exc.uncertain or looked_up or consumed)
     except (ValueError,TypeError,KeyError,RecursionError) as exc:
         # Never copy model or inbox text into logs or status.
@@ -2137,8 +2171,10 @@ def _run_pod(pod,swarm,clock,now,hosted_model,profile,study_wake,claimed_through
         LOG.warning("Turn %d rejected (%s). %s",key,type(exc).__name__,reason)
         _fail(path,key,int(clock()),f"Turn rejected. {reason} No changes applied.",usage=usage,
               member_only=phase=="checking the deliverable" and str(exc) in _WORK_FORMAT,
-              uncertain=looked_up or bool(recording and recording.claimed),measured=measured)
+              uncertain=looked_up or bool(recording and recording.claimed),measured=measured,
+              preserve_agenda=bool(calendar_review))
     except Exception:
-        _fail(path,key,int(clock()),"Worker interrupted. Check Remote work before retrying.",usage=usage,uncertain=True)
+        _fail(path,key,int(clock()),"Worker interrupted. Check Remote work before retrying.",
+              usage=usage,uncertain=True,preserve_agenda=bool(calendar_review))
         raise
     return True

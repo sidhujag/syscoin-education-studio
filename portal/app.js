@@ -139,7 +139,8 @@ async function api(op, body, query="", keepalive=false){
   const res=await fetch("/api/studio?op="+op+query, {method:body?"POST":"GET",
     keepalive,
     headers:{"X-Studio-Request":"1",...(body?{"Content-Type":"application/json"}:{})},
-    body:body?JSON.stringify(body):undefined,cache:"no-store",redirect:"error",signal:AbortSignal.timeout(op==="reply"?50000:18000)});
+    body:body?JSON.stringify(body):undefined,cache:"no-store",redirect:"error",
+    signal:AbortSignal.timeout(op==="resource"&&body?.action==="prepare_cpu"?135000:op==="reply"?50000:18000)});
   if(res.status===401){signedOut();throw Error("Session expired.");}
   if(res.status===428){
     hideKey();managed.lock();models.reset();pool.reset();learning.lock();$("reauth").hidden=false;
@@ -324,6 +325,18 @@ function invitationStatus(check){
     identity:"The worker could not sign in to Google."
   })[check.state]||"Invitation status unavailable.";
 }
+function meetHealth(status,seen){
+  const when=seen?" "+elapsed(seen).toLowerCase():"";
+  switch(status){
+    case "checked":return "Meet connector checked in"+when+". Admission is not guaranteed.";
+    case "unknown":return "Meet unavailable. The connector has never checked in. Set up or start the connector.";
+    case "stale":return "Meet unavailable. Connector check overdue."+(when?" Last check"+when+".":"")+" Check that it’s running.";
+    case "stopped":return "Meet unavailable. The connector is stopped.";
+    case "failed":return "Meet needs attention. The connector failed to check invitations.";
+    case "different build":return "Meet unavailable. The connector is on a different release.";
+    default:return "Meet connector status unavailable.";
+  }
+}
 function drawWorker(next){
   const offline=next.worker_online===false;
   const mail=next.mail;
@@ -332,13 +345,7 @@ function drawWorker(next){
       (mail.attention?" · "+mail.attention+(mail.attention===1?" needs attention":" need attention"):"")+
       (!next.enabled||offline?" · Checks paused":""));
   text("invitation-health",invitationStatus(next.invitation_check));
-  const calendar=next.calendar||{};
-  text("calendar-health",({
-    checked:"Calendar checked "+elapsed(calendar.seen).toLowerCase()+". Meeting admission is separate.",
-    stale:"Last calendar check "+elapsed(calendar.seen).toLowerCase()+". Check the connector.",
-    failed:"Calendar check failed. Check the connector’s calendar access.",
-    "different build":"Calendar connector is on a different release."
-  })[calendar.state]||"No calendar check reported. Set up the separate Meet connector.");
+  text("calendar-health",meetHealth(next.calendar?.state,next.calendar?.seen));
   $("heartbeat").hidden=typeof next.worker_online!=="boolean";
   text("heartbeat",(offline?"Worker offline":"Worker online")+" · "+
     (next.last_seen?"Last heartbeat "+elapsed(next.last_seen).toLowerCase():"No heartbeat yet")+
@@ -773,23 +780,38 @@ $("chat-more").onclick=()=>{
 $("remote-chat").onclick=$("ask-aster").onclick=()=>{inspect("coordinator");$("draft").focus();};
 function clearSchedule(){
   memberDetails=null;
-  for(const id of ["member-schedule","member-calendar"]){
+  for(const id of ["member-schedule","member-calendar","member-meet"]){
     $(id).hidden=true;
     text(id,"");
   }
 }
-function invitationLine(calendar,now,stamp){
-  if(calendar?.state==="unavailable")return "Calendar unavailable.";
-  if(calendar?.state!=="checked"||!Array.isArray(calendar.invitations))return "";
+function invitationTime(item,instant,stamp){
+  // Calendar supplies the offset in effect on this date. A browser may still
+  // have older daylight-saving rules. Never shift the underlying instant.
+  const local=item.local_start;
+  if(typeof local==="string"&&item.time_zone===Intl.DateTimeFormat().resolvedOptions().timeZone&&
+     /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}[+-]\d\d:\d\d$/.test(local)&&Date.parse(local)===instant*1000){
+    return new Date(local.slice(0,19)+"Z").toLocaleString([],{dateStyle:"medium",timeStyle:"short",timeZone:"UTC"});
+  }
+  return stamp(instant);
+}
+function invitationDetails(calendar,now,stamp,hasMeet){
+  if(calendar?.state==="unavailable")return ["Calendar unavailable.",""];
+  if(calendar?.state!=="checked"||!Array.isArray(calendar.invitations))return ["",""];
   let next;
   for(const item of calendar.invitations){
     const start=Date.parse(item?.start)/1000,end=Date.parse(item?.end)/1000;
-    if(end>now&&end>start&&(!next||start<next.start))next={start,title:item.title};
+    if(end>now&&end>start&&(!next||start<next.start))next={start,item};
   }
-  if(!next)return "Calendar · No eligible invitations.";
-  const title=typeof next.title==="string"?next.title.trim():"";
+  if(!next)return ["Calendar · No eligible invitations.",""];
+  const title=typeof next.item.title==="string"?next.item.title.trim():"";
   const label=title&&!/https?:\/\/|www\.|meet\.google\.com|@/i.test(title)?title:"Invitation";
-  return "Calendar · "+stamp(next.start)+" · "+label;
+  let meet=meetHealth(calendar.meet_connector);
+  if(hasMeet)meet=calendar.meet_connector==="checked"?"Meet connector checked in. See attendance below.":
+    "Meet connector needs attention. See current attendance below.";
+  else if(calendar.meet_connector==="checked"&&next.start<=now)
+    meet="Meet connector checked in. No current Meet invitation is confirmed for this member.";
+  return ["Calendar · "+invitationTime(next.item,next.start,stamp)+" · "+label,meet];
 }
 function memberStatus(){
   const p=roster.get(selected);
@@ -800,7 +822,9 @@ function memberStatus(){
   const plan=memberDetails.schedule;
   const stamp=t=>new Date(t*1000).toLocaleString([],{dateStyle:"medium",timeStyle:"short"});
   const now=Math.max(plan?.at||0,state.now);
-  const invitation=invitationLine(memberDetails.calendar,now,stamp);
+  const [invitation,meet]=invitationDetails(memberDetails.calendar,now,stamp,memberDetails.hasMeet);
+  $("member-meet").hidden=!meet;
+  text("member-meet",meet);
   $("member-calendar").hidden=!invitation;
   text("member-calendar",invitation);
   if(!plan){
@@ -1025,7 +1049,7 @@ function drawMessages(list){
   const paused=list.reply_holds||[];
   if(!thread){
     memberDetails=list.preferences?.member===selected?{
-      member:selected,calendar:messageCursor?null:list.calendar,
+      member:selected,calendar:messageCursor?null:list.calendar,hasMeet:!!list.meet,
       schedule:list.schedule?.member===selected?{...list.schedule,held:paused.includes(selected)}:null
     }:null;
     memberStatus();

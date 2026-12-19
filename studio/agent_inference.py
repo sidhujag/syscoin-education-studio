@@ -627,11 +627,18 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
     text, proposal = "", None
     delay = 0
     try:
+        def throttle(seconds):
+            # Commit before a body read that can hang, get interrupted or
+            # return no usage. Other routes may be using another payer.
+            with _write(store) as tx:
+                at = now + (time.monotonic_ns() - start + 999_999_999) // 1_000_000_000
+                ticket.cooldown(tx, at + seconds)
+
         def complete(credential):
             return models.complete(target, prompt, effort=decision["effort"], key=credential, port=row["port"],
                                    limit=output_limit, instructions=instructions, schema=schema,
                                    **({"grammar": grammar} if grammar else {}),
-                                   **({"accounts": True} if accounts else {}))
+                                   **({"accounts": True, "on_throttle": throttle} if accounts else {}))
 
         try:
             answer, counts = complete(key)

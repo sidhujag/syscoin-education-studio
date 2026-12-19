@@ -249,6 +249,21 @@ class Accounts(TestCase):
         self.assertEqual(self.send("different", route=OTHER)["state"], "held")
         self.client.request.assert_called_once()
 
+    def test_headers_block_a_sibling_before_the_lost_body_settles(self):
+        self.f.grant(self.a)
+        self.f.grant(self.a, OTHER, payer="review")
+        seen = []
+        def read(_):
+            seen.append(self.send("sibling", Agent(self.a.path), route=OTHER)["state"])
+            raise TimeoutError()
+        incoming = reply({}, 429, **{"Retry-After":"55"})
+        incoming.read = read
+        self.client.getresponse.side_effect = [incoming, success()]
+        self.assertEqual(self.send()["state"], "unknown")
+        self.assertEqual(seen, ["held"])
+        self.assertEqual(self.send("still", route=OTHER)["state"], "held")
+        self.client.request.assert_called_once()
+
     def test_messages_throttle_also_applies_across_payers(self):
         os.environ["AGENT_MODEL_POOLS"] = json.dumps({
             fixture.LABEL: dict(provider="anthropic", accounts=NAMES)})

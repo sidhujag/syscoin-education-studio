@@ -468,7 +468,8 @@ class Provider:
         return self._send(payload,body,None,cloud_infer.LIMIT,90,before_send,plain=True)
 
     def _send(self,payload,body,schema,output_tokens,timeout,before_send,*,lookup=False,
-              skills=(),continuation=None,more=False,infer=False,plain=False,recording=None, routes=(),accounts=False):
+              skills=(),continuation=None,more=False,infer=False,plain=False,recording=None, routes=(),accounts=False,
+              on_throttle=None):
         key = self.credential()
         headers = {"Authorization": "Bearer " + key, "Content-Type": "application/json"}
         # A fresh direct connection never forwards the key to a redirect or
@@ -511,6 +512,9 @@ class Provider:
                     try:
                         connection.request("POST", "/v1/responses", body=wire, headers=headers)
                         with connection.getresponse() as reply:
+                            if accounts:
+                                from .agent_model_pool import throttle
+                                throttle(reply.status, reply.headers, on_throttle)
                             cap=cloud_understand.LIMIT if recording else MAX_RESPONSE_BYTES
                             raw = reply.read(cap + 1)
                             status, response_headers = reply.status, reply.headers

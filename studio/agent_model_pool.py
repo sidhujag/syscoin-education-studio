@@ -91,7 +91,7 @@ class Ticket:
         return keys[second]
 
     def cooldown(self, db, until):
-        db.execute("UPDATE agent_account_sends SET until=? WHERE actor=? AND request_id=?",
+        db.execute("UPDATE agent_account_sends SET until=max(until,?) WHERE actor=? AND request_id=?",
                    (until, self.actor, self.request))
 
 
@@ -115,6 +115,18 @@ def connect(client):
         transient = exc.errno in (errno.ENETUNREACH, errno.EHOSTUNREACH, errno.ENETDOWN,
                                   errno.EAGAIN, errno.ETIMEDOUT)
         raise Refused("Could not establish the provider connection.", retry=transient) from None
+
+
+def throttle(status, headers, observe):
+    """Rate information is authoritative even if the rest of the response never arrives."""
+    from .cloud_provider import _delay
+    if status == 429 or any(k.lower().startswith("x-ratelimit-remaining-") and str(v).strip() == "0"
+                            for k, v in headers.items()):
+        seconds = _delay(headers) or 60
+        if observe is not None:
+            observe(seconds)
+        return seconds
+    return 0
 
 
 def check_openai(status, headers, response):

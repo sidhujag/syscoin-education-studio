@@ -97,7 +97,7 @@ def _issue(reason, counts=None):
 
 
 def generated(*, provider, name, key, port, instructions, prompt, effort, limit, timeout, schema=None, grammar=None,
-              accounts=False):
+              accounts=False, on_throttle=None):
     """One Messages or llama.cpp request. Both accept the same portable JSON contract."""
     from . import cloud_provider as errors
     # Studio's full work schema can exceed a provider's compiled grammar limits.
@@ -151,7 +151,9 @@ def generated(*, provider, name, key, port, instructions, prompt, effort, limit,
         client.request("POST", path, body=raw, headers=headers)
         with client.getresponse() as response:
             status = response.status
-            wait = (errors._delay(response.headers) or 60) if accounts and status == 429 else 0
+            if accounts:
+                from .agent_model_pool import throttle
+                wait = throttle(status, response.headers, on_throttle)
             raw = response.read(model.MAX_RESPONSE_BYTES+1)
     if len(raw) > model.MAX_RESPONSE_BYTES:
         _issue(errors._LARGE)
@@ -164,7 +166,7 @@ def generated(*, provider, name, key, port, instructions, prompt, effort, limit,
     usage = doc.get("usage")
     if provider == "anthropic":
         counts = claude._usage(usage)
-        if wait:
+        if accounts and status == 429:
             error = doc.get("error")
             if (isinstance(error, dict) and error.get("type") == "rate_limit_error"
                     and set(doc) <= {"type","error","request_id"} and doc.get("type") == "error"):
@@ -205,7 +207,7 @@ def generated(*, provider, name, key, port, instructions, prompt, effort, limit,
 
 
 def complete(route, prompt, *, effort, key="", port=0, limit=1024, instructions="", schema=None, grammar=None,
-             accounts=False):
+             accounts=False, on_throttle=None):
     if route in LOCAL:
         return _rank(route, prompt, effort)
     provider, _, name = route.partition(":")
@@ -222,9 +224,10 @@ def complete(route, prompt, *, effort, key="", port=0, limit=1024, instructions=
         if not key or key.encode() in raw or len(raw) > model.MAX_REQUEST_BYTES:
             raise model.StepError("Check the approved model settings.", unspent=True)
         result, counts = Provider(lambda: key)._send(payload, raw, schema, limit, 90, lambda: True,
-                                                    plain=schema is None, accounts=accounts)
+                                                    plain=schema is None, accounts=accounts,
+                                                    on_throttle=on_throttle)
         return (_json(result) if schema else result), counts
     text, counts = generated(provider=provider, name=name, key=key, port=port,
                              instructions=instructions, prompt=prompt, effort=effort, limit=limit,
-                             timeout=90, schema=schema, grammar=grammar, accounts=accounts)
+                             timeout=90, schema=schema, grammar=grammar, accounts=accounts, on_throttle=on_throttle)
     return text, model._usage(counts)

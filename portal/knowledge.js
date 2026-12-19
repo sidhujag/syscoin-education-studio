@@ -287,7 +287,12 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
           else if(mode==="cite")cite(current,inline);
           else if(mode==="copy")copy(current,inline);
           else if(mode==="evidence")inline.append(evidence(current));
-          else if(current.task_key)jump(current,inline,b);
+          else if(current.task_key){
+            // A blocked task link shows advice. Let the next click retry
+            // the link as soon as the draft saves.
+            control.removeAttribute("aria-expanded");
+            jump(current,inline,b);
+          }
           else if(current.source)inline.append(source(current));
           else inspect(current.key,b);
         }catch(e){

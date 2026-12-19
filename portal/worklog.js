@@ -467,7 +467,8 @@ function discussionPanel({pane,api,name,thread,current,ready,busy,version,change
   form.onsubmit=async e=>{
     e.preventDefault();
     if(!current()||busy()||sending||submit.disabled)return;
-    if(!pending){
+    const retry=!!pending;
+    if(!retry){
       if(!ready()||page?.group.revision!==group?.revision||!recipients().length||page.root.held)return;
       if(revision!==group.revision){
         if(confirm("Use these channel members?\n"+recipients().join(", "))){
@@ -488,7 +489,11 @@ function discussionPanel({pane,api,name,thread,current,ready,busy,version,change
     }catch(error){
       if(pending!==sent)return;
       sending=false;
-      if(error.status&&error.status<500&&error.status!==408){pending=null;notice=error.message;}
+      // Studio checks the exact receipt before returning a channel conflict.
+      // An access or transport refusal can precede that lookup.
+      if(error.status===409||!retry&&error.status>=400&&error.status<500&&error.status!==408){
+        pending=null;notice=error.message;
+      }
       controls();settled();
       if(error.status===409){
         if(error.code==="thread_unavailable")input.focus();

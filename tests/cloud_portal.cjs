@@ -13863,3 +13863,74 @@ test("Channel threads · switching warns about an unconfirmed reply even after i
   assert.deepEqual(posts,[posts[0],posts[0]]);assert.equal(state.replies.length,4);
   assert.equal(await p.inputValue("#draft"),"Keep my channel draft");
 });
+
+test("Channel threads · a refused receipt check keeps the original timed-out reply ID",async t=>{
+  const {p,enter,state,handlers,posts}=await channelFixture(t,390);
+  const commit=handlers["group-message"];
+  let saved;
+  handlers["group-message"]=body=>{
+    if(!saved){
+      saved=commit(body);
+      return {status:408,error:"Timed out."};
+    }
+    if(posts.length===2)return {status:403,error:"Check permissions."};
+    return saved;
+  };
+  await enter();await p.click("#messages .thread-summary");
+  await p.waitForSelector(".discussion-list [data-message='12']");
+  await p.fill("#discussion-draft","I’ll check it.");await p.click("#discussion-send");
+  const retry="#discussion-send:enabled:has-text('Retry')";
+  await p.waitForSelector(retry);await p.clock.fastForward(6000);
+  await p.waitForSelector(".discussion-list [data-message='13']");
+  const denied=p.waitForResponse(r=>r.status()===403);
+  await p.click(retry);await (await denied).finished();await p.waitForSelector(retry);
+  assert.ok(await p.locator("#discussion-draft").evaluate(el=>el.readOnly));
+  await p.click(retry);await p.waitForSelector(".discussion-status:has-text('Reply saved')");
+  assert.deepEqual(posts,[posts[0],posts[0],posts[0]]);
+  assert.equal(state.replies.length,4);
+});
+
+test("Delivery notices · a short outage cannot clear an unresolved send",async t=>{
+  const {p,open,handlers,posts}=await chatDesk(t,390);
+  await p.clock.pauseAt(new Date((now+2)*1000));
+  const gate=Promise.withResolvers(),snapshot=handlers.snapshot;
+  handlers.message=()=>gate.promise;
+  await open();await p.click("#ask-aster");await p.fill("#draft","First");
+  await p.press("#draft","Enter");await p.waitForSelector("#receipt:has-text('Sending')");
+  p.once("dialog",d=>d.accept());await p.click("#close");
+  handlers.snapshot=()=>({status:503,error:"Offline"});
+  gate.resolve("drop");
+  await p.waitForSelector("#alert[data-offline] .dismiss-notice");
+  assert.match(await p.innerText("#alert"),/Aster/);
+  handlers.snapshot=snapshot;await p.clock.fastForward(5200);
+  await p.waitForSelector("#alert:not([data-offline]) .dismiss-notice");
+  assert.match(await p.innerText("#alert"),/Aster/);
+  await p.click("#alert .dismiss-notice");assert.ok(await p.isHidden("#alert"));
+  await p.clock.fastForward(5200);
+  assert.ok(await p.isHidden("#alert"));assert.equal(posts.length,1);
+});
+
+test("Delivery notices · overlapping late failures keep both names and clear independently",async t=>{
+  const {p,open,handlers,posts}=await chatDesk(t,1180);
+  await open();await p.click("#ask-aster");
+  for(const [sender,next] of [["coordinator","eng"],["eng","dev-1"]]){
+    const gate=Promise.withResolvers(),sent=Promise.withResolvers();
+    handlers.message=()=>{sent.resolve();return gate.promise;};
+    await p.fill("#draft","A question for "+sender);await p.press("#draft","Enter");
+    await sent.promise;
+    await p.fill("#draft","");await p.click("#profile-toggle");await p.click("#reports button");
+    await p.waitForSelector("#messages:has-text('Hello from "+next+"')");
+    gate.resolve(sender==="eng"?{status:409,error:"Refused."}:"drop");
+    await p.waitForSelector("#post:enabled");
+  }
+  await p.click("#close");
+  const notices=p.locator("#alert .delivery-notice");
+  assert.equal(await notices.count(),2);
+  assert.match(await notices.nth(0).innerText(),/Could not confirm.*Aster/);
+  assert.match(await notices.nth(1).innerText(),/Sam was not sent/);
+  await notices.nth(0).getByText("Dismiss").press("Enter");
+  assert.equal(await notices.count(),1);
+  assert.match(await notices.innerText(),/Sam was not sent/);
+  await p.keyboard.press("Enter");assert.ok(await p.isHidden("#alert"));
+  assert.deepEqual(posts.map(r=>r.body.member_id),["coordinator","eng"]);
+});

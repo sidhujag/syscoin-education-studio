@@ -40,7 +40,7 @@ function workKind(ids){
   const agents=ids.map(id=>roster.get(id)).filter(Boolean);
   return !agents.length?null:agents.some(m=>m.independent)?"shared":"hosted";
 }
-let delivery,coveredReceipt;
+let delivery;
 function workReceipt(kind,restored=""){
   delivery={label:document.createTextNode(""),kind,restored};
   $("receipt").replaceChildren(delivery.label);
@@ -253,15 +253,23 @@ const issues=engineeringPanel({api,change,notice,access:{
   expires,owner,enabled:()=>session?.engineering_enabled,visible:()=>view==="engineering",
   retired:()=>retired,busy:()=>busy,reload:()=>{version++;refresh();}
 }});
-function notice(value=""){text("alert",value); $("alert").hidden=!value;}
-// Keep a late result in view even when returning to a member far down
-// the directory. Preserve the reading position and the next draft.
+function updateNotices(){
+  $("alert").hidden=!$("workspace-notice").hasChildNodes()&&!$("alert").querySelector(".delivery-notice");
+}
+function notice(value=""){text("workspace-notice",value);updateNotices();}
+// A successful refresh only confirms connectivity. Keep each unresolved
+// delivery separate until the owner dismisses it, even behind another chat.
 function deliveryNotice(message){
-  const status=$("alert"),dismiss=node("button","quiet dismiss-notice","Dismiss");
-  delete status.dataset.offline;
-  notice(message);
-  dismiss.onclick=()=>notice();
-  status.append(dismiss);
+  const row=node("div","delivery-notice"),dismiss=node("button","quiet dismiss-notice","Dismiss");
+  dismiss.ariaDescription=message;
+  dismiss.onclick=()=>{
+    const next=row.nextElementSibling||row.previousElementSibling;
+    row.remove();updateNotices();
+    next?.querySelector("button")?.focus({preventScroll:true});
+  };
+  row.append(node("span","",message),dismiss);
+  $("alert").append(row);
+  updateNotices();
 }
 function decisionNotice(message){
   const status=$("alert");
@@ -418,7 +426,8 @@ function portalStream(){
 const stream=portalStream();
 function clean(){
   clearTimeout(sessionTimer);
-  coveredReceipt=null;
+  for(const row of $("alert").querySelectorAll(".delivery-notice"))row.remove();
+  notice();
   returnMemberFocus=null;
   viewRead?.abort();
   stream.stop();closeChannels();rail.clear();
@@ -878,7 +887,7 @@ function drawSettings(next){
     }else if(changed){
       notice(request.action?"Work settings changed. Check the current state before retrying.":
         "The session allowance changed. Check the current limits before retrying.");
-    }else if($("alert").hidden)notice(unconfirmedSetting);
+    }else if(!$("workspace-notice").hasChildNodes())notice(unconfirmedSetting);
     if(result||changed)checkingSetting=null;
   }
   $("media-usage").hidden=!next.media?.bytes;
@@ -1528,10 +1537,6 @@ function leaveChat(){
   if(!retired&&session)rail.update();
   restoreMemberFocus(returnMemberFocus);
   returnMemberFocus=null;
-  if(coveredReceipt){
-    deliveryNotice(coveredReceipt);
-    coveredReceipt=null;
-  }
   if(view==="activity"&&!briefing&&owner()&&session.briefing)readView();
 }
 $("close").onclick=leaveChat;
@@ -2012,7 +2017,7 @@ async function refresh(verified,overview=false,signal){
     if(view==="activity"&&$("activity").hasAttribute("aria-busy")){
       const retry=node("button","quiet","Retry now");
       retry.onclick=()=>{retry.disabled=true;refresh();};
-      $("alert").append(" ",retry);
+      $("workspace-notice").append(" ",retry);
     }
   }finally{
     pending=false;
@@ -2267,8 +2272,6 @@ $("send").onsubmit=e=>{
         const name=roster.get(member)?.name||"the previous conversation";
         const warning=refused?"The message to "+name+" was not sent.":
           "Could not confirm the message to "+name+". Check that conversation before retrying.";
-        // A second chat can cover the notice and clear it on its next save.
-        if($("detail").open)coveredReceipt=warning;
         deliveryNotice(warning);
         return;
       }
@@ -2332,7 +2335,7 @@ window.addEventListener("pageshow",e=>{if(e.persisted)location.reload();});
 (async()=>{
   try{
     const opening=node("span","opening-workspace");
-    $("alert").replaceChildren(showProgress(opening,"Checking your workspace…","Still connecting to Studio…"));
+    $("workspace-notice").replaceChildren(showProgress(opening,"Checking your workspace…","Still connecting to Studio…"));
     useSession(await api("session"));
     if(retired)return;
     currentUser=session.email;

@@ -144,8 +144,9 @@ form>label,#routes label{display:block;margin:19px 0 6px}
 .consent{align-items:flex-start;color:var(--muted);font-size:14px;margin-bottom:20px}
 .pill{padding:5px 10px;border:1px solid #375244;border-radius:24px;white-space:nowrap;font-size:10px}
 .alert,#alert{background:#2c392a;color:#e5edce;padding:16px;border-radius:10px;margin-bottom:20px}
-#alert:has(.dismiss-notice){position:sticky;top:8px;z-index:4;display:flex;align-items:center;
- justify-content:space-between;gap:12px;box-shadow:0 4px 16px #08131066}
+#alert:has(.delivery-notice){position:sticky;top:8px;z-index:4;max-height:45dvh;overflow:auto;box-shadow:0 4px 16px #08131066}
+.delivery-notice{display:flex;align-items:center;justify-content:space-between;gap:12px}
+#alert :not(:empty)+.delivery-notice{margin-top:10px;padding-top:10px;border-top:1px solid var(--hair)}
 .dismiss-notice{flex:none;min-height:44px}
 .field button{white-space:nowrap;flex:none}
 #pages{flex-wrap:wrap;gap:6px;margin-top:10px}

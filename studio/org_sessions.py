@@ -5,6 +5,7 @@ import re
 import secrets
 
 from . import org_brain as brain, org_evidence, org_knowledge, org_lineage, org_method_cases, org_research, org_roster, org_store as store
+from .agent_store import digest
 
 TEAMS = ("studio", *org_roster.SECTORS)
 OPEN = "('queued','starting','unknown','running','stopping')"
@@ -108,21 +109,65 @@ def retired(db, actor, now):
                    WHERE actor=? AND state IN {ACTIVE}""",(now,actor))
 
 
-def _validate_caps(caps, daily):
-    if not isinstance(caps,dict) or set(caps).difference(TEAMS):
+def _departments(db):
+    """Paid work in a named department needs a current hosted seat and an explicit limit."""
+    from . import org_arrival_mail, org_peer_access
+    if not org_peer_access.installed(db, "org_members"):
+        return {}
+    leads = {team:actor for team,actor in db.execute("""SELECT sector,id FROM org_members
+        WHERE active=1 AND parent_id='coordinator' AND rank='manager' ORDER BY sector""")
+             if team not in TEAMS}
+    if not leads:
+        return {}
+    outside = org_arrival_mail.external(db)
+    hosted = {team for team,actor in db.execute("SELECT sector,id FROM org_members WHERE active=1")
+              if actor not in outside}
+    changes = (dict(db.execute("SELECT actor,revision FROM org_peer_positions"))
+               if org_peer_access.installed(db, "org_peer_positions") else {})
+    # A freshly assembled workspace retains prior spend and original member
+    # IDs, but its reporting lines don't inherit another roster's approvals.
+    assembled = org_peer_access.active(db)
+    return {team:digest([team, lead, changes.get(lead, 0), assembled]) if team in hosted else None
+            for team,lead in leads.items()}
+
+
+def _hosted(db, actor):
+    from . import org_arrival_mail
+    return actor not in org_arrival_mail.external(db)
+
+
+def _validate_caps(caps, daily, departments=()):
+    if not isinstance(caps,dict) or set(caps).difference(TEAMS, departments):
         raise ValueError("Choose limits for current Studio teams.")
     return {team:store.integer(caps[team],0,daily,"team limit in cents")
-            for team in TEAMS if team in caps}
+            for team in caps}
 
 
-def _caps(plan):
+def _caps(plan, departments):
     # A workspace from before team allowances has only the shared limit.
     if not plan or "team_caps" not in plan.keys():
-        return {}
+        return {}, set()
     try:
-        return _validate_caps(json.loads(plan["team_caps"]),plan["daily"])
-    except (ValueError,TypeError):
-        return dict.fromkeys(TEAMS,0)
+        raw = json.loads(plan["team_caps"])
+        if not isinstance(raw,dict):
+            raise ValueError
+        # Keep the original amount for spending history. Reusing a label
+        # after moving or replacing its lead cannot restore the approval.
+        pinned = {}
+        for team in raw.keys() - set(TEAMS):
+            item = raw[team]
+            if (not isinstance(item,list) or len(item)!=2 or org_roster.department(team)!=team
+                    or not isinstance(item[1],str) or not re.fullmatch("[0-9a-f]{64}",item[1])):
+                raise ValueError
+            raw[team], pinned[team] = item
+        caps = _validate_caps(raw, plan["daily"], pinned)
+        return caps, {team for team,seat in pinned.items() if departments.get(team)!=seat}
+    except (ValueError,TypeError,RecursionError):
+        return dict.fromkeys(TEAMS,0), set()
+
+
+def _limit(team, daily, caps, stale):
+    return 0 if team in stale else caps.get(team, daily if team in TEAMS else 0)
 
 
 def _has_peak_time(db):
@@ -160,7 +205,7 @@ def record_peak(db,now,job,session,spent):
 def remaining(db, now, plan, team, *, through=None):
     """At dispatch count earlier queued jobs and all work already sent."""
     shared=plan["daily"]
-    cap=_caps(plan).get(team,shared)
+    cap=_limit(team,shared,*_caps(plan,{} if team in TEAMS else _departments(db)))
     for row in _window(db,now,through):
         shared-=row["held"]
         if row["sector"]==team:
@@ -176,7 +221,8 @@ def within_budget(db, now, job):
 
 
 def can_continue(db, now, job):
-    return max(job["peak_cents"],job["spent"] or 0)<job["cents"] and within_budget(db,now,job)
+    return (max(job["peak_cents"],job["spent"] or 0)<job["cents"] and _hosted(db, job["actor"])
+            and within_budget(db,now,job))
 
 
 def _totals():
@@ -200,20 +246,30 @@ def _add(totals, row):
 
 def overview(db, now):
     plan=policy(db)
-    caps=_caps(plan)
+    departments=_departments(db)
+    caps,stale=_caps(plan,departments)
     daily=plan["daily"] if plan else 0
-    teams={team:dict(**_totals(),models={}) for team in TEAMS}
+    teams={team:dict(**_totals(),models={}) for team in (*TEAMS,*departments,*caps)}
     total=0
     if plan:
         for row in _window(db,now):
             total+=row["held"]
+            if row["sector"] not in teams:
+                teams[row["sector"]]=dict(**_totals(),models={})
             team=teams[row["sector"]]
             _add(team,row)
             _add(team["models"].setdefault(row["model"],_totals()),row)
     for key,team in teams.items():
-        team["remaining"]=max(0,min(daily-total,caps.get(key,daily)-team["reserved"]))
-    return dict(revision=plan["revision"] if plan else 0,daily=daily,reserved=total,model=plan["model"] if daily else "",
+        if key not in TEAMS:
+            team["can_set"]=bool(departments.get(key))
+            team["stale"]=key in stale
+        limit=_limit(key,daily,caps,stale)
+        team["remaining"]=max(0,min(daily-total,limit-team["reserved"]))
+    result=dict(revision=plan["revision"] if plan else 0,daily=daily,reserved=total,model=plan["model"] if daily else "",
                 active=active(db),team_caps=caps,teams=teams)
+    if departments:
+        result["department_revision"]=digest(departments)
+    return result
 
 
 def configure(db, now, data, *, model, key_revision):
@@ -224,7 +280,16 @@ def configure(db, now, data, *, model, key_revision):
     if daily:
         if "team_caps" in data:
             expected.add("team_caps")
-            caps=_validate_caps(data["team_caps"],daily)
+            departments=_departments(db)
+            caps=_validate_caps(data["team_caps"],daily,{k for k,v in departments.items() if v})
+            if custom:=caps.keys()-set(TEAMS):
+                expected.add("department_revision")
+                if data.get("department_revision")!=digest(departments):
+                    raise store.Conflict("Review the current departments and their session limits.")
+                from . import org_peer_access
+                org_peer_access.install(db)
+                for team in custom:
+                    caps[team]=[caps[team],departments[team]]
         expected.update(("model","key_revision","confirm_spend"))
         if (data.get("confirm_spend") is not True or data.get("model")!=model
                 or type(data.get("key_revision")) is not int or data["key_revision"]!=key_revision):
@@ -337,7 +402,8 @@ def member_current(db,who,plan):
                 WHERE c.id=1 AND c.enabled AND p.model=?""",(plan["model"],)).fetchone():
             return False
     live=store.member(db,who["id"],active=False)
-    return live["active"] and live["sector"]==who["sector"] and eligible(live)
+    return (live["active"] and live["sector"]==who["sector"] and eligible(live)
+            and _hosted(db, who["id"]))
 
 
 def attach(db, who, now, context, schema):
@@ -533,6 +599,7 @@ def valid(db, job, now, swarm):
         if org_evidence.route_held(db,job["id"]):
             return False
     return (live and eligible(live) and live[0]==job["sector"] and not job["cancel"] and ctl["epoch"]==job["epoch"]
+            and _hosted(db, job["actor"])
             and plan["daily"] and plan["revision"]==job["revision"] and swarm.org_api_model==job["model"]==plan["model"]
             and now < deadline(job) and org_runtime.api_authorized(db,swarm)
             and sources_current(db,job,now,org_lineage.Inputs()))

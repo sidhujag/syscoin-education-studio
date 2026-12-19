@@ -103,7 +103,7 @@ class Placement(TestCase):
             self.assertEqual(fields["application"]["const"], person["application"])
             self.assertEqual(set(fields["manager"]["enum"]), keys - {person["application"]})
             self.assertEqual(set(fields["rank"]["enum"]), {"staff", "manager"})
-            self.assertEqual(fields["sector"]["enum"], packet["rules"]["sectors"])
+            self.assertEqual(fields["sector"], dict(type="string", minLength=1, maxLength=60))
         self.assertEqual(original, org_formation._schema(packet))
 
     def test_founder_only_current_active_batch_requires_explicit_sharing_and_staffing(self):

@@ -11,7 +11,7 @@ from unittest import TestCase
 from unittest.mock import Mock, patch
 
 from studio import agent_account_file as files, agent_models, agent_parallel, agent_model_pool as pools
-from studio import agent_inference as ai, agent_cloud as cloud, cloud_provider, org_expenses
+from studio import agent_inference as ai, agent_cloud as cloud, client_provider, org_expenses
 from studio.agent import Agent
 from tests import test_agent_model_pool as fixture
 from tests.test_cloud_provider import reply, response
@@ -43,7 +43,7 @@ class Accounts(TestCase):
         self.a, self.b, self.c = self.f.a, self.f.b, self.f.c
         self.enterContext(patch.dict(os.environ, dict(zip(NAMES, KEYS)),
                                      AGENT_MODEL_POOLS=config(accounts=NAMES)))
-        self.client = self.enterContext(patch.object(cloud_provider, "HTTPSConnection")).return_value
+        self.client = self.enterContext(patch.object(client_provider, "HTTPSConnection")).return_value
         self.choose = self.enterContext(patch.object(pools.secrets, "choice", side_effect=lambda items: items[0]))
 
     def send(self, ident="dispatch", actor=None, **kw):

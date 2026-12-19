@@ -155,13 +155,16 @@ class Client:
             return self.resume(operation)
         return self._finish(operation,self._send(request))
 
-    def publish(self, item, *, grant, operation):
-        return self.write(dict(action="publish",grant=grant,operation=operation,item=item))
+    def publish(self, item, *, grant, operation, reference=None, knowledge=None):
+        return self.write(dict(action="publish",grant=grant,operation=operation,item=item,
+                               **({"knowledge":knowledge} if knowledge is not None else {}),
+                               **({"reference":reference} if reference is not None else {})))
 
-    def task(self, target, step, *, grant, operation, stamp, body, member=""):
+    def task(self, target, step, *, grant, operation, stamp, body, member="", reference=None):
         """Accept only a choice from this opportunity's current task summary."""
         return self.write(dict(action="task",target=target,step=step,grant=grant,operation=operation,
-                               stamp=stamp,body=body,member=member))
+                               stamp=stamp,body=body,member=member,
+                               **({"reference":reference} if reference is not None else {})))
 
     def claim(self, target, *, grant, operation, seconds=900):
         return self.write(dict(action="claim",target=target,grant=grant,operation=operation,seconds=seconds))

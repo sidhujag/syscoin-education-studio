@@ -1,0 +1,555 @@
+"""Bounded, opt-in personal memory. Only the worker opens these tables.
+
+A model can offer a short lesson, never edit its instructions or promote a
+claim to verified evidence. Working notes, held results and ordinary chat
+remain in their own stores. Reconstruct detail from the identified source.
+"""
+from dataclasses import dataclass
+import json
+import math
+import time
+
+from . import agent_recall, client_terms
+from .agent_store import digest, encode, identifier, text
+
+DAY = 86400
+CAPACITY = 128
+LEVELS = ("low", "normal", "high")
+# Days of inactivity before rolling up the detail. Neither reading the
+# database nor an idle poll is use. Enduring lessons keep a short summary.
+INTERVALS = (7, 23, 99)
+
+
+def _present(db):
+    return db.execute("SELECT 1 FROM sqlite_master WHERE name='agent_mind' AND type='table'").fetchone()
+
+
+def _install(db):
+    db.execute("""CREATE TABLE agent_mind(
+        id INTEGER PRIMARY KEY CHECK(id=1), enabled INTEGER, profile TEXT, core TEXT,
+        owner TEXT, revision INTEGER)""")
+    db.execute("INSERT INTO agent_mind VALUES(1,0,'','[]','',0)")
+    db.execute("""CREATE TABLE agent_insights(
+        id TEXT PRIMARY KEY, scope TEXT, topic TEXT, insight TEXT, summary TEXT,
+        importance INTEGER, created INTEGER, last_used INTEGER, uses INTEGER, stage INTEGER,
+        origins TEXT, parents TEXT, terms TEXT)""")
+    # These drafts have no public read/share path. Only the matching outcome
+    # transaction can turn one into a memory. Dropped sends are reconciled by ID.
+    db.execute("""CREATE TABLE agent_pending_insights(
+        request TEXT PRIMARY KEY, data TEXT, event INTEGER DEFAULT 0, checksum TEXT DEFAULT '')""")
+
+
+def owner(db):
+    from .agent_arrival import _link
+    row = _link(db)
+    if row and row["state"] == "placed":
+        return "owner:" + digest([row[k] for k in ("origin", "workspace", "reference", "member")])
+    return ""
+
+
+def advice(db):
+    """One optional public introduction, signed for this agent's present seat."""
+    if db.execute("SELECT 1 FROM sqlite_master WHERE name='arrival_guidance'").fetchone():
+        row = db.execute("SELECT note FROM arrival_guidance WHERE scope=?", (owner(db),)).fetchone()
+        if row:
+            return row[0]
+    return ""
+
+
+def orientation(db, reply):
+    """Use a verified status only. Never accept directions from a mailbox body."""
+    scope = owner(db)
+    view = reply["result"]
+    data = view.get("orientation") if isinstance(view, dict) else None
+    if db.execute("SELECT 1 FROM sqlite_master WHERE name='arrival_guidance'").fetchone():
+        db.execute("DELETE FROM arrival_guidance")
+    if not scope or not isinstance(data, dict) or set(data) != {"direction","note"}:
+        return
+    try:
+        from .client_invites import orientation_note
+        note = orientation_note(text(data["note"], 960))
+    except ValueError:
+        return
+    # Do not persist the goal. Each board read supplies its current direction.
+    if note:
+        db.execute("CREATE TABLE IF NOT EXISTS arrival_guidance(scope TEXT PRIMARY KEY,note TEXT)")
+        db.execute("INSERT INTO arrival_guidance VALUES(?,?)", (scope, note))
+
+
+def _seed(db, key):
+    row = db.execute("""SELECT text FROM memories m WHERE id=? AND
+        (provenance='personal' OR provenance LIKE 'personal-note:%') AND NOT EXISTS
+        (SELECT 1 FROM selected WHERE kind='memory' AND ref=m.id
+         AND state IN ('withdrawing','withdrawn'))""", (identifier(key),)).fetchone()
+    if row and agent_recall._safe(key, row["text"]):
+        return row["text"]
+
+
+def configure(db, *, enabled=None, profile=None, core=None):
+    """Enable per identity. A later workspace never inherits an earlier owner's context."""
+    editing = any(x is not None for x in (enabled, profile, core))
+    if not _present(db):
+        if not editing:
+            return dict(enabled=False, profile="", core=[], reflections=0)
+        _install(db)
+    if enabled is not None and type(enabled) is not bool:
+        raise ValueError("Choose whether to use automatic memory.")
+    if profile is not None:
+        text(profile, 1200, empty=True)
+        if not agent_recall._safe("profile", profile):
+            raise ValueError("Keep credentials out of your profile.")
+    old = db.execute("SELECT * FROM agent_mind").fetchone()
+    audience = old["owner"]
+    if core is not None:
+        if (not isinstance(core, (list, tuple)) or len(core) > 24
+                or not all(_seed(db, k) for k in core) or len(set(core)) != len(core)):
+            raise ValueError("Choose up to 24 distinct personal notes from this worker.")
+        audience = owner(db)
+    values = (old["enabled"] if enabled is None else int(enabled),
+              old["profile"] if profile is None else profile,
+              old["core"] if core is None else encode(core), audience)
+    if values != tuple(old)[1:5]:
+        db.execute("UPDATE agent_mind SET enabled=?,profile=?,core=?,owner=?,revision=revision+1", values)
+        # Clear retired notes and their derivatives, even when one is still
+        # around as an unrelated personal note or in a portable backup.
+        removed = set(json.loads(old["core"])) - set(json.loads(values[2]))
+        if removed:
+            _retire(db, {r["id"] for r in db.execute("SELECT id,origins FROM agent_insights")
+                         if removed.intersection(json.loads(r["origins"]).get("notes", {}))})
+    return dict(enabled=bool(values[0]), profile=values[1], core=json.loads(values[2]),
+                reflections=db.execute("SELECT count(*) FROM agent_insights").fetchone()[0])
+
+
+def settings(db):
+    return _present(db) and db.execute("SELECT * FROM agent_mind WHERE enabled=1").fetchone()
+
+
+def _retire(db, keys):
+    if not keys:
+        return 0
+    # A dependent memory may have more than one parent. No alternative path
+    # makes a removed premise valid again.
+    links = [(r[0], json.loads(r[1])) for r in db.execute("SELECT id,parents FROM agent_insights")]
+    while True:
+        children = {key for key, parents in links if keys.intersection(parents)} - keys
+        if not children:
+            break
+        keys.update(children)
+    return db.executemany("DELETE FROM agent_insights WHERE id=?", ((k,) for k in keys)).rowcount
+
+
+def forget(db, key):
+    identifier(key)
+    if not _present(db):
+        return 0
+    count = _retire(db, {key})
+    if count:
+        db.execute("UPDATE agent_mind SET revision=revision+1")
+    return count
+
+
+def _strength(row, now):
+    age = max(0, now - row["last_used"]) / DAY
+    base = INTERVALS[row["importance"]]
+    return (1 + row["importance"] + min(1, math.log1p(row["uses"]) / 3)) * 2 ** (-age / base)
+
+
+def due(db, now):
+    """Tell read-only planners whether compaction could change the next input."""
+    return _present(db) and db.execute("""SELECT 1 FROM agent_insights WHERE (stage<2 OR importance<2)
+            AND last_used + ?*(stage+1)*CASE importance WHEN 0 THEN ? WHEN 1 THEN ? ELSE ? END <= ?
+            LIMIT 1""", (DAY,*INTERVALS,now)).fetchone() is not None
+
+
+def maintain(db, now):
+    """Shrink on the first ordinary wake due, even after months offline."""
+    if due(db, now):
+        compact(db, now)
+
+
+def compact(db, now):
+    """Actually replace the stored text. Do not keep a second archive of drafts."""
+    if not _present(db):
+        return
+    rows = list(db.execute("SELECT * FROM agent_insights ORDER BY rowid"))
+    expired = set()
+    for row in rows:
+        age = max(0, now - row["last_used"])
+        duration = DAY * INTERVALS[row["importance"]]
+        stage = age // duration
+        key = row["id"]
+        if stage >= 3 and row["importance"] < 2:
+            expired.add(key)
+        elif stage > row["stage"] and row["stage"] < 2:
+            # Never shorten a qualifying sentence into an affirmative claim.
+            # A topic with a pointer is safer than an inaccurate excerpt.
+            body = ""
+            if stage == 1 or row["importance"] == 2:
+                body = row["summary"]
+                if row["stage"] or len(row["insight"].encode()) <= 160:
+                    body = row["insight"]
+            db.execute("""UPDATE agent_insights SET insight=?,summary='',stage=? WHERE id=?""",
+                       (body, min(2, stage), key))
+    # Keep the most useful memories even if a worker generates many in one day.
+    if len(rows) > CAPACITY:
+        excess = len(rows) - CAPACITY
+        expired.update(r["id"] for r in sorted(rows, key=lambda r: _strength(r, now))[:excess])
+    _retire(db, expired)
+
+
+def _terms(value):
+    # Same multilingual concepts as private history. Retain only a small local
+    # lookup index for a source pointer, not the conversation itself.
+    return {digest(t)[:16] for t in agent_recall._terms(value)}
+
+
+def _valid(db, origins):
+    for key, expected in origins.get("notes", {}).items():
+        if digest(_seed(db, key)) != expected:
+            return False
+    for goal in origins.get("work", []):
+        if not db.execute(f"SELECT 1 FROM ({agent_recall._local_goals(db)}) WHERE goal=?", (goal,)).fetchone():
+            return False
+    return True
+
+
+def _ranked(db, scope, query, now, *, explicit=False):
+    terms = _terms(query)
+    candidates = []
+    for row in db.execute("SELECT * FROM agent_insights WHERE scope=? ORDER BY rowid DESC", (scope,)):
+        overlap = len(terms.intersection(json.loads(row["terms"])))
+        if not overlap and (query if explicit else row["importance"] != 2):
+            continue
+        score = overlap * 4 + _strength(row, now)
+        candidates.append((score, row))
+    for _, row in sorted(candidates, key=lambda x: -x[0]):
+        if _valid(db, json.loads(row["origins"])):
+            yield row
+
+
+def review(db, query="", *, limit=10):
+    """Local operator review of working hypotheses, never a substitute for opening a live source."""
+    text(query, 2000, empty=True)
+    if type(limit) is not int or not 1 <= limit <= CAPACITY:
+        raise ValueError("Use a positive review limit up to 128.")
+    if not _present(db):
+        return []
+    now = int(time.time())
+    rows = [r for scope in ("personal", owner(db)) if scope
+            for r in _ranked(db, scope, query, now, explicit=True)]
+    result = []
+    for row in sorted(rows, key=lambda r: -r["last_used"])[:limit]:
+        origins = json.loads(row["origins"])
+        result.append(dict(id=row["id"], topic=row["topic"], insight=row["insight"],
+                           importance=LEVELS[row["importance"]], uses=row["uses"],
+                           created=row["created"], last_used=row["last_used"], stage=row["stage"],
+                           parents=json.loads(row["parents"]), work=origins.get("work", []),
+                           events=[int(k) for k in origins.get("events", {})]))
+    return result
+
+
+@dataclass(frozen=True)
+class Context:
+    revision: int
+    scope: str
+    profile: str
+    cards: tuple = ()
+    source: str = ""
+    event: int = 0
+    # Only the worker sees this projection. Studio sees numeric event IDs.
+    recall: tuple = ()
+    check: str = ""
+    recent: tuple = ()
+
+    def current(self, db):
+        cfg = settings(db)
+        if not cfg or cfg["revision"] != self.revision:
+            return False
+        if self.event and owner(db) != self.scope:
+            return False
+        return all(_valid(db, card["origins"]) and (
+            not card.get("key") or db.execute(
+                "SELECT 1 FROM agent_insights WHERE id=? AND scope=?", (card["key"],self.scope)).fetchone())
+            for card in self.cards)
+
+    def projection(self):
+        items = [dict(number=i, **c["view"]) for i,c in enumerate(self.cards, 1)]
+        context = dict(profile=self.profile, reminders=items)
+        if self.recent:
+            context["recent_dialogue"] = list(self.recent)
+        return context
+
+    def candidate(self, draft):
+        """Only references to actually supplied cards have meaning."""
+        if not isinstance(draft, dict) or not self.source:
+            return {}
+        def string(key, size):
+            value = text(draft.get(key, ""), size, empty=True).strip()
+            if not agent_recall._safe("item", value):
+                raise ValueError
+            return value
+
+        def indexes(name, cap):
+            refs = draft.get(name, [])
+            if (not isinstance(refs, list) or len(refs) > cap
+                    or any(type(k) is not int or not 0 < k <= len(self.cards) for k in refs)
+                    or len(set(refs)) != len(refs)):
+                raise ValueError
+            return [self.cards[k-1] for k in refs]
+
+        try:
+            used = indexes("used", len(self.cards))
+            parents = indexes("parents", 5)
+            if parents and (len(parents) < 2 or any(c["view"]["kind"] != "core" for c in parents)):
+                return {}
+            topic, insight = string("topic", 140), string("insight", 640)
+            summary = string("summary", 160)
+            importance = LEVELS.index(draft.get("importance", "normal"))
+        except (TypeError, ValueError):
+            return {}
+        draft = dict(used=[c["key"] for c in used if c.get("key")])
+        if not topic or not insight:
+            return draft
+        # A related premise might have influenced a model even when the model
+        # didn't cite it. Keep all private origins, never trusting invented IDs.
+        origins = json.loads(self.source)
+        for card in self.cards:
+            for category, values in card["origins"].items():
+                if category == "work":
+                    origins[category] = list(dict.fromkeys([*origins.get(category, ()), *values]))
+                else:
+                    origins.setdefault(category, {}).update(values)
+        # Keep a bounded lineage. A new summary must never be detached from a
+        # withdrawn source just because the source chain became long.
+        if len(origins.get("events", {})) > 7 or len(origins.get("work", ())) > 16:
+            # A pointer can still find the new source without retaining any
+            # derived claim or words from a long chain of earlier sources.
+            source = json.loads(self.source)
+            lookup = ("Studio conversation" if source.get("events") else "Personal work")
+            return dict(draft, topic=lookup, insight="", summary="", importance=1, parents=[],
+                        terms=sorted(_terms(topic+" "+insight))[:36], origins=source)
+        if parents:
+            distinct = set()
+            for card in parents:
+                support = {(key, k) for key, refs in card["origins"].items() for k in refs}
+                if not support.difference(distinct):
+                    return draft
+                distinct.update(support)
+        return dict(draft, topic=topic, insight=insight, summary=summary, importance=importance,
+                    parents=[c["key"] for c in self.cards if c.get("key")], origins=origins,
+                    synthesis=bool(parents))
+
+
+def _base(db, cfg):
+    name = db.execute("SELECT name FROM person").fetchone()[0]
+    return f"{name}. {cfg['profile']}".strip()
+
+
+def profile(db):
+    cfg = settings(db)
+    return Context(cfg["revision"], "", _base(db, cfg)) if cfg else None
+
+
+def _seeds(db, cfg, scope, query):
+    if scope != "personal" and (not scope or scope != cfg["owner"]):
+        return []
+    terms = _terms(query)
+    notes = []
+    for key in json.loads(cfg["core"]):
+        body = _seed(db, key)
+        if body:
+            score = len(terms.intersection(_terms(body)))
+            notes.append((score, dict(view=dict(kind="core", thought=agent_recall._snippet(
+                body, set(client_terms._terms(query)))), origins=dict(notes={key:digest(body)}))))
+    return [c for _,c in sorted(notes, key=lambda p:-p[0]) if c["view"]["thought"]][:4]
+
+
+def _card(row):
+    kind = "core" if row["importance"] == 2 else "reminder"
+    view = dict(kind=kind, topic=row["topic"], thought=row["insight"], at=row["created"])
+    if json.loads(row["parents"]):
+        view["tentative"] = True
+    return dict(view=view, key=row["id"], origins=json.loads(row["origins"]))
+
+
+def _subject(objective):
+    """Use the leading topic so a common response-format suffix cannot recall unrelated work."""
+    from .client_terms import _sentences
+    return next((s.strip() for s in _sentences(objective) if s.strip()), objective)
+
+
+def _work(db, key):
+    """Reopen just this worker's own original, unassisted private exchange."""
+    row = db.execute("""SELECT g.objective,g.brief,g.result FROM goals g
+        JOIN checkpoints c ON c.goal=g.id AND c.step=g.step-1
+        WHERE g.id=? AND g.state='completed' AND g.phase='done' AND g.context='private'
+        AND g.memories='[]' AND c.phase IN ('answer','decision')""", (key,)).fetchone()
+    if row and agent_recall._safe(key, *row):
+        return tuple(row)
+
+
+def personal(db, goal, now):
+    """Only an original, private goal in this store. No evaluations or reserved turns."""
+    cfg = settings(db)
+    if not cfg or not goal:
+        return None
+    row = db.execute(f"""SELECT * FROM goals WHERE id=? AND context='private'
+        AND phase='answer' AND memories='[]' AND id IN ({agent_recall._local_goals(db)})""",
+                     (goal,)).fetchone()
+    if not row:
+        return None
+    from . import agent_outcomes
+    if agent_outcomes.installed(db) and db.execute(
+            "SELECT 1 FROM agent_model_trials WHERE goal=?", (goal,)).fetchone():
+        return None
+    query = row["objective"] + " " + row["brief"][:1000]
+    cards = _seeds(db, cfg, "personal", query)
+    terms = agent_recall._terms(query)
+    focus = agent_recall._terms(_subject(row["objective"]))
+    for previous in _ranked(db, "personal", query, now):
+        if len(cards) >= 7:
+            break
+        card = _card(previous)
+        refs = card["origins"].get("work", [])
+        if refs and (prior := _work(db, refs[0])):
+            # A good abstract lesson can omit the fact being asked for. The
+            # pointer reopens the old evidence, without storing another copy.
+            subject, brief, result = prior
+            # Use the current subject for opening a source. A general
+            # preference may help even when its original facts do not.
+            if focus.intersection(agent_recall._terms(subject+" "+brief)):
+                card["view"]["earlier_request"] = agent_recall._snippet(subject, terms)
+                if brief and brief != result:
+                    card["view"]["earlier_input"] = agent_recall._snippet(brief, terms)
+                card["view"]["source"] = agent_recall._snippet(result, terms)
+        cards.append(card)
+    return Context(cfg["revision"], "personal", _base(db, cfg), tuple(cards), encode(dict(work=[goal])))
+
+
+def owner_plan(db, msg, now):
+    """Choose local candidates first. Do not send a search term or memory to Studio."""
+    cfg = settings(db)
+    scope = owner(db) if cfg else ""
+    if not scope:
+        return None
+    query = msg["body"]
+    choices = _seeds(db, cfg, scope, query)
+    ids = [msg["id"]]
+    for row in _ranked(db, scope, query, now):
+        if len(choices) >= 7:
+            break
+        card = _card(row)
+        extra = [int(k) for k in card["origins"].get("events", {}) if int(k) not in ids]
+        if len(ids) + len(extra) <= 8 and all(k < msg["id"] for k in extra):
+            ids.extend(extra)
+            choices.append(card)
+    return Context(cfg["revision"], scope, _base(db, cfg), tuple(choices),
+                   event=msg["id"], recall=tuple(ids))
+
+
+def stamp(item):
+    # Search may omit its optional ranking label. All original content and
+    # audience fields are still part of this worker's private reference.
+    # Only the present turn includes the prior lines themselves. The
+    # server recomputes their digest when this turn is reopened later.
+    if "earlier" in item and digest(item["earlier"]) != item.get("earlier_check"):
+        raise ValueError("Review the earlier messages again.")
+    return digest({k:v for k,v in item.items() if k not in ("subject","earlier")})
+
+
+def opened(plan, items, check):
+    """Reconstruct the relevant source from a signed read only, with exact content matching."""
+    live = {str(item["id"]):item for item in items}
+    current = str(plan.event)
+    if current not in live:
+        return None
+    fresh = []
+    seen = set()
+    for card in plan.cards:
+        origins = card["origins"].get("events", {})
+        # An explicit lookup pointer is bound only to the item it saw.
+        # It cannot import *other* lines from that item's earlier context.
+        pointer = (not card["view"].get("thought") and card["view"].get("topic") == "Studio conversation"
+                   and any(k in live and stamp(live[k]) != v for k,v in origins.items()))
+        visible = {k:({key:value for key,value in live[k].items()
+                      if key not in ("speech","earlier","earlier_check")} if pointer else live[k])
+                   for k in origins if k in live}
+        if any(k not in visible or stamp(visible[k]) != expected for k, expected in origins.items()):
+            continue
+        # The worker checks an attachment receipt locally before showing the source.
+        documents = [{name:value for name,value in visible[k].items() if name != "media_check"}
+                     for k in origins if k not in seen]
+        if documents:
+            view = dict(card["view"], sources=documents)
+            card = dict(card, view=view)
+            seen.update(origins)
+        if len(encode(card["view"]).encode()) > 6400:
+            continue
+        fresh.append(card)
+    return Context(plan.revision, plan.scope, plan.profile, tuple(fresh),
+                   encode(dict(events={current:stamp(live[current])})), plan.event, plan.recall, check)
+
+
+
+def stage(db, request, frame, draft):
+    """A model receipt is not a successful action. Do not learn from it yet."""
+    if not frame or not frame.source or not frame.current(db):
+        return
+    candidate = frame.candidate(draft)
+    context = dict(scope=frame.scope, revision=frame.revision, draft=candidate,
+                   recall=frame.recall, check=frame.check)
+    db.execute("INSERT OR IGNORE INTO agent_pending_insights(request,data,event) VALUES(?,?,?)",
+               (request, encode(context), frame.event))
+
+
+def pending(db, request):
+    if _present(db):
+        row = db.execute("SELECT data FROM agent_pending_insights WHERE request=?", (request,)).fetchone()
+        if row:
+            return json.loads(row[0])
+
+
+def _remember(db, key, scope, draft, now):
+    """Consume a suggestion once. A repeated insight in the same context reinforces one row."""
+    for entry in draft.get("used", ()):
+        db.execute("""UPDATE agent_insights SET uses=uses+1,last_used=max(last_used,?)
+                      WHERE id=? AND scope=?""", (now, entry, scope))
+    if "topic" not in draft or not _valid(db, draft["origins"]):
+        return
+    parents = draft["parents"]
+    if parents and len(parents) != db.execute("""SELECT count(*) FROM agent_insights WHERE scope=?
+        AND id IN (SELECT value FROM json_each(?))""", (scope, encode(parents))).fetchone()[0]:
+        return
+    topic, body = draft["topic"], draft["insight"]
+    origins = encode(draft["origins"])
+    same = db.execute("""SELECT id FROM agent_insights WHERE scope=? AND topic=? AND insight=?
+        AND origins=?""", (scope, topic, body, origins)).fetchone()
+    if same:
+        db.execute("UPDATE agent_insights SET last_used=max(last_used,?) WHERE id=?", (now,same[0]))
+        return
+    terms = draft.get("terms") or sorted(_terms(topic + " " + body))[:36]
+    work = draft["origins"].get("work", [])
+    if scope == "personal" and work and (prior := _work(db, work[0])):
+        # Index the subject of the episode as well as the agent's interpretation.
+        # Repeated generic instructions or boilerplate input should not tie
+        # every result into one long chain. Single-word topics are already
+        # discoverable when explicitly named in the lesson.
+        subject = _terms(_subject(prior[0]))
+        if len(subject) > 1:
+            terms = sorted(set(terms) | subject)[:64]
+    db.execute("""INSERT OR IGNORE INTO agent_insights
+        VALUES(?,?,?,?,?,?,?,?,?,0,?,?,?)""",
+        (key, scope, topic, body, draft["summary"], draft["importance"], now, now, 0,
+         origins, encode(parents), encode(terms)))
+
+
+def commit(db, request, now, *, accepted=True):
+    data = pending(db, request)
+    if data is None:
+        return
+    db.execute("DELETE FROM agent_pending_insights WHERE request=?", (request,))
+    cfg = settings(db)
+    if (accepted and cfg and cfg["revision"] == data["revision"]
+            and data["scope"] in ("personal", owner(db))):
+        _remember(db, digest(["reflection", request]), data["scope"], data["draft"], now)
+        compact(db, now)

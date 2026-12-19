@@ -13,6 +13,9 @@ import math
 import re
 import unicodedata
 
+from . import org_roster
+from .client_terms import _CONCEPTS, _RELATED, _terms, _words
+
 
 SECTORS = ("studio", "engineering", "developers", "marketing", "community")
 KINDS = ("note", "lesson", "core")
@@ -22,7 +25,7 @@ MAX_QUERY, MAX_TERMS, MAX_RESULTS, MAX_GROUPS = 2000, 32, 100, 128
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS org_notes (
  id INTEGER PRIMARY KEY,
- sector TEXT NOT NULL CHECK (sector IN ('studio','engineering','developers','marketing','community')),
+ sector TEXT NOT NULL CHECK(length(sector) BETWEEN 1 AND 60),
  member_id TEXT NOT NULL DEFAULT '',
  group_id TEXT NOT NULL DEFAULT '',
  kind TEXT NOT NULL CHECK (kind IN ('core','lesson','note')),
@@ -72,116 +75,6 @@ CREATE TABLE IF NOT EXISTS org_inherited_groups (
 """
 
 
-# Match multiword aliases before individual words in the same position.
-_CONCEPTS = {
-    "Syscoin": ("sys", "sys coin"),
-    "Syscoin Core": ("syscoind",),
-    "Bitcoin": ("btc",),
-    "Ethereum": ("eth",),
-    "merge mining": ("auxpow", "aux pow", "merged mining", "merge mined", "merged mined",
-                     "auxiliary proof of work", "mineria combinada", "mineria fusionada",
-                     "minado combinado", "mineria conjunta", "prueba de trabajo auxiliar"),
-    "mining": ("miner", "miners", "mineria", "minado", "mineros", "minero"),
-    "proof of work": ("pow", "prueba de trabajo"),
-    "ChainLocks": ("chainlock", "chain locks", "chain lock", "bloqueos de cadena", "bloqueo de cadena"),
-    "finality": ("finalization", "finalidad", "finalizacion", "irreversibilidad"),
-    "masternode": ("masternodes", "master node", "nodo maestro", "nodos maestros"),
-    "quorum": ("quorums", "llmq", "llmqs", "long living masternode quorum"),
-    "data availability": ("poda", "da", "proof of data availability", "disponibilidad de datos",
-                          "prueba de disponibilidad de datos"),
-    "zkSYS": ("zk sys",),
-    "NEVM": ("network enhanced virtual machine",),
-    "EVM": ("ethereum virtual machine", "maquina virtual de ethereum"),
-    "rollup": ("rollups", "roll up"),
-    "zero knowledge": ("zk", "zkp", "conocimiento cero"),
-    "settlement": ("settle", "liquidacion"),
-    "consensus": ("consenso",),
-    "protocol": ("protocols", "protocolo", "protocolos"),
-    "smart contract": ("smart contracts", "contrato inteligente", "contratos inteligentes"),
-    "UTXO": ("utxos", "unspent transaction output", "salida de transaccion no gastada"),
-    "sequencer": ("sequencing", "secuenciador", "secuenciadores"),
-    "bridge": ("bridges", "bridging", "puente", "puentes"),
-    "withdrawal": ("withdraw", "withdrawals", "retirar", "retiro", "retiros"),
-    "deposit": ("deposits", "depositar", "deposito", "depositos"),
-    "Pali": ("paliwallet",),
-    "wallet": ("wallets", "monedero", "monederos", "cartera", "carteras", "billetera", "billeteras"),
-    "recovery": ("recover", "restore", "restauracion", "recuperacion", "recuperar"),
-    "seed phrase": ("recovery phrase", "mnemonic", "frase semilla", "frase de recuperacion"),
-    "Blockbook": ("block book",),
-    "Tanenbaum": (),
-    "testnet": ("test net", "test network", "red de pruebas"),
-    "mainnet": ("main net", "red principal"),
-    "transaction": ("transactions", "tx", "txs", "transaccion", "transacciones"),
-    "fee": ("fees", "comision", "comisiones", "tarifa", "tarifas"),
-    "block": ("blocks", "bloque", "bloques"),
-    "node": ("nodes", "nodo", "nodos"),
-    "RPC": ("json rpc", "remote procedure call", "remote procedure calls", "llamada a procedimiento remoto"),
-    "security": ("seguridad",),
-    "documentation": ("docs", "documentacion"),
-    "release": ("releases", "lanzamiento", "lanzamientos", "versiones"),
-    "upgrade": ("upgrades", "update", "updates", "actualizacion", "actualizaciones"),
-    "developer": ("developers", "desarrollador", "desarrolladores"),
-    "engineering": ("ingenieria",),
-    "marketing": ("mercadotecnia", "mercadeo"),
-    "social media": ("social networks", "redes sociales"),
-    "audience": ("audiences", "audiencia", "audiencias"),
-    "community": ("comunidad", "comunidades", "communities"),
-    "campaign": ("campaigns", "campana", "campanas"),
-    "tutorial": ("tutorials", "guide", "guides", "guia", "guias", "tutoriales"),
-    "roadmap": ("hoja de ruta",),
-    "governance": ("gobernanza",),
-}
-_RELATED = {
-    "merge mining": ("proof of work", "mining"), "ChainLocks": ("finality",),
-    "Pali": ("wallet",), "Tanenbaum": ("testnet",), "zkSYS": ("rollup",),
-    "seed phrase": ("recovery",), "NEVM": ("EVM",),
-}
-_STOP = set("""
-    a an and are as at be by can could do does for from has have how i in is it me of on or our
-    please show tell that the their this to us was we what when where which who why will with you
-    al como con cual cuales cuando de del donde el en es esta estas esto la las lo los me o para
-    por que se sobre son su sus un una y http https www com org
-""".split())
-
-
-def _words(text):
-    normalized = unicodedata.normalize("NFKD", text.casefold())
-    return re.findall(r"[^\W_]+", "".join(c for c in normalized if not unicodedata.combining(c)))
-
-
-_ALIASES = {tuple(_words(alias)): concept for concept, aliases in _CONCEPTS.items()
-            for alias in (concept, *aliases)}
-_LONGEST = max(map(len, _ALIASES))
-
-
-def _terms(text, *, index=False, subphrases=False):
-    words = _words(text)
-    i = 0
-    while i < len(words):
-        for length in range(min(_LONGEST, len(words)-i), 0, -1):
-            phrase = tuple(words[i:i+length])
-            if phrase in _ALIASES:
-                yield _ALIASES[phrase]
-                if index and length > 1:
-                    for word in phrase:
-                        if word not in _STOP:
-                            yield _ALIASES.get((word,), word)
-                    # Personal recall also indexes shorter concepts occurring
-                    # contiguously in this alias, in any supported language.
-                    if subphrases:
-                        for size in range(2, length):
-                            for start in range(length-size+1):
-                                if term := _ALIASES.get(phrase[start:start+size]):
-                                    yield term
-                i += length
-                break
-        else:
-            word = words[i]
-            if word not in _STOP and len(word) <= 64:
-                yield word
-            i += 1
-
-
 _LOCATION = {12:"title", 8:"body", 4:"source", 2:"related concept"}
 
 
@@ -218,8 +111,8 @@ def _field(value, label, maximum, *, optional=False):
     return value.strip()
 
 
-def _content(sector, member_id, group_id, kind, title, body, source, shared):
-    if sector not in SECTORS or kind not in KINDS:
+def _content(sector, member_id, group_id, kind, title, body, source, shared, *, db=None):
+    if not org_roster.known_department(db, sector) or kind not in KINDS:
         raise ValueError("Choose an existing sector and memory kind.")
     member_id, group_id = _identity(member_id), _identity(group_id)
     if type(shared) is not bool or bool(member_id) + bool(group_id) + shared > 1:
@@ -263,7 +156,7 @@ def _insert(db, content, now):
 def remember(db, *, sector, member_id="", group_id="", kind, title, body, source, now, shared=False):
     """Return a stable integer ID. A retry cannot reactivate retired material."""
     now = _time(now)
-    content = _content(sector, member_id, group_id, kind, title, body, source, shared)
+    content = _content(sector, member_id, group_id, kind, title, body, source, shared, db=db)
     with _write(db):
         return _insert(db, content, now)
 
@@ -324,7 +217,7 @@ def supersede_batch(db, changes, *, now):
     with _write(db):
         for note_id,(title,body,source) in changes.items():
             sector, member, group, kind, shared, created, withdrawn, successor, old = _existing(db, note_id)
-            content = _content(sector, member, group, kind, title, body, source, bool(shared))
+            content = _content(sector, member, group, kind, title, body, source, bool(shared), db=db)
             if successor and _existing(db, successor)[-1] == content[-1]:
                 replaced[note_id] = successor
                 continue
@@ -360,7 +253,7 @@ def withdraw(db, note_id, *, now):
         return True
 
 
-def _scope(sector, member_id, group_ids, member_only, only_scope):
+def _scope(sector, member_id, group_ids, member_only, only_scope, *, db=None):
     member = _identity(member_id)
     if not isinstance(group_ids, (list, tuple, set, frozenset)) or len(group_ids)>MAX_GROUPS:
         raise ValueError("Supply a bounded list of manager IDs.")
@@ -375,9 +268,10 @@ def _scope(sector, member_id, group_ids, member_only, only_scope):
         only_scope = "personal"
     if sector is None and not (member or groups or only_scope):
         return "1", ()
-    if only_scope == "shared" and (sector is None or sector in SECTORS):
+    known = org_roster.known_department(db, sector)
+    if only_scope == "shared" and (sector is None or known):
         return "n.shared=1", ()
-    if sector not in SECTORS:
+    if not known:
         raise ValueError("Specify the member's sector.")
     if only_scope in ("lessons", "conversation"):
         # A member can draw on their own lessons. Raw transcripts and work logs
@@ -433,7 +327,7 @@ def visible(db, keys, *, sector, member_id, group_ids):
     """Recheck saved references against the current reporting line and current versions."""
     if not keys:
         return True
-    scope, args = _scope(sector, member_id, group_ids, False, "")
+    scope, args = _scope(sector, member_id, group_ids, False, "", db=db)
     found = db.execute(f"""SELECT count(*) FROM org_notes n WHERE {scope}
         AND n.withdrawn_at IS NULL AND n.superseded_by IS NULL
         AND n.id IN (SELECT value FROM json_each(?))""", (*args,json.dumps(sorted(keys)))).fetchone()[0]
@@ -449,7 +343,7 @@ def search(db, query, *, sector=None, member_id=None, group_ids=(), member_only=
     break ties by newest revision. Blend the strongest visible semantic matches
     with the broad lexical shortlist before applying the caller's limit.
     """
-    scope, args = _scope(sector, member_id, group_ids, member_only, only_scope)
+    scope, args = _scope(sector, member_id, group_ids, member_only, only_scope, db=db)
     if kind is not None:
         if kind not in KINDS:
             raise ValueError("Choose a memory kind.")

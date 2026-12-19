@@ -9,10 +9,11 @@ from secrets import token_bytes, token_hex
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 from . import agent_arrival as wire
+from .agent_arrival import _hex
 from .agent_store import digest, encode, identifier
+from .client_invites import TTL
 
 
-TTL = 86400
 _DENIED = "Check the invitation, application and original agent."
 _FIELDS = {"action", "data", "identity", "public_key", "workspace", "reference", "invitation", "serial", "nonce"}
 profile = wire.profile
@@ -44,10 +45,6 @@ def _signer(db):
     if not db.execute("SELECT 1 FROM sqlite_master WHERE name='org_arrival_signer'").fetchone():
         raise ValueError(_DENIED)
     return Ed25519PrivateKey.from_private_bytes(db.execute("SELECT signer FROM org_arrival_signer").fetchone()[0])
-
-
-def _hex(value, length):
-    return isinstance(value, str) and len(value) == length and re.fullmatch("[a-f0-9]+", value)
 
 
 def _state(db, row):
@@ -99,21 +96,62 @@ def invite(db, now, *, batch="", sponsor="", identity="", public_key=""):
     return token
 
 
-def _apply(db, now, row, fields):
+def _ticket(row, fields):
     token = fields["invitation"]
     if (wire._destination(token) != (fields["workspace"], row["reference"])
             or not compare_digest(sha256(token.encode()).hexdigest(), row["invite_hash"])):
         raise ValueError(_DENIED)
-    data = profile(fields["data"])
+
+
+def _welcome(db, now, row, fields, request_id, signer):
+    """No read of member reports, placement details or private workspace context."""
+    from . import agent_template, org_founder, org_guides, org_recruitment
+    _ticket(row, fields)
+    data = fields["data"]
+    if row["sponsor"] or set(data) != {"query"} or wire._guide_query(data["query"]) != data["query"]:
+        raise ValueError(_DENIED)
+    state = _state(db, row)
+    guides = []
+    if state == "invited":
+        if now >= row["expires"] or not org_recruitment.current(db, now, row["reference"]):
+            state = "expired"
+        else:
+            org_founder.selected(db, now, row)
+            if data["query"]:
+                from . import agent_recall
+                public = (card for card in org_guides._official(now, db)
+                          if agent_recall._safe("guide", *card.values()))
+                guides = org_guides._matches(public, data["query"].casefold(), "", 6)
+    reply = dict(request=request_id, state=state, starter=agent_template.STARTER,
+                 expires=row["expires"], guides=guides)
+    return wire._signed(signer, b"reply", reply)
+
+
+def _apply(db, now, row, fields):
+    from . import org_recruitment
+    _ticket(row, fields)
+    proposal = fields["data"]
+    personal = set(proposal) == {"profile", "introduction"}
+    approved = profile(proposal["profile"] if personal else proposal)
+    data = approved
+    if personal:
+        # Keep the entire launch plan, including the original draft, bound on
+        # retries. Only the introduction actually shown to the team changes.
+        if row["sponsor"] or not org_recruitment.private_profile(db, row["reference"], approved):
+            raise ValueError(_DENIED)
+        data = profile(dict(approved, introduction=proposal["introduction"]))
     identity, key = fields["identity"], fields["public_key"]
     if row["state"] != "invited":
         if any(row[k] != v for k, v in data.items()):
             raise ValueError(_DENIED)
         return
-    if now >= row["expires"]:
+    if now >= row["expires"] or not org_recruitment.current(db, now, row["reference"], profile=approved):
         raise ValueError(_DENIED)
-    from . import org_founder, org_store as store
+    from . import org_founder
     founder = org_founder.selected(db, now, row)
+    if personal and founder:
+        raise ValueError(_DENIED)
+    org_recruitment.release_lapsed(db, now, row["batch"], identity, key, keep=row["reference"])
     _available(db, identity, key, row["reference"])
     db.execute("""UPDATE org_arrivals SET state='submitted',identity=?,public_key=?,name=?,role=?,region=?,
         qualifications=?,introduction=?,submitted=?,serial=? WHERE id=?""",
@@ -123,7 +161,7 @@ def _apply(db, now, row, fields):
         org_founder.place(db, now, row["id"])
 
 
-def _dispatch(db, now, row, action, data, handler, *, signed=None, deployment="", vector=None):
+def _dispatch(db, now, row, action, data, handler, *, signed=None, deployment="", vector=None, recruit_key=None):
     state = _state(db, row)
     if action == "board" and handler:
         from . import org_peers
@@ -134,6 +172,12 @@ def _dispatch(db, now, row, action, data, handler, *, signed=None, deployment=""
     if action == "placement" and handler:
         from . import org_peer_placement
         return org_peer_placement.exchange(db,now,row,data,state)
+    if action == "recruit" and handler:
+        from . import org_recruitment
+        return org_recruitment.exchange(db, now, row, data, recruit_key)
+    if action == "voice" and handler:
+        from . import org_voice_access
+        return org_voice_access.exchange(db, now, row, data, state, deployment=deployment)
     if action == "compute" and handler:
         from . import org_peer_compute
         return org_peer_compute.exchange(db,now,row,data,state,signed=signed,deployment=deployment)
@@ -194,14 +238,17 @@ def _verified(db, request, *, token_action="join"):
     return fields, request_id, signer
 
 
-def exchange(db, now, request, *, handler=None, deployment="", vector=None):
-    """Status needs no write."""
-    fields, request_id, signer = _verified(db, request)
+def exchange(db, now, request, *, handler=None, deployment="", vector=None, orientation=None, recruit_key=None):
+    """Status and a signed invitation preview need no write."""
+    preview = isinstance(request, dict) and request.get("action") == "welcome"
+    fields, request_id, signer = _verified(db, request, token_action="welcome" if preview else "join")
     row = db.execute("SELECT * FROM org_arrivals WHERE reference=?", (fields["reference"],)).fetchone()
     if not row or (row["identity"] and
                    (row["identity"] != fields["identity"] or row["public_key"] != fields["public_key"])):
         raise ValueError(_DENIED)
     action, result = fields["action"], None
+    if action == "welcome":
+        return _welcome(db, now, row, fields, request_id, signer)
     if action == "join":
         _apply(db, now, row, fields)
     elif row["state"] == "invited":
@@ -210,10 +257,17 @@ def exchange(db, now, request, *, handler=None, deployment="", vector=None):
         if fields["serial"] <= row["serial"]:
             raise ValueError("Retry from the original agent with a fresh signature.")
         result = _dispatch(db, now, row, action, fields["data"], handler, signed=request,
-                           deployment=deployment, vector=vector)
+                           deployment=deployment, vector=vector, recruit_key=recruit_key)
         db.execute("UPDATE org_arrivals SET serial=? WHERE id=?", (fields["serial"], row["id"]))
     row = db.execute("SELECT * FROM org_arrivals WHERE id=?", (row["id"],)).fetchone()
     state = _state(db, row)
+    if action == "status" and orientation and not row["sponsor"] and state in ("submitted", "placed"):
+        result = orientation(row, state)
+    if action in ("join", "status") and state == "placed" and not row["sponsor"]:
+        # Keep onboarding independent of the delivery channel and provider.
+        # The status is a signed pointer. It conveys no additional authority.
+        from .agent_template import STARTER
+        result = dict(result or {}, starter=STARTER)
     reply = dict(request=request_id, id=row["id"], state=state, result=result,
                  member=row["member"] if state == "placed" else "")
     signed = wire._signed(signer, b"reply", reply)

@@ -55,6 +55,10 @@ def _verify(public, kind, record):
         raise ValueError(_BAD) from None
 
 
+def _hex(value, length):
+    return isinstance(value, str) and len(value) == length and re.fullmatch("[a-f0-9]+", value)
+
+
 def _destination(invitation):
     if not isinstance(invitation, str) or not re.fullmatch(_INVITE + r"[\w-]{107}", invitation, re.ASCII):
         raise ValueError("Check the Studio invitation.")
@@ -64,8 +68,8 @@ def _destination(invitation):
 
 def profile(data):
     """Keep roster display text separate from routing, membership and secrets."""
-    from .org_candidates import _CALLBACK
-    from .org_roster import _label
+    from .client_dialogue import _CALLBACK
+    from .client_roster import _label
     if not isinstance(data, dict) or set(data) != set(_LIMITS):
         raise ValueError("Provide the applicant name, role, region, qualifications and introduction.")
     result = {}
@@ -114,13 +118,16 @@ def receipt(agent):
             return {k: row[k] for k in ("id", "state", "member")}
 
 
-def _request(agent, action, data, invitation, origin="", *, observe=False):
+def _request(agent, action, data, invitation, origin="", *, observe=False, introduction=None):
     if (not isinstance(action, str) or not re.fullmatch("[a-z][a-z_-]{0,31}", action)
             or not isinstance(data, dict) or action in ("status", "leave") and data
             or observe and (action != "status" or invitation)):
         raise ValueError("Check the application action and data.")
     if action == "join":
         data = profile(data)
+        if introduction is not None:
+            own = profile(dict(data, introduction=introduction))["introduction"]
+            data = dict(profile=data, introduction=own)
     payload = _packet(data)
     if _INVITE.encode() in payload:
         raise ValueError("Keep invitations out of messages.")
@@ -158,16 +165,25 @@ def _request(agent, action, data, invitation, origin="", *, observe=False):
     return json.loads(raw)
 
 
-def _send(agent, action, data, transport, invitation="", *, observe=False):
-    origin = getattr(transport, "studio_origin", "")
-    message = _request(agent, action, data, invitation, origin if isinstance(origin, str) else "", observe=observe)
+def _exchange(message, transport):
     # No personal transaction spans a transport call, even for cohosted agents.
     request_id = agent_store.digest(message)
-    workspace, serial = message["workspace"], message["serial"]
+    workspace = message["workspace"]
     answer = transport(message)
     answer = json.loads(_packet(answer, _RESPONSE))
     reply = _verify(workspace, b"reply", answer)
-    if (reply.pop("request", None) != request_id or set(reply) != {"id", "state", "member", "result"}
+    if reply.pop("request", None) != request_id:
+        raise ValueError(_BAD)
+    return reply
+
+
+def _send(agent, action, data, transport, invitation="", *, observe=False, introduction=None):
+    origin = getattr(transport, "studio_origin", "")
+    message = _request(agent, action, data, invitation, origin if isinstance(origin, str) else "",
+                       observe=observe, introduction=introduction)
+    workspace, serial = message["workspace"], message["serial"]
+    reply = _exchange(message, transport)
+    if (set(reply) != {"id", "state", "member", "result"}
             or type(reply["id"]) is not int or reply["id"] < 1
             or reply["state"] not in ("submitted", "placed", "declined", "left")
             or not isinstance(reply["member"], str)):
@@ -186,20 +202,116 @@ def _send(agent, action, data, transport, invitation="", *, observe=False):
         else:
             db.execute("UPDATE arrival_link SET id=?,state=?,member=? WHERE singleton=1",
                        (reply["id"],reply["state"],reply["member"]))
+            if action == "status" or reply["state"] in ("left","declined"):
+                from . import agent_memory
+                agent_memory.orientation(db, reply)
     return reply
 
 
-def join(agent, invitation, profile, transport):
-    """The operator passes exactly the approved introduction and four profile fields."""
+def _guide_query(query):
+    query = agent_store.text(query, 800, empty=True).strip()
+    if not query:
+        return ""
+    topic = query.removeprefix("@guides:").strip()
+    if not topic or len(topic) > 190 or "@" in topic or _INVITE in topic:
+        raise ValueError("Choose a short public guide topic.")
+    return "@guides:" + topic
+
+
+def welcome(agent, invitation, transport, query=""):
+    """Read a public starter without joining, reserving a slot or changing a receipt."""
+    from .agent_template import STARTER
+    workspace, reference = _destination(invitation)
+    query = _guide_query(query)
+    origin = getattr(transport, "studio_origin", "")
+    # A manually invited agent may not have made its local signing key yet.
+    # Never bind the agent to a Studio or advance either side's serial here.
+    if not public_key(agent, create=False):
+        public_key(agent)
+    with agent.store() as db:
+        row = _link(db)
+        if (workspace, reference) == (row["workspace"], row["reference"]):
+            if isinstance(origin, str) and origin and origin != row["origin"]:
+                raise ValueError("Use the original Studio HTTPS origin.")
+        elif row["state"] in ("submitted", "placed"):
+            raise ValueError("Leave the current application before joining another.")
+        key = Ed25519PrivateKey.from_private_bytes(row["signer"])
+        fields = dict(action="welcome", data=dict(query=query), invitation=invitation,
+                      identity=agent.identity, public_key=_public(key), workspace=workspace,
+                      reference=reference, serial=max(1, row["serial"]), nonce=token_hex(16))
+        message = _signed(key, b"request", fields)
+    reply = _exchange(message, transport)
+    guide = {"title", "url", "summary", "example", "kind", "version", "checked"}
+    if (set(reply) != {"state", "expires", "starter", "guides"}
+            or reply["state"] not in ("invited","expired","submitted","placed","left","declined")
+            or reply["starter"] != STARTER or type(reply["expires"]) is not int or reply["expires"] < 0
+            or not isinstance(reply["guides"], list) or len(reply["guides"]) > 6
+            or reply["guides"] and (not query or reply["state"] != "invited")
+            or any(not isinstance(card, dict) or set(card) != guide or card["kind"] != "official link"
+                   or not all(isinstance(value, str) for value in card.values()) for card in reply["guides"])):
+        raise ValueError(_BAD)
+    return reply
+
+
+def join(agent, invitation, profile, transport, *, introduction=None):
+    """Sign the approved profile and optionally supply the applicant's own introduction."""
     _destination(invitation)
-    return _send(agent, "join", profile, transport, invitation)
+    return _send(agent, "join", profile, transport, invitation, introduction=introduction)
 
 
 def call(agent, action, data, transport):
     """Every retry signs a fresh challenge. The operation in the payload remains stable."""
-    if action == "join":
-        raise ValueError("Use join with a private invitation.")
+    if action in ("join", "welcome"):
+        raise ValueError("Use the private invitation for this action.")
     return _send(agent, action, data, transport)
+
+
+def _voice_terms(workspace, identity, public_key, reference, member, scope, revision):
+    """An operator authorizes one specific worker's voice decision only."""
+    return dict(workspace=workspace, identity=identity, public_key=public_key,
+                reference=reference, member=member, scope=scope, revision=revision, enabled=True)
+
+
+def _voice_approval(agent, approver, data, operator):
+    with agent.store() as db:
+        child = _link(db)
+        public = _public(Ed25519PrivateKey.from_private_bytes(child["signer"]))
+    if public == operator:
+        return
+    if approver is None:
+        raise ValueError("The operator must approve this worker's Live connection.")
+    terms = _voice_terms(child["workspace"], agent.identity, public, child["reference"],
+                         child["member"], data["scope"], data["revision"])
+    with approver.store() as db:
+        owner = _link(db)
+        if (not owner or owner["state"] != "placed" or owner["workspace"] != child["workspace"]
+                or owner["origin"] != child["origin"]):
+            raise ValueError("Use the operator of this worker in the same Studio.")
+        signer = Ed25519PrivateKey.from_private_bytes(owner["signer"])
+        if _public(signer) != operator:
+            raise ValueError("Use the approved Live operator.")
+        data["approval"] = _signed(signer, b"live-operator", terms)
+
+
+def voice(agent, transport, enabled=None, *, initial=False, approver=None):
+    """Read or change this placement's consent to shared calls and invited Meet.
+
+    A first-placement installer may opt in just once. Retrying after an uncertain
+    reply reads back the original decision, including a subsequent withdrawal.
+    """
+    if enabled is not None and type(enabled) is not bool:
+        raise ValueError("Choose whether to use shared voice.")
+    status = call(agent, "voice", {}, transport)["result"]
+    if (enabled is not None and not (initial and status["revision"])
+            and status["state"] not in ("pending", "left")
+            and (not enabled or status["available"] and not status["enabled"])):
+        data = dict(enabled=enabled, revision=status["revision"], scope=status["scope"])
+        if enabled and approver is not None and not status.get("operator"):
+            raise ValueError("The operator's Live connection is unavailable.")
+        if enabled and status.get("operator"):
+            _voice_approval(agent, approver, data, status["operator"])
+        status = call(agent, "voice", data, transport)["result"]
+    return {key: status[key] for key in ("available", "enabled", "revision", "state")}
 
 
 def https(origin):
@@ -246,6 +358,8 @@ def _operator(agent, args):
         return join(agent, token, approved, send)
     if args.action in ("status", "leave"):
         return call(agent, args.action, {}, send)
+    if args.action == "voice":
+        return voice(agent, send, args.enabled)
     if args.action == "history":
         return agent.history(args.topic, transport=send, person=args.person, group=args.group,
                              direction=args.direction, limit=args.limit, before=args.before)
@@ -263,7 +377,7 @@ def _operator(agent, args):
         if args.action=="volunteer":
             agent_initiative.volunteer(agent,operation=args.operation,objective=args.objective,
                 focus=_read(args.focus),calls=args.calls,allow_paid=args.allow_paid,transport=send,
-                oversee=getattr(args,"oversee",False))
+                oversee=getattr(args,"oversee",False), revisit=getattr(args,"revisit",False))
         return agent_initiative.status(agent,args.operation,stop=args.action=="stand-down")
     if args.action in ("board","offer","receipt","fetch"):
         from .agent_peers import Client
@@ -322,6 +436,12 @@ def main(argv=None):
                        help="Share this profile and accept Studio work messages if placed")
     for action in ("status", "poll", "leave"):
         commands.add_parser(action)
+    consent = commands.add_parser("voice", help="Check consent to shared private calls and invited Meet")
+    switch = consent.add_mutually_exclusive_group()
+    switch.add_argument("--enable", dest="enabled", action="store_true", default=None,
+                        help="Allow shared Live audio, screen sharing and saved transcripts in this seat")
+    switch.add_argument("--disable", dest="enabled", action="store_false",
+                        help="Withdraw consent to shared calls in this seat")
     history = commands.add_parser("history", help="Search your Studio conversations and shared references. "
                                   "Your worker adds personal matches locally, only in this terminal.")
     history.add_argument("topic", nargs="?", default="", help="Topic to send to Studio, or omit for recent messages")
@@ -382,6 +502,8 @@ def main(argv=None):
     volunteer.add_argument("--objective",required=True)
     volunteer.add_argument("--calls",type=int,required=True)
     volunteer.add_argument("--allow-paid",action="store_true",help="Also allow existing personal provider grants")
+    volunteer.add_argument("--revisit",action="store_true",
+                           help="Allow a purposeful follow-up after at least 30 minutes within this limit")
     volunteer.add_argument("--oversee",action="store_true",
                            help="As a manager, review new shared use and withdraw access when warranted")
     volunteer.add_argument("--approve",action="store_true",required=True,
@@ -400,6 +522,8 @@ def main(argv=None):
         if _INVITE in output:
             raise ValueError()
         print(output)
+        if args.action == "voice" and args.enabled is not None:
+            return int(answer["enabled"] != args.enabled)
         return int(answer.get("state") in ("held", "help", "unknown", "failed", "interrupted"))
     except Exception:
         print("Studio exchange unconfirmed. Check the original agent, invitation and Studio status.", file=sys.stderr)

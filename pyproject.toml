@@ -11,6 +11,7 @@ dependencies = []
 
 [project.optional-dependencies]
 tools = ["wasmtime==51.0.0"]
+managed = ["openai[realtime]==3.72.0"]
 bridge = ["asyncssh==2.24.2"]
 cloud = ["cryptography==51.0.1", "psycopg[binary]==3.3.10", "psycopg-pool==3.3.4"]
 

@@ -1,6 +1,9 @@
 """Bounded views of the same optional actions for hosted and personal workers."""
 
 
+REVIEW_REASONS = ("Outside the shared objective", "Excessive use", "Repeated failed checks", "Capacity pressure")
+
+
 GUIDE = """
 A task step is optional. Check your commitments first. A new post doesn't require you to act.
 Use only a listed step for that opportunity and one listed recipient

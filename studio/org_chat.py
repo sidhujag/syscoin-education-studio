@@ -4,6 +4,7 @@ import json
 import re
 
 from . import org_store as store
+from .client_dialogue import MEMBER_ID as ID
 
 
 SCHEMA = """
@@ -31,7 +32,6 @@ CREATE TABLE IF NOT EXISTS org_chat_seen(thread TEXT PRIMARY KEY, through INTEGE
 CREATE TABLE IF NOT EXISTS org_chat_origin(first_new INTEGER PRIMARY KEY);
 """
 PAGE = 40
-ID = re.compile(r"[a-z0-9_-]{1,100}")
 
 
 QUESTION = """
@@ -332,8 +332,10 @@ def seen(db, data):
 
 
 def _held(db, now, ids):
-    from . import org_lineage, org_coordination
-    return org_lineage.Inputs().filter(db,now,"event",ids) if org_coordination.integrated(db) else set()
+    from . import org_lineage, org_coordination, org_voice_followup
+    ids = tuple(ids)
+    held = org_lineage.Inputs().filter(db,now,"event",ids) if org_coordination.integrated(db) else set()
+    return held | org_voice_followup.hidden(db, now, ids)
 
 
 def index(db, now, *, kind="", page=1):
@@ -413,12 +415,19 @@ def replay_filter(db):
     Match the recorded event, never a message's wording or title.
     """
     tables={r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE name IN "
-                                     "('org_service_requests','org_private_exchanges')")}
+                                     "('org_service_requests','org_private_exchanges','org_voice_followups')")}
     extra=""
     if "org_service_requests" in tables:
         extra+=" AND e.id NOT IN (SELECT report FROM org_service_requests WHERE report IS NOT NULL)"
     if "org_private_exchanges" in tables:
         extra+=" AND e.id NOT IN (SELECT event FROM org_private_exchanges)"
+    if "org_voice_followups" in tables:
+        # A voice request can span several fragments. Losing any one of
+        # them retires both the copied question and its actual answers.
+        extra+=""" AND NOT EXISTS (SELECT 1 FROM org_voice_followups f
+            JOIN org_notes n ON n.id=f.note WHERE f.message IN (
+                SELECT e.id UNION ALL SELECT message FROM org_chat_answers WHERE report=e.id)
+            AND (n.withdrawn_at IS NOT NULL OR n.superseded_by IS NOT NULL))"""
     return extra
 
 
@@ -478,6 +487,8 @@ def history(db, now, thread, before=None, *, owner=False):
             else:
                 item["subject"]=item["title"]
     if parts[0]=="dm":
+        from . import org_voice_followup
+        org_voice_followup.annotate(db, items)
         # A decision may itself be the DM answer. Keep the actionable question
         # intact and display any linked delivery failure on that same bubble.
         decisions={i["id"]:i for i in items if i["kind"] in ("owner","delegate")

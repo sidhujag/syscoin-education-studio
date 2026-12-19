@@ -1,0 +1,289 @@
+"""Use an operator's Live connection without accepting a provider key.
+
+Only an operator-configured host can be called. Its SSH key runs one fixed
+command, with no shell, port forwards or login session. The operator challenges
+each opening and authenticates the workspace, ticket and exact first packet
+before any account is selected. A reconnect never starts another session.
+"""
+import asyncio
+from contextlib import asynccontextmanager
+from dataclasses import dataclass, field
+from functools import lru_cache
+import json
+import os
+import re
+import time
+from types import SimpleNamespace
+
+from . import agent_arrival as wire, cloud_ssh, org_arrivals, org_peer_access, org_store, org_voice_access
+from .agent_store import digest
+from .client_live import LABEL, MAX_FRAME, RECALL, _UNAVAILABLE, _decode, _encode
+
+COMMAND = "studio-live"
+
+
+@dataclass(frozen=True, repr=False)
+class Binding:
+    service: object = field(compare=False)
+    ticket: str
+    actor: str
+    channel: str
+    route: str
+    pin: tuple
+    address: str | None = None
+
+
+@lru_cache(maxsize=1)
+def _settings(raw):
+    """Validate explicit settings, without DNS, account access or network calls."""
+    try:
+        if not raw or len(raw) > 20000:
+            raise ValueError()
+        config = json.loads(raw)
+        if (not isinstance(config,dict) or set(config) != {"host","username","host_key","private","operator"}
+                or not all(isinstance(v,str) for v in config.values())
+                or not re.fullmatch(r"[a-f0-9]{64}",config["operator"])):
+            raise ValueError()
+        host = cloud_ssh.address(config["host"])
+        user = config["username"]
+        cloud_ssh.validate_options(user,"",False)
+        ssh = cloud_ssh._library()
+        pin = ssh.import_public_key(config["host_key"])
+        key = ssh.import_private_key(config["private"])
+        if key.get_algorithm() != "ssh-ed25519" or pin.get_algorithm() not in cloud_ssh._ALGORITHMS:
+            raise ValueError()
+        return (config["operator"], digest([config["operator"],host,user,pin.get_fingerprint(),
+                                            key.get_fingerprint()]), host, user, pin, key)
+    except Exception:
+        raise ValueError(_UNAVAILABLE) from None
+
+
+def operator():
+    config = os.getenv("STUDIO_LIVE_OPERATOR")
+    return _settings(config)[0] if config else ""
+
+
+def route():
+    config = os.getenv("STUDIO_LIVE_OPERATOR")
+    try:
+        return _settings(config)[1] if config else ""
+    except ValueError:
+        # Malformed operator settings can never select a vault fallback.
+        return "unavailable"
+
+
+def available(db, applicant, service):
+    return bool(route() not in ("","unavailable") and applicant and not applicant["sponsor"]
+                and applicant["state"] == "placed" and applicant["public_key"] and applicant["identity"])
+
+
+def binding(db, call, who, service, *, address=None):
+    pin = org_voice_access.pinned(db,call)
+    if not pin or not org_voice_access.current(db,call,service.config.deployment):
+        raise org_store.Conflict(_UNAVAILABLE)
+    applicant = db.execute("SELECT * FROM org_arrivals WHERE id=? AND member=?", (pin[0],who["id"])).fetchone()
+    if not available(db,applicant,service):
+        raise org_store.Conflict(_UNAVAILABLE)
+    return Binding(service,call["ticket"],who["id"],call["channel"],route(),pin,address)
+
+
+def receipt(db, applicant, ticket):
+    """An original signer can settle usage, never obtain history or resume a call."""
+    if (not isinstance(ticket,str) or not re.fullmatch(r"[a-zA-Z0-9_-]{20,96}",ticket)
+            or not org_peer_access.installed(db,"org_operator_voice_calls")):
+        raise ValueError(_UNAVAILABLE)
+    row = db.execute("""SELECT status,remote,live_seconds,usage_final,expires,channel
+        FROM org_calls c JOIN org_voice_call_grants g ON c.id=g.call
+        JOIN org_operator_voice_calls o ON o.call=g.call
+        WHERE ticket=? AND g.applicant=?""", (ticket, applicant["id"])).fetchone()
+    if row is None:
+        raise ValueError(_UNAVAILABLE)
+    status, remote, seconds, terminal, expires, channel = row
+    opened = status in ("opening","live") and int(time.time()) < expires
+    known = bool(remote and remote != "pending")
+    final = (known and seconds is not None and
+             (bool(terminal) if channel == "Meet" else status == "ended"))
+    return dict(state="open" if opened else "ended" if known else "unknown",
+                seconds=seconds,final=bool(final))
+
+
+def _witness(db, now, actor, ids):
+    """Attest only to current, exact owner sources for the member on this call."""
+    from . import agent_memory, org_agent_history, org_spoken
+    if (not isinstance(ids, list) or not 1 <= len(ids) <= 7 or
+            not all(type(k) is int and 0 < k < 2**63 for k in ids) or len(set(ids)) != len(ids)
+            or db.execute("""SELECT 1 FROM org_turns WHERE member_id=? AND deadline>?
+               AND status IN ('preparing','working')""", (actor,now)).fetchone()):
+        raise ValueError(_UNAVAILABLE)
+    page = org_agent_history.page(db,now,actor,"",direct_only=True,direction="received",limit=1)
+    latest, = page["items"]
+    event = latest["id"]
+    # A quoted owner reply has a rendered prefix in Live. Rebuild it from
+    # the same DM and require it to still be the latest typed owner line.
+    originals = []
+    org_spoken.history(db,actor,now,origins=originals)
+    typed = [(msg["id"],body) for msg,body in originals if msg["member_id"]=="owner"]
+    if not typed or typed[-1][0] != event:
+        raise ValueError(_UNAVAILABLE)
+    items = org_agent_history.anchors(db,now,actor,event,ids)
+    checks = {str(item["id"]):agent_memory.stamp(item) for item in items
+              if item["thread"]=="dm:"+actor and item["sender"]=="owner"}
+    return dict(ids=ids,topic=digest(typed[-1][1]),events=checks)
+
+
+def _signed(identity, nonce, packet, *, recall=None):
+    """Recheck the original call after the SSH handshake, just before sending."""
+    from . import cloud_voice, cloud_calendar, org_attendance
+    service = identity.service
+    revision = service.vault.metadata()["revision"]
+    with org_store.database(service.swarm.db_path) as db:
+        now = int(time.time())
+        call, who = cloud_voice.current(db,service,identity.ticket,now,revision=revision,status="opening")
+        if (call["remote"] != "pending" or binding(db,call,who,service,address=identity.address) != identity
+                or (call["channel"] == "Meet") != (packet["type"] == "session.start")):
+            raise org_store.Conflict(_UNAVAILABLE)
+        if call["room"]:
+            org_attendance.check(db,identity.ticket,now)
+            cloud_calendar.verify(db,who["id"],identity.address,config=service.config)
+        applicant = db.execute("SELECT * FROM org_arrivals WHERE id=?", (identity.pin[0],)).fetchone()
+        signer = org_arrivals._signer(db)
+        record = dict(workspace=wire._public(signer),reference=applicant["reference"],
+                      identity=applicant["identity"],public_key=applicant["public_key"],
+                      member=identity.actor,ticket=identity.ticket,channel=identity.channel,
+                      expires=call["expires"], nonce=nonce,content=digest(packet))
+        if recall is not None:
+            if identity.channel!="Studio call" or set(recall)!={"type","ids"} or recall["type"]!="recall":
+                raise ValueError(_UNAVAILABLE)
+            check = _witness(db,now,identity.actor,recall["ids"])
+            return wire._signed(signer, RECALL, dict(binding=digest(record),**check))
+        return wire._signed(signer, LABEL,record)
+
+
+class Refused(RuntimeError):
+    """A known refusal, never raised for an ambiguous send."""
+
+
+@asynccontextmanager
+async def connection(expected_route):
+    """Pin the operator host before invoking either fixed command."""
+    _, tag, host, user, pin, key = _settings(os.getenv("STUDIO_LIVE_OPERATOR",""))
+    if tag != expected_route:
+        raise Refused(_UNAVAILABLE)
+    engine = cloud_ssh._library()
+    async with engine.connect(host,cloud_ssh.PORT,username=user,known_hosts=([pin],[],[]),
+            config=None,client_keys=[key],agent_path=None,agent_forwarding=False,password_auth=False,
+            kbdint_auth=False,preferred_auth="publickey",gss_kex=False,gss_auth=False,
+            login_timeout=6,connect_timeout=5,encoding=None,keepalive_interval=10,
+            keepalive_count_max=3) as conn:
+        yield conn
+
+
+@asynccontextmanager
+async def _channel(identity):
+    async with connection(identity.route) as conn:
+        engine = cloud_ssh._library()
+        async with conn.create_process(COMMAND,request_pty=False,stderr=engine.DEVNULL) as proc:
+            async def receive():
+                return _decode(await proc.stdout.readuntil(b"\n", max_separator_len=1))
+            async def send(packet):
+                proc.stdin.write(_encode(packet))
+                await proc.stdin.drain()
+            yield receive,send
+
+
+def _event(data):
+    # Match the SDK shape. Responses events keep the original nested dict.
+    return SimpleNamespace(**{key:(SimpleNamespace(**value) if key in ("usage","error","session")
+                                    and isinstance(value,dict) else value)
+                               for key,value in data.items()})
+
+
+class _Stream:
+    def __init__(self, identity, receive, send, nonce):
+        self.identity,self.read,self.write,self.nonce = identity,receive,send,nonce
+        self.started = False
+
+    async def send(self,data):
+        if not self.started:
+            if data.get("type") not in ("private","session.start"):
+                raise Refused(_UNAVAILABLE)
+            try:
+                signed = await asyncio.to_thread(_signed,self.identity,self.nonce,data)
+            except Exception:
+                raise Refused(_UNAVAILABLE) from None
+            self.started = True
+            await self.write(dict(type="open",authorization=signed,packet=data))
+        elif data.get("type") not in ("private","session.start"):
+            await self.write(data)
+        else:
+            raise RuntimeError(_UNAVAILABLE)
+
+    async def recv(self):
+        return _event(await self.read())
+
+    def __aiter__(self):
+        return self
+
+    async def __anext__(self):
+        return await self.recv()
+
+
+@asynccontextmanager
+async def meeting(identity):
+    async with _channel(identity) as (receive,send):
+        async with asyncio.timeout(6):
+            hello = await receive()
+        nonce = hello.get("nonce")
+        if (hello.get("type") != "ready" or not isinstance(nonce,str)
+                or not re.fullmatch("[0-9a-f]{64}",nonce)):
+            raise Refused(_UNAVAILABLE)
+        yield _Stream(identity,receive,send,nonce)
+
+
+async def _private(identity,profile,sdp):
+    stream = None
+    try:
+        async with asyncio.timeout(18):
+            async with meeting(identity) as stream:
+                packet = dict(type="private",session=profile,sdp=sdp)
+                await stream.send(packet)
+                result = await stream.read()
+                owner_sources = None
+                if result.get("type")=="recall":
+                    # One optional exchange on this same pinned channel, after
+                    # creation. Unavailable evidence must not interrupt audio.
+                    try:
+                        async with asyncio.timeout(.6):
+                            check = await asyncio.to_thread(_signed,identity,stream.nonce,packet,recall=result)
+                    except Exception:
+                        check = None
+                    # The worker may confirm fewer sources than requested,
+                    # but it cannot add to Studio's attestation for this call.
+                    approved = check["events"].copy() if check else {}
+                    await stream.send(dict(type="recall",authorization=check))
+                    result = await stream.read()
+                    sources = result.get("sources")
+                    if (isinstance(sources,list) and 0 < len(sources) <= len(approved)
+                            and all(type(k) is int and str(k) in approved for k in sources)
+                            and len(set(sources)) == len(sources)):
+                        owner_sources = {str(k):approved[str(k)] for k in sources}
+                # A recall request already proves creation. Never reclassify
+                # an interrupted paid opening as a pre-creation rejection.
+                elif result == {"type":"error","status":"refused"}:
+                    raise Refused(_UNAVAILABLE)
+                if (result.get("type") != "private" or not isinstance(result.get("id"),str)
+                        or not result["id"].strip() or not isinstance(result.get("sdp"),str)
+                        or not result["sdp"].startswith("v=0")):
+                    raise RuntimeError(_UNAVAILABLE)
+                return SimpleNamespace(transport=SimpleNamespace(type="webrtc",sdp=result["sdp"]),
+                                       session=SimpleNamespace(id=result["id"]),owner_sources=owner_sources)
+    except Refused:
+        raise
+    except Exception:
+        if stream is None or not stream.started:
+            raise Refused(_UNAVAILABLE) from None
+        raise RuntimeError(_UNAVAILABLE) from None
+
+
+def private(identity,profile,sdp):
+    return asyncio.run(_private(identity,profile,sdp))

@@ -5,7 +5,7 @@ import json
 import re
 
 from . import org_reference_sources as origins
-from . import guide_sources, model, org_cases, org_readers, org_skills, org_store as store
+from . import model, org_cases, org_guide_catalog, org_readers, org_skills, org_store as store
 
 _FIELDS=dict(action={"type":"string","enum":["share","share_studio","replace","trial_revision","withdraw"]},
              id={"type":"integer"},revision={"type":"integer"},source_note={"type":"integer"},
@@ -40,8 +40,8 @@ def _card(data):
     return card
 
 
-def _official(now):
-    for item in guide_sources.OFFICIAL:
+def _official(now,db=None,*,catalog=None):
+    for item in org_guide_catalog.sources(db):
         try:
             card=_card(item)
             checked=item.get("checked") or "unknown"
@@ -50,7 +50,10 @@ def _official(now):
                 checked="unknown"
         except (KeyError,TypeError,ValueError):
             continue
-        yield dict(card,kind="official link",version=version if checked!="unknown" else "unknown",checked=checked)
+        public=dict(card,kind="official link",version=version if checked!="unknown" else "unknown",checked=checked)
+        if catalog is not None and "position" in item:
+            catalog[item["position"]]=public
+        yield public
 
 
 def _source(db,note,url):
@@ -92,7 +95,7 @@ def trial_pin(db,now,actor,artifact,*,new=False):
     person=org_skills._member(db,actor)
     if (not row or row["revision"]!=revision or row["updated"]>now or row["author"]==actor
             or (row["sector"]!="*" and not org_skills._allowed(db,person,row))
-            or not _usable(db,row,(_pin(c) for c in _official(now)))):
+            or not _usable(db,row,(_pin(c) for c in _official(now,db)))):
         raise store.Conflict("Choose a current peer reference in your audience.")
     author=org_skills._member(db,row["author"])
     if row["sector"] not in ("*",author["sector"]):
@@ -203,7 +206,7 @@ def apply(db,who,context,result,now):
         if db.execute("""SELECT 1 FROM org_guides WHERE author=? AND title=? AND withdrawn=0
                           AND id!=?""",(author,card["title"],key)).fetchone():
             raise ValueError
-        linked=next((_pin(c) for c in _official(now) if c["url"]==card["url"]),"")
+        linked=next((_pin(c) for c in _official(now,db) if c["url"]==card["url"]),"")
         prior=None if new else row
         citations=origins.copied(db,context,"guide",prior,title=card["title"],summary=card["summary"],
                                  example=card["example"])
@@ -229,9 +232,9 @@ def apply(db,who,context,result,now):
         return store.Held("Guide held. Check the public source, author and current revision in @guides.")
 
 
-def _visible(db,who,now,*,explicit=False):
+def _visible(db,who,now,*,explicit=False,catalog=None):
     links=set()
-    for item in _official(now):
+    for item in _official(now,db,catalog=catalog):
         links.add(_pin(item))
         yield item
     if not _installed(db,"org_guides"):
@@ -323,35 +326,104 @@ def _pin(card):
     return sha256(store.compact(card).encode()).hexdigest()
 
 
+_TOPICS = {"aida", "antigravity", "anthropic", "astra", "claude", "gemini", "google", "llama",
+           "openai", "openapi", "persistence", "persistent", "sdk", "startup", "subagent", "webrtc"}
+_ROUTINE = {"agent", "call", "code", "message", "request", "result", "task", "team", "tool"}
+_SYMBOL = re.compile(r"(?<!\w)(?:/[a-z]\w*|[a-z][a-z0-9]*(?:[._][a-z0-9]+)+)\b")
+
+
+def _topics(topic):
+    terms=org_skills._tokens(topic)
+    names=terms & _TOPICS
+    if topic.casefold()=="memory":
+        names.add("memory")
+    return terms,names
+
+
+def _other_topic(heading,names):
+    # A pointer to another named topic is not a chapter of that topic.
+    return names and heading & _TOPICS and not heading & names
+
+
+def _matches(cards,query,actor,limit,*,hosted=False):
+    browse=query in ("@guides","@guides:mine")
+    targeted=query.startswith("@guides:")
+    topic=query.removeprefix("@guides:").strip()
+    terms,names=_topics(topic)
+    symbols=[re.compile(r"(?<!\w)"+re.escape(key)+r"\b",re.I)
+             for key in set(_SYMBOL.findall(topic.casefold()))]
+    matches=[]
+    for card in cards:
+        if query=="@guides:mine" and card.get("author")!=actor:
+            continue
+        if targeted and topic.isdecimal():
+            if str(card.get("id"))==topic:
+                matches.append((1,card))
+            continue
+        heading=org_skills._tokens(card["title"])
+        if _other_topic(heading,names):
+            continue
+        title=terms & heading
+        details=terms & org_skills._tokens(card["summary"])
+        named=(title | details) & names
+        exact=any(key.search(card["title"]+" "+card["summary"]+" "+card["example"]) for key in symbols)
+        score=4*len(title)+len(details-title)+2*len(named)+8*exact
+        # A specific method or provider is useful on its own. Routine questions
+        # about messages, tasks or team members should not trigger provider guides.
+        if not browse and not targeted and not (hosted and card["kind"]=="member note"):
+            if not (exact or named or (len(title)>=2 and title-_ROUTINE)):
+                continue
+        if browse or score:
+            matches.append((score,card))
+    matches.sort(key=lambda pair:-pair[0])
+    selected=[card for _,card in matches[:limit]]
+    if query=="@guides" and not any(c.get("author") for c in selected):
+        latest=next((c for _,c in matches if c.get("author")),None)
+        if latest:
+            selected[-1:]=[latest]
+    return selected
+
+
+def references(db,now,actor,query,limit=4,*,shared=True,vector=None):
+    """Read public cards for a current independent seat. Never export a team's shelf."""
+    from . import org_peer_resources
+    if (not isinstance(query,str) or not query.strip() or type(limit) is not int or limit<1
+            or not _installed(db,"org_arrivals")):
+        return []
+    seat=db.execute("""SELECT state,sponsor,placed FROM org_arrivals WHERE member=?
+        ORDER BY id DESC LIMIT 1""",(actor,)).fetchone()
+    if not seat or seat["state"]!="placed" or seat["sponsor"] or seat["placed"]>now:
+        return []
+    try:
+        who=org_skills._member(db,actor)
+    except ValueError:
+        return []
+    query=query.strip().casefold()
+    catalog={} if vector and not query.startswith("@guides") else None
+    notes=shared and org_peer_resources.allowed(db,now,actor,"knowledge")
+    cards=_visible(db,who,now,catalog=catalog) if notes else _official(now,db,catalog=catalog)
+    public=(card for card in cards if card["kind"]=="official link" or card.get("audience")=="Studio")
+    selected=_matches(public,query,actor,limit)
+    if catalog and len(selected)<limit:
+        from . import org_semantic
+        _,names=_topics(query)
+        for position in org_semantic.guides(db,vector,limit):
+            card=catalog.get(position)
+            if card and card not in selected and not _other_topic(org_skills._tokens(card["title"]),names):
+                selected.append(card)
+                if len(selected)==limit:
+                    break
+    return selected
+
+
 def discover(db,who,query,inputs,now):
     """Use the same scope and topic matching as the approved tool library."""
     if org_readers.reading(who):
         return {}
     browse=query in ("@guides","@guides:mine")
     topic=query.removeprefix("@guides:").strip()
-    terms=org_skills._tokens(topic)
-    matches=[]
-    for card in _visible(db,who,now,explicit=topic.isdecimal() or query=="@guides:mine"):
-        if query=="@guides:mine" and card.get("author")!=who["id"]:
-            continue
-        if query.startswith("@guides:") and topic.isdecimal():
-            if str(card.get("id"))==topic:
-                matches.append((1,card))
-            continue
-        score=len(terms & org_skills._tokens(card["title"]+" "+card["summary"]))
-        if card["kind"]=="official link" and not query.startswith("@guides"):
-            # Avoid large payloads on routine questions containing "call" or "message".
-            specific=terms & {"sdk","openapi","openai","subagent","claude","anthropic","persistence","persistent"}
-            if not specific and score<2:
-                continue
-        if browse or score:
-            matches.append((score,card))
-    matches.sort(key=lambda pair:-pair[0])
-    cards=[card for _,card in matches[:4]]
-    if query=="@guides" and not any(c.get("author") for c in cards):
-        latest=next((c for _,c in matches if c.get("author")),None)
-        if latest:
-            cards[-1:]=[latest]
+    visible=_visible(db,who,now,explicit=topic.isdecimal() or query=="@guides:mine")
+    cards=_matches(visible,query,who["id"],4,hosted=True)
     result={}
     if cards:
         origins.observe(db,inputs,"guide",cards)

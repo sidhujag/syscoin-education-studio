@@ -180,7 +180,7 @@ class Personal(TestCase):
     def test_responses_proposes_only_an_approved_tool(self):
         self.authorize(tools=["parser"], delegate=True)
         tool = dict(action="tool", name="parser", argument="build:42", text="Check the log.")
-        with patch("studio.cloud_provider.HTTPSConnection") as conn:
+        with patch("studio.client_provider.HTTPSConnection") as conn:
             client = conn.return_value
             client.getresponse.return_value = http.reply(http.response(tool))
             result = self.invoke(route=OPENAI, tools=["parser"], delegate=True)

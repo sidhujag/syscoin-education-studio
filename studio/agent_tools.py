@@ -6,10 +6,9 @@ include a transferable grant or a reviewer's cases.
 """
 import json
 import re
-import time
 import uuid
 
-from . import agent_synthesis, agent_wasm as wasm, org_expenses, text_rules
+from . import agent_synthesis, agent_wasm as wasm, client_expenses, text_rules
 
 
 _SCHEMA = (
@@ -143,7 +142,7 @@ def _request(actor, objective, request_id, phase, payload):
     if phase in ("baseline", "regression"):
         identity.append(phase)  # Cannot collide with a caller-supplied operation ID.
     ref = "wasm:" + wasm.digest(identity)
-    goal = objective if _KEY.fullmatch(objective) else org_expenses.objective_id(objective)
+    goal = objective if _KEY.fullmatch(objective) else client_expenses.objective_id(objective)
     return ref, wasm.digest([goal, phase, payload]), goal
 
 
@@ -162,7 +161,7 @@ def _record(db, actor, now, request, phase, inputs, result):
     response = dict(result, usage_ref=ref)
     # The candidate can pass the fresh examples and fail its separately
     # metered regression batch. Only the latter invocation failed.
-    org_expenses.record(db, now, objective=goal, kind="tools", usage_ref=ref, actor=actor,
+    client_expenses.record(db, now, objective=goal, kind="tools", usage_ref=ref, actor=actor,
                         state="completed" if result.get("fresh_ok", result["ok"]) else "failed")
     db.execute("INSERT INTO agent_tool_runs VALUES(?,?,?,?,?,?,?,?,?,?)",
                (ref, actor, result["id"], result["version"], phase, signature,
@@ -424,22 +423,8 @@ def _supported(db, row, now):
     """Recheck the original grant even on the ordinary hosted worker path."""
     if not _hosted(db):
         return True
-    from . import org_reference_sources
-    item = {"id": row["id"], "revision": row["version"]}
-    if (org_reference_sources.hidden(db, "wasm", item)
-            or row["evidence"] and org_reference_sources.hidden(db, "wasm-check", item)):
-        return False
-    if row["origin"] != "transfer":
-        return True
-    if not db.execute("SELECT 1 FROM sqlite_master WHERE name='org_portable_operations'").fetchone():
-        return False
-    return bool(db.execute("""SELECT 1 FROM org_portable_operations o JOIN org_portable_access a
-        ON a.actor=o.actor AND a.identity=o.identity AND a.revision=o.revision
-        WHERE o.actor=? AND o.kind='tool' AND o.state='shared' AND a.expires>?
-          AND 'tool' IN (SELECT value FROM json_each(a.kinds))
-          AND json_extract(o.receipt,'$.id')=? AND json_extract(o.receipt,'$.version')=?
-          AND json_extract(o.receipt,'$.digest')=?""",
-        (row["author"], int(time.time()) if now is None else now, row["id"], row["version"], row["digest"])).fetchone())
+    from . import org_skills
+    return org_skills.portable_supported(db, row, now)
 
 
 def _independent(db, row, actor, now):

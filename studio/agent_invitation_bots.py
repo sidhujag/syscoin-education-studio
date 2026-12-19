@@ -3,7 +3,7 @@ import os
 import re
 from urllib.parse import quote
 
-from . import agent_invitation_mail as mail, org_botsinbox as bots, org_email_invites as invites, org_mail
+from . import agent_invitation_mail as mail, client_botsinbox as bots, client_invites as invites, client_mail
 
 
 def validate(config):
@@ -12,7 +12,7 @@ def validate(config):
             or config["provider"]!="botsinbox"
             or not re.fullmatch(r"AGENT_INVITE_[A-Z0-9_]{1,64}",config["key_env"])):
         raise ValueError(mail._CONFIG)
-    org_mail._id(config["account_id"])
+    client_mail._id(config["account_id"])
     address = invites.normalize(config["address"])
     if not address.endswith("@botsinbox.com"):
         raise ValueError(mail._CONFIG)
@@ -43,7 +43,7 @@ def _original(row):
             continue
         if not isinstance(text,str) or len(text)>mail._LIMIT:
             return
-        raw = text.encode("ascii").replace(b"\r\n",b"\n")
+        raw = text.encode("utf-8").replace(b"\r\n",b"\n")
         bodies.add(raw if raw.endswith(b"\n") else raw+b"\n")
     if len(bodies)==1:
         return bodies.pop()
@@ -74,14 +74,14 @@ def _read(config, origin, now):
         raise ValueError(mail._UNAVAILABLE)
     since = now-invites.TTL
     path = "/v0/inboxes/"+quote(account,safe="")+"/messages"
-    listing = org_mail._request(bots.HOST,key,path,params={"limit":bots._PAGE,"since":org_mail._after(since)})
+    listing = client_mail._request(bots.HOST,key,path,params={"limit":bots._PAGE,"since":client_mail._after(since)})
     rows = listing["messages"]
     if (not isinstance(rows,list) or len(rows)>=bots._PAGE or listing.get("has_more")
             or listing.get("next_page_token")):
         raise ValueError(mail._UNAVAILABLE)
     seen, candidates = {},{}
     for row in rows:
-        ident = org_mail._id(row["id"])
+        ident = client_mail._id(row["id"])
         if ident in seen and seen[ident]!=row:
             raise ValueError(mail._UNAVAILABLE)
         seen[ident] = row
@@ -93,7 +93,7 @@ def _read(config, origin, now):
         raise ValueError(mail._UNAVAILABLE)
     records = {}
     for ident, summary in candidates.items():
-        message = org_mail._request(bots.HOST,key,"/v0/messages/"+quote(ident,safe=""))
+        message = client_mail._request(bots.HOST,key,"/v0/messages/"+quote(ident,safe=""))
         # Neither response is required to repeat the inbox ID. The verified
         # inbox's scoped list supplies it. Check all explicit participants.
         if any(message.get(k)!=summary[k] for k in ("id","subject","from_addr","received_at")):

@@ -7,7 +7,7 @@ from unittest import TestCase
 from unittest.mock import patch
 
 from studio import agent_arrival, agent_cloud, agent_inference, agent_initiative as initiative, agent_models
-from studio import cloud_provider
+from studio import client_provider
 from studio.agent_peers import Client
 from tests import test_cloud_provider as http, test_peer_records as board
 from tests.peer_workspace import peer_workspace
@@ -27,7 +27,7 @@ class Initiative(TestCase):
         for call in ("socket.socket.connect", "socket.getaddrinfo"):
             self.enterContext(patch(call, side_effect=AssertionError("Stay offline.")))
         self.local = self.enterContext(patch.object(agent_models, "HTTPConnection")).return_value
-        self.remote = self.enterContext(patch.object(cloud_provider, "HTTPSConnection")).return_value
+        self.remote = self.enterContext(patch.object(client_provider, "HTTPSConnection")).return_value
         self.w = self.enterContext(peer_workspace(postgres=False))
         self.a, self.b = [Client(x, self.w.transport) for x in self.w.agents]
 

@@ -12,7 +12,7 @@ from unittest.mock import patch
 from uuid import UUID
 
 from studio import agent_arrival_mail, agent_cli, agent_cloud as cloud, agent_inference as ai
-from studio import agent_models, agent_store, cloud_provider, cloud_usage, org_expenses, org_store, organization
+from studio import agent_models, agent_store, client_provider, cloud_usage, org_expenses, org_store, organization
 from studio.agent import Agent
 from tests import test_cloud_provider as http
 from tests.peer_workspace import peer_workspace
@@ -91,7 +91,7 @@ class ModelPool(TestCase):
             self.grant(self.a, route, private=True)
         self.a.prefer(MODEL)
         self.a.goal(PROMPT, text="Linking failed.")
-        with patch.object(cloud_provider, "HTTPSConnection") as wire:
+        with patch.object(client_provider, "HTTPSConnection") as wire:
             client = wire.return_value
             client.getresponse.return_value = http.reply(http.response(
                 dict(action="answer", text="Linking", next=OTHER+"/low")))
@@ -115,7 +115,7 @@ class ModelPool(TestCase):
             self.grant(worker)
         for worker, failure in ((self.a, http.reply({"error": {"code": "rate_limit_exceeded"}}, 429)),
                                 (self.b, TimeoutError(VALUES[1]))):
-            with patch.object(cloud_provider, "HTTPSConnection") as wire:
+            with patch.object(client_provider, "HTTPSConnection") as wire:
                 client = wire.return_value
                 client.getresponse.side_effect = [failure]
                 original = self.invoke(worker)

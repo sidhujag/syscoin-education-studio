@@ -129,9 +129,22 @@ def page(db, now, actor, query, *, limit=6, vector=None):
     scope, grants = _access(db, now, actor)
     limit = store.integer(limit, 1, 20, "reference count")
     query = store.clean(query, knowledge.MAX_QUERY, "search", optional=True)
-    notes = _notes(db, actor, query, vector, limit) if grants["knowledge"] else ()
-    candidates = dict(notes=notes, **_board(scope, grants, query))
+    topic = query.removeprefix("@guides:").strip()
+    notes = _notes(db, actor, topic, vector, limit) if grants["knowledge"] else ()
+    candidates = dict(notes=notes, **_board(scope, grants, topic))
     result = dict(notes=[], contributions=[], tools=[], truncated=False)
+    if grants["knowledge"]:
+        from . import org_field_reports
+        reports = org_field_reports.matches(scope, query, limit+1, vector=vector)
+        if reports:
+            candidates["lessons"] = reports
+            result["lessons"] = []
+    guides = org_guides.references(db, now, actor, query, limit=limit, shared=bool(grants["knowledge"]),
+                                   vector=vector)
+    if guides:
+        # Keep complete cards, balanced with field reports from actual members.
+        candidates = dict(guides=guides, **candidates)
+        result["guides"] = []
     for group in zip_longest(*(islice(rows, limit + 1) for rows in candidates.values())):
         for key, item in zip(candidates, group):
             if item is not None:
@@ -159,6 +172,10 @@ def record(db, now, actor, signed, page, *, purpose):
     groups = {"knowledge": dict(notes=page["notes"], contributions=page["contributions"]),
               "tools": page["tools"]}
     counts = dict(knowledge=len(page["notes"]) + len(page["contributions"]), tools=len(page["tools"]))
+    for category in ("guides","lessons"):
+        if grants["knowledge"] and page.get(category):
+            groups["knowledge"][category] = page[category]
+            counts["knowledge"] += len(page[category])
     if any(counts[key] and not grants[key] for key in groups):
         raise store.Conflict(resources._CHANGED)
     events = {}

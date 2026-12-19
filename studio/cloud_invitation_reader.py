@@ -1,4 +1,4 @@
-"""Owner Calendar display for hosted members. Independent of Meet and email authority."""
+"""Owner Calendar display for verified guests. Independent of Meet and email authority."""
 from collections import Counter
 from datetime import datetime, timezone
 from hashlib import sha256
@@ -9,6 +9,7 @@ from urllib.parse import quote
 from zoneinfo import ZoneInfo
 
 from . import cloud_calendar, cloud_identity, org_invited, org_runtime, org_store
+from . import cloud_calendar_tags as tags
 
 SCOPE="https://www.googleapis.com/auth/calendar.events.readonly"
 PROVIDER=re.compile(r"//iam\.googleapis\.com/projects/[1-9][0-9]{0,19}/locations/global/"
@@ -90,11 +91,14 @@ def _local(event,zone):
     return dict(time_zone=zone,local_start=start,local_end=end)
 
 
-def _roster(db):
+def _roster(db,config=None):
     # Bind both the current person and the verified provider account. Changing
     # either invalidates an earlier observation, even if an address is reused.
-    return {actor:(email,sha256(f"{actor}\n{mailbox}".encode()).hexdigest())
+    roster={actor:(email,sha256(f"{actor}\n{mailbox}".encode()).hexdigest())
             for actor,(email,mailbox) in org_invited.mailboxes(db).items()}
+    from . import cloud_calendar_guests
+    roster=cloud_calendar_guests.include(db,config,roster,metadata=True)
+    return tags.include(db,config,roster,metadata=True)
 
 
 def _token(key,ident):
@@ -115,6 +119,7 @@ def _matches(events, owner, roster, now, *, track=False):
     zone=getattr(events,"zone",None)
     ids=Counter(e.get("id") for e in events)
     addresses={email:key for email,key in roster.values()}
+    resolve=getattr(roster,"match",cloud_identity._email)
     for event in events:
         ident=event.get("id")
         organizer=event.get("organizer")
@@ -139,25 +144,26 @@ def _matches(events, owner, roster, now, *, track=False):
         guests=event.get("attendees",[])
         if not isinstance(guests,list) or any(not isinstance(g,dict) for g in guests):
             raise ReaderError("failed")
-        emails=Counter(cloud_identity._email(g.get("email")) for g in guests)
+        recipients=[resolve(g.get("email")) for g in guests]
+        emails=Counter(recipients)
+        tagged=tags.recipients(event,owner,roster)
         if track and "" not in emails:
             # Declined and ambiguous guests are still listed.
-            found.guests[ident]=(start,end,{addresses[a] for a in emails if a in addresses})
-        for guest in guests:
-            email=cloud_identity._email(guest.get("email"))
-            if (email in addresses and emails[email]==1 and
-                    guest.get("responseStatus") in ("accepted","tentative","needsAction")):
-                title=org_invited.display_title(event.get("summary"),"Invitation")
-                key=addresses[email]
-                found[key].append([start,end,title])
-                if track:
-                    # Cancelled occurrences can lose their attendee lists.
-                    token=_token(key,ident)
-                    found.setdefault("_watch",{}).setdefault(key,{})[token]=[start,end,title]
-                # Keep existing triples readable during a rolling deployment.
-                # Metadata is separate from counts and bound to the same mailbox.
-                if zone and (local:=_local(event,zone)):
-                    found.setdefault("_local",{}).setdefault(key,{})[f"{start}/{end}"]=local
+            found.guests[ident]=(start,end,{addresses[a] for a in (*emails,*tagged) if a in addresses})
+        accepted=[email for guest,email in zip(guests,recipients) if email in addresses and emails[email]==1
+                  and guest.get("responseStatus") in ("accepted","tentative","needsAction")]
+        for recipient in (*accepted,*tagged):
+            title="Google Meet" if recipient in tagged else org_invited.display_title(event.get("summary"),"Invitation")
+            key=addresses[recipient]
+            found[key].append([start,end,title])
+            if track:
+                # Cancelled occurrences can lose their attendee lists.
+                token=_token(key,ident)
+                found.setdefault("_watch",{}).setdefault(key,{})[token]=[start,end,title]
+            # Keep existing triples readable during a rolling deployment.
+            # Metadata is separate from counts and bound to the same mailbox.
+            if zone and (local:=_local(event,zone)):
+                found.setdefault("_local",{}).setdefault(key,{})[f"{start}/{end}"]=local
     return found
 
 
@@ -221,6 +227,7 @@ def _changes(events,previous,current,now):
 
 class Reader:
     def __init__(self, service, reader, provider):
+        self.config=service.config
         self.owner=cloud_identity._email(service.config.owner)
         self.reader,self.provider=reader,provider
         self.deployment=service.config.deployment
@@ -233,8 +240,12 @@ class Reader:
         if not self.owner:
             raise ReaderError("identity")
         url="https://www.googleapis.com/calendar/v3/calendars/"+quote(self.owner,safe="")+"/events"
+        fields=FIELDS
+        if tags.enabled(self.config):
+            fields=fields.replace("organizer/email",tags.FIELDS+"organizer(email,self),"
+                                  "recurringEventId,originalStartTime/dateTime,hangoutLink")
         params=dict(singleEvents="true",showDeleted="true",timeMin=_stamp(now),timeMax=_stamp(now+org_store.DAY),
-                    orderBy="startTime",maxResults=250,fields=FIELDS)
+                    orderBy="startTime",maxResults=250,fields=fields)
         events=_Events()
         for _ in range(4):
             try:
@@ -275,7 +286,7 @@ class Reader:
         with org_store.database(swarm.db_path) as db:
             if not org_runtime.maintenance_allowed(db,swarm):
                 return
-            roster=_roster(db)
+            roster=_roster(db,self.config)
             ctl=org_store.settings(db)
             started_epoch=ctl["epoch"] if ctl["enabled"] else -1
             with self.pool.connection() as pg:
@@ -301,6 +312,8 @@ class Reader:
             events=self._fetch(now)
             matches=_matches(events,self.owner,roster,now,track=True)
             notices=_changes(events,previous,matches,now)
+            # A guest may see a cancellation without waking a hosted worker.
+            notices.intersection_update(key for address,key in roster.values() if "@" in address)
             state="checked"
         except ReaderError as exc:
             state=exc.args[0] if exc.args and exc.args[0] in ("identity","denied","limited") else "failed"
@@ -310,7 +323,7 @@ class Reader:
         with org_store.database(swarm.db_path,write=bool(notices)) as db:
             if not org_runtime.maintenance_allowed(db,swarm):
                 return
-            current=_roster(db)
+            current=_roster(db,self.config)
             if current!=roster:
                 state,matches="limited",{}
             with self.pool.connection() as pg:
@@ -345,12 +358,12 @@ class Reader:
     def status(self,db,now):
         status,matches=self._read(now)
         if status["state"]=="checked":
-            status["matched"]=sum(end>now for _,key in _roster(db).values()
+            status["matched"]=sum(end>now for _,key in _roster(db,self.config).values()
                                   for _,end,_ in matches.get(key,()))
         return status
 
     def member(self,db,actor,now):
-        account=_roster(db).get(actor)
+        account=_roster(db,self.config).get(actor)
         if not account:
             return None
         status,matches=self._read(now,account[1])

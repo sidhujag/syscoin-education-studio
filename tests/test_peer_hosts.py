@@ -1,0 +1,303 @@
+"""An independent provider and requester on the ordinary signed resource channel, offline."""
+from unittest import TestCase
+
+from studio import agent_arrival, org_peer_hosts, org_peer_resources, org_store
+from studio.agent import Agent
+from studio.agent_resources import Client
+from tests import test_peer_resources as fixture
+
+
+METHODS = [dict(name="review",description="Read a build summary"),
+           dict(name="package-check",description="Check the packaged result")]
+
+
+class Host(TestCase):
+    setUp = fixture.Resources.setUp
+    tearDown = fixture.Resources.tearDown
+    board = fixture.Resources.board
+
+    def call(self, client, action, **data):
+        return client.resource(dict(action=action,**data))
+
+    def offer(self, client=None, *, label="Research server", audience=None, methods=None, version="a"*64):
+        if audience is None:
+            audience=[agent_arrival.public_key(c.agent) for c in (self.reader,self.manager)]
+        return self.call(client or self.reader,"host_offer",label=label,audience=audience,
+                         methods=METHODS if methods is None else methods,version=version)
+
+    def listed(self, client):
+        return self.call(client,"hosts")["hosts"]
+
+    def request(self, client, host, operation="first", **kw):
+        body=dict(host=host["host"],grant=host["grant"],operation=operation,method="review",
+                  purpose="Review the release",arguments={"body":"Private candidate"})
+        return self.call(client,"host_request",**dict(body,**kw))
+
+    def result(self, client, host, operation="first"):
+        return self.call(client,"host_result",host=host["host"],grant=host["grant"],operation=operation)
+
+    def test_ordinary_signer_serves_coordinator_without_a_hosted_turn(self):
+        offer=self.offer()
+        host,=self.listed(self.manager)
+        self.assertEqual((host["host"],host["methods"]),(offer["host"],METHODS))
+        receipt=self.request(self.manager,host)
+        self.assertEqual(receipt,self.result(self.manager,host))
+        self.assertEqual(receipt["state"],"queued")
+        job,=self.call(self.reader,"host_pull",host=host["host"])["jobs"]
+        self.assertEqual(job,dict(id=receipt["id"],actor="coordinator",operation="first",method="review",
+                                  purpose="Review the release",arguments={"body":"Private candidate"},
+                                  public_key=agent_arrival.public_key(self.f.agent)))
+        key=dict(host=host["host"],id=job["id"])
+        self.assertTrue(self.call(self.reader,"host_check",**key)["current"])
+        with self.f.db() as db:
+            provider=db.execute("SELECT * FROM org_arrivals WHERE member=?",(self.member,)).fetchone()
+            who, grant, method, args, operation=org_peer_hosts.principal(db,self.f.now,provider,**key)
+            self.assertEqual((who["member"],method,args,operation),
+                             ("coordinator","review",job["arguments"],"first"))
+            with self.assertRaises(org_store.Conflict):
+                org_peer_hosts.principal(db,self.f.now,who,**key)
+        self.assertEqual(grant,self.manager.catalog()["grant"])
+        settled=self.call(self.reader,"host_finish",**key,state="succeeded",response={"value":"Private answer"})
+        self.assertEqual(settled,dict(id=job["id"],state="succeeded"))
+        self.assertEqual(self.result(self.manager,host),dict(settled,response={"value":"Private answer"}))
+        self.assertFalse(self.call(self.reader,"host_pull",host=host["host"])["jobs"])
+        self.assertFalse(self.call(self.reader,"host_check",**key)["current"])
+        with self.f.db() as db, self.assertRaises(org_store.Conflict):
+            org_peer_hosts.principal(db,self.f.now,provider,**key)
+
+    def test_title_is_no_grant_and_replacing_offer_cannot_revive_work(self):
+        reader=agent_arrival.public_key(self.agent)
+        admin=agent_arrival.public_key(self.f.agent)
+        self.offer(audience=[reader])
+        self.assertEqual(self.listed(self.manager),[])
+        host,=self.listed(self.reader)
+        self.request(self.reader,host)
+        with self.assertRaises(ValueError):
+            self.request(self.manager,host)
+        second=self.offer(audience=[admin,reader])
+        self.assertNotEqual(second["host"],host["host"])
+        third=self.offer(audience=[reader])
+        self.assertNotEqual(third["host"],host["host"])
+        self.assertFalse(self.call(self.reader,"host_pull",host=third["host"])["jobs"])
+        fresh,=self.listed(self.reader)
+        with self.assertRaises(ValueError):
+            self.request(self.reader,fresh)
+        self.assertEqual(self.request(self.reader,fresh,"fresh")["state"],"queued")
+        self.offer(audience=[])
+        self.assertFalse(self.listed(self.reader))
+
+    def test_lost_ack_cold_poll_and_exact_completion_are_idempotent(self):
+        self.offer()
+        host,=self.listed(self.manager)
+        def lost(packet):
+            self.f.send(packet)
+            raise TimeoutError
+        with self.assertRaises(TimeoutError):
+            self.request(Client(self.f.agent,lost),host)
+        manager=Client(Agent(self.f.root/"personal"),self.f.send)
+        receipt=self.request(manager,host)
+        with self.assertRaises(ValueError):
+            self.request(manager,host,arguments={"body":"Changed body"})
+        first=self.call(self.reader,"host_pull",host=host["host"])
+        provider=Client(Agent(self.f.root/"lin"),self.f.send)
+        self.assertEqual(self.call(provider,"host_pull",host=host["host"]),first)
+        job,=first["jobs"]
+        self.assertEqual(receipt["id"],job["id"])
+        finish=dict(host=host["host"],id=job["id"],state="succeeded",response={"value":"Private result"})
+        with self.assertRaises(TimeoutError):
+            self.call(Client(self.agent,lost),"host_finish",**finish)
+        self.call(provider,"host_finish",**finish)
+        for change in (dict(state="failed"),dict(response={"value":"Changed"})):
+            with self.assertRaises(ValueError):
+                self.call(provider,"host_finish",**dict(finish,**change))
+        self.assertEqual(self.request(manager,host)["response"],finish["response"])
+        event,=self.board()["events"]
+        self.assertEqual((event["state"],event["reference"]),("succeeded",-job["id"]))
+
+    def test_supervisor_sees_signed_use_and_outcome_but_no_payload(self):
+        self.offer(self.manager)
+        host,=self.listed(self.reader)
+        receipt=self.request(self.reader,host)
+        use,=self.manager.overview()["events"]
+        self.assertEqual((use["actor"],use["purpose"],use["resource"],use["state"]),
+                         (self.member,"Review the release","services","queued"))
+        before=self.manager.inspect(use["id"])
+        with self.assertRaises(ValueError):
+            self.call(self.reader,"host_pull",host=host["host"])
+        self.call(self.manager,"host_finish",host=host["host"],id=receipt["id"],state="succeeded",
+                  response={"value":"Private result"})
+        after=self.manager.inspect(use["id"])
+        self.assertEqual(after["service"]["state"],"succeeded")
+        self.assertNotEqual(before["result_digest"],after["result_digest"])
+        self.assertEqual(before["request_digest"],after["request_digest"])
+        self.assertNotIn("Private",str([before,after,self.board()]))
+        with self.f.db() as db:
+            self.assertEqual(db.execute("SELECT arguments FROM org_peer_host_jobs").fetchone()[0],"{}")
+        with self.assertRaises(ValueError):
+            self.result(self.manager,host)
+        own,=self.listed(self.manager)
+        with self.assertRaises(ValueError):
+            self.result(self.manager,own)
+        self.offer(self.manager, audience=[])
+        with self.assertRaises(ValueError):
+            self.result(self.reader,host)
+
+    def test_unaccounted_request_cannot_be_pulled_or_fulfilled(self):
+        self.offer()
+        host,=self.listed(self.manager)
+        job=self.request(self.manager,host)
+        with self.f.db(True) as db:
+            db.execute("DELETE FROM org_peer_use WHERE resource='services' AND reference=?",(-job["id"],))
+        self.assertFalse(self.call(self.reader,"host_pull",host=host["host"])["jobs"])
+        self.assertFalse(self.call(self.reader,"host_check",host=host["host"],id=job["id"])["current"])
+        with self.assertRaises(ValueError):
+            self.call(self.reader,"host_finish",host=host["host"],id=job["id"],state="succeeded",response={})
+
+    def test_withdrawal_blocks_pending_jobs_and_allows_only_checked_status_settlement(self):
+        self.offer(self.manager)
+        host,=self.listed(self.reader)
+        a=self.request(self.reader,host)
+        b=self.request(self.reader,host,"second")
+        key=dict(host=host["host"],id=a["id"])
+        self.assertTrue(self.call(self.manager,"host_check",**key)["current"])
+        event=self.manager.overview()["events"][0]["id"]
+        self.manager.restrict(event,reason="Suspend for review",operation="pause")
+        self.assertFalse(self.call(self.manager,"host_check",**key)["current"])
+        self.assertFalse(self.call(self.manager,"host_pull",host=host["host"])["jobs"])
+        with self.assertRaises(ValueError):
+            self.result(self.reader,host)
+        finish=dict(host=host["host"],state="succeeded",response={"value":"Private result"})
+        with self.assertRaises(ValueError):
+            self.call(self.manager,"host_finish",id=b["id"],**finish)
+        self.call(self.manager,"host_finish",id=a["id"],**finish)
+        with self.f.db() as db:
+            self.assertIsNone(db.execute("SELECT response FROM org_peer_host_jobs WHERE id=?",(a["id"],)).fetchone()[0])
+        self.assertEqual([r["state"] for r in self.board()["events"]],["unavailable","succeeded"])
+        self.f.api(dict(action="resource_restore",batch=self.batch,id=event,operation="restore",reason="Done"))
+        replacement,=self.listed(self.reader)
+        self.assertNotEqual(replacement["grant"],host["grant"])
+        for old in (host,replacement):
+            with self.assertRaises(ValueError):
+                self.result(self.reader,old)
+        self.assertFalse(self.call(self.manager,"host_pull",host=host["host"])["jobs"])
+        self.assertEqual(self.request(self.reader,replacement,"fresh")["state"],"queued")
+
+    def test_expiry_renewal_and_changed_operator_version(self):
+        offer=self.offer()
+        host,=self.listed(self.manager)
+        job=self.request(self.manager,host)
+        self.f.now+=15
+        self.assertEqual(self.offer()["host"],offer["host"])
+        self.assertEqual(self.listed(self.manager),[host])
+        self.f.now+=180
+        self.assertFalse(self.listed(self.manager))
+        with self.assertRaises(ValueError):
+            self.result(self.manager,host)
+        self.assertEqual(self.offer()["host"],offer["host"])
+        self.assertEqual(self.result(self.manager,host),job)
+        changed=self.offer(version="b"*64)
+        self.assertNotEqual(changed["host"],offer["host"])
+        self.assertFalse(self.call(self.reader,"host_check",host=host["host"],id=job["id"])["current"])
+        self.assertFalse(self.call(self.reader,"host_pull",host=changed["host"])["jobs"])
+        with self.assertRaises(ValueError):
+            self.request(self.manager,host)
+
+    def test_access_pause_and_reopening_need_a_new_signed_offer(self):
+        self.offer()
+        host,=self.listed(self.manager)
+        self.request(self.manager,host)
+        for enabled in (False,True):
+            self.f.api(dict(action="access",enabled=enabled,goal="Read a build log",
+                            preview=self.f.api()["access"]["preview"]))
+        self.assertFalse(self.listed(self.manager))
+        renewed=self.offer()
+        self.assertNotEqual(renewed["host"],host["host"])
+        self.assertFalse(self.call(self.reader,"host_pull",host=renewed["host"])["jobs"])
+
+    def test_bounded_arguments_results_and_allowed_methods(self):
+        for wrong in (dict(version="not-a-digest"),dict(audience=["coordinator"]),dict(methods=[]),
+                      dict(methods=METHODS*2),dict(methods=[dict(METHODS[0],command="extra")])):
+            with self.assertRaises(ValueError):
+                self.offer(**wrong)
+        self.offer()
+        host,=self.listed(self.manager)
+        for wrong in (dict(arguments={"x":"x"*21993}),dict(arguments=[]),dict(method="unknown"),
+                      dict(purpose=""),dict(extra=True),dict(operation="")):
+            with self.assertRaises(ValueError):
+                self.request(self.manager,host,**wrong)
+        self.assertFalse(self.board()["events"])
+        job=self.request(self.manager,host,arguments={"x":"x"*21992})
+        key=dict(host=host["host"],id=job["id"])
+        for state,body in (("queued",{}),("succeeded",{"x":"x"*7993}),("failed",[])):
+            with self.assertRaises(ValueError):
+                self.call(self.reader,"host_finish",**key,state=state,response=body)
+        self.call(self.reader,"host_finish",**key,state="succeeded",response={"x":"x"*7992})
+        self.assertEqual(self.result(self.manager,host)["response"],{"x":"x"*7992})
+
+    def test_failed_result_and_same_operation_on_distinct_actors(self):
+        self.offer()
+        a,=self.listed(self.manager)
+        b,=self.listed(self.reader)
+        first=self.request(self.manager,a)
+        second=self.request(self.reader,b)
+        self.assertNotEqual(first["id"],second["id"])
+        self.call(self.reader,"host_finish",host=a["host"],id=first["id"],state="failed",
+                  response={"error":"Private details"})
+        self.assertEqual(self.result(self.manager,a),dict(first,state="failed"))
+        pending,=self.call(self.reader,"host_pull",host=a["host"])["jobs"]
+        self.assertEqual(pending["id"],second["id"])
+
+    def test_provider_also_needs_its_current_service_permission(self):
+        self.offer()
+        mine,=self.listed(self.manager)
+        provider,=self.listed(self.reader)
+        job=self.request(self.manager,mine)
+        self.request(self.reader,provider)
+        use,=self.manager.overview()["events"]
+        self.manager.restrict(use["id"],operation="hold",reason="Check server usage")
+        self.assertFalse(self.listed(self.manager))
+        with self.assertRaises(ValueError):
+            self.offer()
+        self.assertFalse(self.call(self.reader,"host_check",host=mine["host"],id=job["id"])["current"])
+        self.f.api(dict(action="resource_restore",batch=self.batch,id=use["id"],operation="grant",reason="Ready"))
+        self.assertFalse(self.listed(self.manager))
+        renewed=self.offer()
+        self.assertNotEqual(renewed["host"],mine["host"])
+        self.assertFalse(self.call(self.reader,"host_pull",host=renewed["host"])["jobs"])
+
+    def test_reassignment_and_return_skip_ineligible_work_before_batch_cutoff(self):
+        self.offer(self.manager)
+        former,=self.listed(self.reader)
+        for i in range(5):
+            self.request(self.reader,former,f"before-{i}")
+        with self.f.db(True) as db:
+            role=org_store.member(db,self.member)["role"]
+            for name in ("Temporary assignment",role):
+                db.execute("UPDATE org_members SET role=? WHERE id=?",(name,self.member))
+        current,=self.listed(self.reader)
+        self.assertNotEqual(former["grant"],current["grant"])
+        self.request(self.reader,current,"current")
+        job,=self.call(self.manager,"host_pull",host=current["host"])["jobs"]
+        self.assertEqual(job["operation"],"current")
+
+    def test_regular_service_and_peer_host_same_actor_operation_and_numeric_id(self):
+        from tests import test_peer_services
+        service=test_peer_services.SignedServices()
+        self.addCleanup(service.doCleanups)
+        service.setUp()
+        service.prepare()
+        normal=service.call(service.request)
+        a,b=(Client(agent,service.w.transport) for agent in service.w.agents)
+        self.offer(b,audience=[agent_arrival.public_key(a.agent)])
+        host,=self.listed(a)
+        peer=self.request(a,host,service.request["operation"])
+        self.assertEqual(normal["id"],peer["id"])
+        self.call(b,"host_finish",host=host["host"],id=peer["id"],state="failed",response={})
+        self.assertEqual(service.call(service.lookup)["state"],"queued")
+        self.assertTrue(service.tick())
+        self.assertEqual(service.call(service.lookup)["state"],"succeeded")
+        with service.w.db() as db:
+            reviews=org_peer_resources.overview(db,None,service.w.now)["events"]
+            self.assertEqual({e["reference"]:e["state"] for e in reviews},
+                             {-peer["id"]:"failed",normal["id"]:"succeeded"})
+        self.assertEqual(self.result(a,host,service.request["operation"])["state"],"failed")

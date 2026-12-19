@@ -187,6 +187,8 @@ class Board:
             data["grant"] = scope.grant
             if scope.direction:
                 data["direction"] = scope.direction
+                data["role"] = scope._members[scope.actor]["role"]
+                data["rank"] = scope.seat(scope.actor).rank
             # A busy task can have a commitment for every occupied seat. Keep
             # the signed reply within its envelope without dropping recipients.
             people = self.people(page)
@@ -407,19 +409,35 @@ def _write(scope, principal, data, *, signed=False):
     prior = _receipt(scope.db,principal,operation,checksum)
     if prior:
         return prior
-    board = Board(scope)
-    if data.get("action")=="publish":
+    reference = None
+    if signed and "reference" in data and data.get("action") in ("publish","task"):
+        from . import org_shared_guides
+        data = dict(data)
+        reference = data.pop("reference")
+        org_shared_guides.current(scope, reference)
+    item = data.get("item")
+    if (signed and data.get("action")=="publish" and isinstance(item,dict)
+            and item.get("kind")=="lesson"):
+        from . import org_field_reports
+        _only(data,("action","grant","operation","item"),() if reference is not None else ("knowledge",))
+        result = org_field_reports.append(scope,item,reference,data.get("knowledge"))
+    elif data.get("action")=="publish":
         _only(data, ("action","grant","operation","item"))
         item = data["item"]
         if (not signed and isinstance(item,dict)
                 and (item.get("kind")=="evidence" or item.get("format")=="tool")):
             raise ValueError("Use the method's personal runner for this receipt.")
-        result = board.add(item)
+        result = Board(scope).add(item)
     elif data.get("action")=="task":
         _only(data,("action","grant","operation","target","step","stamp","body"),("member",))
-        result = org_peer_tasks.apply(board,data)
+        result = org_peer_tasks.apply(Board(scope),data)
+    elif signed and data.get("action")=="withdraw":
+        from . import org_field_reports
+        _only(data,("action","grant","operation","target"),("reason",))
+        result = (org_field_reports.withdraw(scope,_id(data["target"]),data.get("reason",""))
+                  or Board(scope).amend(data))
     else:
-        result = board.amend(data)
+        result = Board(scope).amend(data)
     scope.db.execute("INSERT INTO org_peer_writes VALUES(?,?,?,?,?)",
                      (principal,operation,checksum,encode(result),scope.now))
     return result

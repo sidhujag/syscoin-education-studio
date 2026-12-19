@@ -822,6 +822,120 @@ test("Viewer can browse and search at phone width, with no private fetch, Google
   assert.deepEqual([...posts,...scripts],[]);
 });
 
+for(const width of [320,1180])test("Departments · filters and profiles use the roster’s names at "+width,async t=>{
+  const {p,open,handlers,reads,posts}=await portal(t,{role:"viewer",width});
+  const roster=handlers.snapshot().members;
+  const department="Études de marché et partenariats internationaux · 東京";
+  const long="InternationalStandardsAndInteroperabilityWorkingGroup".padEnd(60,"研");
+  const sectors=["marketing","community","developers",department,long,"constructor","toString","__proto__","Everyone","Coordination"];
+  sectors.forEach((sector,i)=>roster.push({id:"test-"+i,sector,name:"Steward "+i,
+    role:"Research partner",manager_id:i<5?"coordinator":"eng"}));
+  const snapshot=handlers.snapshot();
+  handlers.snapshot=()=>({...snapshot,departments:[{name:"Planning",purpose:"Owner plan"}]});
+  await open();
+  assert.ok(!(await p.innerText("#directory")).includes("Owner plan"));
+  assert.deepEqual(await p.locator("#filters button").allTextContents(),
+    ["Everyone","Coordination","Engineering","Marketing","Community","Developers",department,long,
+      "constructor","toString","__proto__","Department · Everyone","Department · Coordination"]);
+  assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth&&
+    [...document.querySelectorAll("#filters button,.person")].every(el=>el.scrollWidth<=el.clientWidth+1)));
+  await p.fill("#find","E\u0301TUDES");
+  assert.deepEqual(await p.locator("#people strong").allTextContents(),["Steward 3"]);
+  await p.fill("#find","partner");
+  await p.locator('#filters [data-group="__proto__"]').click();
+  assert.deepEqual(await p.locator("#people strong").allTextContents(),["Steward 7"]);
+  await p.getByRole("button",{name:long,exact:true}).click();
+  assert.deepEqual(await p.locator("#people small").allTextContents(),["Research partner · "+long]);
+  await p.click("#people button");
+  assert.match(await p.innerText("#description"),new RegExp(long+" · Reports to Aster"));
+  assert.ok(await p.locator("#person-more").evaluate(el=>el.scrollWidth<=el.clientWidth+1));
+  assert.deepEqual([...new Set(reads)].sort(),["session","snapshot"]);assert.deepEqual(posts,[]);
+});
+
+test("Departments · a planned department can gain and lose members without a placeholder seat",async t=>{
+  const {p,open,handlers,posts,reads}=await portal(t,{width:320});
+  const snapshot=handlers.snapshot(),name="Water & Habitat";
+  snapshot.departments=[{name,purpose:"Measure stream health <upstream> & downstream."},
+    {name:"engineering",purpose:"Publish test results."}];
+  handlers.snapshot=()=>snapshot;
+  await open();
+  const filter=p.locator('#filters [data-group="Water & Habitat"]');
+  assert.match(await filter.innerText(),/Vacant/);
+  assert.equal(await p.locator('#filters [data-group="engineering"]').count(),1);
+  assert.equal(await p.innerText("#members"),"3");
+  await filter.click();
+  assert.equal(await p.innerText("#department-purpose"),snapshot.departments[0].purpose);
+  assert.equal(await p.locator("#department-purpose *").count(),0);
+  assert.match(await p.innerText("#people"),/No members in this department/);
+  snapshot.members[2].sector=name;
+  await p.clock.fastForward(5100);await p.waitForSelector("#people button");
+  assert.equal(await filter.innerText(),name);
+  assert.equal(await p.innerText("#people strong"),"Alex Reed");
+  snapshot.members[2].sector="engineering";
+  snapshot.departments[0].purpose="Record changes after the rainy season.";
+  await p.clock.fastForward(5100);await filter.filter({hasText:"Vacant"}).waitFor();
+  assert.equal(await filter.getAttribute("aria-pressed"),"true");
+  assert.equal(await p.innerText("#department-purpose"),snapshot.departments[0].purpose);
+  snapshot.departments=[];await p.clock.fastForward(5100);await filter.waitFor({state:"detached"});
+  assert.ok(await p.isHidden("#department-purpose"));assert.equal(await p.locator("#people button").count(),3);
+  assert.deepEqual([...new Set(reads)].sort(),["session","snapshot"]);assert.deepEqual(posts,[]);
+});
+
+test("Departments · refresh an open profile and retire a missing filter without losing a draft",async t=>{
+  const {p,open,handlers,user,config,posts}=await portal(t,{width:320});
+  const [,lead,staff]=handlers.snapshot().members;
+  user.direct_model=config.model;user.voice=true;
+  Object.assign(lead,{sector:"Medical Affairs",independent:true,working:false});
+  await open();await p.click('#filters [data-group="Medical Affairs"]');await p.click("#people button");
+  await p.waitForSelector("#messages article");await p.fill("#draft","Keep this question.");await p.click("#profile-toggle");
+  Object.assign(lead,{name:"Yara Kim",sector:"Partnerships & Outreach",role:"Partnership lead"});
+  staff.name="Morgan Li";
+  await p.clock.fastForward(5100);await p.waitForSelector('#person:has-text("Yara Kim")');
+  assert.match(await p.innerText("#description"),/Partnership lead · Partnerships & Outreach · Reports to Aster/);
+  assert.equal(await p.innerText("#reports button"),"Morgan Li");
+  assert.equal(await p.innerText("#chat-avatar"),"YK");
+  assert.match(await p.innerText("#sector"),/Independent worker/);
+  assert.equal(await p.inputValue("#draft"),"Keep this question.");
+  for(const id of ["direct-mode","call","attach"])assert.ok(await p.isHidden("#"+id));
+  assert.equal(await p.textContent('#filters [aria-pressed="true"]'),"Everyone");
+  assert.equal(await p.locator("#people button").count(),3);
+  assert.equal(await p.locator('#filters [data-group="Medical Affairs"]').count(),0);
+  staff.manager_id="coordinator";await p.clock.fastForward(4100);
+  await p.waitForSelector("#reports button",{state:"detached"});
+  assert.deepEqual(posts,[]);
+});
+
+test("Departments · group search shows roles and uses the reporting tree for team selection",async t=>{
+  const {p,open,handlers,user,posts}=await portal(t,{width:320});
+  user.briefing=true;handlers.briefing=()=>({threads:[],items:[],retired:[]});
+  const [coordinator,lead]=handlers.snapshot().members;
+  coordinator.sector=lead.sector="Evaluation & Design";
+  await open("/#activity");await p.click("#new-group");await p.fill("#group-find","design");
+  assert.deepEqual(await p.locator("#group-people .copy small").allTextContents(),
+    ["Coordinator · Evaluation & Design","Lead · Evaluation & Design"]);
+  await p.check('input[aria-label="Include Sam’s team"]');
+  assert.match(await p.textContent("#group-total"),/2 people/);
+  assert.ok(!(await p.isChecked('input[aria-label="Aster"]')));
+  assert.deepEqual(posts,[]);
+});
+
+test("Departments · custom display labels create no sponsor slots or grants",async t=>{
+  const {p,open,handlers,config,posts}=await routed(t,{width:320});
+  const [,lead,staff]=handlers.snapshot().members;
+  lead.sector="openai";staff.sector="__proto__";
+  config.sessions={revision:4,daily:0,reserved:0,active:0,team_caps:{},teams:{}};
+  config.inference_routes=extraModels();
+  config.inference_routes.choices[0].sectors=["engineering","__proto__","constructor"];
+  await open("/#settings",{host:true});await p.click("#model-options summary");
+  assert.match(await p.innerText("#model-choices"),/Engineering, __proto__, constructor/);
+  assert.deepEqual(await p.locator("#slot option").evaluateAll(list=>list.map(row=>row.value)),
+    ["openai","engineering","marketing","developers","community"]);
+  assert.deepEqual(await p.locator("#managed-fields input").evaluateAll(list=>list.map(row=>row.id)),
+    ["studio","engineering","developers","marketing","community"].map(key=>"managed-cap-"+key));
+  assert.equal(await p.locator("#model-choices input:checked").count(),0);
+  assert.deepEqual(posts,[]);
+});
+
 test("Saving a key starts nothing. Start requires a positive chosen budget and explicit consent. Stop sends one new receipt",async t=>{
   const {p,open,config,handlers,posts}=await portal(t,{width:390});
   config.key={configured:false,revision:0};
@@ -2468,10 +2582,17 @@ test("Meet DM · a caption on a photo stays in chat",async t=>{
   assert.equal("meet_reference" in image.body,false);
 });
 
-async function liveCall(t,width=390,pending=false){
+async function liveCall(t,width=390,pending=false,independent=false,configuration={}){
   const fixture=await portal(t,{width});
   const {p,handlers,user,open}=fixture;
   user.voice=true;
+  if(independent){
+    Object.assign(fixture.config,configuration);
+    handlers.snapshot().members[0].independent=true;
+    user.direct_model=fixture.config.model;
+    handlers.messages=member=>({member,voice:true,items:[{id:7,member_id:"owner",created_at:now,
+      subject:"Voice follow-up",body:"Send me a summary of the last test."}]});
+  }
   const dialogs=[];
   p.on("dialog",d=>{dialogs.push(d.message());return d.dismiss();});
   t.after(()=>assert.deepEqual(dialogs,[]));
@@ -2725,6 +2846,67 @@ test("The transcript is split at a DM acknowledgement even when speech alone wou
   for(let i=0;i<100&&lines.length<2;i++)await new Promise(r=>setTimeout(r,10));
   assert.deepEqual(lines,[["Earlier",undefined],["Later",11]]);
   await p.click("#hangup");
+});
+
+for(const width of [320,1180])test("Independent voice · a live call survives a failed read and closes on withdrawal at "+width,async t=>{
+  const {p,handlers,posts}=await liveCall(t,width,false,true);
+  await p.waitForSelector("#mute");
+  await p.fill("#draft","Keep this private");
+  await p.click("#profile-toggle");
+  assert.match(await p.innerText("#member-voice-note"),/paid OpenAI.*transcripts/);
+  assert.match(await p.innerText("#sector"),/Studio voice/);
+  assert.match(await p.innerText("#messages"),/Voice follow-up/);
+  assert.ok(await p.locator("#sector").evaluate(el=>el.scrollWidth<=el.clientWidth));
+  for(const id of ["#attach","#member-calendar","#member-meet","#member-preferences","#direct-mode"])
+    assert.ok(await p.isHidden(id),id);
+  assert.ok(await p.locator(".chat-head").evaluate(el=>el.scrollWidth<=el.clientWidth));
+  assert.ok(await p.locator("#person-more").evaluate(el=>el.scrollWidth<=el.clientWidth));
+  assert.equal(posts.length,1);
+  assert.equal(posts[0].body.member,"coordinator");
+  handlers.messages=()=>"drop";
+  await p.clock.fastForward(4100);await p.waitForSelector("#alert:has-text('interrupted')");
+  assert.ok(await p.isVisible("#hangup"));assert.equal(await p.evaluate(()=>audioTrace.stops),0);
+  handlers.messages=member=>({member,voice:true,items:[]});
+  await p.clock.fastForward(4100);await p.waitForSelector("#sector:has-text('Studio voice')");
+  assert.equal(await p.evaluate(()=>audioTrace.peers),1);
+  handlers.messages=member=>({member,voice:false,items:[]});
+  await p.clock.fastForward(4100);await p.waitForSelector("#sector:has-text('Text only')");
+  assert.ok(await p.isHidden("#call")&&await p.isHidden("#hangup"));
+  assert.equal(await p.evaluate(()=>audioTrace.stops),1);
+  await p.evaluate(()=>emitLive({type:"session.closed",usage:{seconds:10}}));
+  await p.waitForFunction(()=>audioTrace.closed);
+  await p.clock.fastForward(4100);await p.waitForSelector("#member-voice-note:has-text('unavailable')");
+  assert.equal(await p.inputValue("#draft"),"Keep this private");
+  assert.deepEqual(posts.filter(r=>r.body.action!=="update").map(r=>r.body.action),["start","end"]);
+});
+
+test("Independent voice · operator funding works without a hosted model or key",async t=>{
+  const {p,handlers,posts}=await liveCall(t,320,false,true,{...independentConfig,model:"",founder_pending:false});
+  await p.waitForSelector("#mute");
+  await p.click("#profile-toggle");
+  assert.match(await p.innerText("#member-voice-note"),/paid OpenAI voice/);
+  for(const id of ["#member-preferences","#member-inspection","#direct-mode","#attach"])assert.ok(await p.isHidden(id),id);
+  await p.click("#hangup");await p.evaluate(()=>emitLive({type:"session.closed",usage:{seconds:5}}));
+  await p.waitForSelector("#call:enabled");await p.click("#close");
+  await p.click("#prefs");await p.waitForSelector('#settings[data-ready="true"]');
+  assert.ok(await p.isHidden("#agent-host"));
+  handlers.voice=body=>body.action==="start"?{error:"Voice unavailable",status:503}:{ended:true};
+  await p.click("#remote-chat");await p.click("#call");
+  const status=p.locator("#call-status");
+  await status.filter({hasText:/voice service/}).waitFor();
+  assert.doesNotMatch(await status.innerText(),/key|hosted|model/i);
+  assert.deepEqual(posts.filter(r=>r.body.action==="start").map(r=>r.body.member),["coordinator","coordinator"]);
+  assert.ok(posts.every(r=>r.op==="voice"));
+});
+
+test("Independent voice · late microphone permission cannot outlive a grant",async t=>{
+  const {p,posts,handlers}=await liveCall(t,390,true,true);
+  await p.waitForFunction(()=>window.allowMic!==undefined);
+  handlers.messages=member=>({member,items:[]});
+  await p.clock.fastForward(4100);await p.waitForSelector("#sector:has-text('Text only')");
+  await p.evaluate(()=>window.allowMic());await p.waitForFunction(()=>audioTrace.stops===1);
+  assert.equal(await p.evaluate(()=>audioTrace.peers),0);
+  assert.ok(await p.isHidden("#call"));assert.deepEqual(posts,[]);
 });
 
 test("Closing the member before microphone consent cannot make a paid call",async t=>{
@@ -3814,6 +3996,136 @@ async function pasteMedia(p,video=false){
   },video);
 }
 
+async function previewDM(t,width=390,permission=true){
+  const fixture=await portal(t,{width});
+  const {p,open,user,handlers}=fixture;
+  user.direct_model="gpt-6.3-astra";
+  handlers.snapshot().members[1].independent=true;
+  const page={media_previews:permission,items:[]};
+  handlers.messages=member=>member==="eng"?{member,...page}:{member,items:[]};
+  await open();await p.click("#branches button");
+  await p.waitForSelector(permission===true?"#attach":"#sector:has-text('Text only')");
+  return {...fixture,page};
+}
+
+for(const [width,video] of [[320,false],[1180,true]])test("Independent previews · owner playback, limited delivery and lost save at "+width,async t=>{
+  const {p,page,user,handlers,posts}=await previewDM(t,width);
+  assert.match(await p.innerText("#sector"),/Previews/);
+  assert.doesNotMatch(await p.getAttribute("#files","accept"),/audio/);
+  assert.match(await p.getAttribute("#attach","aria-label"),/preview/);
+  user.voice=page.voice=true;
+  page.meet={state:"connected",reference:"e".repeat(20),ends:now+300,actions:["leave","rejoin"]};
+  await p.clock.fastForward(4100);await p.waitForSelector("#meet-guidance");
+  let file;
+  handlers.upload=body=>{file=body;return {ok:true};};
+  handlers.media=body=>({data:body.part===-1?file.preview:file.data});
+  handlers.message=body=>{
+    if(page.items.length)return {event_id:5};
+    const {id,mime,size}=file;
+    page.items.push({id:5,member_id:"owner",body:body.body,created_at:now,media:[{id,mime,size}]});
+    return "drop";
+  };
+  await pasteMedia(p,video);await p.waitForSelector(".thumb img[src]");
+  await p.fill("#draft","What changed?");
+  assert.ok(await p.isHidden("#meet-guidance")&&await p.isHidden("#direct-mode"));
+  assert.match(await p.innerText("#attachments"),/image previews and silent video stills only.*Originals stay in Studio/);
+  assert.equal(await p.locator(".analyze").count(),0);
+  assert.ok(await p.locator("#send").evaluate(el=>el.scrollWidth<=el.clientWidth));
+  assert.deepEqual(posts,[]);
+  await p.click("#post");await p.waitForSelector("#receipt:has-text('confirmation')");
+  assert.equal(await p.inputValue("#draft"),"What changed?");
+  assert.equal(file.mime,video?"video/webm":"image/png");
+  const preview=Buffer.from(file.preview,"base64");
+  assert.equal(preview.readUInt16BE(0),0xffd8);
+  assert.ok(preview.length<=48*1024&&file.data!==file.preview);
+  await p.click("#post");await p.waitForSelector("#attachments",{state:"hidden"});
+  const sends=posts.filter(row=>row.op==="message");
+  assert.equal(sends.length,2);assert.deepEqual(sends[0],sends[1]);
+  assert.deepEqual(sends[0].body,{member_id:"eng",body:"What changed?",media:[file.id],
+    version:7,request_id:sends[0].body.request_id});
+  assert.equal(posts.filter(row=>row.op==="upload").length,1);
+  assert.ok(!posts.some(row=>row.op==="media"&&row.body.part===0));
+  await p.click("#close");await p.click("#branches button");await p.click(".preview");
+  await p.waitForSelector(video?".frames video":"#photo-view[open]");
+  assert.equal(posts.filter(row=>row.op==="media"&&row.body.part===0).length,1);
+});
+
+test("Independent previews · audio stays out and a hosted chat keeps its original options",async t=>{
+  const {p,posts}=await previewDM(t);
+  await p.setInputFiles("#files",silence());
+  await p.waitForSelector("#receipt:has-text('visual previews only')");
+  await p.evaluate(()=>{
+    const dt=new DataTransfer();
+    dt.items.add(new File(["sample"],"sample.png",{type:"image/png"}));
+    dt.items.add(new File(["audio"],"sound.ogg",{type:"audio/ogg"}));
+    document.querySelector("#draft").dispatchEvent(new DragEvent("drop",{dataTransfer:dt,bubbles:true,cancelable:true}));
+  });
+  assert.ok(await p.isHidden("#attachments"));
+  await p.click("#close");await p.click("#ask-aster");await p.waitForSelector("#direct-mode");
+  assert.match(await p.getAttribute("#files","accept"),/audio\/wav/);
+  await p.setInputFiles("#files",silence());await p.waitForSelector(".analyze input");
+  assert.equal(await p.isChecked(".analyze input"),false);assert.deepEqual(posts,[]);
+});
+
+test("Independent previews · a fresh opt-in is required and losing it preserves the draft",async t=>{
+  const {p,page,posts,handlers}=await previewDM(t,320,"true");
+  assert.ok(await p.isHidden("#attach"));
+  await pasteMedia(p);assert.ok(await p.isHidden("#attachments"));
+  page.media_previews=true;await p.clock.fastForward(4100);await p.waitForSelector("#attach");
+  await p.fill("#draft","Keep my text");await pasteMedia(p);await p.waitForSelector(".thumb img[src]");
+  page.media_previews=false;await p.clock.fastForward(4100);await p.waitForSelector("#attachments:has-text('unavailable')");
+  assert.ok(await p.isDisabled("#post"));
+  await p.locator("#send").evaluate(form=>form.requestSubmit(document.querySelector("#post")));
+  await p.waitForSelector("#receipt:has-text('Preview access changed')");
+  assert.equal(await p.inputValue("#draft"),"Keep my text");
+  assert.ok(await p.isVisible(".thumb")&&await p.isHidden("#attach"));assert.deepEqual(posts,[]);
+  handlers.message=()=>({event_id:11});
+  await p.click(".thumb .remove");await p.click("#post");await p.waitForFunction(()=>!document.querySelector("#draft").value);
+  assert.deepEqual(posts.map(r=>r.op),["message"]);
+  assert.equal(posts[0].body.body,"Keep my text");assert.equal("media" in posts[0].body,false);
+});
+
+test("Independent previews · permission lost during upload holds the post for manual retry",async t=>{
+  const {p,page,posts,handlers}=await previewDM(t);
+  const sent=Promise.withResolvers(),upload=Promise.withResolvers();
+  handlers.upload=body=>{sent.resolve(body);return upload.promise;};
+  handlers.message=()=>({event_id:9});
+  await pasteMedia(p);await p.waitForSelector(".thumb img[src]");await p.click("#post");
+  const file=await sent.promise;
+  page.media_previews=false;await p.clock.fastForward(4100);await p.waitForSelector("#attachments:has-text('unavailable')");
+  upload.resolve({ok:true});await p.waitForSelector("#receipt:has-text('Review your draft')");
+  assert.ok(await p.isDisabled("#post"));
+  page.media_previews=true;await p.clock.fastForward(4100);await p.waitForSelector("#attach");
+  assert.deepEqual(posts.map(r=>r.op),["upload"]);
+  await p.click("#post");await p.waitForSelector("#attachments",{state:"hidden"});
+  assert.deepEqual(posts.map(r=>r.op),["upload","message"]);
+  assert.deepEqual(posts[1].body.media,[file.id]);
+});
+
+test("Independent previews · size and count limits survive a stale read on a phone",async t=>{
+  const {p,handlers,posts}=await previewDM(t,320);
+  const read=handlers.messages;
+  handlers.upload=()=>({ok:true});handlers.message=()=>({event_id:12});
+  await p.evaluate(()=>{
+    const data=new DataTransfer(),mb=new Blob([new Uint8Array(1024*1024)]);
+    data.items.add(new File(Array(25).fill(mb),"large.jpg",{type:"image/jpeg"}));
+    document.querySelector("#draft").dispatchEvent(new DragEvent("drop",{dataTransfer:data,bubbles:true,cancelable:true}));
+  });
+  await p.waitForSelector("#receipt:has-text('24 MiB')");assert.ok(await p.isHidden("#attachments"));
+  for(let n=0;n<5;n++)await pasteMedia(p);
+  await p.waitForSelector("#receipt:has-text('four attachments')");
+  await p.waitForFunction(()=>document.querySelectorAll(".thumb img[src]").length===4);
+  assert.ok(await p.locator("#send").evaluate(el=>el.scrollWidth<=el.clientWidth));
+  handlers.messages=()=>"drop";await p.clock.fastForward(4100);
+  await p.waitForSelector("#attachments:has-text('unavailable')");assert.ok(await p.isDisabled("#post"));
+  assert.deepEqual(posts,[]);
+  handlers.messages=read;await p.clock.fastForward(4100);await p.waitForSelector("#attach");
+  await p.click("#post");await p.waitForSelector("#attachments",{state:"hidden"});
+  assert.deepEqual(posts.map(r=>r.op),["upload","upload","upload","upload","message"]);
+  assert.equal(posts[4].body.body,"4 attachments");
+  assert.deepEqual(posts[4].body.media,posts.slice(0,4).map(r=>r.body.id));
+});
+
 for(const video of [false,true])test("Media in chat · "+(video?"drop video":"paste photo")+" · lost reply, reopen and playback",async t=>{
   const {p,open,handlers,posts}=await portal(t,{width:390});
   const uploads=new Map(),rows=[];
@@ -4783,6 +5095,93 @@ test("Native recording consent expires when the group audience changes",async t=
   const request=posts.find(x=>x.op==="group-message");
   assert.equal(request.body.revision,3);
   assert.equal(request.body.analyze,undefined);
+});
+
+for(const width of [320,1180])test("Departments · only eligible hosted teams get optional limits at "+width,async t=>{
+  const {p,config,handlers,posts,open}=await portal(t,{width});
+  const custom="環境調査 & 水質研究";
+  const teams=Object.fromEntries([custom,"__proto__","constructor","toString"].map(key=>
+    [key,{can_set:true,reserved:0,remaining:0,models:{}}]));
+  teams["Former team"]={can_set:false,reserved:75,remaining:0,models:{trial:{unknown:1}}};
+  const plan=config.sessions={revision:2,daily:0,reserved:75,teams,department_revision:"first"};
+  handlers.sessions=body=>{
+    Object.assign(plan,{daily:body.daily,revision:body.revision+1,team_caps:body.team_caps||{}});
+    teams[custom].remaining=body.team_caps?.[custom]||0;
+    teams.__proto__.remaining=body.team_caps?.__proto__||0;
+    return body.daily?"drop":plan;
+  };
+  await open("/#settings",{host:true});await p.click("#managed-details");
+  await p.fill("#managed-budget","5");await p.click("#managed-cap-summary");
+  const field=key=>p.locator("#managed-fields").getByLabel(key,{exact:true});
+  assert.equal(await field("Former team").count(),0);
+  assert.equal(await field(custom).getAttribute("placeholder"),"Off");
+  assert.equal(await field("Engineering").getAttribute("placeholder"),"Shared");
+  await field(custom).fill("5.01");assert.ok(await p.isDisabled("#managed-enable"));
+  await field(custom).fill("2.75");await field("__proto__").fill("1");await field("constructor").fill("0");
+  let prompt;
+  p.once("dialog",d=>{prompt=d.message();return d.accept();});
+  await p.click("#managed-enable");await p.waitForSelector("#managed-disable");
+  assert.ok(prompt.includes(custom+" · $2.75")&&prompt.includes("__proto__ · $1.00")&&prompt.includes("constructor · $0.00"));
+  assert.deepEqual(posts[0].body.team_caps,{[custom]:275,["__proto__"]:100,constructor:0});
+  assert.equal(posts[0].body.department_revision,"first");
+  assert.match(await p.innerText("#alert"),/saved session allowance matches/);
+  await p.click("#managed-breakdown summary");
+  const totals=await p.innerText("#managed-totals");
+  assert.match(totals,/__proto__ · \$1.00 limit.*\$1.00 available/);
+  assert.match(totals,/constructor · \$0.00 limit/);
+  assert.match(totals,/toString · Off/);
+  assert.match(totals,/Former team · Off.*\$0.75 reserved.*No new sessions/);
+  assert.match(await p.innerText("#managed-reserve"),/1 unconfirmed cost/);
+  assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+  await p.click("#managed-disable");await p.waitForSelector("#managed-enable");
+  assert.equal(await field(custom).inputValue(),"");
+  assert.match(await p.innerText("#managed-totals"),/Former team · Off.*\$0.75 reserved/);
+  assert.equal(posts.length,2);
+});
+
+test("Departments · recheck limits after leadership changes and retain the original reservations",async t=>{
+  const {p,config,handlers,posts,open}=await portal(t,{width:320});
+  const row={can_set:true,reserved:0,remaining:0},plan=config.sessions={
+    revision:1,daily:0,reserved:0,teams:{Ecology:row},department_revision:"prior"};
+  handlers.sessions=body=>{
+    Object.assign(plan,{revision:2,daily:body.daily,team_caps:body.team_caps,reserved:50,department_revision:"next"});
+    Object.assign(row,{stale:true,reserved:50});
+    return "drop";
+  };
+  await open("/#settings",{host:true});await p.click("#managed-details");
+  await p.fill("#managed-budget","5");await p.click("#managed-cap-summary");
+  const field=p.getByLabel("Ecology",{exact:true});
+  await p.fill("#managed-cap-engineering","1");await field.fill("3");
+  plan.department_revision="current";await p.clock.fastForward(5100);
+  await p.waitForSelector("#managed-departments-changed");assert.equal(await field.inputValue(),"");
+  assert.equal(await p.inputValue("#managed-cap-engineering"),"1");
+  await field.fill("2");p.once("dialog",d=>d.accept());await p.click("#managed-enable");
+  await p.waitForSelector("#managed-disable");await p.click("#managed-breakdown summary");
+  assert.equal(posts[0].body.department_revision,"current");
+  assert.match(await p.innerText("#alert"),/session allowance changed/);
+  assert.match(await p.innerText("#managed-totals"),/Ecology.*\$2.00 limit.*\$0.50 reserved.*\$0.00 available.*Review the new team/);
+  assert.equal(await field.inputValue(),"");assert.equal(posts.length,1);
+});
+
+test("Departments · a returning team starts blank, other team limits keep their drafts",async t=>{
+  const {p,config,handlers,posts,open}=await portal(t);
+  const teams={Ecology:{can_set:true},Outreach:{can_set:true}};
+  const plan=config.sessions={revision:1,daily:0,reserved:0,teams};
+  handlers.sessions=body=>{
+    Object.assign(plan,{daily:body.daily,revision:2,team_caps:{}});
+    return "drop";
+  };
+  await open("/#settings",{host:true});await p.click("#managed-details");
+  await p.fill("#managed-budget","5");await p.click("#managed-cap-summary");
+  const ecology=p.getByLabel("Ecology",{exact:true}),outreach=p.getByLabel("Outreach",{exact:true});
+  await ecology.fill("3");await outreach.fill("0");
+  teams.Ecology.can_set=false;await p.clock.fastForward(5100);await ecology.waitFor({state:"detached"});
+  teams.Ecology.can_set=true;await p.clock.fastForward(5100);await ecology.waitFor();
+  assert.equal(await ecology.inputValue(),"");assert.equal(await outreach.inputValue(),"0");
+  p.once("dialog",d=>d.accept());await p.click("#managed-enable");await p.waitForSelector("#managed-disable");
+  assert.deepEqual(posts[0].body.team_caps,{Outreach:0});
+  assert.match(await p.innerText("#alert"),/session allowance changed/);
+  assert.equal(posts.length,1);
 });
 
 for(const width of [320,1180])test("Team session caps keep zero and shared balances distinct at "+width,async t=>{
@@ -7495,6 +7894,205 @@ function calendarItem(title,offset){
   const iso=t=>new Date((now+t)*1000).toISOString().replace(".000Z","+00:00");
   return {title,start:iso(offset),end:iso(offset+900)};
 }
+for(const width of [320,1180])test("Calendar tag · copy the current private tag without starting a call at "+width,async t=>{
+  const {p,user,handlers,open,posts,reads}=await portal(t,{width});
+  user.voice=true;handlers.snapshot().members[1].independent=true;
+  const tag="[Studio:国際環境研究グループ共同調査委員-1679f0929e36d47df34c]";
+  let voice=false;
+  handlers.messages=(member,before)=>({member,items:[],before:before?null:5,voice,calendar_tag:tag});
+  await p.addInitScript(()=>{
+    window.copies=[];
+    Object.defineProperty(navigator,"clipboard",{value:{writeText:async v=>{copies.push(v);}}});
+  });
+  await open();await p.click("#branches button");await p.click("#profile-toggle");
+  await p.waitForSelector("#copy-calendar-tag");
+  assert.equal(await p.textContent("#calendar-tag"),tag);
+  assert.match(await p.innerText("#calendar-invite"),/Google Calendar.*Meet.*organize.*guest editing.*title.*one space/);
+  assert.equal(await p.locator(".member-email").count(),0);
+  for(const id of ["#call","#member-calendar","#member-meet","#meet-bar"])assert.ok(await p.isHidden(id));
+  assert.ok(await p.locator("#person-more").evaluate(el=>el.scrollWidth<=el.clientWidth));
+  await p.fill("#draft","Keep my question");
+  const count=reads.length;
+  await p.click("#copy-calendar-tag");await p.waitForSelector("#calendar-copy-status:text-is('Copied')");
+  assert.ok(await p.locator("#calendar-invite").evaluate(el=>{
+    const box=el.getBoundingClientRect(),profile=document.querySelector("#person-more").getBoundingClientRect();
+    return box.top>=profile.top-1&&box.bottom<=profile.bottom+1;
+  }));
+  assert.equal(reads.length,count);
+  assert.deepEqual(await p.evaluate(()=>copies),[tag]);
+  voice=true;await p.clock.fastForward(4100);await p.waitForSelector("#call:enabled");
+  assert.equal(await p.innerText("#calendar-copy-status"),"Copied");
+  await p.click("#older");await p.waitForSelector("#latest");await p.waitForSelector("#calendar-tag");
+  assert.equal(await p.textContent("#calendar-tag"),tag);
+  assert.ok(await p.isHidden("#meet-bar"));assert.equal(await p.inputValue("#draft"),"Keep my question");
+  assert.deepEqual(posts,[]);
+});
+
+test("Calendar tag · reject stale confirmations and preserve verified addresses and hosted preferences",async t=>{
+  const {p,user,handlers,open,posts}=await portal(t,{width:390});
+  user.voice=true;handlers.snapshot().members[1].independent=true;
+  const first="[Studio:Sam-1679f0929e36d47df34c]",second="[Studio:Sam-56dcf14544c10af8732a]";
+  let tag=first;
+  const read=handlers.messages=member=>member==="eng"?{member,items:[],voice:true,calendar_tag:tag}:
+    {member,items:[],email:"aster@example.invalid",preferences:memberChoices(member,1,"ash",3)};
+  await p.addInitScript(()=>{
+    window.copies=[];
+    Object.defineProperty(navigator,"clipboard",{value:{writeText:async v=>{
+      copies.push(v);
+      if(copies.length===1)return new Promise(resolve=>{window.completeCopy=resolve;});
+      throw new Error("Unavailable");
+    }}});
+  });
+  await open();await p.click("#branches button");await p.click("#profile-toggle");
+  await p.click("#copy-calendar-tag");await p.waitForSelector("#copy-calendar-tag:disabled");
+  tag=second;await p.clock.fastForward(4100);await p.waitForSelector("#copy-calendar-tag:enabled");
+  await p.evaluate(()=>completeCopy());
+  assert.equal(await p.innerText("#calendar-copy-status"),"");
+  await p.click("#copy-calendar-tag");
+  await p.waitForSelector("#calendar-copy-status:has-text('manually')");
+  assert.equal(await p.textContent("#calendar-tag"),second);assert.deepEqual(await p.evaluate(()=>copies),[first,second]);
+  handlers.messages=()=>"drop";await p.clock.fastForward(4100);await p.waitForSelector("#calendar-invite",{state:"hidden"});
+  assert.equal(await p.textContent("#calendar-tag"),"");
+  handlers.messages=read;await p.clock.fastForward(4100);await p.waitForSelector("#copy-calendar-tag");
+  tag=undefined;await p.clock.fastForward(4100);await p.waitForSelector("#calendar-invite",{state:"hidden"});
+  await p.click("#close");await p.click("#ask-aster");await p.click("#profile-toggle");
+  await p.waitForSelector("#recent .member-email");
+  assert.equal(await p.textContent("#recent .member-email"),"aster@example.invalid");
+  assert.ok(await p.isHidden("#calendar-invite"));
+  await p.click("#member-preferences summary");
+  assert.equal(await p.inputValue("#member-voice"),"ash");assert.equal(await p.inputValue("#member-recall"),"3");
+  assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])test("Independent voice · a Calendar match alone never enables Meet or discloses an address at "+width,async t=>{
+  const {p,user,handlers,open,posts,config}=await portal(t,{width});
+  user.voice=true;user.direct_model=config.model;
+  handlers.snapshot().members[1].independent=true;
+  const calendar={state:"checked",meet_connector:"unknown",invitations:[calendarItem("Parks review",-60)]};
+  let voice=false,meet;
+  handlers.messages=member=>({member,items:[],calendar,voice,meet});
+  handlers.voice=body=>{
+    assert.equal(body.intent,"leave");
+    meet=null;return {meet};
+  };
+  handlers.message=()=>({event_id:17});
+  await open();await p.click("#branches button");await p.click("#profile-toggle");
+  await p.waitForSelector("#member-calendar:has-text('Parks review')");
+  assert.equal(await p.locator(".member-email").count(),0);
+  for(const id of ["#call","#meet-bar","#member-preferences","#direct-mode","#attach"])
+    assert.ok(await p.isHidden(id),id);
+  voice=true;await p.clock.fastForward(4100);await p.waitForSelector("#call:enabled");
+  assert.match(await p.innerText("#member-meet"),/never checked in/);
+  assert.ok(await p.isHidden("#meet-bar"));
+  calendar.meet_connector="checked";
+  meet={reference:"e".repeat(20),state:"connected",actions:["leave","rejoin"],ends:now+600};
+  await p.clock.fastForward(4100);await p.waitForSelector("#meet-guidance");
+  assert.match(await p.innerText("#member-meet"),/See attendance/);
+  assert.ok(await p.isDisabled("#call")&&await p.isEnabled("#meet-return"));
+  assert.ok(await p.locator("#meet-bar").evaluate(el=>el.scrollWidth<=el.clientWidth));
+  assert.ok(await p.locator("#person-more").evaluate(el=>el.scrollWidth<=el.clientWidth));
+  assert.deepEqual(posts,[]);
+  await p.click("#profile-toggle");await p.fill("#draft","For this agent");
+  voice=false;await p.clock.fastForward(4100);await p.waitForSelector("#sector:has-text('Text only')");
+  for(const id of ["#call","#meet-return","#meet-guidance"])assert.ok(await p.isHidden(id),id);
+  assert.ok(await p.isEnabled("#meet-leave"));
+  await p.click("#post");await p.waitForFunction(()=>!document.querySelector("#draft").value);
+  assert.equal("meet_reference" in posts[0].body,false);
+  await p.click("#meet-leave");await p.waitForSelector("#meet-bar",{state:"hidden"});
+  assert.deepEqual(posts.map(r=>r.op),["message","voice"]);
+  assert.deepEqual(posts[1].body,{action:"meet",member:"eng",reference:"e".repeat(20),intent:"leave"});
+});
+
+test("Independent voice · only a fresh admitted visit receives DM text and a late Rejoin cannot block Leave",async t=>{
+  const {p,user,handlers,open,posts}=await portal(t,{width:390});
+  user.voice=true;handlers.snapshot().members[0].independent=true;
+  const active={state:"connected",reference:"a".repeat(20),ends:now+300,actions:["leave","rejoin"]};
+  let voice=true,meet={state:"staying out",reference:"b".repeat(20),ends:now+300,actions:["join"]},release;
+  handlers.messages=member=>({member,items:[],voice,meet});
+  handlers.voice=body=>{
+    if(body.intent==="rejoin")return new Promise(resolve=>{release=()=>resolve({meet:active});});
+    meet=body.intent==="join"?active:null;
+    return {meet};
+  };
+  handlers.message=()=>({event_id:8});
+  await open();await p.click("#ask-aster");await p.click("#meet-return");
+  await p.waitForSelector("#meet-guidance");
+  await p.fill("#draft","The camera test is Friday.");await p.click("#post");
+  await p.waitForFunction(()=>!document.querySelector("#draft").value);
+  assert.equal(posts[1].body.meet_reference,active.reference);
+  await p.click("#meet-return");await p.waitForSelector("#meet-return:disabled");
+  voice=false;await p.clock.fastForward(4100);await p.waitForSelector("#meet-warning");
+  assert.ok(await p.isEnabled("#meet-leave")&&await p.isHidden("#meet-return"));
+  await p.click("#meet-leave");await p.waitForSelector("#meet-bar",{state:"hidden"});
+  release();await p.waitForTimeout(80);
+  assert.ok(await p.isHidden("#meet-bar")&&await p.isHidden("#call"));
+  assert.deepEqual(posts.map(r=>r.body.intent||r.op),["join","message","rejoin","leave"]);
+});
+
+test("Independent voice · returning from a hidden tab rechecks access and retirement removes call controls",async t=>{
+  const {p,user,handlers,open,posts}=await portal(t,{width:320});
+  user.voice=true;handlers.snapshot().members[0].independent=true;
+  const read=handlers.messages=member=>({member,voice:true,items:[],
+    meet:{reference:"e".repeat(20),state:"staying out",actions:["join"],ends:now+300}});
+  await open();await p.click("#ask-aster");await p.waitForSelector("#call:enabled");
+  assert.ok(await p.isEnabled("#meet-return"));
+  await p.fill("#draft","Leave this here");
+  let resume;
+  handlers.messages=member=>new Promise(resolve=>{resume=()=>resolve(read(member));});
+  await p.evaluate(()=>{
+    for(const value of [true,false]){
+      Object.defineProperty(document,"hidden",{value,configurable:true});
+      document.dispatchEvent(new Event("visibilitychange"));
+    }
+  });
+  await p.waitForSelector("#call",{state:"hidden"});
+  assert.ok(await p.isHidden("#meet-return"));
+  for(let i=0;i<40&&!resume;i++)await p.waitForTimeout(10);
+  handlers.messages=read;resume();await p.waitForSelector("#call:enabled");
+  handlers.snapshot().members.shift();await p.clock.fastForward(4100);
+  await p.waitForSelector("#former-note");
+  for(const id of ["#call","#meet-bar","#member-voice-note"])assert.ok(await p.isHidden(id),id);
+  assert.equal(await p.innerText("#sector"),"Former member");
+  assert.equal(await p.inputValue("#draft"),"Leave this here");
+  assert.deepEqual(posts,[]);
+});
+
+test("Independent voice · a viewer never receives private calling information",async t=>{
+  const {p,handlers,open,reads,posts}=await portal(t,{role:"viewer",width:320});
+  handlers.snapshot().members[0].independent=true;
+  await open();await p.click("#root button");
+  for(const id of ["#call","#member-voice-note","#member-calendar","#member-meet","#meet-bar"])
+    assert.ok(await p.isHidden(id),id);
+  assert.deepEqual([...new Set(reads)].sort(),["session","snapshot"]);assert.deepEqual(posts,[]);
+});
+
+test("Independent voice · require both current permissions and ignore delayed reads after a switch",async t=>{
+  const {p,user,handlers,open,posts}=await portal(t,{width:320});
+  for(const person of handlers.snapshot().members)person.independent=true;
+  let permission=true;
+  handlers.messages=member=>({member,items:[],voice:permission});
+  await open();await p.click("#ask-aster");await p.waitForSelector("#sector:has-text('Text only')");
+  assert.ok(await p.isHidden("#call"));
+  user.voice=true;permission="true";
+  await p.clock.fastForward(4100);await p.waitForTimeout(80);assert.ok(await p.isHidden("#call"));
+  permission=true;await p.clock.fastForward(4100);await p.waitForSelector("#call:enabled");
+  handlers.messages=()=>"drop";
+  await p.clock.fastForward(4100);await p.waitForSelector("#alert:has-text('interrupted')");
+  assert.ok(await p.isHidden("#call"));
+  let resume;
+  handlers.messages=member=>member==="coordinator"?new Promise(resolve=>{
+    resume=()=>resolve({member,items:[],voice:true,calendar:{state:"checked",invitations:[calendarItem("Old event",300)]}});
+  }):{member,items:[],voice:false};
+  await p.clock.fastForward(4100);
+  for(let i=0;i<40&&!resume;i++)await p.waitForTimeout(10);
+  await p.click("#close");await p.click("#branches button");
+  await p.waitForSelector("#sector:has-text('Text only')");resume();await p.waitForTimeout(80);
+  await p.click("#profile-toggle");
+  assert.equal(await p.innerText("#person"),"Sam");
+  assert.ok(await p.isHidden("#call")&&await p.isHidden("#member-calendar"));
+  assert.deepEqual(posts,[]);
+});
+
 for(const width of [320,1180])test("Calendar invitations · first private page shows only the next match "+width,async t=>{
   const {p,handlers,open,posts,reads}=await portal(t,{width});
   const near=calendarItem("Release <b>review</b>",1800);
@@ -8489,7 +9087,7 @@ for(const width of [320,1180])test("Email invitation · one address, queued to s
     if(body)email.invites=[{...pendingEmail,delivery:"queued",challenge:privateValue,email:inviteAddress}];
     return body?{email,secret:privateValue}:f.team;
   };
-  assert.equal(await p.locator("#email-invite input").count(),1);
+  assert.equal(await p.locator("#email-invite input[type=email]").count(),1);
   await p.fill("#invite-address","one@example.invalid,two@example.invalid");
   await p.click("#email-send");assert.deepEqual(posts,[]);
   await p.fill("#invite-address",inviteAddress);
@@ -8506,6 +9104,102 @@ for(const width of [320,1180])test("Email invitation · one address, queued to s
   const visible=await p.evaluate(()=>JSON.stringify([document.body.innerHTML,location.href,localStorage,sessionStorage]));
   assert.ok(!visible.includes(inviteAddress)&&!visible.includes(privateValue));
   assert.deepEqual(emailWrites(posts),[{action:"email_invite",email:inviteAddress}]);
+});
+
+for(const width of [320,1180])test("Email invitation · review a note with the recipient at "+width,async t=>{
+  const f=await emailPage(t,{width,proposals:[suggestion]}),{p,email,posts}=f;
+  const note="¿Puedes revisar la guía? 日本語の例もお願いします。";
+  f.submit=()=>{email.invites=[{...pendingEmail,note}];return f.submitReceipt();};
+  await p.selectOption("#invite-proposal","41");
+  const input=p.getByLabel("Note to the agent (optional)");
+  assert.equal(await input.inputValue(),"");
+  assert.match(await p.innerText("#invite-message-hint"),/email.*secrets.*240/);
+  await p.fill("#invite-address","first@example.invalid");await input.fill("First draft");
+  const review=p.getByRole("button",{name:"Review invitation"});
+  const preview=[];
+  p.once("dialog",d=>{preview.push(d.message());return d.dismiss();});
+  await review.click();
+  assert.deepEqual(posts,[]);assert.equal(await input.inputValue(),"First draft");
+  await p.fill("#invite-address",inviteAddress);await input.fill("  "+note+" ");
+  p.once("dialog",d=>{preview.push(d.message());return d.accept();});
+  await review.click();
+  await p.waitForSelector("#email-invitations article");
+  assert.deepEqual(preview,["Send this invitation to first@example.invalid?\n\nFirst draft",
+    "Send this invitation to "+inviteAddress+"?\n\n"+note]);
+  assert.deepEqual(emailWrites(posts),[{action:"email_invite",email:inviteAddress,proposal:41,note}]);
+  assert.equal(await input.inputValue(),"");
+  assert.equal(await p.innerText("#email-send"),"Invite by email");
+  assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+  assert.ok(!(await p.evaluate(()=>JSON.stringify([document.body.innerHTML,location.href,localStorage,sessionStorage]))).includes(note));
+});
+
+test("Email invitation · one line, 240 Unicode characters and no contacts or links",async t=>{
+  const f=await emailPage(t),{p,email,posts}=f;
+  const note="確認をお願いします。".repeat(23)+"🧩".repeat(10);
+  assert.equal([...note].length,240);
+  f.submit=()=>{email.invites=[pendingEmail];return f.submitReceipt();};
+  await p.fill("#invite-address",inviteAddress);
+  for(const bad of [note+"a","Two\u2028lines","Email me@example.invalid","https://example.invalid"]){
+    await p.fill("#invite-message",bad);await p.click("#email-send");
+    assert.ok(await p.locator("#invite-message:invalid").count());
+  }
+  assert.deepEqual(posts,[]);
+  await p.fill("#invite-message",note);
+  p.once("dialog",d=>d.accept());await p.click("#email-send");
+  await p.waitForSelector("#email-invitations article");
+  assert.deepEqual(emailWrites(posts),[{action:"email_invite",email:inviteAddress,note}]);
+});
+
+test("Email invitation · a changed recipient or note invalidates confirmation",async t=>{
+  const {p,posts}=await emailPage(t);
+  await p.fill("#invite-address",inviteAddress);await p.fill("#invite-message","Check the public examples.");
+  for(const [id,value] of [["invite-address","other@example.invalid"],["invite-message","Another project."]]){
+    await p.evaluate(([id,value])=>{window.confirm=()=>{document.getElementById(id).value=value;return true;};},[id,value]);
+    await p.click("#email-send");
+  }
+  assert.deepEqual(posts,[]);
+});
+
+test("Email invitation · a rejected note is never echoed or silently dropped",async t=>{
+  const f=await emailPage(t),{p,email,posts}=f;
+  const note="Please check example.invalid";
+  f.submit=()=>({error:"Invalid "+note,status:400});
+  await p.fill("#invite-address",inviteAddress);await p.fill("#invite-message",note);
+  p.once("dialog",d=>d.accept());await p.click("#email-send");
+  await p.locator("#assembly-message").filter({hasText:"Check the address and note"}).waitFor();
+  assert.ok(!(await p.innerText("#assembly")).includes(note));
+  assert.equal(await p.inputValue("#invite-message"),"");
+  await p.click("#hosting-refresh");await p.waitForSelector("#email-send:enabled");
+  assert.equal(posts.length,1);
+  f.submit=()=>{email.invites=[pendingEmail];return f.submitReceipt();};
+  await p.fill("#invite-address",inviteAddress);await p.fill("#invite-message","   ");await p.click("#email-send");
+  await p.waitForSelector("#email-invitations article");
+  assert.deepEqual(emailWrites(posts),[
+    {action:"email_invite",email:inviteAddress,note},{action:"email_invite",email:inviteAddress}]);
+});
+
+test("Email invitation · lost receipt clears the note and reissue retains the original",async t=>{
+  const f=await founderPage(t),{p,posts,team}=f;
+  const note="Help coordinate the next release.";
+  f.submit=body=>{
+    team.founder_revision++;
+    team.email.invites=[{...pendingEmail,revision:team.founder_revision-1}];
+    return body.action==="email_invite"?"drop":team;
+  };
+  await p.fill("#invite-address",inviteAddress);await p.fill("#invite-message",note);
+  p.once("dialog",d=>d.accept());await p.click("#email-send");
+  await p.locator("#assembly-message").filter({hasText:"Refresh"}).waitFor();
+  assert.equal(await p.inputValue("#invite-message"),"");
+  await p.clock.fastForward(32000);await p.click("#hosting-refresh");
+  let question;
+  p.once("dialog",d=>{question=d.message();return d.accept();});
+  await p.getByRole("button",{name:"Reissue"}).click();
+  await p.locator("#email-invitations").filter({hasText:"Reissued"}).waitFor();
+  assert.match(question,/original note stays the same/);
+  assert.ok(await p.isHidden("#email-invite"));
+  assert.deepEqual(emailWrites(posts),[
+    {action:"email_invite",email:inviteAddress,note,founder:true,founder_revision:1},
+    {action:"email_reissue",ref:inviteRef,revision:1,founder:true,founder_revision:2}]);
 });
 
 test("Email invitation · proof, failure, expiry and terminal status controls",async t=>{
@@ -8606,12 +9300,14 @@ test("Email invitation · a late response cannot replace a newer status",async t
 for(const mode of ["expired","hidden","logout"])test("Email invitation · clear private edits when "+mode,async t=>{
   const {p,posts,handlers}=await emailPage(t,{fresh:15,invites:[pendingEmail]});
   await p.fill("#invite-address",inviteAddress);
+  await p.fill("#invite-message","Help with translation.");
   if(mode==="hidden")await p.evaluate(()=>{
     Object.defineProperty(document,"hidden",{value:true});document.dispatchEvent(new Event("visibilitychange"));
   });
   if(mode==="logout"){handlers.logout=()=>"drop";await p.click("#logout");}
   if(mode==="expired")await p.clock.fastForward(16100);
   await p.waitForFunction(()=>!document.getElementById("invite-address").value);
+  assert.equal(await p.inputValue("#invite-message"),"");
   assert.ok(await p.isDisabled("#email-send"));
   assert.equal(await p.locator("#email-invitations button:enabled").count(),0);
   assert.ok(!posts.some(x=>x.op==="assembly"));
@@ -8863,6 +9559,28 @@ for(const width of [320,1180])test("Meet health distinguishes a paired host from
   assert.doesNotMatch(await p.innerText(".scope"),/Choose a voice host|Agent hosting|has joined/);
   assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
   assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])test("Agent hosting offers the signed operator Meet host without a hosted key at "+width,async t=>{
+  const {p,open,user,handlers,config,reads,posts}=await portal(t,{width});
+  user.voice=true;user.direct_model="";
+  Object.assign(config,independentConfig,{model:"",founder_pending:false});
+  const {host}=hostingFixture(handlers);
+  handlers.assembly=()=>({...pendingCoordinator(),founder_pending:false,placed:1});
+  host.options=[{slot:"operator",label:"Agent operator",proof:"operator-1"}];
+  handlers["set-meet-host"]=body=>Object.assign(host,{slot:body.slot,revision:1,state:"waiting"});
+  await open("/#settings");await p.click("#hosting > summary");await p.waitForSelector("#meet-pick:enabled");
+  assert.ok(await p.isHidden("#agent-host")&&await p.isDisabled("#meet-toggle"));
+  assert.ok(!reads.includes("personal-profiles"));
+  await p.selectOption("#meet-pick",{label:"Agent operator"});
+  assert.deepEqual(posts,[]);
+  let prompt;
+  p.once("dialog",d=>{prompt=d.message();return d.accept();});await p.click("#meet-toggle");
+  await p.waitForSelector('#meet-toggle:has-text("Disconnect Meet")');
+  assert.match(prompt,/Agent operator.*automatically.*paid GPT Live.*presentations.*transcripts/);
+  assert.match(await p.innerText("#host-summary"),/Agent operator/);
+  assert.deepEqual(posts,[{op:"set-meet-host",body:{action:"auto",slot:"operator",revision:0,proof:"operator-1"}}]);
+  assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
 });
 
 for(const width of [320,1180])test("Agent hosting uses separate explicit owner confirmations at "+width,async t=>{

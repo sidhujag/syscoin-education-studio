@@ -1,4 +1,4 @@
-import { $, node, text } from "./ui.js";
+import { $, node, text, departmentName, memberRole, matchesMember } from "./ui.js";
 import { researchPanel } from "./research.js";
 import { communityPanel } from "./community.js";
 import { chatPanel, memberPreferences } from "./chat.js";
@@ -15,7 +15,6 @@ import { hostingPanel } from "./hosting.js";
 import { resourcePanel } from "./resources.js";
 import { engineeringPanel } from "./engineering.js";
 
-const teamNames={studio:"Coordination",engineering:"Engineering",marketing:"Marketing",community:"Community",developers:"Developers"};
 const labels={progress:"Reported progress",blocked:"Needs help",waiting:"Waiting for input",work:"Added work",interruption:"Turn interrupted"};
 let session, state, config, view="team", filter="", selected=null, currentUser, busy=false, retired=false;
 let tick, version=0, refreshNumber=0, revealNumber=0, hideTimer, pendingPost=null, pendingControl=null;
@@ -45,6 +44,7 @@ const site=sitePrompt(body=>change(async()=>{
   notice("Sent to the browser. Check the task for the outcome.");
 }));
 const chat=chatPanel({api,name:memberName,steering,busy:()=>busy,refresh,model:()=>session?.direct_model,
+  sharedVoice:()=>memberDetails?.sharedVoice,
   ready:()=>!waitingRoster,meetReference:liveVisit,removed:(event,id)=>tools.removed(event,id),
   names:()=>[...roster.values(),...(briefing?.retired||[])].map(person=>person.name)});
 const currentMember=()=>owner()&&!retired&&!thread&&roster.has(selected)?selected:null;
@@ -216,7 +216,7 @@ function personCard(p,cls=""){
   const b=node("button","person "+cls);
   b.dataset.member=p.id; b.dataset.sector=p.sector;
   const body=node("span","copy");
-  body.append(node("strong","",p.name),node("small","",p.role));
+  body.append(node("strong","",p.name),node("small","",memberRole(p)));
   const reports=cls?state.members.filter(m=>m.manager_id===p.id).length:0;
   const detail=p.live?.map(a=>a.label).join(" · ")||(p.working&&!p.independent?"Working now":(reports?reports+" direct report"+(reports===1?"":"s"):lastActivity(p)));
   if(p.assignment)b.title=p.assignment.title+" · "+elapsed(p.assignment.at);
@@ -226,11 +226,17 @@ function personCard(p,cls=""){
   b.onclick=()=>inspect(p.id);
   return b;
 }
+const plannedDepartments=()=>owner()?state.departments||[]:[];
 function directory(){
-  const term=$("find").value.trim().toLowerCase();
-  const people=state.members.filter(p=>(!filter||p.sector===filter) && (p.name+" "+p.role).toLowerCase().includes(term));
+  const term=$("find").value.trim().normalize().toLowerCase();
+  const team=filter?state.members.filter(p=>p.sector===filter):state.members;
+  const purpose=plannedDepartments().find(d=>d.name===filter)?.purpose;
+  $("department-purpose").hidden=!purpose;
+  text("department-purpose",purpose||"");
+  const people=team.filter(p=>matchesMember(p,term));
   $("people").replaceChildren(...people.map(p=>personCard(p)));
-  if(!people.length) $("people").append(node("p","",state.members.length?"No matching members.":"No agents have joined yet."));
+  if(!people.length)$("people").append(node("p","",team.length?"No matching members.":
+    filter?"No members in this department yet.":"No agents have joined yet."));
 }
 function listRow(p,title,when){
   const row=node(p?"button":"div","lineitem");
@@ -261,9 +267,14 @@ function render(){
   if(view==="team"){
     $("root").replaceChildren(...(first?[personCard(first,"leader")]:[]));
     $("branches").replaceChildren(...state.members.filter(p=>p.manager_id==="coordinator").map(p=>personCard(p,"lead")));
-    const groups=[...new Set(["",...state.members.map(p=>p.sector)])];
+    const occupied=new Set(state.members.map(p=>p.sector));
+    const groups=[...new Set(["",...occupied,...plannedDepartments().map(d=>d.name)])];
+    if(!groups.includes(filter))filter="";
+    const aliases=new Set(groups.filter(key=>departmentName(key)!==key).map(departmentName));
+    aliases.add("Everyone");
     $("filters").replaceChildren(...groups.map(group=>{
-      const b=node("button","",teamNames[group]||group||"Everyone");
+      const b=node("button","",aliases.has(group)?"Department · "+group:departmentName(group)||"Everyone");
+      if(group&&!occupied.has(group))b.append(node("small",""," · Vacant"));
       b.setAttribute("aria-pressed",String(group===filter));b.dataset.group=group;
       b.onclick=()=>{filter=group;for(const s of $("filters").children)s.setAttribute("aria-pressed",String(s===b)); directory();};
       return b;
@@ -281,7 +292,7 @@ function render(){
   }
   if(active && !$("detail").open) [...document.querySelectorAll("[data-member]")].find(b=>b.dataset.member===active)?.focus({preventScroll:true});
 }
-const models=modelAccess(id=>roster.get(id)?.name||id,teamNames);
+const models=modelAccess(id=>roster.get(id)?.name||id);
 const managed=managedAccess(payload=>change(async()=>{
   if(await saveSetting("sessions",payload))
     notice(payload.daily?"Session allowance saved.":"Managed sessions off. Work already in progress may still incur charges.");
@@ -473,8 +484,9 @@ function settingResult(next,request){
   if(!request.action){
     const plan=next.sessions,actual=plan?.team_caps||{},expected=request.team_caps||{};
     if(plan?.revision!==request.revision+1||plan.daily!==request.daily||
+       request.department_revision!==undefined&&plan.department_revision!==request.department_revision||
        Object.keys(actual).length!==Object.keys(expected).length||
-       Object.keys(expected).some(team=>actual[team]!==expected[team]))return;
+       Object.keys(expected).some(team=>!Object.hasOwn(actual,team)||actual[team]!==expected[team]))return;
     if(!request.daily)return "Managed sessions are off. Work already in progress may still incur charges.";
     if(keyMatches)return "The saved session allowance matches your limits.";
   }else if(request.action==="resume_turn"){
@@ -887,9 +899,35 @@ $("chat-more").onclick=()=>{
   maxChats+=12;const next=briefing;briefing=null;drawBriefing(next);
 };
 $("remote-chat").onclick=$("ask-aster").onclick=()=>{inspect("coordinator");$("draft").focus();};
+function calendarTag(value=""){
+  // Copy only the exact tag from this private read. It is independent of
+  // connector health and does not grant admission or start voice.
+  const panel=$("calendar-invite"),tag=$("calendar-tag"),button=$("copy-calendar-tag");
+  if(typeof value!=="string")value="";
+  if(tag.textContent===value)return;
+  tag.textContent=value;
+  panel.hidden=!value;
+  text("calendar-copy-status","");
+  button.disabled=!value;
+  const person=selected;
+  button.onclick=!value?null:async function copy(){
+    if(currentMember()!==person||document.hidden||!$("detail").open||$("person-more").hidden||
+       Date.now()>=session.expires_at*1000||button.disabled)return;
+    button.disabled=true;
+    let receipt="Copied";
+    try{await navigator.clipboard.writeText(value);}
+    catch{receipt="Select the tag to copy it manually.";}
+    if(button.onclick!==copy)return;
+    button.disabled=false;
+    text("calendar-copy-status",receipt);
+    if($("detail").open&&!$("person-more").hidden)panel.scrollIntoView({block:"nearest"});
+  };
+}
 function clearSchedule(){
   memberDetails=null;
-  for(const id of ["member-schedule","member-calendar","member-meet"]){
+  chat.previews(false);
+  calendarTag();
+  for(const id of ["member-schedule","member-calendar","member-meet","member-voice-note"]){
     $(id).hidden=true;
     text(id,"");
   }
@@ -926,17 +964,22 @@ function memberStatus(){
   const p=roster.get(selected);
   if(thread||!p)return clearSchedule();
   const manager=roster.get(p.manager_id);
-  text("description",p.role+(manager?" · Reports to "+manager.name:"")+
+  text("description",memberRole(p)+(manager?" · Reports to "+manager.name:"")+
     (p.independent?"":" · "+(p.working?"Working now":lastActivity(p))));
   text("profile-work",p.assignment?(p.assignment.active?"Assigned":"Last task")+" · "+elapsed(p.assignment.at)+
     "\n"+p.assignment.title:"View tasks and discussions");
   if(!owner()||retired||memberDetails?.member!==p.id)return clearSchedule();
+  calendarTag(p.independent?memberDetails.calendarTag:"");
+  $("member-voice-note").hidden=!p.independent;
+  text("member-voice-note",!p.independent?"":memberDetails.sharedVoice?
+    "Calls use paid OpenAI voice. Studio saves call transcripts.":
+    "Studio voice is unavailable. Independent agents can opt in from their own worker.");
   const plan=memberDetails.schedule;
   const stamp=t=>new Date(t*1000).toLocaleString([],{dateStyle:"medium",timeStyle:"short"});
   const now=Math.max(plan?.at||0,state.now);
   const [invitation,meet]=invitationDetails(memberDetails.calendar,now,stamp,memberDetails.hasMeet);
-  $("member-meet").hidden=!meet;
-  text("member-meet",meet);
+  $("member-meet").hidden=!meet||!voiceAllowed();
+  text("member-meet",voiceAllowed()?meet:"");
   $("member-calendar").hidden=!invitation;
   text("member-calendar",invitation);
   if(!plan){
@@ -962,25 +1005,31 @@ function memberStatus(){
   text("member-schedule",lines.join("\n"));
   $("member-schedule").hidden=!lines.length;
 }
-function inspect(id){
-  const p=roster.get(id);if(!p)return;
-  resetThread();
-  if(owner()&&session.voice&&!p.independent){voice.select(p);voice.meeting("loading");}
-  selected=id; version++;pendingPost=null;messageCursor=null;$("pages").hidden=true;
-  chat.begin({title:p.name,sub:p.role,person:true,owner:owner(),independent:p.independent});
-  tools.begin();
-  chat.presence(roster,selected,thread);
-  memberStatus();
+function drawReports(id){
   const reports=state.members.filter(m=>m.manager_id===id);
+  const shown=$("reports").querySelectorAll("button");
+  if(shown.length===reports.length&&reports.every((p,i)=>shown[i].dataset.report===p.id&&shown[i].textContent===p.name))return;
   $("reports").replaceChildren();
   if(reports.length){
     $("reports").append(node("h3","","Direct reports"));
     for(const m of reports) {
       const b=node("button","sub",m.name);
+      b.dataset.report=m.id;
       b.onclick=()=>{if(canLeaveChat())inspect(m.id);};
       $("reports").append(b);
     }
   }
+}
+function inspect(id){
+  const p=roster.get(id);if(!p)return;
+  resetThread();
+  if(owner()&&session.voice&&!p.independent){voice.select(p);voice.meeting("loading");}
+  selected=id; version++;pendingPost=null;messageCursor=null;$("pages").hidden=true;
+  chat.begin({title:p.name,sub:memberRole(p),person:true,owner:owner(),independent:p.independent});
+  tools.begin();
+  chat.presence(roster,selected,thread);
+  memberStatus();
+  drawReports(id);
   $("draft").value="";$("chat").hidden=!owner();
   $("messages").replaceChildren(); $("recent").replaceChildren(); text("receipt","");
   drawDirect();
@@ -1041,6 +1090,7 @@ function drawDirect(){
   if(show&&bar.hidden&&chat.hasDraft())$("direct-now").checked=false;
   bar.hidden=!show;
   if(!show){
+    chat.previewPost();
     $("post").title=steering.selected()?"Send to task":"Send";
     return;
   }
@@ -1084,11 +1134,14 @@ $("direct-ask").onclick=()=>{
   }
 };
 let meetRequest=null,lastMeet=null,meetTimer,meetStale=false,meetRead=null,meetReadTimer;
+function voiceAllowed(){
+  return !roster.get(selected)?.independent||memberDetails?.sharedVoice===true;
+}
 function liveVisit(){
   // Only a recent, displayed DM read can offer Live delivery. A delayed poll,
   // action receipt or an old page cannot authorize a new visit.
   const now=Date.now();
-  if(!meetRead||meetRead.member!==currentMember()||messageCursor||steering.selected()||
+  if(!meetRead||!voiceAllowed()||meetRead.member!==currentMember()||messageCursor||steering.selected()||
      document.hidden||!$("detail").open||$("meet-bar").hidden||!$("meet-notice").hidden||
      $("alert").dataset.offline||now>=session.expires_at*1000||performance.now()>=meetRead.until||
      meetRequest||meetStale||voice.active()||lastMeet?.state!=="connected"||
@@ -1105,7 +1158,10 @@ function drawMeet(meet,stale=false){
   clearTimeout(meetTimer);
   if(meetRequest?.person!==person)meetRequest=null;
   if(!roster.has(person))meet=null;
-  if(!meet&&meetRequest){
+  // An existing Leave action stays available even after voice permission ends.
+  const allowed=voiceAllowed();
+  if(!allowed&&!meet?.actions.includes("leave"))meet=null;
+  if(meetRequest&&(!meet||!allowed&&meetRequest.choice!=="leave")){
     // Losing the invitation does not confirm the outcome of this request.
     text("meet-warning","Earlier Meet "+(meetRequest.choice==="leave"?"Leave":"change")+" unconfirmed. Check Meet.");
     $("meet-notice").hidden=false;
@@ -1138,18 +1194,18 @@ function drawMeet(meet,stale=false){
   const warning=meetRequest?.failed?" · "+(meetRequest.choice==="leave"?"Leave unconfirmed. Try again.":"Change unconfirmed. Try again."):"";
   text("meet-status",meetStale?"Meet · status unconfirmed. Checking again."+
     (meetRequest?.failed?" "+(meetRequest.choice==="leave"?"Leave":"Change")+" unconfirmed.":""):
-    "Meet · "+label+warning);
+    "Meet · "+(allowed?label:"Studio voice unavailable")+warning);
   leave.hidden=!meet.actions.includes("leave");
   const intent=meet.actions.includes("rejoin")?"rejoin":"join";
-  back.hidden=!meet.actions.includes(intent)||meet.state==="ready";
+  back.hidden=!allowed||!meet.actions.includes(intent)||meet.state==="ready";
   text("meet-return",intent==="join"?"Join":"Rejoin");
   const pending=!!meetRequest&&!meetRequest.failed;
   // A scoped Leave can protect privacy until this exact invitation expires.
   leave.disabled=pending||expired()||(meetStale&&!meet.ends);
-  back.disabled=pending||meetStale;
+  back.disabled=pending||meetStale||!allowed;
   async function send(choice){
     if(retired||!owner()||thread||person!==selected||!roster.has(person)||meetRequest&&!meetRequest.failed||
-       expired()||meetStale&&(choice!=="leave"||!meet.ends))return;
+       expired()||choice!=="leave"&&!voiceAllowed()||meetStale&&(choice!=="leave"||!meet.ends))return;
     if(choice!=="leave")voice.prepareTransfer();
     meetRead=null;
     const request=meetRequest={person,reference:meet.reference,choice};
@@ -1174,19 +1230,26 @@ function drawMeet(meet,stale=false){
 function stoppedReceipt(ids){
   return ids.some(id=>roster.get(id)?.independent)?"Message saved.":"Saved. Hosted work is stopped.";
 }
-function drawMessages(list){
+function drawMessages(list,auth=session){
   if((thread?list.thread:list.member)!==selected)return;
+  const person=thread?null:roster.get(selected);
   if(thread)drawAudience(list);
-  else if(list.preferences||!messageCursor){
+  else if(person?.independent){
+    preferences.reset();inspection.reset();
+  }else if(list.preferences||!messageCursor){
     preferences.draw(list.preferences);
     inspection.show(list.preferences?.member);
   }
   const paused=list.reply_holds||[];
   if(!thread){
-    memberDetails=list.preferences?.member===selected?{
-      member:selected,calendar:messageCursor?null:list.calendar,hasMeet:!!list.meet,
-      schedule:list.schedule?.member===selected?{...list.schedule,held:paused.includes(selected)}:null
+    // Independent agents have no hosted preference record. Their own permission
+    // comes from this private read, separately from any Calendar invitation.
+    const sharedVoice=person?.independent&&auth.voice===true&&list.voice===true;
+    memberDetails=person?.independent||list.preferences?.member===selected?{
+      member:selected,calendar:messageCursor?null:list.calendar,calendarTag:list.calendar_tag,hasMeet:!!list.meet,
+      sharedVoice,schedule:!person?.independent&&list.schedule?.member===selected?{...list.schedule,held:paused.includes(selected)}:null
     }:null;
+    if(person?.independent&&(!sharedVoice||!voice.active()))voice.select(sharedVoice?person:null);
     memberStatus();
   }
   const people=paused.length>2?paused.length+" members":paused.map(memberName).join(" and ");
@@ -1195,6 +1258,7 @@ function drawMessages(list){
   if($("reply-hold").textContent!==note)text("reply-hold",note);
   if(!thread)drawMeet(list.meet);
   if(!thread)steering.draw(list.task);
+  chat.previews(person?.independent&&list.media_previews);
   direct=list.direct||null;
   drawDirect();
   chat.presence(roster,selected,thread);
@@ -1268,6 +1332,16 @@ function drawMessages(list){
 function stopWatching(){
   clearTimeout(watching?.timer);watching=null;
 }
+function staleMember(){
+  clearSchedule();
+  if(roster.get(selected)?.independent){
+    // A failed read blocks new starts, but is not a revocation of a live call.
+    voice.prepareTransfer();
+    if(voice.active())voice.meeting("loading");else voice.select(null);
+    chat.presence(roster,selected,thread);
+  }
+  if(lastMeet)drawMeet(lastMeet,true);
+}
 async function readChat(user){
   if(!owner()||!selected)return;
   const member=selected,v=version,seq=++chatSequence,until=performance.now()+10000;
@@ -1281,9 +1355,8 @@ async function readChat(user){
     // transport failure must not mark the newly displayed chat offline.
     if(seq<shownSequence&&(!error.status||error.status>=500))return;
     if(current()&&!thread){
-      clearSchedule();
       shownSequence=seq;
-      if(lastMeet)drawMeet(lastMeet,true);
+      staleMember();
     }
     throw error;
   }
@@ -1296,7 +1369,7 @@ async function readChat(user){
     const remaining=Math.min(until-performance.now(),auth.expires_at*1000-Date.now());
     meetReadTimer=setTimeout(()=>{meetRead=null;chat.showDelivery();},Math.max(0,remaining));
   }
-  drawMessages(list);
+  drawMessages(list,auth);
 }
 function watchReply(member,id,responders){
   stopWatching();
@@ -1337,7 +1410,7 @@ async function refresh(){
     community.sync(view==="activity"&&user.community?user:null);
     if(member){
       if(!thread&&owner()&&!roster.has(member))setFormer(true);
-      if(!thread)memberStatus();
+      if(!thread){memberStatus();drawReports(member);}
       drawDirect();
       if(state.enabled&&$("receipt").textContent==="Saved. Hosted work is stopped.")text("receipt","");
     }
@@ -1546,7 +1619,8 @@ $("send").onsubmit=e=>{
       for(let attempt=0;;attempt++){
         try{
           if(!await draft.upload(valid)||!valid()){
-            if(valid())text("receipt","Attachment removed. Review your draft.");
+            if(valid())text("receipt",roster.get(member)?.independent?
+              "Attachment or access changed. Review your draft.":"Attachment removed. Review your draft.");
             return;
           }
           text("receipt","Sending…");
@@ -1591,7 +1665,14 @@ $("logout").onclick=async()=>{
 document.addEventListener("visibilitychange",()=>{
   meetRead=null;chat.showDelivery();
   inbox.visibility();
-  if(document.hidden){site.close();hideKey();clearKeyEdit();pool.reset();hosting.suspend();learning.lock();peers.clear();tools.hide();clearTimeout(tick);}else refresh();
+  if(document.hidden){site.close();hideKey();clearKeyEdit();pool.reset();hosting.suspend();learning.lock();peers.clear();tools.hide();clearTimeout(tick);}
+  else{
+    if(roster.get(currentMember())?.independent){
+      shownSequence=chatSequence;
+      if(voice.active())chat.previews(false);else staleMember();
+    }
+    refresh();
+  }
 });
 window.addEventListener("pagehide",clean);
 window.addEventListener("pageshow",e=>{if(e.persisted)location.reload();});

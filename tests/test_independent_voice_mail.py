@@ -1,0 +1,541 @@
+"""Signed private memory, an admitted Meet and a private Live call. No remote services."""
+from contextlib import nullcontext
+from dataclasses import replace
+from importlib.util import find_spec
+import asyncio
+import json
+import os
+from types import SimpleNamespace
+from unittest import TestCase, skipUnless
+from unittest.mock import patch
+
+from studio import agent_arrival, cloud, cloud_live_chat, cloud_meet, cloud_operator_live, cloud_voice as voice
+from studio import org_agent_history, org_knowledge, org_store as store, org_voice_access
+from tests import test_agent_memory_mail as mail, test_independent_voice as calls
+from tests.test_agent_mail_context import decision
+from tests import test_meet_queue as queue, test_org_attendance as attendance
+
+
+@skipUnless(find_spec("agents"), "Voice setup needs the hosted SDK.")
+class VoiceMail(TestCase):
+    # Exercise the same async socket and correlated acknowledgements as hosted DMs.
+    ack = queue.GuidanceTiming.ack
+
+    def pump(self):
+        asyncio.run(queue.GuidanceTiming.pump(self))
+
+    def setUp(self):
+        w = self.worker = mail.OwnerMemory()
+        self.addCleanup(w.doCleanups)
+        w.setUp()
+        self.p, self.f, self.model = w.p, w.f, w.model
+        self.actor = self.f.member
+        self.enterContext(patch("time.time", side_effect=lambda:self.p.now))
+        self.enterContext(patch.dict(os.environ, STUDIO_SHARED_VOICE="1", STUDIO_LIVE_OPERATOR=""))
+        s = self.service = self.p.service
+        s.config.model = "offline"
+        s.swarm.org_deployment = s.config.deployment
+        s.swarm.org_index = SimpleNamespace(query=lambda q:None)
+        s.vault = SimpleNamespace(metadata=lambda:dict(configured=True,revision=1))
+        s.pool = SimpleNamespace(connection=lambda:nullcontext(SimpleNamespace(execute=lambda *args:[])))
+        self.assertTrue(self.voice(True)["enabled"])
+        self.sent, self.frames = [], []
+
+    def voice(self, enabled):
+        return agent_arrival.voice(self.f.a, self.p.exchange, enabled=enabled)
+
+    def operator(self):
+        # Use two actual signing slots and a synthetic host, without a Studio provider.
+        self.service.config.model = ""
+        self.service.vault.metadata = lambda:dict(configured=False, revision=1)
+        self.enterContext(patch.dict(os.environ, STUDIO_LIVE_OPERATOR="synthetic"))
+        route = self.enterContext(patch.object(cloud_operator_live, "route", return_value="a"*64))
+        key = agent_arrival.public_key(self.p.agent, create=False)
+        self.enterContext(patch.object(cloud_operator_live, "operator", return_value=key))
+        self.assertTrue(agent_arrival.voice(self.f.a,self.p.exchange,enabled=True,approver=self.p.agent)["enabled"])
+        return route
+
+    def chat(self):
+        response = cloud.Service.owner_action(self.service, "messages", {}, self.actor)
+        self.assertEqual(response.status_code, 200)
+        return json.loads(response.body)
+
+    def dm(self, body, **extra):
+        self.p.now += 1
+        with self.p.db() as db:
+            version = store.settings(db)["version"]
+        data = dict(body=body, member_id=self.actor, meet_reference=self.chat()["meet"]["reference"],
+                    version=version, request_id="dm-"+str(self.p.now), **extra)
+        response = cloud.Service.owner_action(self.service, "message", data, self.actor)
+        self.assertEqual(response.status_code, 200)
+        return json.loads(response.body)["event_id"]
+
+    def join(self):
+        v = self.visit = replace(attendance.event(self.actor, self.p.now), room=f"visit-{self.p.now}")
+        with self.p.db() as db:
+            db.execute("""INSERT OR IGNORE INTO org_accounts(member_id,channel,provider,account_id,handle,key_ref,checked_at)
+                VALUES(?,'email','agentmail',?,?,'test',?)""", (self.actor,self.actor,v.address,self.p.now))
+        voice.reserve(self.service, self.actor, v.ticket, room=v.room, expiry=v.end, invitation=v)
+        cloud_meet._name(self.service, v)
+        cloud_meet._bot(self.service, v.ticket, "test_bot")
+        session = voice.preflight(self.service, v.ticket, address=v.address, admitted=True)
+        voice.mark_live(self.service, v.ticket, "live_meet")
+        self.check_separate(session)
+        self.guide = cloud_live_chat.Guidance(self.service, v, "test_bot", lambda:True, lambda:"")
+        return v.ticket
+
+    def check_separate(self, *views):
+        for value in (self.worker.secret, self.worker.profile, "Olivine", "Balsam"):
+            self.assertNotIn(value, str((views,self.p.sent,self.frames)))
+
+    def reply(self, text, **fields):
+        self.model.return_value = mail.offer(text, **fields)
+        self.worker.wake()
+        packet = str(self.worker.packet())
+        self.assertIn(self.worker.secret, packet)
+        self.assertIn(self.worker.profile, packet)
+        answer = self.chat()["items"][-1]
+        self.assertEqual(answer["body"], text)
+        self.assertEqual(answer["member_id"], self.actor)
+        self.check_separate(self.chat())
+        return answer
+
+    def test_live_owner_question_and_cold_signed_reply_have_distinct_receipts(self):
+        self.join()
+        question, answer = "Please invite me to speak.", "I will ask at the next pause."
+        key = self.dm(question)
+        self.pump()
+        first, = self.chat()["items"]
+        self.assertEqual((first["id"], first["meet_delivery"]), (key, "received"))
+        self.assertFalse(self.model.called)
+        row = self.reply(answer, lesson="Balsam is a useful cue.")
+        self.assertEqual(row["answers"], [key])
+        self.assertIn("Balsam", str(self.f.a.reflections()))
+        self.pump()
+        self.pump()
+        owner, written = self.frames
+        self.assertTrue(owner["content"].endswith(question))
+        self.assertIn("already sent", written["content"])
+        self.assertTrue(written["content"].endswith(answer))
+        self.check_separate()
+        self.worker.wake("idle")
+        self.assertEqual((self.model.call_count, len(self.f.runs())), (1, 1))
+
+    def test_quoted_old_instruction_stays_in_the_private_reply(self):
+        first = self.worker.teach()
+        self.join()
+        request = "Which target did I mention?"
+        key = self.dm(request, reply_to=first)
+        self.pump()
+        row = self.reply("You specified Magnolia.")
+        self.assertIn("Magnolia", str(self.worker.packet()))
+        self.assertEqual(row["answers"], [key])
+        self.pump()
+        frame, = self.frames
+        self.assertTrue(frame["content"].endswith(request))
+        self.assertNotIn("Magnolia", str(self.frames))
+        self.check_separate()
+
+    def test_same_meet_quoted_dm_and_reply_can_cross(self):
+        self.join()
+        first = self.dm("The chosen build color is indigo.")
+        self.pump()
+        self.reply("Understood.")
+        self.pump()
+        self.dm("Which color?", reply_to=first)
+        self.pump()
+        answer = "It is indigo."
+        self.reply(answer)
+        self.assertIn("indigo", str(self.worker.packet()))
+        self.pump()
+        self.assertEqual(len(self.frames), 4)
+        self.assertTrue(self.frames[-1]["content"].endswith(answer))
+
+    def test_voice_revoked_and_regranted_after_worker_delivery_stops_original_visit(self):
+        ticket = self.join()
+        self.dm("Please call on me.")
+        self.pump()
+        self.reply("I will ask for your view.")
+        self.assertFalse(self.voice(False)["enabled"])
+        self.assertTrue(self.voice(True)["enabled"])
+        with self.p.db() as db:
+            self.assertFalse(org_voice_access.connected(db,ticket,self.service.config.deployment))
+        self.pump()
+        self.assertEqual(len(self.frames), 1)
+        self.worker.wake("idle")
+        self.assertEqual(len(self.f.runs()), 1)
+
+    def test_private_call_to_signed_reply_and_back_with_worker_memory(self):
+        self.operator()
+        ticket, question, answer = calls.PRIVATE, "Check the Juniper build.", "Juniper passed."
+        profile, _ = voice.reserve(self.service, self.actor, ticket)
+        voice.preflight(self.service, ticket, admitted=True)
+        voice.mark_live(self.service, ticket, "live_private")
+        self.p.now += 1
+        packet = dict(lines=[calls.line(question)], tools=[calls.tool("studio_work",request=question)])
+        queued = voice.process(self.service, ticket, packet)
+        first, = self.chat()["items"]
+        self.assertEqual((first["body"], first["subject"]), (question, "Voice follow-up"))
+        row = self.reply(answer, lesson="Check Balsam before signing off.")
+        self.assertEqual(row["answers"], [queued["message_id"]])
+        update = voice.process(self.service, ticket, dict(through=queued["through"]))
+        event, = update["events"]
+        self.assertIn(answer, event["content"])
+        self.assertFalse(voice.process(self.service,ticket,dict(through=update["through"]))["events"])
+        self.assertIn("Balsam", str(self.f.a.reflections()))
+        self.check_separate(profile, queued, update)
+        self.assertEqual(len(self.f.runs()), 1)
+
+    def test_unrelated_private_history_does_not_block_a_fresh_request(self):
+        self.worker.ask("The compiler target is Magnolia.")
+        self.reply("Understood.")
+        self.join()
+        question = "Can you bring me into this discussion?"
+        answer = "I will ask at the next pause."
+        self.dm(question)
+        self.reply(answer)
+        self.assertIn("Magnolia", str(self.worker.packet()))
+        # Queue the text answer before the voice provider sees either frame.
+        self.pump()
+        self.pump()
+        first, last = self.frames
+        self.assertTrue(first["content"].endswith(question))
+        self.assertTrue(last["content"].endswith(answer))
+        self.assertNotIn("Magnolia", str(self.frames))
+
+    def test_answer_dependent_on_a_chat_only_source_stays_private_even_without_explicit_quote(self):
+        old = self.worker.ask("The compiler target is Magnolia.")
+        self.reply("Understood.")
+        self.join()
+        self.dm("What is the compiler target?")
+        row = self.reply("Magnolia is the compiler target.")
+        self.assertIn("Magnolia", str(self.worker.packet()))
+        with self.p.db() as db:
+            self.assertTrue(db.execute("SELECT 1 FROM org_arrival_references WHERE report=? AND message=?",
+                                       (row["id"],old)).fetchone())
+        self.pump()
+        self.pump()
+        self.assertEqual(len(self.frames), 1)
+        self.assertNotIn("Magnolia", str(self.frames))
+
+    def test_personal_reflection_reopens_for_private_reply_but_never_follows_it_to_meet(self):
+        old = self.worker.teach()
+        self.join()
+        key = self.dm("What is the compiler target?")
+        self.pump()
+        self.reply("Magnolia is the compiler target.", used=[2])
+        self.assertIn("Olivine", str(self.worker.packet()))
+        self.assertEqual(self.worker.c.requests("deliver")[-1]["recall"], [key, old])
+        self.pump()
+        self.assertEqual(len(self.frames), 1)
+        self.assertNotIn("Magnolia", str(self.frames))
+        self.check_separate()
+
+    def test_previous_private_call_speech_returns_to_its_worker_only(self):
+        ticket = calls.PRIVATE
+        voice.reserve(self.service, self.actor, ticket)
+        voice.preflight(self.service, ticket, admitted=True)
+        voice.mark_live(self.service, ticket, "live_private")
+        self.p.now += 1
+        voice.process(self.service,ticket,dict(lines=[calls.line("The compiler target is Magnolia.")]))
+        voice.end(self.service,ticket)
+        self.join()
+        self.dm("What is the compiler target?")
+        self.pump()
+        self.reply("Magnolia is the compiler target.")
+        self.assertIn("Magnolia", str(self.worker.packet()))
+        self.assertIn("Studio call", str(self.worker.packet()))
+        self.pump()
+        self.assertEqual(len(self.frames), 1)
+        self.assertNotIn("Magnolia", str(self.frames))
+
+    def test_explicit_task_lookup_keeps_both_the_evidence_and_answer_off_live(self):
+        key = self.worker.c.task()
+        self.join()
+        self.dm("What needs checking?")
+        self.model.return_value = mail.offer(f"peer:{key}",action="worklog")
+        self.worker.wake("ready")
+        self.pump()
+        self.model.return_value = decision("answer", "The build failed.")
+        self.worker.wake()
+        self.assertIn("Failed build", str(self.worker.packet()["page"]))
+        self.assertIn(self.worker.profile, str(self.worker.packet()["your_memory"]))
+        self.assertEqual(self.chat()["items"][-1]["body"], "The build failed.")
+        self.pump()
+        self.assertEqual(len(self.frames), 1)
+        self.assertNotIn("build", str(self.frames))
+        self.check_separate()
+
+    def test_lost_signed_delivery_ack_has_one_owner_reply_and_one_live_reply(self):
+        self.join()
+        self.dm("Can I join this discussion?")
+        self.pump()
+        def lose(packet):
+            result = self.p.exchange(packet)
+            if packet["action"] == "deliver":
+                raise TimeoutError
+            return result
+        self.model.return_value = mail.offer("Yes, after the break.", lesson="Try Balsam.")
+        self.worker.wake("check slot", lose)
+        self.assertFalse(self.f.a.reflections())
+        self.worker.wake("idle")
+        self.assertIn("Balsam", str(self.f.a.reflections()))
+        self.pump()
+        self.pump()
+        self.assertEqual((len(self.frames), len(self.chat()["items"])), (2, 2))
+        self.assertEqual((self.model.call_count, len(self.worker.c.requests("deliver"))), (1,1))
+        self.check_separate()
+
+    def test_other_signer_or_replaced_shared_work_cannot_reuse_owner_read(self):
+        self.join()
+        key = self.dm("Can I join the discussion?")
+        def poll(agent, data):
+            return agent_arrival.call(agent, "poll", data, self.p.exchange)["result"]
+        owner, = poll(self.f.a,{})["messages"]
+        data = dict(event=key,source=owner["source"],recall=[key])
+        self.assertEqual(poll(self.f.a,data)["items"][0]["id"],key)
+        self.assertRaises(ValueError, poll, self.p.agent, data)
+        self.p.share(False)
+        self.assertRaises(ValueError, poll, self.f.a, data)
+        self.p.share(True)
+        self.assertRaises(ValueError, poll, self.f.a, data)
+        self.assertFalse(self.model.called)
+        self.reply("Yes, after the break.")
+        self.assertRaises(ValueError, poll, self.f.a, data)
+
+    def test_voice_opt_out_does_not_remove_owner_chat_access(self):
+        self.join()
+        self.dm("Check the launch schedule.")
+        self.assertFalse(self.voice(False)["enabled"])
+        self.reply("I will review it.")
+        self.pump()
+        self.assertEqual(self.frames, [])
+
+    def spoken(self, line):
+        self.p.now += 1
+        receipt = voice.process(self.service, self.visit.ticket, dict(lines=[calls.line(line)]), meeting=True)
+        self.assertEqual(receipt["saved"], 1)
+        with self.p.db() as db:
+            return db.execute("""SELECT s.note FROM org_spoken s JOIN org_calls c ON c.id=s.call
+                WHERE c.ticket=?""",(self.visit.ticket,)).fetchone()[0]
+
+    def discussion(self):
+        self.join()
+        note = self.spoken("The Cypress speaker is Emma.")
+        self.dm("Who is the Cypress speaker?")
+        self.pump()
+        answer = "Emma is on Cypress."
+        self.reply(answer, lesson="Balsam keeps an index of talks.")
+        self.assertIn("Balsam", str(self.f.a.reflections()))
+        return note, answer
+
+    def test_only_current_meet_speech_returns_once_without_promoting_to_shared_history(self):
+        self.operator()
+        note, answer = self.discussion()
+        reminders = self.worker.packet()["your_memory"]["reminders"]
+        line, = next(r["sources"] for r in reminders if r["kind"]=="speech")
+        self.assertEqual((line["ref"], line["sender"]), (f"meet:{note}", "participant"))
+        with patch.object(org_agent_history,"anchors",wraps=org_agent_history.anchors) as reopen:
+            self.pump()
+            self.assertEqual(reopen.call_count, 1)
+            self.pump()
+            self.assertEqual(reopen.call_count, 1)
+        first, last = self.frames
+        self.assertTrue(last["content"].endswith(answer))
+        self.check_separate()
+        self.assertNotIn("speaker is Emma", str(last))
+        self.assertEqual(self.model.call_count, 1)
+        with self.p.db() as db:
+            key = db.execute("SELECT report FROM org_meet_speech_replies").fetchone()[0]
+            self.assertFalse(org_agent_history.anchors(db,self.p.now,self.actor,key,[key]))
+
+    def test_withdrawn_speech_after_claim_cannot_authorize_an_append(self):
+        note, answer = self.discussion()
+        original = self.guide._claim
+        def withdraw():
+            item = original()
+            with self.p.db() as db:
+                org_knowledge.withdraw(db,note,now=self.p.now)
+            return item
+        with patch.object(self.guide, "_claim", withdraw):
+            self.pump()
+        self.assertEqual(len(self.frames), 1)
+        self.assertNotIn(answer, str(self.frames))
+
+    def test_replacing_sharing_after_answer_stops_speech_replay(self):
+        self.discussion()
+        self.p.share(False)
+        self.p.share(True)
+        self.pump()
+        self.assertEqual(len(self.frames), 1)
+
+    def test_older_meet_is_a_different_visit_even_on_the_same_link(self):
+        ticket = self.join()
+        self.spoken("The Cypress speaker is Harper.")
+        voice.end(self.service,ticket,departed=True)
+        self.p.now += 960
+        self.assertNotEqual(self.join(),ticket)
+        self.dm("Who is the Cypress speaker?")
+        self.pump()
+        self.reply("Harper spoke on Cypress.")
+        self.assertIn("Harper", str(self.worker.packet()))
+        self.pump()
+        self.assertEqual(len(self.frames),1)
+        self.assertNotIn("Harper", str(self.frames))
+
+    def test_mixed_visits_cannot_export_a_reply_even_if_both_are_meet_speech(self):
+        ticket = self.join()
+        old = self.spoken("The Cypress speaker is Harper.")
+        voice.end(self.service,ticket,departed=True)
+        self.p.now += 960
+        current, answer = self.discussion()
+        reminders = self.worker.packet()["your_memory"]["reminders"]
+        refs = next(r["sources"] for r in reminders if r["kind"]=="speech")
+        self.assertCountEqual([r["ref"] for r in refs], [f"meet:{old}", f"meet:{current}"])
+        self.pump()
+        self.assertEqual(len(self.frames), 1)
+        self.assertNotIn(answer, str(self.frames))
+        self.assertNotIn("Harper", str(self.frames))
+
+    def test_old_operator_route_cannot_take_a_meet_answer_after_host_replacement(self):
+        route = self.operator()
+        self.discussion()
+        route.return_value = "b"*64
+        self.pump()
+        self.assertEqual(len(self.frames), 1)
+
+    def test_same_visit_speech_cannot_unseal_a_chat_only_topic(self):
+        self.worker.ask("The Cypress speaker is Emma.")
+        self.reply("Understood.")
+        self.join()
+        self.spoken("The Cypress report arrived.")
+        self.dm("Who is the Cypress speaker?")
+        self.pump()
+        self.reply("Emma is the Cypress speaker.")
+        memory = self.worker.packet()["your_memory"]
+        self.assertIn("Emma", str(memory["recent_dialogue"]))
+        self.assertIn("Cypress report", str(memory["reminders"]))
+        self.pump()
+        self.assertEqual(len(self.frames),1)
+        self.assertNotIn("Emma", str(self.frames))
+
+    def mark_private_media(self, *events):
+        # The workspace retains these source IDs even after deleting the file.
+        from studio import org_arrival_media
+        with self.p.db() as db:
+            for key in events:
+                org_arrival_media.mark(db,key)
+
+    def test_signed_preview_and_its_reply_stay_off_meet_after_file_removal(self):
+        from studio import agent_inference, org_arrival_media
+        from tests import test_arrival_media as uploads
+        files = self.enterContext(uploads.Files())
+        self.enterContext(patch.dict(os.environ, DM_TEST_PROVIDER="synthetic-preview-provider"))
+        route = "openai:gpt-6.3-astra"
+        with self.f.a.store(write=True) as db:
+            agent_inference.grant(db,self.f.a.actor,route=route,key_env="DM_TEST_PROVIDER",
+                private=True,tools=["media_previews"],calls=5,provider_managed=True,
+                input_rate=50,output_rate=30)
+        self.f.a.prefer(route)
+        self.worker.wake("idle")
+        self.join()
+        with self.p.db() as db:
+            version = store.settings(db)["version"]
+        data = dict(body="Read the Magnolia compiler label.",member_id=self.actor,
+                    version=version,request_id="photo",media=["00000000-0000-4000-8000-000000000001"])
+        with patch.object(org_arrival_media,"validate"), patch.object(cloud.cloud_media,"bind") as bind:
+            result = cloud.Service.owner_action(self.service,"message",data,self.actor)
+        self.assertEqual(result.status_code,200)
+        event = json.loads(result.body)["event_id"]
+        self.assertEqual(bind.call_args.args[2],event)
+        files.add(event,uploads.JPEG)
+        self.pump()
+        lesson = "The compiler label is Turquoise."
+        answer = self.reply("The image reads Turquoise.",lesson=lesson)
+        preview, = self.model.call_args.kwargs["previews"]
+        self.assertEqual((preview.event,preview.jpeg),(event,uploads.JPEG))
+        with self.p.db() as db:
+            for key in (event,answer["id"]):
+                self.assertTrue(org_arrival_media.attached(db,key))
+        self.pump()
+        self.assertFalse(self.frames)
+        question = "What is the compiler label?"
+        self.dm(question)
+        self.pump()
+        recalled = self.reply("I read Turquoise.",used=[2])
+        self.assertIn(lesson,str(self.worker.packet()))
+        self.assertNotIn("previews",self.model.call_args.kwargs)
+        self.pump()
+        self.assertEqual(len(self.frames),1)
+        self.assertTrue(self.frames[0]["content"].endswith(question))
+        with self.p.db() as db:
+            self.assertTrue(org_arrival_media.attached(db,recalled["id"]))
+        files.remove(event)
+        self.dm("Tell me the label again.",reply_to=recalled["id"])
+        self.pump()
+        self.assertEqual(len(self.frames),1)
+        self.assertNotIn("Turquoise",str(self.frames))
+        self.assertNotIn("meet_delivery",self.chat()["items"][-1])
+
+    def test_attachment_and_answer_quotes_stay_private_but_a_fresh_dm_still_crosses(self):
+        caption = self.worker.ask("The compiler target is Magnolia.")
+        report = self.reply("I saw Magnolia in the build image.")
+        self.mark_private_media(caption,report["id"])
+        self.join()
+        for target in (caption,report["id"]):
+            self.dm("Please check this detail.",reply_to=target)
+            self.assertNotIn("meet_delivery",self.chat()["items"][-1])
+            self.reply("I will check Magnolia.")
+            self.pump()
+            self.assertFalse(self.frames)
+        question = "Can you bring me into this discussion?"
+        self.dm(question)
+        self.reply("I will ask at the next pause.")
+        self.pump()
+        self.pump()
+        self.assertEqual(len(self.frames),2)
+        self.assertTrue(self.frames[0]["content"].endswith(question))
+        self.assertNotIn("Magnolia",str(self.frames))
+
+    def test_attached_question_after_claim_closes_both_possible_sends(self):
+        self.join()
+        caption = self.dm("Check the Magnolia prototype.")
+        self.reply("Magnolia has a red corner.")
+        claim = self.guide._claim
+        def bind():
+            entry = claim()
+            self.mark_private_media(caption)
+            return entry
+        with patch.object(self.guide,"_claim",bind):
+            self.pump()
+        self.pump()
+        self.assertFalse(self.frames)
+        self.assertEqual(len(self.chat()["items"]),2)
+
+    def test_same_visit_spoken_reply_cannot_override_an_attachment_mark(self):
+        self.discussion()
+        self.mark_private_media(self.chat()["items"][-1]["id"])
+        self.pump()
+        self.assertEqual(len(self.frames),1)
+        self.assertNotIn("Emma",str(self.frames))
+
+    def test_worker_reference_and_nested_quotes_cannot_restore_media_to_meet(self):
+        self.join()
+        source = self.dm("The compiler target is Magnolia.")
+        self.pump()
+        self.reply("Understood.")
+        self.pump()
+        self.dm("Which compiler target?")
+        self.pump()
+        response = self.reply("Magnolia is the compiler target.")
+        with self.p.db() as db:
+            self.assertTrue(db.execute("SELECT 1 FROM org_arrival_references WHERE report=? AND message=?",
+                                       (response["id"],source)).fetchone())
+        self.mark_private_media(source)
+        self.pump()
+        self.assertEqual(len(self.frames),3)
+        quoted = self.dm("Check that build.",reply_to=response["id"])
+        self.dm("Any updates?",reply_to=quoted)
+        self.pump()
+        self.pump()
+        self.assertEqual(len(self.frames),3)

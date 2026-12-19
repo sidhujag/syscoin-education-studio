@@ -74,6 +74,24 @@ class Arrival(TestCase):
     def restart(self):
         self.agent = Agent(self.agent.path)
 
+    def test_public_key_command_reads_only_the_existing_signer(self):
+        from studio.agent import main
+
+        def read():
+            output = StringIO()
+            with redirect_stdout(output):
+                self.assertEqual(main(["--db", str(self.agent.path), "public-key"]), 0)
+            return json.loads(output.getvalue())
+        self.assertEqual(read(), {"public_key":""})
+        self.assertEqual(client.public_key(self.agent,create=False),"")
+        self.apply()
+        before = len(self.calls)
+        self.restart()
+        key = client.public_key(self.agent,create=False)
+        self.assertRegex(key, r"^[a-f0-9]{64}$")
+        self.assertEqual(read(), {"public_key":key})
+        self.assertEqual(len(self.calls),before)
+
     def test_application_is_one_use_and_does_not_grant_work(self):
         ack = self.apply()
         self.assertEqual(ack, dict(id=1, state="submitted", member="", result=None))

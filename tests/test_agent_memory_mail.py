@@ -1,0 +1,221 @@
+"""Signed private reminders on an actual cold worker, without a network or model."""
+import json
+from unittest import TestCase
+from unittest.mock import patch
+
+from studio import agent_arrival, agent_arrival_mail as inbox, agent_inference, agent_memory
+from studio import cloud_provider, org_store
+from tests import test_agent_mail_context as mail
+
+
+def offer(reply="I'll check that.", *, topic="compiler", lesson="", used=(), action="answer", importance="normal"):
+    return json.dumps(dict(action=action,text=reply,reflection=dict(topic=topic,insight=lesson,
+                      summary=lesson[:50],used=list(used),parents=[],importance=importance))), (20,15)
+
+
+class OwnerMemory(TestCase):
+    def setUp(self):
+        c = self.c = mail.Context()
+        self.addCleanup(c.doCleanups)
+        c.setUp()
+        self.p, self.f, self.model = c.p, c.f, c.model
+        agent_arrival.call(c.actor,"status",{},self.p.exchange)
+        self.secret = "Remember a private Cedar shorthand."
+        self.core = c.actor.remember(self.secret)
+        self.profile = "Prefer concrete examples."
+        c.actor.memory(enabled=True,profile=self.profile,core=[self.core])
+
+    def ask(self, body="The compiler release uses the Magnolia target."):
+        return self.f.owner(body=body)["event_id"]
+
+    def wake(self, expected="completed", send=None):
+        self.assertEqual(self.c.wake(cold=True,send=send),expected)
+
+    def packet(self):
+        return json.loads(self.model.call_args.args[1])
+
+    def teach(self):
+        event = self.ask()
+        self.model.return_value = offer(lesson="Ask about Olivine when comparing compiler traces.")
+        self.wake()
+        self.assertIn(self.secret, str(self.packet()))
+        self.assertIn(self.profile, str(self.packet()))
+        self.assertNotIn("Olivine", str(self.f.history()))
+        return event
+
+    def test_first_fresh_case_reopens_signed_original_and_only_the_operator_sees_the_lesson(self):
+        first = self.teach()
+        c = self.c
+        cloud_provider._strict(self.model.call_args.kwargs["schema"])
+        self.assertEqual(c.actor.reflections("compiler")[0]["events"],[first])
+        second = self.ask("What did we decide for the compiler?")
+        self.model.return_value = offer("Magnolia is the target.", used=[2])
+        self.wake()
+        cards = self.packet()["your_memory"]["reminders"]
+        self.assertEqual(cards[1]["sources"][0]["id"],first)
+        self.assertIn("Olivine",str(cards))
+        self.assertIn("Magnolia",str(cards))
+        sent = c.requests("deliver")[-1]
+        self.assertEqual(sent["recall"],[second,first])
+        self.assertEqual(c.actor.reflections()[0]["uses"],1)
+        for text in ("Olivine",self.secret,self.profile):
+            self.assertNotIn(text,str(self.p.sent))
+            self.assertNotIn(text,str(self.f.runs()))
+        self.wake("idle")
+        self.assertEqual(self.model.call_count,2)
+        self.assertEqual(len(c.requests("deliver")),2)
+
+    def test_replaced_source_cannot_recall_a_stale_association(self):
+        first = self.teach()
+        self.f.owner(body="Use Cherry for the compiler instead.",reply_to=first)
+        self.model.return_value = offer("Cherry replaces the earlier choice.")
+        self.wake()
+        self.assertNotIn("Olivine",str(self.packet()))
+        self.assertNotIn("Magnolia",str(self.packet()))
+        self.assertIn(self.secret,str(self.packet()))
+
+    def test_correction_during_generation_withholds_the_answer(self):
+        first = self.teach()
+        self.ask("Which compiler target?")
+        def change(*args,**kwargs):
+            self.f.owner(body="Use Cherry for the compiler instead.",reply_to=first)
+            return offer("Magnolia.", lesson="Invalidated.")
+        self.model.side_effect = change
+        self.wake("held")
+        self.assertEqual(len(self.c.requests("deliver")),1)
+        self.assertNotIn("Invalidated.",str(self.c.actor.reflections()))
+        self.model.side_effect = None
+        self.model.return_value = offer("Cherry now.")
+        self.wake()
+        self.assertEqual(len(self.c.requests("deliver")),2)
+
+    def test_correction_after_last_check_cannot_commit_or_learn_an_obsolete_reply(self):
+        first = self.teach()
+        self.ask("Which compiler target?")
+        self.model.return_value = offer("Magnolia.",lesson="Invalidated.")
+        def change(packet):
+            if packet["action"]=="deliver":
+                self.f.owner(body="Use Cherry for the compiler instead.",reply_to=first)
+            return self.p.exchange(packet)
+        self.wake("check slot", change)
+        self.assertNotIn("Invalidated.",str(self.c.actor.reflections()))
+        self.assertNotIn("Magnolia.",[i["body"] for i in self.f.history()])
+
+    def test_lost_delivery_reconciles_without_resending_or_repeating_inference(self):
+        self.ask()
+        self.model.return_value = offer(lesson="Prefer green Magnolia builds.")
+        def drop(packet):
+            reply = self.p.exchange(packet)
+            if packet["action"] == "deliver":
+                raise TimeoutError
+            return reply
+        self.wake("check slot",drop)
+        self.assertEqual(self.c.actor.reflections(),[])
+        self.wake("idle")
+        self.assertEqual(len(self.c.actor.reflections()),1)
+        self.wake("idle")
+        self.assertEqual(len(self.c.requests("deliver")),1)
+        self.assertEqual(len([p for p in self.c.requests("poll") if "receipt" in p]),1)
+        self.assertEqual(self.model.call_count,1)
+
+    def test_missing_first_receipt_does_not_starve_a_later_lesson(self):
+        from studio import agent_memory_mail
+        first = self.ask()
+        self.model.return_value = offer(lesson="Use the original Magnolia target.")
+        def drop(packet):
+            reply = self.p.exchange(packet)
+            if packet["action"] == "deliver":
+                raise TimeoutError
+            return reply
+        self.wake("check slot",drop)
+        second = self.ask("Check the Orchid test.")
+        self.model.return_value = offer(topic="Orchid",lesson="Run the Orchid test separately.")
+        def unavailable(packet):
+            if packet["action"] == "poll" and packet["data"].get("receipt") == first:
+                raise TimeoutError
+            return drop(packet)
+        self.wake("check slot",unavailable)
+        self.wake("idle",unavailable)
+        self.assertEqual([r["events"] for r in self.c.actor.reflections()],[[second]])
+        self.wake("idle",unavailable)
+        with patch.object(agent_memory_mail.agent_local,"now",return_value=agent_memory_mail.agent_local.now()+61):
+            agent_memory_mail.reconcile(self.c.actor, self.p.exchange)
+        self.assertEqual({tuple(r["events"]) for r in self.c.actor.reflections()},{(first,), (second,)})
+        self.assertEqual(self.model.call_count,2)
+        self.assertEqual(len(self.c.requests("deliver")),2)
+
+    def test_before_delivery_loss_retries_only_the_original_signed_answer(self):
+        self.ask()
+        self.model.return_value = offer(lesson="Check architecture labels.")
+        def drop(packet):
+            if packet["action"] == "deliver":
+                raise TimeoutError
+            return self.p.exchange(packet)
+        self.wake("check slot",drop)
+        self.assertFalse(self.c.actor.reflections())
+        self.wake()
+        self.assertEqual(len(self.c.actor.reflections()),1)
+        self.assertEqual(self.model.call_count,1)
+        self.assertEqual(len(self.c.requests("deliver")),1)
+
+    def test_withdrawing_note_during_call_preserves_only_its_charge(self):
+        self.ask()
+        def withdraw(*args, **kwargs):
+            self.c.actor.memory(core=[])
+            return offer(lesson="Withdrawn association.")
+        self.model.side_effect = withdraw
+        self.wake("failed")
+        self.assertFalse(self.c.actor.reflections())
+        self.assertEqual(len(self.f.runs()),1)
+        self.assertEqual(self.f.runs()[0]["outputs"],15)
+        self.assertFalse(self.c.requests("deliver"))
+
+    def test_group_and_peer_get_neither_reminder_nor_memory_write(self):
+        self.teach()
+        self.f.group_question()
+        inbox.post(self.p.agent,self.f.member,"Can you check the compiler?",self.p.exchange,
+                   operation="check",needs_reply=True)
+        self.model.return_value = "Yes.", (4,2)
+        for _ in range(2):
+            self.wake()
+            request = str(self.model.call_args)
+            for text in (self.secret, "Olivine", "your_memory", "reflection"):
+                self.assertNotIn(text,request)
+        self.assertEqual(len(self.c.actor.reflections()),1)
+
+    def test_a_history_search_leaves_a_reopenable_reference_without_a_transcript(self):
+        event = self.ask()
+        self.model.return_value = offer()
+        self.wake()
+        self.ask("Find the compiler decision.")
+        self.model.side_effect = [offer("Magnolia",action="history",lesson="Discard this preliminary guess."),
+                                  mail.decision("answer","The target was Magnolia.")]
+        self.wake("ready")
+        self.assertFalse(self.c.actor.reflections())
+        self.wake()
+        # This is still the same operator-approved private answer. Its
+        # preferences may guide wording but cannot enter the Studio lookup.
+        self.assertIn(self.secret,str(self.packet()["your_memory"]))
+        self.assertNotIn(self.secret,str(self.packet()["page"]))
+        self.assertNotIn(self.secret,str(self.c.requests("poll")))
+        self.assertNotIn(self.secret,str(self.c.requests("deliver")))
+        found = self.c.actor.reflections("Magnolia")
+        self.assertEqual(found[0]["events"],[event])
+        self.assertFalse(found[0]["insight"])
+        self.assertNotIn("Magnolia",str(found))
+        self.model.side_effect = None
+        self.model.return_value = offer("I found that record.")
+        self.ask("Do you have context for Magnolia?")
+        self.wake()
+        self.assertEqual(self.packet()["your_memory"]["reminders"][-1]["sources"][0]["id"],event)
+        self.assertEqual(self.model.call_count,4)
+
+    def test_pages_do_not_persist_private_observations_even_when_the_model_wants_to(self):
+        self.ask("Please check the current work.")
+        self.model.side_effect = [offer("",action="worklog",lesson="A guess about their private work."),
+                                  mail.decision("answer","I checked the task list.")]
+        self.wake("ready")
+        self.wake()
+        self.assertFalse(self.c.actor.reflections())
+        self.assertFalse(any("A guess" in str(r) for r in self.f.runs()))
+        self.assertNotIn("A guess",str(self.p.sent))

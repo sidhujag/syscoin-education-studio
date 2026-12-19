@@ -59,10 +59,14 @@ nav button[aria-current],.segments button[aria-pressed=true]{background:#21382f;
 .person,.lineitem{text-align:left;display:flex;gap:13px;align-items:center;padding:18px;background:#14241f;border-color:var(--hair);border-radius:13px}
 .person.leader{border-color:#618e78;background:#1e3930;padding:15px 32px;min-width:245px;box-shadow:0 6px 34px #0b151371}
 .leader strong{font-size:20px}
-#branches{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:16px;position:relative;padding-top:27px}
+#branches{--columns:4;display:grid;grid-template-columns:repeat(var(--columns),minmax(0,1fr));gap:16px;position:relative;padding-top:27px}
+#branches:has(>.lead:nth-child(3):last-child){--columns:3}
+#branches:has(>.lead:nth-child(2):last-child){--columns:2}
+#branches:has(>.lead:only-child){--columns:1;grid-template-columns:1fr;max-width:25rem;margin-inline:auto}
 #branches::before,.lead::before,#root::after{content:"";display:block;background:#547566}
 #root::after{width:1px;height:26px}
-#branches::before{position:absolute;top:0;left:calc(12.5% - 6px);right:calc(12.5% - 6px);height:1px}
+#branches::before{position:absolute;height:1px;inset:0 calc((100% + 16px)/var(--columns)/2 - 8px) auto}
+.lead:nth-child(n+5)::before{display:none}
 .lead{position:relative}
 .lead::before{position:absolute;top:-28px;left:50%;width:1px;height:28px}
 .copy{display:flex;flex-direction:column;flex:1;gap:2px}
@@ -109,6 +113,8 @@ nav button[aria-current],.segments button[aria-pressed=true]{background:#21382f;
 .search input{border-radius:24px}
 .segments{flex-wrap:wrap;gap:3px;margin:10px 0 20px}
 .segments button{padding:7px 12px;font-size:13px;border-radius:24px}
+#filters button,.person,#reports .sub{max-width:100%;overflow-wrap:anywhere}
+#department-purpose{margin:-6px 0 16px;max-width:72ch}
 .cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(265px,100%),1fr));gap:10px}
 .columns{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:20px;align-items:start}
 .panel,.gate{padding:clamp(22px,3vw,44px)}
@@ -171,8 +177,10 @@ form>label,#routes label{display:block;margin:19px 0 6px}
 #assembly .buttons{flex-wrap:wrap}
 #email-joining{margin-block:18px}
 #email-joining label{margin-block:10px 5px}
-.invite-entry{display:flex;flex-wrap:wrap;align-items:center;gap:8px;max-width:42rem}
-.invite-entry input,.invite-entry select{flex:1 1 16rem}
+#email-invite,.invite-entry{max-width:42rem}
+#invite-message-hint{display:block;margin:5px 0 12px}
+.invite-entry{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
+.invite-entry select{flex:1 1 16rem}
 #email-invitations:not(:empty){margin-top:18px;max-height:24rem;overflow:auto}
 #email-invitations article{padding-block:12px;border-top:1px solid var(--hair);display:flex;gap:10px;flex-wrap:wrap;align-items:center}
 #email-invitations article>div:first-child{flex:1 1 20rem}
@@ -233,6 +241,7 @@ article p{white-space:pre-wrap;color:var(--fg)}
 .columns{grid-template-columns:1fr}.map{padding:16px}#branches{grid-template-columns:1fr 1fr;gap:9px;padding-top:14px}#branches::before,.lead::before{display:none}#root::after{height:18px}#root .leader{padding:12px 20px;min-width:auto}#branches{border-top:1px solid var(--hair)}.lead{padding:12px 7px;gap:6px}.copy strong{font-size:15px}.copy small{font-size:12px}.time{font-size:11px}.lead .time{margin-top:3px}.row.line{margin-top:32px}.panel .row{flex-wrap:wrap}.buttons{flex-wrap:wrap}.segments button{padding:6px 10px}dialog{padding:18px}
 }
 @media(max-width:470px){nav button{padding:9px 4px;font-size:13px;flex:auto}}
+@media(max-width:560px){#directory .line{flex-wrap:wrap}.search{width:100%}}
 .learning{margin:.6rem 0 1rem}
 .learning summary{font-weight:600;cursor:pointer}
 .viewpoint{padding:.8rem 0;overflow-wrap:anywhere;border-bottom:1px solid var(--line)}
@@ -311,7 +320,12 @@ article p{white-space:pre-wrap;color:var(--fg)}
 #person-more{overflow:auto;max-height:37%;flex:none;padding:14px 20px;border-bottom:1px solid var(--hair);background:#142720}
 .view-only #person-more{max-height:63dvh}
 #person-more h3{font-size:15px;margin-top:8px}
-#member-schedule,#member-meet{display:block;margin-top:6px;white-space:pre-line;line-height:1.5}
+#member-schedule,#member-meet,#member-voice-note{display:block;margin-top:6px;white-space:pre-line;line-height:1.5}
+#member-voice-note{margin-bottom:6px}
+#calendar-invite{margin:10px 0;line-height:1.4}
+#calendar-invite .row{flex-wrap:wrap;gap:6px}
+#copy-calendar-tag{padding:8px 12px;font-size:13px}
+#calendar-tag{display:block;margin:6px 0;overflow-wrap:anywhere;font-size:12px;-webkit-user-select:all;user-select:all}
 #member-preferences,#member-inspection{margin-top:6px;font-size:14px}
 #member-inspection summary{color:var(--mint);cursor:pointer;padding:9px 0}
 #inspection-refresh{padding:8px 12px;flex:none}
@@ -646,6 +660,7 @@ article p{white-space:pre-wrap;color:var(--fg)}
  #detail #manage-group{padding:6px 7px;font-size:12px}
  #detail .identity{margin:0 2px}
  #detail #sector{white-space:nowrap}
+ #detail #sector.independent{white-space:normal;font-size:11px;line-height:1.3}
  #detail .chat-head:has(#manage-group:not([hidden])) #sector{white-space:normal}
  #detail .chat-head .icon,#detail #open-work{width:35px;height:38px}
  #detail[open]:not(.view-only):has(#chat-side:not([hidden])){width:100vw}
@@ -654,6 +669,7 @@ article p{white-space:pre-wrap;color:var(--fg)}
 }
 @media(max-width:396px){
  #detail .chat-head #chat-avatar{display:none}
+ #detail .chat-head:has(#sector.independent) #profile-toggle{font-size:15px}
  #detail .chat-head:has(#manage-group:not([hidden])){flex-wrap:wrap}
  #detail .chat-head:has(#manage-group:not([hidden])) .identity{flex-basis:calc(100% - 230px)}
  #detail .chat-head:has(#manage-group:not([hidden])) #sector{font-size:11px}

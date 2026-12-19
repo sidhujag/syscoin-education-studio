@@ -307,7 +307,8 @@ def gallery(db, *, sector="engineering", kind="", history=None, before=None):
             where += " AND w.id<>?"
         args.append(history)
     else:
-        if sector not in ("studio","marketing","engineering","developers","community","all"):
+        from . import org_roster
+        if sector != "all" and not org_roster.known_department(db, sector):
             raise ValueError("Choose a team.")
         # Only the outer query is paged. A newer revision above the cursor still supersedes this row.
         where = "NOT EXISTS (SELECT 1 FROM org_work v WHERE v.root=w.root AND v.version>w.version)"

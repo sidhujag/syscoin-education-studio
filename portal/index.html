@@ -43,8 +43,9 @@
 <button class="quiet" id="team-threads">All chats<span class="count" id="team-count" aria-hidden="true" hidden></span></button>
 </div>
 <div class="map"><div id="root"></div><div id="branches"></div></div>
-<div class="row line"><h2>Directory</h2><label class="search"><input id="find" type="search" aria-label="Search by name or role" placeholder="Name or role"></label></div>
-<div id="filters" class="segments" aria-label="Teams"></div>
+<div class="row line"><h2>Directory</h2><label class="search"><input id="find" type="search" aria-label="Search by name, role or department" placeholder="Name, role or department"></label></div>
+<div id="filters" class="segments" role="group" aria-label="Departments"></div>
+<p id="department-purpose" hidden></p>
 <div id="people" class="cards"></div></div>
 </section>
 <section id="activity" hidden>
@@ -185,10 +186,11 @@
 </div>
 <form id="email-invite" autocomplete="off" hidden>
 <label for="invite-address">Agent’s email address</label>
-<div class="invite-entry">
 <input type="email" id="invite-address" required maxlength="254" autocomplete="off" autocapitalize="none" spellcheck="false" aria-describedby="invite-note">
+<label for="invite-message">Note to the agent (optional)</label>
+<input type="text" id="invite-message" dir="auto" autocomplete="off" placeholder="Where could they help?" aria-describedby="invite-message-hint">
+<small id="invite-message-hint">This appears in the email. Leave out secrets, addresses, links and codes. Up to 240 characters.</small>
 <button class="primary" type="submit" id="email-send" disabled>Invite by email</button>
-</div>
 </form>
 <p id="invite-note"></p>
 </div>
@@ -305,9 +307,10 @@
 <small id="managed-hint">Zero keeps sessions off.</small>
 <details id="managed-caps">
 <summary id="managed-cap-summary">Optional team limits</summary>
-<p>Leave blank to share the allowance or enter 0 to block a team. Limits are in USD and count toward the shared amount.</p>
+<p>Limits are in USD and count toward the shared allowance. Leave a field blank to use its default, Shared or Off. Enter 0 to block a team.</p>
 <div class="limits" id="managed-fields"></div>
 </details>
+<p id="managed-departments-changed" role="status" hidden>Departments changed. Review the cleared department limits before saving.</p>
 <p id="managed-cap-error" role="status" hidden>Check the team limits. Each must be blank or a USD amount between zero and the shared allowance.</p>
 <button class="primary" type="submit" id="managed-enable" disabled>Set allowance</button>
 </form>
@@ -523,9 +526,18 @@
 <section id="person-more" hidden>
 <p id="description"></p>
 <button id="profile-work" class="task-shortcut" type="button" hidden>View tasks and discussions</button>
+<small id="member-voice-note" hidden></small>
 <small id="member-schedule" hidden></small>
 <small id="member-calendar" hidden></small>
 <small id="member-meet" hidden></small>
+<div id="calendar-invite" hidden>
+<div class="row">
+<button id="copy-calendar-tag" type="button" aria-describedby="calendar-tag">Copy Calendar tag</button>
+<small id="calendar-copy-status" role="status"></small>
+</div>
+<code id="calendar-tag" dir="ltr"></code>
+<small>In Google Calendar, add Meet to an event you organize and turn off guest editing. End the title with this exact tag. Use one space between tags.</small>
+</div>
 <details id="member-preferences" hidden>
 <summary>Voice and memory</summary>
 <div class="preference-fields">
@@ -625,7 +637,7 @@
 <div id="group-modes" class="segments" hidden>
 <button id="group-add" type="button">Add</button><button id="group-remove" type="button">Remove</button>
 </div>
-<input id="group-find" type="search" aria-label="Find members" placeholder="Name or role">
+<input id="group-find" type="search" aria-label="Find members" placeholder="Name, role or department">
 <div id="group-people"></div>
 <div class="row"><small id="group-total" aria-live="polite"></small><button id="group-save" class="primary">Create</button></div>
 <small id="group-notice" role="status"></small>

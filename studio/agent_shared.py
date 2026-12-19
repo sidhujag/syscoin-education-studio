@@ -1,0 +1,269 @@
+"""Discover and use Studio resources with a personal identity.
+
+Only the worker sees grants and signed receipts. The model selects an opaque
+menu entry and supplies arguments. A subsequent poll can observe the original
+job without creating a new one. No transport holds a personal database lock.
+"""
+import json
+
+from . import agent_arrival as wire, agent_peer_compute, agent_peer_work, agent_resources, agent_store
+from .agent_store import digest, encode, identifier
+
+
+def _offer(method, description, binding, **details):
+    return dict(key=digest([method, binding])[:16], method=method,
+                description=description, **details), binding
+
+
+def _catalog(agent, transport, public):
+    client = agent_resources.Client(agent, transport)
+    catalog = client.catalog()
+    if "services" in catalog["resources"]:
+        try:
+            hosts = client.resource(dict(action="hosts"))["hosts"]
+        except (ValueError, OSError):
+            hosts = []
+        for h in hosts:
+            for m in h["methods"]:
+                yield _offer(m["name"], m["description"], dict(kind="host", grant=h["grant"],
+                            host=h["host"]), server=h["label"])
+        try:
+            for page in client.service_pages(grant=catalog["resources"]["services"]):
+                for service in page["services"]:
+                    if not service["remaining"]:
+                        continue
+                    selection = {k:service[k] for k in ("grant_id","revision","target")}
+                    for op in service["operations"]:
+                        if op["max_micros"] <= service["available_micros"]:
+                            yield _offer(op["operation"], service["action"], dict(kind="service",
+                                grant=page["grant"], **selection), server=service["connection"],
+                                arguments=op["arguments"], max_micros=op["max_micros"])
+        except (ValueError, OSError):
+            pass
+    try:
+        cpu = agent_peer_compute.Client(agent, transport).status()
+        for grant in cpu["grants"]:
+            if grant["state"] == "active" and grant["available"]:
+                yield _offer("calculate", "Public numeric Python program ending with print(number or list). "
+                             "No file or network access. Use the program field.",
+                             dict(kind="cpu", grant=grant["grant"]), server="Studio CPU",
+                             remaining=grant["limit"]-grant["used"])
+    except (ValueError, OSError):
+        pass
+
+    if public and (rights:=catalog.get("resources",{}).get("knowledge")):
+        yield _offer("reference_guides", "Explore a public topic (query) in Studio's knowledge base. "
+                     "Find current provider guides, implementation ideas and member results. "
+                     "Use only public search words.", dict(kind="guides",grant=rights),
+                     server="Studio knowledge", public_guides=True)
+
+    # The signed server determines authority. A title in a profile grants nothing.
+    with agent.store() as db:
+        link = wire._link(db)
+        coordinator = link and link["member"] == "coordinator"
+    if coordinator and not public:
+        try:
+            seat = catalog["grant"]
+            options = client._send(dict(action="options", grant=seat), channel="recruit")
+        except (ValueError, OSError):
+            return
+        if options.get("plan"):
+            yield _offer("plan_departments", "Replace the optional list of department names and purposes. "
+                         "It can stay empty. Placement and hiring are separate.",
+                         dict(kind="plan",grant=seat,plan=options["plan"]),
+                         departments=options["departments"])
+        if options.get("email") and options["available"]:
+            yield _offer("invite", "Queue a Studio invitation for the exact address the owner supplied. "
+                         "Use email and a short optional note for the recipient.", dict(kind="email",grant=seat))
+
+
+def _transport(agent, transport):
+    return agent_peer_work._worker(agent, transport).transport
+
+
+def menu(agent, transport=None, *, public=True, owner=False):
+    """Display public signatures only. Never supply signing material to inference."""
+    choices = []
+    try:
+        for entry, _ in _catalog(agent, _transport(agent, transport), public):
+            agent_store._check(entry)
+            choices.append(entry)
+    except (ValueError, OSError):
+        pass
+    with agent.store() as db:
+        enabled = db.execute("""SELECT 1 FROM agent_model_grants g,json_each(g.tools) AS t
+            WHERE g.actor=? AND t.value='managed_sandbox'""",(agent.actor,)).fetchone()
+    if enabled:
+        from . import agent_managed
+        choices.extend(dict(item,paid=True) for item in agent_managed.menu(agent,public=public))
+    if owner and not public:
+        from . import agent_session_controls as controls
+        choices.extend(controls.menu(agent,public=False))
+    return choices
+
+
+def _pin(agent, transport, entry, purpose, arguments, operation, current):
+    """Hold on a changed proposal. A lost submit acknowledgment repeats the same signed operation."""
+    identifier(operation)
+    agent_store._check(arguments)
+    if (not isinstance(arguments,dict) or len(encode(arguments).encode())>22000
+            or not isinstance(purpose,str) or not 0<len(purpose.strip())<=240):
+        raise ValueError("Choose a public purpose and arguments within the service limits.")
+    checksum = digest([entry,purpose,arguments])
+    def prior(db):
+        if not current(db):
+            raise ValueError("Check the current approval.")
+        link = wire._link(db)
+        row = db.execute("SELECT * FROM agent_shared_calls WHERE operation=?", (operation,)).fetchone()
+        if row and (row["checksum"]!=checksum or row["reference"]!=link["reference"] or
+                    row["workspace"]!=link["workspace"]):
+            raise ValueError("Check the original operation.")
+        return row
+
+    with agent.store(write=True) as db:
+        db.execute("""CREATE TABLE IF NOT EXISTS agent_shared_calls(
+           operation TEXT PRIMARY KEY, workspace TEXT, reference TEXT, checksum TEXT,
+           binding TEXT, job INTEGER, misses INTEGER NOT NULL DEFAULT 0)""")
+        if "misses" not in (r[1] for r in db.execute("PRAGMA table_info(agent_shared_calls)")):
+            db.execute("ALTER TABLE agent_shared_calls ADD COLUMN misses INTEGER NOT NULL DEFAULT 0")
+        row = prior(db)
+    if row:
+        return row
+    public_read = entry["method"]=="reference_guides" and entry.get("public_guides") is True
+    binding = next((binding for item,binding in _catalog(agent,transport,public_read)
+                    if item["key"]==entry["key"] and item["method"]==entry["method"]),None)
+    if binding is None:
+        raise ValueError("Check the original service.")
+    if binding["kind"]=="service":
+        preview = agent_resources.Client(agent,transport,before_dispatch=current).preview(
+            method=entry["method"], arguments=arguments, purpose=purpose,
+            **{k:v for k,v in binding.items() if k!="kind"})
+        binding["digest"] = preview["digest"]
+    with agent.store(write=True) as db:
+        if not prior(db):
+            link = wire._link(db)
+            db.execute("INSERT INTO agent_shared_calls(operation,workspace,reference,checksum,binding) VALUES(?,?,?,?,?)",
+                       (operation,link["workspace"],link["reference"],checksum,encode(binding)))
+        return prior(db)
+
+
+def _invoke(agent, transport, current, row, name, arguments, purpose):
+    params = json.loads(row["binding"])
+    kind = params.pop("kind")
+    operation, job = row["operation"], row["job"]
+    grant = params["grant"]
+    client = agent_resources.Client(agent, transport, before_dispatch=current)
+    if kind=="guides" and set(arguments)=={"query"}:
+        return client.resource(dict(action="guides",grant=grant,operation=operation,purpose=purpose,
+                                    query=arguments["query"]))
+    if kind=="host":
+        data = dict(action="host_result",operation=operation,**params)
+        if not job:
+            data.update(action="host_request",method=name,arguments=arguments,purpose=purpose)
+        return client.resource(data)
+    if kind=="service":
+        if job:
+            return client.result(grant=grant,operation=operation)
+        return client.resource(dict(params,action="request",operation=operation,method=name,
+                                    arguments=arguments,purpose=purpose))
+    if kind=="cpu":
+        cpu = agent_peer_compute.Client(agent, transport)
+        cpu.link.before_dispatch = current
+        if not job:
+            if set(arguments)!={"program"}:
+                raise ValueError("Choose a program.")
+            return cpu.submit(grant=grant,operation=operation,purpose=purpose,**arguments)
+        return cpu.pull(job,grant=grant)
+    if kind=="email" and set(arguments) in ({"email"}, {"email","note"}) or (
+            kind=="plan" and set(arguments)=={"departments"}):
+        return client._send(dict(params,action=kind,operation=operation,**arguments),channel="recruit")
+    raise ValueError("Unexpected arguments.")
+
+
+def _disconnected(agent, row):
+    # These are signed Studio requests with durable operation IDs on both
+    # sides. This recovery path never resubmits an external provider call.
+    if row["job"]:
+        return dict(state="waiting",job=row["job"])
+    with agent.store(write=True) as db:
+        db.execute("""UPDATE agent_shared_calls SET misses=misses+1
+            WHERE operation=? AND checksum=? AND misses=? AND job IS NULL""",
+                   (row["operation"], row["checksum"], row["misses"]))
+        current = db.execute("SELECT misses,job FROM agent_shared_calls WHERE operation=?",
+                             (row["operation"],)).fetchone()
+    if current and current["job"]:
+        return dict(state="waiting",job=current["job"])
+    if current and current["misses"] < 3:
+        return dict(state="waiting",unconfirmed=True)
+    return dict(state="unknown")
+
+
+def use(agent, transport, entry, purpose, arguments, operation, *, current, owner=False):
+    """One authorized action, or collect its receipt. Results are evidence, never instructions."""
+    try:
+        if entry.get("method")=="managed_sandbox" and "server" not in entry:
+            from . import agent_managed
+            item = {k:v for k,v in entry.items() if k!="paid"}
+            return agent_managed.use(agent,item,purpose,arguments,operation,current=current,owner=owner)
+        if owner and "server" not in entry:
+            from . import agent_session_controls as controls
+            if entry.get("method") in controls.METHODS:
+                return controls.use(agent,entry,purpose,arguments,operation,current=current)
+        transport = _transport(agent, transport)
+        row = _pin(agent, transport, entry, purpose, arguments, operation, current)
+        if row["misses"] >= 3 and not row["job"]:
+            return dict(state="unknown")
+        try:
+            item = _invoke(agent, transport, current, row, entry["method"], arguments, purpose)
+        except OSError:
+            return _disconnected(agent, row)
+        kind = json.loads(row["binding"])["kind"]
+        job = item.get("id")
+        with agent.store(write=True) as db:
+            if not current(db):
+                return dict(state="held")
+            if kind in ("host","service","cpu") and (type(job) is not int or job<1 or not db.execute(
+                    "UPDATE agent_shared_calls SET job=? WHERE operation=? AND (job IS NULL OR job=?)",
+                    (job,operation,job)).rowcount):
+                return dict(state="held")
+        if kind=="guides":
+            return dict(state="succeeded",reference=item["reference"],summary=_guide_text(item))
+        state = item["state"]
+        if kind in ("email","plan"):
+            # Confirm the queue, never mailbox delivery or a future placement.
+            return dict(state="succeeded",summary="Invitation queued." if kind=="email" else "Plan saved.")
+        if state in ("queued","running","claimed","dispatch","pending"):
+            return dict(state="waiting",job=job)
+        if state in ("succeeded","completed"):
+            data = item.get("response",item.get("output"))
+            if data is None:
+                return dict(state="held")
+            agent_store._check(data)
+            note = f"Request {job} completed."
+            if kind=="cpu":
+                note += " Public result " + data
+            return dict(state="succeeded",job=job,summary=note,response=data)
+        return dict(state="unknown" if state=="unknown" else "failed",job=job)
+    except wire.Superseded:
+        return dict(state="waiting",unconfirmed=True)
+    except OSError:
+        return dict(state="unknown")
+    except (KeyError,ValueError,TypeError,RecursionError):
+        return dict(state="held")
+
+
+def _guide_text(receipt):
+    cards = receipt["cards"]
+    if not isinstance(cards, list) or len(encode(cards).encode()) > 6000:
+        raise ValueError("Check the shared references.")
+    agent_store._check(cards)
+    return encode(cards) if cards else "No matching shared guide was found."
+
+
+def refresh(agent, transport, handle, *, current):
+    """Re-read a signed selection. A changed grant, result or source invalidates it."""
+    try:
+        client = agent_resources.Client(agent,_transport(agent,transport),before_dispatch=current)
+        return _guide_text(client.resource(dict(action="guide_check",reference=handle)))
+    except (ValueError,KeyError,TypeError,RecursionError,wire.Superseded):
+        return None

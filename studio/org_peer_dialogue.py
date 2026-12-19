@@ -10,11 +10,10 @@ import unicodedata
 from . import org_chat, org_chat_cleanup, org_conversation, org_coordination, org_delivery
 from . import org_group_sources, org_meet_history, org_personal, org_replies, org_review_links
 from . import org_store as store
+from .client_dialogue import _TASK, _TECHNICAL, _THREAD, reference_confidential, technical_topic
 
 
 PAGE = 8
-_THREAD = rf"(?:pair:{org_chat.ID.pattern}:{org_chat.ID.pattern}|group:[1-9][0-9]{{0,18}})"
-_TASK = r"task:(?:peer|project):[1-9][0-9]{0,18}"
 _LOOKUP = re.compile(rf"@conversations(?::({_THREAD}|{_TASK}))?(?::before:([1-9][0-9]{{0,18}}))?(?:\s+(.+))?")
 _TASK_HELP = """
 For a task's linked discussions search @conversations:task:peer:4 or @conversations:task:project:3
@@ -38,29 +37,6 @@ def _coordinator(db, actor):
 def _safe(text):
     return (org_meet_history._safe(text) and not org_delivery.REFERENCE.search(text)
             and not org_conversation.confidential(text))
-
-
-_TECHNICAL = re.compile(
-    r"\b(?:tokens?[ -]+(?:metadata|standards?|supply|transfers?|balances?|holders?)|"
-    r"(?:asset|block|transaction|contract|signature|proof)[ -]+verification)\b", re.I)
-
-
-def technical_topic(text):
-    subjects=_TECHNICAL.findall(text)
-    return subjects[0] if len(subjects)==1 else None
-
-
-def reference_confidential(text):
-    """Disambiguate technical terms only on a member's own requested reference page."""
-    if not org_conversation.confidential(text):
-        return False
-    # An unqualified token, a verification code, a credential assignment or
-    # any other private material in the same record still excludes the record.
-    rest, count = _TECHNICAL.subn("subject", text)
-    return (not count or org_conversation.confidential(rest)
-            or bool(org_personal._PRIVATE.search(unicodedata.normalize("NFKC", rest)))
-            or bool(re.search(r"\b(?:api|auth|access|refresh|session|bearer|login|reset|one[ -]time)[ _-]+tokens?\b"
-                              r"|\bverification\b[\s:=-]*(?:is\s+)?\d", text, re.I)))
 
 
 def reference_safe(text):
@@ -170,7 +146,7 @@ def read(db, actor, now, data):
     return dict(thread=thread,items=items,before=0)
 
 
-def _scope(db, who, context, now):
+def _scope(db, who, context, now, *, applicant=None):
     actor = who["id"]
     if (not org_personal._private(db,who,context) or actor=="coordinator" and not _coordinator(db,actor)
             or any(context.get(k) for k in ("voice_request","voice_followup","open_checks",
@@ -185,9 +161,19 @@ def _scope(db, who, context, now):
     if len(questions)!=1 or not org_personal.worker_private(db,who,context,now):
         return
     from . import org_meet_chat
-    if org_meet_chat._installed(db) and db.execute(
-            "SELECT 1 FROM org_meet_chat WHERE message=?",(questions[0],)).fetchone():
-        return
+    if org_meet_chat._installed(db) and (bound:=db.execute(
+            "SELECT call FROM org_meet_chat WHERE message=?",(questions[0],)).fetchone()):
+        # This is still an owner DM on the independent worker. Only the
+        # original signed seat can answer it with private context. Sending
+        # anything to Live has a separate, current voice and audience check.
+        if not applicant or not bound[0]:
+            return
+        from . import org_voice_access
+        call = db.execute("""SELECT id FROM org_calls WHERE id=? AND actor=?
+            AND channel='Meet' AND room!=''""", (bound[0],actor)).fetchone()
+        pin = org_voice_access.pinned(db, call) if call else None
+        if not pin or pin[0] != applicant["id"]:
+            return
     return "owner"
 
 

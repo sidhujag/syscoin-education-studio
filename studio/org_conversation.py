@@ -1,22 +1,10 @@
 """Recall subjects and private dialogue boundaries."""
 import re
 import unicodedata
-from . import org_knowledge, org_meet_history
+from . import org_meet_history
+from .client_dialogue import _PRIVATE, _words, confidential
 
 _MAX_TEXT = 250
-
-_PRIVATE = re.compile(
-    r"\b(?:private|privately|confidential|in confidence|secrets?|sensitive|off the record|between us|"
-    r"(?:don t|dont|do not|never) (?:share|repeat|mention|tell|disclose|save|remember)|"
-    r"keep (?:it |this )?to yourself|only for you|for your eyes|between you and me|not for sharing|"
-    r"privad[oa]s?|confidencial\w*|secret[oa]s?|"
-    r"entre nosotros|no (?:lo )?(?:compart\w*|digas|divulg\w*|repit\w*|guard\w*)|"
-    r"password\w*|passcode|passphrase|login|sign in|authentication|verification|"
-    r"credentials?|access code|tokens?|api key|seed|pin|otp|sms|ssn|passport|password reset|account number|"
-    r"social security|phone|mobile number|telephone|address|email|birthday|birth|"
-    r"bank account|credit card|card number|cvv|contrase\w*|claves?|cuenta bancaria|"
-    r"tarjeta|semilla|telefono|direccion|correo|acceso|verificacion|autenticacion|"
-    r"inicio de sesion|pasaporte|recuperacion|nacimiento)\b")
 
 _UNCERTAIN = re.compile(
     r"^(?:is|are|was|were|has|have|did|do|does|can|could|should|would|will|what|how|who|"
@@ -82,14 +70,6 @@ _ASK = re.compile(
 _SHORT_UPDATE = re.compile(
     r"(?:(?:correction|actually|make that|i meant|corrijo|correccion|quise decir|en realidad) )?"
     r"(?:(?:use|it is|it s|it was|es|era|usa) )?\d{1,8}(?: instead| en su lugar)?")
-
-
-def _words(text):
-    return " ".join(org_knowledge._words(text))
-
-
-def confidential(text):
-    return bool(_PRIVATE.search(_words(text)))
 
 
 def _private_request(words):

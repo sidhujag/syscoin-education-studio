@@ -1,0 +1,234 @@
+"""Local and hosted workspace upgrades, then reference reads for real signed seats."""
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest import TestCase
+from unittest.mock import patch
+
+from studio import agent_arrival, agent_resources, guide_sources, org_coordination, org_founder
+from studio import org_guide_catalog as catalog, org_guides as guides, org_lineage, org_store as store, pg_workspace
+from tests import test_peer_placement
+from tests.test_assembly_journey import _Pool, _Workspace
+
+
+NOW = 1_800_000_000
+FIRST = dict(title="Google Antigravity /swarm", url="https://docs.example.invalid/swarm",
+             summary="Delegate a task to two agents.", example="Check both results.",
+             checked="2026-12-01", version="1")
+
+
+def share(db, actor, title, *, studio=True, url=FIRST["url"]):
+    card = dict(title=title, url=url, summary="A member example.", example="",
+                action="share_studio" if studio else "share", id=0, revision=0, source_note=0)
+    return guides.apply(db, store.member(db, actor), {}, dict(guide=card), NOW)
+
+
+class Catalog(TestCase):
+    def setUp(self):
+        self.path = Path(self.enterContext(TemporaryDirectory())) / "office"
+        self.enterContext(patch.object(guide_sources, "OFFICIAL", (FIRST,)))
+
+    def previous(self):
+        with patch.object(catalog, "upgrade"):
+            store.init(self.path, NOW)
+        with store.database(self.path, write=True) as db:
+            self.assertIn("Shared Studio", share(db, "auxpow", "First steps"))
+            self.assertIsNone(catalog._head(db))
+            return dict(db.execute("SELECT * FROM org_guides").fetchone())
+
+    def test_init_preserves_existing_authored_card_and_its_exact_source(self):
+        member = self.previous()
+        store.init(self.path, NOW)
+        with store.database(self.path) as db:
+            revision, stamp = catalog._head(db)
+            self.assertEqual((revision, len(stamp)), (catalog.REVISION, 64))
+            self.assertEqual(db.execute("SELECT title FROM org_guide_catalog").fetchone()[0], FIRST["title"])
+            self.assertEqual(dict(db.execute("SELECT * FROM org_guides").fetchone()), member)
+            trace = []
+            db.set_trace_callback(trace.append)
+            with patch.object(catalog, "_manifest", side_effect=AssertionError("No reseed")):
+                catalog.upgrade(db)
+            officials = list(guides._official(NOW, db))
+            self.assertEqual(officials, list(guides._official(NOW)))
+            self.assertTrue(all(sql.startswith("SELECT") for sql in trace))
+            self.assertEqual(member["official"], guides._pin(officials[0]))
+            self.assertEqual([c["title"] for c in guides._visible(db, store.member(db, "rpc"), NOW)],
+                             [FIRST["title"], member["title"]])
+
+    def test_higher_revision_wins_through_rollback_and_forward_deploy(self):
+        member = self.previous()
+        store.init(self.path, NOW)
+        original = self.path.read_bytes()
+        version = catalog.REVISION + 1
+        newer = dict(FIRST, version="2")
+        with patch.object(guide_sources, "OFFICIAL", (newer,)), patch.object(catalog, "REVISION", version):
+            with patch.object(org_coordination, "upgrade", side_effect=InterruptedError), \
+                 self.assertRaises(InterruptedError):
+                store.init(self.path, NOW)
+            self.assertEqual(self.path.read_bytes(), original)
+            store.init(self.path, NOW)
+        store.init(self.path, NOW)  # Older installer runs after the newer one.
+        with store.database(self.path) as db:
+            stamp = tuple(catalog._head(db))
+            self.assertEqual(stamp[0], version)
+            self.assertEqual(list(guides._official(NOW))[0]["version"], "1")
+            self.assertEqual(list(guides._official(NOW, db))[0]["version"], "2")
+            self.assertEqual(dict(db.execute("SELECT * FROM org_guides").fetchone()), member)
+            self.assertFalse(guides.current(db, [("rpc", member["official"])], NOW))
+            self.assertFalse(any(c.get("author") for c in guides._visible(db, store.member(db, "rpc"), NOW)))
+        with patch.object(guide_sources, "OFFICIAL", (newer,)), patch.object(catalog, "REVISION", version):
+            store.init(self.path, NOW)
+            with store.database(self.path) as db:
+                self.assertEqual(tuple(catalog._head(db)), stamp)
+
+    def test_first_hosted_write_is_atomic_and_reader_never_seeds(self):
+        member = self.previous()
+        with patch.object(pg_workspace, "_bootstrap", return_value=self.path.read_bytes()):
+            pool = _Pool()
+        self.addCleanup(pool.db.close)
+        with store.database(_Workspace(pool)) as db:
+            self.assertEqual(list(guides._official(NOW, db)), list(guides._official(NOW)))
+            self.assertIsNone(catalog._head(db))
+        with self.assertRaises(InterruptedError), store.database(_Workspace(pool), write=True) as db:
+            self.assertIsNotNone(catalog._head(db))
+            raise InterruptedError
+        with store.database(_Workspace(pool)) as db:
+            self.assertIsNone(catalog._head(db))
+        with store.database(_Workspace(pool), write=True) as db:
+            self.assertIsNotNone(catalog._head(db))
+        with store.database(_Workspace(pool), write=True) as db:
+            self.assertEqual(db.total_changes, 0)
+            self.assertEqual(dict(db.execute("SELECT * FROM org_guides").fetchone()), member)
+
+    def test_runtime_removal_revokes_pins_without_mutating_catalog_or_member_rows(self):
+        store.init(self.path, NOW)
+        with store.database(self.path, write=True) as db:
+            share(db, "auxpow", "Pinned link")
+            who = store.member(db, "rpc")
+            official, member = guides._visible(db, who, NOW)
+            before = db.total_changes
+            with patch.object(guide_sources, "OFFICIAL", ()):
+                for card in (official, member):
+                    self.assertFalse(guides.current(db, [("rpc", guides._pin(card))], NOW))
+                self.assertEqual(list(guides._visible(db, who, NOW)), [])
+            self.assertEqual(db.total_changes, before)
+            self.assertEqual(list(guides._visible(db, who, NOW)), [official, member])
+
+    def test_changed_package_without_a_revision_cannot_overwrite_published_rows(self):
+        store.init(self.path, NOW)
+        with patch.object(guide_sources, "OFFICIAL", ()):
+            store.init(self.path, NOW)
+        with store.database(self.path) as db:
+            self.assertEqual(db.execute("SELECT title FROM org_guide_catalog").fetchone()[0], FIRST["title"])
+            self.assertEqual(list(guides._official(NOW, db)), list(guides._official(NOW)))
+
+
+class References(TestCase):
+    def setUp(self):
+        self.f = f = test_peer_placement.Placement()
+        self.addCleanup(f.doCleanups)
+        f.setUp()
+        self.agent = f.submit("Lin")
+        f.call(f.decision())
+        self.member = agent_arrival.call(self.agent, "status", {}, f.exchange)["member"]
+
+    def read(self, query, **options):
+        with store.database(self.f.path) as db:
+            return guides.references(db, NOW, self.member, query, **options)
+
+    def test_deployment_titles_resolve_to_the_original_checked_card_in_both_paths(self):
+        with store.database(self.f.path) as db:
+            expected = [dict(row, kind="official link") for row in guide_sources.OFFICIAL]
+            self.assertEqual(list(guides._official(NOW, db)), expected)
+            who = store.member(db, "coordinator")
+            # Pin field order is the one used by existing hosted workers.
+            for card in guides._official(NOW):
+                title = card["title"]
+                with self.subTest(title=title):
+                    self.assertEqual(guides.references(db, NOW, self.member, title, limit=1), [card])
+                    inputs = org_lineage.Inputs()
+                    hosted = guides.discover(db, who, title, inputs, NOW)
+                    self.assertEqual(hosted["guides"][0], card)
+                    self.assertIn(("coordinator", guides._pin(card)), inputs.guides)
+
+    def test_named_search_and_targeted_lookup_without_routine_word_matches(self):
+        for term, title in (("Antigravity", "Antigravity"), ("/swarm", "/swarm"),
+                            ("Gemini search", "Gemini search"), ("Claude Code", "Claude Code"),
+                            ("llama.cpp", "llama.cpp"), ("OpenAI SDK", "OpenAI SDK"),
+                            ("previous_interaction_id", "Gemini Interactions"),
+                            ("video_read", "Astra"), ("function_call_output", "Function calling"),
+                            ("set_outcome", "Outcome evaluation")):
+            with self.subTest(term=term):
+                card, = self.read(f"How can I use {term} for this task?", limit=1)
+                self.assertIn(title, card["title"])
+        self.assertEqual(len(self.read("@guides")), 4)
+        self.assertEqual(len(self.read("@guides:session", limit=2)), 2)
+        for ordinary in ("", "message", "Please delegate a task to two agents.", "Check both results.",
+                         "What did our swarm do today?", "Show me the tool results.", "/s"):
+            self.assertEqual(self.read(ordinary), [])
+
+    def test_field_guide_series_keep_chapter_order_without_cross_references(self):
+        for topic, prefix, count in (("startup", "Startup", 4), ("AiDA", "AiDA memory", 5),
+                                     ("memory", "AiDA memory", 5)):
+            expected = [f"{prefix} {i}" for i in range(1, count+1)]
+            for query in (topic, "@guides:"+topic):
+                with self.subTest(query=query):
+                    cards = self.read(query, limit=6, shared=False)
+                    self.assertEqual([card["title"].split(".")[0] for card in cards], expected)
+                    self.assertTrue(all(card["version"] == "Studio field guide" for card in cards))
+                    with store.database(self.f.path) as db:
+                        who = store.member(db, "coordinator")
+                        hosted = guides.discover(db, who, query, org_lineage.Inputs(), NOW)
+                        self.assertEqual(hosted["guides"], cards[:4])
+        for topic in ("llama.cpp", "Claude", "OpenAI", "Google", "Gemini", "Antigravity", "/swarm"):
+            cards = self.read("@guides:"+topic, limit=6)
+            self.assertTrue(cards)
+            self.assertNotIn("Studio field guide", {c["version"] for c in cards})
+
+    def test_studio_only_and_public_links_survive_a_knowledge_hold(self):
+        f = self.f
+        with f.db() as db:
+            self.assertIn("Shared team", share(db, "coordinator", "Team Antigravity", studio=False))
+            self.assertIn("Shared Studio", share(db, "coordinator", "Shared Antigravity"))
+            self.assertTrue(any(c.get("audience") == "team"
+                                for c in guides._visible(db, store.member(db, self.member), NOW)))
+        public, shared = self.read("@guides:Antigravity")
+        self.assertEqual((public["title"], shared["title"]), (FIRST["title"], "Shared Antigravity"))
+        self.assertEqual(self.read("@guides")[-1], shared)
+        self.assertEqual(self.read("Antigravity", shared=False), [public])
+        reader = agent_resources.Client(self.agent, f.exchange)
+        grant = reader.catalog()["resources"]["knowledge"]
+        use = reader.knowledge(grant=grant, query="compiler", purpose="Check versions")["use"]
+        manager = agent_resources.Client(f.agent, f.exchange)
+        manager.restrict(use, operation="hold", reason="Recheck source")
+        self.assertEqual(self.read("Antigravity"), [public])
+        self.assertEqual(self.read("@guides:2"), [])
+
+    def test_signed_recheck_cannot_revive_a_removed_series_after_a_worker_rollback(self):
+        client = agent_resources.Client(self.agent, self.f.exchange)
+        request = dict(action="guides", grant=client.catalog()["resources"]["knowledge"],
+                       query="@guides:AiDA", purpose="Compare memory designs", operation="review")
+        receipt = client.resource(request)
+        self.assertEqual(len(receipt["cards"]), 5)
+        check = dict(action="guide_check", reference=receipt["reference"])
+        self.assertEqual(client.resource(check)["cards"], receipt["cards"])
+        remaining = tuple(c for c in guide_sources.OFFICIAL if not c["title"].startswith("AiDA"))
+        with patch.object(catalog, "REVISION", catalog.REVISION+1), \
+             patch.object(guide_sources, "OFFICIAL", remaining), self.f.db() as db:
+            catalog.upgrade(db)
+        with self.f.db() as db:
+            catalog.upgrade(db)
+        self.assertEqual(client.resource(check), {"current": False})
+        self.assertEqual(client.resource(dict(request, operation="recheck"))["cards"], [])
+
+    def test_unclaimed_departed_or_reading_seat_cannot_browse_public_cards(self):
+        old = self.f.root / "unclaimed"
+        old.write_bytes(org_founder.initial(None))
+        with store.database(old) as db:
+            self.assertEqual(guides.references(db, NOW, "coordinator", "@guides"), [])
+        with self.f.db() as db:
+            db.execute("INSERT INTO org_reading(member_id) VALUES(?)", (self.member,))
+            self.assertEqual(guides.references(db, NOW, self.member, "@guides"), [])
+            db.execute("DELETE FROM org_reading WHERE member_id=?", (self.member,))
+        self.assertTrue(self.read("Gemini"))
+        agent_arrival.call(self.agent, "leave", {}, self.f.exchange)
+        self.assertEqual(self.read("Gemini"), [])

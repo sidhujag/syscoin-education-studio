@@ -8,7 +8,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from studio import agent_arrival as wire, agent_cloud, agent_invitation_mail as mail
-from studio import agent_onboarding, agent_worker, org_botsinbox, org_email_invites, org_store
+from studio import agent_onboarding, agent_worker, client_mail, org_botsinbox, org_email_invites, org_store
 from studio.agent import Agent
 from tests import test_email_invites as fixture
 from tests.test_agent_invitation_mail import FIRST, NOW, ORIGIN, SENDER, emit, message
@@ -40,6 +40,7 @@ class _Offline(MailFixture):
     def setUp(self):
         super().setUp()
         self.enterContext(patch("socket.getaddrinfo",side_effect=AssertionError("Offline only")))
+        self.enterContext(patch.object(client_mail, "HTTPSConnection", side_effect=self.connect))
         self.enterContext(patch.dict(os.environ,{CFG["key_env"]:KEY}))
         self.imap = self.enterContext(patch.object(mail,"_Reader",side_effect=AssertionError("Unexpected IMAP")))
         self.addCleanup(self.imap.assert_not_called)

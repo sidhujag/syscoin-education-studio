@@ -2,6 +2,8 @@
 import re
 import unicodedata
 
+from .client_dialogue import _LABEL_PRIVATE as _PRIVATE, account_label as _text
+
 from . import model, org_access, org_brain, org_inboxes, org_mail, org_public, org_replies, org_requests, org_store as store
 
 
@@ -110,22 +112,6 @@ def prune_history(db,actor,context):
 
 def _installed(db):
     return db.execute("SELECT 1 FROM sqlite_master WHERE name='org_personal_accounts'").fetchone()
-
-
-# Short, typed identifiers only. Free-form notes and keys belong nowhere in this directory.
-_PRIVATE = re.compile(
-    r"(?:^|[^a-z0-9])(?:sk-|gh[pousr]_|github_pat_|am_|bi_(?:live|rec)_|xox[baprs]-|"
-    r"AKIA|ASIA[A-Z0-9]{12}|0x[0-9a-f]{8}|(?:bc|tb|sys)1[a-z0-9]{12}|[xt]prv|"
-    r"(?:api|private|wallet)[ _-]?key|(?:api|auth|refresh|access)[ _-]?token|"
-    r"pass(?:word|code|phrase)|bearer|secret|token|credential|contrase[ñn]a|"
-    r"otp(?![a-z])|seed(?![a-z])|mnemonic|recovery(?![a-z]))|[a-z0-9]{25,}|\d{7,}",re.I)
-
-
-def _text(value,limit):
-    clean=unicodedata.normalize("NFC",store.clean(value,limit,"account label"))
-    if not clean.isprintable() or _PRIVATE.search(unicodedata.normalize("NFKC",clean)):
-        raise ValueError
-    return clean
 
 
 def _identifier(channel,value):

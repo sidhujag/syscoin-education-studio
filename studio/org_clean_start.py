@@ -240,6 +240,8 @@ def build(old, now):
         carry = _schema(old, db, tables)
         _identifiers(old, db, tables)
         _roster(old, db, now)
+        from . import org_team_plan
+        org_team_plan.replace(db, org_team_plan.planned(old), initial=True)
         for table in sorted(carry):
             _copy(old, db, table, now)
         if "org_session_policy" in carry:

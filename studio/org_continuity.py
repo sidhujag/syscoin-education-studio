@@ -9,6 +9,7 @@ import re
 import time
 from typing import NamedTuple
 
+from .client_terms import _sentences
 from . import (org_chat, org_conversation as conversation, org_coordination, org_decisions, org_dialogue_index,
                org_delivery, org_dialogue, org_episodes, org_meet_history, org_pods, org_spoken, org_store as store)
 
@@ -415,28 +416,6 @@ def _requested_history(rows,links,parents,query,search):
                 return
             pair=(key,first if original else previous)
     return pair
-
-
-_JOIN = re.compile(r"\b(?:correction[.!]|correcci[oó]n[.!]|(?:mr|mrs|ms|dr|prof|sr|sra|dra|e\.g|i\.e)\.)$",re.I)
-_DATE_UNIT = re.compile(r"\b(?:jan|ene|feb|mar|apr|abr|may|jun|jul|aug|ago|sep|sept|oct|nov|dec|dic|"
-                        r"approx|aprox|no|n[uú]m)\.$",re.I)
-_MERIDIEM = re.compile(r"\b[ap]\.\s*m\.$",re.I)
-
-
-def _sentences(text):
-    """Yield original spans, keeping abbreviations with their values or zones."""
-    start=0
-    for split in re.finditer(r"(?<=[.!?])\s+",text):
-        span=text[start:split.start()]
-        tail=text[split.end():]
-        if (_JOIN.search(span)
-                or (_DATE_UNIT.search(span) and re.match(r"(?:de\b|[+−-]?\d)",tail,re.I))
-                or (re.search(r"\b[ap]\.$",span,re.I) and re.match(r"m\.",tail,re.I))
-                or (_MERIDIEM.search(span) and re.match(r"(?:[A-Z]{2,5}\b|[a-z])",tail))):
-            continue
-        yield span
-        start=split.end()
-    yield text[start:]
 
 
 def _excerpt(text,terms):

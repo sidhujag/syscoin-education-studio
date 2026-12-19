@@ -1,0 +1,92 @@
+"""Live connection formats and SDK factories shared by an operator and Studio."""
+from contextlib import asynccontextmanager, contextmanager
+import json
+import re
+
+MODEL = "gpt-live-1.2"
+LENGTH = 30*60
+RECEIPT_GRACE = 8
+KEY = re.compile(r"[A-Za-z0-9_-]{1,180}")
+VOICES = ("marin","ash","stone","shimmer","ballad","quartz","cinder","verse",
+          "coral","delta","willow","echo","alloy","shida","ripple","beacon","sage","cedar")
+
+LABEL = b"operator-live-start"
+RECALL = b"operator-live-recall"
+MAX_FRAME = 2 * 1024 * 1024
+_UNAVAILABLE = "The operator's Live connection is unavailable."
+
+
+def _decode(raw):
+    if not raw or len(raw)>MAX_FRAME or raw[-1:] != b"\n":
+        raise RuntimeError(_UNAVAILABLE)
+    value = json.loads(raw)
+    if not isinstance(value,dict) or not isinstance(value.get("type"),str):
+        raise RuntimeError(_UNAVAILABLE)
+    return value
+
+
+def _encode(data):
+    from .agent_store import encode
+    packet = encode(data).encode() + b"\n"
+    if len(packet)>MAX_FRAME:
+        raise ValueError(_UNAVAILABLE)
+    return packet
+
+
+@asynccontextmanager
+async def meeting_sdk(key):
+    from openai import AsyncOpenAI, DefaultAsyncHttpxClient
+    async with AsyncOpenAI(api_key=key,base_url="https://api.openai.com/v1",timeout=10,max_retries=0,
+                          http_client=DefaultAsyncHttpxClient(follow_redirects=False,trust_env=False)) as client:
+        # The SDK can reconnect the same session. Never create a second participant
+        # or replay a delegated task to recover missing audio.
+        async with client.live.connect(max_retries=2,initial_delay=.25,max_delay=1,
+                websocket_connection_options={"proxy":None,"open_timeout":7,"close_timeout":2}) as live:
+            yield live
+
+
+@contextmanager
+def sdk(key, *, observe_headers=None):
+    from openai import OpenAI, DefaultHttpxClient
+    options={"event_hooks":{"response":[observe_headers]}} if observe_headers else {}
+    # Do not let the SDK turn a malformed numeric session ID into plausible text.
+    with OpenAI(api_key=key,base_url="https://api.openai.com/v1",timeout=10,max_retries=0,
+                _strict_response_validation=True,
+                http_client=DefaultHttpxClient(follow_redirects=False,trust_env=False,**options)) as client:
+        yield client.live
+
+
+def _offer(sdp,screen):
+    """Only an explicit screen offer may negotiate one outbound H.264 track."""
+    if not isinstance(sdp,str) or not sdp.startswith("v=0"):
+        return False
+    # A direction or codec elsewhere in the SDP says nothing about this track.
+    sections=[]
+    for line in sdp.splitlines():
+        if line.startswith("m="):
+            sections.append([line[2:]])
+        elif sections:
+            sections[-1].append(line.strip())
+    if not any(section[0].startswith("audio ") for section in sections):
+        return False
+    video=[section for section in sections if re.match(r"video(?:\s|$)",section[0],re.I)]
+    if not screen:
+        return not video
+    if len(video)!=1:
+        return False
+    header,*attributes=video[0]
+    fields=header.split()
+    if (len(fields)<4 or not re.fullmatch(r"[1-9][0-9]{0,4}",fields[1]) or int(fields[1])>65535
+            or "RTP" not in fields[2].split("/")[:-1]):
+        return False
+    directions=[a for a in attributes if a in ("a=sendonly","a=recvonly","a=sendrecv","a=inactive")]
+    if directions!=["a=sendonly"]:
+        return False
+    codecs={}
+    for line in attributes:
+        match=re.fullmatch(r"a=rtpmap:([0-9]{1,3})[ \t]+(\S+)",line,re.I)
+        if match and match[1] in fields[3:] and int(match[1])<=127:
+            if match[1] in codecs:
+                return False
+            codecs[match[1]]=match[2].lower()
+    return "h264/90000" in codecs.values()

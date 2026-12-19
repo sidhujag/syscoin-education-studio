@@ -1,5 +1,13 @@
 export const $ = id => document.getElementById(id);
 export const text = (id,value) => { $(id).textContent=value; };
+// Roster labels are display text. They never select provider keys or spending limits.
+const departments={studio:"Coordination",engineering:"Engineering",marketing:"Marketing",community:"Community",developers:"Developers"};
+export const departmentName=key=>Object.hasOwn(departments,key)?departments[key]:key;
+export const memberRole=p=>[p.role,departmentName(p.sector)].filter(Boolean).join(" · ");
+export function matchesMember(p,term){
+  return [p.name,p.role,departmentName(p.sector)].join(" ").normalize().toLowerCase().includes(term);
+}
+
 export function node(tag, cls, value) {
   const item=document.createElement(tag);
   if(cls) item.className=cls;

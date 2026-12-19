@@ -3,7 +3,7 @@ import asyncio
 import secrets
 import time
 
-from . import cloud_live_screen, org_meet_chat, org_store as store
+from . import cloud_live_screen, org_meet_chat, org_store as store, org_voice_access
 
 
 def _parts(text,name,*,owner):
@@ -43,8 +43,10 @@ class Guidance:
         # Reserve the message before checking the connection for each send.
         revision=self.service.vault.metadata()["revision"]
         with store.database(self.service.swarm.db_path,write=True) as db:
+            if not org_voice_access.connected(db,self.invite.ticket,self.service.config.deployment):
+                return None
             return org_meet_chat.claim(db,int(time.time()),self.invite,self.bot,
-                                       self.service.config.deployment,revision)
+                                       self.service.config.deployment,revision,config=self.service.config)
 
     def _current(self,message):
         # A hosted write can commit and spend time returning its receipt.
@@ -52,7 +54,8 @@ class Guidance:
         if not self.authorized():
             return False
         with store.database(self.service.swarm.db_path) as db:
-            return org_meet_chat.current(db,self.invite,message,int(time.time()))
+            return (org_voice_access.connected(db,self.invite.ticket,self.service.config.deployment)
+                    and org_meet_chat.current(db,self.invite,message,int(time.time())))
 
     def _unsent(self,message,retry):
         with store.database(self.service.swarm.db_path,write=True) as db:

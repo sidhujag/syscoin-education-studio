@@ -16,7 +16,7 @@ import os
 import sqlite3
 import zlib
 
-from . import org_store
+from . import org_departments, org_guide_catalog, org_store
 
 BLOCK = 16384
 FORMAT = 3
@@ -198,11 +198,18 @@ class Workspace:
             revision, digest, image = self._load(pg, write, publish)
             db.deserialize(image)
             db.row_factory = sqlite3.Row
-            db.execute("PRAGMA foreign_keys=ON")
             db.execute("PRAGMA temp_store=MEMORY")
+            if write:
+                # Upgrade the private copy under the workspace lock. A failed
+                # caller discards both its edit and the entire schema change.
+                db.execute("PRAGMA foreign_keys=OFF")
+                org_departments.upgrade(db)
+            db.execute("PRAGMA foreign_keys=ON")
             if not write:
                 db.execute("PRAGMA query_only=ON")
             db.execute("BEGIN")
+            if write:
+                org_guide_catalog.upgrade(db)
             yield db
             db.commit()
             if write:

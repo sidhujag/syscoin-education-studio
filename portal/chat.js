@@ -1,4 +1,4 @@
-import { $, node, text, answerWithSources } from "./ui.js";
+import { $, node, text, answerWithSources, memberRole } from "./ui.js";
 import { deliveryLabel } from "./work.js";
 import { mediaDraft, mediaViewer } from "./media.js";
 
@@ -142,10 +142,11 @@ export function rememberPosition(box){
   };
 }
 
-export function chatPanel({api,name,steering,busy,refresh,ready,names:directory,model,meetReference,removed}){
+export function chatPanel({api,name,steering,busy,refresh,ready,names:directory,model,meetReference,sharedVoice,removed}){
   const box=$("messages"),input=$("draft"),tray=$("emoji-tray");
   const hint=value=>text("receipt",value);
-  const media=mediaDraft({api,hint,changed:showQuestion,model,locked:()=>active?.independent||input.readOnly||busy()||!!steering.selected()||$("send").hidden});
+  const media=mediaDraft({api,hint,changed(){showQuestion();previewPost();},model,
+    locked:()=>!active?.owner||input.readOnly||busy()||!!steering.selected()||$("send").hidden});
   const viewer=mediaViewer(api,hint,refresh,name,{removed});
   const author=id=>id==="owner"?"You":name(id);
   let target=null,signature="",active=null,speaking=null,draftVisit;
@@ -275,8 +276,18 @@ export function chatPanel({api,name,steering,busy,refresh,ready,names:directory,
   function hasDraft(){
     return !!(input.value||target||media.list().length);
   }
+  function previewPost(){
+    if(active?.independent&&!steering.selected())
+      $("post").disabled=busy()||input.readOnly||(!media.available()&&media.list().length>0);
+  }
+  function previews(allowed){
+    if(!active?.independent)return;
+    media.setMode(allowed===true?"previews":"none");
+    $("attach").hidden=!media.available()||!!steering.selected();
+  }
   function begin({title,sub,group=false,person=false,owner=true,independent=false}){
     active={title,sub,group,person,owner,independent};
+    media.setMode(independent?"none":"hosted");
     $("attach").hidden=independent;
     text("person",title);text("sector",sub);
     text("chat-avatar",group?"#":initials(title));
@@ -342,7 +353,7 @@ export function chatPanel({api,name,steering,busy,refresh,ready,names:directory,
     }
     queueMicrotask(()=>{
       const pinned=!!steering.selected();
-      $("attach").hidden=pinned;
+      $("attach").hidden=pinned||!media.available();
       $("send").classList.toggle("steering",pinned);
       $("post").title=pinned?"Send to task":"Send";
     });
@@ -449,6 +460,10 @@ export function chatPanel({api,name,steering,busy,refresh,ready,names:directory,
   }
   function capture(){
     const files=media.list(),raw=input.value;
+    if(files.length&&!media.available()){
+      hint("Preview access changed. Remove the attachments or wait for access to return.");
+      return;
+    }
     const body=raw.trim()?raw:files.length>1?files.length+" attachments":
         files[0]?.file.type.startsWith("audio/")?"Audio":
         files[0]?.file.type.startsWith("video/")?"Video":files.length?"Photo":"";
@@ -457,7 +472,7 @@ export function chatPanel({api,name,steering,busy,refresh,ready,names:directory,
     return {
       visit:files.length?null:draftVisit,
       fields:{body,...(target?{reply_to:target.id}:{}),...(files.length?{media:files.map(f=>f.id)}:{}),
-              ...(files.length===1&&files[0].analyze?{analyze:files[0].analyze}:{})},
+              ...(!active?.independent&&files.length===1&&files[0].analyze?{analyze:files[0].analyze}:{})},
       restart:()=>files.forEach(f=>{f.next=0;}),
       upload:async valid=>!files.length||media.upload(files,valid),
       saved(){
@@ -482,7 +497,17 @@ export function chatPanel({api,name,steering,busy,refresh,ready,names:directory,
       }
     }
     const phase=speaking===selected?"Speaking":p?.live?.filter(job=>!job.threads?.includes(relevant)).map(job=>job.label).join(" · ");
-    if(p)text("sector",p.independent?"Independent worker · Text only":phase||(!p.live&&p.working?"Working now":active.sub));
+    if(p&&p.name!==active.title){
+      active.title=p.name;
+      text("person",p.name);text("chat-avatar",initials(p.name));
+      input.placeholder="Message "+p.name.split(" ")[0]+"…";
+    }
+    if(p?.independent)text("sector",sharedVoice()?"Independent worker · Studio voice":
+      media.available()?"Independent worker · Previews":
+      sharedVoice()===false?"Independent worker · Text only":"Independent worker");
+    else if(p)text("sector",phase||(!p.live&&p.working?"Working now":memberRole(p)));
+    else if(active.independent)text("sector","Former member");
+    $("sector").classList.toggle("independent",!!p?.independent);
     $("sector").classList.toggle("live",!!phase);
     const activity=$("typing");
     activity.hidden=!focused.length;
@@ -491,6 +516,6 @@ export function chatPanel({api,name,steering,busy,refresh,ready,names:directory,
         (focused.length===1?" is ":" are ")+action:"";
     if(activity.textContent!==line)activity.textContent=line;
   }
-  return {reset,begin,draw,capture,hasDraft,resize,presence,page,showDelivery,resetAnalysis:media.resetAnalysis,
+  return {reset,begin,draw,capture,hasDraft,resize,presence,page,showDelivery,previews,previewPost,resetAnalysis:media.resetAnalysis,
           speaker:id=>{speaking=id;}};
 }

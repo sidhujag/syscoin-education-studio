@@ -14,7 +14,7 @@ import time
 from urllib.parse import parse_qs, urlencode, urlsplit
 from uuid import uuid4
 
-from . import agent_store as store, org_expenses, project_channels as feeds
+from . import agent_store as store, client_expenses, project_channels as feeds
 
 DISCLOSURE = feeds.PERSONAL
 _SCOPES = "read:accounts read:statuses write:statuses"
@@ -293,7 +293,7 @@ class Personal:
         """Prepare a post or correction. Only an exact, wholly unsent draft may be replaced."""
         body = _public(text)
         payload = dict(text=DISCLOSURE + "\n" + ("Correction · " if prior else "") + body,
-                       parent="", sha256="", description="", objective=org_expenses.objective_id(objective))
+                       parent="", sha256="", description="", objective=client_expenses.objective_id(objective))
         _require(len(payload["text"]) <= 500, "Shorten the post while keeping its disclosure.")
         if video is not None:
             _require(not prior and rights is True and isinstance(video, bytes) and video.startswith(b"\x1aE\xdf\xa3")
@@ -345,7 +345,7 @@ class Personal:
     def _cost(self, db, key, state):
         job = _job(db, key)
         data = json.loads(job["payload"])
-        org_expenses.record(db, self.now(), objective=data["objective"], kind="personal_social",
+        client_expenses.record(db, self.now(), objective=data["objective"], kind="personal_social",
                             actor=self.agent.actor, usage_ref="personal_social:"+job["operation"], state=state,
                             cost_micros=0)
 

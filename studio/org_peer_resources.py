@@ -76,6 +76,9 @@ def _record(db, scope, resource, signed, purpose, summary, result, reference=0, 
     actor = scope.actor
     seat = scope.seat(actor)
     operation = identifier(operation) if operation else digest(signed)
+    if resource=="services" and reference<0:
+        # Host jobs have a separate namespace from cloud service requests.
+        operation = ":" + operation
     db.execute("""INSERT INTO org_peer_use(
             at,actor,name,resource,purpose,summary,reference,binding,supervisors,request,result_digest,operation)
         VALUES(?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(actor,resource,operation) DO NOTHING""",
@@ -151,12 +154,19 @@ def _event(db, view, event):
     raise store.Conflict(_CHANGED)
 
 
+def _service(db, now, row):
+    if row["reference"]<0:
+        from . import org_peer_hosts
+        return org_peer_hosts.status(db,now,row["actor"],-row["reference"])
+    from . import org_peer_services
+    return org_peer_services.status(db,now,row["actor"],row["reference"])
+
+
 def _summary(db, now, row, active):
     item={k:row[k] for k in ("id","actor","name","resource","purpose","summary","at","reference")}
     item["state"]="delivered"
     if row["resource"]=="services":
-        from . import org_peer_services
-        status=org_peer_services.status(db,now,row["actor"],row["reference"])
+        status=_service(db,now,row)
         item["state"]=status["state"] if status else "unavailable"
     p=(row["actor"],row["resource"])
     if p not in active:
@@ -192,9 +202,8 @@ def inspect(db, now, actor, event):
     item=_summary(db,now,row,{})
     details=dict(item,request_digest=digest(request),result_digest=row["result_digest"])
     if row["resource"]=="services":
-        from . import org_peer_services
         details["request_digest"]=request
-        details["service"]=org_peer_services.status(db,now,row["actor"],row["reference"])
+        details["service"]=_service(db,now,row)
     else:
         details["request"]=request
     key=org_arrivals._signer(db)
@@ -246,11 +255,19 @@ def exchange(db, now, row, data, state, *, signed, deployment, vector=None):
     if action=="receipt":
         from . import org_peer_review
         return org_peer_review.exchange(db,None,data,applicant=row["id"],deployment=deployment)
+    if action in ("host_offer","hosts","host_request","host_result","host_pull","host_check","host_finish"):
+        from . import org_peer_hosts
+        return org_peer_hosts.exchange(db,now,row,data,signed)
     if not (scope:=_scope(db,now,actor)) or not scope.direction:
+        if action=="guide_check" and set(data)=={"action","reference"}:
+            return dict(current=False)
         raise store.Conflict(_CHANGED)
     if action=="catalog" and set(data)=={"action"}:
         rights={r:key for r in _RESOURCES if (key:=_token(db,scope,r))}
         return dict(grant=scope.grant,goal=scope.goal,direction=scope.direction,resources=rights)
+    if action in ("guides","guide_check"):
+        from . import org_shared_guides
+        return org_shared_guides.exchange(scope,signed,data)
     if action=="knowledge":
         return _knowledge(db,scope,signed,data,vector=vector)
     if action in ("services","preview","request","result"):

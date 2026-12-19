@@ -293,10 +293,11 @@ class Service:
                 org_worklog.annotate(db,now,"dm:"+member,history["items"])
                 meet=org_attendance.view(db,member,now)
                 direct = cloud_direct.latest(db,member,now) if not before else None
-                from . import cloud_calendar
+                from . import cloud_calendar, cloud_calendar_tags
                 address = cloud_calendar.contacts(db).get(member)
+                tag = cloud_calendar_tags.tag(db,getattr(self,"config",None),member)
                 read=getattr(self.swarm,"org_calendar",None)
-                calendar=read(db,member,now) if read and address and not before else None
+                calendar=read(db,member,now) if read and not before else None
                 from . import org_perspective, org_steering
                 learning = org_perspective.changes(db, member, now)
                 task = org_steering.active(db,now,member)
@@ -311,19 +312,26 @@ class Service:
                     if report["id"] in held:
                         report["title"] = "Source on hold"
                 cloud_media.describe(self.pool,history["items"],db=db)
-                from . import org_checkins, org_pods, org_arrival_mail
+                from . import org_checkins, org_pods, org_arrival_mail, org_arrival_media, org_voice_access
                 # The owner can edit the profile from any page. A fresh read
                 # recovers a lost save receipt or a conflict in another tab.
                 prefs=None if member in org_arrival_mail.external(db) else org_pods.preferences(db,member)
                 schedule=org_checkins.schedule(db,member,now) if prefs else None
+                shared_voice=org_voice_access.funding(db,member,self) if not prefs else ""
+                previews=not prefs and org_arrival_media.available(db,member)
+            # Vault metadata uses a separate connection. Do not hold the
+            # workspace lock while checking actual funding availability.
+            available=shared_voice=="operator" or shared_voice=="studio" and self.vault.metadata()["configured"]
             keys = ("id","member_id","body","created_at","unread","held","kind","reply","answers","media","simulated",
-                    "work","work_unavailable","meet_delivery","tasks")
+                    "work","work_unavailable","meet_delivery","tasks","subject")
             return response({"member":member, **({"email":address} if address else {}), "items":[{k:item[k] for k in keys if k in item}
                                                        for item in history["items"]],
                              "before":history["before"], "reports":reports,**history["owner"],
-                             **({"preferences":prefs.view(),"schedule":schedule} if prefs else {}),
+                             **({"preferences":prefs.view(),"schedule":schedule} if prefs else {"voice":available}),
+                             **({"media_previews":True} if previews else {}),
                              **({"direct":direct} if direct else {}),
                              **({"calendar":calendar} if calendar else {}),
+                             **({"calendar_tag":tag} if tag else {}),
                              **({"meet":meet} if meet else {}),
                              **({"task":task} if task else {}),**({"directions":steering} if steering else {}),
                              **({"learning":learning} if learning else {})})
@@ -440,7 +448,11 @@ class Service:
                 data.update(reserve=0, testnet=False)
             # Receipt and file ownership commit together, including when a retry
             # finds the previous event through organization.act.
-            result = organization.act(self.swarm, data)
+            if op=="message" and "media" in data:
+                from . import org_arrival_media
+                result = organization.act(self.swarm,data,validate_previews=lambda ids: org_arrival_media.validate(pg,ids))
+            else:
+                result = organization.act(self.swarm, data)
             if op in ("message","group-message") and "media" in data:
                 cloud_media.bind(pg,data["media"],result["event_id"],analyze="analyze" in data)
             return response(result)

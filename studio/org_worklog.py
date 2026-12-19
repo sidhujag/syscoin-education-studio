@@ -8,18 +8,10 @@ import re
 from . import org_activity, org_peer_access as access, org_peer_tasks, org_peers
 from . import org_projects, org_store as store, org_task_threads as threads
 from .agent_store import digest, encode, identifier
+from .client_dialogue import _KEY, _LIMIT, task_key as _parse
 
 _PAGE = 16
-_KEY = re.compile(r"(peer|project|job|work|research|case|session):([1-9]\d{0,18})", re.ASCII)
-_LIMIT = 2**63 - 1
 _STALE = "Refresh this task and the message before changing the link."
-
-
-def _parse(key):
-    match = isinstance(key, str) and _KEY.fullmatch(key)
-    if not match or int(match[2]) > _LIMIT:
-        raise ValueError("Choose a Studio task.")
-    return match[1], int(match[2])
 
 
 def _number(value):

@@ -1,0 +1,102 @@
+"""One authorized connection from the Studio worker over the dedicated command channel."""
+import asyncio
+import contextlib
+import os
+import secrets
+import sys
+
+from . import agent_arrival as wire, agent_cloud, agent_hiring
+from .agent import Agent
+from .agent_store import digest
+from .client_live import LABEL, MAX_FRAME, _decode, _encode
+
+
+def _authorize(fleet, cfg, packet, nonce):
+    from . import agent_live
+    # Verify against the workspace that this particular operator joined.
+    # The other end cannot supply a different trust root or choose a slot.
+    agent = Agent(fleet.slot(cfg.parent))
+    with agent.store() as db:
+        link = wire._link(db)
+        if not link or link["origin"] != cfg.origin or link["state"] != "placed":
+            raise ValueError()
+        workspace = link["workspace"]
+    if set(packet) != {"type","authorization","packet"} or packet["type"] != "open":
+        raise ValueError()
+    record = wire._verify(workspace, LABEL, packet["authorization"])
+    body = packet["packet"]
+    if (set(record) != {"workspace","reference","identity","public_key","member","ticket",
+                        "channel","expires","nonce","content"}
+            or record["workspace"] != workspace or record["nonce"] != nonce
+            or record["content"] != digest(body) or not isinstance(body, dict)
+            or (record["channel"],body.get("type")) not in (
+                ("Studio call","private"), ("Meet","session.start"))):
+        raise ValueError()
+    return agent_live.reserve(fleet, cfg, record, packet=body)
+
+
+async def session(fleet,cfg,receive,send):
+    from . import agent_live_sdk
+    sent = False
+    try:
+        nonce = secrets.token_hex(32)
+        await send(dict(type="ready",nonce=nonce))
+        async with asyncio.timeout(12):
+            packet = await receive()
+        grant = await asyncio.to_thread(_authorize,fleet,cfg,packet,nonce)
+        first = packet["packet"]
+        async def incoming():
+            nonlocal first
+            if first is not None:
+                data,first = first,None
+                return data
+            return await receive()
+        sent = True
+        await agent_live_sdk.run(grant,incoming,send)
+    except Exception:
+        # Only a failure before the SDK was handed the grant proves no dispatch.
+        with contextlib.suppress(Exception):
+            await send(dict(type="error",status="unknown" if sent else "refused"))
+
+
+async def _command():
+    """Read one bounded line at a time. EOF cancels the stream."""
+    reader = asyncio.StreamReader(limit=MAX_FRAME)
+    loop = asyncio.get_running_loop()
+    transport,_ = await loop.connect_read_pipe(lambda:asyncio.StreamReaderProtocol(reader),
+                                                sys.stdin.buffer)
+    write_lock = asyncio.Lock()
+
+    async def receive():
+        return _decode(await reader.readline())
+
+    async def send(data):
+        async with write_lock:
+            line = _encode(data)
+            await asyncio.to_thread(sys.stdout.buffer.write,line)
+            await asyncio.to_thread(sys.stdout.buffer.flush)
+
+    try:
+        cfg = agent_hiring.config("/run/operator/team.json")
+        with agent_cloud.deployment() as fleet:
+            async with asyncio.timeout(1850):
+                await session(fleet,cfg,receive,send)
+    finally:
+        transport.close()
+
+
+def main():
+    try:
+        if len(sys.argv) != 1 or sys.stdin.isatty() or sys.stdout.isatty():
+            return 2
+        if "AGENT_KEY" not in os.environ:
+            from pathlib import Path
+            os.environ["AGENT_KEY"] = Path("/run/operator/agent.key").read_text().strip()
+        asyncio.run(_command())
+        return 0
+    except Exception:
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

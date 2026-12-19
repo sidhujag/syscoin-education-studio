@@ -2,11 +2,11 @@
 
 from contextlib import closing, contextmanager
 import json
-import re
 import time
 
 import sqlite3
-from . import org_knowledge as knowledge, org_roster as roster, text_rules
+from . import org_knowledge as knowledge, org_roster as roster
+from .client_dialogue import TextLengthError, clean, integer
 from .text_rules import CONTROLS, INLINE_SECRET
 
 
@@ -90,34 +90,8 @@ class Conflict(ValueError):
     """A second tab or a manager has already changed the record."""
 
 
-class TextLengthError(ValueError):
-    """Stable validation message with measurements only, never the rejected input."""
-    def __init__(self,label,limit,length):
-        super().__init__(f"Use up to {limit} characters for {label}.")
-        self.label,self.limit,self.length=label,limit,length
-
-
 def compact(value):
     return json.dumps(value, separators=(",", ":"), ensure_ascii=False, allow_nan=False)
-
-
-def clean(value, limit, label="text", *, optional=False):
-    if not isinstance(value, str) or CONTROLS.search(value) or re.search(r"[\ud800-\udfff]", value):
-        raise ValueError(f"Use plain text for {label}.")
-    value = value.strip()
-    if len(value)>limit:
-        raise TextLengthError(label,limit,len(value))
-    if not optional and not value:
-        raise ValueError(f"Use up to {limit} characters for {label}.")
-    if text_rules.SECRET.search(value) or INLINE_SECRET.search(value):
-        raise ValueError("Keep credentials and keys out of the organization.")
-    return value
-
-
-def integer(value, low, high, label):
-    if type(value) is not int or not low <= value <= high:
-        raise ValueError(f"Choose {label} from {low} to {high}.")
-    return value
 
 
 @contextmanager
@@ -142,19 +116,21 @@ def connect(db_path):
 
 def init(path, now=None, *, founder_only=False, pending_founder=False):
     now = int(time.time() if now is None else now)
-    from . import org_chat, org_decisions, org_signoffs
+    from . import org_chat, org_decisions, org_departments, org_guide_catalog, org_signoffs
     from . import org_readers, org_projects, org_growth, org_semantic, org_personality, org_agenda, org_recall, org_inboxes
     from . import org_coordination, org_lineage, org_cases, org_engineering, org_weekly, org_coding, org_improve
     with closing(connect(path)) as db, db:
         # executescript commits any preceding transaction. Start inside the
         # script so schema, upgrades and roster have one durable commit.
         db.executescript("\n".join((
-            "BEGIN IMMEDIATE;", roster.SCHEMA, knowledge.SCHEMA, SCHEMA, org_readers.SCHEMA,
+            "PRAGMA foreign_keys=OFF; BEGIN IMMEDIATE;", roster.SCHEMA, knowledge.SCHEMA, SCHEMA, org_readers.SCHEMA,
             org_projects.SCHEMA, org_readers.ASSIGNMENTS, org_growth.SCHEMA, org_semantic.SCHEMA,
             org_personality.SCHEMA, org_agenda.SCHEMA, org_recall.SCHEMA, org_inboxes.SCHEMA,
             org_chat.SCHEMA, org_decisions.SCHEMA, org_coordination.SCHEMA, org_lineage.SCHEMA,
             org_cases.SCHEMA, org_engineering.SCHEMA, org_weekly.SCHEMA, org_coding.SCHEMA,
             org_improve.SCHEMA)))
+        org_departments.upgrade(db)
+        org_guide_catalog.upgrade(db)
         org_coordination.upgrade(db)
         org_coding.upgrade(db)
         org_improve.upgrade(db)

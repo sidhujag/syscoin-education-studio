@@ -18,6 +18,7 @@ import unicodedata
 from urllib.parse import urlencode
 
 from . import model, text_rules
+from .client_feed import _epoch
 
 from datetime import datetime, timezone
 
@@ -25,15 +26,6 @@ MAX_RESPONSE = 1_250_000
 
 def _iso(when):
     return datetime.fromtimestamp(when, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-
-def _epoch(value):
-    if not isinstance(value, str) or len(value) > 40:
-        return 0
-    try:
-        stamp = datetime.fromisoformat(value.replace("Z", "+00:00"))
-        return int(stamp.timestamp()) if stamp.tzinfo is not None else 0
-    except (ValueError, OverflowError, OSError):
-        return 0
 
 
 

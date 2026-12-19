@@ -2,7 +2,7 @@
 from contextlib import contextmanager
 import json
 
-from . import org_expenses
+from . import client_expenses
 
 
 # Optional on older stores and snapshots. The worker also runs on stand-alone
@@ -84,7 +84,7 @@ def evaluate(db, actor, *, goal, reviewer, check_id, expected):
             or db.execute("""SELECT 1 FROM agent_model_runs WHERE actor=? AND request_id IN (?,?)""",
                           (actor, _step(person["identity"], row).key, decision_key(person["identity"], goal))).fetchone()):
         raise ValueError("Pin an independent answer before starting a fresh personal goal.")
-    objective = org_expenses.objective_id(row["objective"])
+    objective = client_expenses.objective_id(row["objective"])
     material = _material(db, row)
     question = digest(["worker", material, row["phase"], row["arguments"], row["tool"]])
     values = (objective, reviewer, question, digest(expected.strip()))
@@ -172,7 +172,7 @@ def worker_task(db, actor, goal, objective, request_id, decision):
     from .agent_local import decision_key, _step
     person = db.execute("SELECT identity FROM person WHERE actor=?", (actor,)).fetchone()
     row = db.execute("SELECT * FROM goals WHERE id=?", (goal,)).fetchone()
-    if (not person or not row or org_expenses.objective_id(row["objective"]) != objective
+    if (not person or not row or client_expenses.objective_id(row["objective"]) != objective
             or request_id != (decision_key(person[0], goal, row["step"]) if decision else _step(person[0], row).key)):
         raise ValueError("Use the original active goal step.")
     return "decision" if decision else row["phase"]

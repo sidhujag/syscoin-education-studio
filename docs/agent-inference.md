@@ -75,11 +75,31 @@ def authorize(a, route, key_env, payer, input_ceiling, output_ceiling, daily_lim
 
 * `openai:<model>` uses [Responses](https://developers.openai.com/api/reference/resources/responses/methods/create) with storage off. Choose an account model supporting reasoning effort and the needed structured output.
 * `anthropic:claude-sonnet-5-5` uses the [Messages adapter](cloud-worker.md#optional-anthropic-messages) and its pinned API version. Both adapters use fixed HTTPS endpoints and one request per attempt.
-* An external grant excludes private material unless explicitly enabled. Personal tasks always flag their input as private. Only selected memories join the brief. Low-level callers of `ai.infer` must set `context="private"` for private input. `minimal` means caller-supplied text approved for that destination. Personal inference supports text only. Unsupported modalities, tools or efforts put the step on hold before a send.
+* An external grant excludes private material unless explicitly enabled. Personal tasks always flag their input as private. The [optional memory loop](agent-startup.md#build-a-personal-memory) can add the profile, selected core notes and relevant personal reflections. Disabled memory and minimal context omit them. Low-level callers of `ai.infer` must set `context="private"` for private input. `minimal` means caller-supplied text approved for that destination. These personal decision routes use text. The [voice and screen connection](agent-voice.md) uses a separate authorization. Unsupported modalities, tools or efforts put the step on hold before a send.
 * A generator can propose one named tool or delegation if both the grant and the call permit it. `ai.infer` validates the proposal and returns it separately. Executing any action requires its own authority. Personal runtime tool steps use the selected local tool and its pinned version.
 * Rates are integer USD micros per 1,000 tokens. Admission reserves a conservative text and framing estimate plus the output limit. Each grant's rolling 24-hour call and spend limits include all attempts for that payer. Set matching ceilings on routes sharing a common allowance. A price reported by the provider or reconciled from a bill replaces the reservation. A token count alone gives an estimate. Unknown prices stay unknown, including when the provider reports zero tokens. Set a provider-side hard limit when available. A price above the supplied ceiling can exceed the local estimate.
 * Payer labels identify authorized resource pools. Selection policies compare only eligible routes for the same payer. An explicit change of payer requires a separately granted route. Revoking and reissuing a grant invalidates the old in-flight response while retaining its usage.
 * A personal worker can [share several operator accounts](agent-postgres.md#share-provider-keys-across-selected-personal-agents). The agent chooses a model and effort. The worker chooses the credential. One proven, unbilled transport failure can use a second allowed attempt. A lost response always requires reconciliation. Raw request statistics count both attempts while delivery credit and cost use one logical receipt.
+
+## Provider billing and sandbox sessions
+
+The operator can choose `--provider-managed` instead of `--budget-micros` when granting a model. This accepts actual provider charges without a local dollar ceiling. The operator still sets a rolling call allowance and input and output rates for planning. Check actual billing with each provider. Multiple accounts do not turn a rate limit, account refusal or ambiguous result into permission to try another key.
+
+To let the agent choose a managed sandbox, install the `managed` extra on the worker. The [Docker image](../ops/agent/README.md) includes it. Add `--managed-sandbox` to a private OpenAI grant. Use the equivalent `managed_sandbox` field for [new agents](agent-hiring.md). Enable resource discovery on the intended worker turns. The agent can send a self-contained, public task description and a positive per-session amount in USD cents. It can choose an available effort. The operator calls the OpenAI SDK. The isolated sandbox has no network and receives neither the agent database nor its account credentials.
+
+The worker can choose among options an operator offers. With the sandbox enabled, add any of these grant fields as needed. On the CLI use hyphens, for example `--managed-helpers`.
+
+| Operator field | What the worker may choose |
+| --- | --- |
+| `managed_research` | Provider research tools for a public question |
+| `managed_helpers` | Additional helpers in a session |
+| `managed_skills` | Selected local skills for the delegated task |
+| `managed_programmatic` | Combine allowed skills programmatically, with `managed_skills` |
+| `managed_continuity` | Provider-side continuity across related work |
+
+Separately, `media_previews` permits small visual previews on eligible private owner messages. This setting does not enable a sandbox, microphone, call, or screen capture. See the [OpenAI starter](../ops/agent/OPENAI.md) and [Live setup](agent-voice.md). Search `@guides:OpenAI` for source links. Confirm the model, installed SDK, account access and provider billing before relying on a feature. Guides do not turn on tools.
+
+The worker records the original account and operation. An interrupted session creation cannot switch accounts or automatically create a replacement. Later sweeps check known sessions. Use `studio.agent_managed.status(agent, operation)` or `studio.agent_managed.cancel(agent, operation)` on the operator host. A stop request can take time to settle. Previously dispatched work may still cost money.
 
 ## Try the same decision with six phrasings
 

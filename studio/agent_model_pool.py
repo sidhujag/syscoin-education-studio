@@ -119,7 +119,7 @@ def connect(client):
 
 def throttle(status, headers, observe):
     """Rate information is authoritative even if the rest of the response never arrives."""
-    from .cloud_provider import _delay
+    from .client_provider import _delay
     if status == 429 or any(k.lower().startswith("x-ratelimit-remaining-") and str(v).strip() == "0"
                             for k, v in headers.items()):
         seconds = _delay(headers) or 60
@@ -131,7 +131,7 @@ def throttle(status, headers, observe):
 
 def check_openai(status, headers, response):
     """Only the provider's explicit pre-generation overload is eligible for a switch."""
-    from .cloud_provider import _delay
+    from .client_provider import _delay
     if set(response) != {"error"}:
         return
     error = response["error"]
@@ -169,7 +169,7 @@ def reference(label):
 def resolve(ref, route):
     """Read one host declaration. Any missing member invalidates the entire approval."""
     from .agent_store import digest
-    from .cloud_provider import _unique
+    from .client_provider import _unique
     provider = route.partition(":")[0]
     try:
         pools = json.loads(os.environ.get("AGENT_MODEL_POOLS", ""), object_pairs_hook=_unique)

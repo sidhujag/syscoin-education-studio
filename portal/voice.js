@@ -422,6 +422,7 @@ export function voicePanel(api,speaker=()=>{},sessionEnd=()=>Infinity,messageSav
         e.status===428?"Your Studio session is ending.":
         e.status===401?"Session expired. Sign in to call again.":
         e.status===409?"That member is already on a call or the settings changed.":
+        c.member.independent?"Couldn’t connect. Check this agent’s voice service.":
         "Couldn’t connect. Check your API key and Live model access.");
     }
   }

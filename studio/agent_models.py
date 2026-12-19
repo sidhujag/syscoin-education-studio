@@ -77,7 +77,7 @@ def capabilities(route):
     elif provider == "openai":
         efforts = EFFORTS
     elif provider == "anthropic":
-        from .cloud_anthropic import _MODELS
+        from .client_anthropic import _MODELS
         efforts = _MODELS.get(name)
     else:
         efforts = None
@@ -99,7 +99,7 @@ def _issue(reason, counts=None):
 def generated(*, provider, name, key, port, instructions, prompt, effort, limit, timeout, schema=None, grammar=None,
               accounts=False, on_throttle=None):
     """One Messages or llama.cpp request. Both accept the same portable JSON contract."""
-    from . import cloud_provider as errors
+    from . import client_provider as errors
     # Studio's full work schema can exceed a provider's compiled grammar limits.
     # Ask for one object, then validate it locally against exactly the offered schema.
     if schema:
@@ -109,7 +109,7 @@ def generated(*, provider, name, key, port, instructions, prompt, effort, limit,
     messages = [dict(role="user", content=prompt)]
     data = dict(model=name, messages=messages, max_tokens=limit, stream=False)
     if provider == "anthropic":
-        from . import cloud_anthropic as claude
+        from . import client_anthropic as claude
         if (not key or effort not in claude._MODELS.get(name, ())):
             raise model.StepError(errors._CONFIG, unspent=True)
         headers.update({"anthropic-version": claude._VERSION, "Authorization": "Bearer "+key})
@@ -129,7 +129,8 @@ def generated(*, provider, name, key, port, instructions, prompt, effort, limit,
             if grammar and len(_json(data).encode()) + len(_json(grammar).encode()) + 16 <= model.MAX_REQUEST_BYTES:
                 data["response_format"]["schema"] = grammar
             elif (schema.get("type") == "object" and 0 < len(properties) <= 8
-                    and (authoring or all(field.get("type") in ("string", "integer", "boolean")
+                    and (authoring or "reflection" in properties
+                         or all(field.get("type") in ("string", "integer", "boolean")
                                          for field in properties.values()))
                     and len(_json(schema).encode()) <= 4096):
                 data["response_format"]["schema"] = schema
@@ -206,24 +207,55 @@ def generated(*, provider, name, key, port, instructions, prompt, effort, limit,
     return text, counts
 
 
+def preview_signature(previews):
+    """Bind the current message and exact thumbnails without retaining image bytes."""
+    from hashlib import sha256
+    from . import client_media
+    if (not isinstance(previews, tuple) or not 1 <= len(previews) <= client_media.MAX_FILES
+            or any(type(p) is not client_media.Preview or p.withheld
+                   or type(p.event) is not int or p.event < 1 or type(p.slot) is not int
+                   or not 0 <= p.slot < client_media.MAX_FILES
+                   or not isinstance(p.mime,str) or not p.mime.startswith(("image/", "video/"))
+                   or not isinstance(p.jpeg,bytes) or not 0 < len(p.jpeg) <= client_media.MAX_PREVIEW
+                   for p in previews)
+            or len({p.event for p in previews}) != 1 or len({p.slot for p in previews}) != len(previews)):
+        raise ValueError("Use the current message's available image and video previews.")
+    return [(p.event,p.slot,p.mime,sha256(p.jpeg).hexdigest()) for p in previews]
+
+
 def complete(route, prompt, *, effort, key="", port=0, limit=1024, instructions="", schema=None, grammar=None,
-             accounts=False, on_throttle=None):
+             accounts=False, on_throttle=None, previews=()):
+    if previews:
+        if not route.startswith("openai:"):
+            raise model.StepError("Choose a provider that supports previews.", unspent=True)
+        preview_signature(previews)
     if route in LOCAL:
         return _rank(route, prompt, effort)
     provider, _, name = route.partition(":")
     if provider == "openai":
         # Same stateless Responses implementation and usage/error validation as Studio.
-        from .cloud_provider import Provider
+        from .client_provider import Provider
         payload = dict(model=name, store=False, input=prompt, max_output_tokens=limit,
                        reasoning=dict(effort=effort))
+        if previews:
+            parts = [dict(type="input_text",text=prompt)]
+            for p in previews:
+                caption, image = p.content()
+                parts.extend((caption,dict(image,detail="low")))
+            payload["input"] = [dict(role="user",content=parts)]
         if instructions:
             payload["instructions"] = instructions
         if schema:
             payload["text"] = {"format": dict(type="json_schema", name="next_step", schema=schema, strict=True)}
         raw = _json(payload).encode()
-        if not key or key.encode() in raw or len(raw) > model.MAX_REQUEST_BYTES:
+        if not key or key.encode() in raw or len(raw) > model.MAX_REQUEST_BYTES + 65536 * len(previews):
             raise model.StepError("Check the approved model settings.", unspent=True)
-        result, counts = Provider(lambda: key)._send(payload, raw, schema, limit, 90, lambda: True,
+        validation = schema
+        if schema and "reflection" in schema.get("properties", {}):
+            # The caller strips an optional private annotation then validates
+            # every remaining field against the original strict action schema.
+            validation = dict(type="object", properties={}, required=[])
+        result, counts = Provider(lambda: key)._send(payload, raw, validation, limit, 90, lambda: True,
                                                     plain=schema is None, accounts=accounts,
                                                     on_throttle=on_throttle)
         return (_json(result) if schema else result), counts

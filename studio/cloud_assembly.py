@@ -490,7 +490,7 @@ def tick(service,*,clock=time.time):
                       "The agent host could not complete setup. The original team is still in place.")
 
 
-def _shared_topic(db, now, request):
+def _shared_topic(db, now, request, *, media=None):
     """A read-only preflight. The final exchange must still verify the signed request."""
     from . import agent_history, org_agent_library, org_arrival_mail, org_peer_dialogue, org_peer_resources
     fields, _, _ = org_arrivals._verified(db, request)
@@ -524,30 +524,36 @@ def _shared_topic(db, now, request):
         expected = {"event", "source", "lookup"}
         if action == "deliver":
             expected.update(("body", "check"))
+            if "recall" in data:
+                expected.update(("recall", "recall_check"))
         if set(data) != expected:
             return ""
         if action == "deliver":
             if not org_arrivals._hex(data["check"], 64):
                 return ""
-            org_arrival_mail._text(data["body"], 1200, optional=True)
+            body = org_arrival_mail._text(data["body"], 1200, optional=True)
         who = store.member(db, actor)
         event = store.integer(data["event"], 1, 2**63-1, "a message")
-        msg = org_arrival_mail._question(db, now, who, row, org_shared_work.access(db), event, data)
+        msg = org_arrival_mail._question(db, now, who, row, org_shared_work.access(db), event, data, media=media)
         context = dict(you={"id":actor}, messages=[msg])
         if (msg["sender"] != "owner" or msg["kind"] != "message"
                 or org_peer_dialogue._scope(db, who, context, now) != "owner"):
             return ""
+        if action == "deliver" and "recall" in data:
+            from . import org_arrival_context
+            org_arrival_context.check_recall(db, now, who, row, msg, data, body, media=media)
     return query
 
 
 def _query_vector(service, request):
-    from . import agent_history
+    from . import agent_history, org_arrival_media
     try:
         # Ordinary mail, filters and exact references need no extra transaction.
         if not agent_history.topic(request.get("action"), request.get("data")):
             return None
         with store.database(service.swarm.db_path) as db:
-            query = _shared_topic(db, int(time.time()), request)
+            query = _shared_topic(db, int(time.time()), request,
+                                  media=org_arrival_media.Previews(service.swarm.db_path, request.get("data")))
     except ValueError:
         # Let the normal exchange handle denials and committed receipt retries.
         return None
@@ -565,16 +571,18 @@ def _query_vector(service, request):
 
 
 def exchange(service,request):
-    from . import cloud_email_invites, org_arrival_mail
+    from functools import partial
+    from . import cloud_email_invites, org_arrival_mail, org_arrival_media
     if not isinstance(request,dict):
         raise ValueError()
     vector = _query_vector(service, request)
-    with store.database(service.swarm.db_path,write=request.get("action")!="status") as db:
+    with store.database(service.swarm.db_path,write=request.get("action") not in ("status", "welcome")) as db:
         row=current(db)
         if not row or row["state"]!="active":
             raise ValueError()
+        media = org_arrival_media.Previews(service.swarm.db_path, request.get("data"))
         return cloud_email_invites.exchange(service,db,int(time.time()),row["batch"],request,
-                                            handler=org_arrival_mail.handle,vector=vector)
+                                            handler=partial(org_arrival_mail.handle,media=media),vector=vector)
 
 
 async def endpoint(request,get_service):

@@ -1,4 +1,4 @@
-import { $, node, text } from "./ui.js";
+import { $, node, text, departmentName } from "./ui.js";
 
 // Proposed targets are selectable only before Start. Running work shows receipts only.
 export function modelOptions(config){
@@ -8,7 +8,7 @@ export function modelOptions(config){
   return config.authorized?plan.choices.filter(choice=>plan.active?.includes(choice.id)):[];
 }
 
-export function modelAccess(name,teams){
+export function modelAccess(name){
   const panel=$("model-options"), list=$("model-choices");
   let identity,revision;
   const selected=()=>Array.from(list.querySelectorAll("input:checked"),item=>item.value);
@@ -42,7 +42,7 @@ export function modelAccess(name,teams){
           row.append(input);
         }
         const provider={openai:"OpenAI",anthropic:"Anthropic",llama:"Local llama.cpp"}[choice.provider]||choice.provider;
-        const audience=choice.actors.length?choice.actors.map(name):choice.sectors.map(team=>teams[team]||team);
+        const audience=choice.actors.length?choice.actors.map(name):choice.sectors.map(departmentName);
         const scope=choice.primary?(choice.initial?"Primary from first turn":"Optional primary")
           :choice.member?"Private checks and reviewed upgrades":"Private checks only";
         description.append(node("strong","",provider+" · "+choice.model),
@@ -88,15 +88,29 @@ function usageReport(usage){
 
 // Confirm one standing allowance. Stop remains available without fresh approval.
 export function managedAccess(save){
-  let current, identity, blocked=true, configured=false;
+  let current, identity, departmentRevision, blocked=true, configured=false;
   const panel=$("managed-card"), amount=$("managed-budget");
   const enable=$("managed-enable"), disable=$("managed-disable");
-  const names={studio:"Studio",engineering:"Engineering",developers:"Developers",marketing:"Marketing",community:"Community"};
+  const shared=["studio","engineering","developers","marketing","community"];
+  const name=key=>key==="studio"?"Studio":departmentName(key);
+  const capFor=(plan,key)=>Object.hasOwn(plan.team_caps||{},key)?plan.team_caps[key]:null;
+  const teamFor=(plan,key)=>Object.hasOwn(plan.teams||{},key)?plan.teams[key]:null;
   const fields=new Map();
-  for(const [key,name] of Object.entries(names)){
-    const label=node("label","",name),field=node("input");
-    field.id="managed-cap-"+key;field.inputMode="decimal";field.placeholder="Shared";
-    label.append(field);$("managed-fields").append(label);fields.set(key,field);
+  function syncFields(plan){
+    // Keep drafts for unchanged teams. A reappearing department starts off.
+    const allowed=new Set(shared);
+    for(const [key,row] of Object.entries(plan.teams||{}))if(row.can_set===true)allowed.add(key);
+    for(const [key,input] of fields)if(!allowed.has(key)){
+      input.parentElement.remove();
+      fields.delete(key);
+    }
+    for(const key of allowed)if(!fields.has(key)){
+      const label=node("label","",name(key)),field=node("input");
+      if(shared.includes(key))field.id="managed-cap-"+key;
+      field.inputMode="decimal";field.placeholder=shared.includes(key)?"Shared":"Off";
+      field.oninput=refresh;
+      label.append(field);$("managed-fields").append(label);fields.set(key,field);
+    }
   }
   function cents(input){
     if(!/^\d{1,6}([.]\d{1,2})?$/.test(input.value))return null;
@@ -104,7 +118,7 @@ export function managedAccess(save){
     return n<=10000000 ? n : null;
   }
   function limits(){
-    const daily=cents(amount),team_caps={};
+    const daily=cents(amount),team_caps=Object.create(null);
     let invalidTeam=false;
     for(const [key,input] of fields){
       const n=cents(input);
@@ -122,14 +136,16 @@ export function managedAccess(save){
     const totals=$("managed-totals");
     totals.replaceChildren();
     let unknown=0;
-    for(const [key,name] of Object.entries(names)){
-      const row=plan.teams?.[key], cap=plan.team_caps?.[key];
-      if(!row)continue;
+    for(const [key,row] of Object.entries(plan.teams||{})){
+      const cap=capFor(plan,key);
       const pending=row.unknown??Object.values(row.models||{}).reduce((n,m)=>n+(m.unknown||0),0);
       unknown+=pending;
       if(!plan.daily&&!row.reserved&&!pending)continue;
-      const parts=[name,!plan.daily?"Off":cap==null?"Shared":dollars(cap)+" limit",dollars(row.reserved)+" reserved"];
+      const limit=cap==null?(shared.includes(key)?"Shared":"Off"):dollars(cap)+" limit";
+      const parts=[name(key),!plan.daily?"Off":limit,dollars(row.reserved)+" reserved"];
       if(plan.daily)parts.push(dollars(row.remaining)+" available");
+      if(row.stale)parts.push("Previous limit · Review the new team before approving again");
+      else if(!shared.includes(key)&&!row.can_set)parts.push("No new sessions");
       totals.append(node("p","",parts.join(" · ")));
       for(const [model,m] of Object.entries(row.models||{})){
         const usage=[model];
@@ -174,21 +190,29 @@ export function managedAccess(save){
       !config.authorized?"Host authorization changed. Review hosted work.":
       !config.worker_online?"The worker is offline.":!config.key.configured?"Check the default key.":
       plan.reserved>=plan.daily?"The allowance is fully reserved.":
-      [...fields.keys()].every(key=>plan.teams?.[key]?.remaining===0)?"No team has spending room left.":
+      [...fields.keys()].every(key=>teamFor(plan,key)?.remaining===0)?"No team has spending room left.":
       "Members decide when to request longer tasks and helpers.");
   }
   function draw(config, busy, fresh){
     const plan=config.sessions;
     panel.hidden=!plan;
-    if(!plan){lock();return;}
+    if(!plan){reset();return;}
+    const changed=departmentRevision!==plan.department_revision;
+    departmentRevision=plan.department_revision;
+    if(plan.daily||configured)$("managed-departments-changed").hidden=true;
+    else if(changed&&[...fields].some(([key,field])=>!shared.includes(key)&&field.value))
+      $("managed-departments-changed").hidden=false;
+    syncFields(plan);
     const tag=[plan.revision,config.key.revision,config.version,config.model].join("/");
     if(!plan.daily&&configured)amount.value="";
+    if(!plan.daily&&(changed||configured))
+      for(const [key,input] of fields)if(!shared.includes(key))input.value="";
     configured=!!plan.daily;
-    if(plan.daily&&tag!==identity){
+    if(plan.daily&&(tag!==identity||changed)){
       amount.value=(plan.daily/100).toFixed(2);
       for(const [key,input] of fields){
-        const cap=plan.team_caps?.[key];
-        input.value=cap==null?"":(cap/100).toFixed(2);
+        const cap=capFor(plan,key);
+        input.value=cap==null||teamFor(plan,key)?.stale?"":(cap/100).toFixed(2);
       }
     }
     identity=tag;
@@ -206,13 +230,15 @@ export function managedAccess(save){
     text("measured-usage",usageReport(config.usage));
     refresh();
   }
-  for(const input of [amount,...fields.values()])input.oninput=refresh;
+  amount.oninput=refresh;
   $("managed-form").onkeydown=e=>{if(e.key==="Enter"&&e.target.tagName==="INPUT")e.preventDefault();};
   $("managed-form").onsubmit=e=>{
     e.preventDefault();
     const values=limits();
     if(!current||enable.disabled||e.submitter!==enable||!values)return;
-    const caps=Object.entries(values.team_caps||{}).map(([team,limit])=>names[team]+" · "+dollars(limit));
+    if(departmentRevision&&Object.keys(values.team_caps||{}).some(key=>!shared.includes(key)))
+      values.department_revision=departmentRevision;
+    const caps=Object.entries(values.team_caps||{}).map(([team,limit])=>name(team)+" · "+dollars(limit));
     if(!confirm(["Allow members to spend "+dollars(values.daily)+" per rolling 24 hours on OpenAI sessions, tools and helpers?",
       ...caps,"This stays enabled until you stop managed sessions or change a key. Charges in progress may exceed the allowance."].join("\n")))return;
     lock();
@@ -225,7 +251,8 @@ export function managedAccess(save){
   };
   function reset(){
     lock();current=identity=null;configured=false;panel.hidden=true;$("managed").open=false;amount.value="";
-    for(const input of fields.values())input.value="";
+    departmentRevision=undefined;fields.clear();$("managed-fields").replaceChildren();
+    $("managed-departments-changed").hidden=true;
     $("managed-caps").open=$("managed-breakdown").open=false;
     $("managed-totals").replaceChildren();
     text("managed-status","");text("managed-state","");text("managed-reserve","");text("measured-usage","");

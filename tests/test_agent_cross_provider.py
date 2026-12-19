@@ -1,0 +1,356 @@
+"""Signed owner DMs across Claude, operator-funded Live and a local worker. No network."""
+import asyncio
+import json
+import os
+from types import SimpleNamespace
+from unittest import TestCase
+from unittest.mock import patch
+from uuid import uuid4
+
+from studio import client_live
+from studio import agent_arrival, agent_cloud, agent_hiring, agent_history, agent_inference, agent_live
+from studio import agent_live_sdk, agent_models, cloud_meet, cloud_operator_live, cloud_voice
+from studio import org_knowledge, org_store, organization
+from tests import test_agent_hiring as hire, test_agent_live_recall as recall, test_agent_live_sdk as sdk
+from tests import test_agent_memory_mail as mail, test_agent_model_pool as pool, test_cloud_provider as http
+from tests import test_independent_voice as calls, test_live_connection as live, test_org_attendance
+
+
+CLAUDE = "anthropic:claude-sonnet-5-5"
+KEY = "fixture-for-anthropic-only"
+PROFILE = "Prefer a concise release checklist."
+QUESTION = "The compiler release uses Magnolia."
+ANSWER = "I'll test the Magnolia release."
+SPOKEN = "The compiler now needs a Juniper build."
+SPOKEN_REPLY = "I will check the Juniper logs first."
+LOCAL_LESSON = "Check Azalea first on compiler builds."
+
+
+class CrossProvider(TestCase):
+    # The Live SDK sees actual WebSocket frames and correlates private append acknowledgements.
+    send, recv, close = sdk.Live.send, sdk.Live.recv, sdk.Live.close
+
+    def setUp(self):
+        factory, personalize = client_live.sdk, agent_live_sdk._personalize
+        c = self.call = live.Connection()
+        self.addCleanup(c.doCleanups)
+        c.setUp()
+        self.f = c.f
+        self.enterContext(patch.object(client_live, "sdk", factory))
+        self.enterContext(patch.object(agent_live_sdk, "_personalize", personalize))
+        self.enterContext(patch.dict(os.environ, TEST_PERSONAL_CLAUDE=KEY))
+        self.claude = self.enterContext(patch.object(agent_models, "HTTPSConnection")).return_value
+        self.local = self.enterContext(patch.object(agent_models, "HTTPConnection")).return_value
+        self.enterContext(patch.object(sdk.openai, "DefaultHttpxClient", side_effect=lambda **kw:
+            sdk.httpx2.Client(transport=sdk.httpx2.MockTransport(self.http), **kw)))
+        self.enterContext(patch("openai.lib._websocket._WebSocketConnect", self.connect))
+        self.new_peer("session_7")
+        self.f.agent.memory(profile=PROFILE)
+        self.approve(self.f.agent)
+
+    def new_peer(self, sid):
+        self.sid = sid
+        self.call.wire.clear()
+        self.posts, self.commands, self.urls, self.live_keys = [], [], [], []
+        self.grant = SimpleNamespace(context="private")
+        self.ws = asyncio.Queue()
+
+    def approve(self, agent):
+        with agent.store(write=True) as db:
+            agent_inference.grant(db, agent.actor, route=CLAUDE, payer="claude",
+                private=True, calls=8, efforts=["low"], provider_managed=True,
+                input_rate=2, output_rate=4, key_env="TEST_PERSONAL_CLAUDE")
+        agent.prefer(CLAUDE, effort="low")
+
+    def http(self, request):
+        self.assertEqual((request.method, str(request.url)), ("POST", "https://api.openai.com/v1/live/sessions"))
+        self.live_keys.append(request.headers["authorization"])
+        self.posts.append(json.loads(request.content)["session"])
+        return sdk.httpx2.Response(201, json=dict(session=dict(id=self.sid, model=cloud_voice.MODEL),
+            transport=dict(type="webrtc", sdp="v=0\r\nm=audio 8")))
+
+    async def connect(self, url, **options):
+        self.assertTrue(url.startswith("wss://api.openai.com/v1/live"))
+        self.assertIsNone(options["proxy"])
+        self.urls.append(url)
+        headers = {k.lower():v for k, v in options["additional_headers"].items()}
+        self.live_keys.append(headers["authorization"])
+        return self
+
+    def ask(self, body, member="coordinator", **fields):
+        with self.f.db() as db:
+            version = org_store.settings(db)["version"]
+        return organization.act(self.call.service.swarm, dict(action="message", version=version,
+            request_id=uuid4().hex, member_id=member, body=body, **fields), now=self.call.clock)["event_id"]
+
+    def reply(self, text, *, lesson="", slot=hire.PARENT, local=False, expected="completed"):
+        """Wake a new worker against the existing encrypted store and capture its HTTP payload."""
+        content, _ = mail.offer(text, lesson=lesson)
+        if local:
+            client = self.local
+            data = dict(model="local", choices=[dict(finish_reason="stop",
+                message=dict(role="assistant", content=content))], usage=dict(prompt_tokens=21, completion_tokens=13))
+        else:
+            client = self.claude
+            data = dict(type="message", role="assistant", model=CLAUDE.partition(":")[2],
+                stop_reason="end_turn", content=[dict(type="text", text=content)],
+                usage=dict(input_tokens=20, output_tokens=15))
+        client.getresponse.return_value = http.reply(data)
+        before = client.request.call_count
+        fleet = agent_cloud.Fleet(self.f.personal, self.f.key)
+        # The in-process signed endpoint and the call must use the same clock.
+        with patch.object(hire, "NOW", self.call.clock):
+            status = fleet.tick([slot], peers={slot:self.f.send}, mail_tools=True)
+        self.assertEqual(status[slot], expected)
+        self.assertEqual(client.request.call_count, before + 1)
+        args, kw = client.request.call_args
+        self.assertEqual(args, ("POST", "/v1/chat/completions" if local else "/v1/messages"))
+        self.assertEqual(kw["headers"].get("Authorization"), None if local else "Bearer "+KEY)
+        payload = json.loads(kw["body"])
+        self.assertEqual(payload["model"], data["model"])
+        for secret in (KEY, *pool.VALUES):
+            self.assertNotIn(secret, str(payload))
+        return json.loads(payload["messages"][-1]["content"])
+
+    def teach(self):
+        event = self.ask(QUESTION)
+        packet = self.reply(ANSWER, lesson=recall.LESSON)
+        self.assertEqual(packet["your_memory"]["profile"], self.f.agent.name + ". " + PROFILE)
+        self.assertIn(self.call.secret, str(packet))
+        self.assertIn(QUESTION, str(packet))
+        self.assertEqual(self.f.agent.reflections("compiler")[0]["events"], [event])
+        return event
+
+    def open(self):
+        event = self.teach()
+        self.call.start()
+        self.assertEqual(self.call.status(), ("live", "session_7"))
+        profile, = self.posts
+        self.assertEqual(profile["model"], "gpt-live-1.2")
+        self.assertEqual(profile["delegation"]["responses"]["model"], pool.MODEL.partition(":")[2])
+        for line in (QUESTION, ANSWER):
+            self.assertIn(line, str(profile))
+        url, = self.urls
+        self.assertIn("/session_7/attach", url)
+        self.assertIn(self.live_keys[0], ["Bearer "+key for key in pool.VALUES])
+        self.assertEqual(self.live_keys, [self.live_keys[0]]*2)
+        self.assertEqual([p["ids"] for p in self.call.wire if p["type"]=="recall" and "ids" in p], [[event]])
+        context = "".join(cmd["content"].removeprefix("Private context. Do not quote or forward. ")
+                          for cmd in self.commands if cmd["type"]=="session.thinking.append")
+        for secret in (self.call.secret, PROFILE, recall.LESSON):
+            self.assertIn(secret, context)
+        self.separate()
+
+    def separate(self):
+        for secret in (self.call.secret, PROFILE, recall.LESSON, LOCAL_LESSON, KEY, *pool.VALUES):
+            self.assertNotIn(secret, str((self.f.sent, self.call.wire, self.posts)))
+
+    def finish(self, *lines):
+        service = self.call.service
+        self.call.clock += 2
+        lines = list(lines) or [calls.line(SPOKEN), dict(calls.line(SPOKEN_REPLY, 500), role="assistant")]
+        result = cloud_voice.process(service, live.TICKET, dict(lines=lines, seconds=2))
+        self.assertEqual(result["saved"], len(lines))
+        cloud_voice.end(service, live.TICKET)
+        # An active-call worker may have already checked this 30-second interval.
+        self.call.clock += 30
+        with patch.object(hire, "NOW", self.call.clock):
+            agent_live.reconcile(self.f.agent, self.f.send)
+        with self.f.agent.store() as db:
+            self.assertEqual(tuple(db.execute("SELECT seconds,final FROM agent_live_calls").fetchone()), (2,1))
+
+    def later(self, *, local=False):
+        event = self.ask("What did we agree to for the compiler?")
+        packet = self.reply("Check the Juniper build.", local=local, lesson=LOCAL_LESSON if local else "")
+        self.assertEqual(packet["your_memory"]["profile"], self.f.agent.name + ". " + PROFILE)
+        reminders = packet["your_memory"]["reminders"]
+        for part in (self.call.secret, recall.LESSON):
+            self.assertIn(part, [r["thought"] for r in reminders])
+        speech = [(s["via"], s["sender"], s["text"]) for r in reminders
+                  if r["kind"]=="speech" for s in r["sources"]]
+        self.assertCountEqual(speech, [("Studio call","owner",SPOKEN), ("Studio call","you",SPOKEN_REPLY)])
+        with self.f.agent.store() as db:
+            records = [tuple(row) for row in db.execute(
+                "SELECT route,payer,state FROM agent_model_runs ORDER BY rowid")]
+        self.assertEqual(records, [(CLAUDE, "claude", "completed"), (pool.MODEL, "self", "completed"),
+            ("llama:local", "local", "completed") if local else (CLAUDE, "claude", "completed")])
+        self.separate()
+        return event
+
+    def test_claude_to_openai_voice_back_to_claude_after_restart(self):
+        self.open()
+        self.finish()
+        self.later()
+        self.assertEqual(self.claude.request.call_count, 2)
+        self.local.request.assert_not_called()
+
+    def test_local_after_restart_keeps_the_same_agent_context(self):
+        self.open()
+        self.finish()
+        with self.f.agent.store(write=True) as db:
+            agent_inference.grant(db, self.f.agent.actor, private=True, payer="local", **hire.LOCAL)
+        self.f.agent.prefer("llama:local")
+        event = self.later(local=True)
+        self.assertEqual(self.claude.request.call_count, 1)
+        recent = next(r for r in self.f.agent.reflections("compiler") if r["insight"]==LOCAL_LESSON)
+        self.assertIn(event, recent["events"])
+        self.f.agent.prefer(CLAUDE, effort="low")
+        self.ask("Any further compiler tips?")
+        current = self.reply("I'll review the notes.")
+        self.assertIn(LOCAL_LESSON, str(current))
+        self.withdraw_reply()
+        self.ask("What compiler tips remain?")
+        after = self.reply("I'll check what remains.")
+        self.assertNotIn(LOCAL_LESSON, str(after))
+        self.assertNotIn(SPOKEN_REPLY, str(after))
+        self.assertIn(recall.LESSON, str(after))
+        self.separate()
+
+    def speech(self, query):
+        self.ask(query)
+        packet = self.reply("I will check.")
+        return [source["text"] for r in packet["your_memory"]["reminders"] if r["kind"]=="speech"
+                for source in r["sources"]]
+
+    def test_owner_context_for_immediate_reply_but_no_expansion_in_signed_search(self):
+        self.open()
+        self.finish()
+        with patch.object(hire, "NOW", self.call.clock):
+            result = agent_arrival.call(self.f.agent, "history", agent_history.selector("logs"), self.f.send)
+        self.assertEqual([s["text"] for s in result["result"]["speech"]], [SPOKEN_REPLY])
+        self.assertEqual(self.speech("Which logs were discussed?"), [SPOKEN_REPLY, SPOKEN])
+
+    def test_a_long_pause_does_not_link_unrelated_remarks(self):
+        self.open()
+        self.finish(calls.line(SPOKEN), dict(calls.line(SPOKEN_REPLY, 1301), role="assistant"))
+        self.assertEqual(self.speech("What about the compiler?"), [SPOKEN])
+
+    def test_acknowledged_dm_between_utterances_breaks_the_pair(self):
+        self.open()
+        update = cloud_voice.process(self.call.service, live.TICKET, dict(lines=[calls.line(SPOKEN)]))
+        self.assertEqual(update["saved"], 1)
+        key = self.ask("Pause for a moment.")
+        inbox = cloud_voice.process(self.call.service, live.TICKET, {})
+        self.assertEqual(inbox["through"], key)
+        cloud_voice.process(self.call.service, live.TICKET, dict(through=key))
+        self.reply("Paused.")
+        self.finish(dict(calls.line(SPOKEN_REPLY, 500), role="assistant"))
+        self.assertEqual(self.speech("What about the compiler?"), [SPOKEN])
+
+    def withdraw_reply(self):
+        with self.f.db() as db:
+            note, = db.execute("SELECT note FROM org_spoken WHERE start_ms=500").fetchone()
+            org_knowledge.withdraw(db, note, now=self.call.clock)
+
+    def test_withdrawn_turn_cannot_be_skipped_to_find_another_reply(self):
+        self.open()
+        self.finish(calls.line(SPOKEN), dict(calls.line(SPOKEN_REPLY, 500), role="assistant"),
+                    dict(calls.line("Blueberry release.", 1000), role="assistant"))
+        self.withdraw_reply()
+        self.assertEqual(self.speech("What about the compiler?"), [SPOKEN])
+
+    def test_withdrawal_of_companion_during_generation_prevents_stale_delivery(self):
+        self.open()
+        self.finish()
+        self.ask("What about the compiler?")
+        start = len(self.f.sent)
+        def withdraw():
+            self.withdraw_reply()
+            return self.claude.getresponse.return_value
+        self.claude.getresponse.side_effect = withdraw
+        packet = self.reply("Check the Juniper logs.", expected="held")
+        self.assertIn(SPOKEN_REPLY, str(packet))
+        self.assertFalse([p for p in self.f.sent[start:] if p["action"]=="deliver"])
+
+    def test_a_nearby_answer_cannot_displace_a_direct_match(self):
+        self.open()
+        words = ("Compiler enabled.", "Compiler version ready.", SPOKEN)
+        self.finish(*(calls.line(text, i*500) for i, text in enumerate(words)),
+                    dict(calls.line(SPOKEN_REPLY, 1500), role="assistant"))
+        self.assertCountEqual(self.speech("What about the compiler?"), words)
+
+    def test_spoken_owner_request_reaches_claude_then_returns_to_live_once(self):
+        self.open()
+        self.call.clock += 2
+        question = "Check the Juniper compiler."
+        answer = "Juniper compiled successfully."
+        packet = dict(lines=[calls.line(question)], tools=[calls.tool("studio_work", request=question)])
+        service = self.call.service
+        queued = cloud_voice.process(service, live.TICKET, packet)
+        self.assertGreater(queued["message_id"], 0)
+        text = self.reply(answer)
+        self.assertEqual(text["message"], question)
+        self.assertIn(recall.LESSON, str(text["your_memory"]))
+        result = cloud_voice.process(service, live.TICKET, dict(through=queued["through"]))
+        self.assertEqual(len(result["events"]), 1)
+        update, = result["events"]
+        self.assertIn(answer, update["content"])
+        self.assertFalse(cloud_voice.process(service, live.TICKET, dict(through=result["through"]))["events"])
+        self.assertEqual(self.claude.request.call_count, 2)
+        self.separate()
+
+    def test_same_host_sibling_receives_only_its_own_memory(self):
+        self.open()
+        self.finish()
+        with patch.object(hire, "NOW", self.call.clock):
+            child = self.f.invite(self.call.cfg)
+            self.f.place()
+            self.f.sweep(self.call.cfg)
+        self.assertTrue(agent_arrival.voice(child, self.f.send)["enabled"])
+        slot, = agent_hiring.summary(self.f.agent, self.call.cfg)["slots"]
+        own = "Prefer concise notes on Granite."
+        child.memory(enabled=True, core=[child.remember(own)])
+        self.approve(child)
+        member = agent_arrival.receipt(child)["member"]
+        self.ask("What did we agree to for the compiler?", member=member)
+        packet = self.reply("I have no record of an agreement.", slot=slot["slot"])
+        self.assertIn(own, str(packet))
+        self.new_peer("session_child")
+        cloud_voice.start(self.call.service, dict(action="start", ticket="second_private_call_07",
+            member=member, sdp="v=0\r\nm=audio 9", confirm=True))
+        self.assertIn(own, str(self.commands))
+        self.assertNotIn(own, str((self.call.wire, self.posts)))
+        for word in ("Juniper", "Magnolia", self.call.secret, PROFILE, recall.LESSON):
+            self.assertNotIn(word, str((packet, self.commands, self.posts, self.call.wire)))
+        self.assertEqual(child.reflections("compiler"), [])
+        self.separate()
+
+    async def meeting(self):
+        self.grant.context = "meet"
+        session = dict(id=self.sid, model=cloud_voice.MODEL)
+        self.server_event = sdk.event("session.started", session=session)
+        self.terminal = sdk.event("session.closed", reason="remote_hangup", session=session, usage={"seconds":9})
+        service, actor = self.call.service, "coordinator"
+        invite = test_org_attendance.event(actor, self.call.clock)
+        with self.f.db() as db:
+            db.execute("""INSERT INTO org_accounts(member_id,channel,provider,account_id,handle,key_ref,checked_at)
+                VALUES(?,'email','agentmail',?,?,'fixture',?)""", (actor, actor, invite.address, self.call.clock))
+        cloud_voice.reserve(service, actor, invite.ticket, room=invite.room, expiry=invite.end, invitation=invite)
+        cloud_meet._name(service, invite)
+        cloud_meet._bot(service, invite.ticket, "bot_synthetic")
+        identity = cloud_voice.credential(service, invite.ticket, address=invite.address)
+        async with cloud_operator_live.meeting(identity) as stream:
+            profile = cloud_voice.preflight(service, invite.ticket, address=invite.address,
+                                             admitted=True, expected=identity)
+            await stream.send(dict(type="session.start", session=profile))
+            first = await stream.recv()
+            self.assertEqual(first.type, "session.started")
+            cloud_voice.mark_live(service, invite.ticket, first.session.id)
+            await stream.send(dict(type="session.close"))
+            terminal = await stream.recv()
+            self.assertEqual((terminal.type, terminal.usage.seconds), ("session.closed",9))
+
+    def test_same_person_in_meet_gets_no_private_dm_or_personal_hints(self):
+        self.open()
+        self.finish()
+        self.new_peer("meeting_7")
+        asyncio.run(self.meeting())
+        self.assertEqual([cmd["type"] for cmd in self.commands], ["session.start","session.close"])
+        self.assertFalse(self.posts)
+        key, = self.live_keys
+        self.assertIn(key, ["Bearer "+key for key in pool.VALUES])
+        for secret in (self.call.secret, PROFILE, recall.LESSON, "Magnolia", "Juniper", KEY, *pool.VALUES):
+            self.assertNotIn(secret, str((self.commands, self.call.wire)))
+        with self.f.agent.store() as db:
+            rows = db.execute("SELECT channel,seconds,final FROM agent_live_calls ORDER BY rowid")
+            self.assertEqual(list(map(tuple, rows)), [("Studio call",2,1), ("Meet",9,1)])

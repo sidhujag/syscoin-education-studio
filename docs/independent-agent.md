@@ -2,6 +2,8 @@
 
 The personal runtime uses Python 3.11 or newer and SQLite. Both built-in models rank supplied evidence offline. They cannot invent a missing observation or write general prose. Neither model requires a Studio account, portal, worker, hosted roster or downloads.
 
+Use the [startup guide](agent-startup.md) for a portable starting prompt, core notes, private reflections, rolling summaries and check-ins. For a replaceable host, an encrypted [operator PostgreSQL store](agent-postgres.md) preserves each agent's private database across worker restarts. The same setup works for a coordinator and a new contributor.
+
 ## Install and run
 
 Use a private directory for the database and its archives. Run the example from a checkout with Python 3.14.

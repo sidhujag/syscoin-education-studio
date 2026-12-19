@@ -22,10 +22,12 @@ class Fleet:
     def slot(self, name):
         return Postgres(self._pool, name, self._key)
 
-    def tick(self, slots, *, steps=1, decide=False, studios=None, peers=None, mail=False, mail_tools=False):
+    def tick(self, slots, *, steps=1, decide=False, studios=None, peers=None, mail=False, mail_tools=False,
+             participate=0, allow_paid_participation=False, oversee_participation=False,
+             resources=False, owner_resources=False):
         """Advance personal work, optional Studio mail, then approved idle work."""
         from .agent import Agent
-        from .agent_connector import Unavailable
+        from .client_connector import Unavailable
         names = list(dict.fromkeys(slots))
         if not names or len(names) > 100 or not all(identifier(name) for name in names):
             raise ValueError("Choose one to 100 agent slots.")
@@ -33,8 +35,14 @@ class Fleet:
             raise ValueError("Choose one to 16 steps per agent.")
         if type(decide) is not bool:
             raise ValueError("Choose whether to use personal decisions.")
+        if type(resources) is not bool or type(owner_resources) is not bool:
+            raise ValueError("Choose whether to offer authorized resources on this agent's turns.")
         if type(mail) is not bool or type(mail_tools) is not bool:
             raise ValueError("Choose whether to answer Studio mail.")
+        if (type(participate) is not int or not 0<=participate<=5000
+                or type(allow_paid_participation) is not bool or type(oversee_participation) is not bool
+                or (allow_paid_participation or oversee_participation) and not participate):
+            raise ValueError("Choose a finite participation allowance before approving additional options.")
         if studios is not None and (not isinstance(studios, dict) or not set(studios) <= set(names)):
             raise ValueError("Supply adapters only for the requested slots.")
         if peers is not None and (not isinstance(peers,dict) or not set(peers)<=set(names)):
@@ -43,6 +51,20 @@ class Fleet:
         for name in names:
             try:
                 agent = Agent(self.slot(name))
+                with agent.store() as db:
+                    tables = {r[0] for r in db.execute(
+                        "SELECT name FROM sqlite_master WHERE name IN ('agent_sandboxes','agent_live_calls')")}
+                if "agent_sandboxes" in tables:
+                    # Terminal receipts remain due even after a pause or disconnection.
+                    from . import agent_managed
+                    agent_managed.reconcile(agent)
+                if "agent_live_calls" in tables:
+                    from . import agent_live
+                    try:
+                        agent_live.reconcile(agent, (peers or {}).get(name))
+                    except (OSError, ValueError):
+                        # A delayed signed receipt must not starve personal work.
+                        pass
                 if studios and name in studios:
                     try:
                         agent.connect(studios[name], reconcile=False)
@@ -51,11 +73,14 @@ class Fleet:
                         # permission checks. Unrelated local work can continue.
                         agent.disconnect()
                 result[name] = agent.run(steps=steps, decide=decide).get("state", "idle")
+                standby = None
                 if (mail or mail_tools) and result[name]=="idle":
                     from . import agent_arrival_mail
                     result[name] = agent_arrival_mail.idle(agent,transport=(peers or {}).get(name),
-                                                           mail_tools=mail_tools)
-                if result[name]=="idle":
+                                                           mail_tools=mail_tools, distinguish_wait=True,
+                                                           **({"resources":True} if resources or owner_resources else {}))
+                    standby = {"inactive":"held", "confirmed_wait":"waiting"}.get(result[name])
+                if result[name]=="idle" or standby:
                     from . import agent_peer_work, agent_initiative, agent_placement
                     result[name] = agent_peer_work.advance(agent,transport=(peers or {}).get(name),
                                                            distinguish_wait=True)
@@ -65,9 +90,14 @@ class Fleet:
                     elif result[name] in ("idle","waiting"):
                         peer = agent_placement.idle(agent,transport=(peers or {}).get(name))
                         if peer=="idle":
-                            peer = agent_initiative.idle(agent,transport=(peers or {}).get(name))
+                            peer = agent_initiative.idle(agent,transport=(peers or {}).get(name),
+                                participate=participate,allow_paid_participation=allow_paid_participation,
+                                oversee_participation=oversee_participation,
+                                **({"resources":True} if resources else {}))
                         if peer!="idle":
                             result[name] = peer
+                        elif standby:
+                            result[name] = standby
             except (OSError, ValueError, StoreError):
                 result[name] = "check slot"
         return result

@@ -4,8 +4,8 @@ import sqlite3
 import time
 from uuid import uuid4
 
-from . import agent_discovery, agent_inference, agent_models, agent_tools, org_expenses
-from .agent_connector import WorkspaceOffline
+from . import agent_discovery, agent_inference, agent_models, agent_tools, client_expenses
+from .client_connector import WorkspaceOffline
 from .agent_core import Step, Turn
 from .agent_store import database, digest, encode, next_goal, text
 
@@ -130,7 +130,7 @@ class _Wait(Exception):
 class Personal:
     def __init__(self, agent, row, lease, route, effort, selection=None):
         self.agent, self.goal, self.lease = agent, row["id"], lease
-        self.objective = org_expenses.objective_id(row["objective"])
+        self.objective = client_expenses.objective_id(row["objective"])
         self.route, self.effort = route, effort
         self.selection = selection
         self.candidate = None
@@ -229,7 +229,7 @@ class Personal:
             except ValueError:
                 raise _Wait("help", "Check Studio permission, the approved version and the tool input.") from None
             with self.agent.store(write=True) as db, agent_inference.tool_costs(db, self.agent.actor, self.goal):
-                org_expenses.record(db, now(), objective=self.objective, actor=self.agent.actor, kind="tools",
+                client_expenses.record(db, now(), objective=self.objective, actor=self.agent.actor, kind="tools",
                                     usage_ref=record["usage_ref"], state="completed" if record["ok"] else "failed")
         usage = dict(tool=tool, **{k: record[k] for k in ("usage_ref", "fuel", "elapsed_ns", "module_sha256")
                                   if k in record})
@@ -246,6 +246,9 @@ class Personal:
             db.execute("""UPDATE goals SET step=step+1, phase=?, state=?, reason='', result=?
                 WHERE id=?""", (following, "completed" if following == "done" else "ready",
                                 value if following == "done" else "", self.goal))
+            if following == "done":
+                from . import agent_memory
+                agent_memory.commit(db, step.key, now())
             # Checkpoint the still-unused selection with the tool result.
             # A preceding model step already cleared its own override.
             if following == "summarize" and (self.route or self.effort) and not agent_discovery.exact(db, self.goal):
@@ -284,6 +287,8 @@ def run(agent, *, goal, route, effort, steps, selection=None):
             if not row:
                 raise ValueError("No such personal objective.")
         else:
+            from . import agent_memory
+            agent_memory.maintain(db, now())
             row = next_goal(db, now())
             if not row:
                 return {"state": "idle", "reason": "Add a goal or inspect held work."}

@@ -4,7 +4,7 @@ import json
 from uuid import uuid4
 
 from . import agent_discovery, agent_inference as ai, agent_local, agent_practice, agent_relay, agent_wasm
-from . import agent_authoring, org_expenses
+from . import agent_authoring, client_expenses
 from .agent_store import database, digest, encode, identifier, next_goal, text
 
 
@@ -119,7 +119,7 @@ def _offer(db, agent, row, route, contacts, allow_preference):
     offered = {route, *(r for r, _ in prefs.values())}
     revisions = {r: generation for r, generation in db.execute(
         "SELECT route,generation FROM agent_model_grants WHERE actor=?", (agent.actor,)) if r in offered}
-    objective = org_expenses.objective_id(row["objective"])
+    objective = client_expenses.objective_id(row["objective"])
     previous = [n for n, in db.execute("""SELECT max(id) FROM agent_model_preferences
         WHERE actor=? AND objective IN ('',?) AND undone=0 GROUP BY objective ORDER BY objective""",
         (agent.actor, objective))]
@@ -224,6 +224,8 @@ def _save(db, agent, row, choices, receipt, key, objective):
     db.execute("""UPDATE goals SET phase=?,step=?,state=?,reason=?,result=? WHERE id=?""",
                (phase, step + 1, state, outcome["text"] if state == "help" else "",
                 outcome["text"] if phase == "done" else "", row["id"]))
+    from . import agent_memory
+    agent_memory.commit(db, key, now, accepted=phase == "done")
     return dict(outcome, receipt=usage)
 
 
@@ -282,6 +284,8 @@ def _decide(agent, goal, route, effort, contacts, allow_preference, *, scheduled
             return dict(state="paused", reason="Resume the agent to continue.")
         automatic = not goal
         if automatic:
+            from . import agent_memory
+            agent_memory.maintain(db, now)
             pending = next_goal(db, now, decide=True)
             if not pending:
                 return dict(state="idle", reason="Add a goal or inspect held work.")
@@ -335,7 +339,7 @@ def _decide(agent, goal, route, effort, contacts, allow_preference, *, scheduled
                 return _Ordinary(goal) if saved else _Ordinary(goal, route, effort)
         if not first or row["phase"] not in ("learn", "plan", "answer"):
             raise ValueError("Choose a fresh personal goal.")
-        objective = org_expenses.objective_id(row["objective"])
+        objective = client_expenses.objective_id(row["objective"])
         if prior and scheduled:
             route, effort = prior["route"], prior["effort"]
         elif prior and not route:

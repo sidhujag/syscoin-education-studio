@@ -7,7 +7,7 @@ from tempfile import TemporaryDirectory
 from unittest import TestCase, skipUnless
 from unittest.mock import patch
 
-from studio import agent_decisions as decisions, agent_inference as ai, agent_models, agent_relay, cloud_provider
+from studio import agent_decisions as decisions, agent_inference as ai, agent_models, agent_relay, client_provider
 from studio.agent import Agent
 from studio.agent_connector import Studio
 from tests import test_cloud_provider as http
@@ -27,7 +27,7 @@ class Decisions(TestCase):
         self.root = Path(self.enterContext(TemporaryDirectory()))
         self.a = Agent.create(self.root / "builder", "Builder")
         self.llama = self.enterContext(patch.object(agent_models, "HTTPConnection")).return_value
-        self.remote = self.enterContext(patch.object(cloud_provider, "HTTPSConnection")).return_value
+        self.remote = self.enterContext(patch.object(client_provider, "HTTPSConnection")).return_value
         self.grant()
 
     def grant(self, **changes):

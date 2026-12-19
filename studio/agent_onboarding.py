@@ -24,7 +24,7 @@ def load(path):
     """Only the operator's local file selects slots, inboxes and the trusted origin."""
     from . import agent_invitation_mail
     from .agent_cli import _read
-    from .cloud_provider import _unique
+    from .client_provider import _unique
     data = json.loads(_read(Path(path)), object_pairs_hook=_unique)
     if (type(data) is not dict or set(data)!={"studio","slots"}
             or type(data["slots"]) is not dict or not 1 <= len(data["slots"]) <= 100):

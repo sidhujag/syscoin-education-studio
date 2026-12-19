@@ -12,6 +12,7 @@ import time
 from uuid import uuid4
 
 from . import agent_tools, org_expenses
+from .client_connector import Unavailable, WorkspaceOffline, operation_key
 from .agent_store import database, digest, encode, identifier, text
 
 
@@ -38,14 +39,6 @@ def install(db):
 
 def _present(db):
     return db.execute("SELECT 1 FROM sqlite_master WHERE name='org_portable_access'").fetchone()
-
-
-class Unavailable(ValueError):
-    """Authorization or selected material changed. No new write is allowed."""
-
-
-class WorkspaceOffline(Unavailable):
-    """A disconnected store has not revoked any previously received handoff."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -125,8 +118,8 @@ class Studio:
                 ON CONFLICT(actor) DO UPDATE SET identity=excluded.identity, revision=excluded.revision,
                 kinds=excluded.kinds, expires=excluded.expires""",
                 (self.actor, agent.identity, revision, encode(kinds), expires))
-            from . import agent_relay
-            agent_relay.configure(db, self.actor, kinds, peers, hosted_peers)
+            from . import org_agent_relay
+            org_agent_relay.configure(db, self.actor, kinds, peers, hosted_peers)
             return self._check(db, agent.identity)
 
     def revoke(self, agent):
@@ -158,17 +151,29 @@ class Studio:
             binding = self._check(db, identity)
             if binding.relay:
                 from dataclasses import replace
-                from . import agent_relay
-                binding = replace(binding, peers=agent_relay.contacts(db, self.actor, self._now()))
+                from . import org_agent_relay
+                binding = replace(binding, peers=org_agent_relay.contacts(db, self.actor, self._now()))
             return binding
+
+    def relay_send(self, binding, item):
+        from . import org_agent_relay
+        return org_agent_relay.send(self, binding, item)
+
+    def relay_read(self, binding):
+        from . import org_agent_relay
+        return org_agent_relay.read(self, binding)
+
+    def relay_acknowledge(self, binding, operations):
+        from . import org_agent_relay
+        return org_agent_relay.acknowledge(self, binding, operations)
 
     def directory(self, binding):
         """Return roles for live relay contacts only, keyed by their authorized destinations."""
-        from . import agent_relay
+        from . import org_agent_relay
         with self._db() as db:
             self._check(db, binding.identity, "relay", expected=binding)
             return {peer: (target, db.execute("SELECT role FROM org_members WHERE id=?", (peer,)).fetchone()[0])
-                    for peer, target in agent_relay.contacts(db, self.actor, self._now())}
+                    for peer, target in org_agent_relay.contacts(db, self.actor, self._now())}
 
     def _entries(self, db, binding, *, operation="", tools_only=False):
         self._check(db, binding.identity, "read", expected=binding)
@@ -413,9 +418,3 @@ class Studio:
 
 def _receipt(row):
     return dict(json.loads(row["receipt"]), operation=row["operation"], state=row["state"])
-
-
-def operation_key(binding, kind, ref, version):
-    # Revision fences eligibility, never idempotency. Refreshing permission
-    # must not give an older request a second publication identity.
-    return digest([binding.workspace, binding.actor, binding.identity, kind, ref, version])

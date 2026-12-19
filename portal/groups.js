@@ -1,4 +1,4 @@
-import { $, node, text } from "./ui.js";
+import { $, node, text, memberRole, matchesMember } from "./ui.js";
 
 export function groups({api,opened,refresh,state,allowed}){
   const dialog=$("group-picker"),search=$("group-find"),title=$("group-name");
@@ -16,15 +16,15 @@ export function groups({api,opened,refresh,state,allowed}){
     text("group-total",n+" "+(n===1?"person":"people")+(mode==="create"?" · 2 minimum":""));
   }
   function list(){
-    const term=search.value.trim().toLowerCase();
+    const term=search.value.trim().normalize().toLowerCase();
     const peopleShown=people.filter(p=>mode==="remove"?group.members.includes(p.id):
-      !group?.members.includes(p.id)||reports.has(p.id)).filter(p=>(p.name+" "+p.role).toLowerCase().includes(term));
+      !group?.members.includes(p.id)||reports.has(p.id)).filter(p=>matchesMember(p,term));
     const content=peopleShown.slice(0,100).map(p=>{
       const row=node("div","contact"),label=node("label"),pick=node("input"),copy=node("span","copy");
       pick.type="checkbox";pick.checked=selected.has(p.id);
       pick.ariaLabel=p.name;
       const current=group?.members.includes(p.id);
-      copy.append(node("strong","",p.name),node("small","",current&&mode==="add"?"Already here · add team":p.role));
+      copy.append(node("strong","",p.name),node("small","",current&&mode==="add"?"Already here · add team":memberRole(p)));
       label.append(pick,copy);row.append(label);
       if(reports.has(p.id)){
         const plus=node("label","expand"),team=node("input");

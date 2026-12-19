@@ -1,5 +1,6 @@
 """Headless commands. Credentials are only read from a trusted host or pipe."""
 import argparse
+from importlib.util import find_spec
 import json
 from pathlib import Path
 import sqlite3
@@ -27,7 +28,22 @@ def _parser():
     grant.add_argument("--replace", action="store_true", help="Replace an existing key on this slot")
     grant.add_argument("--private", action="store_true", help="Permit sending private context")
     grant.add_argument("--payer", default="self")
-    for limit in ("calls", "budget-micros", "input-rate", "output-rate"):
+    from . import agent_inference, agent_session_controls
+    agent_session_controls.register(commands)
+    descriptions = dict(managed_sandbox="Run paid OpenAI sandbox sessions",
+                        managed_research="Offer hosted web search during managed research",
+                        managed_helpers="Permit parallel managed subagents",
+                        managed_skills="Expose reviewed local calculations to managed sessions",
+                        managed_programmatic="Discover and compose these calculations programmatically",
+                        managed_continuity="Retain managed work in this agent's provider project",
+                        media_previews="Send owner image and video previews to this private OpenAI model")
+    for name in agent_inference.OPTIONAL_TOOLS:
+        grant.add_argument("--" + name.replace("_", "-"), action="store_true", help=descriptions[name])
+    billing = grant.add_mutually_exclusive_group(required=True)
+    billing.add_argument("--budget-micros", type=int)
+    billing.add_argument("--provider-managed", action="store_true",
+                         help="Track cost without a local dollar ceiling. Provider charges still apply.")
+    for limit in ("calls", "input-rate", "output-rate"):
         grant.add_argument("--" + limit, type=int, required=True)
     revoke = commands.add_parser("forget-connection", help="Remove a sealed connection and its model grants")
     revoke.add_argument("provider")
@@ -36,7 +52,23 @@ def _parser():
     unlink.add_argument("label")
     remember = commands.add_parser("remember", help="Add a private memory")
     remember.add_argument("text")
+    commands.add_parser("public-key", help="Show this agent's existing public Studio signing key")
     commands.add_parser("recall", help="Search local notes without sending them").add_argument("query")
+    memory = commands.add_parser("memory", help="View or edit automatic memory for this agent")
+    mode = memory.add_mutually_exclusive_group()
+    mode.add_argument("--enable", dest="enabled", action="store_true", help="Enable automatic memory")
+    mode.add_argument("--disable", dest="enabled", action="store_false", help="Disable automatic memory")
+    memory.set_defaults(enabled=None)
+    memory.add_argument("--profile", metavar="TEXT", help="First-person guidance safe for every audience (1200 bytes)")
+    core = memory.add_mutually_exclusive_group()
+    core.add_argument("--core", action="append", metavar="ID",
+                      help="Replace the core list. Repeat for each private note ID to keep")
+    core.add_argument("--clear-core", dest="core", action="store_const", const=[],
+                      help="Clear the core list and keep the original notes")
+    reflections = commands.add_parser("reflections", help="Review private reflections on this worker")
+    reflections.add_argument("query", nargs="?", default="")
+    reflections.add_argument("--limit", type=int, default=10)
+    commands.add_parser("forget-reflection", help="Retire this reflection and its descendants").add_argument("id")
     history = commands.add_parser("history", help="Search your private notes, reflections and finished work offline")
     history.add_argument("query", nargs="?", default="")
     history.add_argument("--limit", type=int, default=10)
@@ -93,13 +125,14 @@ def _parser():
         commands.add_parser(key)
     for key in ("restore", "export"):
         commands.add_parser(key).add_argument("archive", type=Path)
-    migration = commands.add_parser("migrate", help="Copy one member from a trusted Studio SQLite workspace")
-    migration.add_argument("--member", required=True)
-    migration.add_argument("--note", action="append", type=int, default=[])
-    migration.add_argument("--preview", action="store_true")
-    migration.add_argument("--workspace", type=Path, required=True)
-    for name in ("return-preferences", "rollback"):
-        commands.add_parser(name).add_argument("--workspace", type=Path, required=True)
+    if find_spec(f"{__package__}.agent_migration") is not None:
+        migration = commands.add_parser("migrate", help="Copy one member from a trusted Studio SQLite workspace")
+        migration.add_argument("--member", required=True)
+        migration.add_argument("--note", action="append", type=int, default=[])
+        migration.add_argument("--preview", action="store_true")
+        migration.add_argument("--workspace", type=Path, required=True)
+        for name in ("return-preferences", "rollback"):
+            commands.add_parser(name).add_argument("--workspace", type=Path, required=True)
     return parser
 
 
@@ -125,10 +158,19 @@ def _dispatch(factory, a):
             return preview(a.workspace, a.member, notes=a.note)
         return factory.migrate(path, a.workspace, a.member, notes=a.note).inspect()["person"]
     agent = factory(path)
+    if command == "session":
+        from . import agent_session_controls
+        return agent_session_controls.run(agent, a)
     if command == "grant-model":
+        from . import agent_inference
         from .agent_cloud import grant_model, grant_pool
         limits = dict(private=a.private, payer=a.payer, calls=a.calls, budget_micros=a.budget_micros,
                       input_rate=a.input_rate, output_rate=a.output_rate)
+        flags = {k:True for k in agent_inference.OPTIONAL_TOOLS if getattr(a,k)}
+        if flags:
+            limits["tools"] = agent_inference.operator_tools(a.route, flags)
+        if a.provider_managed:
+            limits["provider_managed"] = True
         if a.pool is not None:
             if a.stdin or a.replace:
                 raise ValueError("Configure pool credentials only on the host.")
@@ -149,6 +191,15 @@ def _dispatch(factory, a):
         return {"memory": agent.remember(a.text)}
     if command == "recall":
         return {"memories": agent.recall(a.query)}
+    if command == "public-key":
+        from . import agent_arrival
+        return {"public_key": agent_arrival.public_key(agent, create=False)}
+    if command == "memory":
+        return agent.memory(enabled=a.enabled, profile=a.profile, core=a.core)
+    if command == "reflections":
+        return {"reflections": agent.reflections(a.query, limit=a.limit)}
+    if command == "forget-reflection":
+        return {"retired": agent.forget_reflection(a.id)}
     if command == "history":
         return agent.history(a.query, limit=a.limit)
     if command == "goal":

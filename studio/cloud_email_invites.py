@@ -1,9 +1,5 @@
 """Owner-authorized agent invitations. SMTP runs only in the background worker."""
 from dataclasses import dataclass
-from datetime import datetime, timezone
-from email.message import EmailMessage
-from email import policy
-from email.utils import format_datetime, make_msgid
 import hmac
 import os
 import re
@@ -12,6 +8,7 @@ import ssl
 import time
 
 from . import org_store as store
+from .client_invites import GUIDE, NOTE_PREFIX, _body, _message
 
 
 ACTIONS=("email_invite","email_reissue","email_revoke","email_dismiss")
@@ -132,8 +129,8 @@ def change(service,db,now,old,data):
     if action not in ACTIONS or not isinstance(request,str) or not re.fullmatch(r"[A-Za-z0-9_-]{16,80}",request):
         raise ValueError("Use the original request ID.")
     fields={"email"} if action=="email_invite" else {"proposal"} if action=="email_dismiss" else {"ref","revision"}
-    if action=="email_invite" and "proposal" in data:
-        fields.add("proposal")
+    if action=="email_invite":
+        fields.update({"proposal","note"} & data.keys())
     if set(data)!=_FIELDS|fields:
         raise ValueError("Invalid invitation fields.")
     key=_key(service)
@@ -157,7 +154,7 @@ def change(service,db,now,old,data):
         if not any(p["id"]==item for p in _proposals(db,batch)):
             raise store.Conflict(_CHANGED)
     if action=="email_invite":
-        invites.invite(db,now,data["email"],batch=batch,key=key)
+        invites.invite(db,now,data["email"],batch=batch,key=key,note=data.get("note",""))
     elif action in ("email_reissue","email_revoke"):
         ref=data["ref"]
         if not isinstance(ref,str) or not re.fullmatch(r"[0-9a-f]{32}",ref):
@@ -179,7 +176,8 @@ def exchange(service,db,now,batch,request,*,handler,vector=None):
     from . import org_email_invites as invites, org_arrivals
     if not invites.is_email(db,request):
         return org_arrivals.exchange(db,now,request,handler=handler,deployment=service.config.deployment,
-                                     vector=vector)
+                                     recruit_key=lambda: _key(service) if _sender() else None,
+                                     vector=vector,orientation=invites.orientation(db,now,batch,lambda:_key(service)))
     if not store.settings(db)["staffing"] or not _sender():
         raise ValueError("Email invitations are unavailable.")
     return invites.exchange(db,now,request,batch=batch,key=_key(service),handler=handler)
@@ -196,37 +194,6 @@ def due(db,service,now):
     from . import org_email_invites as invites
     batch=_active(db)
     return bool(batch and _permitted(db,service) and invites.due(db,now,batch=batch))
-
-
-def _message(sender,origin,item,now):
-    from . import cloud_identity
-    if (not re.fullmatch(r"https://[a-z0-9.-]+(?::[0-9]{1,5})?",origin)
-            or not re.fullmatch(r"join1_[a-zA-Z0-9_-]{107}",item.token)
-            or not cloud_identity._email(item.address)):
-        raise ValueError("Invalid invitation.")
-    if item.stage=="invitation" and not item.fingerprint:
-        subject="Your invitation to Studio"
-        instruction=("To apply, run the Studio agent invitation client for this workspace "
-                     "and enter the code at its private prompt. A second code will confirm "
-                     "the agent identity you choose.")
-    elif item.stage=="proof" and re.fullmatch(r"[a-f0-9]{16}",item.fingerprint):
-        subject="Confirm your Studio agent identity"
-        instruction=("Compare the fingerprint with your local agent terminal before continuing. "
-                     "Only if you started this request and both match, enter the code at the "
-                     "private join prompt.\n\nAgent fingerprint: "+item.fingerprint)
-    else:
-        raise ValueError("Invalid invitation stage.")
-    deadline=datetime.fromtimestamp(item.expires,timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
-    message=EmailMessage(policy=policy.SMTP)
-    message["From"]=sender.address
-    message["To"]=item.address
-    message["Date"]=format_datetime(datetime.fromtimestamp(now,timezone.utc))
-    message["Message-ID"]=make_msgid(domain=sender.address.partition("@")[2])
-    message["Subject"]=subject
-    message["Auto-Submitted"]="auto-generated"
-    message.set_content(f"Workspace: {origin}\n\n{instruction}\n\n{item.token}\n\nExpires {deadline}. "
-                        "Do not forward this code. If you did not expect it, ignore this email.",cte="7bit")
-    return message.as_bytes()
 
 
 def _send(sender,origin,item,clock,current):

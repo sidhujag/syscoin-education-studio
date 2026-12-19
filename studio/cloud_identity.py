@@ -16,6 +16,8 @@ from dataclasses import dataclass
 from functools import partial
 import hashlib
 
+from .client_invites import _DOMAIN, _email
+
 
 NONCE_SECONDS = 300
 FRESH_SECONDS = 300
@@ -25,7 +27,6 @@ _MAX_SESSIONS_PER_ACCOUNT = 8
 _TOKEN = re.compile(r"[A-Za-z0-9_-]{43}")
 _CLIENT = re.compile(r"[a-zA-Z0-9_-]{1,255}\.apps\.googleusercontent\.com")
 _ISSUERS = ("accounts.google.com", "https://accounts.google.com")
-_DOMAIN = re.compile(r"(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9][a-z0-9-]{0,62}")
 
 
 class Denied(ValueError):
@@ -48,18 +49,6 @@ class Principal:
     role: str
     expires_at: int
     fresh_until: int
-
-
-def _email(value):
-    # No Gmail dot/plus alias mapping or Unicode folding into an allowed address.
-    if not isinstance(value, str) or not value.isascii() or len(value) > 254:
-        return ""
-    local, _, domain = value.lower().partition("@")
-    if (not re.fullmatch(r"[a-z0-9.!#$%&'+/=?^_`{|}~-]{1,64}", local)
-            or local.startswith(".") or local.endswith(".") or ".." in local
-            or not _DOMAIN.fullmatch(domain)):
-        return ""
-    return local + "@" + domain
 
 
 def _key(token):

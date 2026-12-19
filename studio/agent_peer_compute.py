@@ -7,7 +7,7 @@ from hashlib import sha256
 import json
 import re
 
-from . import agent_arrival as wire, agent_peers, agent_store, org_peer_numeric as numeric
+from . import agent_arrival as wire, agent_peers, agent_store, client_peer_numeric as numeric
 
 
 _BAD = "The CPU record does not match the signed request and workspace receipt."
@@ -155,7 +155,7 @@ class Client:
 
 def _command(agent, args):
     from .agent_cli import _read
-    from .cloud_provider import _unique
+    from .client_provider import _unique
     with agent.store() as db:
         link = wire._link(db)
     if args.action in ("submit", "revoke", "verify"):

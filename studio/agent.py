@@ -4,7 +4,7 @@ import json
 import sqlite3
 from uuid import uuid4
 
-from . import agent_inference, agent_local, agent_store, agent_tools, org_expenses
+from . import agent_inference, agent_local, agent_store, agent_tools, client_expenses
 from .agent_store import digest, encode, identifier, text as plain
 
 
@@ -71,6 +71,25 @@ class Agent:
                        (key, plain(text, 12000), "personal", agent_local.now()))
         return key
 
+    def memory(self, *, enabled=None, profile=None, core=None):
+        """View or update this agent's memory settings. A supplied core replaces all selected IDs."""
+        from . import agent_memory
+        change = enabled is not None or profile is not None or core is not None
+        with self.store(write=change) as db:
+            return agent_memory.configure(db, enabled=enabled, profile=profile, core=core)
+
+    def reflections(self, query="", *, limit=10):
+        """Read private reflections from this worker's own store."""
+        from . import agent_memory
+        with self.store() as db:
+            return agent_memory.review(db, query, limit=limit)
+
+    def forget_reflection(self, key):
+        """Retire a reflection and any others derived from it."""
+        from . import agent_memory
+        with self.store(write=True) as db:
+            return agent_memory.forget(db, key)
+
     def history(self, query="", *, transport=None, **filters):
         """Look up private history here, optionally adding signed Studio results."""
         from . import agent_history
@@ -78,7 +97,7 @@ class Agent:
 
     def recall(self, query):
         """Search one's own notes locally. Selecting them for a turn is a separate action."""
-        from .org_knowledge import _terms
+        from .client_terms import _terms
         terms = set(_terms(plain(query, 2000)))
         with self.store() as db:
             profile = json.loads(db.execute("SELECT preferences FROM person").fetchone()[0])
@@ -108,12 +127,12 @@ class Agent:
     def prefer(self, route, *, effort="", policy="fixed", objective=""):
         with self.store(write=True) as db:
             return agent_inference.prefer(db, self.actor, route=route, effort=effort, policy=policy,
-                    objective=org_expenses.objective_id(objective) if objective else "", now=agent_local.now())
+                    objective=client_expenses.objective_id(objective) if objective else "", now=agent_local.now())
 
     def undo_preference(self, *, objective=""):
         with self.store(write=True) as db:
             return agent_inference.undo(db, self.actor, now=agent_local.now(),
-                    objective=org_expenses.objective_id(objective) if objective else "")
+                    objective=client_expenses.objective_id(objective) if objective else "")
 
     def contacts(self):
         """Return currently eligible peer IDs and roles without fetching their messages."""
@@ -243,7 +262,7 @@ class Agent:
                 raise ValueError("Resume the agent before testing a tool.")
             key = identifier(request_id) if request_id else digest([self.identity, name, examples, purpose, objective])
             result = agent_tools.synthesize(db, self.actor, name, examples, purpose=purpose,
-                objective=org_expenses.objective_id(objective), now=agent_local.now(),
+                objective=client_expenses.objective_id(objective), now=agent_local.now(),
                 request_id=key, retry_unavailable=not request_id)
             return self._tool_receipt(db, result)
 
@@ -253,7 +272,7 @@ class Agent:
             if db.execute("SELECT paused FROM person").fetchone()[0]:
                 raise ValueError("Resume the agent before testing a tool.")
             key = identifier(request_id) if request_id else digest([self.identity, proposal, objective])
-            result = agent_tools.author(db, self.actor, proposal, objective=org_expenses.objective_id(objective),
+            result = agent_tools.author(db, self.actor, proposal, objective=client_expenses.objective_id(objective),
                                         request_id=key, now=agent_local.now(), retry_unavailable=not request_id)
             return self._tool_receipt(db, result)
 
@@ -330,7 +349,7 @@ class Agent:
                     goal.update(state="running", reason="A step is active. Use resume --recover only after a crash.")
             checkpoints = [dict(r, value=json.loads(r["value"]), receipt=json.loads(r["receipt"]))
                            for r in db.execute("SELECT * FROM checkpoints ORDER BY rowid")]
-            costs = {g["objective"]: org_expenses.summary(db, org_expenses.objective_id(g["objective"]))
+            costs = {g["objective"]: client_expenses.summary(db, client_expenses.objective_id(g["objective"]))
                      for g in goals}
             # Open outcomes and missing prices can outlive their goal. Only
             # return identifying metadata, never model inputs or responses.
@@ -355,7 +374,7 @@ class Agent:
         # A failed switch must not leave the old destination selected.
         self._binding = None
         from . import agent_relay
-        from .agent_connector import WorkspaceOffline
+        from .client_connector import WorkspaceOffline
         try:
             self._binding = studio.session(self.identity)
         except (WorkspaceOffline, OSError, sqlite3.OperationalError):
@@ -379,14 +398,14 @@ class Agent:
         elif kind in ("result", "publication"):
             row = db.execute("SELECT result,objective FROM goals WHERE id=? AND state='completed'", (ref,)).fetchone()
             if row:
-                return {"text": row[0], "objective": org_expenses.objective_id(row[1])}
+                return {"text": row[0], "objective": client_expenses.objective_id(row[1])}
         elif kind == "tool":
             return {"tool": agent_tools.publish(db, self.actor, ref, version)}
         raise ValueError("Choose one existing personal memory, tested tool version or completed answer.")
 
     def share(self, kind, ref, *, version=0):
         """Queue exactly one snapshot. No provider or Studio request occurs here."""
-        from .agent_connector import operation_key
+        from .client_connector import operation_key
         binding = getattr(self, "_binding", None)
         if not binding:
             raise ValueError("Connect to the intended Studio at least once before selecting material.")
@@ -408,7 +427,7 @@ class Agent:
 
     def sync(self, *, only=None):
         """Reconcile queued work. A scoped sync can send only the named selection or message."""
-        from .agent_connector import Unavailable, WorkspaceOffline, operation_key
+        from .client_connector import Unavailable, WorkspaceOffline, operation_key
         if only is not None:
             identifier(only)
         with self.store() as db:
@@ -526,7 +545,7 @@ class Agent:
                                             objective=objective, operation=operation)
 
     def _withdraw_selected(self, item):
-        from .agent_connector import Unavailable, operation_key
+        from .client_connector import Unavailable, operation_key
         key = item["operation"]
         if self._studio is None:
             return False

@@ -122,14 +122,6 @@ def _openings(api,capacity,tickets):
 @asynccontextmanager
 async def _host(info):
     from websockets.asyncio.server import serve
-    engine=cloud_ssh._library()
-    user=info["username"]
-    cloud_ssh.validate_options(user,"",False)
-    host=cloud_ssh.address(info["host"])
-    pin=engine.import_public_key(info["host_key"])
-    if pin.get_fingerprint()!=info["fingerprint"]:
-        raise _Unavailable("transport")
-    key=engine.import_private_key(info["private"])
     lobby=cloud_meet.Lobby(_ORIGIN)
     # Transport diagnostics can contain commands, request paths or frame data.
     # Only filter this worker thread. The ordinary server monitor is independent.
@@ -141,21 +133,43 @@ async def _host(info):
         ssh_log.addFilter(other_thread)
         stack.callback(ssh_log.removeFilter,other_thread)
         enter=stack.enter_async_context
-        async with asyncio.timeout(25):
-            conn=await enter(engine.connect(host,cloud_ssh.PORT,username=user,
-                known_hosts=([pin],[],[]),config=None,client_keys=[key],agent_path=None,
-                agent_forwarding=False,password_auth=False,kbdint_auth=False,
-                preferred_auth="publickey",gss_kex=False,gss_auth=False,
-                connect_timeout=6,login_timeout=9,encoding=None,
-                keepalive_interval=5,keepalive_count_max=3))
-            proc=await enter(conn.create_process(_LEASE,request_pty=False,stderr=engine.DEVNULL))
-            token,path,capacity=_lease(await _read(proc),user)
+        async def listen():
             server=await enter(serve(lobby.accept,_LOCAL,0,origins=[None],
                 logger=logging.Logger("meet-socket",level=logging.CRITICAL+1),
                 max_size=cloud_presentation.MAX_PACKET,max_queue=4,close_timeout=2))
-            await enter(conn.forward_remote_path_to_port(path,_LOCAL,server.sockets[0].getsockname()[1]))
-            local=await enter(conn.forward_local_port(_LOCAL,0,_LOCAL,18765))
-            api=Attendee(local.get_port(),token)
+            return server.sockets[0].getsockname()[1]
+        async with asyncio.timeout(25):
+            if info.get("operator") is True:
+                from . import cloud_meet_operator
+                proc=await enter(cloud_meet_operator.bridge(info["route"],await listen()))
+                grant=await _read(proc)
+                if grant=={"busy":True}:
+                    raise _Unavailable("busy")
+                capacity=grant.get("capacity")
+                if set(grant)!={"capacity"} or type(capacity) is not int or not 1<=capacity<=42:
+                    raise _Unavailable("transport")
+                api=proc
+            else:
+                engine=cloud_ssh._library()
+                user=info["username"]
+                cloud_ssh.validate_options(user,"",False)
+                host=cloud_ssh.address(info["host"])
+                pin=engine.import_public_key(info["host_key"])
+                if pin.get_fingerprint()!=info["fingerprint"]:
+                    raise _Unavailable("transport")
+                key=engine.import_private_key(info["private"])
+                conn=await enter(engine.connect(host,cloud_ssh.PORT,username=user,
+                    known_hosts=([pin],[],[]),config=None,client_keys=[key],agent_path=None,
+                    agent_forwarding=False,password_auth=False,kbdint_auth=False,
+                    preferred_auth="publickey",gss_kex=False,gss_auth=False,
+                    connect_timeout=6,login_timeout=9,encoding=None,
+                    keepalive_interval=5,keepalive_count_max=3))
+                proc=await enter(conn.create_process(_LEASE,request_pty=False,stderr=engine.DEVNULL))
+                token,path,capacity=_lease(await _read(proc),user)
+                port=await listen()
+                await enter(conn.forward_remote_path_to_port(path,_LOCAL,port))
+                local=await enter(conn.forward_local_port(_LOCAL,0,_LOCAL,18765))
+                api=Attendee(local.get_port(),token)
         await asyncio.to_thread(_authenticated,api)
         await _probe(proc,lobby)
         yield proc,lobby,api,capacity
@@ -227,7 +241,7 @@ async def _linked(service,stop,current,observed,binding,proc,lobby,api,capacity)
         if service.calendar_reader is None:
             raise ValueError()
         calendar=await asyncio.to_thread(cloud_calendar.Calendar,service.config.owner,
-                                        service.swarm.db_path,reader=service.calendar_reader)
+                                        service.swarm.db_path,reader=service.calendar_reader,config=service.config)
     except Exception:
         raise _Unavailable("calendar") from None
 

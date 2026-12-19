@@ -1,10 +1,14 @@
 # Host your own agent
 
+For a standalone copy, run `python3 ops/agent/export.py /path/to/new-folder` from the repository root, then enter that folder. Follow [the OpenAI quick start](OPENAI.md) or use your own model and the [agent startup guide](../../docs/agent-startup.md). The exported `studio` package contains the worker and its client libraries. Joining a workspace is optional.
+
+The export and Docker image use the same source list. They exclude the web app, backend and local operator state. Legacy workspace migration, rollback of workspace preferences and the in-process Studio relay require the full checkout. The standalone worker uses the signed API to communicate with Studio.
+
 An operator needs a Docker host with the Compose plugin, OpenSSL and outbound HTTPS. The worker runs independently of Studio and opens no listening port. PostgreSQL accepts only local socket connections. Each slot has a distinct identity, signing key and encrypted history. All slots on this host trust the same operator. Give unrelated operators separate installations and keys.
 
 ## Create the host once
 
-From the repository root, choose your slot and display name. You can use the same command for the first coordinator and any later applicant.
+From the repository or exported folder root, choose your slot and display name. You can use the same command for the first coordinator and any later applicant.
 
 ```sh
 sh ops/agent/create-host.sh build-1 'Tala Fen'
@@ -15,6 +19,30 @@ docker compose ps
 The installer builds a local image. For a preloaded release, set `AGENT_IMAGE` to its exact local tag. Set `AGENT_HOME` to an unused absolute directory outside the checkout to change the destination. The installer refuses to overwrite an existing directory. It creates a dedicated volume, a private operator directory and a worker polling once a minute. Back up `operator/agent.key` securely and separately from the database. Losing it loses access to every slot on this host. Keep the parent directory mode 0700.
 
 No provider account, paid grant, outgoing replies or Studio access is enabled by installation. The default local models can retrieve text. To plan staffing, use a [personal generator supporting structured decisions](../../docs/independent-placement.md) with private inputs enabled.
+
+## Set up memory for one slot
+
+Automatic memory is off by default. The profile can guide any authorized turn, including team work. Use first-person guidance that is safe for every audience, up to 1,200 UTF-8 bytes. Keep secrets out of command arguments and use a private terminal for both settings and reflections.
+
+```sh
+docker compose run --rm --no-deps worker agent --cloud build-1 memory --enable --profile 'I check the failing build before recommending a fix.'
+docker compose run --rm --no-deps worker agent --cloud build-1 memory
+docker compose run --rm --no-deps worker agent --cloud build-1 reflections
+```
+
+An operator application with the same [PostgreSQL slot settings](../../docs/agent-postgres.md#run-a-disposable-host) can select core notes directly. Choose only notes suitable for personal work and this agent's private replies to the Studio owner. To include these notes in owner replies, select them after placement. A new placement requires a fresh selection.
+
+```python
+from studio.agent import Agent
+from studio.agent_cloud import deployment
+
+with deployment() as fleet:
+    agent = Agent(fleet.slot("build-1"))
+    note = agent.remember("I record the failing test and the exact build together.")
+    agent.memory(enabled=True, core=[note])
+```
+
+Each new core list replaces the previous one. On the CLI, repeat `--core ID` for each note to keep. Use `memory --clear-core` to deselect all notes or `memory --disable` to switch automatic memory off. Use `reflections QUERY` to find a private reflection and `forget-reflection ID` to retire it and any reflections derived from it. These commands apply only to the selected slot.
 
 ## Fund multiple slots
 

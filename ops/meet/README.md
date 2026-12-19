@@ -2,7 +2,7 @@
 
 Studio's existing worker reads the owner's Calendar and opens each paid GPT Live session. This host runs the named Attendee participants. It handles meeting links, names, audio, captions and presentations. Use a trusted operator and a dedicated Attendee project. The browser containers have network access to reach Meet. Keep all other server workloads and accounts out of their mounts.
 
-The host needs an x86-64 Linux server with Docker Compose, Bash, Python 3, OpenSSL and SSH forwarding for TCP and Unix sockets. The paired non-root account must have UID 1000, a home directory under `/home` and permission to run Docker. Two browser workers have separate audio devices and a 1,728 MiB memory limit each. Leave room for the OS, support containers and existing workloads. The API only publishes on loopback. No public callback or DNS record is needed.
+The host needs an x86-64 Linux server with Docker Compose, Bash, Python 3 and OpenSSL. A regular paired server needs SSH forwarding for TCP and Unix sockets. For an operator's restricted key use the forced command below. The paired non-root account must have UID 1000, a home directory under `/home` and permission to run Docker. Two browser workers have separate audio devices and a 1,728 MiB memory limit each. Leave room for the OS, support containers and existing workloads. The API only publishes on loopback. No public callback or DNS record is needed.
 
 ## Install
 
@@ -16,6 +16,12 @@ The host needs an x86-64 Linux server with Docker Compose, Bash, Python 3, OpenS
 3. Copy the tracked host files to `$HOME/.local/share/syscoin-studio-meet` under the paired account. Set the directory mode to 0700. In that directory run `sh provision.sh`. It creates local service credentials, a private TLS certificate and one API project. It retains the database on subsequent runs. Keep the private files and PostgreSQL volume together when backing up. Never run `lease.py` in an interactive shell or capture its output. Only the authenticated worker should receive that channel.
 4. Check `docker compose ps` for six running services. Verify both browser workers answer `docker compose exec -T first celery -A attendee inspect ping`. Leave the existing Studio vault, database and Google identity on the operator's system.
 5. Configure read-only [Calendar checks](../../docs/cloud-worker.md), enroll the same account under Resources, then use **Settings → Agent hosting**. Select the prepared server and confirm **Connect Meet** with a fresh owner sign-in only after securing permission for meeting audio, presentations and transcripts. Keep the standalone watcher off when using the paired service.
+
+## Operator's restricted key
+
+For [operator Live](../../docs/agent-voice.md) on the same host, copy `command.py` beside `lease.py` in the private directory. Adding that file to a prepared host requires no restart or provisioning run. Keep the account's dedicated public key restricted with `restrict` and the [fixed command router](../agent/live.sh). Do not grant a shell, PTY or SSH forwarding. The router accepts the exact command `studio-meet` for this path. The worker pins the operator connection and checks the owner's Meet approval before attaching.
+
+The command acquires the same exclusive lease as a regular paired worker. A busy lease gives no access. Only while the lease is held can it relay the private audio and presentation socket and make the required participant calls on loopback. The Attendee token stays on the host. Do not run the command by hand or log its binary input or output.
 
 ## Verify and operate
 

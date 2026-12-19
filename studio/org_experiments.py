@@ -529,7 +529,9 @@ def _shared_turn(context):
 
 
 def _objective(who,context,basis=None):
-    goal,measure=_GOALS[who["sector"]]
+    goal,measure=_GOALS.get(who["sector"], (
+        "Choose a measurable improvement toward the current objective.",
+        "Compare independently checked outcomes on similar cases."))
     objective=f'{who["role"]} · {who["region"]}. {goal}'
     next_action="Choose a concrete problem in your work. Wait for comparable evidence if needed."
     if basis:

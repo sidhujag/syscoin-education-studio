@@ -61,8 +61,20 @@ async function sample(entry){
 }
 
 export function mediaDraft({api,hint,locked,changed,model}) {
-  let entries=[];
-  const input=$("files"),strip=$("attachments");
+  let entries=[],mode="hosted",revision=0;
+  const input=$("files"),strip=$("attachments"),attach=$("attach");
+  const types=input.accept,title=attach.title,label=attach.ariaLabel;
+  const available=()=>mode!=="none";
+  function setMode(next){
+    if(mode===next)return;
+    mode=next;revision++;
+    const limited=mode!=="hosted";
+    input.accept=limited?types.split(",").filter(t=>!t.startsWith("audio/")).join(","):types;
+    input.disabled=!available();
+    attach.title=limited?"Add photos or videos · Previews only":title;
+    attach.ariaLabel=limited?"Attach photos or videos for preview":label;
+    if(entries.length)draw();
+  }
   function draw(){
     strip.replaceChildren();strip.hidden=!entries.length;
     changed?.();
@@ -79,6 +91,12 @@ export function mediaDraft({api,hint,locked,changed,model}) {
       strip.append(frame);
     }
     if(!entries.length)return;
+    if(mode!=="hosted"){
+      strip.append(node("small","",available()?
+        "This agent can receive image previews and silent video stills only. Originals stay in Studio.":
+        "Previews unavailable. Remove the attachments to send text."));
+      return;
+    }
     const entry=entries[0],recording=entries.some(e=>!e.mime.startsWith("image/"));
     if(!recording){strip.append(node("small","","Members get image previews."));return;}
     if(entries.length!==1||entry.file.size>8*1024*1024||!/^gpt-6\.3-astra(?:-\d{4}-\d{2}-\d{2})?$/.test(model?.()||"")){
@@ -115,9 +133,11 @@ export function mediaDraft({api,hint,locked,changed,model}) {
     entries=entries.filter(f=>!files.includes(f));draw();
   }
   function add(list){
-    if(locked())return;
+    if(locked()||!available())return;
     const files=Array.from(list);
-    if(files.some(f=>!formats.has(normalize(f.type))||!f.size))return hint("Choose a photo, MP4, MOV, WebM, WAV, MP3, M4A or Ogg.");
+    if(files.some(f=>!formats.has(normalize(f.type))||!f.size||mode==="previews"&&f.type.startsWith("audio/")))
+      return hint(mode==="previews"?"Choose a photo or video. This agent receives visual previews only.":
+        "Choose a photo, MP4, MOV, WebM, WAV, MP3, M4A or Ogg.");
     if(entries.length+files.length>4||[...entries.map(f=>f.file),...files].reduce((n,f)=>n+f.size,0)>maxBytes)
       return hint("Use up to four attachments, 24 MiB total.");
     hint("");
@@ -138,7 +158,7 @@ export function mediaDraft({api,hint,locked,changed,model}) {
     }
     draw();$("draft").focus();
   }
-  $("attach").onclick=()=>input.click();
+  attach.onclick=()=>{if(!locked()&&available())input.click();};
   input.onchange=()=>{add(input.files);input.value="";};
   $("draft").onpaste=e=>{
     if(e.clipboardData?.files.length){e.preventDefault();add(e.clipboardData.files);}
@@ -148,6 +168,7 @@ export function mediaDraft({api,hint,locked,changed,model}) {
     if(e.dataTransfer?.files.length){e.preventDefault();if(!$("send").hidden)add(e.dataTransfer.files);}
   };
   async function upload(files,valid){
+    const current=revision;
     const total=files.reduce((n,x)=>n+x.file.size,0);
     let done=0;
     for(const f of files){
@@ -155,13 +176,13 @@ export function mediaDraft({api,hint,locked,changed,model}) {
       if(preview==null)throw Error("Choose a supported photo or recording.");
       for(;f.next*chunk<f.file.size;f.next++){
         const offset=f.next*chunk,data=await encode(f.file.slice(offset,offset+chunk));
-        if(!valid()||!entries.includes(f))return false;
+        if(!valid()||!available()||revision!==current||!entries.includes(f))return false;
         hint("Uploading · "+Math.floor(100*(done+offset)/total)+"%");
         await api("upload",{id:f.id,part:f.next,data,...(f.next?{}:{preview,mime:f.mime,size:f.file.size})});
       }
       done+=f.file.size;
     }
-    return valid()&&files.every(f=>entries.includes(f));
+    return valid()&&available()&&revision===current&&files.every(f=>entries.includes(f));
   }
   function resetAnalysis(){
     if(!entries.some(f=>f.analyze))return false;
@@ -169,7 +190,7 @@ export function mediaDraft({api,hint,locked,changed,model}) {
     draw();
     return true;
   }
-  return {list:()=>entries.slice(),reset:()=>discard(entries),upload,discard,resetAnalysis};
+  return {list:()=>entries.slice(),reset:()=>discard(entries),upload,discard,resetAnalysis,setMode,available};
 }
 
 function evidence(rows,name){

@@ -1710,8 +1710,8 @@ def _finish(db, key, now, context, result, usage, observation, spec, trace=(), i
             reply=org_replies.reply_target(context,mail)
             text=org_attendance.private_answer(db,actor,now,context,result,mail,attendance)
             reply=mail.get("attendance_for") or reply
-            from . import agent_relay
-            reply,destination=agent_relay.hosted_target(db,now,actor,recipient,mail,reply,attachment,context)
+            from . import org_agent_relay
+            reply,destination=org_agent_relay.hosted_target(db,now,actor,recipient,mail,reply,attachment,context)
             org_replies.answering_check(db,actor,recipient,mail,reply)
             jobs=org_review_links.dependencies(db,context,mail,reply=reply,prior=True,attachment=attachment)
         except ValueError as error:
@@ -1745,7 +1745,7 @@ def _finish(db, key, now, context, result, usage, observation, spec, trace=(), i
         org_review_links.bind(db,sent,jobs)
         org_inboxes.record_support(db,context,recipient,sent)
         if destination:
-            agent_relay.from_hosted(db,now,destination,sent,actor,recipient,reply,context,mail)
+            org_agent_relay.from_hosted(db,now,destination,sent,actor,recipient,reply,context,mail)
         else:
             org_replies.handoff(db,now,sent,actor,recipient,reply,context,mail)
     if failures:

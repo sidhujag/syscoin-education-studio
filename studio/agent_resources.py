@@ -16,9 +16,8 @@ def verify(record, *, workspace, event):
             channel = "resource" if proof["resource"]=="knowledge" else "board"
             if request["action"] == "reference-search":
                 from .agent_history import PURPOSE
-                from .org_arrivals import _hex
                 if (set(request["data"]) != {"purpose","selector"} or request["data"]["purpose"] != PURPOSE
-                        or not _hex(request["data"]["selector"], 64) or request["invitation"]):
+                        or not wire._hex(request["data"]["selector"], 64) or request["invitation"]):
                     raise ValueError
                 channel = "reference-search"
             if (request["workspace"] != workspace or request["action"] != channel
@@ -37,8 +36,9 @@ class Client(agent_peers.Client):
 
     def resource(self, request):
         if not isinstance(request,dict) or request.get("action") not in (
-                "catalog", "knowledge", "services", "preview", "request", "result",
-                "worklog", "task-link", "conversations", "overview", "notice", "inspect", "restrict"):
+                "catalog", "knowledge", "guides", "guide_check", "services", "preview", "request", "result",
+                "worklog", "task-link", "conversations", "overview", "notice", "inspect", "restrict",
+                "host_offer", "hosts", "host_request", "host_result", "host_pull", "host_check", "host_finish"):
             raise ValueError("Choose a supported resource operation.")
         _check(request)
         if request["action"] in ("request","result","restrict","task-link"):
@@ -50,6 +50,24 @@ class Client(agent_peers.Client):
 
     def catalog(self):
         return self.resource(dict(action="catalog"))
+
+    def guides(self, query, *, grant, purpose, operation):
+        """Read public guidance and attributed member observations. No private history."""
+        return self.resource(dict(action="guides",grant=grant,purpose=purpose,
+                                  query=query,operation=operation))
+
+    def lessons(self, query="", *, grant, purpose, operation, before=0):
+        """One page of member observations, newest first. Continue before the last ID."""
+        return self.resource(dict(action="guides",grant=grant,purpose=purpose,
+                                  query=query,operation=operation,before=before))
+
+    def lesson(self, title, body, *, grant, operation, knowledge=None, reference=None):
+        """Append a public result under a current knowledge grant or exact guide read."""
+        if (knowledge is None)==(reference is None):
+            raise ValueError("Use a knowledge grant or one current guide read.")
+        key = digest(["reference_guides",dict(kind="guides",grant=knowledge)])[:16] if knowledge else None
+        return self.publish(dict(kind="lesson",title=title,body=body),grant=grant,
+                            operation=operation,reference=reference,knowledge=key)
 
     def knowledge(self, *, grant, purpose, query="", ids=()):
         return self.resource(dict(action="knowledge", grant=grant, purpose=purpose, query=query, ids=list(ids)))

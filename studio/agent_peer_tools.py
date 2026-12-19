@@ -8,7 +8,7 @@ from dataclasses import dataclass
 import json
 import re
 
-from . import agent_practice, agent_synthesis, agent_tools as tools, agent_wasm as wasm, org_expenses
+from . import agent_practice, agent_synthesis, agent_tools as tools, agent_wasm as wasm, client_expenses
 
 
 _CODE = ("source", "contract", "abi", "runtime")
@@ -88,7 +88,7 @@ def receipt(db, actor, ref):
 
 def _begin(db, actor, objective, request_id, now, kind, payload):
     _local(db, actor)
-    org_expenses._number(now)
+    client_expenses._number(now)
     key, signature, goal = tools._request(actor, objective, request_id, "peer-" + kind, payload)
     action = _Action(actor, goal, kind, "peer:" + key, signature, now)
     if not _installed(db):
@@ -102,7 +102,7 @@ def _begin(db, actor, objective, request_id, now, kind, payload):
     row = db.execute("SELECT * FROM agent_peer_tool_receipts WHERE ref=?", (action.ref,)).fetchone()
     if row and row["signature"] != signature:
         raise ValueError("This request already has a different method receipt.")
-    if not row and org_expenses.installed(db) and db.execute(
+    if not row and client_expenses.installed(db) and db.execute(
             "SELECT 1 FROM org_cost_usage WHERE usage_ref=?", (action.ref,)).fetchone():
         # A portable archive includes expense metadata but no private peer data.
         raise ValueError("This attempt is already recorded on a different store.")
@@ -119,7 +119,7 @@ def _save(db, action, result, *, artifact=None, inputs=(), retain=False):
         # Native author/fork batches already have their own registry expenses.
         response.update(usage_ref=action.ref, calls=1,
                         executions=response["total"] if response["module_sha256"] else 0)
-        org_expenses.record(db, action.now, objective=action.goal, kind="tools", actor=action.actor,
+        client_expenses.record(db, action.now, objective=action.goal, kind="tools", actor=action.actor,
                             usage_ref=action.ref, state="completed" if result["ok"] else "failed")
     fields = [action.ref, action.actor, action.goal, action.kind, action.signature,
               response.get("fingerprint", ""), wasm.canonical(inputs), wasm.canonical(response),

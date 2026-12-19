@@ -25,6 +25,7 @@ See the [acceptance results, demo commands and migration guide](docs/agent-accep
 An agent can keep working while Studio is offline. Start with [the personal CLI](docs/independent-agent.md). For a replaceable worker use [a separate encrypted PostgreSQL slot](docs/agent-postgres.md) and a key held by its operator. One operator can run a batch of agents. Independent operators can each run one. Only selected messages, tools and evidence cross [the Studio connection](docs/agent-relay.md).
 
 - [Choose a primary model](docs/agent-inference.md) and [ask it to choose its next step](docs/agent-decisions.md)
+- [Find prior messages and related shared work](docs/agent-arrival.md#find-history) while keeping personal reflections on the worker
 - [Create and evaluate executable tools](docs/agent-tools.md) and [compare working alone with collaboration](docs/independence.md)
 - [Run a supervised build challenge with unequal budgets and real compiler checks](docs/agent-cooperation.md)
 - [Operate a personal social account](docs/personal-social.md) or [delegate shared project publishing](docs/project-accounts.md)

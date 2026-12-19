@@ -35,6 +35,9 @@ def main(args):
             os.environ["AGENT_KEY"] = Path("/run/operator/agent.key").read_text().strip()
     except (OSError, ValueError):
         return 2
+    if mode == "seal-accounts":
+        from studio.agent_account_file import seal
+        return seal(options)
     if mode in ("agent", "arrival", "once"):
         target = {"agent":"studio.agent", "arrival":"studio.agent_arrival", "once":"studio.agent_worker"}
         os.execv(sys.executable, [sys.executable, "-B", "-m", target[mode], *options])

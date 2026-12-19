@@ -104,7 +104,7 @@ def tools(db, scope, signed, purpose, result):
                    f"Fetched method #{row['id']} · {row['fingerprint'][:16]}",result,row["id"])
 
 
-def _knowledge(db, scope, signed, data):
+def _knowledge(db, scope, signed, data, *, vector=None):
     if set(data)!={"action","grant","purpose","query","ids"}:
         raise ValueError("Supply a search and the intended use.")
     permit=_token(db,scope,"knowledge")
@@ -116,7 +116,8 @@ def _knowledge(db, scope, signed, data):
     if not isinstance(ids,list) or len(ids)>10:
         raise ValueError("Use up to ten shared references.")
     results=org_knowledge.search(db,query,only_scope="shared",member_id=scope.actor,
-                                 sector=store.member(db,scope.actor)["sector"],ids=ids or None,limit=10)
+                                 sector=store.member(db,scope.actor)["sector"],ids=ids or None,limit=10,
+                                 vector=None if ids else vector)
     notes=[{k:n[k] for k in ("id","kind","title","body","source","created_at")} for n in results]
     summary = ", ".join(f"#{n['id']}" for n in notes)
     event = _record(db,scope,"knowledge",signed,purpose,
@@ -236,7 +237,7 @@ def restrict(db, actor, now, id, operation, reason, *, restore=False):
     return dict(id=receipt,action=action,event=id)
 
 
-def exchange(db, now, row, data, state, *, signed, deployment):
+def exchange(db, now, row, data, state, *, signed, deployment, vector=None):
     """One signed request, authenticated by org_arrivals in this transaction."""
     actor=row["member"]
     if state!="placed" or row["sponsor"] or not signed or signed.get("data")!=data:
@@ -251,7 +252,7 @@ def exchange(db, now, row, data, state, *, signed, deployment):
         rights={r:key for r in _RESOURCES if (key:=_token(db,scope,r))}
         return dict(grant=scope.grant,goal=scope.goal,direction=scope.direction,resources=rights)
     if action=="knowledge":
-        return _knowledge(db,scope,signed,data)
+        return _knowledge(db,scope,signed,data,vector=vector)
     if action in ("services","preview","request","result"):
         from . import org_peer_services
         if action=="request":

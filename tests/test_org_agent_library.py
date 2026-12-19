@@ -1,0 +1,382 @@
+"""Shared reference lookup on disposable signed placements. No external providers."""
+import sqlite3
+from unittest import TestCase
+from unittest.mock import patch
+
+from studio import agent_arrival, agent_history, agent_wasm, org_agent_library as library, org_knowledge as knowledge
+from studio import org_peer_resources as resources, org_peers, org_primary, org_semantic, org_shared_work
+from studio import org_store as store
+from studio.agent_store import digest, encode
+from tests import test_arrival_context as context, test_arrival_mail as legacy, test_peer_records as peers
+from tests.test_agent_tools import copy_tool
+from tests.test_org_semantic import Vectors
+from tests.test_peer_records import evidence, need, recipe
+
+
+DOCS = "https://docs.example.org/guide/build#compiler"
+
+
+def method(target, **kw):
+    artifact = copy_tool()
+    artifact.pop("tests")
+    artifact.update(abi=agent_wasm.ABI, runtime="wasmtime==" + agent_wasm.ENGINE)
+    if "replaces" in kw:
+        artifact["source"] += "\n"
+    item = dict(recipe(target), title="Compiler parser", format="tool", artifact=artifact)
+    return dict(item, **kw)
+
+
+class Library(TestCase):
+    def setUp(self):
+        f = self.f = context.Context()
+        self.addCleanup(f.doCleanups)
+        f.setUp()
+        self.p, self.t, self.actor = f.p, f.t, f.b
+        self.p.service.swarm.org_index = org_semantic.Index(Vectors())
+        self.ada = f.ada.sync()["actor"]
+        self.enterContext(patch.object(agent_wasm, "run", side_effect=AssertionError("No tool execution")))
+        self.enterContext(patch.object(org_peers.Board, "fetch", side_effect=AssertionError("No artifact")))
+
+    def note(self, db, body, **kw):
+        fields = dict(sector="engineering", kind="note", title="Compiler", source=DOCS, shared=True)
+        return knowledge.remember(db, now=self.p.now, body=body, **dict(fields, **kw))
+
+    def tool(self, *, target=None, author=None, **kw):
+        return self.t.post(author or self.f.ada, method(target or self.t.key, **kw))
+
+    def page(self, query="Compiler", *, actor=None, **options):
+        def authorize(action, table, *args):
+            if action == sqlite3.SQLITE_READ and table == "org_peer_artifacts":
+                return sqlite3.SQLITE_DENY
+            return sqlite3.SQLITE_OK
+        with store.database(self.p.path) as db:
+            db.execute("PRAGMA query_only=ON")
+            db.set_authorizer(authorize)
+            return library.page(db, self.p.now, actor or self.actor, query, **options)
+
+    def binding(self):
+        with store.database(self.p.path) as db:
+            return library.binding(db, self.p.now, self.actor)
+
+    def signed(self, event=1):
+        selector = digest([event, "Owner question about the compiler"])
+        data = dict(purpose=library.PURPOSE, selector=selector)
+        return agent_arrival._request(self.f.bob.agent, "reference-search", data, "")
+
+    def record(self, page, signed):
+        with self.p.db() as db:
+            return library.record(db, self.p.now, self.actor, signed, page, purpose=library.PURPOSE)
+
+    def test_shared_only_complete_notes_public_links_and_withdrawal(self):
+        with self.p.db() as db:
+            first = self.note(db, f"Use {DOCS} for the release packages.")
+            second = self.note(db, "Read https://docs.example.org/abc?code=hidden instead.",
+                               source="https://intranet.local/build")
+            self.note(db, "Actor only", member_id=self.actor, shared=False)
+            self.note(db, "Other person", member_id=self.f.d, shared=False)
+            self.note(db, "Team", group_id=self.ada, shared=False)
+            self.note(db, "Sector", shared=False)
+            self.note(db, "Confidential release.")
+            self.note(db, "See Build", source="ops@example.org")
+            self.note(db, "Contact details", title="Private compiler")
+            self.note(db, "Use Work #18.")
+        page = self.page()
+        redacted, public = page["notes"]
+        self.assertEqual([redacted["id"], public["id"]], [second, first])
+        self.assertEqual(public["source"], DOCS)
+        self.assertIn(DOCS, public["body"])
+        self.assertEqual(public["created_at"], self.p.now)
+        self.assertNotIn("hidden", encode(page))
+        self.assertNotIn("intranet", encode(page))
+        self.assertFalse(page["truncated"])
+        self.assertEqual(self.page(actor=self.f.d), page)
+        with self.p.db() as db:
+            knowledge.withdraw(db, first, now=self.p.now)
+            new = knowledge.supersede(db, second, title="Compiler", body="Version 13.", source=DOCS,
+                                      now=self.p.now)
+        self.assertEqual([n["id"] for n in self.page()["notes"]], [new])
+
+    def test_only_live_studio_methods_with_current_evidence_no_artifacts(self):
+        ref = self.tool()
+        self.tool(target=self.t.post(self.f.ada, need(audience="team")), title="Team compiler")
+        shared = self.t.post(self.f.ada, dict(recipe(self.t.key), title="Compiler recipe"))
+        self.assertEqual([n["id"] for n in self.page()["contributions"]], [shared])
+        row, = self.page()["tools"]
+        self.assertEqual((row["id"], row["actor"], row["created"]), (ref, self.ada, self.p.now))
+        self.assertNotIn("memory.copy", encode(row))
+        self.assertFalse(row["recommended"])
+        check = evidence(ref, "pass", "one")
+        self.t.post(self.f.bob, check)
+        self.t.post(self.f.bob, evidence(ref, "used", "two", validation=check["receipt"]))
+        updated = self.page()
+        row, = updated["tools"]
+        self.assertEqual((row["local_checks"], row["local_uses"], row["checks"], row["uses"]), (1,1,0,0))
+        self.assertTrue(row["recommended"])
+        self.assertEqual(self.page(actor=self.f.d), updated)
+        self.t.post(self.f.bob, evidence(ref, "fail", "three"))
+        rejected, = self.page()["tools"]
+        self.assertTrue(rejected["contested"])
+        self.assertFalse(rejected["recommended"])
+        self.f.ada.withdraw(ref, grant=self.f.ada.sync()["grant"], operation="remove")
+        self.assertEqual(self.page()["tools"], [])
+
+    def test_hybrid_and_keyword_ranking_preserve_eligibility_and_revocation(self):
+        with self.p.db() as db:
+            lexical = self.note(db, "Ordinary result")
+            semantic = self.note(db, "stronghit", title="Other term", source="Release log")
+            both = self.note(db, "stronghit")
+            self.note(db, "stronghit", member_id=self.actor, shared=False)
+            self.note(db, "stronghit", group_id=self.ada, shared=False)
+            self.note(db, "stronghit", shared=False)
+            self.note(db, "stronghit confidential")
+        index = org_semantic.Index(Vectors())
+        index.update(self.p.path, limit=500)
+        vector = index.query("Compiler")
+        self.assertEqual([r["id"] for r in self.page()["notes"]], [both, lexical])
+        page = self.page(vector=vector)
+        self.assertEqual([r["id"] for r in page["notes"]], [both, semantic, lexical])
+        self.assertEqual(self.page(vector=("no-vectors", vector[1])), self.page())
+        event = self.record(page, self.signed())["knowledge"]
+        self.f.ada.restrict(event, operation="block", reason="Check missing release facts")
+        with patch.object(knowledge, "search", side_effect=AssertionError("No access")):
+            self.assertEqual(self.page()["notes"], [])
+            self.assertEqual(self.page(vector=vector)["notes"], [])
+
+    def test_stable_across_reads_separate_signed_inspection_and_grants(self):
+        ref = self.tool()
+        with self.p.db() as db:
+            self.note(db, "Compiler version 22")
+        page, binding, signed = self.page(), self.binding(), self.signed()
+        events = self.record(page, signed)
+        self.p.now += 25
+        store.init(self.p.path, self.p.now)
+        self.assertEqual(self.page(), page)
+        self.assertEqual(self.binding(), binding)
+        self.assertEqual(self.record(page, self.signed()), events)
+        self.assertEqual(len(self.f.ada.overview()["events"]), 2)
+        with self.p.db() as db:
+            for resource, key in (("knowledge", "notes"), ("tools", "tools")):
+                item = resources.inspect(db, self.p.now, self.ada, events[resource])
+                self.assertEqual(item["request"], signed)
+                result = page[key] if key == "tools" else dict(notes=page[key], contributions=page["contributions"])
+                self.assertEqual(item["result_digest"], digest(result))
+                self.assertNotIn("Compiler version 22", encode(item))
+                self.assertNotIn("Owner question", encode(item))
+                self.assertRaises(store.Conflict, resources.inspect, db, self.p.now, self.f.d, events[resource])
+        self.f.ada.restrict(events["tools"], operation="block", reason="Check parser")
+        self.assertNotEqual(self.binding(), binding)
+        self.assertRaises(store.Conflict, self.record, page, self.signed())
+        restricted = self.page()
+        self.assertEqual(restricted, dict(page, tools=[]))
+        self.assertEqual(self.page(actor=self.f.d)["tools"][0]["id"], ref)
+        with self.p.db() as db:
+            resources.restrict(db, None, self.p.now, events["tools"], "restore", "Verified.", restore=True)
+        self.assertEqual(self.page(), page)
+        self.assertNotEqual(self.binding(), binding)
+        fresh = self.record(page, self.signed())
+        self.assertEqual(fresh["knowledge"], events["knowledge"])
+        self.assertGreater(fresh["tools"], events["tools"])
+
+    def test_shared_contributions_have_knowledge_access_and_independent_withdrawal(self):
+        method = self.tool()
+        private_root = self.t.post(self.f.ada, need(audience="team"))
+        public = dict(recipe(self.t.key), title="Compiler notes", format="note")
+        first = self.t.post(self.f.ada, public)
+        self.t.post(self.f.ada, dict(public, target=private_root))
+        self.t.post(self.f.ada, dict(public, body="Confidential implementation."))
+        second = self.t.post(self.f.ada, dict(public, replaces=first, body="Use the latest release."))
+        original, = self.page()["contributions"]
+        self.assertEqual((original["id"], original["actor"], original["version"]), (second, self.ada, 2))
+        check = evidence(second, "pass", "first")
+        self.t.post(self.f.dan, check)
+        used = self.t.post(self.f.dan, evidence(second, "used", "second", validation=check["receipt"]))
+        self.assertTrue(self.page()["contributions"][0]["recommended"])
+        self.f.dan.withdraw(used, grant=self.f.dan.sync()["grant"], operation="retract")
+        self.assertFalse(self.page()["contributions"][0]["recommended"])
+        events = self.record(self.page(), self.signed())
+        self.f.ada.restrict(events["knowledge"], operation="restrict-notes", reason="Review")
+        self.assertEqual(self.page()["contributions"], [])
+        self.assertEqual(self.page()["tools"][0]["id"], method)
+        self.assertEqual(self.page(actor=self.f.d)["contributions"][0]["id"], second)
+        self.f.ada.restrict(events["tools"], operation="restrict-tools", reason="Review")
+        with patch.object(org_peers, "Board", side_effect=AssertionError("No board access")):
+            page = self.page()
+        self.assertEqual(page, dict(notes=[], tools=[], contributions=[], truncated=False))
+        self.assertEqual(self.record(page, self.signed()), {})
+        self.f.ada.withdraw(second, grant=self.f.ada.sync()["grant"], operation="remove")
+        self.assertEqual(self.page(actor=self.f.d)["contributions"], [])
+
+    def test_mail_delivery_wrong_actor_or_query_cannot_enter_inspection(self):
+        page, signed = self.page(), self.signed()
+        for bad in (dict(signed, action="deliver"), dict(signed, answer="No."),
+                    dict(signed, data=dict(signed["data"], query="Owner text.")),
+                    dict(signed, data=dict(signed["data"], selector="Owner text.")),
+                    dict(signed, data=dict(signed["data"], purpose="Owner answer.")),
+                    agent_arrival._request(self.f.dan.agent, "reference-search", signed["data"], "")):
+            self.assertRaises(ValueError, self.record, page, bad)
+        self.assertEqual(self.f.ada.overview()["events"], [])
+
+    def test_signed_question_recheck_and_delivery_leave_only_verifiable_selector_receipts(self):
+        f = self.f
+        with self.p.db() as db:
+            self.note(db, "Release details")
+        self.tool()
+        source = f.ask(f.bob, "Which release supports the Cedar demonstration?")
+        lookup = agent_history.selector("Compiler")
+        page, reply = f.read(f.bob, source, lookup)
+        self.assertEqual(page["library"], self.page())
+        self.p.now += 8
+        self.assertEqual(f.read(f.bob, source, lookup), (page, reply))
+        self.assertEqual(f.call(f.bob, "deliver", reply)["state"], "delivered")
+        events = f.ada.overview()["events"]
+        self.assertCountEqual([e["resource"] for e in events], ["tools", "knowledge"])
+        for event in events:
+            item = f.ada.inspect(event["id"])
+            request = item["request"]
+            self.assertEqual(request["action"], "reference-search")
+            self.assertEqual(request["data"], dict(purpose=agent_history.PURPOSE,
+                                                    selector=digest(dict(source, lookup=lookup))))
+            for text in ("Compiler", "Cedar", "Release details", reply["body"]):
+                self.assertNotIn(text, encode(item))
+
+    def test_old_offer_cannot_return_after_a_block_and_restore(self):
+        f = self.f
+        self.tool()
+        source = f.ask(f.bob)
+        lookup = agent_history.selector("Compiler")
+        original, reply = f.read(f.bob, source, lookup)
+        event = next(e["id"] for e in f.ada.overview()["events"] if e["resource"] == "tools")
+        f.ada.restrict(event, operation="block", reason="Check the method")
+        self.assertRaises(ValueError, f.call, f.bob, "deliver", reply)
+        with self.p.db() as db:
+            resources.restrict(db, None, self.p.now, event, "restore", "Checked.", restore=True)
+        self.assertRaises(ValueError, f.call, f.bob, "deliver", reply)
+        fresh, current = f.read(f.bob, source, lookup)
+        self.assertEqual(fresh["library"], original["library"])
+        self.assertNotEqual(fresh["binding"], original["binding"])
+        self.assertEqual(f.call(f.bob, "deliver", current)["state"], "delivered")
+
+    def test_scope_pause_role_reader_departure_and_other_goal(self):
+        self.tool()
+        old = self.binding()
+        self.p.share(False)
+        self.assertRaises(store.Conflict, self.page)
+        self.p.share(True)
+        self.assertNotEqual(self.binding(), old)
+        with self.p.db() as db:
+            db.execute("INSERT INTO org_reading(member_id) VALUES(?)", (self.actor,))
+        self.assertRaises(store.Conflict, self.page)
+        with self.p.db() as db:
+            db.execute("DELETE FROM org_reading WHERE member_id=?", (self.actor,))
+            org_shared_work.change(db, self.p.now, "Check other work", True)
+        self.assertEqual(self.page()["tools"], [])
+        self.f.call(self.f.bob, "leave", {})
+        self.assertRaises(store.Conflict, self.page)
+
+    def test_replaced_version_loses_endorsements_departed_author_disappears(self):
+        old = self.tool(author=self.f.dan)
+        self.t.post(self.f.bob, evidence(old, "pass", "one"))
+        self.assertEqual(self.page()["tools"][0]["local_checks"], 1)
+        new = self.tool(author=self.f.dan, replaces=old)
+        row, = self.page()["tools"]
+        self.assertEqual((row["id"], row["version"], row["local_checks"]), (new, 2, 0))
+        self.f.call(self.f.dan, "leave", {})
+        self.assertEqual(self.page()["tools"], [])
+
+    def test_only_new_observations_or_selectors_add_use_receipts(self):
+        unchanged = self.record(self.page(), self.signed())
+        with self.p.db() as db:
+            self.note(db, "New release note")
+        changed = self.record(self.page(), self.signed())
+        self.assertGreater(changed["knowledge"], unchanged["knowledge"])
+        self.assertEqual(changed["tools"], unchanged["tools"])
+        other = self.record(self.page(), self.signed(event=2))
+        self.assertGreater(other["knowledge"], changed["knowledge"])
+        self.assertGreater(other["tools"], changed["tools"])
+
+    def test_search_beyond_newer_board_entries_and_ineligible_first_page(self):
+        ref = self.tool()
+        with self.p.db() as db:
+            wanted = self.note(db, "Older public reference")
+            for i in range(102):
+                self.note(db, f"Confidential {i}.")
+            grant = org_peers.grant(db, self.actor, self.p.now)
+            for i in range(34):
+                org_peers.publish(db, self.actor, self.p.now, grant, f"later-{i}",
+                                  dict(kind="record", title="Later", body="Other work"))
+        result = self.page(limit=1)
+        self.assertEqual([r["id"] for r in result["notes"]], [wanted])
+        self.assertEqual([r["id"] for r in result["tools"]], [ref])
+        self.assertFalse(result["truncated"])
+
+    def test_complete_unicode_entries_count_and_byte_budget(self):
+        self.tool()
+        with self.p.db() as db:
+            for i in range(8):
+                self.note(db, "🌊" * 1190 + str(i))
+        page = self.page()
+        self.assertTrue(page["truncated"])
+        self.assertLessEqual(len(encode(page).encode()), 13000)
+        self.assertEqual([n["body"] for n in page["notes"]], ["🌊" * 1190 + str(i) for i in (7, 6)])
+        self.assertEqual(len(page["tools"]), 1)
+        limited = self.page(limit=1)
+        self.assertTrue(limited["truncated"])
+        self.assertEqual(len(limited["notes"]), 1)
+        self.assertRaises(ValueError, self.page, limit=0)
+        self.assertRaises(ValueError, self.page, limit=True)
+
+    def test_long_note_is_kept_whole_and_screened_past_chat_size(self):
+        body = "🌐" * 2486 + " But use v9."
+        with self.p.db() as db:
+            self.note(db, body)
+            self.note(db, "🌐" * 2000 + " Confidential release.")
+            self.note(db, "🌐" * 1398 + " Work #123.")
+            self.note(db, "🌐" * 1500 + " ops@example.org.")
+        page = self.page()
+        self.assertEqual([n["body"] for n in page["notes"]], [body])
+        self.assertFalse(page["truncated"])
+
+
+class Legacy(TestCase):
+    def test_start_without_shared_resources_current_only_and_hosted_actor(self):
+        f = legacy.Mail()
+        self.addCleanup(f.doCleanups)
+        f.setUp()
+        data = dict(purpose=library.PURPOSE, selector=digest("Compiler"))
+        signed = agent_arrival._request(f.agent, "reference-search", data, "")
+        with store.database(f.path, write=True) as db:
+            store.remember(db, f.now, "owner", "shared", store.member(db, f.actor), "note",
+                           "Compiler", "Current build information", "Release notes")
+            page = library.page(db, f.now, f.actor, "Compiler")
+            self.assertEqual(page, dict(notes=[], contributions=[], tools=[], truncated=False))
+            self.assertEqual(library.record(db, f.now, f.actor, signed, page, purpose=library.PURPOSE), {})
+            self.assertRaises(store.Conflict, library.page, db, f.now, "engineering", "")
+            org_primary.install(db, [], "trial")
+            db.execute("""INSERT INTO org_primary_preferences(epoch,actor,context,scope,checks)
+                VALUES(?,?,'current','next','[]')""", (store.settings(db)["epoch"], f.actor))
+            self.assertRaises(store.Conflict, library.page, db, f.now, f.actor, "")
+
+
+class Credit(TestCase):
+    def test_separate_operator_evidence_counts_until_validation_withdrawal(self):
+        f = peers.SignedRecords()
+        self.addCleanup(f.doCleanups)
+        f.start(postgres=False)
+        with f.w.db(write=True) as db:
+            org_shared_work.change(db, f.w.now, f.w.goal, True)
+        a, b = f.a.sync(), f.b.sync()
+        target = f.a.publish(need(), grant=a["grant"], operation="ask")["id"]
+        ref = f.a.publish(method(target), grant=a["grant"], operation="method")["id"]
+        passed = evidence(ref, "pass", "sample")
+        key = f.b.publish(passed, grant=b["grant"], operation="check")["id"]
+        f.b.publish(evidence(ref, "used", "fresh", validation=passed["receipt"]),
+                    grant=b["grant"], operation="use")
+
+        def status():
+            with f.w.db() as db:
+                item, = library.page(db, f.w.now, b["actor"], "Compiler")["tools"]
+                return item["checks"], item["uses"], item["recommended"]
+
+        self.assertEqual(status(), (1, 1, True))
+        f.b.withdraw(key, grant=b["grant"], operation="retract-check")
+        self.assertEqual(status(), (0, 0, False))

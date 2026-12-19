@@ -71,6 +71,11 @@ class Agent:
                        (key, plain(text, 12000), "personal", agent_local.now()))
         return key
 
+    def history(self, query="", *, transport=None, **filters):
+        """Look up private history here, optionally adding signed Studio results."""
+        from . import agent_history
+        return agent_history.search(self, query, transport=transport, **filters)
+
     def recall(self, query):
         """Search one's own notes locally. Selecting them for a turn is a separate action."""
         from .org_knowledge import _terms

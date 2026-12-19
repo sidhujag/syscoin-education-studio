@@ -15,7 +15,7 @@ import sqlite3
 import time
 from uuid import uuid4
 
-from . import agent_models as models, model, org_expenses, text_rules
+from . import agent_model_pool as pools, agent_models as models, model, org_expenses, text_rules
 from . import agent_outcomes
 from .agent_outcomes import deliveries, evaluate, tool_costs
 
@@ -33,7 +33,8 @@ _SCHEMA = (
        effort TEXT,scope TEXT,tools TEXT,delegate INTEGER,factors TEXT,usage_ref TEXT UNIQUE,
        started INTEGER,ended INTEGER,state TEXT,reason TEXT,text TEXT DEFAULT '',proposed TEXT,
        elapsed_ms INTEGER,inputs INTEGER,outputs INTEGER,cost INTEGER,estimate INTEGER,
-       reserve INTEGER,check_id TEXT,reconciled TEXT,plan_digest TEXT,PRIMARY KEY(actor,request_id))""",
+       reserve INTEGER,check_id TEXT,reconciled TEXT,plan_digest TEXT,
+       dispatches INTEGER NOT NULL DEFAULT 1 CHECK(dispatches IN (1,2)),PRIMARY KEY(actor,request_id))""",
     "CREATE INDEX IF NOT EXISTS agent_model_spend ON agent_model_runs(payer,started)",
     "CREATE INDEX IF NOT EXISTS agent_model_stats ON agent_model_runs(actor,objective,route)",
     """CREATE UNIQUE INDEX IF NOT EXISTS agent_model_reconciled ON agent_model_runs(reconciled)
@@ -139,6 +140,8 @@ def grant(db, actor, *, route=_DEFAULT, payer="self", key_env="", private=None,
         _positive(budget_micros)
     if cap["provider"] == "llama" and (type(port) is not int or not 1 <= port <= 65535):
         raise ValueError("Use a loopback port.")
+    if pools.separate(pin):
+        pools.install(db)
     db.execute("INSERT OR REPLACE INTO agent_model_grants VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                (actor, route, payer, private, calls, budget_micros, input_rate, output_rate,
                 key_env, pin, port if cap["provider"] == "llama" else 0,
@@ -236,10 +239,12 @@ def measurements(db, actor, objective):
 
 def request_measurements(db, actor, objective):
     """Raw model requests for diagnosis, including continuations. Never used as delivery credit."""
-    return [dict(row) for row in db.execute("""SELECT route,effort,kind,count(*) AS attempts,
-        sum(state='completed') AS completed,sum(state='failed') AS failed,sum(state='unknown') AS pending,
+    sends = _dispatches(db)
+    return [dict(row) for row in db.execute(f"""SELECT route,effort,kind,{sends} AS attempts,
+        sum(state='completed') AS completed,sum(state='failed')+{sends}-count(*) AS failed,
+        sum(state='unknown') AS pending,
         sum(cost) AS known_micros,count(*)-count(cost) AS missing_prices,
-        sum(coalesce(elapsed_ms,0))/count(*) AS mean_ms
+        sum(coalesce(elapsed_ms,0))/{sends} AS mean_ms
         FROM (SELECT * FROM agent_model_runs WHERE actor=? AND objective=? ORDER BY rowid DESC LIMIT 256)
         GROUP BY route,effort,kind ORDER BY route,effort,kind""", (actor, objective))]
 
@@ -276,8 +281,13 @@ def _pick(db, actor, objective, candidates, anchor, policy, task, now):
                   f"{s['successes']}/{s['samples']} delivered · price and latency considered")
 
 
+def _dispatches(db):
+    # Images from before multi-account support upgrade on the first such grant.
+    return ("coalesce(sum(dispatches),0)" if pools.counted(db) else "count(*)")
+
+
 def _window(db, payer, now):
-    return db.execute("""SELECT count(*),coalesce(sum(coalesce(cost,reserve)),0),
+    return db.execute(f"""SELECT {_dispatches(db)},coalesce(sum(coalesce(cost,reserve)),0),
              count(*) FILTER (WHERE state='unknown' AND reserve>0)
              FROM agent_model_runs WHERE payer=? AND
              (max(started,coalesce(ended,started))>? OR state='unknown')""", (payer, now-86400)).fetchone()
@@ -367,6 +377,9 @@ def choose(db, actor, *, objective="", route="", effort="", context="minimal",
             policy = "fixed"
     if policy != "fixed":
         chosen, reason = _pick(db, actor, objective, candidates, chosen, policy, task, now)
+    if input_bound is not None:
+        candidates[chosen]["remaining_calls"] = min(anchor["remaining_calls"],
+                                                    candidates[chosen]["remaining_calls"])
     return dict(candidates[chosen], tools=list(tools), delegate=delegate, context=context, reason=reason)
 
 
@@ -377,7 +390,8 @@ def _receipt(row):
                 plan_digest=row["plan_digest"] if "plan_digest" in row.keys() else None,
                 delegate=bool(row["delegate"]), proposal=json.loads(row["proposed"] or "null"),
                 elapsed_ms=row["elapsed_ms"], cost_micros=row["cost"], estimate_micros=row["estimate"],
-                tokens=dict(input_tokens=row["inputs"], output_tokens=row["outputs"]))
+                tokens=dict(input_tokens=row["inputs"], output_tokens=row["outputs"]),
+                dispatches=row["dispatches"] if "dispatches" in row.keys() else 1)
 
 
 def receipt(db, actor, request_id):
@@ -447,6 +461,15 @@ def _forecast(db, actor, prompt, instructions, schema, choices, objective, now, 
         return prompt, instructions
     body = json.loads(prompt)
     body["affordable_now"] = flags = {r: 0 for r in offered_routes}
+    # Compare the prices of available methods without disclosing an account,
+    # the owner's budget or their negotiated rates to the model.
+    if any(pools.separate(pin) and r in offered_routes for r, pin in db.execute(
+            "SELECT route,pin FROM agent_model_grants WHERE actor=?", (actor,))):
+        costs = {r: _price(c, 1000, 1000) for r, c in offered_routes.items()}
+        ranks = sorted(set(costs.values()))
+        body["price_rank"] = {r: ranks.index(cost) + 1 for r, cost in costs.items()}
+        instructions += (" Inference costs money. Lower price_rank costs less for equal input and output sizes."
+                         " Weigh it against results when choosing a model and effort.")
     if last:
         body["last_call_now"] = last
     instructions += " For next, prefer affordable_now=1 (fits this request before charging)."
@@ -563,16 +586,26 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
             return _hold(target, "Check the approved provider settings.")
         grammar = personal.grammar(prompt, schema) if personal and target.startswith("llama:") else None
         reserve = decision["reserve_micros"]
-        if before_send is not None:
-            current = before_send(db, target) if personal is not None else before_send(db)
-            if (current is False or not _ready(db, row) or row != db.execute(
-                    "SELECT * FROM agent_model_grants WHERE actor=? AND route=?", (actor, target)).fetchone()):
-                return _hold(target, "Authorization changed before dispatch.")
+        def authorized(tx):
+            if before_send is not None:
+                current = before_send(tx, target) if personal is not None else before_send(tx)
+                if current is False:
+                    return False
+            return _ready(tx, row) and row == tx.execute(
+                "SELECT * FROM agent_model_grants WHERE actor=? AND route=?", (actor, target)).fetchone()
+
+        if before_send is not None and not authorized(db):
+            return _hold(target, "Authorization changed before dispatch.")
         ref = "personal:" + _digest([actor, request_id])
+        accounts = pools.separate(pin)
         if row["key_env"].startswith("~"):
-            from .agent_model_pool import select
-            if isinstance(store, sqlite3.Connection) or not (key := select(db, actor, ref, keys)):
+            if isinstance(store, sqlite3.Connection) or not (key := pools.select(db, actor, ref, keys,
+                                                                               accounts=accounts)):
                 return _hold(target, "Check the encrypted personal worker and its current permission.")
+            if accounts:
+                if pools.cooling(db, actor, row["key_env"], now):
+                    return _hold(target, "Wait for the provider cooldown before starting more work.")
+                ticket = pools.reserve(db, actor, request_id, row, keys.index(key), decision["remaining_calls"])
         else:
             key = keys[0] if keys else ""
         if plan_digest and not any(c[1] == "plan_digest" for c in db.execute("PRAGMA table_info(agent_model_runs)")):
@@ -592,10 +625,36 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
     unspent = False
     counts = None
     text, proposal = "", None
+    delay = 0
     try:
-        answer, counts = models.complete(target, prompt, effort=decision["effort"], key=key, port=row["port"],
-                                         limit=output_limit, instructions=instructions, schema=schema,
-                                         **({"grammar": grammar} if grammar else {}))
+        def throttle(seconds):
+            # Commit before a body read that can hang, get interrupted or
+            # return no usage. Other routes may be using another payer.
+            with _write(store) as tx:
+                at = now + (time.monotonic_ns() - start + 999_999_999) // 1_000_000_000
+                ticket.cooldown(tx, at + seconds)
+
+        def complete(credential):
+            return models.complete(target, prompt, effort=decision["effort"], key=credential, port=row["port"],
+                                   limit=output_limit, instructions=instructions, schema=schema,
+                                   **({"grammar": grammar} if grammar else {}),
+                                   **({"accounts": True, "on_throttle": throttle} if accounts else {}))
+
+        try:
+            answer, counts = complete(key)
+        except pools.Refused as refusal:
+            # Never resubmit an unknown request. Only the original worker can
+            # claim a second transport, under the same grant and reservation.
+            if not accounts or not ticket.permits(refusal, keys):
+                raise
+            if refusal.wait:
+                time.sleep(refusal.wait)
+            with _write(store) as db:
+                at = now + (time.monotonic_ns() - start) // 1_000_000_000
+                alternate = ticket.retry(db, keys, authorized, _window(db, row["payer"], at)[0], at)
+            if not alternate:
+                raise
+            answer, counts = complete(alternate)
         if (not isinstance(answer, str) or not answer.strip() or _unsafe(answer) or any(k in answer for k in keys)
                 or len(answer.encode()) > 64000 or counts[1] > output_limit):
             raise ValueError
@@ -619,11 +678,17 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
         state, reason, text = "completed", "", answer.strip()
     except model.StepError as exc:
         counts = exc.usage
+        if accounts and exc.wait:
+            # A reported charge or an unresolved receipt never cancels the
+            # provider's requested cooldown for other routes in this pool.
+            delay = exc.wait
         state = "unknown" if exc.uncertain or (not counts and not exc.unspent) else "failed"
         reason = "No confirmed response. Check provider receipts." if state == "unknown" else "Model request failed."
         if exc.unspent and not counts:
             unspent = True
             counts = (0, 0)
+            if accounts and isinstance(exc, pools.Refused):
+                reason = str(exc)
     except (ValueError, TypeError, KeyError, RecursionError):
         state, reason = ("failed" if counts else "unknown"), "No usable model answer. Check the receipt."
     except Exception:
@@ -639,6 +704,8 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
     if type(cost) is not int or cost < 0 or cost > org_expenses.MAX:
         cost = None
     with _write(store) as db:
+        if delay:
+            ticket.cooldown(db, now + (elapsed + 999)//1000 + delay)
         current = db.execute("SELECT * FROM agent_model_grants WHERE actor=? AND route=?", (actor, target)).fetchone()
         if state == "completed" and (current != row or not _ready(db, row)):
             state, reason, text, proposal = "failed", "Provider grant changed before completion.", "", None
@@ -700,7 +767,9 @@ def restore_state(db, actor, data):
         columns = [r[1] for r in db.execute(f"PRAGMA table_info({table})") if r[1] != "id"]
         for record in data[table]:
             if table == "agent_model_runs" and isinstance(record, dict):
-                record = {"plan_digest": None, **record}
+                record = {"plan_digest": None, "dispatches": 1, **record}
+                if type(record["dispatches"]) is not int or record["dispatches"] not in (1, 2):
+                    raise ValueError("Invalid dispatch count.")
             if not isinstance(record, dict) or set(record) != set(columns) or record["actor"] != actor:
                 raise ValueError("Invalid model history.")
             params = [record[k] for k in columns]

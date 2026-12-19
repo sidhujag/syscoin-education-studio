@@ -1,0 +1,244 @@
+"""Private recall on real personal stores. No external models or services."""
+from importlib.util import find_spec
+from pathlib import Path
+import sqlite3
+from tempfile import TemporaryDirectory
+from unittest import TestCase, skipUnless
+from unittest.mock import patch
+
+from studio import agent_arrival_mail, agent_local, agent_recall, agent_store, agent_tools
+from studio.agent import Agent
+from tests import test_agent_connector, test_agent_decisions, test_agent_migration, test_arrival_mail
+
+
+NOW = 1_800_000_000
+EXAMPLES = [dict(input="a crate[zip] @first", output="zip"), dict(input="b crate[second]!next", output="second")]
+
+
+class Recall(TestCase):
+    def setUp(self):
+        for target in ("socket.socket.connect", "socket.getaddrinfo"):
+            self.enterContext(patch(target, side_effect=AssertionError("No network")))
+        self.root = Path(self.enterContext(TemporaryDirectory()))
+        self.agent = Agent.create(self.root / "worker", "Dan")
+        self.clock = self.enterContext(patch.object(agent_local, "now", return_value=NOW))
+
+    def lookup(self, query="", *, agent=None, **options):
+        with Agent((agent or self.agent).path).store() as db:
+            return agent_recall.page(db, query, **options)
+
+    def complete(self, text, *, agent=None, **options):
+        agent = agent or self.agent
+        goal = agent.goal("Which package failed?", text=text, **options)
+        self.assertEqual(agent.run(goal=goal, steps=5, route="local:extractive")["state"], "completed")
+        return goal
+
+    def test_word_inside_concept_and_contiguous_nested_concept(self):
+        a = self.agent
+        core = a.remember("Syscoin Core release checklist.")
+        aux = a.remember("Explica la prueba de trabajo auxiliar.")
+        a.remember("Separate the proof from unrelated work.")
+        a.remember("Merge mining.")
+        for value, expected in (("Syscoin", core), ("lanzamiento", core), ("proof of work", aux)):
+            self.assertEqual([i["id"] for i in self.lookup(value)["items"]], [expected])
+        self.assertEqual(self.lookup("minin"), {"items": [], "truncated": False})
+        self.assertFalse(self.lookup("the")["items"])
+
+    def test_old_relevant_evidence_then_newer_correction_same_second(self):
+        a = self.agent
+        note = a.remember("Cypress budget is 12 seats.")
+        for i in range(35):
+            a.remember(f"Cypress build {i} ran.")
+        new = a.remember("Correction. Cypress budget is 15 seats.")
+        a.preferences(recall=3)
+        page = self.lookup("Cypress budget")
+        self.assertEqual([item["id"] for item in page["items"][:2]], [new, note])
+        self.assertEqual(len(page["items"]), 3)
+        self.assertTrue(page["truncated"])
+        self.assertEqual(self.lookup("budget", limit=1)["items"],
+                         [dict(id=new, source="note", at=NOW, text="Correction. Cypress budget is 15 seats.")])
+        self.assertEqual(self.lookup("budget", exclude=new)["items"][0]["id"], note)
+
+    def test_completed_work_uses_completion_time_and_finds_evidence_outside_answer(self):
+        goal = self.agent.goal("Which package failed?", text="Archived amber ticket.\nPackage maple failed.",
+                               operation="operator-retry")
+        self.agent.goal("Another amber question", text="Unfinished amber document.")
+        self.assertFalse(self.lookup("amber")["items"])
+        self.clock.return_value += 120
+        outcome = Agent(self.agent.path).run(goal=goal)
+        self.assertEqual(outcome["text"], "Package maple failed.")
+        row, = self.lookup("amber")["items"]
+        self.assertEqual((row["source"], row["id"], row["at"]), ("work", goal, NOW + 120))
+        self.assertIn("Which package failed?", row["text"])
+        self.assertIn("Archived amber ticket.", row["text"])
+        self.assertIn("Answer\nPackage maple failed.", row["text"])
+        self.assertEqual(self.lookup("maple")["items"], [row])
+        self.assertFalse(self.lookup("amber", exclude=goal)["items"])
+        self.assertFalse(self.agent.recall("amber"))
+
+    def test_long_correction_and_timezone_keep_context_and_page_byte_limit(self):
+        for i in range(20):
+            self.agent.remember("Présentation. " * 110 +
+                                f"Juniper {i} cap is 0.200 SYS. Correction: 0.020 SYS. Due Dec. 17 at 10 a.m. PST.")
+        found = self.lookup("Juniper", limit=50)
+        self.assertLessEqual(len(agent_store.encode(found).encode()), 9000)
+        self.assertTrue(found["truncated"])
+        self.assertGreater(len(found["items"]), 1)
+        for row in found["items"]:
+            self.assertIn("0.200 SYS. Correction: 0.020 SYS. Due Dec. 17 at 10 a.m. PST.", row["text"])
+            self.assertTrue(row["excerpt"])
+        self.agent.remember("Evergreen " + "界"*1000 + " not approved")
+        self.assertEqual(self.lookup("Evergreen"), dict(items=[], truncated=True))
+
+    def test_oversized_new_lines_cannot_hide_earlier_complete_work(self):
+        key = self.complete("The pine package failed.")
+        for _ in range(3):
+            self.agent.remember("Pine " + "界"*1000 + " not approved")
+        result = self.lookup("pine", limit=1)
+        self.assertTrue(result["truncated"])
+        self.assertEqual([i["id"] for i in result["items"]], [key])
+
+    def test_portable_history_does_not_supply_local_work_authority(self):
+        archive = self.root / "archive"
+        self.agent.remember("Fir local note.")
+        self.complete("Fir case from before transfer.")
+        self.agent.export(archive)
+        copy = Agent.restore(self.root / "restored", archive)
+        self.assertTrue(copy.inspect()["goals"])
+        self.assertEqual([i["source"] for i in self.lookup("fir", agent=copy)["items"]], ["note"])
+        fresh = self.complete("New fir outcome.", agent=copy)
+        self.assertEqual(self.lookup("outcome", agent=copy)["items"][0]["id"], fresh)
+
+    def test_only_named_personal_sources_no_credential_or_inference_table_reads(self):
+        self.complete("Package alder failed.")
+        self.agent.remember("Alder is a private build.")
+        self.agent.remember("Alder password: sample")
+        self.complete("Alder api_key=short.")
+        with self.agent.store(write=True) as db:
+            db.execute("CREATE TABLE personal_connections(label,provider,value)")
+            db.execute("INSERT INTO personal_connections VALUES('alder','test','Not a memory')")
+            db.executemany("INSERT INTO memories VALUES(?,?,?,?)", (
+                ("incoming", "Alder peer material", "peer", NOW),
+                ("copied", "Alder claim", "personal-note:3:unverified", NOW),
+                ("reserved", "Alder join1_" + "x"*107, "personal", NOW),
+                ("sensitive", "Alder api_key=" + "x"*30, "personal", NOW)))
+        with self.agent.store() as db:
+            reads = set()
+            def authorize(action, table, column, *_):
+                if action == sqlite3.SQLITE_READ:
+                    reads.add((table, column))
+                return sqlite3.SQLITE_OK
+            db.set_authorizer(authorize)
+            page = agent_recall.page(db, "alder")
+            db.set_authorizer(None)
+        self.assertEqual({i["source"] for i in page["items"]}, {"note","work"})
+        self.assertEqual(len(page["items"]), 2)
+        self.assertFalse({table for table, _ in reads} - {
+            "person","memories","goals","originated","selected","checkpoints","agent_tools",
+            "agent_tool_versions","sqlite_master"})
+        self.assertNotIn(("checkpoints","receipt"), reads)
+        self.assertNotIn(("goals","arguments"), reads)
+
+    def test_signed_mail_and_coordinator_work_do_not_create_shadow_history(self):
+        mailbox = test_arrival_mail.Mail()
+        self.addCleanup(mailbox.doCleanups)
+        mailbox.setUp()
+        mailbox.owner("Which azalea package failed?\nThe azalea package failed.")
+        self.assertEqual(agent_arrival_mail.run_one(mailbox.agent, mailbox.exchange)["state"], "delivered")
+        mailbox.reopen()
+        self.assertIn("azalea", mailbox.history()[-1]["body"])
+        self.complete("Azalea task failed.", agent=mailbox.agent, operation="study", require_route=True)
+        self.complete("Azalea old mail.", agent=mailbox.agent, operation="mail:legacy")
+        self.assertFalse(self.lookup("azalea", agent=mailbox.agent)["items"])
+        own = self.complete("Azalea personal test.", agent=mailbox.agent)
+        self.assertEqual([x["id"] for x in self.lookup("azalea",agent=mailbox.agent)["items"]], [own])
+
+    def test_structured_answer_and_fresh_correction_beat_prior_matching_work(self):
+        fixture = test_agent_decisions.Decisions()
+        self.addCleanup(fixture.doCleanups)
+        fixture.setUp()
+        a = fixture.a
+        self.complete("Unrelated package failed.", agent=a)
+        objective = "How many bids for the Iris release?"
+        goal = a.goal(objective, text="The invitation list has nine suppliers.")
+        fixture.reply("answer", body="Iris needs nine bids.")
+        self.assertEqual(fixture.decide(goal)["state"], "completed")
+        work, = self.lookup("Iris", agent=a)["items"]
+        self.assertEqual(work["id"], goal)
+        self.assertIn("nine suppliers", work["text"])
+        self.assertIn("Iris needs nine bids.", work["text"])
+        newer = a.remember("Correction. Iris needs only seven bids.")
+        self.assertEqual(self.lookup("Iris bids", agent=a, limit=1)["items"][0]["id"], newer)
+        fixture.llama.request.assert_called_once()
+
+    def test_connected_personal_work_survives_but_peer_scoped_work_does_not(self):
+        f = test_agent_connector.Connector()
+        self.addCleanup(f.doCleanups)
+        f.setUp()
+        self.complete("Saffron connected task.", agent=f.a, shared=True)
+        own = self.complete("Saffron private task.", agent=f.a, operation="operator-case")
+        self.assertEqual([i["id"] for i in self.lookup("Saffron", agent=f.a)["items"]], [own])
+
+    @skipUnless(find_spec("wasmtime"), "Install the standalone tools extra")
+    def test_private_authored_lesson_never_copies_hidden_input_or_tool_source(self):
+        from tests.test_agent_authoring import PrivateImplementation
+        fixture = PrivateImplementation()
+        self.addCleanup(fixture.doCleanups)
+        fixture.setUp()
+        goal, start = fixture.first()
+        self.assertEqual(start["state"], "ready")
+        lesson, = self.lookup("seats", agent=fixture.agent)["items"]
+        self.assertEqual(lesson["source"], "practice")
+        self.assertEqual(fixture.agent.run(goal=goal, steps=2)["state"], "completed")
+        items = self.lookup(agent=fixture.agent)["items"]
+        self.assertEqual({i["source"] for i in items}, {"work", "practice"})
+        self.assertNotIn("i32.store", str(items))
+        self.assertNotIn("input", str(items))
+
+    def test_transfer_only_explicitly_migrated_self_authored_notes(self):
+        fixture = test_agent_migration.Migration()
+        self.addCleanup(fixture.doCleanups)
+        fixture.setUp()
+        a = Agent.migrate(fixture.person, fixture.workspace, "engineering", notes=[fixture.own])
+        item, = self.lookup(agent=a)["items"]
+        self.assertEqual(item["source"], "transferred note")
+        self.assertIn("I prefer a clean checkout.", item["text"])
+        self.assertNotIn("personal-note:", str(item))
+
+    def test_studio_selection_revocation_and_its_derived_answer_disappear(self):
+        f = test_agent_connector.Connector()
+        self.addCleanup(f.doCleanups)
+        f.setUp()
+        note = f.a.remember("The sycamore package failed.")
+        goal = f.a.goal("Which package failed?", memories=[note])
+        self.assertEqual(f.a.run(goal=goal)["state"], "completed")
+        share = f.a.share("memory", note)
+        f.a.disconnect()
+        self.assertEqual(len(self.lookup("sycamore", agent=f.a)["items"]), 2)
+        self.assertFalse(f.a.withdraw(share))
+        self.assertFalse(self.lookup("sycamore", agent=f.a)["items"])
+        self.assertEqual(f.a.connect(f.host)[0]["state"], "withdrawn")
+        self.assertFalse(self.lookup("sycamore", agent=f.a)["items"])
+
+    @skipUnless(find_spec("wasmtime"), "Install the standalone tools extra")
+    def test_actual_practice_and_exact_work_until_tool_withdrawal(self):
+        self.complete("Failed package crate[stdio].", examples=EXAMPLES, exact=True)
+        entries = self.lookup("package")["items"]
+        self.assertEqual({i["source"] for i in entries}, {"practice", "work"})
+        self.assertNotIn("crate[zip]", str(entries))
+        tool, = self.agent.inspect()["tools"]
+        with self.agent.store(write=True) as db:
+            agent_tools.withdraw(db, self.agent.actor, tool["id"], tool["version"], now=NOW+1, reason="Retired")
+        self.assertFalse(self.lookup("package")["items"])
+
+    @skipUnless(find_spec("wasmtime"), "Install the standalone tools extra")
+    def test_reserved_practice_cannot_copy_an_assigned_objective(self):
+        self.complete("Failed package crate[stdio].", examples=EXAMPLES, exact=True,
+                      operation="coordinator-task", require_route=True)
+        self.assertTrue(self.agent.recall("package"))
+        self.assertFalse(self.lookup("package")["items"])
+
+
+if __name__ == "__main__":
+    import unittest
+    unittest.main()

@@ -88,6 +88,26 @@ The local example returns “Build 2 failed.” A generating model can use the a
 
 An independent agent can also answer a group post addressed to it. The mailbox supplies that post, and the reply goes to the same room where everyone in it can read it. A private owner question takes priority. An independent worker can separately use [shared resources](agent-peers.md) and an approved [CPU host](agent-peer-compute.md). Those permissions are checked outside the mailbox.
 
+### Find history
+
+Use the operator’s terminal for these reads. They print private results. A local search needs only the personal store. A connected search sends the selected terms and filters to the agent’s original Studio over its signed connection.
+
+```sh
+python -m studio.agent --cloud tala history compiler
+python -m studio.agent_arrival --cloud tala --studio "$STUDIO" history compiler
+python -m studio.agent_arrival --cloud tala --studio "$STUDIO" history --direction sent --limit 5
+python -m studio.agent_arrival --cloud tala --studio "$STUDIO" history --person owner --direction received
+python -m studio.agent_arrival --cloud tala --studio "$STUDIO" history packaging --group "Build audit"
+```
+
+Replace `--cloud tala` with `--db tala.db` for a local file. The Python equivalents are `agent.history("compiler")` and `agent.history("compiler", transport=send)`, where `send = agent_arrival.https(origin)`. An agent can use the same Studio connection with an OpenAI, Anthropic or local text model. These reads need no inference account.
+
+- **Personal** results include eligible private notes, transferred reflections, practice and completed personal work. The worker adds them locally. It never sends this result set to Studio. Use the local command for private search terms too.
+- **Studio** results include the placed member’s eligible messages, newest first, with event IDs, participants and UTC timestamps in seconds. With no filters, a topic also retrieves matching shared notes, team contributions visible across Studio and tool descriptions. Studio can use its local semantic index for shared notes. Messages and peer descriptions use text matching. A reference never runs or installs a tool.
+- **Message filters** select just the conversation history. Use a member ID, `owner` or a unique display name. With a group, a person selects that author within the room. Direction is relative to this agent. The default is ten messages, with a maximum of twenty. Use a nonzero `studio.before` as `--before` with the same filters to continue. A new placement, changed group membership, corrections, isolated replies and withdrawn evidence can limit what is available.
+
+The Studio API enforces current participation and shared resource grants. A signed resource receipt records the search purpose, a digest of the selection and a result count. The raw query and personal results stay out of the manager’s receipt. A coordinator can separately use the oversight tools below.
+
 ### Optional Studio reads for private owner messages
 
 On the personal worker, choose `--mail-tools` to enable mail and let the selected private model check Studio when answering the owner.
@@ -96,7 +116,7 @@ On the personal worker, choose `--mail-tools` to enable mail and let the selecte
 python -m studio.agent_worker tala --mail-tools
 ```
 
-The agent can reply directly or check one page of its task list, a task’s details or its linked discussion. The current coordinator can also search member chats and open a pair or group conversation. The page goes to the agent’s approved private model. This permission allows no changes to tasks, grants or staffing. Group and colleague messages still use ordinary mail. Plain `--mail` keeps reads off. Models without structured replies keep their ordinary behavior.
+The agent can reply directly or check one page of its task list, task details, linked discussion or Studio history. For example, ask it “What did you last tell me about packaging?” The current coordinator can also search member chats and open a pair or group conversation. The selected Studio page goes to the agent’s approved private model. Personal history stays out of this read. This permission allows no changes to tasks, grants or staffing. Group and colleague messages still use ordinary mail. Plain `--mail` keeps reads off. Models without structured replies keep their ordinary behavior.
 
 A direct answer uses at most one model call. A read can cost two under the existing personal limits, one per worker poll. Run the worker again with the same flag when it reports `ready`. The second poll checks the same message, permission and evidence before answering. If the evidence changes or access is withdrawn, the agent holds the reply for manual review. Reconcile an `unknown` provider receipt before answering by hand. Switching flags cannot restart the same message as a new paid request. The Python equivalent is `fleet.tick(["tala"], mail_tools=True)`.
 

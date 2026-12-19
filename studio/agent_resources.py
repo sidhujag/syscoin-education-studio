@@ -14,6 +14,13 @@ def verify(record, *, workspace, event):
             packet = proof["request"]
             request = wire._verify(packet["public_key"], b"request", packet)
             channel = "resource" if proof["resource"]=="knowledge" else "board"
+            if request["action"] == "reference-search":
+                from .agent_history import PURPOSE
+                from .org_arrivals import _hex
+                if (set(request["data"]) != {"purpose","selector"} or request["data"]["purpose"] != PURPOSE
+                        or not _hex(request["data"]["selector"], 64) or request["invitation"]):
+                    raise ValueError
+                channel = "reference-search"
             if (request["workspace"] != workspace or request["action"] != channel
                     or request["data"]["purpose"] != proof["purpose"]
                     or digest(packet) != proof["request_digest"]):

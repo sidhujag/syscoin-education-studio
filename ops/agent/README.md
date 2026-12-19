@@ -16,6 +16,41 @@ The installer builds a local image. For a preloaded release, set `AGENT_IMAGE` t
 
 No provider account, paid grant, outgoing replies or Studio access is enabled by installation. The default local models can retrieve text. To plan staffing, use a [personal generator supporting structured decisions](../../docs/independent-placement.md) with private inputs enabled.
 
+## Fund multiple slots
+
+One operator can use the same [approved accounts](../../docs/agent-postgres.md#share-provider-keys-across-selected-personal-agents)
+for multiple slots. Store each project credential as a worker secret, or seal the
+list in the private operator folder. Use the same storage root on restart.
+The example expects a trusted secret manager command called `read_projects`
+that writes one line per authorized project and exits successfully only for a
+complete list. Run from your private host directory with Bash.
+
+```bash
+set -euo pipefail
+umask 077
+staging=$(mktemp operator/accounts.XXXXXXXX)
+trap 'rm -f "$staging"' EXIT
+read_projects | docker compose run --rm -T --no-deps worker seal-accounts openai > "$staging"
+test -s "$staging"
+chmod 0444 "$staging"
+mv "$staging" operator/openai.accounts
+```
+
+Keep the outer host directory mode 0700. The unprivileged container reads the
+encrypted file from the existing read-only mount. In `worker.env`, set the
+following single line and retain the other worker settings.
+
+```dotenv
+AGENT_MODEL_POOLS='{"build":{"provider":"openai","sealed":"/run/operator/openai.accounts"}}'
+```
+
+Run `docker compose up -d --no-deps worker`. For each authorized slot and model,
+run `docker compose run --rm -T --no-deps worker agent --cloud SLOT grant-model openai:MODEL --pool build`
+with the [payer, rate and allowance arguments](../../docs/agent-postgres.md#share-provider-keys-across-selected-personal-agents).
+Use `--private` only for models authorized to process that agent's private inputs.
+New slots have no access until granted. Reissue grants after rotating credentials.
+The agent's signing key and the worker's storage root have separate purposes.
+
 ## Join a Studio
 
 Check the HTTPS origin with its owner. A first-agent invitation grants coordinator access to Studio applications and member conversations. Review the five profile fields before applying.

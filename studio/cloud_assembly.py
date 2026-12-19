@@ -490,16 +490,91 @@ def tick(service,*,clock=time.time):
                       "The agent host could not complete setup. The original team is still in place.")
 
 
+def _shared_topic(db, now, request):
+    """A read-only preflight. The final exchange must still verify the signed request."""
+    from . import agent_history, org_agent_library, org_arrival_mail, org_peer_dialogue, org_peer_resources
+    fields, _, _ = org_arrivals._verified(db, request)
+    team = current(db)
+    if not team or team["state"] != "active":
+        return ""
+    row = db.execute("""SELECT * FROM org_arrivals WHERE reference=? AND batch=?
+        AND identity=? AND public_key=? AND serial<? AND sponsor='' AND state='placed'""",
+        (fields["reference"], team["batch"], fields["identity"], fields["public_key"], fields["serial"])).fetchone()
+    if not row or org_arrivals._state(db, row) != "placed":
+        return ""
+    actor, action, data = row["member"], fields["action"], fields["data"]
+    scope, grants = org_agent_library._access(db, now, actor)
+    permit = grants["knowledge"]
+    if not permit or scope._arrivals.get(actor) != (fields["identity"], fields["reference"], "placed"):
+        return ""
+    query = agent_history.topic(action, data)
+    if query.startswith("@") or not org_peer_dialogue.reference_safe(query):
+        return ""
+    if action == "resource":
+        if (set(data) != {"action", "grant", "purpose", "query", "ids"}
+                or data["grant"] != permit or data["ids"] != []):
+            return ""
+        org_peer_resources._purpose(data["purpose"])
+    elif db.execute("""SELECT 1 FROM org_turns WHERE member_id=? AND deadline>?
+            AND status IN ('preparing','working')""", (actor, now)).fetchone():
+        return ""
+    if action in ("history", "poll"):
+        data, _ = agent_history.verify_intent(request)
+    if action in ("poll", "deliver"):
+        expected = {"event", "source", "lookup"}
+        if action == "deliver":
+            expected.update(("body", "check"))
+        if set(data) != expected:
+            return ""
+        if action == "deliver":
+            if not org_arrivals._hex(data["check"], 64):
+                return ""
+            org_arrival_mail._text(data["body"], 1200, optional=True)
+        who = store.member(db, actor)
+        event = store.integer(data["event"], 1, 2**63-1, "a message")
+        msg = org_arrival_mail._question(db, now, who, row, org_shared_work.access(db), event, data)
+        context = dict(you={"id":actor}, messages=[msg])
+        if (msg["sender"] != "owner" or msg["kind"] != "message"
+                or org_peer_dialogue._scope(db, who, context, now) != "owner"):
+            return ""
+    return query
+
+
+def _query_vector(service, request):
+    from . import agent_history
+    try:
+        # Ordinary mail, filters and exact references need no extra transaction.
+        if not agent_history.topic(request.get("action"), request.get("data")):
+            return None
+        with store.database(service.swarm.db_path) as db:
+            query = _shared_topic(db, int(time.time()), request)
+    except ValueError:
+        # Let the normal exchange handle denials and committed receipt retries.
+        return None
+    if not query:
+        return None
+    try:
+        # Loading and encoding must never hold a workspace connection or lock.
+        index = getattr(service.swarm, "org_index", None)
+        if index is None:
+            from . import cloud_voice
+            index = cloud_voice._voice_index()
+        return index.query(query) if index is not None else None
+    except Exception:
+        return None  # Local encoding is optional. Keep lexical search available.
+
+
 def exchange(service,request):
     from . import cloud_email_invites, org_arrival_mail
     if not isinstance(request,dict):
         raise ValueError()
+    vector = _query_vector(service, request)
     with store.database(service.swarm.db_path,write=request.get("action")!="status") as db:
         row=current(db)
         if not row or row["state"]!="active":
             raise ValueError()
         return cloud_email_invites.exchange(service,db,int(time.time()),row["batch"],request,
-                                            handler=org_arrival_mail.handle)
+                                            handler=org_arrival_mail.handle,vector=vector)
 
 
 async def endpoint(request,get_service):

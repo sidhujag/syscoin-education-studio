@@ -13713,3 +13713,153 @@ test("Owner composer · closing a pending send keeps the warning through a secon
   await p.waitForSelector("#alert:has-text('Aster')");
   assert.deepEqual(posts.map(r=>[r.body.member_id,r.body.body]),[["coordinator","First"],["eng","Second"]]);
 });
+
+test("Live chat · delayed HTTP success cannot retire a renewed session or its draft",async t=>{
+  const {p,open,user,handlers,reads,posts,until,ready}=await streamPortal(t,{width:390});
+  await p.clock.pauseAt(new Date((now+2)*1000));
+  user.expires_at=now+6;
+  const original={...user},gate=Promise.withResolvers();
+  await open();const link=await ready();
+  await p.click("#branches button");await p.waitForSelector("#messages article");
+  await p.fill("#draft","Check the review first.");
+  const count=reads.filter(op=>op==="session").length;
+  handlers.session=()=>gate.promise;
+  await link.close(1011);
+  await until(()=>reads.filter(op=>op==="session").length>count);
+  handlers.session=()=>({...user,expires_at:now+20});
+  handlers.messages=member=>({member,items:[{id:43,member_id:member,body:"Renewed",created_at:now}]});
+  await p.clock.fastForward(900);await ready(1);await p.waitForSelector('#messages [data-message="43"]');
+  await p.clock.fastForward(3300);
+  const delayed=p.waitForResponse(r=>r.url().includes("op=session"));
+  gate.resolve(original);await (await delayed).finished();
+  await p.clock.fastForward(1200);
+  assert.equal(await p.inputValue("#draft"),"Check the review first.");
+  assert.ok(await p.isVisible('#messages [data-message="43"]'));
+  assert.deepEqual(posts,[]);
+  await p.clock.fastForward(13000);
+  await p.waitForSelector("#google button");
+});
+
+test("Work return · a focused conversation rolling off the page leaves focus on its filter",async t=>{
+  const {p,open,handlers}=await chatDesk(t,320);
+  await p.setViewportSize({width:320,height:480});
+  await p.clock.pauseAt(new Date((now+2)*1000));
+  const threads=Array.from({length:6},(_,i)=>({thread:"group:"+(i+1),title:"Team "+i,created_at:now-i}));
+  handlers.briefing=()=>({retired:[],items:[],threads});
+  await open("/#activity");
+  await p.locator('#conversations [data-thread="group:6"]').focus();
+  threads.unshift({thread:"dm:coordinator",preview:"New",created_at:now});
+  await p.clock.fastForward(5100);
+  await p.waitForSelector("#chat-filter [aria-pressed=true]:focus");
+  assert.ok(await p.locator("#chat-filter :focus").evaluate(el=>{
+    const r=el.getBoundingClientRect();return r.top>=5&&r.bottom<=innerHeight-5;
+  }));
+});
+
+for(const closed of [true,false])test("Owner composer · upload loss precedes any delivery with chat "+(closed?"closed":"open"),async t=>{
+  const {p,open,handlers,posts}=await chatDesk(t,390);
+  const gate=Promise.withResolvers(),upload=Promise.withResolvers();
+  handlers.upload=()=>{upload.resolve();return gate.promise;};
+  await open();await p.click("#ask-aster");await p.waitForSelector("#messages article");
+  await pasteMedia(p);await p.waitForSelector(".thumb img[src]");
+  await p.fill("#draft","Check this photo");await p.click("#post");await upload.promise;
+  if(closed){
+    let prompt;
+    p.once("dialog",d=>{prompt=d.message();return d.accept();});
+    await p.click("#close");assert.match(prompt,/unsent draft/);
+  }
+  gate.resolve("drop");await p.waitForSelector("#post:enabled",{state:"attached"});
+  if(closed)assert.doesNotMatch(await p.textContent("#alert"),/confirm|Aster/);
+  else{
+    await p.waitForSelector('#receipt:has-text("Message not sent")');
+    assert.equal(await p.inputValue("#draft"),"Check this photo");
+    assert.ok(await p.isVisible(".thumb"));
+  }
+  assert.deepEqual(posts.map(r=>r.op),["upload"]);
+});
+
+test("Owner composer · a lost receipt is visible in a long Team directory without losing the current row",async t=>{
+  const {p,open,handlers,posts}=await chatDesk(t,390);
+  const roster=handlers.snapshot().members,gate=Promise.withResolvers();
+  for(let i=0;i<39;i++)roster.push({name:"Builder "+i,id:"staff-"+i,manager_id:"eng",sector:"engineering",role:"Developer"});
+  handlers.message=body=>body.member_id==="coordinator"?gate.promise:{event_id:80};
+  await open();await p.click("#ask-aster");await p.fill("#draft","First");
+  await p.press("#draft","Enter");await p.waitForSelector("#receipt:has-text('Sending')");
+  p.once("dialog",d=>d.accept());await p.click("#close");
+  const button=p.locator('#people button[data-member="staff-38"]');
+  await button.click();await p.waitForSelector("#messages:has-text('Hello from staff-38')");
+  gate.resolve("drop");await p.waitForSelector("#post:enabled");
+  await p.fill("#draft","Second");await p.press("#draft","Enter");
+  await p.waitForFunction(()=>!document.getElementById("draft").value);
+  await p.click("#close");await p.waitForSelector("#alert:has-text('Aster')");
+  for(const control of [button,p.locator("#alert")])assert.ok(await control.evaluate(el=>{
+    const r=el.getBoundingClientRect();
+    return r.top>=0&&r.bottom<=innerHeight&&el.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2));
+  }));
+  await p.click("#alert .dismiss-notice");assert.ok(await p.isHidden("#alert"));
+  assert.deepEqual(posts.map(r=>r.body.body),["First","Second"]);
+});
+
+for(const changed of [false,true])test("Project accounts · a delayed disconnect after Settings "+(changed?"changes mode":"recovers"),async t=>{
+  const {p,open,handlers,config,posts}=await portal(t,{width:390});
+  await p.clock.pauseAt(new Date((now+2)*1000));
+  const outside={...config,...independentConfig,founder_pending:false};
+  handlers.settings=()=>changed?config:outside;
+  const reddit=projectAccount({provider:"reddit",state:"ready",account_id:"r43",subreddit:"sample"});
+  const x=projectAccount({state:"ready",account_id:"701",revision:13});
+  const data={accounts:[reddit,x],posts:[],questions:[]},receipt=Promise.withResolvers();
+  handlers.resources=()=>({servers:{sequencer:{},explorer:{},faucet:{}},
+    providers:{clore:{},runpod:{},agentmail:{},botsinbox:{}},public:data});
+  handlers.public=()=>receipt.promise;
+  await open("/#settings");await p.click("#resources > summary");await p.click("#project-accounts > summary");
+  await p.selectOption("#project-service","x");
+  let prompt;
+  p.once("dialog",d=>{prompt=d.message();return d.accept();});
+  await p.click("#project-remove");await p.waitForSelector("#project-remove:disabled");
+  handlers.settings=()=>({status:503,error:"Unavailable."});
+  await p.clock.runFor(5150);await p.waitForSelector("#project-accounts",{state:"hidden"});
+  handlers.settings=()=>outside;
+  await p.clock.runFor(5150);await p.waitForSelector("#project-current");
+  assert.equal(await p.inputValue("#project-service"),changed?"reddit":"x");
+  Object.assign(x,{state:"disconnected",revision:14});receipt.resolve(data);
+  await p.waitForSelector("#project-service:enabled");
+  assert.match(prompt,/x:701/);
+  assert.match(await p.innerText("#project-current"),changed?/ready.*reddit:r43/:/disconnected.*x:701/);
+  assert.equal(await p.isVisible("#project-remove"),changed);
+  assert.equal(await p.isVisible("#project-result"),!changed);
+  assert.ok(await p.isHidden("#project-enable"));
+  assert.deepEqual(posts,[{op:"public",body:{action:"remove",provider:"x",revision:13}}]);
+});
+
+test("Channel threads · switching warns about an unconfirmed reply even after it appears on refresh",async t=>{
+  const {p,open,user,handlers,posts,state}=await channelFixture(t,1180);
+  const gate=Promise.withResolvers(),started=Promise.withResolvers(),commit=handlers["group-message"];
+  const target="#rail-dms [data-thread='dm:coordinator']";
+  user.conversations=true;
+  handlers.conversations=()=>({recent:["coordinator"],channels:[{id:4,title:state.group.title,updated_at:now}]});
+  handlers.worklog=()=>({items:[],names:{},now});
+  let saved;
+  handlers["group-message"]=async body=>{
+    if(saved)return saved;
+    saved=commit(body);started.resolve();await gate.promise;return "drop";
+  };
+  await p.clock.pauseAt(new Date((now+7)*1000));
+  await open();await p.click("#show-chats");await p.click("#rail-channels [data-thread='group:4']");
+  await p.fill("#draft","Keep my channel draft");
+  await p.click("#messages .thread-summary");await p.waitForSelector(".discussion-list [data-message='12']");
+  await p.fill("#discussion-draft","Check the build");await p.click("#discussion-send");await started.promise;
+  await p.click(target);assert.match(await p.textContent("#rail-notice"),/Finish the current operation/);
+  gate.resolve();await p.waitForSelector("#discussion-send:enabled:has-text('Retry')");
+  assert.doesNotMatch(await p.textContent("#rail-notice"),/Finish the current operation/);
+  await p.clock.fastForward(8200);await p.waitForSelector(".discussion-list [data-message='13']");
+  let warning;
+  p.once("dialog",d=>{warning=d.message();return d.dismiss();});
+  await p.click(target);
+  assert.match(warning,/unconfirmed/i);assert.match(warning,/unsaved|draft/i);
+  assert.equal(await p.inputValue("#draft"),"Keep my channel draft");
+  assert.equal(await p.inputValue("#discussion-draft"),"Check the build");
+  assert.equal(posts.length,1);
+  await p.click("#discussion-send");await p.waitForSelector(".discussion-status:has-text('Reply saved')");
+  assert.deepEqual(posts,[posts[0],posts[0]]);assert.equal(state.replies.length,4);
+  assert.equal(await p.inputValue("#draft"),"Keep my channel draft");
+});

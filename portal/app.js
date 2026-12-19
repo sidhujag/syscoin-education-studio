@@ -131,7 +131,7 @@ const switchingBusy="Finish the current operation before switching chats.";
 const conversation=()=>selected&&(thread||"dm:"+selected);
 const tools=conversationTools({api,name:memberName,thread:conversation,clearInspection:inspection.clear,
   session:()=>owner()&&!retired?session:null,resize:chat.resize,changed:refresh,
-  posted:()=>stream.live()?stream.posted():refresh(),
+  posted:()=>stream.live()?stream.posted():refresh(),settled:()=>rail.recheck(),
   version:()=>state.version,busy:()=>busy,ready:()=>!waitingRoster,
   renderPost:chat.renderPost,seen:()=>inbox.seen(),validate:chat.validTags,
   focusMessage:post=>focusMessage(post,undefined,document.activeElement===tools.reading()),
@@ -254,6 +254,15 @@ const issues=engineeringPanel({api,change,notice,access:{
   retired:()=>retired,busy:()=>busy,reload:()=>{version++;refresh();}
 }});
 function notice(value=""){text("alert",value); $("alert").hidden=!value;}
+// Keep a late result in view even when returning to a member far down
+// the directory. Preserve the reading position and the next draft.
+function deliveryNotice(message){
+  const status=$("alert"),dismiss=node("button","quiet dismiss-notice","Dismiss");
+  delete status.dataset.offline;
+  notice(message);
+  dismiss.onclick=()=>notice();
+  status.append(dismiss);
+}
 function decisionNotice(message){
   const status=$("alert");
   delete status.dataset.offline; // A reconnect must not clear this newer result.
@@ -453,13 +462,16 @@ function useSession(user){
 }
 // A session read can settle before other pending requests in the same
 // refresh. Retire the old view as soon as the identity or role changes.
-function currentSession(user){
+function currentSession(user,superseded=false){
   if(retired)return;
-  if(user.expires_at*1000<=Date.now()){
-    signedOut();return;
-  }
   if(currentUser!==user.email||session.role!==user.role){
     clean();location.reload();return;
+  }
+  // A slower read from before a reconnect cannot expire or extend the
+  // newer session. Identity changes and HTTP 401 still retire immediately.
+  if(superseded&&user.expires_at!==session.expires_at)return false;
+  if(user.expires_at*1000<=Date.now()){
+    signedOut();return;
   }
   return true;
 }
@@ -1312,6 +1324,7 @@ function drawBriefing(next){
     const current=focused.isConnected?focused:rows.find(b=>b.dataset.thread===focused.dataset.thread);
     current?.focus({preventScroll:true});
     if(current&&scrollY&&top>=0&&top<innerHeight)scrollBy(0,current.getBoundingClientRect().top-top);
+    if(!current&&focused.dataset.thread)restoreMemberFocus({thread:focused.dataset.thread});
   }
   if(readingHistory)scrollBy(0,historyPane.getBoundingClientRect().top-historyTop);
   if(revealChats){
@@ -1496,7 +1509,10 @@ function inspect(id,cursor=null){
 function canLeaveChat(){
   if(tools.busy())return false;
   const draft=chat.hasDraft()||tools.hasDraft();
-  if(busy&&pendingPost)return confirm("Your message may still be delivered. Close this chat and discard any unsaved edits?");
+  const warning=tools.uncertain()?"Delivery of your thread reply is unconfirmed. ":"";
+  if(draft&&busy&&pendingPost?.dispatched)return confirm(warning+"Your message may still be delivered. Close this chat and discard any unsaved edits?");
+  if(warning||pendingPost?.uncertain)return confirm(warning+(pendingPost?.uncertain?"Message delivery is unconfirmed. ":"")+
+    (chat.hasDraft()||preferences.editing()?"Leave without checking and discard unsaved edits?":"Leave without checking delivery?"));
   if(preferences.editing())return confirm(draft?
     "Discard your draft and unsaved voice and memory changes?":"Discard unsaved voice and memory changes?");
   return !draft||confirm("Discard the unsent draft?");
@@ -1513,7 +1529,7 @@ function leaveChat(){
   restoreMemberFocus(returnMemberFocus);
   returnMemberFocus=null;
   if(coveredReceipt){
-    decisionNotice(coveredReceipt);
+    deliveryNotice(coveredReceipt);
     coveredReceipt=null;
   }
   if(view==="activity"&&!briefing&&owner()&&session.briefing)readView();
@@ -1872,7 +1888,7 @@ async function readChat(user,signal){
     }
     throw error;
   }
-  if(!current()||!currentSession(auth)||!currentSession(session))return;
+  if(!current()||!currentSession(auth,auth!==session)||!currentSession(session))return;
   shownSequence=seq;
   clearTimeout(meetReadTimer);
   meetRead=!thread&&!messageCursor&&list.member===member&&list.meet?.state==="connected"?
@@ -1912,7 +1928,7 @@ async function refresh(verified,overview=false,signal){
     // instead of joining the serial queue behind a background socket refresh.
     const read=(op,query="")=>api(op,null,query,false,signal);
     const auth=verified===session?session:read("session").then(user=>{
-      if(!currentSession(user))throw Error("Session changed.");
+      if(!currentSession(user,seq!==refreshNumber))throw Error("Session changed.");
       // Apply a confirmed renewal or shorter deadline even if another
       // read in this refresh is still waiting.
       if(seq===refreshNumber)useSession(user);
@@ -2226,26 +2242,39 @@ $("send").onsubmit=e=>{
             notifyCall=await voice.beforeMessage(member);
             if(!valid())return;
           }
+          request.dispatched=true;
           saved=await api(op,request.payload);
           break;
         }catch(error){
           if(error.code!=="expired"||attempt||!valid()||!draft.fields.media)throw error;
+          request.dispatched=!!request.uncertain;
           draft.restart();
         }
       }
     }catch(e){
+      // Uploading an attachment cannot publish a message. A lost receipt
+      // for the actual send, including on an earlier try, is different.
+      if(!request.dispatched){
+        if(!valid())return;
+        pendingPost=null;
+        failed();
+        text("receipt","Message not sent. "+(e.status?e.message:draft.fields.media?"Retry the attachment upload.":"Try again."));
+        return;
+      }
+      const refused=!request.uncertain&&e.status>=400&&e.status<500&&e.status!==408;
       if(!valid()){
         if(retired)return;
         const name=roster.get(member)?.name||"the previous conversation";
-        const warning="Could not confirm the message to "+name+". Check that conversation before retrying.";
+        const warning=refused?"The message to "+name+" was not sent.":
+          "Could not confirm the message to "+name+". Check that conversation before retrying.";
         // A second chat can cover the notice and clear it on its next save.
         if($("detail").open)coveredReceipt=warning;
-        decisionNotice(warning);
+        deliveryNotice(warning);
         return;
       }
       // A rejected draft is still editable. An earlier lost receipt, however,
       // cannot be resolved by a subsequent request being refused.
-      if(!request.uncertain&&e.status>=400&&e.status<500&&e.status!==408)pendingPost=null;
+      if(refused)pendingPost=null;
       else request.uncertain=true;
       failed();
       if(e.status===409&&e.code==="thread_unavailable")$("draft").focus();

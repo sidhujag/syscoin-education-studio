@@ -326,7 +326,7 @@ function browser({root,api,name,openChat,current,changed}){
 
 // Keep the channel's draft, inline quote, reading position and delivery
 // receipt independent from those in the open thread.
-function discussionPanel({pane,api,name,thread,current,ready,busy,version,changed,posted,show,renderPost,focusMessage,seen,validate,decorate,removed}){
+function discussionPanel({pane,api,name,thread,current,ready,busy,version,changed,posted,settled,show,renderPost,focusMessage,seen,validate,decorate,removed}){
   const log=node("div","discussion-list"),form=node("form","discussion-compose"),input=node("textarea");
   const submit=node("button","primary","Reply"),status=node("p","discussion-status");
   log.setAttribute("role","log");log.ariaLabel="Thread replies";log.tabIndex=0;
@@ -488,8 +488,8 @@ function discussionPanel({pane,api,name,thread,current,ready,busy,version,change
     }catch(error){
       if(pending!==sent)return;
       sending=false;
-      if(error.status&&error.status<500){pending=null;notice=error.message;}
-      controls();
+      if(error.status&&error.status<500&&error.status!==408){pending=null;notice=error.message;}
+      controls();settled();
       if(error.status===409){
         if(error.code==="thread_unavailable")input.focus();
         changed();
@@ -497,14 +497,14 @@ function discussionPanel({pane,api,name,thread,current,ready,busy,version,change
       return;
     }
     if(sent!==pending)return;
-    pending=revision=null;sending=false;input.value="";notice="Reply saved.";controls();
+    pending=revision=null;sending=false;input.value="";notice="Reply saved.";controls();settled();
     if(!cursor&&page?.items.some(item=>item.id===saved.event_id))log.scrollTop=log.scrollHeight;
     else load(null,null,true);
     posted();
   };
   log.onscroll=seen;
   return {
-    open,suspend,reset,canLeave,hasDraft,busy:()=>sending,log,
+    open,suspend,reset,canLeave,hasDraft,busy:()=>sending,uncertain:()=>!!pending&&!sending,log,
     trigger:()=>$("messages").querySelector('button[data-root="'+root+'"]'),
     removed:(event,id)=>remove(log,event,id),
     update(list){
@@ -554,7 +554,7 @@ function standingReport(data,name,assigned,openTask){
   return box;
 }
 
-export function conversationTools({api,name,thread,session,openChat,changed,posted=changed,resize,clearInspection,
+export function conversationTools({api,name,thread,session,openChat,changed,posted=changed,settled,resize,clearInspection,
   version,busy,ready,renderPost,focusMessage,seen,validate,assignment}){
   const modal=$("detail"),side=$("chat-side"),directory=$("task-directory");
   const tabs={profile:$("profile-toggle"),work:$("open-work"),shared:$("open-shared")};
@@ -616,7 +616,7 @@ export function conversationTools({api,name,thread,session,openChat,changed,post
   const all=browser({...service,root:$("directory-work"),current:()=>current()&&directory.open&&!directory.hidden});
   const board=browser({...service,root:$("rail-board"),current:()=>current()&&modal.open&&!thread()&&!$("rail-start").hidden});
   const gallery=threadFiles({root:targets.shared,api,name,jump:id=>openChat({id,thread:identity})});
-  const discussion=discussionPanel({pane:targets.discussion,api,name,thread,ready,busy,version,changed,posted,renderPost,focusMessage,
+  const discussion=discussionPanel({pane:targets.discussion,api,name,thread,ready,busy,version,changed,posted,settled,renderPost,focusMessage,
     seen,validate,decorate:decoratePosts,removed:gallery.removed,current:()=>inside()&&panel==="discussion",show:()=>setPanel("discussion")});
   const {syncSize,restoreDock}=sizeChat({resize});
   // On a narrow screen a sheet temporarily takes the log's place. A poll may
@@ -765,7 +765,7 @@ export function conversationTools({api,name,thread,session,openChat,changed,post
       return true;
     },
     closeKnowledge(){if(panel==="knowledge")setPanel("");},
-    reset,begin,decoratePosts,updateSide,hide,openTask,hasDraft:discussion.hasDraft,busy:discussion.busy,
+    reset,begin,decoratePosts,updateSide,hide,openTask,hasDraft:discussion.hasDraft,busy:discussion.busy,uncertain:discussion.uncertain,
     tasks(item=""){setPanel("work",item,null,item?person:"");},
     board(restart){
       if(restart||!$("rail-board").hasChildNodes())board.show();

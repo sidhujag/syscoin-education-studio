@@ -74,7 +74,7 @@ export function projectAccounts({api,members,fresh,visible,saving,saved}){
   }
   async function send(data){
     if(blocked()||!section.open)return;
-    const start=epoch;
+    const start=epoch,target=provider();
     saving(true);
     showProgress($("project-result"),"Saving…","Still saving…");
     try{
@@ -84,12 +84,12 @@ export function projectAccounts({api,members,fresh,visible,saving,saved}){
       if(!message)throw Error();
       saved(result);setup.open=false;clear();
       draw(result);
-      feedback(message);
+      if(provider()===target)feedback(message);
     }catch(error){
       if(start!==epoch||!visible())return;
       uncertain=!error.status||error.status>=500||[408,409].includes(error.status);
       if(uncertain){setup.open=false;clear();}
-      feedback(uncertain?"No confirmation. Refresh Resources to check the saved state before trying again.":error.message);
+      if(uncertain||provider()===target)feedback(uncertain?"No confirmation. Refresh Resources to check the saved state before trying again.":error.message);
     }finally{
       delete data.value;
       if(start===epoch)saving(false);
@@ -320,11 +320,13 @@ export function projectAccounts({api,members,fresh,visible,saving,saved}){
     if(!data){reset();return;}
     // The inventory and Settings arrive independently. An unknown mode
     // cannot tell us which account to show or whether setup is available.
-    const prior=mode;
-    mode=$("settings").dataset.independent;
-    if(mode===undefined){
+    const next=$("settings").dataset.independent;
+    if(next===undefined){
+      // A failed poll suspends access, not the owner's account selection.
       section.hidden=true;setup.open=false;clear();return;
     }
+    const prior=mode;
+    mode=next;
     const independent=mode==="true";
     setup.hidden=independent;
     if(independent){
@@ -334,7 +336,10 @@ export function projectAccounts({api,members,fresh,visible,saving,saved}){
         if(state)reset();
         return;
       }
-      if((!state||prior!=="true")&&first)selector.value=first.provider;
+      if((!state||prior!=="true")&&first&&first.provider!==provider()){
+        selector.value=first.provider;
+        if(!uncertain)text("project-result","");
+      }
     }
     if(state!==data||refreshed)history=null;
     const before=selected();
@@ -394,8 +399,9 @@ export function projectAccounts({api,members,fresh,visible,saving,saved}){
   $("project-permissions").addEventListener("click",()=>{setup.open=false;clear();});
   section.ontoggle=()=>{if(!section.open){setup.open=false;clear();}};
   $("project-remove").onclick=()=>{
-    if(!blocked()&&selected()&&confirm("Disconnect this account and hold unsent drafts? This does not remove public posts.")){
-      clear();send({action:"remove",provider:provider(),revision:selected().revision});
+    const account=selected();
+    if(!blocked()&&account&&confirm(`Disconnect ${account.provider}:${account.account_id} and hold unsent drafts? This does not remove public posts.`)){
+      clear();send({action:"remove",provider:account.provider,revision:account.revision});
     }
   };
   form.onsubmit=e=>{
@@ -424,7 +430,7 @@ export function projectAccounts({api,members,fresh,visible,saving,saved}){
     clear();send(data);
   };
   function update(data){
-    if(data&&mode!==$("settings").dataset.independent)draw(data);
+    if(data&&(section.hidden||mode!==$("settings").dataset.independent))draw(data);
   }
   return {draw,update,lock,editing,reset};
 }

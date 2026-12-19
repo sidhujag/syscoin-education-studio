@@ -107,7 +107,7 @@ def _plan(db, record, packet, now):
     if not query or not scope:
         return
     cards, ids = [], []
-    for row in agent_memory._ranked(db, scope, query, now, explicit=True):
+    for row in agent_memory._ranked(db, scope, query, now):
         # Recheck the strongest inherited direct-message context. Live still
         # requires a complete signed stamp, never the text-only search view.
         card = agent_memory._owner_card(db, row)

@@ -94,6 +94,24 @@ class Recall(TestCase):
         channel=self.call.sdk.create.call_args.kwargs["session"]["client"]["data_channel"]
         self.assertNotIn("error",[item["type"] for item in channel["allowed_server_events"]])
 
+    def _ticket(self, question):
+        first = self.ask("Daily audit of ticket QX1007 for Oslo.")
+        self.model.return_value = mail.offer(topic="Daily audit", lesson=LESSON)
+        result = self.f.fleet.tick([hiring.PARENT],peers={hiring.PARENT:self.f.send},mail_tools=True)
+        self.assertEqual(result[hiring.PARENT],"completed")
+        self.ask(question)
+        return first, self.start()
+
+    def test_opening_on_the_same_numbered_subject_keeps_the_matching_lesson(self):
+        first, instructions = self._ticket("Please bring up qx1007.")
+        self.assertIn(LESSON,instructions)
+        self.assertEqual(self.requests(),[dict(type="recall",ids=[first])])
+
+    def test_different_ticket_with_a_repeated_topic_skips_unrelated_private_lesson(self):
+        _, instructions = self._ticket("Discuss the daily audit of ticket QX1008.")
+        self.assertNotIn(LESSON,instructions)
+        self.assertEqual(self.requests(),[])
+
     def test_prior_correction_hides_the_source_without_disabling_the_call(self):
         first = self.teach()
         self.ask("Use Cherry for the compiler instead.",reply_to=first)

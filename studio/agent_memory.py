@@ -7,6 +7,7 @@ remain in their own stores. Reconstruct detail from the identified source.
 from dataclasses import dataclass
 import json
 import math
+import re
 import time
 
 from . import agent_recall, client_terms
@@ -237,13 +238,29 @@ def _terms(value):
     return {digest(t)[:16] for t in agent_recall._terms(value)}
 
 
-def _phrases(value):
-    # A short label such as “Willow sample” can identify the request even
-    # when the lesson is phrased differently. A single incidental word in
-    # a question is too weak to bring back its whole private exchange.
-    words = client_terms._words(value)
-    return {digest([a,b])[:16] for a,b in zip(words,words[1:])
-            if a != b and a not in client_terms._STOP and b not in client_terms._STOP}
+def _labels(value, *, writing=False):
+    """Local pointers to a named subject or reference in the owner's request.
+
+    An arbitrary repeated phrase can join unrelated exchanges forever. Record
+    distinctive names and alphanumeric references, never the whole question.
+    Subsequent questions can use any capitalization.
+    """
+    labels = set()
+    for sentence in client_terms._sentences(value):
+        tokens = re.findall(r"#\d+|[^\W_]+(?:[-_][^\W_]+)*", sentence)
+        all_caps = writing and sentence.isupper()
+        for i, raw in enumerate(tokens):
+            word = raw.casefold()
+            if word.startswith("#") or (any(c.isdigit() for c in word) and any(c.isalpha() for c in word)):
+                labels.add("#" + digest(word)[:16])
+            # Sentence-initial capitals and all-caps requests provide little
+            # information about a name. Case only matters when saving.
+            if i+1 == len(tokens) or writing and (not i or all_caps or not raw[0].isupper()):
+                continue
+            other = tokens[i+1].casefold()
+            if word != other and word not in client_terms._STOP and other not in client_terms._STOP:
+                labels.add(digest([word,other])[:16])
+    return labels
 
 
 def _valid(db, origins):
@@ -259,12 +276,19 @@ def _valid(db, origins):
 def _ranked(db, scope, query, now, *, explicit=False, subject=""):
     terms = _terms(query)
     if scope != "personal":
-        terms.update(_phrases(query))
+        terms.update(_labels(query))
+    identifiers = {t for t in terms if t.startswith("#")}
     focus = _terms(subject) if subject else set()
     candidates = []
     for row in db.execute("SELECT * FROM agent_insights WHERE scope=? ORDER BY rowid DESC", (scope,)):
-        matches = terms.intersection(json.loads(row["terms"]))
-        overlap = len(matches)
+        indexed = json.loads(row["terms"])
+        matches = terms.intersection(indexed)
+        # A repeated topic alone cannot establish that a different numbered
+        # request is the current one. Explicit notebook searches stay broad.
+        if identifiers and not explicit and identifiers.isdisjoint(matches) and any(
+                t.startswith("#") for t in indexed):
+            continue
+        overlap = len(matches) + len(identifiers & matches)
         # Pinned notes travel with the worker. Importance makes a learned
         # insight last longer and rank higher on its topic. Offering it on
         # every turn would also make it a premise of every unrelated lesson,
@@ -392,13 +416,15 @@ class Context:
                     origins.setdefault(category, {}).update(values)
         # Keep a bounded lineage. A new summary must never be detached from a
         # withdrawn source just because the source chain became long.
-        if len(origins.get("events", {})) > 7 or len(origins.get("work", ())) > 16:
+        overflow = len(origins.get("events", {})) > 7 or len(origins.get("work", ())) > 16
+        if self.source_terms or overflow:
+            draft["terms"] = sorted(_terms(topic+" "+insight))[:36] + list(self.source_terms)
+        if overflow:
             # A pointer can still find the new source without retaining any
             # derived claim or words from a long chain of earlier sources.
             source = json.loads(self.source)
             lookup = ("Studio conversation" if source.get("events") else "Personal work")
-            return dict(draft, topic=lookup, insight="", summary="", importance=1, parents=[],
-                        terms=sorted(_terms(topic+" "+insight))[:36], origins=source)
+            return dict(draft, topic=lookup, insight="", summary="", importance=1, parents=[], origins=source)
         if parents:
             distinct = set()
             for card in parents:
@@ -406,8 +432,6 @@ class Context:
                 if not support.difference(distinct):
                     return draft
                 distinct.update(support)
-        if self.source_terms:
-            draft["terms"] = sorted(_terms(topic+" "+insight))[:36] + list(self.source_terms)
         return dict(draft, topic=topic, insight=insight, summary=summary, importance=importance,
                     parents=[c["key"] for c in self.cards if c.get("key")], origins=origins,
                     synthesis=bool(parents))
@@ -603,7 +627,7 @@ def opened(plan, items, check):
         view.setdefault("sources", []).append(document)
     return Context(plan.revision, plan.scope, plan.profile, tuple(fresh),
                    encode(dict(events={current:stamp(live[current])})), plan.event, plan.recall, check,
-                   source_terms=tuple(sorted(_phrases(live[current].get("text", "")))[:16]))
+                   source_terms=tuple(sorted(_labels(live[current].get("text", ""), writing=True))[:16]))
 
 
 

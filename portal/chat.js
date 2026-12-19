@@ -678,12 +678,16 @@ export function chatPanel({api,name,steering,busy,refresh,ready,references,names
           row.append(head,node("p","bubble",raw||body));
           if(files.length){
             const recover=node("button","quiet","Restore draft");
+            const clearFirst="Send or clear the current draft first.";
             recover.type="button";
             recover.onclick=()=>{
               if(busy()||!active?.owner||input.readOnly||input.disabled||steering.selected())return;
-              if(input.value||target||media.list().length)return hint("Send or clear the current draft first.");
+              if(input.value||target||media.list().length)return hint(clearFirst);
               if(!resume())return hint("Check the previous delivery before restoring this draft.");
               restore();input.focus();
+              // The later message's receipt is stale. Keep any active warnings.
+              if(["","Message saved.",clearFirst].includes($("receipt").textContent))
+                hint(uncertain?"Draft restored. Delivery unconfirmed.":"Draft restored. Not sent.");
             };
             row.append(recover);
           }

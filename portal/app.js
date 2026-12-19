@@ -98,13 +98,21 @@ const voice=voicePanel(api,(id,ended)=>{
   else refresh();
 });
 let inboxTarget=null;
+// A history read can finish after the owner has returned to a draft or
+// another control. Still reveal the source, but leave that newer focus alone.
+function keepChatFocus(){
+  if(inboxTarget&&!inboxTarget.keepFocus)inboxTarget={...inboxTarget,keepFocus:true};
+}
+$("detail").addEventListener("focusin",keepChatFocus);
+$("detail").addEventListener("input",keepChatFocus);
 const switchingBusy="Finish the current operation before switching chats.";
 const conversation=()=>selected&&(thread||"dm:"+selected);
 const tools=conversationTools({api,name:memberName,thread:conversation,clearInspection:inspection.clear,
   session:()=>owner()&&!retired?session:null,resize:chat.resize,changed:refresh,
   posted:()=>stream.live()?stream.posted():refresh(),
   version:()=>state.version,busy:()=>busy,ready:()=>!waitingRoster,
-  renderPost:chat.renderPost,focusMessage,seen:()=>inbox.seen(),validate:chat.validTags,
+  renderPost:chat.renderPost,seen:()=>inbox.seen(),validate:chat.validTags,
+  focusMessage:post=>focusMessage(post,undefined,document.activeElement===tools.reading()),
   assignment:id=>roster.get(id)?.assignment,
   openChat(row){
     if(!owner()||retired)return;
@@ -164,9 +172,9 @@ const rail=chatNavigation({api,tools,switchReason,allowed:hasRail,roster:()=>ros
     else $("team-threads").click();
   }
 });
-function focusMessage(post,offset){
+function focusMessage(post,offset,takeFocus=true){
   post.tabIndex=-1;
-  post.focus({preventScroll:true});
+  if(takeFocus)post.focus({preventScroll:true});
   if(offset===undefined)post.scrollIntoView({block:"center"});
   else post.parentNode.scrollTop+=post.getBoundingClientRect().top-post.parentNode.getBoundingClientRect().top-offset;
   post.classList.add("target-message");
@@ -1582,7 +1590,9 @@ function drawMessages(list,auth=session){
     chat.draw(list,tools.decoratePosts);
     const post=$("messages").querySelector('article[data-message="'+id+'"]');
     if(inboxTarget.quote&&!list.items.some(i=>i.id===id&&!i.held))text("receipt","This message is no longer available.");
-    else if(post)focusMessage(post,inboxTarget.offset);
+    else if(post)focusMessage(post,inboxTarget.offset,!inboxTarget.keepFocus);
+    else if(inboxTarget.keepFocus&&list.group&&list.items.some(i=>i.id===id&&i.discussion))
+      text("receipt","Open the thread to see this reply.");
     else if(!tools.focusReply(list,id))text("receipt","This message is no longer available.");
     inboxTarget=null;
   }else{

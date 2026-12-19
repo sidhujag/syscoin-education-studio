@@ -401,7 +401,12 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
     search.focus();search.select();
   }
   document.addEventListener("keydown",e=>{
-    if(e.isComposing||e.defaultPrevented||!(e.ctrlKey||e.metaKey)||e.altKey||e.shiftKey||e.key.toLowerCase()!=="k"||!allowed())return;
+    if(e.isComposing||e.defaultPrevented)return;
+    // The composer gets Escape first for its mention and emoji menus.
+    if(e.key==="Escape"&&e.target===$("draft")&&isDocked()){
+      e.preventDefault();close(false);return;
+    }
+    if(!(e.ctrlKey||e.metaKey)||e.altKey||e.shiftKey||e.key.toLowerCase()!=="k"||!allowed())return;
     if(document.querySelector("dialog[open]:not(#detail,#knowledge)"))return;
     e.preventDefault();find();
   });

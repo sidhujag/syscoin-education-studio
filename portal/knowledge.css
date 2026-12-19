@@ -151,7 +151,8 @@
 }
 @media(max-height:460px){
   #knowledge[open]:modal{height:100dvh}
-  #knowledge .kb-top{height:40px;padding-block:0}
+  #knowledge .kb-top{height:auto;padding-block:1px}
+  #knowledge-results{scroll-padding-block:2px}
   #knowledge-filters{margin-top:0}
   #knowledge-counts{min-height:32px}
   .kb-query{padding-top:5px}

@@ -12575,3 +12575,123 @@ test("Owner composer · parking a photo cannot restore a quote that is now on ho
   assert.equal(original.reply_to,78);assert.equal(restored.reply_to,undefined);
   assert.deepEqual(restored.media,original.media);
 });
+
+for(const outcome of ["drop","refused","paused"])test("Owner composer · restored photo receipt · "+outcome,async t=>{
+  const {p,handlers,posts}=await previewDM(t,320);
+  if(outcome==="paused"){
+    const snapshot=handlers.snapshot;
+    handlers.snapshot=()=>({...snapshot(),shared_work:{enabled:false}});
+    await p.clock.fastForward(4100);
+  }
+  const sent=Promise.withResolvers(),delivery=Promise.withResolvers();
+  handlers.upload=()=>({ok:true});
+  handlers.message=()=>{sent.resolve();return delivery.promise;};
+  await pasteMedia(p);await p.waitForSelector(".thumb img[src]");
+  await p.press("#draft","Enter");await sent.promise;await p.keyboard.type("Separate topic");
+  delivery.resolve(outcome==="drop"?"drop":{status:409,error:"Photo not saved."});
+  await p.waitForSelector(".unsent");
+  handlers.message=()=>({event_id:5});await p.press("#draft","Enter");
+  await p.waitForSelector(outcome==="paused"?"#receipt:has-text('Open shared work')":"#receipt:text-is('Message saved.')");
+  await p.click(".unsent button:text-is('Restore draft')");await p.waitForSelector(".thumb img[src]");
+  assert.match(await p.innerText("#receipt"),outcome==="paused"?/Open shared work/:
+    outcome==="drop"?/Draft restored.*unconfirmed/:/Draft restored.*not sent/i);
+  assert.deepEqual(posts.map(r=>r.op),["upload","message","message"]);
+});
+
+for(const [width,mode] of [[320,"Send"],[390,"mid-edit"],[1180,"Enter"],[1180,"Back"]]){
+  test("Owner quotes · a late page preserves edits and the reply recipient · "+mode+" at "+width,async t=>{
+    const {p,start,aster,handlers,posts}=await chatDesk(t,width);
+    const hold=Promise.withResolvers(),reading=Promise.withResolvers();
+    const row=id=>({id,member_id:"coordinator",body:"Review "+id,created_at:now-123+id});
+    let returning=false;
+    handlers.messages=async(member,before)=>{
+      if(mode==="Back"?returning:before==="18"){reading.resolve();await hold.promise;}
+      return before?{member,items:[row(17)]}:
+        {member,items:[row(102),{...row(122),reply:row(17)}],before:102};
+    };
+    handlers.message=()=>({event_id:123});
+    await start();await p.click(aster);
+    await p.click("#messages [data-message='102'] .reply-action");
+    const mid=mode==="mid-edit";
+    await p.fill("#draft",mid?"":"Do deploy.");
+    await p.click("#messages [data-message='122'] button.quote");
+    if(mode==="Back"){
+      await p.waitForSelector("#messages [data-message='17']:focus");
+      returning=true;await p.click("#newer");
+    }
+    await reading.promise;
+    await p.click("#draft");
+    if(mid)await p.keyboard.type("Limit samples to 15");
+    else for(const key of ["Home","ArrowRight","ArrowRight"])await p.keyboard.press(key);
+    if(mid)assert.equal(await p.inputValue("#draft"),"Limit samples to 15");
+    hold.resolve();
+    await p.waitForSelector("#messages .target-message[data-message='"+(returning?122:17)+"']");
+    assert.deepEqual(await p.locator("#draft").evaluate(el=>[document.activeElement===el,el.selectionStart,el.selectionEnd]),
+      mid?[true,19,19]:[true,2,2]);
+    await p.keyboard.type(mid?"00.":" not");
+    const expected=mid?"Limit samples to 1500.":"Do not deploy.";
+    assert.equal(await p.inputValue("#draft"),expected);
+    if(mode==="Send")await p.click("#post");else await p.keyboard.press("Enter");
+    await p.waitForFunction(()=>!document.querySelector("#draft").value);
+    assert.deepEqual(posts.map(({op,body:b})=>[op,b.member_id,b.reply_to,b.body]),[["message","coordinator",102,expected]]);
+  });
+}
+
+test("Channel threads · a late inbox reply leaves typing in the channel",async t=>{
+  const {p,open,handlers,state}=await channelFixture(t,1180);
+  state.start=9;state.limit=2;
+  const snapshot=handlers.snapshot,read=handlers.conversation,hold=Promise.withResolvers();
+  handlers.snapshot=()=>({...snapshot(),inbox:{unread:1,latest:[{thread:"group:4",id:9,title:"Launch",sender:"dev-1",
+    count:1,kind:"mention"}]}});
+  handlers.seen=body=>body;
+  handlers.conversation=async(...args)=>{
+    if(args[3].has("root"))await hold.promise;
+    return read(...args);
+  };
+  await open("/#activity");await p.click("#open-inbox");await p.click("#inbox-items button");
+  await p.waitForSelector("#side-discussion .discussion-status:has-text('Loading')");
+  await p.click("#draft");await p.keyboard.type("Do ");
+  hold.resolve();
+  await p.waitForSelector(".discussion-list [data-message='9'].target-message");
+  await p.keyboard.type("not deploy.");
+  assert.equal(await p.inputValue("#draft"),"Do not deploy.");
+  assert.equal(await p.evaluate(()=>document.activeElement.id),"draft");
+});
+
+for(const [width,height] of [[320,340],[390,370]])test("Knowledge · short viewport keeps the focused Close button visible at "+width,async t=>{
+  const {p}=await libraryDesk(t,width);
+  await p.fill("#draft","Check first.");await p.keyboard.press("Control+k");
+  await p.waitForSelector("#knowledge-search:focus");
+  await p.setViewportSize({width,height});await p.keyboard.press("Shift+Tab");
+  await p.waitForSelector("#knowledge-close:focus-visible");
+  const r=await p.locator("#knowledge-close").boundingBox();
+  assert.ok(r.y>=0&&r.y+r.height<=height&&r.height>=44,JSON.stringify(r));
+  await p.keyboard.press("Enter");await p.waitForSelector("#knowledge",{state:"hidden"});
+  assert.equal(await p.inputValue("#draft"),"Check first.");
+});
+
+test("Knowledge · Escape from the composer keeps the edited selection and quoted message",async t=>{
+  const {p,posts}=await libraryDesk(t,880);
+  await p.click("#messages .reply-action");await p.fill("#draft","Patch");
+  await p.press("#draft","Control+k");await p.waitForSelector("#side-knowledge #knowledge-search");
+  await p.click("#emoji");await p.waitForSelector("#emoji-tray");await p.focus("#draft");await p.keyboard.press("Escape");
+  assert.ok(await p.isHidden("#emoji-tray")&&await p.isVisible("#knowledge"));
+  for(const key of ["End","Space","1","5","Shift+ArrowLeft","Shift+ArrowLeft","Escape"])await p.keyboard.press(key);
+  await p.waitForSelector("#knowledge",{state:"hidden"});
+  assert.deepEqual(await p.locator("#draft").evaluate(d=>[document.activeElement===d,d.value,
+    d.selectionStart,d.selectionEnd,d.selectionDirection]),[true,"Patch 15",6,8,"backward"]);
+  await p.keyboard.type("42");await p.keyboard.press("Enter");
+  await p.waitForFunction(()=>!document.querySelector("#draft").value);
+  assert.deepEqual(posts.map(x=>[x.op,x.body.body,x.body.reply_to]),[["message","Patch 42",78]]);
+});
+
+test("Knowledge · Escape dismisses mentions before closing the dock",async t=>{
+  const {p,start,channel,handlers}=await chatDesk(t,1220);
+  handlers.knowledge=()=>({items:[],total:0,disputed:0});
+  await start();await p.click(channel);await p.waitForSelector("#messages .reply-action");
+  await p.click("#top-knowledge");await p.waitForSelector("#side-knowledge #knowledge-search");
+  await p.fill("#draft","@");await p.waitForSelector("#mentions");
+  await p.keyboard.press("Escape");assert.ok(await p.isHidden("#mentions")&&await p.isVisible("#knowledge"));
+  await p.keyboard.press("Escape");await p.waitForSelector("#knowledge",{state:"hidden"});
+  assert.equal(await p.inputValue("#draft:focus"),"@");
+});

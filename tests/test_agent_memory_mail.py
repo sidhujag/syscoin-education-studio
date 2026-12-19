@@ -61,6 +61,46 @@ class OwnerMemory(TestCase):
             terms, = db.execute("SELECT terms FROM agent_insights").fetchone()
         self.assertNotIn("willow", terms.lower())
 
+    def test_repeated_question_does_not_tie_unrelated_memories_together(self):
+        for topic, insight in (("orchard", "Harvest pears in August."), ("drawing", "Use charcoal.")):
+            event = self.ask("Can you give me a quick update on " + topic + "?")
+            self.model.return_value = offer(topic=topic, lesson=insight)
+            self.wake()
+            self.assertEqual(self.c.actor.reflections(topic)[0]["events"], [event])
+            self.assertNotIn("orchard", str(self.packet()["your_memory"]["reminders"]))
+
+    def test_different_ticket_formats_and_several_labels_in_one_question(self):
+        events = {}
+        with self.c.actor.store(write=True) as db:
+            agent_inference.grant(db, self.c.actor.actor, route="llama:test", private=True, calls=16)
+        for ref in ("QX-1007", "#1007", "QX-1008", "QX_1009"):
+            events[ref] = self.ask("Check the delivery for " + ref)
+            self.model.return_value = offer(topic="delivery",lesson="Call the local office.")
+            self.wake()
+        self.ask("Compare delivery for qx-1007 with #1007.")
+        self.model.return_value = offer()
+        self.wake()
+        cards = self.packet()["your_memory"]["reminders"]
+        self.assertCountEqual([s["id"] for c in cards for s in c.get("sources", ())],
+                              [events["QX-1007"],events["#1007"]])
+
+    def test_lookup_by_identifier_among_similarly_named_requests_after_restart(self):
+        with self.c.actor.store(write=True) as db:
+            agent_inference.grant(db, self.c.actor.actor, route="llama:test", private=True, calls=30)
+        events = []
+        for n in range(10):
+            events.append(self.ask(f"Daily audit of ticket QX{1000+n} for unit {n}."))
+            self.model.return_value = offer(topic="Daily audit", lesson=f"Ask reviewer {n}.", importance="high")
+            self.wake()
+        for query in ("Where does ticket qx1007 go?", "For the daily audit, who reviews QX1007?"):
+            self.ask(query)
+            self.model.return_value = offer()
+            self.wake()
+            cards = self.packet()["your_memory"]["reminders"]
+            self.assertEqual([s["id"] for c in cards for s in c.get("sources", ())], [events[7]])
+            self.assertIn("Ask reviewer 7.", str(cards))
+            self.assertNotIn("reviewer", str(self.f.history()))
+
     def test_unrelated_important_topics_do_not_displace_the_next_learning(self):
         # An early private project must not become a premise of every later DM.
         # Keep one hand-pinned note throughout the unrelated exchanges.

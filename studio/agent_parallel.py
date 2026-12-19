@@ -11,8 +11,9 @@ class Answer:
     stamp: str
 
     def current(self, db, row):
-        # Checked while taking the lease and again inside the actual reservation.
-        choice = _offer(db, self.agent, row)
+        # Discovery excludes any pending request. Only rechecking an existing
+        # selection inside its lease can reuse that request's exact route.
+        choice = _offer(db, self.agent, row, recheck=True)
         return choice is not None and choice[0] == self
 
     def run(self):
@@ -20,7 +21,7 @@ class Answer:
                                selection=self.current)["state"]
 
 
-def _offer(db, agent, row):
+def _offer(db, agent, row, *, recheck=False):
     if row["state"] != "ready" or row["phase"] != "answer" or row["step"]:
         return None
     goal = row["id"]
@@ -28,16 +29,24 @@ def _offer(db, agent, row):
             "SELECT 1 FROM reserved_goals WHERE goal=?", (goal,)).fetchone():
         return None
     # Recovery, including an uncertain decision, belongs to the ordinary poll.
-    for key in (agent_local._step(agent.identity, row).key, agent_local.decision_key(agent.identity, goal)):
-        if agent_inference.receipt(db, agent.actor, key):
-            return None
+    if agent_inference.receipt(db, agent.actor, agent_local.decision_key(agent.identity, goal)):
+        return None
+    key = agent_local._step(agent.identity, row).key
+    prior = agent_inference.receipt(db, agent.actor, key)
+    if prior and not (recheck and row["lease"] and row["deadline"] > agent_local.now()
+                      and prior["state"] == "unknown" and prior["dispatches"] == 1):
+        return None
     prompt = agent_local._prompt(db, row)
     external = bool(db.execute("SELECT 1 FROM originated WHERE goal=?", (goal,)).fetchone())
     # Same bounded envelope as a plain answer with no tools or delegation.
     size = len(agent_inference._json([prompt, "", None]).encode()) + 512
+    # The original charge is already reserved. Counting it again here would
+    # mistake our own pending send for an unrelated unsettled request.
     route = agent_inference.choose(db, agent.actor, objective=org_expenses.objective_id(row["objective"]),
-                                   context=row["context"], allow_external=external, input_bound=size,
-                                   now=agent_local.now())
+                                   context=row["context"], allow_external=external,
+                                   input_bound=None if prior else size, now=agent_local.now())
+    if prior and (prior["route"], prior["effort"]) != (route.get("route"), route.get("effort")):
+        return None
     if not route["available"] or (not route["external"] and not row["brief"].strip() and row["memories"] == "[]"):
         return None
     epoch = db.execute("SELECT epoch FROM person").fetchone()[0]

@@ -48,7 +48,7 @@ A transaction yields a fresh in-memory SQLite connection with named rows, foreig
 - `agent_snapshots` holds an opaque SHA-256 slot identifier, format, revision, image size and authenticated encrypted digest. The slot identifier remains stable when a worker is given a wrong key, preventing accidental creation of a second agent.
 - `agent_snapshot_blocks` holds 16 KiB chunks and their last changed revisions. Updates rewrite only changed chunks and delete unused trailing chunks. A byte-identical snapshot keeps its revision. Batches contain up to 64 chunks. Each image is limited to 128 MiB. Reads materialize one complete image, so choose pool sizes with memory for concurrent in-memory databases, serialization and driver buffers.
 - HKDF-SHA256 derives a separate AES-256-GCM key per slot from the operator root. Each encrypted block and header gets a fresh random 96-bit nonce. Associated data binds each block to its slot, ordinal and revision. The header binds the format, slot, revision, exact size and a digest of the whole image and ordered block revisions. The reader authenticates the snapshot before opening SQLite.
-- The root belongs in an external secret store and must be recoverable independently of the database. The storage backend receives raw bytes. Neither the root nor the database connection string is stored. Single sealed credentials reside in a separate table inside the encrypted image. Optional pool credentials stay in the operator's environment. Use a different root for each trust domain. An operator with the root and database access can read all slots in that domain.
+- The root belongs in an external secret store and must be recoverable independently of the database. The storage backend receives raw bytes. Neither the root nor the database connection string is stored. Single sealed credentials reside in a separate table inside the encrypted image. Pool credentials stay on the operator host in its secret manager or an encrypted file. Use a different root for each trust domain. An operator with the root and database access can read all slots in that domain.
 
 The database reveals slot equality, image sizes, write patterns and revisions. Guessable slot names can be matched by hashing them. A trusted worker handles plaintext in memory. The backend protects stored records from unauthenticated edits, including a stale block mixed into a newer snapshot. A complete rollback to an earlier valid database and header remains possible for a privileged operator. Detecting that requires an external freshness record. The storage layer does not provide one.
 
@@ -118,13 +118,22 @@ database role and root for an independently owned agent.
 
 ## Share provider keys across selected personal agents
 
-Use a pool when one operator has several interchangeable keys **for the same account
-and provider**. The operator verifies that each key has the same billing account and
-permissions. Studio makes no account discovery calls. Use separate pools for different
-accounts. The existing provider adapters support `openai` and `anthropic`.
+An operator can fund multiple agents from the same set of authorized projects.
+Use one credential per project. Check that each project permits this work, data,
+model, effort and billing arrangement. Use separate pools when grants differ.
+The worker supports `openai` and `anthropic`. Studio never selects or receives these
+credentials. An unrelated operator supplies their own.
 
-On each personal worker, put the three values in the secret manager under the names
-below. Set `AGENT_MODEL_POOLS` to this JSON. Only variable names belong in this setting.
+Store the values in the personal worker's secret manager. Put the variable names
+in `AGENT_MODEL_POOLS`, or use a [sealed file on a Docker host](../ops/agent/README.md#fund-multiple-slots).
+
+```json
+{"build":{"provider":"openai","accounts":["PROJECT_A","PROJECT_B","PROJECT_C","PROJECT_D"]}}
+```
+
+For interchangeable keys on **one** account the original `keys` setting still
+selects once by agent identity and request ID. It has no automatic alternate.
+Changing the setting requires fresh grants.
 
 ```json
 {"build":{"provider":"openai","keys":["BUILD_ONE","BUILD_TWO","BUILD_THREE"]}}
@@ -145,17 +154,31 @@ done
 An unlisted agent gets no access. Adding a grant leaves the current model preference
 in place. For a private decision, explicitly add `--private` to the grant, select an
 approved starting route with `prefer`, and use [`--decide`](agent-decisions.md).
-The agent can choose another offered model and effort for that objective. The host
-chooses a single key from the approved pool using the agent identity and request ID
-during reservation. This distributes work approximately. A provider error never
-triggers an automatic retry on another key. Reconcile an unknown attempt before
-starting more paid work on that payer.
+The agent can choose another offered model and effort for that objective.
+Structured personal decisions can compare relative price ranks, affordability
+and measured results. With `accounts` or `sealed`, the worker randomly picks
+one approved project per new request. Each draw is independent. Reopening a
+request retrieves the same receipt.
+
+A failed connection before sending any request bytes or an explicit OpenAI
+503 overload rejection with no usage can allow **one** different project.
+The worker waits for a short provider delay and rechecks the original authority
+and allowance before sending the same model request. Both dispatches count
+toward the rolling call limit. One execution can incur a charge. The private
+receipt records `dispatches`. A second refusal ends that request.
+
+Rate limits, exhausted credit, access errors, certificate failures and uncertain
+results never trigger a switch. A confirmed rate limit places the pool on
+cooldown in that slot. Keep provider quotas in effect across the whole deployment.
+For a lost response, check the provider receipt and reconcile the original
+request before starting more paid work on that payer.
 
 Calls and spend still accumulate across routes for each payer **within a slot**.
 Budget all slots together when setting limits and keep provider-side account limits
 in effect. Keys, variable names and pool labels stay out of model inputs, shared
 messages, receipts and portable archives. The encrypted slot stores opaque references
-and approval fingerprints. A missing key holds the route. A change to the provider,
+and approval fingerprints plus the selected positions for operator reconciliation.
+A missing key holds the route. A change to the provider,
 names, order or values requires fresh approval. Regrant after rotating keys.
 
 ```sh

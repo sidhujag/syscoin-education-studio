@@ -190,7 +190,7 @@ def matches_reply(result, schema):
     return contract._matches(result, schema)
 
 
-def _reply(status, headers, body, schema, limit, *, lookup=False, skills=(), continuation=None, more=False, recording=None, infer=False, plain=False, routes=(), wire=None):
+def _reply(status, headers, body, schema, limit, *, lookup=False, skills=(), continuation=None, more=False, recording=None, infer=False, plain=False, routes=(), wire=None, accounts=False):
     if len(body) > (cloud_understand.LIMIT if recording else MAX_RESPONSE_BYTES):
         raise StepError(_LARGE, uncertain=True)
     try:
@@ -199,6 +199,9 @@ def _reply(status, headers, body, schema, limit, *, lookup=False, skills=(), con
         response = None
     if not isinstance(response, dict):
         response = {}
+    if accounts and status in (429, 503):
+        from .agent_model_pool import check_openai
+        check_openai(status, headers, response)
     usage = contract._usage(response.get("usage"))
     if usage:
         from .cloud_usage import Usage
@@ -465,7 +468,7 @@ class Provider:
         return self._send(payload,body,None,cloud_infer.LIMIT,90,before_send,plain=True)
 
     def _send(self,payload,body,schema,output_tokens,timeout,before_send,*,lookup=False,
-              skills=(),continuation=None,more=False,infer=False,plain=False,recording=None, routes=()):
+              skills=(),continuation=None,more=False,infer=False,plain=False,recording=None, routes=(),accounts=False):
         key = self.credential()
         headers = {"Authorization": "Bearer " + key, "Content-Type": "application/json"}
         # A fresh direct connection never forwards the key to a redirect or
@@ -502,6 +505,9 @@ class Provider:
                       if recording else nullcontext(body))
             try:
                 with incoming as wire:
+                    if accounts:
+                        from .agent_model_pool import connect
+                        connect(connection)
                     try:
                         connection.request("POST", "/v1/responses", body=wire, headers=headers)
                         with connection.getresponse() as reply:
@@ -514,7 +520,7 @@ class Provider:
                         raise StepError(_NETWORK, uncertain=True) from None
                     result = _reply(status,response_headers,raw,schema,output_tokens,
                                     wire=payload.get("text",{}).get("format",{}).get("schema"),
-                                    lookup=lookup,recording=recording,skills=skills,continuation=continuation,more=more,infer=infer,plain=plain,routes=routes)
+                                    lookup=lookup,recording=recording,skills=skills,continuation=continuation,more=more,infer=infer,plain=plain,routes=routes,accounts=accounts)
             except StepError as exc:
                 if response_headers is None:
                     raise

@@ -42,6 +42,7 @@ class Grant:
         # The real signed exchange is exercised by test_live_connection.
         if not self.active:
             raise ValueError()
+        return True
 
     def dispatch(self):
         if not self.active or self.charges:

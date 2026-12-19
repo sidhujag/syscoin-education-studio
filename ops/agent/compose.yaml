@@ -42,6 +42,7 @@ services:
     environment:
       AGENT_DATABASE_URL: "postgresql://agent_store@/agents?host=/var/run/postgresql"
       AGENT_POLL_SECONDS: ${AGENT_POLL_SECONDS:-60}
+      AGENT_REALTIME: ${AGENT_REALTIME:-1}
     volumes:
       - socket:/var/run/postgresql:ro
       - ${AGENT_OPERATOR_DIR:?Choose the private operator folder}:/run/operator:ro

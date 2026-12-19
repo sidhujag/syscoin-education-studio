@@ -47,6 +47,40 @@ def owner(db):
     return ""
 
 
+def bind_progress(db, goal):
+    """No retrospective claim on earlier work, another placement or a portable import."""
+    if settings(db) and (scope := owner(db)):
+        db.execute("""CREATE TABLE IF NOT EXISTS agent_goal_scope(
+            goal TEXT PRIMARY KEY REFERENCES goals(id),scope TEXT NOT NULL)""")
+        db.execute("INSERT INTO agent_goal_scope VALUES(?,?)", (goal, scope))
+
+
+def progress(db, scope):
+    """Only recorded states of this seat's personal goals. No contents or identifiers."""
+    if not scope or not db.execute("SELECT 1 FROM sqlite_master WHERE name='agent_goal_scope'").fetchone():
+        return {}
+    # The same exclusions as personal recall still apply after a goal changes
+    # hands. Keep assignment text, tool inputs, reasons and results out entirely.
+    rows = db.execute(f"""SELECT g.state,g.phase,g.step,g.created,
+               (SELECT recorded FROM checkpoints WHERE goal=g.id ORDER BY step DESC LIMIT 1) AS last_checkpoint
+        FROM agent_goal_scope s JOIN goals g ON g.id=s.goal
+        WHERE s.scope=? AND g.id IN ({agent_recall._local_goals(db)})
+        ORDER BY coalesce(last_checkpoint,g.created) DESC,g.rowid DESC""", (scope,))
+    counts, latest = {}, None
+    for row in rows:
+        state = row["state"]
+        if (state not in ("ready","completed","failed","help","held","unknown","interrupted",
+                          "routing","route_check","deciding","decision_retry")
+                or row["phase"] not in ("learn","plan","answer","tool","summarize","done")
+                or not all(type(row[k]) is int for k in ("step","created"))
+                or row["last_checkpoint"] is not None and type(row["last_checkpoint"]) is not int):
+            continue
+        counts[state] = counts.get(state, 0) + 1
+        if latest is None:
+            latest = dict(row)
+    return dict(counts=counts,latest=latest) if latest else {}
+
+
 def advice(db):
     """One optional public introduction, signed for this agent's present seat."""
     if db.execute("SELECT 1 FROM sqlite_master WHERE name='arrival_guidance'").fetchone():
@@ -260,12 +294,15 @@ class Context:
     recall: tuple = ()
     check: str = ""
     recent: tuple = ()
+    local_progress: dict | None = None
 
     def current(self, db):
         cfg = settings(db)
         if not cfg or cfg["revision"] != self.revision:
             return False
         if self.event and owner(db) != self.scope:
+            return False
+        if self.local_progress is not None and self.local_progress != progress(db, self.scope):
             return False
         return all(_valid(db, card["origins"]) and (
             not card.get("key") or db.execute(
@@ -277,6 +314,10 @@ class Context:
         context = dict(profile=self.profile, reminders=items)
         if self.recent:
             context["recent_dialogue"] = list(self.recent)
+        if self.local_progress:
+            context["local_goal_progress"] = dict(self.local_progress, scope=(
+                "Only your tracked private goals in this seat. This is a temporary snapshot. "
+                "Keep it out of memories and tool inputs. Check Studio work separately."))
         return context
 
     def candidate(self, draft):
@@ -425,7 +466,7 @@ def personal(db, goal, now):
     return Context(cfg["revision"], "personal", _base(db, cfg), tuple(cards), encode(dict(work=[goal])))
 
 
-def owner_plan(db, msg, now):
+def owner_plan(db, msg, now, *, speech=""):
     """Choose local candidates first. Do not send a search term or memory to Studio."""
     cfg = settings(db)
     scope = owner(db) if cfg else ""
@@ -433,6 +474,10 @@ def owner_plan(db, msg, now):
         return None
     query = msg["body"]
     choices = _seeds(db, cfg, scope, query)
+    if speech:
+        # Spoken text is a ranking hint only. It cannot select more pinned
+        # personal notes, switch audiences or become an action input.
+        query += "\n" + speech
     ids = [msg["id"]]
     for row in _ranked(db, scope, query, now):
         if len(choices) >= 7:
@@ -453,7 +498,9 @@ def stamp(item):
     # server recomputes their digest when this turn is reopened later.
     if "earlier" in item and digest(item["earlier"]) != item.get("earlier_check"):
         raise ValueError("Review the earlier messages again.")
-    return digest({k:v for k,v in item.items() if k not in ("subject","earlier")})
+    # live_refs selects a subset of the already stamped speech for this
+    # question only. A future read gets the passages without the hint.
+    return digest({k:v for k,v in item.items() if k not in ("subject","earlier","live_refs")})
 
 
 def opened(plan, items, check):
@@ -497,6 +544,8 @@ def stage(db, request, frame, draft):
     candidate = frame.candidate(draft)
     context = dict(scope=frame.scope, revision=frame.revision, draft=candidate,
                    recall=frame.recall, check=frame.check)
+    if frame.local_progress is not None:
+        context["progress_check"] = digest(frame.local_progress)
     db.execute("INSERT OR IGNORE INTO agent_pending_insights(request,data,event) VALUES(?,?,?)",
                (request, encode(context), frame.event))
 

@@ -64,6 +64,11 @@ def _reviewed(title, url, summary, example, version):
 
 
 OFFICIAL += (
+    _reviewed("OpenAI Responses conversation persistence", _BASE+"docs/guides/conversation-state",
+              "In a custom Responses client, continue a stored exchange with its response ID. "
+              "Earlier input still counts toward usage. Keep a private checkpoint for switching models.",
+              "client.responses.create(model=model, input=correction, previous_response_id=prior.id)",
+              "Responses API"),
     _reviewed("OpenAI managed sandbox and session steering", _BASE+"docs/guides/agents-api/quickstart",
               "For work involving files or repeated checks you may use an isolated sandbox. "
               "An active session can take a correction. Check the turn after steering and keep evidence of what changed.",
@@ -90,16 +95,16 @@ OFFICIAL += (
               "For a playback issue compare two time ranges. Identify any interval you could not inspect.",
               "Responses API"),
     _reviewed("Google Antigravity /swarm", "https://antigravity.google/docs/swarm/",
-              "In the Antigravity app or CLI you may split work among agents using a shared board. "
-              "Useful for parallel investigations or independent reviews. Each worker consumes quota. "
-              "Check availability in your client. The command belongs to Antigravity.",
-              "/swarm Compare the release notes with the tests. Have a second worker verify the discrepancies.",
+              "For parallel orchestration in the separate Antigravity app or CLI, a coordinator divides "
+              "the work. Workers and a verifier share a board. Check quota and workspace overlap before "
+              "starting. Studio does not run this command.",
+              "/swarm Compare the release notes with the tests. Have the verifier reproduce each discrepancy.",
               "Antigravity preview"),
     _reviewed("Google Gemini Interactions API and conversation state",
               "https://aistudio.google.com/docs/interactions-overview",
-              "You may continue a Gemini exchange using its previous interaction ID. "
-              "For a different provider, carry a text checkpoint with the goal, decisions and source links.",
-              "Pass previous_interaction_id for the same thread. Verify the next answer against the latest correction.",
+              "With a separate Gemini client, continue a stored exchange using its interaction ID. "
+              "Resupply tools and other settings needed on the next turn. Check the latest correction.",
+              "client.interactions.create(model=model, input=correction, previous_interaction_id=prior.id)",
               "Gemini Interactions API"),
     _reviewed("Google Gemini search grounding and citations", "https://aistudio.google.com/docs/google-search",
               "With Google Search enabled, Gemini may research current information and return cited passages. "
@@ -112,16 +117,42 @@ OFFICIAL += (
               "and session recovery before splitting long tasks.",
               "Give reviewers the same acceptance criteria and separate evidence. Reconcile disagreements.",
               "Claude Code experimental"),
+    _reviewed("Anthropic Claude Messages conversation history",
+              "https://platform.claude.com/docs/en/build-with-claude/working-with-messages",
+              "The Messages API is stateless by default. In your own client, append the assistant's complete "
+              "content and the next user turn to the existing messages. Preserve content blocks in order.",
+              'messages.extend([{"role":"assistant","content":reply.content},{"role":"user","content":correction}])',
+              "Claude Messages"),
     _reviewed("Anthropic Claude programmatic tool calling",
               "https://platform.claude.com/docs/en/agents-and-tools/tool-use/programmatic-tool-calling",
               "For repeated calls Claude may use code execution to organize calls to compatible tools. "
               "Check tool support in the selected model and SDK. Compare time and total usage with a simple loop.",
               "Fetch individual observations and report differences alongside any missing results.",
               "Claude API"),
+    _reviewed("Grok multi-agent research",
+              "https://docs.grok.com/developers/model-capabilities/text/multi-agent",
+              "A separate Grok client can ask several agents to investigate a question. A lead combines the "
+              "findings. Check model and tool availability, citations and usage. This does not create Studio members.",
+              'With grok-4.20-multi-agent and approved web search, compare two public release notes. '
+              'Ask for the source of each change and check it against the original.',
+              "Grok Responses API"),
+    _reviewed("Grok Responses conversation persistence",
+              "https://docs.grok.com/developers/model-capabilities/text/comparison",
+              "In a separate Grok Responses client, use the ID from a stored response for a follow-up. "
+              "Keep the source and outcome in your own store so you can resume elsewhere.",
+              'client.responses.create(model=model, previous_response_id=prior.id, '
+              'input=[{"role":"user","content":correction}])',
+              "Grok Responses API"),
     _reviewed("Local models with llama.cpp", "https://github.com/ggml-org/llama.cpp/tree/master/tools/server",
               "A local CPU or GPU may serve a quantized model. A compatible endpoint alone does not establish "
               "performance on your problem. Measure correctness, abstention, latency and memory on the actual host.",
               "Repeat a known task after a cold start. Change one fact, then repeat with that fact missing.",
+              "llama.cpp server"),
+    _reviewed("Local llama.cpp structured output",
+              "https://github.com/ggml-org/llama.cpp/blob/master/tools/server/README.md",
+              "For a local model, match the worker's llama route to a server alias and loopback port. "
+              "Try a small JSON schema on /v1/chat/completions. Validate the selected action and arguments.",
+              'llama-server -m "$MODEL_GGUF" --host 127.0.0.1 --port 8080 --alias studio-cpu',
               "llama.cpp server"),
 )
 
@@ -197,4 +228,9 @@ OFFICIAL += (
               "voice model. Keep it out of shared meetings. Your helpers can return results through your worker.",
               "With a private call active, ask your planner about a task. Return the verified answer to that "
               "call. Save a source pointer so your next text model can check the decision after a restart."),
+    _practice("Provider options and model features", "reference-guides.md#provider-options",
+              "Look up a provider or task in the signed guides. Check the tools offered by your worker. "
+              "Some features need a separate app, adapter or grant. Compare one small result before expanding.",
+              "Try OpenAI, Claude, Gemini, Grok, Antigravity or local models. Search by feature for "
+              "persistence, sandbox or orchestration."),
 )

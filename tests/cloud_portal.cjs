@@ -2582,8 +2582,8 @@ test("Meet DM · a caption on a photo stays in chat",async t=>{
   assert.equal("meet_reference" in image.body,false);
 });
 
-async function liveCall(t,width=390,pending=false,independent=false,configuration={}){
-  const fixture=await portal(t,{width});
+async function liveCall(t,width=390,pending=false,independent=false,configuration={},fixture){
+  fixture??=await portal(t,{width});
   const {p,handlers,user,open}=fixture;
   user.voice=true;
   if(independent){
@@ -10562,4 +10562,431 @@ test("First run · opening elsewhere clears the paused welcome receipt",async t=
   assert.ok(await p.isHidden("#first-joined")&&await p.isDisabled("#shared-save"));
   assert.match(await p.innerText("#shared-hint"),/Refresh/);
   assert.deepEqual(posts,[]);
+});
+
+// Intercept the socket as well as HTTP. Never connect the test route to a server.
+async function streamPortal(t,options){
+  const portalState=await portal(t,options);
+  const {p,handlers,user}=portalState;
+  const links=[],frames=[],errors=[];
+  user.realtime=true;
+  async function until(condition){
+    for(let i=0;i<150&&!condition();i++)await p.waitForTimeout(10);
+    assert.ok(condition(),JSON.stringify(frames.map(row=>row.op||row.type)));
+  }
+  t.after(()=>assert.deepEqual(errors,[]));
+  await p.routeWebSocket("**/*",ws=>{
+    const link={send:packet=>ws.send(JSON.stringify(packet)),close:code=>ws.close({code}),
+      changed:(area="chat")=>link.send({type:"changed",area})};
+    links.push(link);
+    let last=0;
+    ws.onClose(()=>{link.closed=true;});
+    ws.onMessage(async value=>{
+      try{
+        assert.equal(ws.url(),"wss://studio.example.invalid/api/studio?op=stream");
+        const packet=JSON.parse(value);
+        frames.push(packet);
+        if(packet.type==="pong"){assert.deepEqual(packet,{type:"pong"});return;}
+        const {type,id,op,member,before,body}=packet;
+        assert.equal(type,"request");assert.ok(Number.isSafeInteger(id)&&id>last);last=id;
+        assert.ok(["messages","conversation","snapshot","session","message","group-message"].includes(op));
+        const fields=op==="messages"||op==="conversation"?{member,...(before?{before}:{})}:
+          op==="message"||op==="group-message"?{body}:{};
+        assert.deepEqual(packet,{type,id,op,...fields});
+        const data=await handlers[op](body||member,before);
+        if(link.closed)return;
+        if(data==="drop"){await link.close(1011);return;}
+        if(data==="hold")return;
+        link.send({type:"reply",id,status:data.error?data.status:200,data});
+      }catch(e){errors.push(e.message);}
+    });
+  });
+  const requests=op=>frames.filter(x=>x.op===op);
+  async function ready(index=0){
+    await until(()=>links[index]);
+    const count=requests("snapshot").length;
+    links[index].send({type:"ready"});
+    await until(()=>requests("snapshot").length>count);
+    return links[index];
+  }
+  return {...portalState,links,frames,until,ready,requests};
+}
+
+for(const width of [320,1180])test("Live chat · one read for a burst, draft and position survive at "+width,async t=>{
+  const {p,handlers,open,requests,until,ready,frames,reads,posts}=await streamPortal(t,{width});
+  const rows=Array.from({length:40},(_,i)=>({id:i+1,member_id:"eng",body:"Design discussion "+i,created_at:now+i}));
+  handlers.messages=member=>({member,items:rows});
+  await open();const link=await ready();
+  link.send({type:"ping"});await until(()=>frames.some(x=>x.type==="pong"));
+  await p.click("#branches button");await p.waitForSelector("#messages [data-message='40']");
+  await p.fill("#draft","Hold this thought");
+  const position=()=>p.locator("#messages [data-message='17']").evaluate(el=>el.getBoundingClientRect().top);
+  await p.locator("#messages [data-message='17']").evaluate(el=>el.scrollIntoView({block:"center"}));
+  const before=await position(),baseline=frames.length,http=reads.length;
+  rows.shift();rows.push({id:41,member_id:"eng",body:"One new note",created_at:now+45});
+  for(let i=0;i<14;i++)link.changed();
+  await p.waitForSelector("#messages [data-message='41']");
+  assert.ok(Math.abs((await position())-before)<2);
+  assert.equal(await p.inputValue("#draft"),"Hold this thought");
+  assert.deepEqual(frames.slice(baseline).map(row=>row.op),["messages"]);
+  assert.equal(requests("messages").at(-1).member,"eng");
+  assert.equal(reads.length,http);assert.deepEqual(posts,[]);
+  await p.clock.fastForward(3800);
+  assert.equal(frames.length,baseline+1);
+});
+
+test("Live chat · a lost mobile save never resends until the owner retries the exact ID",async t=>{
+  const {p,open,handlers,links,requests,ready,until,posts}=await streamPortal(t,{width:320});
+  const rows=[];
+  handlers.messages=member=>({member,items:rows});
+  handlers.message=body=>{
+    if(!rows.length){
+      rows.push({id:7,member_id:"owner",body:body.body,created_at:now});
+      return "drop";
+    }
+    return {event_id:7};
+  };
+  await open();await ready();await p.click("#ask-aster");await p.waitForSelector("#messages .empty");
+  await p.fill("#draft","One note");await p.click("#post");
+  await p.waitForSelector("#receipt:has-text('No confirmation')");
+  await p.waitForSelector("#messages [data-message='7']");
+  await p.clock.fastForward(1500);await ready(1);
+  await p.clock.fastForward(4500);await until(()=>links.length===2);
+  assert.equal(await p.inputValue("#draft"),"One note");
+  assert.equal(requests("message").length,1);assert.deepEqual(posts,[]);
+  await p.click("#post");await p.waitForFunction(()=>!document.querySelector("#draft").value);
+  const [one,two]=requests("message");assert.deepEqual(one.body,two.body);
+  assert.deepEqual(one.body,{member_id:"coordinator",body:"One note",request_id:one.body.request_id,version:7});
+  assert.equal(requests("message").length,2);
+  assert.equal(await p.locator("#messages article").count(),1);assert.deepEqual(posts,[]);
+});
+
+test("Live chat · a delayed HTTP page cannot overwrite the stream or a newly selected chat",async t=>{
+  const {p,open,handlers,ready,requests,until}=await streamPortal(t);
+  const first=Promise.withResolvers(),later=Promise.withResolvers();
+  let started=false;
+  handlers.messages=member=>{started=true;return first.promise;};
+  await open();await p.click("#ask-aster");await until(()=>started);
+  handlers.messages=member=>({member,before:12,items:[{id:12,member_id:member,body:"Fresh read",created_at:now}]});
+  await ready();await p.waitForSelector("#messages:has-text('Fresh read')");
+  const old=p.waitForResponse(r=>r.url().includes("op=messages"));
+  first.resolve({member:"coordinator",items:[{id:8,member_id:"coordinator",body:"Old read",created_at:now}]});
+  await old;
+  assert.match(await p.innerText("#messages"),/Fresh read/);
+  handlers.messages=(member,before)=>before?later.promise:
+    {member,items:[{id:23,member_id:member,body:"Team update",created_at:now}]};
+  await p.click("#older");await until(()=>requests("messages").some(x=>x.before==="12"));
+  await p.click("#close");await p.click("#branches button");
+  await p.waitForSelector("#messages:has-text('Team update')");
+  later.resolve({member:"coordinator",items:[{id:7,member_id:"coordinator",body:"Older page",created_at:now}]});
+  await p.waitForTimeout(65);
+  assert.doesNotMatch(await p.innerText("#messages"),/Older page|Old read/);
+  assert.equal(requests("messages").at(-1).member,"eng");
+});
+
+test("Live chat · group changes require fresh recipients and server errors preserve the draft",async t=>{
+  const {p,user,handlers,open,ready,requests,posts}=await streamPortal(t,{width:390});
+  user.briefing=true;
+  handlers.briefing=()=>({items:[],retired:[],threads:[{thread:"group:4",title:"Launch",created_at:now}]});
+  let revision=1;
+  handlers.conversation=thread=>({thread,group:{id:4,revision,members:revision===1?["eng"]:["eng","dev-1"]},items:[]});
+  handlers["group-message"]=()=>({error:"Check the recipients.",status:409});
+  await open("/#activity");const link=await ready();
+  await p.click("#conversations button");await p.fill("#draft","Ready?");
+  await p.click("#post");await p.waitForSelector("#receipt:has-text('Check the recipients.')");
+  assert.equal(await p.inputValue("#draft"),"Ready?");
+  revision++;link.changed();await p.waitForSelector("#audience");
+  assert.ok(await p.isDisabled("#post"));
+  handlers["group-message"]=()=>({event_id:7});
+  p.once("dialog",d=>d.accept());await p.click("#audience");await p.click("#post");
+  await p.waitForFunction(()=>!document.querySelector("#draft").value);
+  assert.deepEqual(requests("group-message").map(r=>r.body.revision),[1,2]);
+  assert.equal(requests("conversation").at(-1).member,"group:4");assert.deepEqual(posts,[]);
+});
+
+test("Live chat · hosted inference, uploads and attachments use HTTP",async t=>{
+  const {p,user,handlers,open,ready,requests,posts,until}=await streamPortal(t);
+  user.direct_model="test-model";
+  handlers.reply=()=>({state:"answered"});
+  handlers.message=()=>({event_id:9});
+  handlers.upload=()=>({ok:true});
+  await open();await ready();await p.click("#ask-aster");
+  await p.fill("#draft","Reply now");await p.click("#post");
+  await until(()=>posts.some(x=>x.op==="reply"));
+  assert.equal(posts[0].body.direct,true);
+  await p.click("#close");await p.click("#branches button");
+  await p.waitForSelector("#attach");
+  await p.uncheck("#direct-now");
+  await pasteMedia(p);await p.waitForSelector(".thumb img[src]");
+  await p.fill("#draft","This image");await p.click("#post");
+  await p.waitForFunction(()=>!document.querySelector("#draft").value);
+  assert.deepEqual(posts.map(x=>x.op),["message","reply","upload","message"]);
+  assert.equal(posts.at(-1).body.media.length,1);assert.deepEqual(requests("message"),[]);
+});
+
+test("Live chat · hiding disconnects, resuming catches up, revoked access clears the page",async t=>{
+  const {p,open,ready,links,until,frames,handlers}=await streamPortal(t);
+  await open();const first=await ready();await p.click("#branches button");
+  await p.waitForSelector("#messages:has-text('Private note')");
+  const hide=hidden=>p.evaluate(hidden=>{
+    Object.defineProperty(document,"hidden",{value:hidden,configurable:true});
+    document.dispatchEvent(new Event("visibilitychange"));
+  },hidden);
+  await hide(true);await until(()=>first.closed);
+  const count=frames.length;
+  await p.clock.fastForward(61000);
+  assert.equal(frames.length,count);assert.equal(links.length,1);
+  handlers.messages=member=>({member,items:[{id:3,member_id:member,body:"During break",created_at:now}]});
+  await hide(false);const next=await ready(1);
+  await p.waitForSelector("#messages:has-text('During break')");
+  await next.close(4401);await p.waitForURL("**/signin.html");
+  assert.doesNotMatch(await p.innerText("body"),/During break/);
+});
+
+test("Live chat · an expired handshake falls back to HTTP and a different role cannot resync",async t=>{
+  const {p,open,links,until,frames,user,handlers,posts}=await streamPortal(t);
+  handlers.message=()=>({event_id:5});
+  await open();await until(()=>links.length===1);
+  await p.click("#ask-aster");await p.waitForSelector("#messages article");
+  await p.fill("#draft","Save while offline");await p.click("#post");
+  await p.waitForFunction(()=>!document.querySelector("#draft").value);
+  assert.deepEqual(posts.map(x=>x.op),["message"]);assert.deepEqual(frames,[]);
+  await p.clock.fastForward(6100);await until(()=>links[0].closed);
+  await p.clock.fastForward(1000);await until(()=>links.length===2);
+  user.role="viewer";links[1].send({type:"ready"});
+  await p.waitForSelector("#account:has-text('· viewer')");
+  await p.clock.fastForward(20000);
+  assert.deepEqual(frames.map(x=>x.op),["session"]);assert.equal(links.length,2);
+  assert.equal(await p.innerText("#messages"),"");
+});
+
+test("Live chat · mixed hints coalesce without postponing session and Meet renewal",async t=>{
+  const {p,user,handlers,open,ready,requests,frames,until}=await streamPortal(t);
+  user.voice=true;
+  const meet={reference:"a".repeat(20),state:"connected",ends:now+1800,actions:["leave","rejoin"]};
+  handlers.messages=member=>({member,meet,items:[]});
+  handlers.message=()=>({event_id:9});
+  await open();const link=await ready();await p.click("#ask-aster");await p.waitForSelector("#meet-guidance");
+  const count=frames.length;
+  handlers.snapshot().members[1].name="Sky";
+  for(let i=0;i<15;i++)link.changed("all");
+  await p.waitForSelector("#branches button:has-text('Sky')");
+  assert.deepEqual(frames.slice(count).map(x=>x.op),["messages","snapshot"]);
+  await p.clock.fastForward(4200);
+  handlers.snapshot().members[1].name="Sal";
+  link.changed("work");await p.waitForSelector("#branches button:has-text('Sal')");
+  assert.deepEqual(frames.slice(count+2).map(x=>x.op),["snapshot"]);
+  handlers.snapshot().members[1].name="Jae";
+  await p.clock.fastForward(3100);await p.waitForSelector("#branches button:has-text('Jae')");
+  assert.deepEqual(frames.slice(count+3).map(x=>x.op),["session","messages","snapshot"]);
+  await p.clock.fastForward(3300);assert.ok(await p.isVisible("#meet-guidance"));
+  await p.fill("#draft","Can you cover this?");await p.click("#post");
+  await until(()=>requests("message").length===1);
+  assert.equal(requests("message")[0].body.meet_reference,meet.reference);
+});
+
+test("Live chat · a change during an outstanding read requests the new reply once",async t=>{
+  const {p,handlers,open,ready,requests,frames,until}=await streamPortal(t);
+  const slow=Promise.withResolvers();
+  await open();const link=await ready();await p.click("#ask-aster");await p.waitForSelector("#messages article");
+  const count=requests("messages").length;
+  handlers.messages=()=>slow.promise;
+  link.changed();await until(()=>requests("messages").length===count+1);
+  handlers.messages=member=>({member,items:[{id:8,member_id:member,body:"Updated",created_at:now}]});
+  for(let i=0;i<6;i++)link.changed();
+  link.send({type:"ping"});await until(()=>frames.at(-1).type==="pong");
+  assert.equal(requests("messages").length,count+1);
+  slow.resolve({member:"coordinator",items:[]});
+  await p.waitForSelector("#messages:has-text('Updated')");
+  assert.equal(requests("messages").length,count+2);
+});
+
+test("Live chat · a stalled save falls back to HTTP reads and sign-out ends the retry",async t=>{
+  const {p,handlers,open,ready,requests,posts,links,until}=await streamPortal(t);
+  handlers.message=()=>"hold";
+  await open();const link=await ready();await p.click("#ask-aster");await p.waitForSelector("#messages article");
+  await p.fill("#draft","Once only");await p.click("#post");
+  await until(()=>requests("message").length===1);
+  handlers.messages=member=>({member,items:[{id:8,member_id:"owner",body:"Once only",created_at:now}]});
+  await p.clock.fastForward(8050);await until(()=>link.closed);
+  await p.waitForSelector("#receipt:has-text('No confirmation')");
+  await p.waitForSelector("#messages:has-text('Once only')");
+  assert.equal(await p.inputValue("#draft"),"Once only");
+  assert.equal(requests("message").length,1);assert.deepEqual(posts,[]);
+  p.once("dialog",d=>d.accept());await p.click("#close");await p.click("#logout");
+  await p.waitForURL("**/signin.html");await p.waitForSelector("#google button");await p.clock.fastForward(30000);
+  assert.deepEqual(posts.map(x=>x.op),["logout","nonce"]);assert.equal(links.length,1);
+});
+
+for(const socket of [false,true])test("Live chat · first history bar keeps the latest reply visible on mobile "+(socket?"WS":"HTTP"),async t=>{
+  const {p,handlers,user,open,ready}=await streamPortal(t,{width:390});
+  user.realtime=socket;
+  const rows=Array.from({length:40},(_,i)=>({id:i+1,member_id:"eng",body:"Release "+i,created_at:now-50+i}));
+  handlers.messages=member=>({member,before:rows.length>40?rows.at(-40).id:null,items:rows.slice(-40)});
+  handlers.message=body=>{
+    rows.push({id:41,member_id:"owner",body:body.body,created_at:now});return {event_id:41};
+  };
+  await open();const link=socket&&await ready();
+  await p.click("#branches button");await p.waitForSelector("#messages [data-message='40']");
+  const atEnd=()=>p.locator("#messages").evaluate(box=>box.scrollHeight-box.clientHeight-box.scrollTop<2);
+  assert.ok(await atEnd());
+  await p.fill("#draft","Anything left?");await p.click("#post");
+  await p.waitForSelector("#messages [data-message='41']");assert.ok(await p.isVisible("#older"));
+  assert.ok(await atEnd());
+  rows.push({id:42,member_id:"eng",body:"All clear.",created_at:now+1});
+  if(socket)link.changed();else await p.clock.fastForward(4000);
+  await p.waitForSelector("#messages [data-message='42']");assert.ok(await atEnd());
+});
+
+async function callOrder(t,socket=false){
+  const fixture=await streamPortal(t,{width:390});
+  fixture.user.realtime=socket;
+  await liveCall(t,390,false,socket,{},fixture);
+  const {p,ready,handlers}=fixture;
+  await p.waitForSelector("#mute");
+  const link=socket&&await ready();
+  const calls=[],messages=[],trace=[],original=handlers.voice;
+  const append=(content,through)=>({through,events:[{type:"session.thinking.append",delegation_id:null,content}]});
+  const update=fn=>handlers.voice=body=>{
+    if(body.action!=="update")return original(body);
+    const row=JSON.parse(body.payload);
+    calls.push(row);trace.push(row.lines.map(l=>l.text).join(" ")||"check");
+    return fn(row);
+  };
+  handlers.message=body=>{messages.push(body);trace.push("DM");return {event_id:12};};
+  const say=(delta,start_ms)=>p.evaluate(({delta,start_ms})=>{
+    emitLive({type:"session.input_transcript.delta",event_id:"text-"+start_ms,delta,start_ms,end_ms:start_ms+70});
+  },{delta,start_ms});
+  const ack=client_event_id=>p.evaluate(client_event_id=>emitLive({type:"session.thinking.appended",client_event_id}),client_event_id);
+  const send=async()=>{await p.fill("#draft","Use those numbers");await p.click("#post");};
+  return {...fixture,link,calls,messages,trace,append,update,say,ack,send};
+}
+
+for(const socket of [false,true])test("Live order · speech saves before the DM and filtered text reaches Live over "+(socket?"WS":"HTTP"),async t=>{
+  const {p,update,append,say,send,until,calls,messages,trace,posts,requests}=await callOrder(t,socket);
+  const receipt=Promise.withResolvers();
+  update(row=>calls.length===1?receipt.promise:row.lines.length?{events:[]}:append("Studio-approved context",12));
+  await say("One hundred",10);await send();await until(()=>calls.length===1);
+  assert.deepEqual(messages,[]);assert.deepEqual(trace,["One hundred"]);
+  await say("and two",220);
+  await p.fill("#draft","Keep this next draft");
+  receipt.resolve({saved:1,events:[]});
+  await p.waitForFunction(()=>audioTrace.sent.length===1);
+  assert.deepEqual(trace,["One hundred","and two","DM","check"]);
+  assert.equal(await p.inputValue("#draft"),"Keep this next draft");
+  assert.equal(messages.length,1);assert.equal(messages[0].body,"Use those numbers");
+  assert.equal(posts.filter(x=>x.op==="message").length,socket?0:1);
+  assert.equal(requests("message").length,socket?1:0);
+  assert.deepEqual(await p.evaluate(()=>audioTrace.sent.map(x=>x.content)),["Studio-approved context"]);
+  assert.equal(new Set(posts.filter(x=>x.op==="voice").map(x=>x.body.ticket)).size,1);
+});
+
+test("Live order · in-flight transcript retries with the same IDs before one DM",async t=>{
+  const {p,update,append,say,send,until,calls,messages,trace}=await callOrder(t);
+  const receipt=Promise.withResolvers();
+  update(row=>calls.length===1?"drop":row.lines.length?receipt.promise:append("Current",12));
+  await say("Right now",20);
+  await p.evaluate(()=>emitLive({type:"response.event",event:{type:"response.completed",response:{id:"before"}}}));
+  await until(()=>calls.length===2);
+  await send();assert.deepEqual(messages,[]);assert.deepEqual(calls[0],calls[1]);
+  receipt.resolve({saved:1,events:[]});
+  await p.waitForFunction(()=>audioTrace.sent.length===1);
+  assert.deepEqual(trace,["Right now","Right now","DM","check"]);
+});
+
+test("Live order · an earlier append receipt releases the new DM without waiting for a poll",async t=>{
+  const {p,update,append,send,ack,calls}=await callOrder(t,true);
+  update(row=>row.through===11?append("Second",12):append("First",11));
+  await p.evaluate(()=>emitLive({type:"response.event",event:{type:"response.completed",response:{id:"before"}}}));
+  await p.waitForFunction(()=>audioTrace.sent.length===1);
+  const first=await p.evaluate(()=>audioTrace.sent[0].event_id);
+  await send();await p.waitForFunction(()=>!document.querySelector("#draft").value);
+  await ack("wrong");assert.equal(await p.evaluate(()=>audioTrace.sent.length),1);
+  await ack(first);await p.waitForFunction(()=>audioTrace.sent.length===2);
+  await ack(first);
+  assert.deepEqual(calls.map(x=>x.through),[undefined,11]);
+  assert.deepEqual(await p.evaluate(()=>audioTrace.sent.map(x=>x.content)),["First","Second"]);
+});
+
+test("Live order · a held worker reply stays private and the next available reply wakes Live",async t=>{
+  const {p,handlers,link,update,append,until,calls}=await callOrder(t,true);
+  let id=8;
+  handlers.messages=member=>({member,voice:true,items:[{id,member_id:member,body:"Local only",created_at:now}]});
+  update(()=>id===8?{through:8,events:[]}:append("Allowed",9));
+  link.changed();await until(()=>calls.length===1);
+  await p.waitForSelector("#messages:has-text('Local only')");
+  assert.deepEqual(await p.evaluate(()=>audioTrace.sent),[]);
+  id=9;link.changed();await p.waitForFunction(()=>audioTrace.sent.length===1);
+  assert.deepEqual(await p.evaluate(()=>audioTrace.sent.map(x=>x.content)),["Allowed"]);
+  assert.deepEqual(calls.map(x=>x.through),[undefined,8]);
+});
+
+test("Live order · a stalled speech update cannot block text indefinitely",async t=>{
+  const {p,update,append,say,send,until,calls,messages}=await callOrder(t,true);
+  const speech=Promise.withResolvers();
+  update(row=>row.lines.length?speech.promise:append("Synced",12));
+  await say("Budget",200);await send();await until(()=>calls.length===1);
+  assert.deepEqual(messages,[]);await p.clock.fastForward(1600);
+  await p.waitForSelector("#call-status:has-text('Recent speech may still be syncing')");
+  assert.equal(messages.length,1);assert.equal(await p.inputValue("#draft"),"");
+  assert.deepEqual(await p.evaluate(()=>audioTrace.sent),[]);
+  speech.resolve({saved:1,events:[]});
+  await p.waitForFunction(()=>audioTrace.sent.length===1);
+  assert.match(await p.innerText("#call-status"),/On the call/);
+  assert.equal(messages.length,1);
+});
+
+test("Live order · a refused transcript ends only the call and keeps the DM",async t=>{
+  const {p,update,say,send,messages,calls}=await callOrder(t);
+  update(()=>({error:"Voice permission changed",status:409}));
+  await say("Do not forward",100);await send();
+  await p.waitForSelector("#call-status:has-text('Connection lost')");
+  await p.waitForFunction(()=>!document.querySelector("#draft").value);
+  assert.equal(messages.length,1);assert.equal(calls.length,1);
+  assert.deepEqual(await p.evaluate(()=>audioTrace.sent.map(x=>x.type)),["session.close"]);
+});
+
+test("Live order · leaving the chat during a speech save cannot target the next member",async t=>{
+  const {p,update,append,say,send,until,calls,messages}=await callOrder(t,true);
+  const speech=Promise.withResolvers();
+  update(()=>speech.promise);
+  await say("For Aster",300);await send();await until(()=>calls.length===1);
+  p.removeAllListeners("dialog");p.once("dialog",d=>d.accept());
+  await p.click("#close");await p.click("#branches button");await p.waitForSelector("#person:has-text('Sam')");
+  await p.fill("#draft","For Sam");
+  speech.resolve(append("Do not pass to Sam",11));
+  await p.clock.fastForward(2100);await p.waitForTimeout(60);
+  assert.deepEqual(messages,[]);
+  assert.equal(await p.inputValue("#draft"),"For Sam");
+  assert.deepEqual(await p.evaluate(()=>audioTrace.sent.map(x=>x.type)),["session.close"]);
+});
+
+test("Live order · a lost DM acknowledgement and manual retry feed Live only once",async t=>{
+  const {p,update,append,handlers,messages,send,ack,calls}=await callOrder(t,true);
+  const page=handlers.messages;
+  handlers.messages=member=>messages.length?{member,voice:true,items:[
+    {id:12,member_id:"owner",body:"Use those numbers",created_at:now}]}:page(member);
+  handlers.message=body=>{messages.push(body);return messages.length===1?"drop":{event_id:12};};
+  update(()=>append("One filtered delivery",12));
+  await send();await p.waitForSelector("#receipt:has-text('No confirmation')");
+  await p.waitForFunction(()=>audioTrace.sent.length===1);
+  await ack(await p.evaluate(()=>audioTrace.sent[0].event_id));
+  await p.click("#post");await p.waitForFunction(()=>!document.querySelector("#draft").value);
+  await p.waitForSelector("#messages [data-message='12']");
+  assert.equal(messages.length,2);assert.deepEqual(messages[1],messages[0]);
+  assert.equal(calls.length,1);
+  assert.deepEqual(await p.evaluate(()=>audioTrace.sent.map(x=>x.content)),["One filtered delivery"]);
+});
+
+test("Live order · a final speech fragment during hang-up stays before the DM",async t=>{
+  const {p,update,say,send,until,calls,trace}=await callOrder(t);
+  const saved=Promise.withResolvers();
+  update(()=>calls.length===1?saved.promise:{saved:1,events:[]});
+  await say("Before leaving",100);
+  await p.click("#hangup");await send();await until(()=>calls.length===1);
+  await say("Final point",340);
+  saved.resolve({saved:1,events:[]});
+  await p.waitForFunction(()=>!document.querySelector("#draft").value);
+  assert.deepEqual(trace,["Before leaving","Final point","DM"]);
+  assert.deepEqual(await p.evaluate(()=>audioTrace.sent.map(x=>x.type)),["session.close"]);
 });

@@ -122,6 +122,40 @@ class Text(TestCase):
     def test_private_followup_question_does_not_retire_a_lesson(self):
         self.assertIn(LESSON, self.private_correction("worklog", "Which build was this?"))
 
+    def repeat(self, *, save=False, hidden=False):
+        self.turn("Check the original Explorer design.", topic="Explorer", lesson="Check design first.")
+        _, answer = self.turn(QUESTION, ANSWER, topic="Explorer", lesson=LESSON)
+        change, _ = self.turn(CORRECTION, target=answer, topic="Explorer", lesson="Explorer has 14 fields.")
+        self.gap()
+        latest = "Correction, use 16 fields for Explorer instead."
+        if hidden:
+            key = self.f.owner(body=latest, reply_to=answer)["event_id"]
+            self.model.side_effect = [mail.offer("", action="worklog"), context.decision("answer", "Understood.")]
+            self.worker.wake("ready")
+            self.worker.wake()
+            self.model.side_effect = None
+        else:
+            key, _ = self.turn(latest, target=answer, topic="Explorer", lesson=latest if save else "")
+        self.gap()
+        self.turn(FOLLOWUP)
+        packet = str(self.worker.packet())
+        self.assertNotIn("14 fields", packet)
+        self.assertNotIn(LESSON, packet)
+        self.assertEqual(latest in packet, save)
+        self.assertIn("Check design first.", packet)
+        history = self.f.a.history("fields", person="owner", transport=self.worker.p.exchange)["studio"]["items"]
+        self.assertNotIn(change, [r["id"] for r in history])
+        self.assertEqual(key in [r["id"] for r in history], not hidden)
+
+    def test_repeated_correction_of_original_isolated_answer(self):
+        self.repeat(save=True)
+
+    def test_newest_correction_need_not_save_a_lesson(self):
+        self.repeat()
+
+    def test_newest_correction_is_a_private_lookup(self):
+        self.repeat(hidden=True)
+
     def overlap(self, *, before_delivery):
         _, answer = self.turn(QUESTION, ANSWER, topic="Explorer", lesson=LESSON)
         self.gap()

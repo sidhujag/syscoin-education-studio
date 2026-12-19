@@ -27,14 +27,18 @@
 !studio/agent_live_command.py
 !studio/agent_live_sdk.py
 !studio/agent_local.py
+!studio/agent_mail_archive.py
 !studio/agent_mail_context.py
+!studio/agent_mail_log.py
 !studio/agent_mail_media.py
+!studio/agent_mail_outbox.py
 !studio/agent_managed.py
 !studio/agent_memory.py
 !studio/agent_memory_mail.py
 !studio/agent_model_pool.py
 !studio/agent_models.py
 !studio/agent_onboarding.py
+!studio/agent_online.py
 !studio/agent_outcomes.py
 !studio/agent_parallel.py
 !studio/agent_peer_choice.py
@@ -58,6 +62,7 @@
 !studio/agent_social.py
 !studio/agent_social_cli.py
 !studio/agent_store.py
+!studio/agent_stream.py
 !studio/agent_supervision.py
 !studio/agent_synthesis.py
 !studio/agent_template.py
@@ -79,6 +84,7 @@
 !studio/client_provider.py
 !studio/client_roster.py
 !studio/client_session_api.py
+!studio/client_stream.py
 !studio/client_terms.py
 !studio/model.py
 !studio/peer_participation.py

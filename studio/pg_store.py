@@ -40,5 +40,13 @@ class Pool:
             finally:
                 del self.local.connection
 
+    def listener(self):
+        """A dedicated autocommit session on the existing TLS / SSH route."""
+        import psycopg
+        pool = self._connections
+        if pool.closed:
+            raise ConnectionError("Database pool closed.")
+        return psycopg.connect(pool.conninfo, autocommit=True, **pool.kwargs)
+
     def close(self):
         self._resources.close()

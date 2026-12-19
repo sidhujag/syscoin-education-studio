@@ -1,7 +1,7 @@
 import { $, node, text, departmentName, memberRole, matchesMember } from "./ui.js";
 import { researchPanel } from "./research.js";
 import { communityPanel } from "./community.js";
-import { chatPanel, memberPreferences } from "./chat.js";
+import { chatPanel, memberPreferences, rememberPosition } from "./chat.js";
 import { inboxPanel } from "./inbox.js";
 import { memberInspection } from "./oversight.js";
 import { groups } from "./groups.js";
@@ -159,7 +159,126 @@ function clearKeyEdit(){
   $("newkey").value="";
   editingRevision=null;
 }
+// Only a fresh, authenticated owner stream can carry a chat request. The
+// ordinary HTTP path stays available during the handshake and reconnects.
+function ownerStream(){
+  const pending=new Map();
+  let socket,ready=false,retry,deadline,id=0,delay=500;
+  let chatTimer,workTimer,reading=false,again=false;
+  const allowed=()=>!retired&&!document.hidden&&owner()&&session.realtime===true&&
+    Date.now()<session.expires_at*1000&&location.protocol==="https:";
+  const live=()=>ready&&allowed()&&socket?.readyState===WebSocket.OPEN;
+  function stop(reconnect=false){
+    const previous=socket,wasReady=ready;
+    ready=false;socket=null;
+    clearTimeout(retry);clearTimeout(deadline);clearTimeout(chatTimer);clearTimeout(workTimer);
+    retry=chatTimer=workTimer=null;
+    reading=again=false;
+    previous?.close();
+    // A write might have committed. Leave the exact request ID and draft
+    // with the existing confirmation UI. Never replay it on a new pipe.
+    for(const request of pending.values()){
+      clearTimeout(request.timer);
+      request.reject(Error("Connection interrupted."));
+    }
+    pending.clear();
+    if(reconnect&&allowed()){
+      retry=setTimeout(()=>{retry=null;start();},delay*(1+Math.random()/2));
+      delay=Math.min(30000,delay*2);
+      if(wasReady&&!busy)refresh();
+    }
+  }
+  function send(frame){
+    return new Promise((resolve,reject)=>{
+      const key=++id;
+      pending.set(key,{resolve,reject,timer:setTimeout(()=>stop(true),8000)});
+      try{socket.send(JSON.stringify({type:"request",id:key,...frame}));}
+      catch{stop(true);}
+    });
+  }
+  function request(op,body,query){
+    if(!live()||pending.size>=8)return;
+    if(!body&&(op==="messages"||op==="conversation")){
+      const params=new URLSearchParams(query),before=params.get("before");
+      return send({op,member:params.get("member"),...(before?{before}:{})});
+    }
+    if(!body&&!query&&(op==="session"||op==="snapshot"))return send({op});
+    if((op==="message"||op==="group-message")&&body&&!body.direct&&!("media" in body)&&!("analyze" in body))
+      return send({op,body});
+  }
+  function changed(area){
+    if(!live())return;
+    if(!selected||area!=="chat"){
+      workTimer??=setTimeout(()=>{
+        workTimer=null;
+        if(!live()||busy)return;
+        if(tick)refresh(session,true);else changed("work");
+      },400);
+    }
+    if(!selected||area==="work")return;
+    if(reading){again=true;return;}
+    chatTimer??=setTimeout(async()=>{
+      chatTimer=null;
+      if(!live()||busy||!selected)return;
+      const current=socket;
+      reading=true;
+      try{await readChat(session);}
+      catch{if(current===socket)stop(true);}
+      finally{
+        if(current===socket){
+          reading=false;
+          if(again){again=false;changed("chat");}
+        }
+      }
+    },40);
+  }
+  function start(){
+    if(!allowed())return stop();
+    if(socket||retry||typeof WebSocket==="undefined")return;
+    try{socket=new WebSocket("wss://"+location.host+"/api/studio?op=stream");}
+    catch{return stop(true);}
+    const current=socket;
+    let welcomed=false;
+    deadline=setTimeout(()=>stop(true),6000);
+    current.onclose=e=>{
+      if(current!==socket)return;
+      if(e.code===4401)signedOut();else stop(true);
+    };
+    current.onmessage=async event=>{
+      if(current!==socket)return;
+      try{
+        const data=JSON.parse(event.data);
+        if(data.type==="ready"&&!welcomed){
+          welcomed=true;
+          const reply=await send({op:"session"});
+          if(current!==socket)return;
+          if(reply.status===401)return signedOut();
+          if(reply.status!==200)return stop(true);
+          if(reply.data.email!==currentUser||reply.data.role!==session.role){
+            clean();location.reload();return;
+          }
+          session=reply.data;
+          if(!allowed())return stop();
+          ready=true;delay=500;
+          shownSequence=chatSequence;
+          refresh(session);
+        }else if(data.type==="ping")current.send(JSON.stringify({type:"pong"}));
+        else if(data.type==="changed")changed(data.area);
+        else if(data.type==="reply"){
+          const request=pending.get(data.id);
+          if(!request||!Number.isInteger(data.status)||!data.data)return stop(true);
+          clearTimeout(request.timer);
+          pending.delete(data.id);request.resolve(data);
+        }
+        if(ready){clearTimeout(deadline);deadline=setTimeout(()=>stop(true),40000);}
+      }catch{if(current===socket)stop(true);}
+    };
+  }
+  return {start,stop,request,live,changed};
+}
+const stream=ownerStream();
 function clean(){
+  stream.stop();
   decisions.close();
   community.clear();
   learning.clear();
@@ -184,7 +303,8 @@ function signedOut(){
 }
 async function api(op, body, query="", keepalive=false,signal){
   const timeout=AbortSignal.timeout(op==="prepare-profiles"?90000:op==="resource"&&body?.action==="prepare_cpu"?135000:op==="reply"?50000:18000);
-  const res=await fetch("/api/studio?op="+op+query, {method:body?"POST":"GET",
+  const sent=!keepalive&&!signal&&stream.request(op,body,query);
+  const res=sent?await sent:await fetch("/api/studio?op="+op+query, {method:body?"POST":"GET",
     keepalive,
     headers:{"X-Studio-Request":"1",...(body?{"Content-Type":"application/json"}:{})},
     body:body?JSON.stringify(body):undefined,cache:"no-store",redirect:"error",
@@ -194,8 +314,8 @@ async function api(op, body, query="", keepalive=false,signal){
     hideKey();managed.lock();models.reset();pool.reset();hosting.reset();learning.lock();$("reauth").hidden=false;
     notice("You’re signed in. Confirm with Google for this change.");
   }
-  const item=await res.json();
-  if(!res.ok) throw Object.assign(Error(item.error||"Request failed."),{status:res.status,code:item.code});
+  const item=sent?res.data:await res.json();
+  if(res.status<200||res.status>=300) throw Object.assign(Error(item.error||"Request failed."),{status:res.status,code:item.code});
   return item;
 }
 function elapsed(t){
@@ -1232,6 +1352,10 @@ function stoppedReceipt(ids){
 }
 function drawMessages(list,auth=session){
   if((thread?list.thread:list.member)!==selected)return;
+  // Showing the first history controls shrinks the message pane. Capture
+  // the reading position before that resize, including an owner at the end.
+  const hidePages=!list.before&&!messageCursor;
+  const restore=$("pages").hidden!==hidePages?rememberPosition($("messages")):null;
   const person=thread?null:roster.get(selected);
   if(thread)drawAudience(list);
   else if(person?.independent){
@@ -1250,6 +1374,7 @@ function drawMessages(list,auth=session){
       sharedVoice,schedule:!person?.independent&&list.schedule?.member===selected?{...list.schedule,held:paused.includes(selected)}:null
     }:null;
     if(person?.independent&&(!sharedVoice||!voice.active()))voice.select(sharedVoice?person:null);
+    if(!messageCursor&&person&&auth.voice&&voiceAllowed())voice.observed(selected,list.items.at(-1)?.id);
     memberStatus();
   }
   const people=paused.length>2?paused.length+" members":paused.map(memberName).join(" and ");
@@ -1262,7 +1387,7 @@ function drawMessages(list,auth=session){
   direct=list.direct||null;
   drawDirect();
   chat.presence(roster,selected,thread);
-  $("pages").hidden=!list.before&&!messageCursor;
+  $("pages").hidden=hidePages;
   $("older").hidden=!list.before;
   $("latest").hidden=!messageCursor;
   $("older").onclick=()=>openPage(list.before);
@@ -1300,7 +1425,10 @@ function drawMessages(list,auth=session){
     if(post)focusMessage(post);
     else text("receipt","This message is no longer available.");
     inboxTarget=null;
-  }else chat.draw(list);
+  }else{
+    chat.draw(list);
+    restore?.();
+  }
   tools.decorate(list);
   inbox.seen();
   if(watching&&!messageCursor&&watching.member===selected){
@@ -1382,28 +1510,31 @@ function watchReply(member,id,responders){
     if(age>240000||watching!==pending)return;
     pending.timer=setTimeout(async()=>{
       if(retired||member!==selected||watching!==pending)return;
-      if(document.hidden||messageCursor){schedule();return;}
+      if(document.hidden||messageCursor||stream.live()){schedule();return;}
       try{await readChat(session);}catch{}finally{schedule();}
-    },age<500?700:age<30000?1400:4000);
+    },stream.live()?5000:age<500?700:age<30000?1400:4000);
   }
   schedule();
 }
 
-async function refresh(){
+async function refresh(verified,overview=false){
   if(retired||document.hidden)return;
   const seq=++refreshNumber, v=version, member=selected;
-  clearTimeout(tick);
+  // An overview hint must not postpone the periodic session and Meet checks.
+  if(!overview){clearTimeout(tick);tick=null;}
   try{
-    const auth=api("session");
+    const auth=verified===session?session:api("session");
+    const messages=overview?null:readChat(auth);
     const [user,next,prefs,,engineering,brief]=await Promise.all([auth,api("snapshot"),
       owner()&&view==="settings"?api("settings"):null,
-      readChat(auth),
+      messages,
       owner()&&"engineering_enabled" in session&&view==="engineering"?api("engineering",null,issues.before()):null,
       owner()&&session.briefing&&view==="activity"?api("briefing",null,(filterRemote?"&kind="+chatKind:"")+
         (chatPage>1?"&page="+chatPage:"")+(projectPage>1||chatPage>1?"&project_page="+projectPage:"")):null]);
     if(retired||v!==version||seq!==refreshNumber)return;
     if(currentUser && (currentUser!==user.email||session.role!==user.role)){clean();location.reload();return;}
     session=user;currentUser=user.email;
+    stream.start();
     // A reserved seat in an older snapshot is not a person the owner can contact.
     state=next.founder_pending?{...next,members:[]}:next;
     roster=new Map(state.members.map(p=>[p.id,p]));
@@ -1446,7 +1577,8 @@ async function refresh(){
   }finally{
     if(seq===refreshNumber&&!retired){
       if(member)chat.showDelivery();
-      tick=setTimeout(refresh,member?3500:5000);
+      const slower=stream.live()&&view!=="settings"&&view!=="engineering";
+      if(!overview)tick=setTimeout(refresh,slower?(member?7000:12000):member?3500:5000);
     }
   }
 }
@@ -1484,15 +1616,21 @@ $("team-sharing").onclick=$("setup-coordinator").onclick=()=>{
   openSharing=true;
   location.hash="settings";
 };
-async function change(fn){
+async function change(fn,chatOnly=false){
   if(busy||retired)return;
   checkingSetting=null;
   busy=true;version++;notice();$("post").disabled=true;
   if(config)drawSettings(config);
   try{await fn();}
-  catch(e){const msg=e.status?e.message:"No confirmation received. Refresh to check before retrying.";
+  catch(e){chatOnly=false;const msg=e.status?e.message:"No confirmation received. Refresh to check before retrying.";
     if(selected)text("receipt",msg);else notice(msg);}
-  finally{busy=false; steering.refresh(); if(!retired){drawDirect();refresh();}}
+  finally{
+    busy=false;steering.refresh();
+    if(!retired){
+      drawDirect();
+      if(chatOnly&&stream.live())stream.changed("chat");else refresh();
+    }
+  }
 }
 $("newkey").oninput=()=>{
   editingRevision=$("newkey").value?(editingRevision??config.key.revision):null;
@@ -1614,7 +1752,7 @@ $("send").onsubmit=e=>{
   const request=pendingPost;
   const valid=()=>!retired&&selected===member&&request===pendingPost&&(thread||roster.has(member));
   change(async()=>{
-    let saved;
+    let saved,notifyCall;
     try{
       for(let attempt=0;;attempt++){
         try{
@@ -1624,6 +1762,10 @@ $("send").onsubmit=e=>{
             return;
           }
           text("receipt","Sending…");
+          if(op==="message"){
+            notifyCall=await voice.beforeMessage(member);
+            if(!valid())return;
+          }
           saved=await api(op,request.payload);
           break;
         }catch(error){
@@ -1643,7 +1785,7 @@ $("send").onsubmit=e=>{
     }
     if(!valid())return;
     pendingPost=null;draft.saved();
-    if(!thread&&!task)voice.sent(member);
+    notifyCall?.(saved.event_id);
     if(messageCursor)openPage(null);
     if(instant){
       direct=null;
@@ -1655,7 +1797,7 @@ $("send").onsubmit=e=>{
     if(!task&&state.enabled)watchReply(member,saved.event_id,thread?saved.responders||[]:[member]);
     text("receipt",task?"Queued for task #"+task+".":state.enabled?
       (queued?"Waiting for "+queued+".":"Message saved."):stoppedReceipt(recipients));
-  });
+  },!task&&!instant&&!draft.fields.media);
 };
 $("logout").onclick=async()=>{
   clean();
@@ -1665,7 +1807,10 @@ $("logout").onclick=async()=>{
 document.addEventListener("visibilitychange",()=>{
   meetRead=null;chat.showDelivery();
   inbox.visibility();
-  if(document.hidden){site.close();hideKey();clearKeyEdit();pool.reset();hosting.suspend();learning.lock();peers.clear();tools.hide();clearTimeout(tick);}
+  if(document.hidden){
+    refreshNumber++;shownSequence=chatSequence;
+    stream.stop();site.close();hideKey();clearKeyEdit();pool.reset();hosting.suspend();learning.lock();peers.clear();tools.hide();clearTimeout(tick);
+  }
   else{
     if(roster.get(currentMember())?.independent){
       shownSequence=chatSequence;

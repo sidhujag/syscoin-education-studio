@@ -202,6 +202,10 @@ def _send(agent, action, data, transport, invitation="", *, observe=False, intro
         else:
             db.execute("UPDATE arrival_link SET id=?,state=?,member=? WHERE singleton=1",
                        (reply["id"],reply["state"],reply["member"]))
+            if action in ("deliver", "poll") and reply["state"] == "placed" and (
+                    action == "deliver" or "checksum" in data):
+                from . import agent_mail_outbox
+                agent_mail_outbox.confirm(db,message["reference"],action,message["data"],reply["result"])
             if action == "status" or reply["state"] in ("left","declined"):
                 from . import agent_memory
                 agent_memory.orientation(db, reply)
@@ -322,8 +326,13 @@ def https(origin):
         raise ValueError("Give the Studio HTTPS origin without credentials or a path.")
     parsed = urlsplit(origin)
     host, port = parsed.hostname, parsed.port or 443
+    pinned = f"https://{host}:{port}"
 
     def send(message):
+        from . import agent_stream
+        reply = agent_stream.request(pinned, message)
+        if reply is not None:
+            return reply
         connection = HTTPSConnection(host, port, timeout=20)
         try:
             connection.request("POST", "/api/studio?op=arrival", body=_packet(message),
@@ -340,7 +349,7 @@ def https(origin):
         finally:
             connection.close()
 
-    send.studio_origin = f"https://{host}:{port}"
+    send.studio_origin = pinned
     return send
 
 

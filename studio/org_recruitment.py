@@ -156,20 +156,30 @@ def _note(person):
     return ""
 
 
-def _resumable(db, now, old, grant, mode, person, *, completed=False):
+def _resume(db, now, old, grant, mode, person, *, completed, recover):
+    """Return a matching receipt, an ordinary continuation, or None to hold."""
     if (old["grant"] != grant or old["profile"] != digest(person)
             or (mode and old["kind"] != mode)):
-        return False
+        return None
     if completed:
         # The host's durable receipt covers issuance, not subsequent placement.
         # No action or invitation can be requested for this position here.
-        return True
+        return {}
     if old["kind"] == "email":
         row = db.execute("SELECT * FROM org_email_invites WHERE reference=?", (old["reference"],)).fetchone()
-        return row and email._state(row, now) in ("pending", "claimed")
+        return {} if row and email._state(row, now) in ("pending", "claimed") else None
     seat = db.execute("SELECT * FROM org_arrivals WHERE reference=?", (old["reference"],)).fetchone()
-    return seat and (arrivals._state(db, seat) in ("submitted", "placed")
-                     or seat["state"] == "invited" and now < seat["expires"])
+    if not seat:
+        return None
+    state = arrivals._state(db, seat)
+    if state in ("submitted", "placed") or state == "invited" and now < seat["expires"]:
+        return {}
+    # A coordinator can finish reviewing a direct application before its host
+    # has the join receipt. Never substitute another invitation from this signer.
+    if (state in ("declined", "left") and seat["submitted"]
+            and recover == digest([seat["identity"], seat["public_key"]])):
+        return dict(closed=dict(application=seat["id"], state=state))
+    return None
 
 
 def _host(db, now, row, data, get_key):
@@ -178,7 +188,7 @@ def _host(db, now, row, data, get_key):
     common = ("action", "host", "id")
     checking = data["action"] == "eligible"
     if checking:
-        org_peers._only(data, common, ("index", "mode", "completed"))
+        org_peers._only(data, common, ("index", "mode", "completed", "recover"))
     else:
         fields = ("email",) if "email" in data else ("identity", "public_key")
         org_peers._only(data, (*common, "index", *fields))
@@ -204,13 +214,16 @@ def _host(db, now, row, data, get_key):
             active = _authority(db, now, issuer, grant)
             completed = data.get("completed", 0)
             mode = data.get("mode", "")
+            recover = data.get("recover")
             if (type(completed) is not int or not 0 <= completed < len(people)
-                    or "completed" in data and (index is not None or not mode)):
+                    or "completed" in data and (index is not None or not mode)
+                    or "recover" in data and (index is not None or mode != "private" or not arrivals._hex(recover, 64))):
                 return dict(current=False)
             if mode not in ("", "email", "private") or mode == "email" and not _mail_key(get_key):
                 return dict(current=False)
             installed = org_peer_access.installed(db, "org_recruitment")
             needed = 0
+            result = {}
             for i in range(len(people)) if index is None else (index,):
                 old = installed and db.execute("""SELECT * FROM org_recruitment WHERE issuer=? AND operation=?""",
                     (issuer["id"], digest(operation(i)))).fetchone()
@@ -218,9 +231,13 @@ def _host(db, now, row, data, get_key):
                     if i < completed:
                         return dict(current=False)
                     needed += 1
-                elif not _resumable(db, now, old, grant, mode, people[i], completed=i < completed):
-                    return dict(current=False)
-            return dict(current=needed <= _capacity(db, now, issuer["batch"], grant, active)["available"])
+                else:
+                    receipt = _resume(db, now, old, grant, mode, people[i], completed=i < completed,
+                                      recover=recover if i == completed else None)
+                    if receipt is None:
+                        return dict(current=False)
+                    result.update(receipt)
+            return dict(current=needed <= _capacity(db, now, issuer["batch"], grant, active)["available"], **result)
     except ValueError:
         if checking:
             return dict(current=False)

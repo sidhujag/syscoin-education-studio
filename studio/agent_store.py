@@ -133,6 +133,8 @@ def database(path, *, write=False, detached=False):
     with closing(sqlite3.connect(uri, uri=True, timeout=15)) as db, db:
         db.row_factory = sqlite3.Row
         db.execute("PRAGMA foreign_keys=ON")
+        # A released draft can occupy overflow pages before its delivery receipt.
+        db.execute("PRAGMA secure_delete=ON")
         if not detached:
             db.execute("BEGIN IMMEDIATE" if write else "BEGIN")
         yield db

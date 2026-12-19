@@ -88,10 +88,8 @@ class _Job:
     def _eligible(self, **params):
         return self._invite("eligible", mode=self.cfg.mode, **params)["current"] is True and self._held()
 
-    def _one(self, completed, operation, person):
+    def _one(self, completed, operation, person, closed=None):
         index = len(completed)
-        if not self._eligible(index=index):
-            raise ValueError
 
         def checkpoint(db):
             # A new worker can apply and even leave before the next host sweep.
@@ -100,6 +98,17 @@ class _Job:
                               (encode([*completed, result]), self.key, self.lease)).rowcount:
                 raise ValueError
 
+        if closed:
+            # Record the original application without activating a withdrawn
+            # worker or consulting a later application from the same signer.
+            result = dict(name=person["name"], application=closed["application"])
+            if not self._current():
+                raise ValueError
+            hiring._activate(self.agent, self.cfg, operation, self_start=False, checkpoint=checkpoint,
+                             closed=closed["state"])
+            return result
+        if not self._eligible(index=index):
+            raise ValueError
         if self.cfg.mode == "email":
             email = hiring.provision(self.agent, self.cfg, operation, person,
                                      current=lambda: self._eligible(index=index))
@@ -153,7 +162,17 @@ class _Job:
         # Progress records issued invitations. Only unfinished positions need a
         # live invitation now, even if an earlier applicant has since left.
         progress = dict(completed=len(completed)) if completed else {}
-        if not self._eligible(**progress):
+        work = [("job-" + digest([self.key, i]), people[i]) for i in range(len(completed), len(people))]
+        if self.cfg.mode == "private" and not self.cfg.self_start:
+            with self.agent.store() as db:
+                prior = next((r for r in hiring._slots(db) if r["operation"] == work[0][0]), None)
+                if prior and prior["state"] == "ready":
+                    progress["recover"] = digest([prior["identity"], prior["public_key"]])
+        check = self._invite("eligible", mode=self.cfg.mode, **progress)
+        if check["current"] is not True or not self._held():
+            return None
+        closed = check.get("closed")
+        if closed and ("recover" not in progress or len(people) == 1 and closed["state"] == "left"):
             return None
         if self.cfg.self_start:
             try:
@@ -163,13 +182,15 @@ class _Job:
             except ValueError:
                 return dict(people=completed,state="unavailable",
                             reason="The worker host has no usable private inference grant.")
-        work = [("job-" + digest([self.key, i]), people[i]) for i in range(len(completed), len(people))]
         try:
-            hiring._reserve_many(self.agent, self.cfg, work, self._current)
+            slots = hiring._reserve_many(self.agent, self.cfg, work, self._current)
         except hiring.Capacity:
             return None
+        if closed and digest([slots[0]["identity"], slots[0]["public_key"]]) != progress["recover"]:
+            raise ValueError
         for op, person in work:
-            completed.append(self._one(completed, op, person))
+            completed.append(self._one(completed, op, person, closed))
+            closed = None
         return dict(people=completed)
 
     def run(self):

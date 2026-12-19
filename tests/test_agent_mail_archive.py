@@ -1,0 +1,257 @@
+"""Signed deliveries and lost receipts on cold, separately encrypted worker slots."""
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest import TestCase
+from unittest.mock import patch
+
+from studio import agent_arrival, agent_mail_archive as archive, agent_mail_outbox, agent_store, org_team_plan
+from studio.agent import Agent
+from tests import test_agent_mail_context as mail, test_agent_memory_mail as memory
+from tests import test_agent_resource_turn as resources
+
+
+QUESTION = "Can we confirm the Maplewing build?"
+ANSWER = "The Pinecrest build is ready."
+
+
+def runs(agent):
+    with agent.store() as db:
+        return [dict(row) for row in db.execute("SELECT * FROM agent_model_runs ORDER BY rowid")]
+
+
+def audit(rows):
+    return [{k: v for k, v in row.items() if k not in ("text", "proposed")} for row in rows]
+
+
+class Archive(TestCase):
+    def fixture(self, cls):
+        instance = cls()
+        self.addCleanup(instance.doCleanups)
+        instance.setUp()
+        return instance
+
+    def test_terminal_private_answer_keeps_receipt_and_memory_across_restart_and_export(self):
+        x = self.fixture(memory.OwnerMemory)
+        c = x.c
+        event = x.ask(QUESTION)
+        x.model.return_value = memory.offer(ANSWER, lesson="Favor concise compiler evidence.")
+        before = []
+
+        def send(packet):
+            if packet["action"] == "deliver":
+                before.extend(runs(c.actor))
+            return c.p.exchange(packet)
+
+        x.wake(send=send)
+        self.assertEqual(before[0]["text"], ANSWER)
+        self.assertEqual(c.f.history()[-1]["body"], ANSWER)
+        self.assertEqual(c.actor.reflections()[0]["insight"], "Favor concise compiler evidence.")
+        x.wake("idle")
+        after = runs(c.actor)
+        self.assertEqual(audit(after), audit(before))
+        self.assertEqual([(r["text"], r["proposed"]) for r in after], [("", None)])
+        with c.actor.store() as db:
+            delivery, = c.requests("deliver")
+            source, checksum, reply = db.execute("SELECT source,checksum,reply FROM arrival_outgoing").fetchone()
+            self.assertEqual((source, checksum), (delivery["source"], agent_store.digest(delivery)))
+            self.assertGreater(reply, event)
+            self.assertFalse(db.execute("SELECT 1 FROM agent_pending_insights").fetchone())
+            self.assertNotIn(ANSWER.encode(), db.serialize())
+            self.assertNotIn(QUESTION.encode(), db.serialize())
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / "copy"
+            c.actor.export(path)
+            for text in (QUESTION, ANSWER, "Favor concise compiler evidence."):
+                self.assertNotIn(text, path.read_text())
+            restored = Agent.restore(Path(folder) / "fresh", path)
+            self.assertEqual(runs(restored), after)
+        x.model.assert_called_once()
+
+    def test_held_draft_survives_until_exact_pre_send_recovery(self):
+        c = self.fixture(mail.Context)
+        event = c.f.owner(body=QUESTION)["event_id"]
+        c.model.return_value = mail.decision("answer", ANSWER)
+
+        def drop(packet):
+            if packet["action"] == "deliver":
+                raise TimeoutError
+            return c.p.exchange(packet)
+
+        self.assertEqual(c.wake(cold=True, send=drop), "check slot")
+        before = runs(c.actor)
+        self.assertEqual(before[0]["text"], ANSWER)
+        with c.actor.store(write=True) as db:
+            row = db.execute("SELECT * FROM arrival_outgoing WHERE event=?", (event,)).fetchone()
+            self.assertIsNone(row["reply"])
+            archive.compact(db, row["reference"], event, event + 1, row["source"], row["checksum"])
+        self.assertEqual(runs(c.actor), before)
+        self.assertEqual(c.wake(cold=True), "completed")
+        self.assertEqual(c.wake(cold=True), "idle")
+        self.assertEqual(runs(c.actor)[0]["text"], "")
+        self.assertEqual(audit(runs(c.actor)), audit(before))
+        self.assertEqual(len(c.requests("deliver")), 1)
+        c.model.assert_called_once()
+
+    def _lost(self, with_memory):
+        x = self.fixture(memory.OwnerMemory if with_memory else mail.Context)
+        c = x.c if with_memory else x
+        event = c.f.owner(body=QUESTION)["event_id"]
+        c.model.return_value = (memory.offer(ANSWER, lesson="Learn when to check release labels.")
+                                if with_memory else mail.decision("answer", ANSWER))
+
+        def lose_after_commit(packet):
+            receipt = c.p.exchange(packet)
+            if packet["action"] == "deliver":
+                raise TimeoutError
+            return receipt
+
+        self.assertEqual(c.wake(cold=True, send=lose_after_commit), "check slot")
+        before = runs(c.actor)
+        self.assertEqual(before[0]["text"], ANSWER)
+        self.assertEqual(c.f.history()[-1]["body"], ANSWER)
+        self.assertEqual(c.wake(cold=True), "idle")
+        self.assertEqual(c.wake(cold=True), "idle")
+        self.assertEqual(len(c.requests("deliver")), 1)
+        check = "receipt" if with_memory else "delivered"
+        self.assertEqual([p[check] for p in c.requests("poll") if check in p], [event])
+        self.assertEqual(audit(runs(c.actor)), audit(before))
+        self.assertEqual(runs(c.actor)[0]["text"], "")
+        if with_memory:
+            self.assertEqual(len(c.actor.reflections()), 1)
+        c.model.assert_called_once()
+
+    def test_lost_ack_without_a_memory_draft(self):
+        self._lost(False)
+
+    def test_lost_ack_commits_its_lesson_once(self):
+        self._lost(True)
+
+    def test_archived_history_lookup_reopens_the_signed_source(self):
+        x = self.fixture(memory.OwnerMemory)
+        first = x.ask("The latest compiler target is Magnolia.")
+        x.model.return_value = memory.offer()
+        x.wake()
+        x.ask("Which target did we choose?")
+        x.model.side_effect = [memory.offer("Magnolia", action="history"), mail.decision("answer", ANSWER)]
+        x.wake("ready")
+        self.assertIn("Magnolia", runs(x.c.actor)[-1]["proposed"])
+        x.wake()
+        self.assertEqual([(r["text"], r["proposed"]) for r in runs(x.c.actor)], [("", None)] * 3)
+        with x.c.actor.store() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM arrival_reads WHERE length(evidence)=64").fetchone()[0], 1)
+        x.model.side_effect = None
+        x.model.return_value = memory.offer("I'll check that target.")
+        x.ask("What was decided for Magnolia?")
+        x.wake()
+        cards = x.packet()["your_memory"]["reminders"]
+        self.assertEqual(cards[-1]["sources"][0]["id"], first)
+
+    def _resource(self, follow):
+        x = self.fixture(resources.Resources)
+        x.h.sweep()
+        x.read = "worklog" if follow else ""
+        x.result = ANSWER
+        x.ask("Check our work and the worker capacity we can use.")
+        self.assertEqual(x.wake(), "ready")
+        if follow:
+            self.assertEqual(x.wake(), "ready")
+        self.assertEqual(x.wake(), "waiting")
+        agent = x.f.agent
+        pending = runs(agent)
+        self.assertIn("Coordinate the release.", pending[-1]["proposed"])
+        self.assertEqual(x.h.sweep(), "completed")
+        if follow:
+            def lost(packet):
+                receipt = x.h.send(packet)
+                if packet["action"] == "deliver":
+                    raise TimeoutError
+                return receipt
+
+            lost.studio_origin = x.h.cfg.origin
+            self.assertEqual(x.wake(send=lost), "check slot")
+            self.assertEqual(runs(agent)[-1]["text"], ANSWER)
+            self.assertEqual(runs(agent)[:-1], pending)
+        else:
+            self.assertEqual(x.wake(), "completed")
+        self.assertEqual(x.wake(), "idle")
+        self.assertEqual(x.answers(), [ANSWER])
+        self.assertEqual(len(x.calls), 4 if follow else 3)
+        with agent.store() as db:
+            operation, job = db.execute("SELECT operation,job FROM agent_shared_calls").fetchone()
+        self.assertGreater(job, 0)
+        after = runs(agent)
+        self.assertEqual(audit(after[:-1]), audit(pending))
+        self.assertEqual([r["text"] for r in after], [""] * len(x.calls))
+        self.assertEqual([json.loads(r["proposed"]) for r in after if r["proposed"]], [dict(operation=operation)])
+        with x.f.db() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM org_peer_host_jobs").fetchone()[0], 1)
+
+    def test_direct_resource_keeps_job_reference_without_purpose(self):
+        self._resource(False)
+
+    def test_private_lookup_followed_by_resource_keeps_only_job_reference(self):
+        self._resource(True)
+
+    def test_large_proposal_leaves_no_text_in_reassigned_pages(self):
+        x = self.fixture(resources.Resources)
+        marker = "研究記録"
+        x.method, x.result = "plan_departments", ANSWER
+        x.args = dict(departments=[dict(name=f"Review lab {i}", purpose=marker * 40) for i in range(16)])
+        x.ask("Plan several review labs for the sample study.")
+        self.assertEqual(x.wake(), "ready")
+        self.assertEqual(x.wake(), "ready")
+        with x.f.agent.store() as db:
+            self.assertIn(marker.encode(), db.serialize())
+            plan = db.execute("SELECT proposed FROM agent_model_runs ORDER BY rowid DESC LIMIT 1").fetchone()[0]
+            self.assertGreater(len(plan.encode()), 8192)  # More than two standard SQLite pages.
+        self.assertEqual(x.wake(), "completed")
+        self.assertEqual(x.wake(), "idle")
+        with x.f.agent.store() as db:
+            image = db.serialize()
+            self.assertNotIn(marker.encode(), image)
+            self.assertNotIn(ANSWER.encode(), image)
+        with x.f.db() as db:
+            self.assertEqual(org_team_plan.planned(db), x.args["departments"])
+
+    def test_old_worker_without_outbox_cannot_promote_a_guess_to_a_receipt(self):
+        c = self.fixture(mail.Context)
+        event = c.f.owner(body=QUESTION)["event_id"]
+        c.model.return_value = mail.decision("answer", ANSWER)
+        # Older workers did not associate a model request with delivery.
+        with patch.object(agent_mail_outbox, "stage", return_value=None):
+            self.assertEqual(c.wake(cold=True), "completed")
+        data, = c.requests("deliver")
+        checksum = agent_store.digest(data)
+        receipt = agent_arrival.call(c.actor, "poll", dict(receipt=event, checksum=checksum), c.p.exchange)
+        reply = receipt["result"]["event"]
+        self.assertGreater(reply, event)
+        with c.actor.store(write=True) as db:
+            reference = agent_arrival._link(db)["reference"]
+            self.assertFalse(archive.compact(db, reference, event, reply, data["source"], checksum))
+        self.assertEqual(runs(c.actor)[0]["text"], ANSWER)
+        self.assertEqual(c.wake(cold=True), "idle")
+        c.model.assert_called_once()
+
+    def test_compaction_requires_every_confirmed_field_and_is_idempotent(self):
+        c = self.fixture(mail.Context)
+        event = c.f.owner(body=QUESTION)["event_id"]
+        c.model.return_value = mail.decision("answer", ANSWER)
+        # Defer only compaction to exercise stale candidates against the
+        # unmodified signed delivery and actual saved outbox acknowledgment.
+        with patch.object(archive, "compact"):
+            self.assertEqual(c.wake(cold=True), "completed")
+        with c.actor.store(write=True) as db:
+            row = db.execute("SELECT * FROM arrival_outgoing WHERE event=?", (event,)).fetchone()
+            exact = [row[k] for k in ("reference", "event", "reply", "source", "checksum")]
+            for index, value in enumerate(exact):
+                wrong = exact.copy()
+                wrong[index] = value + 1 if type(value) is int else "0" * len(value)
+                archive.compact(db, *wrong)
+                self.assertEqual(db.execute("SELECT text FROM agent_model_runs").fetchone()[0], ANSWER)
+            archive.compact(db, *exact)
+            archive.compact(db, *exact)
+            self.assertEqual(tuple(db.execute("SELECT text,proposed FROM agent_model_runs").fetchone()), ("", None))
+            self.assertTrue(db.execute("SELECT blocked FROM arrival_reads").fetchone()[0])
+        self.assertEqual(c.wake(cold=True), "idle")
+        c.model.assert_called_once()

@@ -1,9 +1,12 @@
 """Real signed owner DM and private call over framed pipes, with both providers simulated."""
+from contextlib import nullcontext
+import json
+from types import SimpleNamespace
 from unittest import TestCase
 from unittest.mock import patch
 from uuid import uuid4
 
-from studio import agent_arrival as wire, agent_live, agent_memory, agent_models
+from studio import agent_arrival as wire, agent_live, agent_live_sdk, agent_memory, agent_models, cloud_voice
 from studio import cloud_operator_live as gateway, org_arrivals, org_shared_work, org_store, organization
 from studio.agent_store import digest
 from tests import test_agent_hiring as hiring, test_agent_memory_mail as mail, test_live_connection as voice
@@ -59,7 +62,7 @@ class Recall(TestCase):
         self.assertEqual(self.requests(),[dict(type="recall",ids=[event])])
         self.assertEqual([p["type"] for p in self.call.wire],
                          ["ready","open","dispatch","dispatch","recall","recall",
-                          "background","background","private"])
+                          "background","background","background","background","private"])
 
     def test_answered_current_line_is_itself_an_eligible_source(self):
         self.teach()
@@ -186,3 +189,87 @@ class Recall(TestCase):
             self.assertIsNotNone(agent_memory.settings(db))
             self.assertIsNone(agent_live._plan(db,dict(channel="Meet",content=digest(packet)),
                                                packet,self.call.clock))
+
+
+class SourceTiming(TestCase):
+    """The owner can correct one of the lesson's inputs during the signed handoff."""
+
+    def setUp(self):
+        actual = agent_live_sdk._personalize
+        self.r = r = Recall()
+        self.addCleanup(r.doCleanups)
+        r.setUp()
+        self.call = r.call
+        self.call.ctx.side_effect = actual
+        r.f.agent.memory(profile="Review each build before commenting on the results. "*10)
+        self.original = r.teach()
+        self.sent = []
+        self.received = 0
+        self.after_first = self.after_ack = lambda: None
+        client = SimpleNamespace(live=SimpleNamespace(sideband=SimpleNamespace(connect=lambda **kw:nullcontext(self))))
+        self.enterContext(patch("openai.AsyncOpenAI",return_value=nullcontext(client)))
+        self.enterContext(patch("openai.DefaultAsyncHttpxClient",return_value=None))
+
+    async def send(self, event):
+        self.sent.append(event)
+        if len(self.sent)==1:
+            self.after_first()
+
+    async def recv(self):
+        event = self.sent[self.received]
+        self.received += 1
+        if self.received==len(self.sent):
+            self.after_ack()
+        return SimpleNamespace(type="session.thinking.appended",client_event_id=event["event_id"])
+
+    def correct(self):
+        self.r.ask("Use Cherry for the compiler instead.",reply_to=self.original)
+
+    def open(self, *, delivered=False, reported=False, saved=False):
+        self.r.start()
+        self.assertTrue(self.sent)
+        text = "".join(item["content"].removeprefix("Private context. Do not quote or forward. ")
+                       for item in self.sent)
+        if delivered:
+            self.assertIn(LESSON,text)
+        else:
+            self.assertNotIn("Olivine",text)
+        self.assertEqual(self.call.wire[-1].get("sources",[]),[self.original] if reported else [])
+        with self.r.f.db() as db:
+            if db.execute("SELECT 1 FROM sqlite_master WHERE name='org_voice_reminders'").fetchone():
+                row = db.execute("SELECT sources FROM org_voice_reminders").fetchone()
+            else:
+                row = None
+        sources = list(json.loads(row[0])) if row else []
+        self.assertEqual(sources,[str(self.original)] if saved else [])
+        if not saved:
+            pending = cloud_voice.process(self.call.service,voice.TICKET,{})
+            self.assertIn("Cherry",str(pending["events"]))
+
+    def test_corrected_immediately_after_initial_proof_keeps_ordinary_profile(self):
+        self.call.change = lambda item: self.correct() if item["type"]=="recall" else None
+        self.open()
+        self.assertIn(self.call.secret,"".join(item["content"] for item in self.sent))
+
+    def test_corrected_after_first_fragment_prevents_sending_later_lesson(self):
+        self.after_first = self.correct
+        self.open()
+        self.assertEqual(len(self.sent),1)
+
+    def test_unrelated_message_preserves_both_lesson_and_receipt(self):
+        self.after_first = lambda: self.r.ask("What time is lunch?")
+        self.open(delivered=True,reported=True,saved=True)
+        self.assertEqual(self.received,len(self.sent))
+
+    def test_correction_during_final_ack_withholds_the_source_receipt(self):
+        self.after_ack = self.correct
+        self.open(delivered=True)
+        self.assertEqual(self.received,len(self.sent))
+
+    def test_correction_between_worker_receipt_and_mark_live_skips_the_write(self):
+        mark = cloud_voice.mark_live
+        def during(*args,**kw):
+            self.correct()
+            return mark(*args,**kw)
+        with patch.object(cloud_voice,"mark_live",during):
+            self.open(delivered=True,reported=True)

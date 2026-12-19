@@ -132,7 +132,7 @@ def _witness(db, now, actor, ids):
     return dict(ids=ids,topic=digest(typed[-1][1]),events=checks)
 
 
-def _signed(identity, nonce, packet, *, challenge=None, recall=None):
+def _signed(identity, nonce, packet, *, challenge=None, recall=None, approved=None):
     """Recheck this exact opening for preparation, provider dispatch and recall."""
     from . import cloud_voice, cloud_calendar, org_attendance
     service = identity.service
@@ -158,7 +158,11 @@ def _signed(identity, nonce, packet, *, challenge=None, recall=None):
                     or not isinstance(challenge["nonce"],str) or not re.fullmatch("[0-9a-f]{64}",challenge["nonce"])):
                 raise ValueError(_UNAVAILABLE)
             purpose = DISPATCH if challenge["type"]=="dispatch" else BACKGROUND
-            return wire._signed(signer, purpose, dict(binding=digest(record),nonce=challenge["nonce"]))
+            fields = dict(binding=digest(record),nonce=challenge["nonce"])
+            if approved and purpose == BACKGROUND:
+                from . import org_voice_followup
+                fields["events"] = org_voice_followup.current_sources(db,call,now,approved)
+            return wire._signed(signer, purpose, fields)
         if recall is not None:
             if identity.channel!="Studio call" or set(recall)!={"type","ids"} or recall["type"]!="recall":
                 raise ValueError(_UNAVAILABLE)
@@ -212,14 +216,16 @@ class _Stream:
         self.authorize = authorize
         self.started = False
 
-    async def confirm(self,data,challenge):
+    async def confirm(self,data,challenge,approved=None):
         try:
             if self.authorize:
                 await asyncio.to_thread(self.authorize)
-            proof = await asyncio.to_thread(_signed,self.identity,self.nonce,data,challenge=challenge)
+            proof = await asyncio.to_thread(_signed,self.identity,self.nonce,data,
+                                            challenge=challenge,approved=approved)
         except Exception:
             proof = None
         await self.write(dict(type=challenge["type"],authorization=proof))
+        return (proof or {}).get("events",{})
 
     async def send(self,data):
         if not self.started:
@@ -293,12 +299,12 @@ async def _private(identity,profile,sdp):
                     approved = check["events"].copy() if check else {}
                     await stream.send(dict(type="recall",authorization=check))
                     result = await stream.read()
-                # The worker checks before attaching and before each private
-                # fragment. Studio receives only the challenge, never its text.
+                # Recheck before attaching, before each private fragment and
+                # after the final acknowledgement. A retired source stays out.
                 for _ in range(BACKGROUND_CHECKS):
                     if result.get("type")!="background":
                         break
-                    await stream.confirm(packet,result)
+                    approved = await stream.confirm(packet,result,approved)
                     result = await stream.read()
                 if approved:
                     sources = result.get("sources")

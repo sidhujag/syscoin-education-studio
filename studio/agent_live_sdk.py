@@ -136,7 +136,7 @@ async def _personalize(grant,session,receive,send):
             raw = text.encode()
             pending = set()
             while raw:
-                await grant.confirm(receive,send,background=True)
+                _require(await grant.confirm(receive,send,background=True))
                 _require(await asyncio.to_thread(grant.current))
                 part = raw[:client_live.HINT_BYTES].decode(errors="ignore")
                 key = "hint-" + secrets.token_hex(16)
@@ -155,6 +155,7 @@ async def _personalize(grant,session,receive,send):
 
 async def _background(grant,sid,receive,send):
     """Check any insight sources before opening the private hint channel."""
+    original = grant
     if ids := getattr(grant,"references",()):
         with contextlib.suppress(Exception):
             async with asyncio.timeout(.8):
@@ -162,13 +163,16 @@ async def _background(grant,sid,receive,send):
                 candidate = grant.informed(await receive())
                 if await asyncio.to_thread(candidate.current):
                     grant = candidate
+    if grant.instructions and not await grant.confirm(receive,send,background=True):
+        # The private call is authorized but a selected lesson changed before
+        # the first send. The original profile has no Studio-derived material.
+        grant = original
     if grant.instructions:
-        await grant.confirm(receive,send,background=True)
         await _personalize(grant,sid,receive,send)
         # All parts must be acknowledged before the same call can receive
         # a worker answer based on those lessons. Never pass the lessons back.
         if sources := getattr(grant,"verified_sources",()):
-            if await asyncio.to_thread(grant.current):
+            if await grant.confirm(receive,send,background=True) and await asyncio.to_thread(grant.current):
                 return sources
 
 

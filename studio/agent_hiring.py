@@ -367,7 +367,7 @@ def activate(agent, cfg, operation):
     _activate(agent,cfg,operation,self_start=False)
 
 
-def _activate(agent, cfg, operation, *, self_start, checkpoint=None):
+def _activate(agent, cfg, operation, *, self_start, checkpoint=None, closed=None):
     _parent(agent, cfg)
     with agent.store(write=True) as db:
         row = next((r for r in _slots(db) if r["operation"] == operation), None)
@@ -375,7 +375,11 @@ def _activate(agent, cfg, operation, *, self_start, checkpoint=None):
                 or bool(dict(row).get("self_start")) != self_start):
             raise ValueError(_HELD)
         _check(db, cfg, row)
-        db.execute("UPDATE operator_hires SET state='invited' WHERE operation=? AND state='ready'", (operation,))
+        if closed is not None and (self_start or cfg.mode != "private" or row["state"] != "ready"
+                                   or closed not in ("declined", "left")):
+            raise ValueError(_HELD)
+        db.execute("UPDATE operator_hires SET state=? WHERE operation=? AND state='ready'",
+                   (closed or "invited", operation))
         if checkpoint is not None:
             checkpoint(db)
 

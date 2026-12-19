@@ -73,7 +73,7 @@ def _parallel(fleet, slots, args):
     return [min((job.result() for job in group), key=priority.index, default="check slot") for group in groups]
 
 
-def main(argv=None):
+def configuration(argv):
     parser = _Parser(prog="studio-agent-worker", allow_abbrev=False, description=__doc__)
     parser.add_argument("slots", metavar="SLOT", nargs="+", type=identifier,
                         help="One to 100 distinct slots under one operator")
@@ -105,22 +105,31 @@ def main(argv=None):
                         help="Serve shared operations approved by this server's operator.")
     parser.add_argument("--parallel", type=int, default=1, choices=range(1, 17), metavar="N",
                         help="Offer 1 to 16 lanes across slots (default 1). Extra answers can incur charges.")
-    try:
-        args = parser.parse_intermixed_args(argv)
-        slots = list(dict.fromkeys(args.slots))
-        if len(slots) > 100 or (args.allow_paid_participation or args.oversee_participation) and not args.participate:
+    args = parser.parse_intermixed_args(argv)
+    slots = list(dict.fromkeys(args.slots))
+    if len(slots) > 100 or (args.allow_paid_participation or args.oversee_participation) and not args.participate:
+        raise ValueError
+    plan, host, args.pending = None, None, set()
+    if args.serve_resources:
+        from . import agent_hiring, agent_host
+        host = agent_hiring.config(args.serve_resources)
+        if host.parent not in slots:
             raise ValueError
-        plan, host, args.pending = None, None, set()
-        if args.serve_resources:
+    if args.onboard:
+        from . import agent_onboarding
+        if len(args.onboard) != 1:
+            raise ValueError
+        plan = agent_onboarding.load(args.onboard[0])
+    return args, slots, plan, host
+
+
+def main(argv=None, *, online=None):
+    try:
+        args, slots, plan, host = configuration(argv)
+        if host:
             from . import agent_hiring, agent_host
-            host = agent_hiring.config(args.serve_resources)
-            if host.parent not in slots:
-                raise ValueError
-        if args.onboard:
+        if plan:
             from . import agent_onboarding
-            if len(args.onboard) != 1:
-                raise ValueError
-            plan = agent_onboarding.load(args.onboard[0])
     except (ValueError, OSError, RecursionError):
         print(json.dumps({"error": "invalid arguments"}))
         return 2
@@ -145,6 +154,8 @@ def main(argv=None):
                                     args.pending.remove(slot)
                         except Exception:
                             pass
+                if online is not None:
+                    online.sync(fleet, args, slots, host)
                 if host and host.parent not in args.pending:
                     try:
                         result["host"] = agent_host.serve(fleet, host)

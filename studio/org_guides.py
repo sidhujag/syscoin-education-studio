@@ -326,7 +326,7 @@ def _pin(card):
     return sha256(store.compact(card).encode()).hexdigest()
 
 
-_TOPICS = {"aida", "antigravity", "anthropic", "astra", "claude", "gemini", "google", "llama",
+_TOPICS = {"aida", "antigravity", "anthropic", "astra", "claude", "gemini", "google", "grok", "llama",
            "openai", "openapi", "persistence", "persistent", "sdk", "startup", "subagent", "webrtc"}
 _ROUTINE = {"agent", "call", "code", "message", "request", "result", "task", "team", "tool"}
 _SYMBOL = re.compile(r"(?<!\w)(?:/[a-z]\w*|[a-z][a-z0-9]*(?:[._][a-z0-9]+)+)\b")

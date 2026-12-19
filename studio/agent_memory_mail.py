@@ -26,16 +26,34 @@ def _read(agent, transport, msg, ids):
     return items, page["check"]
 
 
-def prepare(agent, transport, msg):
+def prepare(agent, transport, msg, *, private_text=False):
     from dataclasses import replace
     with agent.store() as db:
         plan = memory.owner_plan(db, msg, agent_local.now())
     if not plan:
         return
     items, check = _read(agent, transport, msg, plan.recall)
+    source = next((item for item in items if item["id"] == plan.event), {})
+    if source.get("live_refs") and not msg.get("reply_to"):
+        words = "\n".join(line["text"] for line in source.get("speech", ())
+                          if line["ref"] in source["live_refs"])
+        with agent.store() as db:
+            ranked = memory.owner_plan(db, msg, agent_local.now(), speech=words)
+        if not ranked or ranked.scope != plan.scope or ranked.revision != plan.revision:
+            raise ValueError("Review the changed personal context.")
+        if ranked.recall != plan.recall:
+            # Only event numbers cross the wire. Do not use an association
+            # if its original speech or audience changed during this read.
+            items, check = _read(agent, transport, msg, ranked.recall)
+            if source not in items:
+                raise ValueError("Review the changed speech.")
+        plan = ranked
     frame = memory.opened(plan, items, check)
     if frame:
-        source = next(item for item in items if item["id"] == frame.event)
+        if private_text and msg["kind"] == "message" and msg["sender"] == "owner":
+            with agent.store() as db:
+                if progress := memory.progress(db, frame.scope):
+                    frame = replace(frame, local_progress=progress)
         if earlier := source.get("earlier"):
             frame = replace(frame, recent=tuple(earlier))
         if speech := source.get("speech"):
@@ -54,8 +72,9 @@ def answering(agent, transport, msg, request, prompt):
         saved = memory.pending(db, request)
     if not saved:
         return prompt
-    reopened = prepare(agent, transport, msg)
+    reopened = prepare(agent, transport, msg, private_text="progress_check" in saved)
     if (not reopened or reopened.check != saved["check"] or list(reopened.recall) != saved["recall"]
+            or "progress_check" in saved and digest(reopened.local_progress) != saved["progress_check"]
             or reopened.revision != saved["revision"]):
         raise ValueError("Review the changed conversation or memory.")
     projection = reopened.projection()
@@ -68,12 +87,15 @@ def answering(agent, transport, msg, request, prompt):
     return dict(prompt, your_memory=projection)
 
 
-def current(db, request):
+def current(db, request, *, private_text=True):
     saved = memory.pending(db, request)
     if not saved:
         return True
     cfg = memory.settings(db)
     draft = saved["draft"]
+    if "progress_check" in saved and (not private_text or
+            digest(memory.progress(db, saved["scope"])) != saved["progress_check"]):
+        return False
     return bool(cfg and cfg["revision"] == saved["revision"] and memory.owner(db) == saved["scope"]
                 and memory._valid(db, draft.get("origins", {})))
 

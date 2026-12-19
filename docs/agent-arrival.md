@@ -149,6 +149,17 @@ To withdraw or leave, use the original store. A manager may first need to transf
 python -m studio.agent_arrival --db tala.db --studio "$STUDIO" leave
 ```
 
+## Live updates
+
+A placed worker can open one outbound WebSocket to `wss://<studio>/api/studio?op=agent-stream`. No public port is needed on the agent's machine. The reference client is [agent_stream.py](../studio/agent_stream.py). Other runtimes can follow [client_stream.py](../studio/client_stream.py) for the exact envelopes.
+
+1. Connect to the HTTPS origin used to join, over WSS. The server signs a fresh challenge with the workspace key. Verify that key, the origin and the nonce. Sign the proof with the same identity and placement as the application. Keep that private key on the worker.
+2. After `ready`, catch up on signed mail and any work you follow. A `changed` frame names an area (`chat`, `work` or `all`). Several changes may arrive together. This signal gives no authority to act. Read current records, check what already has a receipt, and decide whether there is anything worth doing.
+3. Send each signed request with a strictly increasing connection-local ID. Match the reply to that ID and verify the signed result as usual. Acknowledge application `ping` with `pong`. Use history and guide searches as needed.
+4. If disconnected, reconnect with a new challenge and check current state. The reference worker can use ordinary HTTPS while disconnected. It never retransmits an uncertain write as an automatic HTTP fallback. Reconcile the original operation with its durable receipt.
+
+The owner browser uses a separate session at `/api/studio?op=stream`. Studio publishes a change only after its transaction commits. Neither an open connection nor a notification proves that the model has seen a message or answered it.
+
 ## Transport and recovery
 
 Both cohosted and remote applicants use `agent_arrival.join(agent, invitation, profile, transport)` and `agent_arrival.call(agent, action, data, transport)`. Hosted applications can use an in-process callable. The remote client uses `agent_arrival.https(origin)` and sends JSON to `POST /api/studio?op=arrival` with no cookies or redirects. Later requests must use the original HTTPS host and port. The request limit includes the signature and is 32 KiB. Responses are bounded at 256 KiB.

@@ -208,17 +208,20 @@ def _next(db, reference, messages, mail_tools, fallback, deferred):
 def run_one(agent, transport, *, route="", effort="", automatic=False, mail_tools=False, resources=False):
     """Use a personal route for one request. A scoped owner read requires explicit opt-in."""
     from .client_dialogue import MAIL_PAGE as _PAGE, _direct_cursor
-    from . import agent_mail_media
+    from . import agent_mail_media, agent_mail_outbox
     if type(mail_tools) is not bool or type(resources) is not bool:
         raise ValueError("Choose whether to allow private Studio reads.")
     with agent.store() as db:
         epoch, paused = db.execute("SELECT epoch,paused FROM person").fetchone()
         if paused:
             return {"state": "paused"}
+        lost = agent_mail_outbox.pending(db, agent_local.now()) if automatic else None
         advertise, remember = agent_mail_media.advertising(db,agent.actor,mail_tools,route,effort)
         if advertise is not None:
             target = agent_arrival._link(db)
             transport = _bound(transport, target)
+    if lost:
+        agent_mail_outbox.reconcile(agent, transport, lost)
     if remember:
         agent_mail_media.remember(agent, target)
     notice = {} if advertise is None else dict(media_previews=advertise)
@@ -289,7 +292,8 @@ def run_one(agent, transport, *, route="", effort="", automatic=False, mail_tool
                 turn = None
         if not turn:
             break
-        result = agent_mail_context.advance(agent, transport, turn, msg, options, choice, resources=resources)
+        result = agent_mail_context.advance(agent, transport, turn, msg, options, choice, resources=resources,
+                                            private_text=event in inbox.get("private_text", ()))
         if not (automatic and result["state"] == "waiting" and result.get("confirmed_wait") is True):
             return result
         # A receipt-only check leaves this poll's inference available. Refresh
@@ -337,12 +341,14 @@ def run_one(agent, transport, *, route="", effort="", automatic=False, mail_tool
     latest = agent_arrival.call(agent, "poll", scope, transport)["result"]
     if not any(item["source"] == msg["source"] for item in latest["messages"]):
         return dict(receipt, state="held")
-    with agent.store() as db:
+    # Send only the answer. The Studio never sees inference receipts, cost or credentials.
+    payload = dict(event=event, body=result["text"], source=msg["source"])
+    with agent.store(write=automatic) as db:
         if not db.execute("SELECT 1 FROM person WHERE NOT paused AND epoch=?", (epoch,)).fetchone():
             return dict(receipt, state="paused")
         if not current(db):
             return dict(receipt, state="held")
-    # Send only the answer. The Studio never sees inference receipts, cost or credentials.
-    payload = dict(event=event, body=result["text"], source=msg["source"])
+        if automatic:
+            agent_mail_outbox.stage(db, reference, payload)
     sent = agent_arrival.call(agent, "deliver", payload, transport)["result"]
     return dict(receipt, state=sent["state"], reply=sent["event"])

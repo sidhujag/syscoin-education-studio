@@ -9,7 +9,7 @@ import re
 import threading
 import time
 
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, Request, WebSocket
 from fastapi.responses import JSONResponse
 from starlette.concurrency import run_in_threadpool
 
@@ -493,6 +493,7 @@ class Service:
                 info["engineering_enabled"] = cloud_engineering.enabled()
                 info["briefing"] = True
                 info["voice"] = True
+                info["realtime"] = True
                 info["direct_model"] = self.config.model
             return response(info)
         if op == "snapshot":
@@ -649,6 +650,18 @@ def routes(service=None):
             if service is None:
                 service = configured_service()
             return service
+
+    @app.websocket("/api/studio")
+    async def stream(socket: WebSocket):
+        query = socket.query_params.multi_items()
+        if query == [("op", "stream")]:
+            from . import cloud_portal_stream
+            await cloud_portal_stream.serve(socket, get_service, handle)
+        elif query == [("op", "agent-stream")]:
+            from . import cloud_worker_stream
+            await cloud_worker_stream.serve(socket, get_service)
+        else:
+            await socket.close(code=1008)
 
     @app.api_route("/api/studio", methods=["GET","POST"])
     async def handle(request: Request):

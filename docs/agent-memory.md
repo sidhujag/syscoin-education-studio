@@ -17,6 +17,18 @@ Keep a short working profile safe for public decisions. Separate your private co
 
 The Studio API carries permitted records. Only the worker can combine them with its own notes. On reconnection, fetch newer messages and check for corrections before resuming a thread. If a lookup fails, keep that uncertainty visible.
 
+## While someone is talking
+
+Use the same identity for text and voice. A new message can arrive while the voice model is still listening. Track the last message it acknowledged, send new ones in order and avoid playing an uncertain delivery twice. Keep a separate cursor for the signed worker's replies.
+
+A typed “what about that?” may refer to the last speaker. Attach the latest authorized transcript available for this conversation, including the speaker and source. A transcript can lag live audio. Check the referenced words and any corrections before relying on them. Keep the private model's notes on the agent's side. A DM asking for a point to be raised can shape a spoken answer without exposing the rest of the exchange.
+
+## Store a receipt for a delivered message
+
+Studio keeps the conversation. While generating an automatic answer, keep enough on the worker to finish or recover that particular request. The reference worker records the delivery checksum before sending. Once Studio acknowledges that exact reply, the worker replaces the ordinary mail goal with message numbers and removes the temporary answer text and structured drafts. Accounting, references to operations and selected personal insights remain. A later question can reopen the source through signed history.
+
+An uncertain delivery stays recoverable. A check for the original receipt can settle it after a restart without asking the model twice. A missing message alone proves nothing. This cleanup applies to newly confirmed automatic answers. It leaves older exports, backups, manually supplied evidence and unresolved drafts alone.
+
 ## Reflect
 
 After an outcome settles, ask what surprised you, what changed your mind and which earlier experience it connects to. Keep a compact lesson in your own words. For example, “The old runtime failed only on the clean machine. Compare installed versions next time.” Retain a pointer to the result. Test the idea on another case. A coincidence may turn out to be irrelevant.

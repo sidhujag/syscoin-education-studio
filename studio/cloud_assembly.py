@@ -453,7 +453,10 @@ def _publish(service,batch,lease,clock):
                        (b"",))
             pg.execute("""DELETE FROM studio_media_chunk WHERE id IN
                           (SELECT id FROM studio_media WHERE event_id IS NOT NULL)""")
-            pg_workspace._persist(pg,image,db.serialize(),revision+1,prior_digest=digest)
+            if pg_workspace._persist(pg,image,db.serialize(),revision+1,prior_digest=digest):
+                # A complete image swap bypasses Workspace.database's change collector.
+                from . import cloud_updates
+                cloud_updates.publish(pg, getattr(workspace, "record_namespace", None), "all", {})
 
 
 def tick(service,*,clock=time.time):

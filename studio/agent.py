@@ -211,6 +211,9 @@ class Agent:
                 agent_store.reserve_goal(db, key)
                 db.execute("UPDATE goals SET state='route_check',reason=? WHERE id=?",
                            ("Waiting for the selected worker route.", key))
+            elif not shared and contacts is None and not selected and evaluation is None:
+                from . import agent_memory
+                agent_memory.bind_progress(db, key)
             agent_local._prompt(db, db.execute("SELECT * FROM goals WHERE id=?", (key,)).fetchone())
         return key
 
@@ -349,8 +352,21 @@ class Agent:
                     goal.update(state="running", reason="A step is active. Use resume --recover only after a crash.")
             checkpoints = [dict(r, value=json.loads(r["value"]), receipt=json.loads(r["receipt"]))
                            for r in db.execute("SELECT * FROM checkpoints ORDER BY rowid")]
-            costs = {g["objective"]: client_expenses.summary(db, client_expenses.objective_id(g["objective"]))
-                     for g in goals}
+            # A delivered Studio message keeps its charge ID, not its original prompt.
+            mail = {c["goal"]: c["receipt"]["mail"]["objective"] for c in checkpoints
+                    if c["phase"] == "answer" and "mail" in c["receipt"]}
+            ledger = client_expenses.Ledger(db)
+            costs = {g["objective"]: ledger.result(client_expenses.objective_id(g["objective"]))
+                     for g in goals if g["id"] not in mail}
+            # Repeated questions can have distinct message IDs but one expense
+            # objective. Report that aggregate once, including on a held retry.
+            seen = {row["objective"] for row in costs.values()}
+            for g in goals:
+                key = mail.get(g["id"])
+                if key and key not in seen:
+                    label = g["objective"]
+                    costs[label if label not in costs else f"{label} ({key})"] = ledger.result(key)
+                    seen.add(key)
             # Open outcomes and missing prices can outlive their goal. Only
             # return identifying metadata, never model inputs or responses.
             unreconciled = [dict(r) for r in db.execute("""SELECT request_id,usage_ref,state,started,
@@ -397,7 +413,7 @@ class Agent:
                 return {"text": row[0]}
         elif kind in ("result", "publication"):
             row = db.execute("SELECT result,objective FROM goals WHERE id=? AND state='completed'", (ref,)).fetchone()
-            if row:
+            if row and row[0]:
                 return {"text": row[0], "objective": client_expenses.objective_id(row[1])}
         elif kind == "tool":
             return {"tool": agent_tools.publish(db, self.actor, ref, version)}

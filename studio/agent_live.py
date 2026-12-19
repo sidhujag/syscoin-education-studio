@@ -240,7 +240,10 @@ class Grant:
         _require(set(packet) == {"type", "authorization"} and packet["type"] == kind)
         purpose = client_live.BACKGROUND if background else client_live.DISPATCH
         proof = wire._verify(self._record["workspace"], purpose, packet["authorization"])
+        events = proof.pop("events",{}) if background else {}
         _require(proof == dict(binding=digest(self._record), nonce=nonce))
+        return not self._verified or all(events.get(key)==stamp for card in self._verified.cards
+                                         for key,stamp in card["origins"]["events"].items())
 
     def dispatch(self):
         """Last authority check and durable dispatch claim. This may succeed only once."""

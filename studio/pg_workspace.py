@@ -12,14 +12,16 @@ from pathlib import Path
 from secrets import token_hex
 from tempfile import TemporaryDirectory
 from threading import Lock
+import logging
 import os
 import sqlite3
 import zlib
 
-from . import org_departments, org_guide_catalog, org_store
+from . import org_departments, org_guide_catalog, org_store, org_updates
 
 BLOCK = 16384
 FORMAT = 3
+LOG = logging.getLogger(__name__)
 
 
 def _initial_image(sources):
@@ -49,7 +51,7 @@ def _bootstrap(sources, *, founder_only=False, pending_founder=False):
 def _persist(pg, prior, image, revision, *, prior_digest=None):
     digest = sha256(image).digest()
     if digest == prior_digest:
-        return
+        return False
     count = (len(image)+BLOCK-1)//BLOCK
     if pg.execute("""UPDATE studio_workspace SET revision=%s,nblocks=%s,digest=%s
             WHERE id=1 AND revision=%s""",
@@ -70,6 +72,7 @@ def _persist(pg, prior, image, revision, *, prior_digest=None):
             SELECT * FROM unnest(%s::int[],%s::bigint[],%s::bytea[])
             ON CONFLICT (ordinal) DO UPDATE SET revision=excluded.revision,
               payload=excluded.payload""", (indexes,versions,payload))
+    return True
 
 
 class Workspace:
@@ -210,7 +213,20 @@ class Workspace:
             db.execute("BEGIN")
             if write:
                 org_guide_catalog.upgrade(db)
+                try:
+                    watched = org_updates.watch(db)
+                except Exception:
+                    watched = None
+                    LOG.warning("Workspace hints unavailable. Clients can still refresh.")
             yield db
             db.commit()
-            if write:
-                _persist(pg, image, db.serialize(), revision+1, prior_digest=digest)
+            if write and _persist(pg, image, db.serialize(), revision+1, prior_digest=digest) and watched:
+                try:
+                    owner, members = org_updates.collect(db, watched)
+                    if owner or members:
+                        # The notifier uses a PG savepoint. Delivery belongs to
+                        # this transaction, including an enclosing owner action.
+                        from . import cloud_updates
+                        cloud_updates.publish(pg, self.record_namespace, owner, members)
+                except Exception:
+                    LOG.warning("Workspace hint skipped. Clients can still refresh.")

@@ -107,8 +107,16 @@ def _corrected_exchanges(db, now, params, visible):
     if not questions or not org_peer_access.installed(db, "org_arrival_mail"):
         return set()
     args = dict(params, now=now, questions=store.compact(questions))
-    replies = db.execute("""SELECT a.message,r.id,r.created_at FROM org_arrivals p
-        CROSS JOIN json_each(:questions) q
+    # A later amendment can quote the original answer again. Reconstruct
+    # that single target even when the first question is off this page.
+    replies = db.execute("""WITH requested AS (SELECT value FROM json_each(:questions)),
+        targets(value) AS (
+            SELECT value FROM requested UNION
+            SELECT r.reply_to FROM requested q CROSS JOIN org_events e ON e.id=q.value
+            JOIN org_events r ON r.id=e.reply_to WHERE r.member_id=:actor AND r.kind='progress'
+        )
+        SELECT a.message,r.id,r.created_at FROM org_arrivals p
+        CROSS JOIN targets q
         CROSS JOIN org_arrival_mail m ON m.applicant=p.id AND m.operation='reply:'||q.value
         JOIN org_chat_answers a ON a.report=m.event AND a.message=q.value
         JOIN org_events r ON r.id=a.report AND r.reply_to=a.message
@@ -130,21 +138,25 @@ def _corrected_exchanges(db, now, params, visible):
         return set()
     rows.update(org_continuity._read(db, actor, now, quotes, None, None, True,
                                      participant_since=params["placed"]))
-    changed = {pairs[key] for key in org_continuity._relations(rows) if key in pairs}
+    links = org_continuity._relations(rows)
+    # Each superseded correction is itself the source of a possible lesson.
+    changed = {pairs.get(key, key[1]) for key in links}
     # A later private lookup can isolate the correction itself. The index
     # links owner statements, not questions. If such a statement quotes this
     # exact report but can no longer be checked, withhold its lesson without
     # reading the isolated text or making either side replayable.
     hidden = [key for kind, key in quotes - rows.keys() if kind == "dm"]
     if hidden and org_peer_access.installed(db, "org_private_exchanges"):
-        for (report,) in db.execute("""SELECT e.reply_to FROM json_each(:hidden) h
+        for amendment, report in db.execute("""SELECT e.id,e.reply_to FROM json_each(:hidden) h
             CROSS JOIN org_events e ON e.id=h.value
             JOIN org_private_exchanges x ON x.event=e.id
             WHERE e.member_id='owner' AND e.peer_id=:actor AND e.created_at BETWEEN :placed AND :now""",
             dict(args, hidden=store.compact(hidden))):
             if ("dm", report) in pairs:
                 changed.add(pairs["dm", report])
-    return changed
+                changed.update(k[1] for k in links.values()
+                               if rows[k].parent == report and k[1] < amendment)
+    return changed.intersection(questions)
 
 
 def _items(db, now, params, names, terms, *, owner_dm=None):
@@ -248,7 +260,7 @@ def _adjacent_speech(db, row, candidates):
             return other
 
 
-def speech(db, now, actor, query, *, question=None, limit=3):
+def speech(db, now, actor, query, *, question=None, limit=3, live_refs=None):
     """Earlier speech, privately, after the participant history gate.
 
     Calls belong to the signing placement that opened them. A reused seat
@@ -256,11 +268,12 @@ def speech(db, now, actor, query, *, question=None, limit=3):
     """
     from . import org_conversation, org_episodes, org_knowledge, org_voice_recall
     channel = org_conversation.reference_source(query)
+    scope = org_episodes.scope(query)
     if (not org_peer_access.installed(db, "org_voice_call_grants")
-            or channel == "Studio" or org_episodes.scope(query) == "current"):
+            or channel == "Studio" or scope == "current"):
         return []
     placed = _placement(db, now, actor)
-    rows = org_voice_recall.rows(db, actor, now)
+    rows = org_voice_recall.rows(db, actor, now, question=question)
     if not rows:
         return []
     # The indexed private dialogue can find a named subject beyond the
@@ -285,12 +298,20 @@ def speech(db, now, actor, query, *, question=None, limit=3):
     if question and org_peer_access.installed(db, "org_voice_followups"):
         original = {r[0] for r in db.execute(
             "SELECT note FROM org_voice_followups WHERE message=?", (question["id"],))}
-    calls = {r[0] for r in db.execute("""SELECT c.id FROM org_calls c
+    calls = {key:(start,end,via) for key,start,end,via in db.execute("""
+        SELECT c.id,c.start,min(c.expires,coalesce(c.finished,c.expires)),c.channel FROM org_calls c
         JOIN org_voice_call_grants g ON g.call=c.id JOIN org_arrivals a ON a.id=g.applicant
         WHERE c.actor=? AND a.member=c.actor AND a.sponsor='' AND a.state='placed'
         AND c.start>=a.placed AND c.id IN (SELECT value FROM json_each(?))
         AND ((c.channel='Studio call' AND c.room='') OR (c.channel='Meet' AND c.room!=''))""",
         (actor, store.compact(sorted({r["room_id"] for r in rows}))))}
+    # Reconstruct the call at the time of the question, including when
+    # reopening it later. A hangup must not change a saved reference.
+    live = None
+    if question and not original and (scope != "studio" or channel == "Studio call"):
+        live = max((key for key, (start,end,via) in calls.items()
+                    if start <= question["at"] <= end and (scope != "previous" or via == "Meet")),
+                   default=None)
     ranked, adjacent = [], {}
     for row in rows:
         key, name = row["id"], row.get("sender_name", "")
@@ -301,11 +322,11 @@ def speech(db, now, actor, query, *, question=None, limit=3):
         if question and (row["at"] > question["at"] or row["after_event"] >= question["id"]):
             continue
         score = len(topics & org_episodes._topics(row["text"] + " " + name))
-        if topics and not score and key not in matched:
+        if topics and not score and key not in matched and row["room_id"] != live:
             if question and row["via"] == "Studio call":
                 adjacent[key] = row
             continue
-        ranked.append((score, row))
+        ranked.append((score or int(key in matched), row))
 
     result, private = [], []
 
@@ -320,6 +341,8 @@ def speech(db, now, actor, query, *, question=None, limit=3):
             item["display_name"] = name
         if len(encode([*result, item]).encode()) <= 3600:
             result.append(item)
+            if live_refs is not None and row["room_id"] == live:
+                live_refs.append(item["ref"])
             return True
         return False
 
@@ -407,9 +430,12 @@ def anchors(db, now, actor, event, ids):
     recent = []
     for item in items:
         if item["thread"] == params["direct"] and item["sender"] == "owner":
-            lines = speech(db, now, actor, item["text"], question=item)
+            live = [] if item["id"] == event else None
+            lines = speech(db, now, actor, item["text"], question=item, live_refs=live)
             if lines and len(encode(dict(item, speech=lines)).encode()) <= 6400:
                 item["speech"] = lines
+                if live and len(encode(dict(item, live_refs=live)).encode()) <= 6400:
+                    item["live_refs"] = live
             earlier = _earlier(db, now, params, names, owner_dm, item)
             if earlier:
                 # Preserve the original source stamp on later reads without

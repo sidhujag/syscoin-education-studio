@@ -27,6 +27,7 @@ _JOINED=("joined_recording","joined_not_recording")
 _GONE=("post_processing","ended","data_deleted")
 _DONE=("leaving",*_GONE)
 _DEPART=object()
+_SENTENCE_END=re.compile(r"(?<!\d)[.!?。？！]\s*$")
 
 
 class Lobby:
@@ -257,6 +258,7 @@ async def relay(socket,live,bot,actor,floor,record,*,confirmed=None,name=None,ca
     draining=False
     clean_close=False
     leaving=asyncio.Event()
+    sentence=asyncio.Event()
     last_output=None
     last_input=None
     announced=False
@@ -301,7 +303,7 @@ async def relay(socket,live,bot,actor,floor,record,*,confirmed=None,name=None,ca
         tail=None
         if (lines and lines[-1]["role"]=="user" and not draining and not force and not tools
                 and not usage.get("terminal") and time.monotonic()-last_input<2.25
-                and not re.search(r"(?<!\d)[.!?。？！]\s*$",lines[-1]["text"])):
+                and not _SENTENCE_END.search(lines[-1]["text"])):
             tail=lines.pop()
         batch=[r for r in lines if r["text"].strip()]
         lines.clear()
@@ -320,6 +322,18 @@ async def relay(socket,live,bot,actor,floor,record,*,confirmed=None,name=None,ca
             if draining:
                 return
             await live.send(dict(type="session.thinking.append",delegation_id=None,content=content))
+
+    async def checkpoint():
+        # Let a concurrent DM see finished speech before the next heartbeat.
+        # Coalesce nearby endings. Leave partial words, unplayed audio and
+        # backlogged writes to the usual heartbeat and final receipt drain.
+        while True:
+            await sentence.wait()
+            await asyncio.sleep(.2)
+            sentence.clear()
+            if (not draining and lines and queue.empty() and _SENTENCE_END.search(lines[-1]["text"])
+                    and all(row["role"]=="user" or row["to"]<=played_end for row in lines)):
+                submit()
 
     async def heartbeat():
         pulse=time.monotonic()+12
@@ -396,6 +410,8 @@ async def relay(socket,live,bot,actor,floor,record,*,confirmed=None,name=None,ca
                     boundary(part["id"],len(part["text"].lstrip()),event.start_ms)
                 part["text"]+=event.delta
                 part["to"]=max(part["to"],event.end_ms)
+                if _SENTENCE_END.search(part["text"]):
+                    sentence.set()
             elif event.type=="response.event" and event.event.get("type")=="response.output_item.done":
                 item=event.event["item"]
                 if not draining and item["type"]=="function_call" and item["call_id"] not in seen:
@@ -521,7 +537,7 @@ async def relay(socket,live,bot,actor,floor,record,*,confirmed=None,name=None,ca
 
     recorder=asyncio.create_task(persist())
     reader=asyncio.create_task(output_audio())
-    sources=[asyncio.create_task(fn()) for fn in (input_audio,heartbeat,leaving.wait)]
+    sources=[asyncio.create_task(fn()) for fn in (input_audio,heartbeat,checkpoint,leaving.wait)]
     if captions:
         sources.append(asyncio.create_task(identify()))
     if guidance:

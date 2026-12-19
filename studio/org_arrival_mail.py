@@ -18,6 +18,17 @@ def _installed(db, name):
     return db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (name,)).fetchone()
 
 
+def _private_text(db, now, actor, messages):
+    """A typed DM routed to a call also has a voice audience."""
+    if _installed(db, "org_calls") and db.execute("""SELECT 1 FROM org_calls WHERE actor=?
+            AND status IN ('opening','live') AND expires>?""", (actor, now)).fetchone():
+        return []
+    tables = [t for t in ("org_meet_chat", "org_voice_followups") if _installed(db, t)]
+    return [m["id"] for m in messages if m["sender"] == "owner" and m["kind"] == "message"
+            and not any(db.execute(f"SELECT 1 FROM {t} WHERE message=?", (m["id"],)).fetchone()
+                        for t in tables)]
+
+
 def external(db):
     """A departed independent seat must never fall back to hosted inference."""
     from . import org_founder
@@ -285,6 +296,21 @@ def handle(db, now, applicant, action, data, *, intent=None, vector=None, media=
             raise store.Conflict("Check this independent placement and shared work.")
         return org_arrival_context.history(db, now, actor, data, intent=intent, vector=vector)
     if action == "poll":
+        if set(data) == {"delivered", "checksum"}:
+            # Settle a lost automatic delivery without re-sending the body.
+            # A private memory still requires the stricter owner receipt below.
+            event = store.integer(data["delivered"], 1, 2**63-1, "a message")
+            checksum = data["checksum"]
+            if (not ctl["enabled"] or busy or not isinstance(checksum, str) or len(checksum) != 64
+                    or not _installed(db,"org_arrival_mail")):
+                return {"event": 0}
+            ack = db.execute("""SELECT e.id,e.kind FROM org_arrival_mail m JOIN org_events e ON e.id=m.event
+                WHERE m.applicant=? AND m.operation=? AND m.checksum=? AND e.member_id=? AND e.id>?""",
+                (applicant["id"], "reply:"+str(event), checksum, actor, event)).fetchone()
+            if (not ack or not _current(db, now, event, ack[0])
+                    or ack[1]=="group" and not _group(db, actor, event, ack[0])):
+                return {"event": 0}
+            return {"event":ack[0]}
         if set(data) == {"receipt", "checksum"}:
             allowed = ctl["enabled"] and not busy and not applicant["sponsor"]
             return {"event": _receipt(db, now, applicant, data) if allowed else 0}
@@ -316,8 +342,12 @@ def handle(db, now, applicant, action, data, *, intent=None, vector=None, media=
         inbox = ()
         if ctl["enabled"] and not busy:
             inbox = _incoming(db, now, who, applicant, ctl, groups_after=cursor, media=media)
-        return dict(enabled=bool(ctl["enabled"]), busy=bool(busy), messages=list(inbox),
+        view = dict(enabled=bool(ctl["enabled"]), busy=bool(busy), messages=list(inbox),
                     contacts=[] if data else list(_contacts(db, who).values()))
+        if (view["messages"] and not applicant["sponsor"] and
+                (private := _private_text(db, now, actor, view["messages"]))):
+            view["private_text"] = private
+        return view
     event = None
     if action == "post" and set(data) == {"to", "subject", "body", "needs_reply", "operation"}:
         key = "post:" + identifier(data["operation"])

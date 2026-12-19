@@ -115,7 +115,7 @@ def reserve(db, link, msg, epoch, choice, generation):
     return db.execute("SELECT * FROM arrival_reads WHERE reference=? AND event=?", key).fetchone()
 
 
-def advance(agent, transport, turn, msg, options, choice, *, resources=False):
+def advance(agent, transport, turn, msg, options, choice, *, resources=False, private_text=False):
     """At most one inference. A lookup pins only its receipt, never the raw page."""
     from . import agent_memory as memory, agent_memory_mail as recall
     source, event = msg["source"], msg["id"]
@@ -143,7 +143,7 @@ def advance(agent, transport, turn, msg, options, choice, *, resources=False):
             AND p.identity=? AND g.actor=p.actor AND g.route=?""",
             (*selector,source,agent.identity,selected["route"])).fetchone()
         return bool(row and _stamp(row,msg,row["epoch"],selected,row["generation"])==key
-                    and recall.current(db, initial))
+                    and recall.current(db, initial, private_text=private_text))
 
     def page(query):
         reply = agent_arrival.call(agent,"poll",query,transport)
@@ -178,7 +178,7 @@ def advance(agent, transport, turn, msg, options, choice, *, resources=False):
         if check or receipt:
             recall.recheck(agent, transport, msg, initial)
         else:
-            frame = recall.prepare(agent, transport, msg)
+            frame = recall.prepare(agent, transport, msg, private_text=private_text)
     except agent_arrival.Superseded:
         return result("busy")
     except ValueError:
@@ -291,7 +291,9 @@ def advance(agent, transport, turn, msg, options, choice, *, resources=False):
     with agent.store(write=True) as db:
         if not current(db):
             return result("held")
+        from . import agent_mail_outbox
         recall.sending(db, initial, data, observed["page"] if check else {})
+        agent_mail_outbox.stage(db, turn["reference"], data)
     # The workspace checks the original source and evidence again inside
     # its reply transaction. The transport and model never share a DB lock.
     sent = agent_arrival.call(agent,"deliver",data,transport)["result"]

@@ -180,13 +180,32 @@ def answered(db, msg, sent, grant):
                    (sent, msg["id"], grant))
 
 
+def current_sources(db, call, now, approved):
+    """Reopen just the originally attested owner DMs, independent of newer topics."""
+    from . import agent_memory, org_agent_history
+    if call["room"] or not approved:
+        return {}
+    try:
+        actor = call["actor"]
+        ids = [int(key) for key in approved]
+        items = org_agent_history.anchors(db, now, actor, call["dm_cursor"], ids)
+        return {str(item["id"]):approved[str(item["id"])] for item in items
+                if item["sender"]=="owner" and item["thread"]=="dm:"+actor
+                and approved.get(str(item["id"]))==agent_memory.stamp(item)}
+    except Exception:
+        # Optional memory cannot interrupt an otherwise valid voice call.
+        return {}
+
+
 def opened(db, call, now, owner_sources):
     """Keep only the source stamps Studio authorized for this private operator call."""
     if (call["room"] or not org_peer_access.installed(db, "org_operator_voice_calls")
             or not db.execute("SELECT 1 FROM org_operator_voice_calls WHERE call=?", (call["id"],)).fetchone()):
         return
     grant = _grant(db, call, store.member(db, call["actor"]), now)
-    if not grant:
+    # Check again in the transaction committing the private call. An owner
+    # correction can arrive between the worker's last receipt and this write.
+    if not grant or current_sources(db,call,now,owner_sources) != owner_sources:
         return
     db.execute("""CREATE TABLE IF NOT EXISTS org_voice_reminders(
         call INTEGER PRIMARY KEY REFERENCES org_calls(id) ON DELETE CASCADE,

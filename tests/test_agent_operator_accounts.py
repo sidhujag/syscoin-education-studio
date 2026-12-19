@@ -1,5 +1,6 @@
 """Independent project grants on the real encrypted-slot and provider paths, with no network."""
 import base64
+import errno
 from io import BytesIO, TextIOWrapper
 import json
 import os
@@ -9,7 +10,7 @@ from tempfile import TemporaryDirectory
 from unittest import TestCase
 from unittest.mock import Mock, patch
 
-from studio import agent_account_file as files, agent_parallel, agent_model_pool as pools
+from studio import agent_account_file as files, agent_models, agent_parallel, agent_model_pool as pools
 from studio import agent_inference as ai, agent_cloud as cloud, cloud_provider, org_expenses
 from studio.agent import Agent
 from tests import test_agent_model_pool as fixture
@@ -135,6 +136,28 @@ class Accounts(TestCase):
         self.assertEqual(self.send("next")["state"], "held")
         self.client.request.assert_called_once()
 
+    def test_another_payer_can_cool_the_whole_pool_during_retry_after(self):
+        self.f.grant(self.a)
+        self.f.grant(self.a, OTHER, payer="review")
+        self.client.getresponse.side_effect = [
+            reply(BUSY, 503, **{"Retry-After":"2"}),
+            reply(dict(error=dict(code="rate_limit_exceeded")), 429, **{"Retry-After":"45"}), success()]
+        with patch.object(ai.time, "sleep", side_effect=lambda _: self.send("throttled", route=OTHER)):
+            result = self.send()
+        self.assertEqual((result["state"], result["dispatches"], result["cost_micros"]), ("failed", 1, 0))
+        self.assertEqual(self.send("fresh")["state"], "held")
+        self.assertEqual(self.client.request.call_count, 2)
+
+    def test_no_network_route_before_post_leaves_no_unknown_charge(self):
+        self.f.grant(self.a)
+        self.client.connect.side_effect = [OSError(errno.EHOSTUNREACH, "down"),
+                                           OSError(errno.ENETUNREACH, "down"), None]
+        self.client.getresponse.return_value = success()
+        result = self.send()
+        self.assertEqual((result["state"], result["dispatches"], result["cost_micros"]), ("failed", 2, 0))
+        self.client.request.assert_not_called()
+        self.assertEqual(self.send("fresh", Agent(self.a.path))["state"], "completed")
+
     def test_connect_failure_before_request_can_switch_but_tls_verification_cannot(self):
         self.f.grant(self.a)
         self.client.connect.side_effect = [ConnectionRefusedError(), None, ssl.SSLCertVerificationError()]
@@ -216,6 +239,30 @@ class Accounts(TestCase):
         self.assertEqual(states, [("unknown", 1, "held"), ("unknown", 2, "held")])
         self.assertEqual(self.client.request.call_count, 2)
 
+    def test_reported_cost_does_not_remove_cooldown(self):
+        self.f.grant(self.a)
+        self.f.grant(self.a, OTHER, payer="other")
+        self.client.getresponse.return_value = reply(dict(usage=USAGE, error=dict(
+            code="rate_limit_exceeded", type="requests")), 429, **{"Retry-After":"35"})
+        first = self.send()
+        self.assertEqual((first["cost_micros"],first["dispatches"]), (7,1))
+        self.assertEqual(self.send("different", route=OTHER)["state"], "held")
+        self.client.request.assert_called_once()
+
+    def test_messages_throttle_also_applies_across_payers(self):
+        os.environ["AGENT_MODEL_POOLS"] = json.dumps({
+            fixture.LABEL: dict(provider="anthropic", accounts=NAMES)})
+        one, two = "anthropic:claude-sonnet-4-6", "anthropic:claude-sonnet-5-5"
+        self.f.grant(self.a, one)
+        self.f.grant(self.a, two, payer="other")
+        with patch.object(agent_models, "HTTPSConnection") as wire:
+            client = wire.return_value
+            client.getresponse.return_value = reply(dict(type="error", error=dict(
+                type="rate_limit_error")), 429, **{"Retry-After":"35"})
+            self.assertEqual(self.send(route=one)["cost_micros"], 0)
+            self.assertEqual(self.send("different", route=two)["state"], "held")
+            client.request.assert_called_once()
+
     def test_short_retry_after_observed_and_rate_limits_hold_all_models(self):
         self.f.grant(self.a)
         self.f.grant(self.a, OTHER)
@@ -260,6 +307,33 @@ class Accounts(TestCase):
         answer, = agent_parallel.choose(self.a, 2)
         self.assertEqual(answer.run(), "completed")
         self.assertEqual(self.auth(), ["Bearer "+k for k in KEYS[:2]])
+
+    def test_parallel_recheck_retains_affordable_alternative(self):
+        self.f.grant(self.a, private=True, output_rate=150, budget_micros=20)
+        self.f.grant(self.a, OTHER, private=True, budget_micros=20)
+        self.a.prefer(MODEL)
+        self.a.goal(fixture.PROMPT, text="Linking failed.")
+        self.client.getresponse.side_effect = [reply(BUSY, 503), success()]
+        answer, = agent_parallel.choose(self.a, 2)
+        self.assertEqual(answer.run(), "completed")
+        self.assertEqual([json.loads(c.kwargs["body"])["model"] for c in self.client.request.call_args_list],
+                         ["other","other"])
+
+    def test_parallel_economy_does_not_penalize_its_own_pending_receipt(self):
+        for index, a in enumerate((self.a, self.b)):
+            self.f.grant(a, private=True)
+            self.f.grant(a, OTHER, private=True, output_rate=8)
+            a.prefer(MODEL, policy="economy")
+            a.goal(fixture.PROMPT, text="Linking failed.")
+            def initial():
+                if index:
+                    a.prefer(OTHER)
+                self.client.getresponse.side_effect = [success()]
+                return reply(BUSY, 503)
+            self.client.getresponse.side_effect = initial
+            answer, = agent_parallel.choose(a, 2)
+            self.assertEqual(answer.run(), "failed" if index else "completed")
+        self.assertEqual(self.client.request.call_count, 3)
 
     def test_decision_sees_relative_cost_not_credentials_and_keeps_model(self):
         self.f.grant(self.a, private=True)

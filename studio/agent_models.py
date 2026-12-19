@@ -151,6 +151,7 @@ def generated(*, provider, name, key, port, instructions, prompt, effort, limit,
         client.request("POST", path, body=raw, headers=headers)
         with client.getresponse() as response:
             status = response.status
+            wait = (errors._delay(response.headers) or 60) if accounts and status == 429 else 0
             raw = response.read(model.MAX_RESPONSE_BYTES+1)
     if len(raw) > model.MAX_RESPONSE_BYTES:
         _issue(errors._LARGE)
@@ -163,6 +164,14 @@ def generated(*, provider, name, key, port, instructions, prompt, effort, limit,
     usage = doc.get("usage")
     if provider == "anthropic":
         counts = claude._usage(usage)
+        if wait:
+            error = doc.get("error")
+            if (isinstance(error, dict) and error.get("type") == "rate_limit_error"
+                    and set(doc) <= {"type","error","request_id"} and doc.get("type") == "error"):
+                from .agent_model_pool import Refused
+                raise Refused("Provider rate limit. Wait before retrying.", delay=wait)
+            raise model.StepError(errors._RATE, usage=model._usage(counts), wait=wait,
+                                  uncertain=not model._usage(counts))
     else:
         counts = (dict(input_tokens=usage.get("prompt_tokens"), output_tokens=usage.get("completion_tokens"))
                   if isinstance(usage, dict) else None)

@@ -40,19 +40,24 @@ def _offer(db, agent, row, *, recheck=False):
     external = bool(db.execute("SELECT 1 FROM originated WHERE goal=?", (goal,)).fetchone())
     # Same bounded envelope as a plain answer with no tools or delegation.
     size = len(agent_inference._json([prompt, "", None]).encode()) + 512
-    # The original charge is already reserved. Counting it again here would
-    # mistake our own pending send for an unrelated unsettled request.
-    route = agent_inference.choose(db, agent.actor, objective=org_expenses.objective_id(row["objective"]),
-                                   context=row["context"], allow_external=external,
-                                   input_bound=None if prior else size, now=agent_local.now())
-    if prior and (prior["route"], prior["effort"]) != (route.get("route"), route.get("effort")):
-        return None
+    # The existing reservation already selected and funded the exact model.
+    # Reranking would count our own pending attempt against this model.
+    objective = org_expenses.objective_id(row["objective"])
+    pinned = (dict(route=prior["route"], effort=prior["effort"]) if prior else dict(input_bound=size))
+    route = agent_inference.choose(db, agent.actor, objective=objective, context=row["context"],
+                                   allow_external=external, now=agent_local.now(), **pinned)
     if not route["available"] or (not route["external"] and not row["brief"].strip() and row["memories"] == "[]"):
         return None
     epoch = db.execute("SELECT epoch FROM person").fetchone()[0]
     grant = db.execute("SELECT generation FROM agent_model_grants WHERE actor=? AND route=?",
                        (agent.actor, route["route"])).fetchone()[0]
-    stamp = agent_store.digest([epoch, grant, route["effort"], row["context"], prompt])
+    # A change to the original preference or its anchor grant (which may
+    # have been too costly) must still invalidate this selection.
+    anchor = db.execute("""SELECT p.id,g.generation FROM agent_model_preferences p
+            LEFT JOIN agent_model_grants g USING(actor,route)
+            WHERE p.actor=? AND p.objective IN ('',?) AND p.undone=0
+            ORDER BY p.objective!='' DESC,p.id DESC LIMIT 1""", (agent.actor, objective)).fetchone()
+    stamp = agent_store.digest([epoch, tuple(anchor or ()), grant, route["effort"], row["context"], prompt])
     return Answer(agent, goal, stamp), route
 
 

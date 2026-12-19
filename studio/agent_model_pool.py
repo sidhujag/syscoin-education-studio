@@ -1,5 +1,6 @@
 """Operator grants. A keys pool spans one account, an accounts pool spans projects."""
 from dataclasses import dataclass
+import errno
 from hashlib import sha256
 import json
 import os
@@ -47,7 +48,7 @@ def _person(db, actor):
 def reserve(db, actor, request, grant, index, remaining):
     db.execute("INSERT INTO agent_account_sends(actor,request_id,pool,first) VALUES(?,?,?,?)",
                (actor, request, grant["key_env"], index))
-    return Ticket(actor, request, _person(db, actor), index, remaining, grant["calls"])
+    return Ticket(actor, request, _person(db, actor), index, remaining, grant["calls"], grant["key_env"])
 
 
 @dataclass(frozen=True)
@@ -58,12 +59,13 @@ class Ticket:
     first: int
     remaining: int
     calls: int
+    pool: str
 
     def permits(self, refusal, keys):
         return (len(keys) > 1 and self.remaining > 1 and refusal.retryable and refusal.unspent
                 and not refusal.uncertain and not refusal.fatal and refusal.usage is None)
 
-    def retry(self, db, keys, authorized, used):
+    def retry(self, db, keys, authorized, used, now):
         """Only the original in-flight dispatch can advance its own pending reservation."""
         if used >= self.calls or not self.person or self.person != _person(db, self.actor):
             return None
@@ -72,6 +74,10 @@ class Ticket:
                 return None
         except Exception:
             # A cancelled lease, removed tool or stale offer vetoes a second send.
+            return None
+        # A second route on this pool may have received a throttle while
+        # this request was in flight or waiting for Retry-After.
+        if cooling(db, self.actor, self.pool, now):
             return None
         if not db.execute("""UPDATE agent_model_runs SET dispatches=2 WHERE actor=? AND request_id=?
             AND dispatches=1 AND state='unknown' AND ended IS NULL AND reconciled IS NULL""",
@@ -104,6 +110,11 @@ def connect(client):
         raise Refused("Check the provider connection.") from None
     except (ConnectionError, socket.gaierror, TimeoutError):
         raise Refused("Could not establish the provider connection.", retry=True) from None
+    except OSError as exc:
+        # The adapter has not handed the connection any request bytes.
+        transient = exc.errno in (errno.ENETUNREACH, errno.EHOSTUNREACH, errno.ENETDOWN,
+                                  errno.EAGAIN, errno.ETIMEDOUT)
+        raise Refused("Could not establish the provider connection.", retry=transient) from None
 
 
 def check_openai(status, headers, response):

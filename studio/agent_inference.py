@@ -643,7 +643,8 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
             if refusal.wait:
                 time.sleep(refusal.wait)
             with _write(store) as db:
-                alternate = ticket.retry(db, keys, authorized, _window(db, row["payer"], now)[0])
+                at = now + (time.monotonic_ns() - start) // 1_000_000_000
+                alternate = ticket.retry(db, keys, authorized, _window(db, row["payer"], at)[0], at)
             if not alternate:
                 raise
             answer, counts = complete(alternate)
@@ -670,13 +671,16 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
         state, reason, text = "completed", "", answer.strip()
     except model.StepError as exc:
         counts = exc.usage
+        if accounts and exc.wait:
+            # A reported charge or an unresolved receipt never cancels the
+            # provider's requested cooldown for other routes in this pool.
+            delay = exc.wait
         state = "unknown" if exc.uncertain or (not counts and not exc.unspent) else "failed"
         reason = "No confirmed response. Check provider receipts." if state == "unknown" else "Model request failed."
         if exc.unspent and not counts:
             unspent = True
             counts = (0, 0)
             if accounts and isinstance(exc, pools.Refused):
-                delay = exc.wait
                 reason = str(exc)
     except (ValueError, TypeError, KeyError, RecursionError):
         state, reason = ("failed" if counts else "unknown"), "No usable model answer. Check the receipt."

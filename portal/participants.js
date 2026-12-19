@@ -1,4 +1,4 @@
-import {node} from "./ui.js";
+import {avatarHue,avatarInitials,node} from "./ui.js";
 import {rememberPosition} from "./chat.js";
 
 const paths={
@@ -27,10 +27,9 @@ function control(label,click,glyph){
   el.setAttribute("aria-label",label);el.title=label;
   return el;
 }
-function face(name,human=false){
-  const letters=name.trim().split(/\s+/u).slice(0,2).map(word=>[...word][0]).join("").toUpperCase();
-  const el=node("span","ph-face"+(human?" ph-human":""),letters);
-  el.setAttribute("aria-hidden","true");
+function face(name,id){
+  const el=node("span","post-face ph-face",avatarInitials(name));
+  el.dataset.hue=avatarHue(id);el.ariaHidden="true";
   return el;
 }
 function status(){
@@ -110,12 +109,14 @@ export function participantHome({root,api,session}){
   const notice=status(),filter=node("label","ph-search"),input=node("input");
   const list=node("div","ph-list"),base=node("div","ph-main"),side=node("div","ph-side");
   const space=node("div","ph-space");
+  base.tabIndex=-1;base.setAttribute("role","region");base.setAttribute("aria-labelledby","ph-current");
   input.type="search";input.placeholder="Search workspace";
   input.setAttribute("aria-label","Search channels, members and tasks");
   filter.append(icon("search"),input);
   sidebar.setAttribute("aria-label","Workspace");sidebar.append(identity,filter,list);
   space.append(sidebar,base,side);
   const drafts=new Map();
+  let checkingDrafts=false;
   let pages=[],wanted=[];
   let overview,main,detail,readNumber=0,epoch=0,menu=false,stack=[],directoryVersion;
   const owner={id:"owner",name:"Owner"};
@@ -216,7 +217,7 @@ export function participantHome({root,api,session}){
     ++epoch;++readNumber;
     closePreview();document.removeEventListener("visibilitychange",checkPreview);
     main=detail=overview=directoryVersion=null;stack=[];menu=false;pages=[];wanted=[];
-    drafts.clear();input.value="";
+    drafts.clear();checkingDrafts=false;input.value="";
     for(const el of [root,base,side,identity,list,notice])el.replaceChildren();
     window.removeEventListener("beforeunload",warning);
     compact.removeEventListener("change",layout);
@@ -231,13 +232,17 @@ export function participantHome({root,api,session}){
     const arrow=inset?control("Back",back,"back"):control("Workspace",()=>showMenu(true),"menu");
     if(!inset)arrow.classList.add("ph-mobile");
     copy.append(node("h2","",title));
+    if(!inset)copy.firstChild.id="ph-current";
     if(sub)copy.append(node("small","",sub));
     h.append(arrow,copy);
     return h;
   }
-  function choose(next){
+  function choose(next,event){
     menu=false;stack=[];detail=null;
     main=next;directoryVersion=null;layout();
+    // Keyboard activation should skip the rest of a long directory. Pointer
+    // selection and passive updates leave the reader's focus alone.
+    if(event?.detail===0)base.focus({preventScroll:true});
   }
   function inspect(next){
     if(detail&&detail.type===next.type&&detail.id===next.id&&detail.key===next.key&&detail.thread===next.thread)return;
@@ -271,7 +276,7 @@ export function participantHome({root,api,session}){
     b.dataset.anchor="member:"+person.id;
     const copy=node("span","ph-text");
     copy.append(node("strong","",person.name),node("small","",person.role||"Agent"));
-    b.append(face(person.name),copy);
+    b.append(face(person.name,person.id),copy);
     return b;
   }
   function taskButton(item){
@@ -299,12 +304,12 @@ export function participantHome({root,api,session}){
     if(current===directoryVersion)return;
     directoryVersion=current;
     const me=node("div","ph-text");
-    me.append(node("strong","",overview.name),node("small","","You · Human"));
+    me.append(node("strong","",overview.name),node("small","",session()?.role==="viewer"?"Workspace viewer":"Channel guest"));
     const close=control("Back to workspace",()=>showMenu(false),"back");close.classList.add("ph-mobile");
-    identity.replaceChildren(face(overview.name,true),me,close);
+    identity.replaceChildren(face(overview.name,overview.id),me,close);
     const rows=[];
     if(!q&&overview.tasks){
-      const tasks=button("ph-nav","Tasks",()=>choose(info("tasks")),"tasks");
+      const tasks=button("ph-nav","Tasks",e=>choose(info("tasks"),e),"tasks");
       tasks.dataset.anchor="tasks";
       tasks.append(node("small","ph-count",pages.length?"Page "+(pages.length+1):overview.tasks.length+(overview.before?"+":"")));
       if(main.type==="tasks")tasks.setAttribute("aria-current","page");
@@ -314,7 +319,7 @@ export function participantHome({root,api,session}){
       if(entries.length)rows.push(node("h3","ph-label",heading),...entries);
     };
     section("Channels",overview.channels.filter(g=>match(g.title)).map(g=>{
-      const b=button("ph-nav","",()=>choose(g.id===main.id?main:chat(g.id)));
+      const b=button("ph-nav","",e=>choose(g.id===main.id?main:chat(g.id),e));
       b.dataset.anchor="channel:"+g.id;
       b.prepend(node("span","ph-hash","#"),node("span","",g.title));
       if(main.id===g.id)b.setAttribute("aria-current","page");
@@ -354,6 +359,8 @@ export function participantHome({root,api,session}){
       append(visible.map(taskButton),paged?"No tasks on this page.":"No public tasks to show yet.");
     }else if(type==="person"&&person){
       head=heading(person.name,["Agent",person.role].filter(Boolean).join(" · "),true);
+      head.lastChild.before(face(person.name,person.id));
+      content.append(node("h3","ph-label","Public tasks"));
       append(visible.map(taskButton),paged?"No tasks for "+person.name+" on this page.":"No public tasks for "+person.name+".");
     }else if(type==="task"&&item){
       head=heading("Task",item.state.replaceAll("_"," "),true);
@@ -380,8 +387,33 @@ export function participantHome({root,api,session}){
   }
   function humanRow(p){
     const row=node("div","ph-member");
-    row.append(face(p.name,true),node("strong","",p.name),node("small","",p.id===overview.id?"You":"Human"));
+    row.append(face(p.name,p.id),node("strong","",p.name),node("small","",p.id===overview.id?"You":"Human"));
     return row;
+  }
+
+  function forget(key){
+    drafts.delete(key);
+    if(!drafts.size)window.removeEventListener("beforeunload",warning);
+  }
+  // A person can leave and rejoin between polls. The channel may still be
+  // listed even though their earlier thread is no longer readable. Check
+  // only outstanding replies, once per changed revision, one at a time.
+  async function checkDrafts(visit){
+    if(checkingDrafts)return;
+    checkingDrafts=true;
+    try{
+      for(const [key,item] of drafts){
+        if(!isCurrent(visit))return;
+        const [id,root]=key.split(":").map(Number),revision=channel(id)?.revision;
+        if(!root||!revision||revision===(item.checked??item.revision))continue;
+        if(detail?.id===id&&(detail.root||detail.thread)===root&&detail.el.getClientRects().length)continue;
+        item.checked=revision;
+        try{await api("channel-read",null,"&member=group:"+id+"&root="+root);}
+        catch(error){
+          if(error.status===409&&isCurrent(visit)&&channel(id)?.revision===revision&&drafts.get(key)===item)forget(key);
+        }
+      }
+    }finally{if(visit===epoch)checkingDrafts=false;}
   }
 
   function chat(id,thread=0){
@@ -390,7 +422,7 @@ export function participantHome({root,api,session}){
     const write=composer(entry);
     let snapshot,serial=0,items=[],before,loading,people={},drawn=new Map();
     feed.tabIndex=0;feed.setAttribute("aria-label",thread?"Thread messages":"Channel messages");
-    const title=()=>heading(thread?"Thread":"# "+channel(id).title,thread?"# "+channel(id).title:"",!!thread);
+    const title=(sub="")=>heading(thread?"Thread":"# "+channel(id).title,thread?"# "+channel(id).title:sub,!!thread);
     el.append(title(),note,feed,write.el);
     write.el.hidden=true;
     function sync(){
@@ -407,7 +439,7 @@ export function participantHome({root,api,session}){
       const text=node("div","ph-message"),meta=node("div","ph-meta");
       const author=person?button("ph-author",label,()=>inspect(info("person",who))):node("strong","ph-author",label);
       const kind=who===overview.id?"You":human?"Human":"Agent";
-      meta.append(author,node("small",human?"ph-kind ph-human":"ph-kind",kind),time(item.created_at));
+      meta.append(author,time(item.created_at),node("small","ph-kind",kind));
       text.append(meta);
       const target=item.discussion?.root||item.id;
       const open=()=>inspect(chat(id,target));
@@ -421,20 +453,22 @@ export function participantHome({root,api,session}){
       if(files.length)text.append(visuals(entry,feed,item,files));
       if(!thread){
         const n=item.discussion?.count||0;
-        const action=button("ph-reply",target!==item.id?"View thread":n?(n===1?"1 reply":n+" replies"):"Reply",open,"reply");
-        action.setAttribute("aria-label",n?"View thread · "+action.textContent:"Reply to "+label);
-        text.append(action);
+        const caption=target!==item.id?"View thread":n?(n===1?"1 reply":n+" replies"):"";
+        const action=button("ph-reply",caption,open,"reply");
+        action.title=n?"View thread · "+caption:"Reply to "+label;
+        action.setAttribute("aria-label",action.title);
+        (caption?text:meta).append(action);
       }
-      row.append(face(label,human),text);
+      row.append(face(label,who),text);
       return row;
     }
     function render(page,older,version){
       const save=rememberPosition(feed);
       entry.room=page.group;entry.root=page.root?.id;people={...people,...page.names};
-      const header=title();
+      const total=1+entry.room.members.length+entry.room.people.length;
+      const header=title(count(total,"member")+" · Studio channel");
       if(!thread){
-        const total=1+entry.room.members.length+entry.room.people.length;
-        const b=button("ph-people",String(total),()=>inspect(info("people")),"people");
+        const b=button("ph-people","People",()=>inspect(info("people")),"people");
         b.setAttribute("aria-label",count(total,"channel member"));header.append(b);
       }
       el.firstChild.replaceWith(header);
@@ -479,7 +513,7 @@ export function participantHome({root,api,session}){
     function reset(){
       if(open?.panel===entry)closePreview();
       ++serial;loading=snapshot=entry.room=null;items=[];before=null;people={};
-      drawn.clear();feed.replaceChildren();note.replaceChildren();write.el.hidden=true;
+      drawn.clear();feed.replaceChildren();note.replaceChildren();write.reset();
       el.firstChild.replaceWith(title());
     }
     function update(){
@@ -500,11 +534,12 @@ export function participantHome({root,api,session}){
         return;
       }
       const visit=epoch,ticket=++serial,version=readNumber;
+      const root=entry.root||thread;
       const pending=loading={cursor,stamp,revision:channel(id).revision};
       note.textContent=entry.room?"":"Loading messages…";
       const current=()=>isCurrent(visit)&&serial===ticket&&el.isConnected&&channel(id);
       try{
-        const page=await api("channel-read",null,"&member=group:"+id+(cursor?"&before="+cursor:"")+(thread?"&root="+thread:""));
+        const page=await api("channel-read",null,"&member=group:"+id+(cursor?"&before="+cursor:"")+(root?"&root="+root:""));
         if(!current())return;
         if(page.group?.id!==id||page.group.revision!==channel(id).revision||thread&&!page.root){
           reset();note.append("This channel changed. ",button("ph-inline","Refresh",()=>refresh()));return;
@@ -513,6 +548,7 @@ export function participantHome({root,api,session}){
       }catch(error){
         if(!current())return;
         if([403,404,409].includes(error.status)){
+          if(root&&error.status===409)forget(id+":"+root);
           reset();note.textContent="This conversation is no longer available.";
         }else note.replaceChildren("Messages couldn’t load. ",button("ph-inline","Try again",()=>read(cursor,stamp)));
       }finally{
@@ -534,37 +570,54 @@ export function participantHome({root,api,session}){
     const send=control("Send message",()=>submit(),"send"),mention=button("ph-control","@",()=>offer(true));
     mention.setAttribute("aria-label","Mention an agent");mention.title="Mention an agent";
     choices.hidden=true;draft.rows=1;
-    el.append(choices,note,box);box.append(mention,draft,counter,send);
+    el.append(choices,note,box,node("small","ph-visibility","Visible to channel members"));
+    box.append(mention,draft,counter,send);
     let option=0,key;
     const agents=()=>panel.room.members.map(member).filter(Boolean);
     function resize(){
-      draft.style.height="auto";draft.style.height=Math.min(124,draft.scrollHeight)+"px";
+      draft.style.height="auto";
+      if(draft.value)draft.style.height=Math.min(124,draft.scrollHeight)+"px";
+      else if(draft.scrollHeight>draft.clientHeight+1)draft.placeholder="Write a message";
     }
     function save(){
-      if(!draft.value)drafts.delete(key);
+      if(!draft.value)forget(key);
       else{
         const saved=drafts.get(key)||{revision:panel.room.revision};
-        drafts.set(key,{...saved,body:draft.value,error:""});
+        drafts.set(key,{...saved,body:draft.value,error:"",standalone:false});
+        window.addEventListener("beforeunload",warning);
       }
-      if(drafts.size)window.addEventListener("beforeunload",warning);
-      else window.removeEventListener("beforeunload",warning);
       sync();
     }
     function dismiss(){choices.hidden=true;choices.replaceChildren();option=0;}
+    function reset(){
+      dismiss();draft.value="";counter.textContent="";note.replaceChildren();el.hidden=true;
+    }
+    function target(){
+      const end=draft.selectionStart;
+      if(draft.disabled||end!==draft.selectionEnd)return;
+      const match=draft.value.slice(0,end).match(/(?:^|[\s(,¿¡«“])@([\p{L}\p{N}\p{M}'’._-]*(?: [\p{L}\p{M}'’.-]+)?)$/u);
+      return {end,typed:match?.[1],query:normalize(match?.[1]||"")};
+    }
+    const matches=(name,query)=>name.startsWith(query)||name.split(" ").some(s=>s.startsWith(query));
     function offer(explicit=false){
       dismiss();
-      if(draft.disabled||!agents().length)return;
-      const end=draft.selectionStart;
-      const match=draft.value.slice(0,end).match(/(?:^|[\s(,¿¡«“])@([\p{L}\p{N}\p{M}'’._-]*(?: [\p{L}\p{M}'’.-]+)?)$/u);
-      if(!match&&!explicit)return;
-      const query=normalize(match?.[1]||"");
+      const offered=target();
+      if(!offered||(!explicit&&offered.typed===undefined))return;
       for(const agent of agents()){
         const name=normalize(agent.name);
-        if(!name.startsWith(query)&&!name.split(" ").some(s=>s.startsWith(query)))continue;
+        if(!matches(name,offered.query))continue;
         const pick=button("ph-pick","@"+agent.name,()=>{
-          if(!agents().some(a=>a.id===agent.id&&a.name===agent.name)||draft.disabled)return dismiss();
-          const space=!match&&end&&!/\s/.test(draft.value[end-1])?" ":"";
-          draft.setRangeText(space+"@"+agent.name+" ",match?end-match[1].length-1:end,draft.selectionEnd,"end");
+          // The caret can move without an input event while the picker is open.
+          const current=target();
+          if(!current||!matches(name,current.query)||!agents().some(a=>a.id===agent.id&&a.name===agent.name))return dismiss();
+          const {end,typed}=current,rest=draft.value.slice(end);
+          const start=typed===undefined?end:end-typed.length-1;
+          const prefix=start===end&&end&&!/\s/.test(draft.value[end-1])?" ":"";
+          const remaining=agent.name.length-(typed?.length||0);
+          const suffix=typed&&remaining>0&&normalize(typed+rest.slice(0,remaining))===name&&
+            !/^[\p{L}\p{M}\p{N}_'’-]/u.test(rest.slice(remaining))?remaining:0;
+          const space=/^[\s,.:;!?)]/u.test(rest.slice(suffix))?"":" ";
+          draft.setRangeText(prefix+"@"+agent.name+space,start,end+suffix,"end");
           dismiss();save();draft.focus();
         });
         pick.onmousedown=e=>e.preventDefault();
@@ -586,7 +639,9 @@ export function participantHome({root,api,session}){
           const selected=choices.children[option];selected.classList.add("ph-selected");
           selected.scrollIntoView({block:"nearest"});return;
         }
-        if(e.key==="Enter"&&!e.shiftKey){e.preventDefault();choices.children[option].click();return;}
+        const pick=choices.querySelector(".ph-selected");
+        const tab=e.key==="Tab"&&!e.altKey&&!e.ctrlKey&&!e.metaKey;
+        if(pick&&!e.shiftKey&&(e.key==="Enter"||tab)){e.preventDefault();pick.click();return;}
       }
       if(e.key==="Enter"&&!e.shiftKey&&(!compact.matches||e.metaKey||e.ctrlKey)){
         e.preventDefault();if(!send.disabled)submit();
@@ -597,15 +652,16 @@ export function participantHome({root,api,session}){
       // normalized root returned by the server, however it was opened.
       key=panel.id+":"+(panel.root||0);
       const item=drafts.get(key),group=panel.room,body=item?.body||"";
+      if(item)item.checked=group.revision;
       if(draft.value!==body){dismiss();draft.value=body;}
       const size=[...body.trim()].length;
       const pending=item?.request,changed=item&&(item.revision!==group.revision||item.review);
       const label=panel.thread?"Reply in thread":"Message #"+group.title;
-      draft.placeholder=panel.thread||!compact.matches?label:"Write a message";
+      draft.placeholder=label;
       draft.setAttribute("aria-label",label);
       draft.disabled=!!pending;
       mention.hidden=!agents().length;mention.disabled=!!pending;
-      send.disabled=!size||size>1200||!!pending||!!changed;
+      send.disabled=!size||size>1200||!!pending||!!changed||!!item?.standalone;
       counter.textContent=size>1100?String(1200-size):"";
       note.replaceChildren();
       if(pending){
@@ -628,6 +684,19 @@ export function participantHome({root,api,session}){
             if(item!==drafts.get(key)||panel.room!==group)return;
             item.review=false;item.revision=group.revision;sync();
           }));
+      }else if(item?.standalone){
+        const target=panel.id+":0";
+        note.append(item.error+" ",button("ph-inline","Review as channel post",e=>{
+          if(item!==drafts.get(key)||panel.room!==group||!session()||channel(panel.id)?.revision!==group.revision)return;
+          if(drafts.has(target)){
+            note.textContent=item.error+" Finish your existing channel draft first.";
+            return;
+          }
+          drafts.set(target,{body:item.body,revision:item.revision});
+          forget(key);
+          choose(main.id===panel.id?main:chat(panel.id),e);
+          main.sync();
+        }));
       }else if(size>1200)note.textContent="Shorten your message to 1,200 characters.";
       else if(item?.error)note.textContent=item.error;
       resize();
@@ -643,20 +712,21 @@ export function participantHome({root,api,session}){
         const receipt=await api("channel-post",request);
         if(!receipt.event_id)throw Error("Missing receipt");
         if(!isCurrent(visit)||item!==drafts.get(key))return;
-        drafts.delete(key);
-        if(!drafts.size)window.removeEventListener("beforeunload",warning);
+        forget(key);
       }catch(error){
         if(!isCurrent(visit)||item!==drafts.get(key))return;
         item.sending=false;
         if(!retry&&[400,403,404,409,422].includes(error.status)){
-          item.request=null;item.review=error.status===409;
+          item.request=null;
+          item.standalone=!!panel.thread&&error.status===409&&error.code==="thread_unavailable";
+          item.review=error.status===409&&!item.standalone;
           item.error=error.message||"Check your message and try again.";
         }
       }
       main.sync?.();detail?.sync?.();
       await refresh("chat");
     }
-    return {el,sync};
+    return {el,sync,reset};
   }
 
   async function refresh(area="all"){
@@ -667,8 +737,7 @@ export function participantHome({root,api,session}){
       notice.textContent="Loading workspace…";space.hidden=true;
       compact.addEventListener("change",layout);
       document.addEventListener("visibilitychange",checkPreview);
-      const header=document.querySelector("body > header");
-      if(header)mast.observe(header);
+      for(const el of document.querySelectorAll("body > header,#alert"))mast.observe(el);
       fit();
     }
     const path=wanted,cursor=path.at(-1);
@@ -688,8 +757,7 @@ export function participantHome({root,api,session}){
     notice.replaceChildren();space.hidden=false;
     overview=next;pages=path;
     // If a channel disappears, no stale posts, queued sends or thread previews survive.
-    for(const key of drafts.keys())if(!channel(Number(key.split(":")[0])))drafts.delete(key);
-    if(!drafts.size)window.removeEventListener("beforeunload",warning);
+    for(const key of drafts.keys())if(!channel(Number(key.split(":")[0])))forget(key);
     if(!main||main.id&&!channel(main.id)||main.type==="tasks"&&!overview.tasks||
        main.type==="empty"&&(overview.channels.length||overview.tasks)){
       detail=null;stack=[];
@@ -700,6 +768,7 @@ export function participantHome({root,api,session}){
     const view=open;
     await layout();
     if(view&&serial===readNumber&&isCurrent(visit))await verifyPreview(view);
+    if(drafts.size&&serial===readNumber&&isCurrent(visit))await checkDrafts(visit);
   }
   return {refresh,clear,hasDraft:()=>drafts.size>0};
 }

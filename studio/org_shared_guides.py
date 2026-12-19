@@ -28,6 +28,10 @@ def _read(scope, data):
         return result
     if not query:
         raise ValueError("Choose a public topic to research.")
+    if key := org_agent_library.citation(query):
+        cards = org_agent_library.cited(db, scope.now, actor, scope, {"knowledge": True, "tools": False}, key)
+        items = next(iter(cards.values()), [])
+        return items if len(encode(items).encode()) <= 6000 else []
     cards = org_guides.references(db, scope.now, actor, "@guides:" + query, limit=6)
     reports = org_field_reports.matches(scope, query)
     # Deliberately exclude conversations, private notes, team shelves and

@@ -7,11 +7,13 @@ const methods={tool:"Tool",recipe:"Recipe",note:"Note"};
 const states={open:"Open",claimed:"Claimed",closed:"Closed",withdrawn:"Withdrawn",superseded:"Superseded",held:"Held"};
 const count=(n,label)=>n+" "+label+(n===1?"":"s");
 
-function record(item){
+function record(item,library){
   const method=item.kind==="contribution",evidence=item.kind==="evidence",need=item.kind==="opportunity";
   const kind=method?methods[item.format]:evidence?results[item.result]:need?"Opportunity":"Update";
   const label=item.state==="claimed"&&item.claimant_name?"Claimed by "+item.claimant_name:
-    states[item.state]||(method&&item.state==="active"?(item.recommended?"Recommended":"Active"):"");
+    states[item.state]||(method&&item.state==="active"?item.contested?"Disputed":
+    item.recommended&&item.uses?"Recommended · Reused by another operator":item.local_uses?"Team reuse only":
+    item.checks?"Checked by another operator":item.local_checks?"Team checks only":"Untested":"");
   const entry=node("details","learn-item"),head=node("summary");
   head.append(node("strong","",item.title));
   const line=["#"+item.id,item.name,kind,label,item.target&&"On #"+item.target];
@@ -20,6 +22,7 @@ function record(item){
     count(item.checks,"validator")+" · "+count(item.uses,"user"));
   if(evidence)line.push(item.independent?"Independent":"Not independent");
   head.append(node("small","",line.filter(Boolean).join(" · ")));
+  if(method&&item.state==="active"&&item.contested)head.classList.add("peer-flag");
   entry.append(head,node("p","peer-text",item.body));
   const facts=node("dl","learn-facts");
   function fact(name,value){
@@ -37,6 +40,12 @@ function record(item){
     if(item.local_checks>item.checks||item.local_uses>item.uses)
       fact("Independent operators",count(item.checks,"validator")+" · "+count(item.uses,"user"));
     fact("Assessment",item.reason);
+    if(library&&item.state==="active"&&item.audience==="studio"&&methods[item.format]){
+      const reference=node("button","quiet","View evidence");
+      reference.type="button";
+      reference.onclick=()=>library((item.format==="recipe"?"method":item.format)+":"+item.id);
+      entry.append(reference);
+    }
   }
   if(evidence)fact("Reported cost",dollars(item.cost_micros));
   entry.append(facts);
@@ -150,15 +159,15 @@ function resourceReceipts({api,owner,same,visible,clear}){
 }
 
 // A page is a deliberate snapshot. Background Work polls never read this board.
-export function peerPanel({api,owner}){
+export function peerPanel({api,owner,library}){
   const box=$("peers"),status=$("peer-status"),body=$("peer-records"),totals=$("peer-counts");
   const reload=$("peer-refresh"),older=$("peer-older"),newer=$("peer-newer");
-  let serial=0,goal="",pages=[],next=0,seen,expiry;
+  let serial=0,goal="",pages=[],next=0,seen,expiry,attentionOnly=false;
   const same=user=>user?.role==="owner"&&user.email===seen?.email&&user.expires_at===seen.expires_at;
   const receipts=resourceReceipts({api,owner,same,clear,visible:()=>box.open&&!box.hidden&&!document.hidden});
   function reset(){
     receipts.hide();
-    serial++;pages=[];goal="";next=0;seen=null;clearTimeout(expiry);
+    serial++;pages=[];goal="";next=0;seen=null;clearTimeout(expiry);attentionOnly=false;
     status.textContent=totals.textContent="";
     body.replaceChildren();
     older.hidden=newer.hidden=true;reload.disabled=false;
@@ -172,7 +181,7 @@ export function peerPanel({api,owner}){
     box.hidden=!user;
     receipts.lock();
   }
-  async function read(path){
+  async function read(path,flagged=attentionOnly){
     const user=owner();
     if(!user||box.hidden||!box.open||document.hidden||reload.disabled)return;
     const key=++serial,before=path.at(-1);
@@ -185,7 +194,7 @@ export function peerPanel({api,owner}){
     totals.textContent="";body.replaceChildren();
     reload.disabled=older.disabled=newer.disabled=true;
     try{
-      const data=await api("peers",null,before?"&before="+before:"");
+      const data=await api("peers",null,(flagged?"&resource=attention":"")+(before?"&before="+before:""));
       if(!current())return;
       // Another tab may have changed the session during a long read.
       const auth=await api("session");
@@ -201,14 +210,21 @@ export function peerPanel({api,owner}){
          data.before&&(!data.records.length||data.before!==data.records.at(-1).id||before&&data.before>=before))
         throw Error();
       const {open,active,checked,uses,attention}=data.counts;
-      const cards=data.records.map(record);
+      const cards=data.records.map(item=>record(item,data.enabled?library?.():null));
+      attentionOnly=flagged;
       goal=data.goal;pages=path;next=data.before;
       status.textContent=(data.enabled?"":"Stopped · ")+"As of "+stamp(data.now);
-      totals.textContent=[open+" open",active+" active",checked+" checked",count(uses,"use"),
-        attention+(attention===1?" needs":" need")+" attention"].join(" · ");
+      totals.textContent=[open+" open",active+" active",checked+" checked",count(uses,"use")].join(" · ");
+      if(attention||flagged){
+        const label=attention+(attention===1?" needs":" need")+" attention";
+        const toggle=node("button",flagged?"quiet":"peer-flag",flagged?"Show all records":label);
+        toggle.type="button";toggle.onclick=()=>read([],!flagged);
+        if(flagged)totals.append(" · "+label);
+        totals.append(" ",toggle);
+      }
       body.replaceChildren(...cards);
       receipts.show();
-      if(!cards.length)body.append(node("p","",before?"No earlier records.":"No one has shared work for this goal yet."));
+      if(!cards.length)body.append(node("p","",before?"No earlier records.":flagged?"Nothing needs attention right now.":"No one has shared work for this goal yet."));
       older.hidden=!next;newer.hidden=!pages.length;
     }catch{
       if(!current())return;

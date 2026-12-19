@@ -333,13 +333,14 @@ def visible(db, keys, *, sector, member_id, group_ids):
 
 
 def search(db, query, *, sector=None, member_id=None, group_ids=(), member_only=False,
-           only_scope="", kind=None, limit=12, vector=None, ids=None, own_notes=None):
+           only_scope="", kind=None, limit=12, vector=None, ids=None, own_notes=None, rank_titles=False):
     """Search only the supplied audience. An entirely unscoped search is owner-only.
 
     Empty searches return newest first. Otherwise sum title/body/source/related
     weights (12/8/4/2) once per concept, add 2 for core or 1 for a lesson, and
     break ties by newest revision. Blend the strongest visible semantic matches
     with the broad lexical shortlist before applying the caller's limit.
+    Signed title searches give the best exact title first place in that blend.
     """
     scope, args = _scope(sector, member_id, group_ids, member_only, only_scope, db=db)
     if kind is not None:
@@ -372,6 +373,7 @@ def search(db, query, *, sector=None, member_id=None, group_ids=(), member_only=
     if not limit:
         return []
     similar = {}
+    wanted = ""
     if not sample.strip() and len(query)<=MAX_QUERY:
         rows = db.execute(f"""SELECT {_SELECT}, 0, '' FROM org_notes n WHERE {active}
                               ORDER BY n.created_at DESC,n.id DESC LIMIT ?""", (*args, limit))
@@ -387,16 +389,23 @@ def search(db, query, *, sector=None, member_id=None, group_ids=(), member_only=
         if len(terms)>1 and "Syscoin" in terms:
             terms.remove("Syscoin")
         marks = ",".join("?" for _ in terms) or "NULL"
+        # Signed reference searches rank whole titles before cutting the
+        # lexical shortlist. No score or matching reason changes.
+        priority, extra = "0", ()
+        if rank_titles and terms:
+            from .org_agent_library import title_key, title_query
+            wanted = title_query(db, sample)
+            priority, extra = "studio_title_key(n.title)=?", (wanted,)
         rows = list(db.execute(f"""
             WITH ranked AS (
               SELECT t.note_id, sum(t.weight) + CASE n.kind WHEN 'core' THEN 2 WHEN 'lesson' THEN 1 ELSE 0 END AS score,
-                     group_concat(t.term || ':' || t.weight, '|') AS hits, n.created_at
+                     group_concat(t.term || ':' || t.weight, '|') AS hits, n.created_at, {priority} AS exact
               FROM org_note_terms t CROSS JOIN org_notes n ON n.id=t.note_id
               WHERE t.term IN ({marks}) AND {active}
-              GROUP BY t.note_id ORDER BY score DESC,n.created_at DESC,t.note_id DESC LIMIT ?
+              GROUP BY t.note_id ORDER BY exact DESC,score DESC,n.created_at DESC,t.note_id DESC LIMIT ?
             )
             SELECT {_SELECT},r.score,r.hits FROM ranked r JOIN org_notes n ON n.id=r.note_id
-            ORDER BY r.score DESC,r.created_at DESC,r.note_id DESC""", (*terms, *args, breadth)))
+            ORDER BY r.exact DESC,r.score DESC,r.created_at DESC,r.note_id DESC""", (*extra,*terms,*args,breadth)))
         extras = set(similar).difference(row[0] for row in rows)
         if extras:
             marks = ",".join("?" for _ in extras)
@@ -428,4 +437,11 @@ def search(db, query, *, sector=None, member_id=None, group_ids=(), member_only=
         results.append({**result, "score":score, "reason":reason})
     if similar:
         results.sort(key=lambda r:(r["score"],r["created_at"],r["id"]),reverse=True)
+        if wanted:
+            # A one- or two-word title can score below every paraphrase.
+            # Surface its best match and preserve the remaining hybrid order.
+            for i, item in enumerate(results):
+                if title_key(item["title"]) == wanted:
+                    results.insert(0, results.pop(i))
+                    break
     return results[:limit]

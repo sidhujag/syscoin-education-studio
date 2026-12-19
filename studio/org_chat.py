@@ -303,39 +303,45 @@ def _owner_unread(db, columns):
 
 def inbox(db,now):
     """Attention for the signed-in owner only, independent of agent delivery."""
-    rows=list(db.execute(_owner_unread(db,"""l.thread,e.id,e.member_id,e.created_at,
-                (SELECT g.title FROM org_chat_groups g
-                  WHERE g.id=CAST(substr(l.thread,7) AS INTEGER) AND l.thread LIKE 'group:%') AS room,
-                CASE WHEN l.thread LIKE 'group:%' THEN e.body ELSE '' END AS text,
-                q.member_id='owner' AND ql.thread=l.thread AS direct_reply""")+"""
-          LEFT JOIN org_events q ON q.id=e.reply_to LEFT JOIN org_chat_log ql ON ql.event_id=q.id
-          WHERE e.member_id!='owner' AND l.inferred=0
-            AND NOT EXISTS (SELECT 1 FROM org_decision_queue d WHERE d.event_id=e.id AND d.action IN ('escalate','direct'))
-            AND (l.thread='dm:'||e.member_id OR (l.thread LIKE 'group:%'
-                 AND (e.body LIKE '%@owner%' OR q.member_id='owner')))
-          ORDER BY l.event_id DESC"""))
+    # Only a potential group mention needs the body. A reply is direct
+    # only if its parent is an owner post in this very same thread.
+    rows=list(db.execute(_owner_unread(db,"""l.thread,e.id,e.member_id,
+             CASE WHEN l.thread LIKE 'group:%' AND (q.member_id IS NOT 'owner'
+                    OR NOT EXISTS (SELECT 1 FROM org_chat_log ql
+                                   WHERE ql.event_id=q.id AND ql.thread=l.thread))
+                  THEN e.body END AS mention""")+"""
+          LEFT JOIN org_events q ON q.id=e.reply_to
+          LEFT JOIN org_decision_queue d ON d.event_id=e.id AND d.action IN ('escalate','direct')
+          WHERE e.member_id!='owner' AND l.inferred=0 AND d.event_id IS NULL
+            AND CASE WHEN l.thread LIKE 'group:%'
+                THEN CASE WHEN q.member_id='owner' THEN 1 ELSE e.body LIKE '%@owner%' END
+                ELSE l.thread='dm:'||e.member_id END"""))
     hidden=_held(db,now,[row["id"] for row in rows]) if rows else set()
     threads={}
-    for row in rows:
-        if row["id"] in hidden:
+    for key,event,sender,mention in rows:
+        if event in hidden or (mention is not None and not owner_tag(mention)):
             continue
-        key=row["thread"]
-        if key.startswith("group:") and not (row["direct_reply"] or owner_tag(row["text"])):
-            continue
-        if key not in threads:
-            threads[key]=dict(thread=key,id=row["id"],sender=row["member_id"],count=0,
-                              kind="dm" if key.startswith("dm:") else "reply" if row["direct_reply"] else "mention")
-            if row["room"]:
-                threads[key]["title"]=row["room"]
+        prior=threads.get(key)
+        if not prior or event>prior["id"]:
+            threads[key]=dict(thread=key,id=event,sender=sender,count=prior["count"] if prior else 0,
+                              kind="dm" if key.startswith("dm:") else "reply" if mention is None else "mention")
         threads[key]["count"]+=1
+    # Sort only the newest visible event per thread and load at most 64 titles.
+    from . import org_decisions, org_group_sources
+    heads=sorted(threads.values(),key=lambda row:row["id"],reverse=True)[:64]
+    groups={int(r["thread"][6:]):r for r in heads if r["thread"].startswith("group:")}
+    if groups:
+        for group,title in db.execute("""SELECT id,title FROM org_chat_groups
+               WHERE id IN (SELECT value FROM json_each(?))""",(store.compact(list(groups)),)):
+            if title:
+                groups[group]["title"]=title
+        org_group_sources.mask(db,groups)
     # An escalation has its own identity and stays actionable even after the
     # owner reads the chat. Never merge two decisions into a DM read cursor.
-    from . import org_decisions, org_group_sources
-    org_group_sources.mask(db,{int(k[6:]):r for k,r in threads.items() if k.startswith("group:")})
     decisions=[dict(kind="decision",thread="decision:"+str(item["id"]),id=item["revision"],
                     sender=item["lead_id"],title=item["title"],count=1)
                for item in org_decisions.owner_requests(db,now)]
-    latest=sorted(list(threads.values())[:64]+decisions,key=lambda row:row["id"],reverse=True)
+    latest=sorted(heads+decisions,key=lambda row:row["id"],reverse=True)
     return dict(unread=sum(t["count"] for t in threads.values())+len(decisions),latest=latest)
 
 
@@ -670,7 +676,8 @@ def _access(db, actor, data):
     return group
 
 
-def post(db, now, data, *, actor="owner", question=None, opening=False, answer=False, subject=None):
+def post(db, now, data, *, actor="owner", question=None, opening=False, answer=False, subject=None,
+         directory_text=None):
     group = _access(db,actor,data)
     if not _recipients(db, group["id"]):
         raise store.Conflict("Invite someone or add an agent before posting.")
@@ -698,6 +705,7 @@ def post(db, now, data, *, actor="owner", question=None, opening=False, answer=F
     if not answer:
         from . import org_replies
         recipients=org_replies.group_post(db,now,group,actor,key,body,reply,question=question,opening=opening,
+                                         directory_text=directory_text,
                                          explicit_only=actor=="owner" and data.get("share_previews") is True)
         if recipients:
             return {"event_id":key,"responders":recipients}

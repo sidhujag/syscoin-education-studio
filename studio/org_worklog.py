@@ -4,9 +4,10 @@ All reads use the current message and task audiences independently. Only the
 immutable association is stored. A link cannot grant access to either endpoint.
 """
 import re
+from itertools import islice
 
 from . import org_activity, org_peer_access as access, org_peer_tasks, org_peers
-from . import org_projects, org_store as store, org_task_threads as threads
+from . import org_people, org_projects, org_store as store, org_task_threads as threads
 from .agent_store import digest, encode, identifier
 from .client_dialogue import _KEY, _LIMIT, task_key as _parse
 
@@ -32,6 +33,34 @@ def _cursor(before):
 
 def _order(card):
     return card["updated"], card["key"]
+
+
+def _candidates(scope, before, *, public):
+    """Order IDs by the same times as _peer. No body or permission comes from this query."""
+    # Owner Work also merges projects and other work, so its tie is the
+    # complete string key. Participant pages tie on the numeric peer ID.
+    key = "e.id" if public else "'peer:'||e.id"
+    audience = "AND e.audience='studio' AND e.state!='closed'" if public else ""
+    history = "0"
+    if access.installed(scope.db, "org_peer_task_events"):
+        history = "coalesce((SELECT max(at) FROM org_peer_task_events WHERE target=e.id),0)"
+    params = dict(goal=scope.goal)
+    cursor = ""
+    if before:
+        params["at"], params["key"] = before
+        cursor = "WHERE (updated,sort_key)<(:at,:key)"
+    rows = scope.db.execute(f"""WITH outputs AS (
+            SELECT target,max(max(created,changed)) AS stamp FROM org_peer_entries
+            WHERE goal=:goal AND kind='contribution' GROUP BY target),
+        ranked AS (SELECT e.id,e.actor,e.seat,e.state,{key} AS sort_key,
+            max(e.created,e.changed,{history},coalesce(o.stamp,0)) AS updated
+            FROM org_peer_entries e LEFT JOIN outputs o ON o.target=e.id
+            WHERE e.goal=:goal AND e.kind='opportunity' AND e.state IN ('open','claimed','closed') {audience})
+        SELECT id,actor,seat,state FROM ranked {cursor} ORDER BY updated DESC,sort_key DESC""", params)
+    for ref, actor, seat, state in rows:
+        # A transfer invalidates open work, but the owner keeps closed history.
+        if state == "closed" or scope.current(actor, seat):
+            yield ref
 
 
 def _visible_projects(db, actor):
@@ -80,23 +109,32 @@ class View:
     def __init__(self, db, now, actor, *, scope=None):
         self.db, self.now, self.actor = db, now, actor
         self.owner = actor == "owner"
-        self.board = None
+        self._scope = self._board = None
         if not self.owner:
             current = org_activity.member(db, actor)
             if not current["active"]:
                 raise store.Conflict(_STALE)
         if access.active(db) and access.installed(db):
-            scope = scope or access.Scope(db, now, actor, owner=self.owner)
-            self.board = org_peers.Board(scope)
+            self._scope = scope or access.Scope(db, now, actor, owner=self.owner)
+            if not self.owner:
+                self._board = org_peers.Board(self._scope)
         self.projects = None
         self.names = {"owner":"Owner", "studio":"Studio"}
         self.names.update(db.execute("SELECT id,name FROM org_members"))
+
+    @property
+    def board(self):
+        if self._board is None and self._scope:
+            self._board = org_peers.Board(self._scope)
+        return self._board
 
     def _names(self, cards, *, events=(), links=(), commitments=()):
         members = {m for c in cards for m in (c["creator"], c["supervisor"], *c["assignees"])}
         members.update(e["actor"] for e in events)
         members.update(e.get("member") for e in events)
-        members.update(link["member_id"] for link in links)
+        authors = {link["member_id"] for link in links}
+        members.update(authors)
+        self.names.update(org_people.names(self.db, authors - self.names.keys()))
         members.update(m["member"] for m in commitments)
         members.update(m.get("reviewer") for m in commitments)
         return {k:self.names[k] for k in sorted(members & self.names.keys()) if k}
@@ -106,8 +144,8 @@ class View:
             self.projects = _visible_projects(self.db, self.actor)
         return self.projects
 
-    def _peer(self, entry):
-        board = self.board
+    def _peer(self, entry, board=None):
+        board = board or self.board
         if (not entry or entry["kind"] != "opportunity"
                 or entry["state"] not in ("open", "claimed", "closed")):
             return
@@ -132,29 +170,42 @@ class View:
                     creator=entry["actor"], supervisor=lead.parent if lead else "",
                     assignees=sorted(workers), updated=max(times), audience=entry["audience"])
 
-    def _stamp(self, card):
-        scope = self.board.scope if self.board else None
+    def _stamp(self, card, board=None):
+        scope = self._scope
         context = "owner" if self.owner else scope.grant if scope else self.actor
         revision = []
         if card["key"].startswith("peer:"):
+            board = board or self.board
             _, key = _parse(card["key"])
             # Two updates can share a timestamp and all the same people.
             # Include the actual task receipts, including a new submission.
-            history = self.board.task_log[key]
+            history = board.task_log[key]
             revision = [history[-1]["id"] if history else 0,
                         [(p["id"],p["state"],p["contested"],p["checks"],p["uses"])
-                         for p in self.board.outputs[key]]]
+                         for p in board.outputs[key]]]
         return dict(card, stamp=digest([context, card, revision]))
 
+    def _selection(self, keys):
+        """One owner read can load just the named branches, including all their
+        versions, checks and withdrawals. Never cache a partial board as full."""
+        if self._board is not None or not self._scope or not self.owner:
+            return self.board
+        refs = {ref for kind, ref in map(_parse, keys) if kind == "peer"}
+        if refs:
+            return org_peers.Board(self._scope, opportunities=sorted(refs))
+
     def card(self, key):
+        return self._card(key, self._selection([key]))
+
+    def _card(self, key, board):
         kind, ref = _parse(key)
         if kind == "peer":
-            item = self._peer(self.board.records.get(ref)) if self.board else None
+            item = self._peer(board.records.get(ref), board) if board else None
         elif self.owner or kind == "project" and ref in self._projects():
             item = org_activity.card(self.db, self.now, key)
         else:
             item = None
-        return self._stamp(item) if item else None
+        return self._stamp(item, board) if item else None
 
     def _legacy(self, member, before):
         if self.owner:
@@ -164,29 +215,64 @@ class View:
                 if row := org_activity.card(self.db, self.now, f"project:{ref}"):
                     yield row
 
+    def summaries(self, before, limit, *, public_members=None):
+        """A page-local board for the unfiltered owner or public participant list."""
+        public = public_members is not None
+
+        def cards(board):
+            items = {}
+            for key, entry in board.records.items():
+                if public and (entry["audience"] != "studio" or board.circles[key]
+                               or entry["actor"] not in public_members):
+                    continue
+                card = self._peer(entry, board)
+                if card and not (public and card["closed"]):
+                    items[key] = card
+            return items
+
+        if not self._scope:
+            return None, {}
+        if self.owner and self._board is None:
+            # Allow room for duplicates or other held items. Fall back once
+            # if filtering would otherwise truncate a page or lose its cursor.
+            batch = 2 * (limit + 1)
+            keys = list(islice(_candidates(self._scope, before, public=public), batch))
+            if not keys:
+                return None, {}
+            board = org_peers.Board(self._scope, opportunities=keys)
+            items = cards(board)
+            if len(keys) < batch or len(items) > limit:
+                return board, items
+        return self.board, cards(self.board)
+
     def page(self, member="", before=None):
         if member:
             org_activity.member(self.db, member)
         cursor = _cursor(before)
         cards = list(self._legacy(member, cursor))
-        if self.board:
-            for entry in self.board.records.values():
-                if row := self._peer(entry):
-                    cards.append(row)
+        if member or not self.owner:
+            board = self.board
+            if board:
+                for entry in board.records.values():
+                    if row := self._peer(entry):
+                        cards.append(row)
+        else:
+            board, summaries = self.summaries(cursor, _PAGE)
+            cards.extend(summaries.values())
         items = sorted((c for c in cards if (not cursor or _order(c) < cursor) and
                         (not member or member in (c["creator"], c["supervisor"], *c["assignees"]))),
                        key=_order, reverse=True)
-        shown = [self._stamp(c) for c in items[:_PAGE]]
+        shown = [self._stamp(c, board) for c in items[:_PAGE]]
         next_cursor = "%s:%s" % _order(shown[-1]) if len(items) > _PAGE else ""
         return dict(now=self.now, member=member, items=shown, names=self._names(shown), before=next_cursor)
 
-    def _detail(self, key, before, outputs_before):
+    def _detail(self, key, before, outputs_before, board):
         kind, ref = _parse(key)
         if kind != "peer":
             return org_activity.detail(self.db, self.now, key, before)
-        entry = self.board.records[ref]
-        task = org_peer_tasks.history(self.board, ref, before)
-        outputs = [r for r in reversed(self.board.outputs[ref])
+        entry = board.records[ref]
+        task = org_peer_tasks.history(board, ref, before)
+        outputs = [r for r in reversed(board.outputs[ref])
                    if r["state"] == "active" and (not outputs_before or r["id"] < outputs_before)]
         artifacts = [{k:r[k] for k in ("id", "actor", "name", "created", "title", "body", "source",
                                        "checks", "uses", "contested", "recommended", "version")}
@@ -196,10 +282,11 @@ class View:
                     outputs=artifacts, outputs_before=artifacts[-1]["id"] if len(outputs) > 8 else 0)
 
     def detail(self, key, before=0, linked_before=0, outputs_before=0):
-        card = self.card(key)
+        board = self._selection([key])
+        card = self._card(key, board)
         if not card:
             raise store.Conflict("The task is no longer available to this account.")
-        data = self._detail(key, _number(before), _number(outputs_before))
+        data = self._detail(key, _number(before), _number(outputs_before), board)
         links = threads.linked(self.db, self.now, self.actor, key, _number(linked_before))
         names = self._names([card], events=data["events"], links=links["items"],
                             commitments=data.get("commitments", ()))
@@ -226,10 +313,11 @@ class View:
     def _labels(self, ids):
         visible = {}
         result = {}
+        board = self._selection(key for keys in ids.values() for key in keys)
         for event, keys in ids.items():
             for key in keys:
                 if key not in visible:
-                    visible[key] = self.card(key)
+                    visible[key] = self._card(key, board)
                 if item := visible[key]:
                     result.setdefault(str(event), []).append(dict(key=key, title=item["title"]))
         return result

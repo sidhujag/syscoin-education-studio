@@ -117,12 +117,13 @@ class Channel(TestCase):
         f.owner("remove_group",group_id=self.room,revision=1,members=[f.b])
         f.owner("add_group",group_id=self.room,revision=2,members=[f.b])
         self.stale(source)
-        child = self.share(parent=source["event"],revision=3)
+        with self.assertRaisesRegex(store.Conflict,"new channel post"):
+            self.share(parent=source["event"],revision=3)
         new = self.share(revision=3)
         messages = f.call(f.bob,"poll",{})["messages"]
         self.assertEqual([m["id"] for m in messages if m.get("media")],[new])
         self.assertNotIn(source["event"],[m["id"] for m in messages])
-        self.assertNotEqual(child,new)
+        self.assertEqual([m["id"] for m in messages],[new])
 
     def test_unavailable_for_recording_or_blind_assignment(self):
         f = self.f

@@ -24,7 +24,7 @@ class Fleet:
 
     def tick(self, slots, *, steps=1, decide=False, studios=None, peers=None, mail=False, mail_tools=False,
              participate=0, allow_paid_participation=False, oversee_participation=False,
-             resources=False, owner_resources=False):
+             resources=False, owner_resources=False, mail_policy=None, _sponsored=None):
         """Advance personal work, optional Studio mail, then approved idle work."""
         from .agent import Agent
         from .client_connector import Unavailable
@@ -52,6 +52,12 @@ class Fleet:
             try:
                 agent = Agent(self.slot(name))
                 with agent.store() as db:
+                    if _sponsored is not None:
+                        # This slot handle belongs only to this iteration, including
+                        # detached dispatches made before the signed mail poll.
+                        if not _sponsored(db):
+                            raise ValueError("Check the original worker placement.")
+                        agent.path._sponsored = _sponsored
                     tables = {r[0] for r in db.execute(
                         "SELECT name FROM sqlite_master WHERE name IN ('agent_sandboxes','agent_live_calls')")}
                 if "agent_sandboxes" in tables:
@@ -76,9 +82,11 @@ class Fleet:
                 standby = None
                 if (mail or mail_tools) and result[name]=="idle":
                     from . import agent_arrival_mail
+                    options = {"mail_policy": mail_policy} if mail_policy is not None else {}
+                    if resources or owner_resources:
+                        options["resources"] = True
                     result[name] = agent_arrival_mail.idle(agent,transport=(peers or {}).get(name),
-                                                           mail_tools=mail_tools, distinguish_wait=True,
-                                                           **({"resources":True} if resources or owner_resources else {}))
+                                                           mail_tools=mail_tools, distinguish_wait=True, **options)
                     standby = {"inactive":"held", "confirmed_wait":"waiting"}.get(result[name])
                 if result[name]=="idle" or standby:
                     from . import agent_peer_work, agent_initiative, agent_placement

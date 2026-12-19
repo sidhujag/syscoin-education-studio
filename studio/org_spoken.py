@@ -417,7 +417,7 @@ def attach(db, who, now, context, trace, *, include_history=True):
             trace.append(("note",item["note"],"gist",item["text"],"Recently discussed aloud."))
 
 
-def write(db, call, who, payload, now, *, accepted=None):
+def write(db, call, who, payload, now, *, accepted=None, cursors=None):
     """Ingest a batch of completed transcript fragments exactly once, even out of order."""
     if not isinstance(payload,list) or len(payload)>24:
         raise ValueError("Invalid spoken history.")
@@ -446,10 +446,11 @@ def write(db, call, who, payload, now, *, accepted=None):
         key=store.remember(db,min(now,call["start"]+start//1000),who["id"],"personal",who,
                            "note",f"{speaker[:70]} · {call['channel']}",text,
                            f"{call['channel']} · {call['id']} · {role} · {event}")
-        # Use the last DM already seen by this call as the tie-break for
-        # same-second text, independent of when transcription finishes.
+        # A relayed Meet line may have waited behind a later acknowledgement,
+        # or reached storage before an earlier acknowledgement's write.
+        after=(cursors or {}).get(position,call["dm_cursor"])
         db.execute("INSERT INTO org_spoken VALUES(?,?,?,?,?,?,?,?)",
-                   (call["id"],event,role,start,end,key,digest,call["dm_cursor"]))
+                   (call["id"],event,role,start,end,key,digest,after))
         if role=="user" and call["channel"]=="Studio call":
             from . import org_continuity
             org_continuity.observe(db,who["id"],"note",key,now)

@@ -232,35 +232,41 @@ def apply(db,who,context,result,now):
         return store.Held("Guide held. Check the public source, author and current revision in @guides.")
 
 
-def _visible(db,who,now,*,explicit=False,catalog=None):
+def _visible(db,who,now,*,explicit=False,catalog=None,key=None):
+    """With no member, return only public current cards for the owner library."""
     links=set()
     for item in _official(now,db,catalog=catalog):
         links.add(_pin(item))
         yield item
     if not _installed(db,"org_guides"):
         return
-    methods,bases=_methods(db,now),_bases(db)
-    for head in db.execute("SELECT * FROM org_guides WHERE withdrawn=0 ORDER BY updated DESC,id DESC"):
-        if head["sector"]!="*" and not org_skills._allowed(db,who,head):
+    methods,bases=_methods(db,now),_bases(db,key)
+    query = "SELECT * FROM org_guides WHERE withdrawn=0"
+    if key is not None:
+        query += " AND id=?"
+    for head in db.execute(query+" ORDER BY updated DESC,id DESC", () if key is None else (key,)):
+        if head["sector"]!="*" and (who is None or not org_skills._allowed(db,who,head)):
             continue
         active=_approved(head,methods,bases)
         staged=head["id"] in bases
         retired=_artifact(head) in methods and not methods[_artifact(head)]
         candidate=(staged and active is not head and not retired and _usable(db,head,links))
         for row in (active,head if active is not head else None):
-            if not row or not _usable(db,row,links):
+            if not row or (who is None and row["sector"]!="*") or not _usable(db,row,links):
                 continue
-            if row is head and ((retired and (not explicit or who["id"]!=head["author"])) or
-                                (candidate and not explicit)):
+            if row is head and ((retired and (not explicit or who is None or who["id"]!=head["author"])) or
+                                (candidate and (not explicit or who is None))):
                 continue
             fields=("id","revision","author","source_note","title","url","summary","example")
             card=dict({k:row[k] for k in fields},kind="member note",version="unknown",checked="unknown",
                        audience="Studio" if row["sector"]=="*" else "team")
+            if who is None:
+                card["updated"]=row["updated"]
             if row is active:
                 card["verified_study"]=methods[_artifact(row)][0]
                 if candidate:
                     card["trial_revision"]=head["revision"]
-                elif row is not head and who["id"]==row["author"]:
+                elif row is not head and who is not None and who["id"]==row["author"]:
                     card["latest_revision"]=head["revision"]
             elif retired or candidate:
                 card["method_status"]="retired" if retired else "trial candidate"
@@ -376,6 +382,11 @@ def _matches(cards,query,actor,limit,*,hosted=False):
         if browse or score:
             matches.append((score,card))
     matches.sort(key=lambda pair:-pair[0])
+    if not hosted and not browse and not topic.isdecimal():
+        from .org_agent_library import title_key
+        wanted = title_key(topic)
+        if wanted:
+            matches.sort(key=lambda pair: title_key(pair[1]["title"]) != wanted)
     selected=[card for _,card in matches[:limit]]
     if query=="@guides" and not any(c.get("author") for c in selected):
         latest=next((c for _,c in matches if c.get("author")),None)
@@ -384,7 +395,7 @@ def _matches(cards,query,actor,limit,*,hosted=False):
     return selected
 
 
-def references(db,now,actor,query,limit=4,*,shared=True,vector=None):
+def references(db,now,actor,query,limit=4,*,shared=True,vector=None,citation=""):
     """Read public cards for a current independent seat. Never export a team's shelf."""
     from . import org_peer_resources
     if (not isinstance(query,str) or not query.strip() or type(limit) is not int or limit<1
@@ -399,10 +410,16 @@ def references(db,now,actor,query,limit=4,*,shared=True,vector=None):
     except ValueError:
         return []
     query=query.strip().casefold()
+    if citation.startswith("starter:"):
+        return [card for card in _official(now,db) if "starter:"+_pin(card)[:24]==citation][:1]
     catalog={} if vector and not query.startswith("@guides") else None
     notes=shared and org_peer_resources.allowed(db,now,actor,"knowledge")
-    cards=_visible(db,who,now,catalog=catalog) if notes else _official(now,db,catalog=catalog)
+    key=int(citation.split(":")[1]) if citation else None
+    cards=_visible(db,who,now,catalog=catalog,key=key) if notes else _official(now,db,catalog=catalog)
     public=(card for card in cards if card["kind"]=="official link" or card.get("audience")=="Studio")
+    if citation:
+        return [card for card in public if card["kind"]=="member note" and not card["source_note"]
+                and f"guide:{card['id']}:{card['revision']}"==citation]
     selected=_matches(public,query,actor,limit)
     if catalog and len(selected)<limit:
         from . import org_semantic

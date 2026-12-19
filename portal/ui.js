@@ -1,5 +1,15 @@
 export const $ = id => document.getElementById(id);
 export const text = (id,value) => { $(id).textContent=value; };
+export function avatarInitials(name){
+  const [first,second]=name.trim().split(/\s+/u,2);
+  const letters=second?[...first][0]+[...second][0]:[...first].slice(0,2).join("");
+  return [...letters.toUpperCase()].slice(0,2).join("");
+}
+export function avatarHue(id){
+  if(id==="coordinator")return 0;
+  if(id==="owner")return 1;
+  return Array.from(String(id)).reduce((n,c)=>(n*3+c.codePointAt(0))%4,0);
+}
 // Roster labels are display text. They never select provider keys or spending limits.
 const departments={studio:"Coordination",engineering:"Engineering",marketing:"Marketing",community:"Community",developers:"Developers"};
 export const departmentName=key=>Object.hasOwn(departments,key)?departments[key]:key;

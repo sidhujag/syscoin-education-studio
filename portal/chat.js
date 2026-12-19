@@ -1,4 +1,4 @@
-import { $, node, text, answerWithSources, memberRole } from "./ui.js";
+import { $, node, text, answerWithSources, memberRole, avatarInitials, avatarHue } from "./ui.js";
 import { deliveryLabel } from "./work.js";
 import { mediaDraft, mediaViewer } from "./media.js";
 
@@ -80,6 +80,15 @@ function initials(name){
   return name.trim().split(/\s+/u).slice(0,2).map(word=>[...word][0]).join("");
 }
 
+function sender(article,id,name){
+  const face=node("span","post-face");
+  face.ariaHidden="true";
+  face.dataset.hue=avatarHue(id);
+  face.dataset.initials=avatarInitials(name||"?");
+  article.classList.add("message-post");
+  article.append(face);
+}
+
 function linkPreview(body){
   const link=body.querySelector("a.citation");
   if(!link)return;
@@ -143,7 +152,15 @@ export function rememberPosition(box){
   };
 }
 
-export function chatPanel({api,name,steering,busy,refresh,ready,names:directory,model,meetReference,sharedVoice,removed,openDiscussion}){
+// Match the server's Unicode character limit. Native maxlength clips pasted
+// text before the writer can review it and counts some characters twice.
+export function messageSize(value){
+  const limit=Number($("draft").dataset.limit);
+  const left=limit-Array.from(value.trim()).length;
+  return {over:left<0,hint:left<0?"Shorten your message to "+limit.toLocaleString("en")+" characters.":
+    left<100?left+(left===1?" character left":" characters left"):""};
+}
+export function chatPanel({api,name,steering,busy,refresh,ready,references,names:directory,model,meetReference,sharedVoice,removed,openDiscussion,openQuote}){
   const box=$("messages"),input=$("draft"),tray=$("emoji-tray");
   const hint=value=>text("receipt",value);
   const media=mediaDraft({api,hint,remember:()=>rememberPosition(box),changed(){showQuestion();previewPost();},model,
@@ -152,6 +169,30 @@ export function chatPanel({api,name,steering,busy,refresh,ready,names:directory,
   let people=new Map();
   const author=id=>id==="owner"?"You":people.get(id)||name(id);
   let target=null,signature="",active=null,speaking=null,draftVisit;
+  const unsent=new Set();
+  // Remember only references explicitly picked for this draft. A pasted
+  // snippet, copied line or ordinary mention remains normal message text.
+  let cited=new Map();
+  function activeReferences(){
+    if(!cited.size)return [];
+    const lines=new Set(input.value.split("\n").map(row=>row.trim()));
+    for(const [key,r] of cited)if(!lines.has(r.line))cited.delete(key);
+    return [...cited].map(([key,r])=>({key,status:r.status}));
+  }
+  function addCitation(item,line){
+    if(!active?.owner||input.disabled||input.readOnly||input.closest("[hidden]")||busy()||sending)
+      return "Open the main composer first, or copy the reference.";
+    activeReferences();
+    if(!cited.has(item.key)&&cited.size===8)return "Use up to eight references in one message.";
+    const append=input.value.split("\n").some(row=>row.trim()===line)?"":(input.value&&!input.value.endsWith("\n")?"\n":"")+line;
+    if(messageSize(input.value+append).over)return "The reference won’t fit in the draft. Copy it instead.";
+    cited.set(item.key,{line,status:item.status});
+    if(append){
+      input.setRangeText(append,input.value.length,input.value.length,"end");
+      input.dispatchEvent(new Event("input",{bubbles:true}));
+    }
+  }
+  let sending=null;
   const question=$("follow-up");
   let offered=0,used=0;
   function showDelivery(){
@@ -217,16 +258,16 @@ export function chatPanel({api,name,steering,busy,refresh,ready,names:directory,
       button.setAttribute("role","option");
       button.onmousedown=e=>e.preventDefault();
       button.onclick=()=>{
-        if(!members.includes(id)||!$("audience").hidden)return dismiss();
+        if(!members.includes(id)||!$("audience").hidden||input.selectionStart!==end||input.selectionEnd!==end)return dismiss();
         const rest=input.value.slice(end);
-        const complete=normalized(label).slice(query.length);
-        const suffix=normalized(rest).startsWith(complete)?complete.length:
-          (rest.match(/^[\p{L}\p{M}'’-]+/u)?.[0].length||0);
+        // Only complete a name under the caret. A new @ before existing
+        // text inserts a mention without replacing the following word.
+        const length=label.length-match[1].length;
+        const suffix=query&&length>0&&normalized(match[1]+rest.slice(0,length))===normalized(label)&&
+          !/^[\p{L}\p{M}\p{N}_'’-]/u.test(rest.slice(length))?length:0;
         const tail=rest.slice(suffix);
         const space=tail&&/^[\s,.:;!?)]/u.test(tail)?"":" ";
-        if(input.value.length+label.length+space.length+start-end-suffix<=input.maxLength)
-          input.setRangeText(label+space,start,end+suffix,"end");
-        else hint("Shorten the message to fit this mention.");
+        input.setRangeText(label+space,start,end+suffix,"end");
         dismiss();resize();input.focus();
       };
       menu.append(button);
@@ -236,12 +277,19 @@ export function chatPanel({api,name,steering,busy,refresh,ready,names:directory,
     input.setAttribute("aria-controls",menu.id);highlight(0);
   }
   function resize(){
+    const size=messageSize(input.value);
+    $("draft-size").hidden=!size.hint;
+    text("draft-size",size.hint);
     // A draft started outside Meet stays private even if the member joins.
     if(!input.value.trim())draftVisit=undefined;
     else if(draftVisit===undefined)draftVisit=meetReference();
     showQuestion();
+    // Temporarily shrinking the textarea clamps a log pinned to its end,
+    // even when the measured height is unchanged and no resize event fires.
+    const pinned=box.scrollHeight-box.clientHeight-box.scrollTop<40;
     input.style.height="0";
     input.style.height=Math.min(138,input.scrollHeight)+"px";
+    if(pinned)box.scrollTop=box.scrollHeight;
   }
   function emojis(show){
     tray.hidden=!show;
@@ -252,8 +300,9 @@ export function chatPanel({api,name,steering,busy,refresh,ready,names:directory,
     const pick=node("button","",emoji);
     pick.type="button";
     pick.onclick=()=>{
+      nextDraft();
       const {selectionStart:a,selectionEnd:b}=input;
-      if(input.value.length+emoji.length+a-b<=input.maxLength)input.setRangeText(emoji,a,b,"end");
+      input.setRangeText(emoji,a,b,"end");
       emojis(false);resize();input.focus();
     };
     tray.append(pick);
@@ -263,7 +312,7 @@ export function chatPanel({api,name,steering,busy,refresh,ready,names:directory,
     block.append(node("strong","",display(item.member_id)),node("span","",item.body));
     return block;
   }
-  function reply(item){
+  function reply(item,focus=true){
     target=item;
     showQuestion();
     const strip=$("quote");
@@ -274,10 +323,10 @@ export function chatPanel({api,name,steering,busy,refresh,ready,names:directory,
       clear.onclick=()=>reply(null);
       strip.append(quote(item),clear);
     }
-    input.focus();
+    if(focus)input.focus();
   }
   function hasDraft(){
-    return !!(input.value||target||media.list().length);
+    return !!(input.value||target||media.list().length||unsent.size);
   }
   function previewPost(){
     if(active?.independent&&!steering.selected())
@@ -288,20 +337,32 @@ export function chatPanel({api,name,steering,busy,refresh,ready,names:directory,
     media.setMode(allowed===true?"previews":"none");
     $("attach").hidden=!media.available()||!!steering.selected();
   }
+  function focusComposer(){
+    if(!active?.owner||input.readOnly)return;
+    if(!$("send").hidden)input.focus({preventScroll:true});
+    else if(active.group){
+      // Wait for the first channel membership read. Moving focus elsewhere
+      // while it loads cancels the jump to the composer.
+      active.anchor=$("profile-toggle");
+      active.anchor.focus({preventScroll:true});
+    }
+  }
   function begin({title,sub,group=false,person=false,owner=true,independent=false,channel=false}){
     active={title,sub,group,person,owner,independent,channel};
     media.setMode(independent?"none":channel?"channel":"hosted");
     $("attach").hidden=independent;
     text("person",title);text("sector",sub);
-    text("chat-avatar",group?"#":initials(title));
+    text("chat-avatar",group?"#":avatarInitials(title));
+    $("detail").classList.toggle("channel-chat",group);
     $("detail").classList.toggle("view-only",!owner);
     $("profile-toggle").disabled=!person;
     $("profile-toggle").setAttribute("aria-expanded",String(!owner));
     $("person-more").hidden=owner;
     $("manage-group").hidden=true;
-    input.placeholder=group?"Message channel…":"Message "+title.split(" ")[0]+"…";
+    input.placeholder=group?"Message #"+title:"Message "+title.split(" ")[0]+"…";
   }
   function reset(){
+    sending=null;unsent.clear();cited.clear();
     offered=used=0;question.textContent="";question.hidden=true;
     members=[];people.clear();dismiss();
     active=speaking=target=null;signature="";draftVisit=undefined;
@@ -310,11 +371,20 @@ export function chatPanel({api,name,steering,busy,refresh,ready,names:directory,
     $("quote").hidden=true;$("quote").replaceChildren();
     $("person-more").hidden=true;$("manage-group").hidden=true;
     input.value="";input.style.removeProperty("height");
+    $("draft-size").hidden=true;
     $("post").title="Send";$("attach").hidden=false;
     $("send").classList.remove("steering");
     hint("");
   }
-  input.oninput=()=>{resize();suggest();};
+  // Keep submitted text visible until confirmation or the next keystroke.
+  // The next message starts with a fresh visit binding, even if identical.
+  function nextDraft(){
+    if(!sending)return;
+    if(input.value===sending.raw)input.value="";
+    sending.edited=true;sending=null;draftVisit=undefined;cited.clear();
+  }
+  input.onbeforeinput=nextDraft;
+  input.oninput=()=>{if(cited.size)activeReferences();resize();suggest();};
   input.onclick=suggest;
   input.onselect=()=>{if(input.selectionStart!==input.selectionEnd)dismiss();};
   input.onkeydown=e=>{
@@ -329,7 +399,7 @@ export function chatPanel({api,name,steering,busy,refresh,ready,names:directory,
       if(["ArrowDown","ArrowUp"].includes(e.key)){
         e.preventDefault();highlight(choice+(e.key==="ArrowDown"?1:-1));return;
       }
-      if(!e.shiftKey&&(e.key==="Enter"||e.key==="Tab")){
+      if(!e.shiftKey&&(e.key==="Enter"||e.key==="Tab"&&!e.ctrlKey&&!e.altKey&&!e.metaKey)){
         e.preventDefault();menu.children[choice].click();return;
       }
       if(["ArrowLeft","ArrowRight","Home","End"].includes(e.key))dismiss();
@@ -340,6 +410,12 @@ export function chatPanel({api,name,steering,busy,refresh,ready,names:directory,
     }
   };
   $("detail").addEventListener("keydown",e=>{
+    if(e.key==="Escape"&&e.target.closest("#chat-rail")){
+      if(!$("rail-search").value&&!$("rail-toggle").hidden){
+        e.preventDefault();$("rail-toggle").click();
+      }
+      return;
+    }
     if(e.key==="Escape"&&(!tray.hidden||target&&!$("detail").dataset.side&&!$("detail").classList.contains("maximized"))){
       e.preventDefault();
       if(!tray.hidden)emojis(false);else reply(null);
@@ -372,9 +448,13 @@ export function chatPanel({api,name,steering,busy,refresh,ready,names:directory,
     if(item.id)article.dataset.message=item.id;
     const head=node("div","message-head");
     const time=new Date(item.created_at*1000);
-    const stamp=node("time","",time.toLocaleTimeString([],{hour:"numeric",minute:"2-digit"})+deliveryLabel(direction));
+    const stamp=node("time",direction?"routed":"",time.toLocaleTimeString([],{hour:"numeric",minute:"2-digit"})+deliveryLabel(direction));
     stamp.title=time.toLocaleString();
-    head.append(node("strong","",display(item.member_id)+(item.simulated?" · Reader exercise":"")),stamp);
+    if(Number.isFinite(time.getTime()))stamp.dateTime=time.toISOString();
+    stamp.ariaLabel=stamp.title+deliveryLabel(direction);
+    const who=display(item.member_id);
+    if(container===box)sender(article,item.member_id,who);
+    head.append(node("strong","",who+(item.simulated?" · Reader exercise":"")),stamp);
     if(item.id&&!item.held&&allowReply){
       const choose=node("button","reply-action","↩");
       choose.type="button";choose.title="Reply";choose.ariaLabel="Reply to "+author(item.member_id);
@@ -388,6 +468,7 @@ export function chatPanel({api,name,steering,busy,refresh,ready,names:directory,
       const back=node("button","quote");
       back.append(quote(item.reply,display));back.title="View quoted message";
       back.onclick=()=>{
+        if(container===box)return openQuote(item.reply.id,article);
         const origin=container.querySelector('[data-message="'+Number(item.reply.id)+'"]');
         if(!origin&&list.root)return openDiscussion(list.root.id,item.reply.id,list.root.discussion);
         if(!origin){hint("This message is on another page. Use Earlier messages or Back to latest.");return;}
@@ -404,6 +485,7 @@ export function chatPanel({api,name,steering,busy,refresh,ready,names:directory,
       bubble.append(frames);
     }
     const body=answerWithSources(item.body),link=linkPreview(body);
+    if(active?.owner&&!item.held&&!item.simulated)references?.(body);
     bubble.append(body);
     if(link)bubble.append(link);
     if(!item.held){
@@ -442,11 +524,16 @@ export function chatPanel({api,name,steering,busy,refresh,ready,names:directory,
   }
   function draw(list,decorate){
     const current=list.group?.people||[];
+    if(list.group?.title)input.placeholder="Message #"+list.group.title;
     people=new Map([...Object.entries(list.names||{}),...current.map(p=>[p.id,p.name])]);
     const next=[...(list.group?.members||[]),...current.map(p=>p.id)];
     if(!ready()||JSON.stringify(next)!==JSON.stringify(members)||!$("audience").hidden) dismiss();
     members=next;
     const allowReply=!input.readOnly&&!$("send").hidden&&$("audience").hidden;
+    if(active?.anchor){
+      if(allowReply&&document.activeElement===active.anchor&&!$("detail").dataset.side)input.focus({preventScroll:true});
+      active.anchor=null;
+    }
     const latest=list.items.at(-1);
     offered=active?.owner&&allowReply&&!latest?.held&&latest?.member_id!=="owner"&&
       typeof list.follow_up==="string"?latest?.id:0;
@@ -469,11 +556,12 @@ export function chatPanel({api,name,steering,busy,refresh,ready,names:directory,
     }):list.items;
     // A changing reply count should never interrupt playback on the root.
     const previous=new Map(Array.from(box.children,n=>[n.key,n]));
-    const entries=rows.map((item,i)=>{
+    const lines=rows.map((item,i)=>{
       const {discussion,...content}=item;
       if(group&&discussion&&discussion.root!==item.id){
         const excerpt=node("article","thread-origin"),head=node("div","message-head");
         excerpt.dataset.threadRoot=discussion.root;
+        sender(excerpt,discussion.member_id,author(discussion.member_id));
         head.append(node("strong","",author(discussion.member_id)));
         excerpt.append(head,node("p","thread-excerpt",discussion.body));
         threadLink(excerpt,discussion.root,discussion);
@@ -500,8 +588,21 @@ export function chatPanel({api,name,steering,busy,refresh,ready,names:directory,
         change.action==="checked"?who+" asked "+names+" for an update":who+" "+verb);
       marker.title=new Date(change.created_at*1000).toLocaleString();
       const position=rows.findIndex(item=>item.id>change.after_event);
-      entries.splice(position<0?rows.length:position,0,marker);
+      lines.splice(position<0?rows.length:position,0,marker);
     }
+    const entries=[];
+    let index=0,day;
+    for(const line of lines){
+      if(line.tagName==="ARTICLE"){
+        const date=new Date(rows[index++].created_at*1000);
+        if(Number.isFinite(date.getTime())&&date.toDateString()!==day){
+          day=date.toDateString();
+          entries.push(node("p","message-day",date.toLocaleDateString([],{month:"short",day:"numeric",year:"numeric"})));
+        }
+      }
+      entries.push(line);
+    }
+    entries.push(...unsent);
     for(const old of Array.from(box.children))if(!entries.includes(old)){
       for(const file of old.querySelectorAll(".chat-file"))file.release();
       old.remove();
@@ -519,6 +620,7 @@ export function chatPanel({api,name,steering,busy,refresh,ready,names:directory,
   }
   function capture(){
     const files=media.list(),raw=input.value;
+    if(messageSize(raw).over){resize();input.focus();return;}
     if(files.length&&!media.available()){
       hint("Preview access changed. Remove the attachments or wait for access to return.");
       return;
@@ -527,18 +629,39 @@ export function chatPanel({api,name,steering,busy,refresh,ready,names:directory,
         files[0]?.file.type.startsWith("audio/")?"Audio":
         files[0]?.file.type.startsWith("video/")?"Video":files.length?"Photo":"";
     if(!body||active?.group&&!validTags(body))return;
-    const quote=target,proposal=offered;
+    const quote=target,proposal=offered,visit=draftVisit;
+    const citations=activeReferences(),submitted={raw,cited:new Map(cited)};
     return {
-      visit:files.length?null:draftVisit,
-      fields:{body,...(target?{reply_to:target.id}:{}),...(files.length?{media:files.map(f=>f.id)}:{}),
+      visit:files.length?null:visit,
+      fields:{body,...(citations.length?{citations}:{}),...(target?{reply_to:target.id}:{}),...(files.length?{media:files.map(f=>f.id)}:{}),
               ...(active?.channel&&files.length?{share_previews:true}:{}),
               ...(!active?.independent&&files.length===1&&files[0].analyze?{analyze:files[0].analyze}:{})},
       restart:()=>files.forEach(f=>{f.next=0;}),
       upload:async valid=>!files.length||media.upload(files,valid),
+      sending(){
+        dismiss();sending=submitted;
+      },
+      failed(uncertain){
+        sending=null;
+        if(!input.value){
+          submitted.edited=false;input.value=raw;cited=submitted.cited;draftVisit=visit;resize();
+        }else if(raw&&input.value!==raw){
+          // Never overwrite the next draft or present an unconfirmed copy
+          // as a saved post. These rows live only in this open chat.
+          const row=node("article","unsent"),head=node("div","message-head"),remove=node("button","icon","×");
+          remove.type="button";remove.ariaLabel="Dismiss unsent copy";
+          remove.onclick=()=>{unsent.delete(row);row.remove();};
+          head.append(node("strong","",uncertain?"Delivery unconfirmed":"Not sent"),remove);
+          row.append(head,node("p","bubble",raw));
+          unsent.add(row);box.append(row);box.scrollTop=box.scrollHeight;
+          if(target&&target===quote)reply(null,false);
+        }
+      },
       saved(){
+        sending=null;
         if(proposal)used=proposal;
-        if(input.value===raw){dismiss();input.value="";resize();}
-        if(target&&target===quote)reply(null);
+        if(!submitted.edited&&input.value===raw){dismiss();input.value="";cited.clear();resize();}
+        if(target&&target===quote)reply(null,false);
         media.discard(files);
         box.scrollTop=box.scrollHeight;
       }
@@ -559,9 +682,10 @@ export function chatPanel({api,name,steering,busy,refresh,ready,names:directory,
     const phase=speaking===selected?"Speaking":p?.live?.filter(job=>!job.threads?.includes(relevant)).map(job=>job.label).join(" · ");
     if(p&&p.name!==active.title){
       active.title=p.name;
-      text("person",p.name);text("chat-avatar",initials(p.name));
+      text("person",p.name);text("chat-avatar",avatarInitials(p.name));
       input.placeholder="Message "+p.name.split(" ")[0]+"…";
     }
+    if(p)$("chat-avatar").dataset.hue=avatarHue(selected);
     if(p?.independent)text("sector",sharedVoice()?"Independent worker · Studio voice":
       media.available()?"Independent worker · Previews":
       sharedVoice()===false?"Independent worker · Text only":"Independent worker");
@@ -576,6 +700,6 @@ export function chatPanel({api,name,steering,busy,refresh,ready,names:directory,
         (focused.length===1?" is ":" are ")+action:"";
     if(activity.textContent!==line)activity.textContent=line;
   }
-  return {reset,begin,draw,renderPost,validTags,capture,hasDraft,resize,presence,page,showDelivery,previews,previewPost,resetAnalysis:media.resetAnalysis,
+  return {reset,begin,draw,renderPost,validTags,capture,addCitation,hasDraft,resize,presence,page,showDelivery,previews,previewPost,focusComposer,resetAnalysis:media.resetAnalysis,
           speaker:id=>{speaking=id;}};
 }

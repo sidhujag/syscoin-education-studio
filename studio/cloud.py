@@ -14,7 +14,7 @@ from fastapi.responses import JSONResponse
 from starlette.concurrency import run_in_threadpool
 
 from . import cloud_identity, cloud_media, cloud_provider, cloud_vault, cloud_view
-from . import org_capacity, org_chat, org_routes, org_runtime, org_store, organization
+from . import org_capacity, org_chat, org_replies, org_routes, org_runtime, org_store, organization
 from .pg_store import Pool
 from .pg_workspace import Workspace
 from .catalog import _load_catalog
@@ -25,7 +25,7 @@ NONCE = "__Host-nonce"
 ROOT = Path(__file__).resolve().parents[1]
 READS = {"meet-host","personal-profiles","session", "snapshot", "settings", "messages", "engineering", "resources", "briefing", "conversation", "conversations",
          "channel-list","channel-read",
-         "inbox","cleanup","community","learning","member-inspection","assembly","peers","worklog","thread_files"}
+         "inbox","cleanup","community","learning","member-inspection","member-standing","assembly","peers","knowledge","worklog","thread_files"}
 WRITES = {"channel-people","channel-post","channel-preview","set-meet-host","prepare-profiles","storyboard", "nonce", "login", "logout", "save-key", "reveal-key", "control", "message", "reply", "decision", "assignment", "seen", "cleanup",
           "resource", "heartbeat", "compute", "batch", "group", "group-message", "upload", "media", "remove-media", "sessions", "voice", "steer", "maintenance", "browser", "contribute", "learning_action","public",
           "member-preferences", "research-scope","assembly","task-link"}
@@ -202,6 +202,10 @@ class Service:
                 if op=="task-link":
                     return response(view.change(data))
                 return response(view.read(dict(data,member=member) if member else data))
+        if op=="knowledge":
+            from . import org_library_view
+            with org_store.database(self.swarm.db_path) as db:
+                return response(org_library_view.page(db,int(time.time()),**data))
         if op=="peers":
             from . import org_peers
             with org_store.database(self.swarm.db_path) as db:
@@ -212,7 +216,7 @@ class Service:
                     row=cloud_assembly.current(db)
                     return response(dict(batch=row["batch"] if row and row["state"]=="active" else "",
                         **org_peer_resources.overview(db,None,now,before=before)))
-                page=org_peers.owner(db,now,before=before)
+                page=org_peers.owner(db,now,before=before,attention=data.get("resource")=="attention")
                 return response(dict(available=True,**page) if page else dict(available=False,records=[]))
         if op=="public":
             from . import cloud_public
@@ -393,6 +397,8 @@ class Service:
             if op in ("media","upload"):
                 return response(cloud_media.transfer(self,pg,data,upload=op=="upload"))
             fields = {"version","request_id"}
+            if op in ("message","group-message","steer") and "citations" in data:
+                fields.add("citations")
             if op in ("message","group-message"):
                 fields.update(k for k in ("reply_to","media","analyze") if k in data)
             if op=="message":
@@ -525,6 +531,7 @@ class Service:
                 info["briefing"] = True
                 info["conversations"] = True
                 info["channel_previews"] = True
+                info["standing"] = True
                 info["voice"] = True
                 info["realtime"] = True
                 info["direct_model"] = self.config.model
@@ -571,10 +578,14 @@ class Service:
                 return response(handler.change(self, data, authorize=authorize))
             except PermissionError:
                 return error(428, "Confirm with Google and review the current selection.")
-        if op=="member-inspection":
-            from . import cloud_inspection
+        if op in ("member-inspection","member-standing"):
             with org_store.database(self.swarm.db_path) as db:
-                details=cloud_inspection.view(db,self.swarm,member,int(time.time()))
+                if op=="member-standing":
+                    from . import org_standing
+                    details=org_standing.view(db,member,int(time.time()))
+                else:
+                    from . import cloud_inspection
+                    details=cloud_inspection.view(db,self.swarm,member,int(time.time()))
                 if auth.validate(session)!=user:
                     return error(401, "Sign in to Studio.")
                 return response(details)
@@ -649,7 +660,11 @@ def _valid_body(op, data):
         return isinstance(value,list) and all(isinstance(i,str) for i in value)
 
     for key,value in data.items():
-        if op=="sessions" and key=="team_caps":
+        if op in ("message","group-message","steer") and key=="citations":
+            from . import org_library_view
+            if not org_library_view.valid_citations(value):
+                return False
+        elif op=="sessions" and key=="team_caps":
             if not isinstance(value,dict) or any(type(n) is not int for n in value.values()):
                 return False
         elif op=="control" and data.get("action")=="start" and key=="inference_routes":
@@ -718,10 +733,11 @@ def routes(service=None):
                    {"op","member","before","item","thread","events","linked_before","outputs_before"} if op=="worklog" else
                    {"op","member","before","root"} if op in ("conversation","channel-read") else
                    {"op","member","before"} if op=="messages" else
+                   {"op","search","kind","before","item"} if op=="knowledge" else
                    {"op","before","resource"} if op=="peers" else
                    {"op","before"} if op=="channel-list" else
                    {"op","before","search"} if op=="conversations" else
-                   {"op","member"} if op=="member-inspection" else
+                   {"op","member"} if op in ("member-inspection","member-standing") else
                    {"op","job","before"} if op=="engineering" else
                    {"op","page"} if op=="cleanup" and not write else
                    {"op","kind","page","project_page","item"} if op=="briefing" else {"op"})
@@ -763,7 +779,7 @@ def routes(service=None):
                 return error(413, "Request too large.")
             if not _valid_body(op,data) or (op=="cleanup" and "page" in data) or (op=="assembly" and not data):
                 return error(400, "Invalid request.")
-        elif op in ("worklog","thread_files","conversation","channel-read","conversations"):
+        elif op in ("worklog","thread_files","conversation","channel-read","conversations","knowledge"):
             data = {k:v for k,v in query.items() if k not in ("member","op")}
         elif op=="cleanup" and "page" in query:
             if not re.fullmatch("[1-9][0-9]{0,7}",query["page"]):
@@ -779,9 +795,9 @@ def routes(service=None):
             cursors = request.query_params.getlist("before")
             data["before"] = cursors[0] if len(cursors) == 1 else ""
         if op=="peers" and "resource" in query:
-            if query["resource"]!="uses":
+            if query["resource"] not in ("uses","attention"):
                 return error(400,"Choose the shared activity view.")
-            data["resource"]="uses"
+            data["resource"]=query["resource"]
         try:
             if op in ("heartbeat","batch"):
                 from . import cloud_resources
@@ -806,6 +822,10 @@ def routes(service=None):
             return response({"error":"The temporary upload expired. Send again to restart it.","code":"expired"},400)
         except cloud_media.StorageFull:
             return error(400,"Chat storage is full. Remove an earlier attachment or wait up to a day for unfinished uploads to expire.")
+        except org_replies.ThreadUnavailable:
+            return response({"error":org_replies.ThreadUnavailable.message,"code":"thread_unavailable"},409)
+        except organization.CitationChanged:
+            return response({"error":organization.CitationChanged.message,"code":"citation_changed"},409)
         except (org_store.Conflict, cloud_vault.Conflict):
             return error(409, "The workspace changed. Refresh before trying again.")
         except (ValueError, TypeError, KeyError):

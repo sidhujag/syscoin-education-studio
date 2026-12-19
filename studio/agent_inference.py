@@ -662,7 +662,10 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
             return _hold(target, "Check the approved provider settings.")
         grammar = personal.grammar(prompt, schema) if personal and target.startswith("llama:") else None
         reserve = decision["reserve_micros"]
+        sponsored = getattr(store, "_sponsored", None)
         def authorized(tx):
+            if sponsored is not None and not sponsored(tx, row):
+                return False
             if frame and not frame.current(tx):
                 return False
             if before_send is not None:
@@ -672,7 +675,7 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
             return _ready(tx, row) and row == tx.execute(
                 "SELECT * FROM agent_model_grants WHERE actor=? AND route=?", (actor, target)).fetchone()
 
-        if (before_send is not None or frame) and not authorized(db):
+        if (sponsored is not None or before_send is not None or frame) and not authorized(db):
             return _hold(target, "Authorization changed before dispatch.")
         ref = "personal:" + _digest([actor, request_id])
         accounts = pools.separate(pin)

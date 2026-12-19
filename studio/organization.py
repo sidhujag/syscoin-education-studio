@@ -14,6 +14,10 @@ from .org_store import (Conflict, clean, compact, database, event, integer,
                         interrupt, member, settings)
 
 
+class CitationChanged(Conflict):
+    message = "A knowledge reference changed. Review it, then remove it or cite it again."
+
+
 def _id(value):
     if type(value) is not str or not re.fullmatch(r"[a-z0-9_-]{1,100}",value):
         raise ValueError("Choose a member.")
@@ -78,7 +82,8 @@ def _configure(db, ctl, action, data, provider, now, *, hosted_model=None):
     return {"enabled":start}
 
 
-def _modify(db, ctl, data, provider, now, *, hosted_model=None, cloud_engineering=False, validate_previews=None):
+def _modify(db, ctl, data, provider, now, *, hosted_model=None, cloud_engineering=False,
+            validate_previews=None, directory_text=None):
     action = data.get("action")
     from . import org_founder
     if action != "stop" and org_founder.independent(db):
@@ -103,12 +108,12 @@ def _modify(db, ctl, data, provider, now, *, hosted_model=None, cloud_engineerin
         return org_chat.change(db,now,data)
     if action=="group_message":
         if "share_previews" not in data:
-            return org_chat.post(db,now,data)
+            return org_chat.post(db,now,data,directory_text=directory_text)
         if data["share_previews"] is not True or "analyze" in data or not validate_previews:
             raise ValueError("Only image previews and silent video stills can be shared in channels.")
         from . import org_channel_media
         validate_previews(data.get("media"))
-        post = org_chat.post(db,now,data)
+        post = org_chat.post(db,now,data,directory_text=directory_text)
         org_channel_media.share(db,post["event_id"])
         return post
     from . import org_coding
@@ -186,6 +191,15 @@ def act(swarm, data, *, now=None, validate_previews=None):
             if existing["digest"]!=digest:
                 raise Conflict("Use a new request ID for a different action.")
             return json.loads(existing["response"])
+        directory_text = None
+        if "citations" in data:
+            from . import org_library_view
+            if data.get("action") not in ("message","group_message","steer"):
+                raise ValueError("Citations belong to messages.")
+            try:
+                directory_text = org_library_view.check_citations(db, now, data.get("body"), data["citations"])
+            except Conflict:
+                raise CitationChanged(CitationChanged.message) from None
         ctl = settings(db)
         if type(data.get("version")) is not int or (
                 ctl["version"] != data["version"] and data.get("action") not in ("cancel_coding",)):
@@ -213,7 +227,8 @@ def act(swarm, data, *, now=None, validate_previews=None):
                                       actor=_id(data.get("member_id")))
         else:
             result = _modify(db,ctl,data,swarm.model_provider,now,hosted_model=hosted_model,
-                             cloud_engineering=cloud_engineering,validate_previews=validate_previews)
+                             cloud_engineering=cloud_engineering, validate_previews=validate_previews,
+                             directory_text=directory_text)
             if hosted_model and data.get("action")=="start":
                 from . import org_routes
                 org_routes.approve(db,swarm,data.get("inference_routes"))

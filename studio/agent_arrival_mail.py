@@ -77,7 +77,8 @@ def post(agent, to, body, transport, *, operation, subject="", needs_reply=False
     return agent_arrival.call(agent, "post", data, transport)
 
 
-def idle(agent, transport=None, *, mail_tools=False, resources=False, distinguish_wait=False, pushed=None):
+def idle(agent, transport=None, *, mail_tools=False, resources=False, distinguish_wait=False, pushed=None,
+         mail_policy=None):
     """One operator-approved mail turn on the original signed Studio connection."""
     with agent.store() as db:
         link = agent_arrival._link(db)
@@ -100,6 +101,8 @@ def idle(agent, transport=None, *, mail_tools=False, resources=False, distinguis
         from . import agent_memory_mail
         agent_memory_mail.reconcile(agent, transport)
     extra = dict(pushed=pushed) if pushed is not None else {}
+    if mail_policy is not None:
+        extra["mail_policy"] = mail_policy
     result = run_one(agent, transport, automatic=True, mail_tools=mail_tools, resources=resources, **extra)
     state = result["state"]
     if state == "delivered" and result.get("single"):
@@ -216,7 +219,7 @@ def _next(db, reference, messages, mail_tools, fallback, deferred):
         if eligible and not prior and db.execute("""SELECT 1 FROM arrival_incoming
                 WHERE reference=? AND event=? AND started IS NULL""", (reference,msg["id"])).fetchone():
             mode = "new"  # Keep previously selected ordinary requests ordinary on recovery.
-        goal = db.execute("""SELECT g.id,g.state,g.result,g.objective,g.brief
+        goal = db.execute("""SELECT g.id,g.state,g.result,g.objective,g.brief,g.phase,g.step,g.deadline
             FROM goal_operations o JOIN goals g ON g.id=o.goal
             WHERE o.operation=?""", (_operation(reference, msg["id"]),)).fetchone() if known else None
         if goal and goal["state"] == "completed" and not _sendable(goal["result"]):
@@ -234,9 +237,58 @@ def _next(db, reference, messages, mail_tools, fallback, deferred):
     return None, skipped, None, None
 
 
+def _offers(db, actor, default, objective, material):
+    """Ordinary text replies have no tools, private reminders or media payload."""
+    from . import agent_model_pool
+    now = agent_local.now()
+    prompt = " ".join(objective.split()) + "\n" + material
+    bound = len(agent_store.encode([prompt, "", None]).encode()) + 512
+    window = agent_inference._window(db, default["payer"], now)
+    grants = {r["route"]: r for r in db.execute("SELECT * FROM agent_model_grants WHERE actor=?", (actor,))}
+    options = {}
+    for item in agent_inference.discover(db, actor):
+        # A hint cannot change payer, enable a paid/external route, lift a
+        # standing ceiling or bypass a cooldown on this account.
+        if (not item["available"] or not item["private"] or item["payer"] != default["payer"]
+                or item["external"] and not default["external"]
+                or item["input_rate"] and not default["input_rate"]
+                or item["calls"] > default["calls"]
+                or default["budget_micros"] is not None and (
+                    item["budget_micros"] is None or item["budget_micros"] > default["budget_micros"])
+                or not material.strip() and not item["external"]
+                or not agent_inference._allowance(item, window, bound, 1024)["affordable"]):
+            continue
+        grant = grants[item["route"]]
+        if agent_model_pool.separate(grant["pin"]) and agent_model_pool.cooling(db, actor, grant["key_env"], now):
+            continue
+        for effort in item["efforts"]:
+            options[item["route"], effort] = grant["generation"]
+    return options
+
+
+def _suggest(policy, msg, options, default):
+    """Call local code outside the store lock. Never give it the signed packet or the grant records."""
+    if default in options and len(options) > 1:
+        try:
+            brief = {k: msg[k] for k in ("kind", "subject", "body")}
+            pair = policy(brief, tuple(options), default)
+            if (type(pair) is tuple and len(pair) == 2 and all(type(s) is str for s in pair)
+                    and pair != default and pair in options):
+                return (*pair, options[pair])
+        except Exception:
+            pass
+
+
+def _saved(db, goal):
+    if db.execute("SELECT 1 FROM sqlite_master WHERE name='arrival_choices'").fetchone():
+        row = db.execute("SELECT route,effort,generation FROM arrival_choices WHERE goal=?", (goal,)).fetchone()
+        if row:
+            return tuple(row)
+
+
 def run_one(agent, transport, *, route="", effort="", automatic=False, mail_tools=False, resources=False,
-            pushed=None):
-    """Use a personal route for one request. A scoped owner read requires explicit opt-in."""
+            pushed=None, mail_policy=None):
+    """Answer one request. Optional mail_policy(brief, choices, default) selects a local (route, effort) pair."""
     from .client_dialogue import MAIL_PAGE as _PAGE, _direct_cursor
     from . import agent_mail_media, agent_mail_outbox
     if type(mail_tools) is not bool or type(resources) is not bool:
@@ -318,6 +370,14 @@ def run_one(agent, transport, *, route="", effort="", automatic=False, mail_tool
             transport = _bound(transport, link)
             options = dict(objective=client_expenses.objective_id(objective),
                            route=route, effort=effort, context="private")
+            saved = _saved(db, pending["id"]) if pending and not mode else None
+            # The operator can override a suggestion before the first send.
+            # An existing receipt, including an unknown one, is immutable.
+            override = (saved and (route or effort) and pending["phase"] == "answer"
+                        and pending["state"] != "completed" and pending["deadline"] <= agent_local.now()
+                        and not agent_inference.receipt(db, agent.actor, agent_local._step(agent.identity, pending).key))
+            if saved and not override:
+                options.update(route=saved[0], effort=saved[1])
             choice = agent_inference.choose(db, agent.actor, **options, for_decision=mode is not None)
             if not choice["available"]:
                 if mode == "new":
@@ -328,6 +388,12 @@ def run_one(agent, transport, *, route="", effort="", automatic=False, mail_tool
                 return {"state": "held", "event": event}
             generation = db.execute("SELECT generation FROM agent_model_grants WHERE actor=? AND route=?",
                                     (agent.actor, choice["route"])).fetchone()[0]
+            if override:
+                saved = choice["route"], choice["effort"], generation
+                db.execute("UPDATE arrival_choices SET route=?,effort=?,generation=? WHERE goal=?",
+                           (*saved, pending["id"]))
+            elif saved and generation != saved[2]:
+                return {"state": "held", "event": event}
             if mode == "resume" or mode == "new" and choice["structured"]:
                 from . import agent_mail_context
                 turn = agent_mail_context.reserve(db, link, msg, epoch, choice, generation)
@@ -353,6 +419,16 @@ def run_one(agent, transport, *, route="", effort="", automatic=False, mail_tool
         # the model an explicit limitation without retrieving any files.
         material = (material + "\n" + agent_mail_media.describe(msg)).strip()
     operation = _operation(reference, event)
+    suggestion = None
+    if callable(mail_policy) and not (pending or route or effort or mode):
+        with agent.store() as db:
+            offers = _offers(db, agent.actor, choice, objective, material)
+        default = choice["route"], choice["effort"]
+        if offers.get(default) == generation:
+            suggestion = _suggest(mail_policy, msg, offers, default)
+        if suggestion:
+            choice = dict(route=suggestion[0], effort=suggestion[1])
+            generation = suggestion[2]
     goal = agent.goal(objective, text=material, operation=operation, require_route=True)
 
     def current(db, row=None):
@@ -374,7 +450,15 @@ def run_one(agent, transport, *, route="", effort="", automatic=False, mail_tool
              choice["route"], generation)).fetchone() is not None
 
     def selected(db, row=None):
-        return (not pushed or pushed.current(db)) and current(db, row)
+        if pushed and not pushed.current(db) or not current(db, row):
+            return False
+        if suggestion:
+            # First lease wins. Keep the selected grant across a restart even
+            # if the next worker doesn't use a policy or has a different one.
+            db.execute("""CREATE TABLE IF NOT EXISTS arrival_choices(
+                goal TEXT PRIMARY KEY, route TEXT, effort TEXT, generation TEXT)""")
+            db.execute("INSERT OR IGNORE INTO arrival_choices VALUES(?,?,?,?)", (goal, *suggestion))
+        return _saved(db, goal) == (saved or suggestion)
 
     result = agent_local.run(agent, goal=goal, route=choice["route"], effort=choice["effort"],
                              steps=1, selection=selected)

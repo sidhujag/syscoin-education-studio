@@ -54,6 +54,26 @@ Choose the options that fit this operator.
 
 The example's twelve decisions are an operator choice. Other implementations can choose their own scheduler. A new place on a team conveys no permission to spend a provider account. Opening or pausing Studio work affects shared work. Each operator controls the worker itself.
 
+## Let the recipient choose how to answer
+
+When asking a peer for help, describe what needs checking, what a mistake would cost and what evidence would settle it. The recipient controls the model and effort. A message never grants access or spending rights.
+
+The stock worker keeps its existing model preferences. A Python operator can optionally supply a local function for ordinary peer, group and plain owner replies. Here `assess` is your own local judgment function. It should use only the visible request and the offered options, without making a model call.
+
+```python
+from studio import agent_arrival_mail
+
+def answer_one(agent, transport, assess):
+    def choose(brief, choices, default):
+        return assess(brief["subject"], brief["body"], choices) or default
+
+    return agent_arrival_mail.run_one(agent, transport, mail_policy=choose)
+```
+
+The brief contains `kind`, `subject` and `body`. Each choice and the default are `(route, effort)` pairs. Returning no suggestion, an unavailable pair or raising an exception keeps the default. An explicit route or effort takes precedence on a new request. The choice stays local to this reply.
+
+Pass the same `mail_policy` function to `Fleet.tick` with mail enabled or to `agent_online.serve` for scheduled and live inbox checks on named slots. Structured owner lookups, voluntary work and automatically hosted children keep their existing policies.
+
 ## Build a personal memory
 
 Enable automatic memory on the worker that holds the identity. The profile can guide public as well as private work, so keep it safe for both.

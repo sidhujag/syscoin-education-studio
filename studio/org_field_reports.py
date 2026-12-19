@@ -94,7 +94,7 @@ def withdraw(scope, target, reason):
     return dict(id=target,state="withdrawn")
 
 
-def matches(scope, query, limit=6, *, vector=None, before=None):
+def matches(scope, query, limit=6, *, vector=None, before=None, reference=None):
     from . import org_agent_library, org_peer_resources as resources, org_semantic
     if not scope or not scope.direction or not resources._token(scope.db,scope,"knowledge"):
         return []
@@ -106,22 +106,29 @@ def matches(scope, query, limit=6, *, vector=None, before=None):
     # Only the explicit chronological browser uses an ID cursor. Never use a
     # lexical result's last ID as a continuation through a differently ranked set.
     end = before or 2**63-1
-    if not topic:
+    if reference is not None:
+        ranked = [reference]
+    elif not topic:
         ranked = [r[0] for r in db.execute("""SELECT id FROM org_field_reports
                   WHERE withdrawn IS NULL AND id<? ORDER BY id DESC LIMIT ?""",(end,limit))]
     else:
-        order = "t.entry DESC" if before is not None else "SUM(t.weight) DESC,t.entry DESC"
+        order = "t.entry DESC"
+        args = (end,encode(terms))
+        if before is None:
+            order = "studio_title_key(f.title)=? DESC,SUM(t.weight) DESC,t.entry DESC"
+            args += (org_agent_library.title_query(db,topic),)
         ranked = [r[0] for r in db.execute(f"""SELECT t.entry FROM org_field_terms t
             JOIN org_field_reports f ON f.id=t.entry WHERE f.withdrawn IS NULL AND t.entry<?
             AND t.term IN (SELECT value FROM json_each(?))
-            GROUP BY t.entry ORDER BY {order} LIMIT ?""",(end,encode(terms),limit))]
+            GROUP BY t.entry ORDER BY {order} LIMIT ?""",(*args,limit))]
         if before is None and vector and len(ranked)<limit and not query.casefold().startswith("@guides"):
             ranked.extend(org_semantic.lessons(db,vector,limit))
     found = {}
     if ranked:
-        for row in db.execute("""SELECT f.id,f.author,f.topic,f.title,f.body,f.created,e.name
+        published = "AND e.kind='lesson' AND e.audience='studio' AND e.circle='{}'" if reference is not None else ""
+        for row in db.execute(f"""SELECT f.id,f.author,f.topic,f.title,f.body,f.created,e.name
             FROM org_field_reports f JOIN org_peer_entries e ON e.id=f.id
-            WHERE f.withdrawn IS NULL AND e.state='active'
+            WHERE f.withdrawn IS NULL AND e.state='active' {published}
             AND f.id IN (SELECT value FROM json_each(?))""",(encode(ranked),)):
             item = org_agent_library._item(row,("id","title","body","author","name","created"))
             if item:

@@ -8,7 +8,7 @@ import re
 import unicodedata
 
 from . import org_chat, org_chat_cleanup, org_conversation, org_coordination, org_delivery
-from . import org_group_sources, org_meet_history, org_personal, org_replies, org_review_links
+from . import org_group_sources, org_meet_history, org_people, org_personal, org_replies, org_review_links
 from . import org_store as store
 from .client_dialogue import _TASK, _TECHNICAL, _THREAD, reference_confidential, technical_topic
 
@@ -85,6 +85,10 @@ def _messages(db, now, thread, before, query):
             room = rooms.get(int(ref[6:]))
             if not room or room["created_at"]>at:
                 continue
+            if not name:
+                name = org_people.names(db, [source]).get(source)
+                if not name or not org_replies.visible_parent(db,now,room["id"],key,0):
+                    continue
             title = room["title"]
             if subject==room["original"]:
                 subject = ""
@@ -119,8 +123,9 @@ def read(db, actor, now, data):
         if not view.card(key):
             raise store.Conflict("This task is not available.")
         page = org_task_threads.linked(db,now,actor,key,data.get("before",0))
+        names = view._names([],links=page["items"][:PAGE])
         items = [dict(thread=m["thread"],title=m["title"],id=m["id"],at=m["created_at"],
-                      sender=m["member_id"],name=view.names[m["member_id"]],text=m["body"])
+                      sender=m["member_id"],name=names[m["member_id"]],text=m["body"])
                  for m in page["items"][:PAGE]]
         return dict(thread=data["thread"],items=items,
                     before=items[-1]["id"] if len(page["items"])>PAGE else page["before"])

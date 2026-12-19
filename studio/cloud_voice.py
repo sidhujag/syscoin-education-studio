@@ -844,7 +844,11 @@ def process(service,ticket,payload,*,meeting=False,terminal=False):
                 raise store.Conflict("The call has ended.")
         call=org_spoken.acknowledge_dm(db,call,payload.get("through"))
         accepted=[] if meeting and lines else None
-        count=org_spoken.write(db,call,who,timely,now,accepted=accepted)
+        cursors={}
+        if meeting and timely:
+            from . import cloud_live_chat
+            cursors=cloud_live_chat.speech_cursors(service,call,timely)
+        count=org_spoken.write(db,call,who,timely,now,accepted=accepted,cursors=cursors)
         receipt={"saved":count,"events":[]}
         if accepted is not None:
             receipt["accepted"]=[positions[i] for i in accepted]

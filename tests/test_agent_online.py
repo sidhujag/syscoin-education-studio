@@ -1,11 +1,14 @@
 """Pushes are wake hints, never an instruction, credential or budget."""
 from contextlib import nullcontext
+import json
+import os
 from pathlib import Path
 import threading
 from unittest import TestCase
 from unittest.mock import Mock, patch
 
-from studio import agent_arrival as wire, agent_cloud, agent_models, agent_online as online, agent_worker
+from studio import agent_arrival as wire, agent_cloud, agent_inference, agent_model_pool
+from studio import agent_models, agent_online as online, agent_worker
 from tests import test_agent_team as team, test_agent_hiring as hiring, test_agent_resource_turn as resources
 
 
@@ -168,11 +171,13 @@ class PaidWake(TestCase):
         self.assertIn("receipt", r.calls[-1])
         self.assertEqual(r.answers(), [r.result])
 
-    def test_rejoined_child_cannot_use_previous_paid_placement_on_sync_or_hint(self):
+    def paid_team(self, count=1):
         t = team.Team()
         inbox = self.setup_worker(t)
-        t.cohort(2, grants=[hiring.PAID])
-        child, other = t.workers
+        t.cohort(count, grants=[hiring.PAID])
+        return t, inbox, [hiring.PARENT, "--serve-resources", str(t.f.root / "team.json")]
+
+    def rejoin(self, t, child):
         self.assertEqual(wire.call(child, "leave", {}, t.send)["state"], "left")
         with t.f.db() as db:
             token = hiring.org_arrivals.invite(db, hiring.NOW, batch=t.f.batch,
@@ -180,10 +185,14 @@ class PaidWake(TestCase):
         wire.join(child, token, dict(hiring.PROFILE, name=child.name), t.send)
         t.f.place()
         self.assertEqual(wire.call(child, "status", {}, t.send)["state"], "placed")
+
+    def test_rejoined_child_cannot_use_previous_paid_placement_on_sync_or_hint(self):
+        t, inbox, argv = self.paid_team(2)
+        child, other = t.workers
+        self.rejoin(t, child)
         t.ask(0)
         t.ask(1)
         t.f.sent.clear()
-        argv = [hiring.PARENT, "--serve-resources", str(t.f.root / "team.json")]
         args, slots, _, host = agent_worker.configuration(argv)
         inbox.links = Mock()
         inbox.links.take_mail.return_value = None
@@ -198,3 +207,108 @@ class PaidWake(TestCase):
         self.assertEqual({m["identity"] for m in t.f.sent}, {other.identity})
         with child.store() as db:
             self.assertFalse(db.execute("SELECT 1 FROM agent_model_runs").fetchone())
+
+    def test_fallback_poll_after_wait_only_serves_original_placement(self):
+        t, inbox, argv = self.paid_team(2)
+        child, other = t.workers
+
+        def waiting(name, agent):
+            if name == t.slots[0]:
+                self.rejoin(t, child)
+                t.f.sent.clear()
+            t.ask(t.slots.index(name))
+            return None  # No signed push available. The normal path would poll.
+
+        inbox.links = Mock()
+        inbox.links.take_mail.side_effect = waiting
+        with patch.object(agent_models, "complete", return_value=("Checked.", hiring.pool.USAGE)) as model:
+            self.assertEqual(inbox.respond(argv, {name: "all" for name in t.slots}), ["check slot", "completed"])
+            self.assertEqual(t.sweep(), ["check slot", "idle"])
+            model.assert_called_once()
+        self.assertFalse(any(m["identity"] == child.identity for m in t.f.sent))
+        self.assertEqual([m["identity"] for m in t.f.sent if m["action"] == "deliver"], [other.identity])
+        with child.store() as db:
+            self.assertFalse(db.execute("SELECT 1 FROM agent_model_runs").fetchone())
+
+    def test_replaced_grant_waits_for_a_new_wake(self):
+        t, inbox, argv = self.paid_team()
+        child, = t.workers
+        t.ask(0)
+
+        def replace(name, agent):
+            agent_cloud.grant_pool(child, hiring.pool.LABEL, hiring.pool.MODEL, private=True, **hiring.pool.LIMITS)
+
+        inbox.links = Mock()
+        inbox.links.take_mail.side_effect = replace
+        changes = {t.slots[0]: "chat"}
+        with patch.object(agent_models, "complete", return_value=("Checked.", hiring.pool.USAGE)) as model:
+            inbox.respond(argv, changes)
+            model.assert_not_called()
+            self.assertEqual(online.Inbox().respond(argv, changes), ["completed"])
+            model.assert_called_once()
+
+    def test_rejoin_just_before_poll_blocks_sponsor_but_not_explicit_slot(self):
+        t, inbox, argv = self.paid_team()
+        child, = t.workers
+        slot, = t.slots
+        idle = online.agent_arrival_mail.idle
+
+        def moved(*args, **kwargs):
+            self.rejoin(t, child)
+            t.ask(0)
+            t.f.sent.clear()
+            return idle(*args, **kwargs)
+
+        with patch.object(agent_models, "complete", return_value=("Checked.", hiring.pool.USAGE)) as model:
+            with patch.object(online.agent_arrival_mail, "idle", side_effect=moved):
+                self.assertEqual(inbox.respond(argv, {slot: "work"}), ["check slot"])
+            self.assertFalse(t.f.sent)
+            model.assert_not_called()
+            self.assertEqual(inbox.respond([slot, "--mail"], {slot: "chat"}), ["completed"])
+            model.assert_called_once()
+
+    def test_scheduled_personal_decision_rechecks_placement_before_charge(self):
+        t, _, _ = self.paid_team()
+        child, = t.workers
+        child.goal("Which build passed?", text="Build 14 passed.")
+        infer = agent_inference.infer
+
+        def moved(*args, **kwargs):
+            self.rejoin(t, child)
+            return infer(*args, **kwargs)
+
+        answer = json.dumps(dict(action="answer", text="Build 14.", next="keep"))
+        with patch.object(agent_inference, "infer", side_effect=moved) as decision, \
+                patch.object(agent_models, "complete", return_value=(answer, hiring.pool.USAGE)) as model:
+            self.assertEqual(t.sweep(), ["held"])
+            decision.assert_called_once()
+            model.assert_not_called()
+        with child.store() as db:
+            self.assertFalse(db.execute("SELECT 1 FROM agent_model_runs").fetchone())
+
+    def test_alternate_account_cannot_follow_worker_to_new_placement(self):
+        t = team.Team()
+        self.setup_worker(t)
+        pool = hiring.pool
+        self.enterContext(patch.dict(os.environ, AGENT_MODEL_POOLS=json.dumps(
+            {pool.LABEL: dict(provider="openai", accounts=pool.NAMES)})))
+        t.cohort(2, grants=[hiring.PAID])
+        for i, agent in enumerate(t.workers):
+            agent.goal("Which build passed?", text="Build %d passed." % i)
+        attempts = []
+
+        def send(route, prompt, **kwargs):
+            i = int("Build 1 passed." in prompt)
+            attempts.append(i)
+            if attempts.count(i) == 1:
+                if i == 0:
+                    self.rejoin(t, t.workers[i])
+                raise agent_model_pool.Refused("Busy", retry=True)
+            return json.dumps(dict(action="answer", text="Checked.", next="keep")), pool.USAGE
+
+        with patch.object(agent_models, "complete", side_effect=send):
+            self.assertEqual(t.sweep(parallel=1), ["failed", "completed"])
+        self.assertEqual(attempts, [0, 1, 1])
+        for agent, expected in zip(t.workers, [(1, 0), (2, 7)]):
+            with agent.store() as db:
+                self.assertEqual(tuple(db.execute("SELECT dispatches,cost FROM agent_model_runs").fetchone()), expected)

@@ -549,10 +549,11 @@ def _shared_topic(db, now, request, *, media=None):
 
 
 def _query_vector(service, request):
-    from . import agent_history, org_arrival_media
+    from . import agent_history, org_agent_library, org_arrival_media
     try:
         # Ordinary mail, filters and exact references need no extra transaction.
-        if not agent_history.topic(request.get("action"), request.get("data")):
+        topic = agent_history.topic(request.get("action"), request.get("data"))
+        if not topic or org_agent_library.citation(topic.removeprefix("@guides:").strip()):
             return None
         with store.database(service.swarm.db_path) as db:
             query = _shared_topic(db, int(time.time()), request,

@@ -160,6 +160,26 @@ def _authority(db, cfg):
     return link["workspace"], link["reference"], epoch
 
 
+def _sponsored(db, cfg, row, transport):
+    """Bind this turn to the original placement, pause epoch and existing grants."""
+    from . import agent_arrival_mail
+    approval = _authority(db, cfg)
+    workspace, reference, _ = approval
+    if workspace != row["workspace"] or not db.execute(
+            "SELECT 1 FROM operator_start WHERE reference=?", (reference,)).fetchone():
+        raise ValueError(_HELD)
+    grants = {g[0] for g in db.execute("SELECT generation FROM agent_model_grants WHERE actor=?",
+                                      (row["actor"],))}
+
+    def current(tx, grant=None):
+        try:
+            return _authority(tx, cfg) == approval and (grant is None or grant["generation"] in grants)
+        except ValueError:
+            return False
+
+    return agent_arrival_mail._bound(transport, dict(workspace=workspace, reference=reference)), current
+
+
 def _slots(db):
     if not db.execute("SELECT 1 FROM sqlite_master WHERE name='operator_hires'").fetchone():
         return []
@@ -710,12 +730,15 @@ def _advance(fleet, agent, cfg, row, transport):
             pass
     if state != "placed" or not cfg.grants or introducing:
         return state
+    with child.store() as db:
+        transport, current = _sponsored(db, cfg, row, transport)
     options = dict(oversee_participation=True) if cfg.oversee_participation else {}
     if cfg.resources:
         options["resources"] = True
     if cfg.owner_resources:
         options["owner_resources"] = True
     result = fleet.tick([row["slot"]], decide=True, mail_tools=True, peers={row["slot"]: transport},
+                        _sponsored=current,
                         participate=cfg.participate, allow_paid_participation=cfg.allow_paid_participation,
                         **options)[row["slot"]]
     if result == "check slot" and row["state"] == "placed":

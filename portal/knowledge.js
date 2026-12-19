@@ -1,0 +1,387 @@
+import { $, node, text, citation } from "./ui.js";
+
+const kinds=[["","All"],["method","Methods"],["tool","Tools"],["note","Notes"],["guide","Guides"]];
+const kindName={method:"Method",tool:"Tool",note:"Note",guide:"Guide"};
+const labels={contested:"Disputed",proven:"Used by another operator",checked:"Checked by another operator",
+  local:"Team checks only",untested:"Untested"};
+const results={pass:"Check passed",fail:"Check failed",used:"Reused",stopped:"Stopped using",rejected:"Rejected"};
+const date=(t,guide)=>t?new Date(t*1000).toLocaleDateString(undefined,{month:"short",day:"numeric",year:"numeric",timeZone:guide?"UTC":undefined}):"";
+const line=(...bits)=>bits.filter(Boolean).join(" · ");
+
+const icons={
+  check:"m5 12 4 4 10-10",question:"M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0 M9 9a3 3 0 1 1 4 2.8c-.9.4-1 1-1 2.2m0 3h.01",
+  book:"M12 6C9 4 5 4 2 5v14c3-1 7-1 10 1 3-2 7-2 10-1V5c-3-1-7-1-10 1v14",
+  down:"m6 9 6 6 6-6",source:"M5 19 19 5M7 5h12v12",
+  cite:"M9 15 15 9M7 12l-2 2a4 4 0 0 0 6 6l2-2m4-6 2-2a4 4 0 0 0-6-6l-2 2"
+};
+function icon(name){
+  const ns="http://www.w3.org/2000/svg",svg=document.createElementNS(ns,"svg"),path=document.createElementNS(ns,"path");
+  svg.setAttribute("viewBox","0 0 24 24");svg.setAttribute("aria-hidden","true");
+  path.setAttribute("d",icons[name]);svg.append(path);return svg;
+}
+
+// A citation is text, never authority. Only a complete citation line becomes
+// a shortcut. The caller still opens the exact current, permitted record.
+export function linkReferences(body,open){
+  const pattern=/^((?:method|tool|note|report|knowledge):[1-9]\d{0,18}|guide:[1-9]\d{0,18}:[1-9]\d{0,9}|starter:[a-f0-9]{24}) · (.{1,240}?)(?: · Revision [1-9]\d{0,9})?$/gm;
+  for(const segment of [...body.childNodes]){
+    if(segment.nodeType!==Node.TEXT_NODE||!segment.data.includes(" · "))continue;
+    const content=[],value=segment.data;
+    let offset=0;
+    for(const match of value.matchAll(pattern)){
+      const b=button("",()=>open(match[1]),"kb-link");
+      b.title=match[0];b.ariaLabel="Open knowledge · "+match[0];
+      b.append(icon("book"),node("span","",match[2]));
+      content.push(value.slice(offset,match.index),b);
+      offset=match.index+match[0].length;
+    }
+    if(offset)segment.replaceWith(...content,value.slice(offset));
+  }
+}
+
+function button(label,run,cls=""){
+  const b=node("button",cls,label);
+  b.type="button";b.onclick=run;
+  return b;
+}
+function badge(item){
+  const tags=node("span","kb-tags");
+  const status=node("span","kb-status "+item.status,labels[item.status]||item.scope);
+  status.prepend(icon(item.status==="contested"||item.status==="untested"?"question":item.status==="reference"?"book":"check"));
+  tags.append(status,node("span","kb-kind",kindName[item.kind]));
+  return tags;
+}
+function facts(item){
+  const official=item.scope==="Public guide";
+  const box=node("span","kb-meta",line(item.byline,date(item.timestamp,official)));
+  if(item.timestamp&&!official)box.title=new Date(item.timestamp*1000).toLocaleString();
+  return box;
+}
+function evidence(item){
+  const panel=node("section","kb-evidence");
+  panel.append(node("h4","","Evidence"));
+  const tally=(name,a,b)=>{
+    const row=node("div","kb-tally");
+    row.append(node("span","",name),node("strong","",a+" check"+(a===1?"":"s")+" · "+b+" reuse"+(b===1?"":"s")));
+    panel.append(row);
+  };
+  tally("Other operators",item.checks,item.uses);
+  if(item.local_checks||item.local_uses)tally("Same or unverified operator",item.local_checks,item.local_uses);
+  if(!item.evidence.length){
+    panel.append(node("p","kb-meta","No public reports for this revision."));
+  }
+  for(const e of item.evidence){
+    const report=node("article","kb-report");
+    report.append(node("strong","",results[e.result]||"Report"),facts(e));
+    if(e.title&&e.title!==e.body)report.append(node("p","kb-reason",e.title));
+    if(e.body)report.append(node("p","kb-text",e.body));
+    report.append(node("span","kb-meta",e.independent?"Another operator":"Same or unverified operator"));
+    panel.append(report);
+  }
+  return panel;
+}
+
+// Browse beside a conversation, or in its own dialog on a phone and from Work.
+// A trip to a task retains just the search and reference. Reopen from fresh data.
+export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCitation}){
+  const box=$("knowledge"),home=box.parentElement,side=$("side-knowledge"),modal=$("detail");
+  const top=$("top-knowledge"),counts=$("knowledge-counts"),issues=$("knowledge-issues");
+  const search=$("knowledge-search"),filters=$("knowledge-filters"),list=$("knowledge-list");
+  const detail=$("knowledge-detail"),back=$("knowledge-back"),more=$("knowledge-more"),status=$("knowledge-status");
+  const scroll=$("knowledge-results"),open=$("open-knowledge"),launch=$("rail-knowledge");
+  let kind="",key="",before="",session,read,pick,timer,target,returnFocus;
+  const first=button("First results",()=>load(),"quiet");
+  first.hidden=true;scroll.prepend(first);
+  let cursors=[];
+  const valid=()=>box.open&&allowed()&&session===thread();
+  const isDocked=()=>box.parentElement===side;
+  let peek,activeRow,total=0,disputes=0;
+  function summary(size,flagged){
+    total=Math.max(0,size);
+    disputes=Math.min(total,Math.max(0,flagged));
+    counts.hidden=!total&&kind!=="contested";
+    text("knowledge-summary",total+(total===1?" result":" results")+" · Studio");
+    issues.hidden=!disputes&&kind!=="contested";
+    issues.setAttribute("aria-pressed",String(kind==="contested"));
+    issues.replaceChildren(icon("question"),kind==="contested"?"Show all":disputes+" disputed");
+  }
+  function present(b,item){
+    if(!b)return;
+    const previous=b.dataset.status;
+    if(previous&&previous!==item?.status){
+      const delta=Number(item?.status==="contested")-Number(previous==="contested");
+      summary(total+(kind==="contested"?delta:item?0:-1),disputes+delta);
+    }
+    if(!item){b.closest(".kb-entry")?.remove();return;}
+    b.dataset.status=item.status;
+    b.replaceChildren(badge(item),node("strong","",item.title),node("span","kb-summary",item.summary),facts(item));
+  }
+  function resetInline(){
+    peek?.abort();
+    activeRow?.control.removeAttribute("aria-expanded");
+    activeRow?.inline.replaceChildren();
+    activeRow=null;
+  }
+  function resetDetail(){
+    resetInline();pick?.abort();key="";detail.replaceChildren();detail.scrollTop=0;
+    back.hidden=true;box.classList.remove("kb-selected");
+    list.querySelector("[aria-current]")?.removeAttribute("aria-current");
+  }
+  function reset(){
+    clearTimeout(timer);read?.abort();resetDetail();list.replaceChildren();
+    status.textContent="";more.hidden=first.hidden=counts.hidden=true;before="";target=null;cursors=[];
+  }
+  function close(focus=true,replace=false){
+    reset();search.value="";
+    if(box.open)box.close();
+    if(isDocked()){
+      home.append(box);
+      if(!replace)dismiss();
+    }
+    top.setAttribute("aria-expanded","false");
+    launch.classList.remove("current");
+    if(focus&&returnFocus?.isConnected&&returnFocus.getClientRects().length)returnFocus.focus({preventScroll:true});
+    session=returnFocus=null;
+  }
+  function undock(){
+    if(!isDocked())return;
+    const focused=document.activeElement;
+    box.close();home.append(box);dismiss();box.showModal();
+    if(box.contains(focused))focused.focus({preventScroll:true});
+  }
+  function toResults(){
+    resetDetail();
+    (target?.isConnected?target:search).focus({preventScroll:true});
+    if(target?.isConnected)target.scrollIntoView({block:"nearest"});
+  }
+  function position(from=target){
+    // Never replay a long pagination trail on Back. Keep just the page
+    // containing the selected result and its immediate predecessor.
+    const i=Number(from?.dataset.page||0),start=Math.max(0,i-1);
+    return {kind,term:search.value,key,offset:start?0:scroll.scrollTop,
+      path:cursors.slice(start,i+1)};
+  }
+  const revision=item=>item.revision?"Revision "+item.revision:item.version;
+  const reference=item=>item.citation||line(item.key,item.title,revision(item)).replaceAll("@","＠");
+  function source(item){
+    const box=node("div","kb-source");
+    if(item.source)box.append(citation(item.source,"Open source")||node("span","","Source · "+item.source));
+    if(item.checked)box.append(node("span","kb-meta","Checked "+item.checked));
+    return box;
+  }
+  function jump(item,feedback,from){
+    const saved={...position(from),key:item.key};
+    if(task(item.task_key,()=>show(saved))){
+      close(false);showChat();
+    }else feedback.textContent="Finish the current action or save your thread draft to open this task.";
+  }
+  function cite(item,feedback){
+    const draft=$("draft");
+    const error=modal.dataset.side==="discussion"?"Open the main composer first, or copy the reference.":
+      addCitation(item,reference(item));
+    if(error){feedback.textContent=error;return;}
+    close(false);showChat();
+    draft.focus({preventScroll:true});
+    draft.scrollTop=draft.scrollHeight;
+  }
+  async function copy(item,feedback){
+    try{
+      await navigator.clipboard.writeText(reference(item));
+      feedback.textContent="Reference copied.";
+    }catch{feedback.textContent="Select and copy this reference — "+reference(item);}
+  }
+  function draw(item){
+    const title=node("h3","",item.title),intro=node("div","kb-intro");
+    intro.append(badge(item),title,facts(item),node("small","kb-meta",line(item.scope,revision(item),item.key)));
+    const actions=node("div","kb-actions"),feedback=node("small","kb-feedback");
+    feedback.setAttribute("role","status");
+    const act=(label,run)=>actions.append(button(label,()=>{
+      if(valid()&&key===item.key&&intro.isConnected)run(item,feedback,target);
+    }));
+    if(item.task_key)act("Open task",jump);
+    if(session)act("Cite in draft",cite);
+    act("Copy reference",copy);
+    detail.replaceChildren(intro,actions,feedback,node("p","kb-text",item.body||item.summary));
+    if(item.example)detail.append(node("pre","kb-example",item.example));
+    if(item.source||item.checked)detail.append(source(item));
+    if(item.status!=="reference")detail.append(evidence(item));
+  }
+  const get=(params,controller)=>api("knowledge",null,"&"+new URLSearchParams(params),false,controller.signal);
+  async function inspect(id,from){
+    if(!valid())return;
+    resetDetail();key=id;target=from;back.hidden=false;
+    const request=pick=new AbortController();
+    target?.setAttribute("aria-current","true");
+    box.classList.add("kb-selected");
+    detail.replaceChildren(node("p","kb-info","Opening…"));detail.focus({preventScroll:true});
+    try{
+      const {item}=await get({item:id},request);
+      if(!valid()||request!==pick||request.signal.aborted)return;
+      if(!item||item.key!==id)throw Error();
+      present(from,item);draw(item);
+    }catch(e){
+      if(!valid()||request!==pick||request.signal.aborted)return;
+      const lost=[403,404,409].includes(e.status);
+      if(lost){present(from,null);target=null;}
+      detail.replaceChildren(node("p","kb-info",lost?"This reference is no longer available.":"Couldn’t open this reference."),
+        button(lost?"Refresh results":"Try again",()=>lost?load():inspect(id,from)));
+    }
+  }
+  function card(item,page){
+    const entry=node("article","kb-entry"),row=node("div","kb-row"),inline=node("div","kb-inline");
+    const b=button("",()=>inspect(item.key,b),"kb-card");
+    b.dataset.item=item.key;b.dataset.page=page;
+    present(b,item);
+    entry.append(b,row,inline);
+    inline.setAttribute("role","status");
+    function action(label,symbol,mode){
+      const control=button(label,async()=>{
+        if(!valid()||!entry.isConnected)return;
+        const closing=control.getAttribute("aria-expanded")==="true";
+        resetInline();
+        if(closing)return;
+        const request=peek=new AbortController();
+        activeRow={control,inline};
+        if(mode==="evidence"||mode==="source")control.setAttribute("aria-expanded","true");
+        inline.textContent="Opening…";
+        try{
+          const {item:current}=await get({item:item.key},request);
+          if(!valid()||peek!==request||request.signal.aborted||!entry.isConnected)return;
+          if(!current||current.key!==item.key)throw Error();
+          const changed=b.dataset.status!==current.status;
+          inline.replaceChildren();present(b,current);
+          if(mode==="cite"&&changed)inline.textContent="The evidence changed. Review it before citing.";
+          else if(mode==="cite")cite(current,inline);
+          else if(mode==="copy")copy(current,inline);
+          else if(mode==="evidence")inline.append(evidence(current));
+          else if(current.task_key)jump(current,inline,b);
+          else if(current.source)inline.append(source(current));
+          else inspect(current.key,b);
+        }catch(e){
+          if(!valid()||peek!==request||request.signal.aborted||!entry.isConnected)return;
+          if([403,404,409].includes(e.status)){
+            const notice=node("span","kb-info","This reference is no longer available.");
+            notice.setAttribute("role","status");
+            entry.after(notice);present(b,null);
+          }else inline.textContent="Couldn’t load this reference. Try again.";
+          control.removeAttribute("aria-expanded");
+        }
+      },symbol==="cite"?"kb-cite":"");
+      control.prepend(icon(symbol));row.append(control);
+    }
+    if(item.status!=="reference")action("Evidence","down","evidence");
+    action(item.task_key||item.source?"Source":"Details","source","source");
+    action(session?"Cite":"Copy","cite",session?"cite":"copy");
+    return entry;
+  }
+  async function load(append=false,saved=null){
+    if(!valid())return;
+    if(!append){reset();scroll.scrollTop=0;}
+    const request=read=new AbortController(),params={};
+    const term=search.value.trim();
+    if(term)params.search=term;
+    if(kind)params.kind=kind;
+    const initial=append?before:saved?.path?.[0];
+    if(initial)params.before=initial;
+    const oldKey=key,active=document.activeElement;
+    more.hidden=true;status.textContent="Searching…";
+    try{
+      const known=new Set([...list.querySelectorAll("[data-item]")].map(b=>b.dataset.item)),rows=[];
+      let data;
+      for(let i=0;i<(saved?.path?.length||1);i++){
+        data=await get(params,request);
+        if(!valid()||request!==read||request.signal.aborted)return;
+        const page=cursors.push(params.before||"")-1;
+        for(const item of data.items){
+          if(!known.has(item.key))rows.push(card(item,page));
+          known.add(item.key);
+        }
+        before=data.before;
+        if(!before||known.has(saved?.key))break;
+        params.before=before;
+      }
+      first.hidden=!cursors[0];
+      list.append(...rows);
+      const cards=rows.map(row=>row.querySelector("[data-item]"));
+      more.hidden=!before;
+      summary(data.total??list.childElementCount,data.disputed??list.querySelectorAll(".contested").length);
+      status.textContent=list.childElementCount?"":term?"No matches. Try a shorter search.":kind==="contested"?"No disputed methods or tools.":"Nothing shared here yet.";
+      if(append&&rows.length&&oldKey===key&&active===more&&
+         (document.activeElement===more||document.activeElement===document.body))cards[0].focus();
+      if(saved){
+        scroll.scrollTop=saved.offset;
+        if(saved.key)inspect(saved.key,cards.find(b=>b.dataset.item===saved.key));
+      }
+    }catch(e){
+      if(!valid()||request!==read||request.signal.aborted)return;
+      if([403,409].includes(e.status)){reset();status.textContent="The library changed. Refresh to see current results.";}
+      else{status.textContent="Couldn’t load results. ";status.append(button("Try again",()=>load(append,saved)));}
+    }
+  }
+  function filter(value){
+    kind=value;
+    for(const b of filters.children)b.setAttribute("aria-pressed",String(b.dataset.kind===kind));
+  }
+  function show({kind:type="",term="",key:id="",offset=0,path=[]}={}){
+    if(!allowed())return;
+    session=thread();if(!box.open)returnFocus=document.activeElement;
+    filter(type);search.value=term;
+    if(!box.open){
+      if(dock(()=>{if(isDocked())close(false,true);})){
+        side.append(box);box.show();
+      }else box.showModal();
+    }
+    top.setAttribute("aria-expanded","true");
+    launch.classList.add("current");
+    load(false,id?{key:id,offset,path}:null);
+    if(!id&&matchMedia("(pointer:fine)").matches)search.focus();
+  }
+  for(const [value,label] of kinds){
+    const b=button(label,()=>{filter(value);load();});
+    b.dataset.kind=value;filters.append(b);
+  }
+  search.oninput=()=>{
+    reset();status.textContent="Searching…";
+    timer=setTimeout(()=>load(),150);
+  };
+  search.onkeydown=e=>{
+    if(e.isComposing)return;
+    if(e.key==="ArrowDown"&&list.firstChild){e.preventDefault();list.querySelector("[data-item]")?.focus();}
+    if(e.key==="Enter"){e.preventDefault();const b=list.querySelector("[data-item]");if(b)b.click();else load();}
+  };
+  more.onclick=()=>load(true);
+  $("knowledge-refresh").onclick=()=>load(false,key?position():null);
+  $("knowledge-close").onclick=()=>close();
+  back.onclick=toResults;
+  top.onclick=launch.onclick=open.onclick=()=>box.open?close():show();
+  issues.onclick=()=>{filter(kind==="contested"?"":"contested");load();};
+  box.oncancel=e=>{e.preventDefault();if(key)toResults();else close();};
+  box.onkeydown=e=>{
+    if(e.key!=="Escape"||e.isComposing)return;
+    e.stopPropagation();e.preventDefault();
+    if(key)toResults();
+    else if(e.target===search&&search.value){search.value="";load();}
+    else close();
+  };
+  function find(){
+    if(!allowed())return;
+    if(!box.open)show();
+    if(key)toResults();
+    search.focus();search.select();
+  }
+  document.addEventListener("keydown",e=>{
+    if(e.isComposing||e.defaultPrevented||!(e.ctrlKey||e.metaKey)||e.altKey||e.shiftKey||e.key.toLowerCase()!=="k"||!allowed())return;
+    if(document.querySelector("dialog[open]:not(#detail,#knowledge)"))return;
+    e.preventDefault();find();
+  });
+  return {
+    find,reference:key=>show({key,term:key}),
+    clear(){close(false);open.hidden=top.hidden=true;},
+    chatChanged(){
+      top.hidden=!thread()||!allowed();
+      if(box.open&&session!==thread())close(false);
+    },
+    back(){if(!box.open)return false;if(key)toResults();else close();return true;},
+    undock
+  };
+}

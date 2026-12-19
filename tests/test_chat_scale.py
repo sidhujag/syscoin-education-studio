@@ -104,3 +104,59 @@ class ChatScale(TestCase):
             chat.seen(db, dict(thread=chat.pair("engineering", "marketing"), through=pair))
             self.assertEqual(chat.inbox(db, self.now), inbox)
             self.assertEqual(chat.unseen(db), 130)
+
+    def test_inbox_counts_all_replies_without_loading_bodies_or_older_room_titles(self):
+        heads = []
+        with store.database(self.path, write=True) as db:
+            for i in range(70):
+                title = f"Review {i}"
+                room = chat.change(db, self.now, dict(action="create_group", title=title,
+                                   members=["engineering", "marketing"]))["group_id"]
+                group = dict(group_id=room, revision=1)
+                root = chat.post(db, self.now, dict(group, body="Check this."), answer=True)["event_id"]
+                for actor in ("marketing", "engineering"):
+                    answer = chat.post(db, self.now, dict(group, body="Lengthy answer " + "x"*1000,
+                                       reply_to=root), actor=actor, answer=True)
+                heads.append((answer["event_id"], title))
+        with store.database(self.path) as db:
+            # Count only strings SQLite actually sends to the client. The
+            # engine can still check the body for possible owner mentions.
+            projected = []
+            def text(raw):
+                value = raw.decode()
+                projected.append(value)
+                return value
+            db.text_factory = text
+            inbox = chat.inbox(db, self.now)
+            self.assertEqual(inbox["unread"], 140)
+            self.assertEqual([(r["id"], r["title"]) for r in inbox["latest"]], heads[::-1][:64])
+            self.assertTrue(all(r["count"] == 2 and r["sender"] == "engineering" for r in inbox["latest"]))
+            self.assertFalse(any(t.startswith("Lengthy answer") for t in projected))
+            self.assertEqual(sum(t.startswith("Review ") for t in projected), 64)
+
+    def test_owner_parent_in_another_room_is_not_a_reply(self):
+        from studio import org_people, org_people_chat
+        with store.database(self.path, write=True) as db:
+            first, second = [chat.change(db, self.now, dict(action="create_group", title=title,
+                                          members=["rpc"]))["group_id"] for title in ("First", "Second")]
+            guest = org_people.change(db, self.now, dict(action="add", group_id=first, revision=1,
+                                      email="sam@example.org", name="Sam Dale"), owner="owner@example.org")
+            group = dict(group_id=first, revision=guest["revision"])
+            root = chat.post(db, self.now, dict(group, body="Check."), answer=True)["event_id"]
+            reply = org_people_chat.post(db, self.now, guest["id"], dict(group, reply_to=root,
+                                         request_id="reply", body="@Owner, checked."))["event_id"]
+            # Old log links can point outside the room. Only a genuine tag
+            # in the visible message can attract attention in that case.
+            for body in ("@Owner, checked.", "No mention.", "mail@owner.example"):
+                event = store.event(db, self.now, "rpc", "group", "", body, reply_to=root)
+                db.execute("INSERT INTO org_chat_log VALUES(?,?,0)", (event, f"group:{second}"))
+                if body.startswith("@Owner"):
+                    mention = event
+            store.retire(db, self.now, store.member(db, "rpc"), "Finished.", False, owner=True)
+        with store.database(self.path, write=True) as db:
+            inbox = chat.inbox(db, self.now)
+            self.assertEqual(inbox["unread"], 2)
+            self.assertEqual([(r["id"], r["sender"], r["kind"]) for r in inbox["latest"]],
+                             [(mention, "rpc", "mention"), (reply, guest["id"], "reply")])
+            chat.seen(db, dict(thread=f"group:{second}", through=mention))
+            self.assertEqual(chat.inbox(db, self.now), dict(unread=1, latest=inbox["latest"][1:]))

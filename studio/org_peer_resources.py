@@ -116,11 +116,16 @@ def _knowledge(db, scope, signed, data, *, vector=None):
     purpose = _purpose(data["purpose"])
     query = store.clean(data["query"],240,"shared query",optional=True)
     ids=data["ids"]
-    if not isinstance(ids,list) or len(ids)>10:
+    if not isinstance(ids,list) or len(ids)>10 or any(type(v) is not int or not 1<=v<2**63 for v in ids):
         raise ValueError("Use up to ten shared references.")
-    results=org_knowledge.search(db,query,only_scope="shared",member_id=scope.actor,
-                                 sector=store.member(db,scope.actor)["sector"],ids=ids or None,limit=10,
-                                 vector=None if ids else vector)
+    from . import org_agent_library
+    key = org_agent_library.citation(query.removeprefix("@guides:").strip())
+    if key:
+        results = [n for n in org_agent_library.cited_note(db,scope.actor,key) if not ids or n["id"] in ids]
+    else:
+        results=org_knowledge.search(db,query,only_scope="shared",member_id=scope.actor,
+                                    sector=store.member(db,scope.actor)["sector"],ids=ids or None,limit=10,
+                                    vector=None if ids else vector,rank_titles=True)
     notes=[{k:n[k] for k in ("id","kind","title","body","source","created_at")} for n in results]
     summary = ", ".join(f"#{n['id']}" for n in notes)
     event = _record(db,scope,"knowledge",signed,purpose,

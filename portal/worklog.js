@@ -1,7 +1,8 @@
 import { $, node, text } from "./ui.js";
 import { threadFiles } from "./thread-files.js";
-import { rememberPosition } from "./chat.js";
+import { rememberPosition, messageSize } from "./chat.js";
 import { mediaViewer } from "./media.js";
+import { sizeChat } from "./chat-size.js";
 
 const types={peer:"Shared task",project:"Project",session:"Assignment",work:"Submission",job:"Engineering",case:"Support",research:"Research"};
 const labels={offered:"Invited",offer:"Invited",working:"Accepted",update:"Progress",volunteer:"Volunteered",submit:"Submitted",
@@ -30,11 +31,41 @@ function query(fields){
 // One browser is also used on Work. Only a selected task or one page is held.
 // No background task edits, drafts, work records or messages in browser storage.
 function browser({root,api,name,openChat,current,changed}){
-  let page,request,busy=false,signature="",lastRead=0,member="",selection=null;
+  let page,request,busy=false,linking=false,signature="",lastRead=0,member="",selection=null;
   const display=(names,key)=>names?.[key]||name(key)||key;
+  const embedded=root.id==="directory-work";
+  const scroller=embedded?document.scrollingElement:root;
+  const offset=el=>el.getBoundingClientRect().top-(embedded?0:root.getBoundingClientRect().top);
+  // Remember a position and an identifier, not the old list or its contents.
+  // Only a fresh authorized page can supply the card or source on return.
+  function anchor(el){
+    return {key:el.dataset.key,source:el.dataset.source,y:offset(el)};
+  }
+  function position(box,at,keyboard){
+    if(!root.getClientRects().length)return;
+    const row=at&&Array.from(box.querySelectorAll(".task-card,.task-conversation")).find(el=>
+      at.key?el.dataset.key===at.key:at.source&&el.dataset.source===at.source);
+    if(row){
+      scroller.scrollTop+=offset(row)-at.y;
+      row.focus({preventScroll:true});
+      const y=offset(row),height=embedded?innerHeight:root.clientHeight;
+      if(y>=height||y+row.offsetHeight<=0)row.scrollIntoView({block:"nearest",behavior:"instant"});
+      return;
+    }
+    if(embedded){
+      if(offset(root)<0||offset(root)>innerHeight-100)root.scrollIntoView({block:"start",behavior:"instant"});
+    }else root.scrollTop=0;
+    if(at||keyboard){
+      const target=(!at&&box.querySelector(".task-title,.task-card"))||box.querySelector("button");
+      if(target){
+        if(target.tagName!=="BUTTON")target.tabIndex=-1;
+        target.focus({preventScroll:true});
+      }
+    }
+  }
   function reset(){
     request?.abort();request=page=null;
-    signature="";busy=false;lastRead=0;selection=null;member="";
+    signature="";busy=linking=false;lastRead=0;selection=null;member="";
     root.replaceChildren();root.removeAttribute("aria-busy");
   }
   const home=(who=member)=>({filter:who,path:[]});
@@ -55,9 +86,16 @@ function browser({root,api,name,openChat,current,changed}){
     badge.classList.toggle("closed",card.closed);
     return badge;
   }
-  function heading(box,caption,back){
+  function backButton(here){
+    return button("‹ "+(here.back?"Knowledge":here.message?"Task":"Tasks"),()=>{
+      if(page!==here||!current())return;
+      if(here.back)here.back();
+      else load(here.parent,false,here.anchor);
+    },"task-back");
+  }
+  function heading(box,caption){
     const row=node("div","task-nav");
-    if(back)row.append(button("‹ "+back,()=>load(page.parent),"task-back"));
+    if(page.parent)row.append(backButton(page));
     if(caption)row.append(node("strong","",caption));
     row.append(button("Refresh",()=>load(page,true),"task-refresh"));
     box.append(row);
@@ -81,7 +119,8 @@ function browser({root,api,name,openChat,current,changed}){
     if(!data.items.length)box.append(node("p","task-empty",filter?"No assignments or submissions recorded yet.":"No tasks on this page."));
     const grid=node("div","task-cards");
     for(const card of data.items){
-      const item=button(null,()=>selection?link(card,selection,true):load({item:card.key,parent:page}),"task-card");
+      const item=button(null,()=>selection?link(card,selection,true,anchor(item)):
+        load({item:card.key,parent:page,anchor:anchor(item)}),"task-card");
       item.dataset.key=card.key;
       item.append(title(card,data.now),node("strong","",card.title));
       const sub=node("div","task-byline");
@@ -104,7 +143,7 @@ function browser({root,api,name,openChat,current,changed}){
   function detail(box,data){
     const {card,names,now,links}=data;
     if(card.key!==page.item)throw Error();
-    heading(box,"","Tasks");
+    heading(box);
     box.append(title(card,now),node("h4","task-title",card.title),status(card));
     const facts=node("dl","task-facts");
     function fact(k,v){
@@ -120,7 +159,8 @@ function browser({root,api,name,openChat,current,changed}){
     box.append(node("h4","","Discussions"));
     if(!links.items.length)box.append(node("p","task-caption","No visible messages linked. Use the link icon on a chat message."));
     for(const m of links.items){
-      const row=node("div","task-source"),go=button(null,()=>load({message:m,parent:page}),"task-conversation");
+      const row=node("div","task-source"),go=button(null,()=>load({message:m,parent:page,anchor:anchor(go)}),"task-conversation");
+      go.dataset.source=m.thread+":"+m.id;
       const by=node("div","task-byline");
       by.append(node("strong","",m.title),time(m.created_at,now));
       go.append(by,node("span","task-sample",display(names,m.member_id)+" · "+m.body));
@@ -165,9 +205,12 @@ function browser({root,api,name,openChat,current,changed}){
   function discussion(box,data){
     const m=page.message;
     if(data.thread!==m.thread)throw Error();
-    heading(box,"","Task");
+    heading(box);
     const source=data.items.find(i=>i.id===m.id);
-    if(!source||source.held)throw Error("This message is no longer available.");
+    if(!source||source.held||source.simulated){
+      box.append(node("p","task-caption","This message is no longer available."));
+      return;
+    }
     box.append(node("h4","task-title",data.group?.title||m.title));
     const row=node("div","task-nav");
     const warning=node("p","task-warning");
@@ -191,11 +234,13 @@ function browser({root,api,name,openChat,current,changed}){
     }
     box.append(log);
   }
-  async function load(next,quiet=false){
+  async function load(next,quiet=false,at=null){
     if(!current())return;
     request?.abort();
     const cycle=request=new AbortController();
     const valid=()=>cycle===request&&current();
+    let origin=document.activeElement;
+    const keyboard=!!next.back||origin?.matches("button:focus-visible");
     const previous=page;
     page=next;busy=true;
     if(!quiet){
@@ -204,6 +249,13 @@ function browser({root,api,name,openChat,current,changed}){
     }
     root.setAttribute("aria-busy","true");
     try{
+      // The Knowledge dialog closes on a successful handoff. Capture its
+      // restored focus first so a later click during the read still wins.
+      if(next.back&&!quiet&&!at){
+        await Promise.resolve();
+        if(!valid())return;
+        origin=document.activeElement;
+      }
       const m=page.message;
       const data=await api(m?"conversation":"worklog",null,m?query({member:m.thread,before:m.id+1}):
         page.item?query({item:page.item,before:page.events?.at(-1),linked_before:page.links?.at(-1),
@@ -216,25 +268,31 @@ function browser({root,api,name,openChat,current,changed}){
       if(m)discussion(box,data);
       else if(page.item)detail(box,data);
       else list(box,data);
-      const top=root.scrollTop;
+      const top=root.scrollTop,focus=document.activeElement;
+      const active=quiet&&root.contains(focus)&&focus.matches(".task-card,.task-conversation")?anchor(focus):null;
       root.replaceChildren(box);
-      root.scrollTop=quiet?top:0;
+      if(quiet&&!active){
+        root.scrollTop=top;
+        if(focus?.matches(".task-refresh")&&!focus.isConnected)box.querySelector(".task-refresh").focus({preventScroll:true});
+      }else if(quiet||focus===origin||focus===document.body)position(box,active||at,keyboard);
       signature=mark;
     }catch(e){
       if(valid()){
         signature="";
         root.replaceChildren(node("p","task-caption",e.status?e.message:"Couldn’t refresh this view."),
-          button("Retry",()=>load(next)),button("Tasks",()=>{selection=null;load(home());}));
+          button("Retry",()=>load(next,false,at)),
+          next.parent?backButton(next):button("Tasks",()=>{selection=null;load(home());}));
+        if(!quiet&&(document.activeElement===origin||document.activeElement===document.body))position(root,null,keyboard);
       }
     }finally{
       if(valid()){busy=false;root.removeAttribute("aria-busy");}
     }
   }
-  async function link(card,m,adding){
+  async function link(card,m,adding,at){
     if(busy||!current())return;
     const cycle=request=new AbortController();
     const body={operation:crypto.randomUUID(),key:card.key,stamp:card.stamp,thread:m.thread,event:m.id,link:adding};
-    busy=true;root.setAttribute("aria-busy","true");
+    busy=linking=true;root.setAttribute("aria-busy","true");
     root.replaceChildren(node("p","task-caption",adding?"Linking message…":"Removing link…"));
     let warning="";
     try{
@@ -243,19 +301,21 @@ function browser({root,api,name,openChat,current,changed}){
       warning=e.status?e.message:"Check the refreshed discussion for this message before retrying.";
     }
     if(cycle!==request||!current())return;
+    linking=false;
     selection=null;
-    const dst={item:card.key,parent:adding?page:page.parent};
+    const dst=adding?{item:card.key,parent:page,anchor:at}:{...page};
     await load(dst);
     if(warning&&current()&&page===dst)root.prepend(node("p","task-warning",warning));
     changed();
   }
   return {
     reset,
-    show(who="",item="",message=null){
+    show(who="",item="",message=null,back=null){
       reset();member=who;selection=message;
       const start=home();
-      return load(item?{item,parent:start}:start);
+      return load(item?{item,parent:start,back}:start);
     },
+    linking:()=>linking,
     refresh(){
       if(page&&!busy&&!selection&&Date.now()-lastRead>12000)return load(page,true);
     }
@@ -268,7 +328,7 @@ function discussionPanel({pane,api,name,thread,current,ready,busy,version,change
   const log=node("div","discussion-list"),form=node("form","discussion-compose"),input=node("textarea");
   const submit=node("button","primary","Reply"),status=node("p","discussion-status");
   log.setAttribute("role","log");log.ariaLabel="Thread replies";log.tabIndex=0;
-  input.id="discussion-draft";input.rows=2;input.maxLength=1200;input.enterKeyHint="send";
+  input.id="discussion-draft";input.rows=2;input.enterKeyHint="send";
   input.placeholder=input.ariaLabel="Reply in thread";
   submit.id="discussion-send";submit.type="submit";status.setAttribute("role","status");
   form.append(input,submit);pane.append(log,form,status);
@@ -289,11 +349,13 @@ function discussionPanel({pane,api,name,thread,current,ready,busy,version,change
     const waiting=!ready()||!group||!page||page.group.revision!==group.revision;
     const closed=page?.root.held||!recipients().length;
     input.readOnly=!!pending||waiting||closed;
-    submit.disabled=!!sending||!checking&&(input.readOnly||!input.value.trim());
+    const size=messageSize(input.value);
+    submit.disabled=!!sending||!checking&&(input.readOnly||size.over||!input.value.trim());
     submit.textContent=checking?"Retry":review?"Review":"Reply";
     status.textContent=sending?"Sending…":checking?"Delivery unconfirmed. Retry checks the original reply.":
       !page?notice||"Loading thread…":waiting?"Updating channel members…":
-      closed?"Replies are unavailable.":review?"Membership changed. Review who will see your reply.":notice;
+      closed?"Replies are unavailable.":size.over?size.hint:
+      review?"Membership changed. Review who will see your reply.":notice||size.hint;
   }
   function suspend(){
     request=page=null;
@@ -419,7 +481,10 @@ function discussionPanel({pane,api,name,thread,current,ready,busy,version,change
       sending=false;
       if(error.status&&error.status<500){pending=null;notice=error.message;}
       controls();
-      if(error.status===409)changed();
+      if(error.status===409){
+        if(error.code==="thread_unavailable")input.focus();
+        changed();
+      }
       return;
     }
     if(sent!==pending)return;
@@ -443,14 +508,79 @@ function discussionPanel({pane,api,name,thread,current,ready,busy,version,change
   };
 }
 
+function standingReport(data,name,assigned,openTask){
+  const box=document.createDocumentFragment(),{work,assessment,reputation,credits,advances,reassessment}=data;
+  const line=(...items)=>{
+    const row=node("div"),detail=node("small");
+    detail.append(...items);row.append(detail);box.append(row);
+  };
+  const count=(n,word)=>n+" "+word+(n===1?"":"s");
+  if(work){
+    const reviewed=[work.approved&&work.approved+" approved",work.changes&&work.changes+" changes requested",
+      work.awaiting&&work.awaiting+" awaiting review"].filter(Boolean);
+    if(reviewed.length)line(reviewed.join(" · "));
+    if(work.latest){
+      const {key,title,outcome,reviewer,at}=work.latest;
+      const review=button(null,()=>openTask(key));
+      if(key!==assigned)review.append(title,node("br"));
+      review.title="Open task · "+title;
+      review.append(label(outcome)+" by "+name(reviewer)+" · ",time(at,data.as_of));
+      box.append(review);
+    }
+    if(work.contributions){
+      line(count(work.contributions,"contribution")+" · Other operators checked "+work.checked+" and used "+work.used);
+      if(work.contested)line(work.contested+" contested");
+    }
+  }
+  if(assessment){
+    const decision={advance:"Advancement",continue:"Continue",support:"Support",escalate:"Escalated",waiting:"Waiting"};
+    line("Last manager review · "+decision[assessment.outcome]+" · "+name(assessment.manager)+" · ",time(assessment.at,data.as_of));
+  }
+  if(advances)line(count(advances,"verified advancement"));
+  if(reassessment)line(reassessment+" awaiting reassessment");
+  if(reputation||credits)line(count(reputation,"verified adopter")+" · "+count(credits,"workflow credit"));
+  if(data.withdrawn_uses)line(count(data.withdrawn_uses,"workflow use")+" withdrawn");
+  if(!box.childElementCount)line("No current reviews or verified reuse.");
+  return box;
+}
+
 export function conversationTools({api,name,thread,session,openChat,changed,posted=changed,resize,clearInspection,
   version,busy,ready,renderPost,focusMessage,seen,validate,assignment}){
   const modal=$("detail"),side=$("chat-side"),directory=$("task-directory");
   const tabs={profile:$("profile-toggle"),work:$("open-work"),shared:$("open-shared")};
-  const targets={profile:$("person-more"),work:$("side-work"),shared:$("side-shared"),discussion:$("side-discussion")};
-  let panel="",person="",identity="",mediaRefresh=0,expires=0;
+  const targets={profile:$("person-more"),work:$("side-work"),shared:$("side-shared"),discussion:$("side-discussion"),knowledge:$("side-knowledge")};
+  let panel="",person="",identity="",mediaRefresh=0,expires=0,onUndock;
+  function undock(){
+    const done=onUndock;
+    onUndock=null;
+    done?.();
+  }
   const current=()=>!!session()&&!document.hidden&&Date.now()<session().expires_at*1000;
   const inside=()=>current()&&identity===thread()&&modal.open;
+  const standing=$("profile-standing");
+  let pendingReview;
+  function clearStanding(){
+    pendingReview?.abort();pendingReview=null;
+    standing.hidden=true;standing.replaceChildren();
+  }
+  async function loadStanding(actor){
+    clearStanding();
+    if(!actor||!inside()||session().standing!==true)return;
+    const cycle=pendingReview=new AbortController();
+    const valid=()=>pendingReview===cycle&&inside()&&session().standing===true&&panel==="profile"&&person===actor;
+    standing.hidden=false;
+    const title=node("h3","","Reviews and credit");
+    standing.replaceChildren(title,node("small","","Checking…"));
+    try{
+      const data=await api("member-standing",null,query({member:actor}),false,cycle.signal);
+      if(!valid())return;
+      if(data.member!==actor)throw Error();
+      standing.replaceChildren(title,standingReport(data,name,assignment?.(actor)?.key,
+        key=>{if(valid())setPanel("work",key);}));
+    }catch{
+      if(valid())standing.replaceChildren(title,button("Retry reviews",()=>loadStanding(actor)));
+    }
+  }
   const service={api,name,openChat,changed};
   const work=browser({...service,root:targets.work,current:()=>inside()&&panel==="work"});
   const all=browser({...service,root:$("directory-work"),current:()=>current()&&directory.open&&!directory.hidden});
@@ -458,9 +588,10 @@ export function conversationTools({api,name,thread,session,openChat,changed,post
   const gallery=threadFiles({root:targets.shared,api,name,jump:id=>openChat({id,thread:identity})});
   const discussion=discussionPanel({pane:targets.discussion,api,name,thread,ready,busy,version,changed,posted,renderPost,focusMessage,
     seen,validate,decorate:decoratePosts,removed:gallery.removed,current:()=>inside()&&panel==="discussion",show:()=>setPanel("discussion")});
+  const {syncSize,restoreDock}=sizeChat({resize});
   // On a narrow screen a sheet temporarily takes the log's place. A poll may
   // replace the article in the meantime, so retain its message ID and offset.
-  let anchor=null;
+  let anchor=null,workOrigin=null;
   function reposition(fn){
     const log=$("messages");
     if(log.clientHeight)anchor=rememberPosition(log);
@@ -469,54 +600,63 @@ export function conversationTools({api,name,thread,session,openChat,changed,post
     anchor();
     anchor=null;
   }
-  function setPanel(next,item="",message=null,member=person){
-    const prior=panel,trigger=prior==="discussion"?discussion.trigger():tabs[prior];
+  function setPanel(next,item="",message=null,member=person,back=null){
+    const prior=panel,log=$("messages");
+    let trigger=prior==="discussion"?discussion.trigger():tabs[prior];
+    if(!next&&prior==="work"&&workOrigin){
+      trigger=Array.from(log.querySelectorAll("[data-work-trigger]")).find(b=>b.dataset.workTrigger===workOrigin)||trigger;
+    }
     if(next!==panel){
+      if(panel==="knowledge")undock();
       if(panel==="discussion"){
         if(!discussion.canLeave())return;
         discussion.reset();
       }
       work.reset();gallery.reset();
-      if(panel==="profile")clearInspection();
+      if(panel==="profile"){clearInspection();clearStanding();}
     }
+    workOrigin=next==="work"&&log.contains(document.activeElement)?document.activeElement.dataset.workTrigger:null;
     panel=next;
     reposition(()=>{
       modal.dataset.side=panel;
+      syncSize();
       side.hidden=!panel;
       for(const [key,pane] of Object.entries(targets)){
         pane.hidden=key!==panel;
         tabs[key]?.setAttribute("aria-expanded",String(key===panel));
       }
-      text("side-title",({profile:identity.startsWith("group:")?"Group details":identity.startsWith("pair:")?"Participants":"Profile",
-        work:"Work",shared:"Shared",discussion:"Thread"})[panel]||"");
+      text("side-title",({profile:identity.startsWith("group:")?"Channel details":identity.startsWith("pair:")?"Participants":"Profile",
+        work:"Work",shared:"Shared",discussion:"Thread",knowledge:"Knowledge"})[panel]||"");
     });
-    if(panel==="work")work.show(member,item,message);
+    if(panel==="profile")loadStanding(person);
+    if(panel==="work")work.show(member,item,message,back);
     if(panel==="shared"){gallery.open(identity);mediaRefresh=Date.now();}
     if(!panel&&prior)(trigger||$("draft")).focus({preventScroll:true});
   }
   const expand=$("expand-chat");
   function maximize(active){
     reposition(()=>{
+      if(!active)restoreDock();
       modal.classList.toggle("maximized",active);
-      expand.setAttribute("aria-pressed",String(active));
-      expand.title=expand.ariaLabel=active?"Restore chat":"Maximize chat";
+      syncSize();
     });
   }
-  expand.onclick=()=>maximize(!modal.classList.contains("maximized"));
+  expand.onclick=()=>maximize(expand.getAttribute("aria-pressed")!=="true");
   $("side-close").onclick=()=>setPanel("");
   for(const [key,trigger] of Object.entries(tabs))trigger.onclick=()=>{
     if(!modal.classList.contains("view-only"))setPanel(panel===key?"":key);
   };
   $("profile-work").onclick=()=>setPanel("work",assignment?.(person)?.key||"");
   function reset(keepSize=false){
+    undock();
     work.reset();gallery.reset();discussion.reset();
-    if(panel==="profile")clearInspection();
+    if(panel==="profile"){clearInspection();clearStanding();}
     panel=identity=person=modal.dataset.side="";
     side.hidden=$("profile-work").hidden=true;
     for(const target of Object.values(targets))target.hidden=true;
     for(const trigger of Object.values(tabs))trigger.setAttribute("aria-expanded","false");
-    if(!keepSize)maximize(false);
-    anchor=null;
+    if(!keepSize)maximize(false);else syncSize();
+    anchor=workOrigin=null;
   }
   function begin(){
     identity=thread()||"";
@@ -534,6 +674,7 @@ export function conversationTools({api,name,thread,session,openChat,changed,post
       const row=rows.get(article.dataset.message);
       if(!row||row.held||row.simulated||article.querySelector(".link-to-task"))continue;
       const b=button(null,()=>setPanel("work","",{thread:identity,id:row.id}),"link-to-task");
+      b.dataset.workTrigger=String(row.id);
       b.title=b.ariaLabel="Link message "+row.id+" to a task";
       const ns="http://www.w3.org/2000/svg",svg=document.createElementNS(ns,"svg");
       for(const [key,value] of Object.entries({width:"15",height:"15",viewBox:"0 0 24 24","aria-hidden":"true"}))
@@ -543,6 +684,7 @@ export function conversationTools({api,name,thread,session,openChat,changed,post
       svg.append(path);b.append(svg);article.querySelector(".message-head")?.append(b);
       for(const ref of row.tasks||[]){
         const chip=button(ref.title,()=>setPanel("work",ref.key),"linked-task");
+        chip.dataset.workTrigger=row.id+":"+ref.key;
         chip.title="Open task · "+ref.title;
         article.append(chip);
       }
@@ -554,14 +696,45 @@ export function conversationTools({api,name,thread,session,openChat,changed,post
     if(panel==="shared"&&Date.now()-mediaRefresh>12000){mediaRefresh=Date.now();gallery.refresh();}
   }
   function hide(){
-    clearTimeout(expires);board.reset();
+    clearStanding();
+    clearTimeout(expires);board.reset();opening=null;
     directory.open=false;directory.hidden=true;all.reset();
     if(panel==="discussion")discussion.suspend();
     if(panel==="shared"||panel==="work")setPanel("");
   }
-  directory.ontoggle=()=>directory.open&&!directory.hidden?all.show():all.reset();
+  let opening;
+  directory.ontoggle=()=>{
+    const target=opening;opening=null;
+    if(directory.open&&!directory.hidden)all.show("",target?.item,null,target?.back);
+    else all.reset();
+  };
+  function openTask(item,back){
+    if(!current()||!item||typeof back!=="function"||busy()||discussion.busy()||discussion.hasDraft())return false;
+    if(modal.open){
+      if(modal.classList.contains("view-only"))return false;
+      if(thread()){
+        if(!inside()||work.linking())return false;
+        setPanel("work",item,null,person,back);
+      }else{
+        if($("rail-start").hidden||board.linking())return false;
+        board.show("",item,null,back);
+      }
+    }else{
+      if(directory.hidden||all.linking())return false;
+      if(directory.open&&!opening)all.show("",item,null,back);
+      else{opening={item,back};directory.open=true;}
+    }
+    return true;
+  }
   return {
-    reset,begin,decoratePosts,updateSide,hide,hasDraft:discussion.hasDraft,busy:discussion.busy,
+    dockKnowledge(onClose){
+      if(!inside()||panel==="discussion"||work.linking()||modal.classList.contains("view-only"))return false;
+      setPanel("knowledge");
+      onUndock=onClose;
+      return true;
+    },
+    closeKnowledge(){if(panel==="knowledge")setPanel("");},
+    reset,begin,decoratePosts,updateSide,hide,openTask,hasDraft:discussion.hasDraft,busy:discussion.busy,
     tasks(item=""){setPanel("work",item,null,item?person:"");},
     board(restart){
       if(restart||!$("rail-board").hasChildNodes())board.show();
@@ -583,10 +756,14 @@ export function conversationTools({api,name,thread,session,openChat,changed,post
     },
     update(visible){
       if(!current())return hide();
+      if(panel==="profile"&&person){
+        if(session().standing!==true)clearStanding();
+        else if(!pendingReview&&inside())loadStanding(person);
+      }
       clearTimeout(expires);
       expires=setTimeout(hide,Math.min(2147483647,session().expires_at*1000-Date.now()));
       directory.hidden=!visible;
-      if(!visible){directory.open=false;all.reset();}
+      if(!visible){opening=null;directory.open=false;all.reset();}
       else if(directory.open)all.refresh();
     }
   };

@@ -47,6 +47,8 @@ def _answer(fleet, name, row, area, args, host, *, links=None):
         if (not link or link["state"] != "placed"
                 or db.execute("SELECT paused FROM person").fetchone()[0]):
             return "idle"
+        if row is not None:
+            transport, agent.path._sponsored = team._sponsored(db, host, row, transport)
     if row is not None:
         # Same read-only first-placement check as a scheduled turn. An old
         # operator grant does not follow a new application by the same key.
@@ -55,9 +57,17 @@ def _answer(fleet, name, row, area, args, host, *, links=None):
         from . import agent_host
         agent_host.serve(fleet, host)
     if mail:
-        pushed = links.take_mail(name, agent) if links and area in ("chat", "all") else None
+        pushed = None
+        if links and area in ("chat", "all"):
+            pushed = links.take_mail(name, agent)
+            if row is not None:
+                # A connection lock can outlive a placement, even on poll fallback.
+                with agent.store() as db:
+                    if not agent.path._sponsored(db):
+                        return "check slot"
         result = agent_arrival_mail.idle(agent, transport, mail_tools=tools, resources=resources,
-                                         distinguish_wait=True, pushed=pushed)
+                                         distinguish_wait=True, pushed=pushed,
+                                         mail_policy=None if row is not None else getattr(args, "mail_policy", None))
         # Only a receipt-only wait has left this wake's decision available.
         if result not in ("idle", "inactive", "confirmed_wait"):
             return result
@@ -81,7 +91,8 @@ def _answer(fleet, name, row, area, args, host, *, links=None):
 
 class Inbox:
     """Coalesce hints per local slot, including ones received during a previous answer."""
-    def __init__(self):
+    def __init__(self, *, mail_policy=None):
+        self.mail_policy = mail_policy
         self.lock = threading.Lock()
         self.event = threading.Event()
         self.pending = {}
@@ -133,6 +144,7 @@ class Inbox:
 
     def respond(self, argv, changes):
         args, slots, plan, host = agent_worker.configuration(argv)
+        args.mail_policy = self.mail_policy
         with agent_cloud.deployment() as fleet:
             if plan:
                 for name in slots:
@@ -166,9 +178,9 @@ class Inbox:
                 return list(pool.map(advance, order))
 
 
-def serve(argv, interval, stop):
+def serve(argv, interval, stop, *, mail_policy=None):
     """Keep the timed poll independent of push traffic, even when a socket is unavailable."""
-    inbox = Inbox()
+    inbox = Inbox(mail_policy=mail_policy)
     due = 0
     try:
         args, _, _, host = agent_worker.configuration(argv)
@@ -181,7 +193,7 @@ def serve(argv, interval, stop):
     with agent_stream.Connections(inbox.wake, **options) as inbox.links:
         while not stop.is_set():
             if time.monotonic() >= due:
-                if agent_worker.main(argv, online=inbox) == 2:
+                if agent_worker.main(argv, online=inbox, mail_policy=mail_policy) == 2:
                     return 2
                 due = time.monotonic() + interval
             else:

@@ -19,6 +19,8 @@ def install(db):
         circle TEXT NOT NULL, details TEXT NOT NULL, state TEXT NOT NULL,
         reason TEXT NOT NULL DEFAULT '', changed INTEGER NOT NULL DEFAULT 0)""")
     db.execute("CREATE INDEX IF NOT EXISTS org_peer_goal ON org_peer_entries(goal,id)")
+    db.execute("""CREATE INDEX IF NOT EXISTS org_peer_references ON org_peer_entries(goal,kind,target)
+                  WHERE kind='contribution' OR kind='evidence'""")
     db.execute("""CREATE TABLE IF NOT EXISTS org_peer_artifacts(
         entry INTEGER PRIMARY KEY REFERENCES org_peer_entries(id), artifact TEXT NOT NULL)""")
     db.execute("""CREATE TABLE IF NOT EXISTS org_peer_claims(
@@ -58,17 +60,45 @@ def _current(db, actor, now):
 
 class Board:
     """Per-transaction scoped index. Tool bodies stay off all list/read paths."""
-    def __init__(self, scope):
+    def __init__(self, scope, *, opportunities=None, references=False, reference=None):
         self.scope = scope
         self.records, self.details, self.circles, self.claims = {}, {}, {}, {}
         self.feedback, self._validations = {}, {}
         self._stale_authors = set()
         if not access.installed(scope.db):
             return
+        # Work summaries need whole branches, including superseded versions.
+        # Reference search needs only active public versions, their original
+        # parents and all evidence, including negative or withdrawn checks.
+        params = dict(goal=scope.goal)
+        branch = ""
+        if opportunities is not None:
+            if not scope.owner or references:
+                raise ValueError("Only owner summaries can select task branches.")
+            params["roots"] = store.compact(opportunities)
+            branch = """AND e.id IN (
+                WITH roots(id) AS (SELECT value FROM json_each(:roots)), outputs(id) AS (
+                    SELECT id FROM org_peer_entries WHERE goal=:goal AND kind='contribution'
+                    AND target IN (SELECT id FROM roots))
+                SELECT id FROM roots UNION ALL SELECT id FROM outputs UNION ALL
+                SELECT id FROM org_peer_entries WHERE goal=:goal AND kind='evidence'
+                AND target IN (SELECT id FROM outputs))"""
+        elif references:
+            restrict = ""
+            if reference is not None:
+                params["reference"] = _id(reference)
+                restrict = "AND id=:reference"
+            branch = f"""AND e.id IN (
+                WITH outputs(id,parent) AS (
+                    SELECT id,target FROM org_peer_entries WHERE goal=:goal AND kind='contribution'
+                    AND audience='studio' AND state='active' {restrict})
+                SELECT parent FROM outputs UNION ALL SELECT id FROM outputs UNION ALL
+                SELECT id FROM org_peer_entries WHERE goal=:goal AND kind='evidence'
+                AND target IN (SELECT id FROM outputs))"""
         hidden = []
-        for row in scope.db.execute("""SELECT e.*, c.actor claimant,c.grant claim_grant,c.lease,c.until
+        for row in scope.db.execute(f"""SELECT e.*, c.actor claimant,c.grant claim_grant,c.lease,c.until
                 FROM org_peer_entries e LEFT JOIN org_peer_claims c ON c.entry=e.id
-                WHERE e.goal=? ORDER BY e.id""", (scope.goal,)):
+                WHERE e.goal=:goal {branch} ORDER BY e.id""", params):
             item, author = row["id"], row["actor"]
             circle = json.loads(row["circle"])
             kind, target, state = row["kind"], row["target"], row["state"]
@@ -120,7 +150,8 @@ class Board:
         for item in hidden:
             self.feedback.pop(self.records[item]["target"],None)
             del self.records[item], self.circles[item], self.details[item]
-        org_peer_tasks.attach(self)
+        if not references:
+            org_peer_tasks.attach(self, opportunities=opportunities)
 
     def people(self, records):
         """Identify only the currently offered recipients, once per page."""
@@ -129,7 +160,7 @@ class Board:
         return {key:dict(name=self.scope.seat(key).name, role=self.scope._members[key]["role"])
                 for key in sorted(ids)}
 
-    def _signals(self, record):
+    def _validators(self, record):
         # The newest validation and any later use belong to one particular
         # contributor version. A contrary result is durable, including after
         # departure. Withdrawing contrary evidence cannot manufacture a win.
@@ -148,6 +179,10 @@ class Board:
             elif (e["state"]=="active" and result=="used"
                   and self.details[key]["validation"]==checks.get(user)):
                 uses.add(user)
+        return checks, uses, objections
+
+    def _signals(self, record):
+        checks, uses, objections = self._validators(record)
         # Number of distinct other operators, never the number of messages.
         def groups(users):
             return {self.scope.seat(u).operator for u in users
@@ -168,19 +203,21 @@ class Board:
         elif checks:
             record["reason"] = "Checked. No fresh use reported yet."
 
-    def page(self, before=0, limit=16, *, _all=False):
+    def page(self, before=0, limit=16, *, _all=False, attention=False):
         scope = self.scope
         before = store.integer(before,0,2**63-1,"page")
         limit = len(self.records) if _all else store.integer(limit,1,32,"page size")
         records = list(reversed(self.records.values()))
-        eligible = [r for r in records if not before or r["id"]<before]
+        flagged = {r["id"] for r in records if (r["state"]=="held" and r["kind"]!="evidence")
+                   or r.get("contested", False)}
+        eligible = [r for r in records if (not before or r["id"]<before)
+                    and (not attention or r["id"] in flagged)]
         page = eligible[:limit]
         counts = dict(open=sum(r["state"]=="open" for r in records),
                       active=sum(r["state"]=="claimed" for r in records),
                       checked=sum(r.get("local_checks",0)>0 for r in records),
                       uses=sum(r.get("local_uses",0) for r in records),
-                      attention=sum(r["state"]=="held" and r["kind"]!="evidence"
-                                    or r.get("contested",False) for r in records))
+                      attention=len(flagged))
         data = dict(goal=scope.goal,actor=scope.actor,now=scope.now,enabled=scope.enabled,
                     records=page,counts=counts,before=page[-1]["id"] if len(eligible)>limit else 0)
         if not scope.owner:
@@ -385,9 +422,9 @@ def summary(db, actor, now, *, limit=12):
         return None
 
 
-def owner(db, now, *, before=0, limit=16):
+def owner(db, now, *, before=0, limit=16, attention=False):
     if access.active(db):
-        return Board(access.Scope(db,int(now),"owner",owner=True)).page(before,limit)
+        return Board(access.Scope(db,int(now),"owner",owner=True)).page(before,limit,attention=attention)
 
 
 def _receipt(db, principal, operation, checksum):

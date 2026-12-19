@@ -67,6 +67,7 @@ class HumanChat(TestCase):
             self.assertEqual((question["member_id"], question["reply_to"]), (self.actor, root))
             self.assertEqual((answer["member_id"], answer["reply_to"], answer["answers"]),
                              (self.t.member, event, [event]))
+            self.assertEqual(org_chat.inbox(db, self.p.now)["unread"], 0)
             self.assertFalse(db.execute("SELECT 1 FROM org_members WHERE id=?", (self.actor,)).fetchone())
             self.assertFalse(db.execute("SELECT 1 FROM org_turns").fetchone())
             self.assertFalse(org_replies.pending(db, self.p.now))
@@ -81,6 +82,12 @@ class HumanChat(TestCase):
             self.assertIn("includes human participants", prompt)
             self.assertNotIn("Sam Miller", prompt)
             self.assertNotIn("example.org", prompt)
+        with self.p.db() as db:
+            alert, = org_chat.inbox(db, self.p.now)["latest"]
+            self.assertEqual((alert["thread"], alert["sender"], alert["kind"], alert["count"]),
+                             (self.thread, self.t.member, "reply", 1))
+            org_chat.seen(db, dict(thread=self.thread, through=alert["id"]))
+            self.assertEqual(org_chat.inbox(db, self.p.now)["unread"], 0)
 
     def test_human_request_needs_independent_workers_private_route(self):
         self.t.private_model(private=False)

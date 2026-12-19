@@ -152,19 +152,12 @@ def _tasks(db, now, rooms, members, before):
     if not org_shared_work.access(db)["enabled"]:
         return [],None
     view = org_worklog.View(db,now,"owner")
-    if not view.board:
-        return [],None
+    _,summaries = view.summaries(before,_TASK_PAGE,public_members=members)
     cards = []
-    for entry in view.board.records.values():
-        if (entry["kind"]!="opportunity" or entry["audience"]!="studio" or view.board.circles[entry["id"]]
-                or entry["actor"] not in members):
-            continue
-        card = view._peer(entry)
-        if not card or card["closed"]:
-            continue
+    for key,card in summaries.items():
         # Updates share a one-second clock. The numeric task ID breaks ties
         # even if the previous page's last task has since been closed.
-        order = card["updated"],entry["id"]
+        order = card["updated"],key
         if before is None or order<before:
             cards.append((order,card))
     cards.sort(key=lambda row:row[0],reverse=True)

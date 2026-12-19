@@ -402,7 +402,8 @@ async def relay(socket,live,bot,actor,floor,record,*,confirmed=None,name=None,ca
                                 or re.search(r"\d,$",part["text"]) and event.delta[0].isdigit()))):
                     if len(lines)>=12:
                         submit(force=True)
-                    part={"id":event.event_id,"role":role,"text":"","from":event.start_ms,"to":event.end_ms}
+                    part=cloud_live_chat.Segment({"id":event.event_id,"role":role,"text":"",
+                                                  "from":event.start_ms,"to":event.end_ms})
                     lines.append(part)
                 elif role=="user" and boundary:
                     # Two Live deltas can share a timestamp. Retain the real offset,
@@ -410,6 +411,7 @@ async def relay(socket,live,bot,actor,floor,record,*,confirmed=None,name=None,ca
                     boundary(part["id"],len(part["text"].lstrip()),event.start_ms)
                 part["text"]+=event.delta
                 part["to"]=max(part["to"],event.end_ms)
+                part.observed(bot,actor)
                 if _SENTENCE_END.search(part["text"]):
                     sentence.set()
             elif event.type=="response.event" and event.event.get("type")=="response.output_item.done":

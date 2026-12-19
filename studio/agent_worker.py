@@ -32,6 +32,8 @@ def _advance(fleet, slot, args, answer=None):
         options = dict(steps=args.steps, decide=args.decide)
         if (args.mail or args.mail_tools) and slot not in args.pending:
             options["mail"] = True
+            if getattr(args, "mail_policy", None) is not None:
+                options["mail_policy"] = args.mail_policy
             if args.mail_tools:
                 options["mail_tools"] = True
         if args.participate and slot not in args.pending:
@@ -130,9 +132,10 @@ def configuration(argv):
     return args, slots, plan, host
 
 
-def main(argv=None, *, online=None):
+def main(argv=None, *, online=None, mail_policy=None):
     try:
         args, slots, plan, host = configuration(argv)
+        args.mail_policy = mail_policy
         if host:
             from . import agent_hiring, agent_host
         if plan:

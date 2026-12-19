@@ -3,7 +3,7 @@ from functools import lru_cache
 from itertools import islice
 
 from . import org_chat, org_chat_cleanup, org_continuity, org_dialogue, org_group_sources
-from . import org_peer_access, org_peer_dialogue as dialogue, org_primary, org_review_links
+from . import org_peer_access, org_peer_dialogue as dialogue, org_people, org_primary, org_review_links
 from . import org_store as store, org_task_threads
 from .agent_store import digest, encode
 
@@ -183,6 +183,7 @@ def _items(db, now, params, names, terms, *, owner_dm=None):
         # A history lookup requires participation even for Aster. It checks
         # current group stay, isolation, inference, evidence and corrections.
         visible = org_task_threads._messages(db, now, actor, ids, history=owner_dm)
+        names.update(org_people.names(db, {m["member_id"] for m in visible.values()} - names.keys()))
         for question in _corrected_exchanges(db, now, params, visible):
             del visible[question]
         # The owner may have corrected the member's answer directly. Include
@@ -474,8 +475,12 @@ def page(db, now, actor, query, *, before=0, exclude=0, direct_only=False, limit
     person = store.clean(person, 100, "person", optional=True)
     group = store.clean(group, 72, "group", optional=True)
     names = _names(db)
-    target = _resolve(person, names) if person else ""
     room = _room(db, actor, group) if group else ""
+    if person and room:
+        # Participant names are meaningful within this channel, never as
+        # selectable peers for DMs or evidence of membership elsewhere.
+        names.update({p["id"]:p["name"] for p in org_people.people(db,int(room))})
+    target = _resolve(person, names) if person else ""
     if (person and not target or group and not room or direct_only and (group or target not in ("", "owner"))):
         return dict(items=[], before=0)
     direct = "dm:" + actor

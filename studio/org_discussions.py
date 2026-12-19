@@ -14,6 +14,18 @@ def indexed(db, thread=None):
 
 def upgrade(db):
     """Backfill once, in message order, under the same transaction as the next write."""
+    # Both desktop open and the hosted workspace's first write pass here.
+    # SQLite adds the rowid (event id) to each index, including for reverse
+    # scans. Match the narrow candidates in cloud_view._SHARED_EVENT. The
+    # overview still checks chat links and private sources on each candidate.
+    shared = """kind IN ('progress','waiting','blocked','work','interruption')
+        AND peer_id IS NULL AND reply_to IS NULL AND attention=0"""
+    db.execute(f"CREATE INDEX IF NOT EXISTS org_activity_member ON org_events(member_id) WHERE {shared}")
+    db.execute(f"CREATE INDEX IF NOT EXISTS org_activity_feed ON org_events(peer_id) WHERE {shared}")
+    # Older DM pages check for failed deliveries. Task links can run from
+    # an answer to its question (the primary key) or in the other direction.
+    db.execute("CREATE INDEX IF NOT EXISTS org_chat_returned ON org_events(member_id) WHERE kind='returned'")
+    db.execute("CREATE INDEX IF NOT EXISTS org_chat_question ON org_chat_answers(message)")
     if db.execute("SELECT 1 FROM sqlite_master WHERE name='org_discussion_rooms'").fetchone():
         dirty = db.execute("SELECT thread FROM org_discussion_rooms WHERE dirty=1").fetchall()
         for thread, in dirty:

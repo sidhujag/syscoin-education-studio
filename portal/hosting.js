@@ -2,7 +2,7 @@ import { $, node, text } from "./ui.js";
 import { peerCompute } from "./peer-compute.js";
 
 const states={
-  off:"No paired Meet host is selected.",
+  off:"No Meet host selected.",
   changed:"The server or calendar connection changed. Disconnect Meet and review it again.",
   waiting:"Waiting for the worker to verify the host.",
   connecting:"Checking the participant service and private audio connection.",
@@ -25,6 +25,7 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings,coordinator}
   let team=null, secret=null, forget;
   const assembling=()=>["enrolling","planning","review"].includes(team?.state);
   const independent=()=>team?.independent===true||settings()?.independent===true;
+  const pauseState=()=>independent()?"shared work is paused":"hosted work is stopped";
   const founder=()=>team?.independent===true&&team.founder_pending===true;
   const founderFields=()=>founder()?{founder:true,founder_revision:team.founder_revision}:{};
   const manualPending=()=>founder()&&team.founder_manual_expires>0;
@@ -213,6 +214,7 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings,coordinator}
   const goal=$("shared-goal"), save=$("shared-save"), pause=$("shared-pause");
   let latest=null, edited=null, checking=null, suspended=null;
   function overview(data){
+    text("meet-pause",pauseState());
     if(data&&(!latest||data.revision>=latest.revision)){
       if(latest&&!checking&&(data.revision!==latest.revision||data.enabled!==latest.enabled||data.goal!==latest.goal))
         text("shared-notice","");
@@ -419,7 +421,7 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings,coordinator}
       text("host-summary",label+(states[host.state]||"Refresh to check Meet.")+when+
            (!host.reader?" Configure read-only Calendar access before connecting.":
             !host.options.length?" Add a paired server in Resources.":""));
-      pick.replaceChildren(new Option("Choose a prepared server",""),
+      pick.replaceChildren(new Option("Choose a Meet host",""),
                            ...host.options.map(option=>new Option(option.label,option.slot)));
       const unchanged=host.options.find(item=>item.slot===last?.slot&&item.proof===last.proof);
       pick.value=host.slot||unchanged?.slot||"";
@@ -558,7 +560,7 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings,coordinator}
     }
     const choice=selected();
     if(!choice?.proof||!fresh())return;
-    if(confirm("Connect Meet on "+choice.label+"? Invited members will request admission automatically, even with hosted work stopped. This uses paid GPT Live audio, lets admitted members inspect shared presentations via OpenAI and saves transcripts. Confirm you have permission from the participants."))
+    if(confirm("Connect Meet on "+choice.label+"? Invited agents will request admission automatically, even when "+pauseState()+". This uses paid GPT Live audio, lets admitted agents inspect shared presentations via OpenAI and saves transcripts. Confirm you have permission from the participants."))
       request("set-meet-host",{action:"auto",revision:host.revision,slot:choice.slot,proof:choice.proof});
   };
   prepare.onclick=()=>{

@@ -9,6 +9,14 @@ import time
 from . import org_chat, org_directory, org_readers, org_roster, org_store as store
 
 
+class ThreadUnavailable(store.Conflict):
+    message = ("Start a new channel post to reach the tagged agents. "
+               "This thread is unavailable to one or more of them.")
+
+    def __init__(self):
+        super().__init__(self.message)
+
+
 def _installed(db):
     return db.execute("SELECT 1 FROM sqlite_master WHERE name='org_chat_routes'").fetchone()
 
@@ -149,10 +157,29 @@ def informational(body):
         r"no (?:hace falta|se requiere) (?:responder|respuesta))\b",body,re.I))
 
 
+def visible_branches(db, now, branches):
+    """Batch ancestry checks for the same channel and membership boundary."""
+    if not branches:
+        return {}
+    from . import org_people_view as view
+    names = view._names(view._members(db))
+    visible = {}
+    for (room, after), parents in branches.items():
+        channel = view._Room(db, now, dict(id=room, joined_after=after), names)
+        visible[room,after] = channel.discussion.visible(parents)
+    return visible
+
+
+def visible_parent(db, now, room, parent, joined_after):
+    """A retained discussion can outlive its author, but not its source or audience."""
+    scope = (room, joined_after)
+    return parent in visible_branches(db, now, {scope:[parent]})[scope]
+
+
 def group_post(db, now, group, sender, event, body, reply, *, question=None, opening=False, recover=False,
-               explicit_only=False):
+               explicit_only=False, directory_text=None):
     """Only tag current members. An open question has one designated responder."""
-    people=list(db.execute("""SELECT m.id,m.name,m.rank,r.member_id IS NOT NULL AS reader
+    people=list(db.execute("""SELECT m.id,m.name,m.rank,c.joined_after,r.member_id IS NOT NULL AS reader
         FROM org_chat_members c JOIN org_members m ON m.id=c.member_id
         LEFT JOIN org_reading r ON r.member_id=m.id WHERE c.group_id=? AND m.active
         ORDER BY m.rank='staff',m.id!=?,m.rowid""",(group["id"],group["creator"])))
@@ -181,6 +208,7 @@ def group_post(db, now, group, sender, event, body, reply, *, question=None, ope
     eligible={p["id"] for p in people if p["id"]!=sender and (not p["reader"] or org_readers._neutral(body))}
     if sender!="owner" and informational(body):
         return []
+    tagged = bool(targets)
     # An owner sharing a channel preview may be addressing only the people
     # in the room. Never assign that upload to an agent by implication.
     if (not explicit_only and not targets and not (sender!="owner" and org_chat.owner_tag(body))
@@ -190,7 +218,7 @@ def group_post(db, now, group, sender, event, body, reply, *, question=None, ope
         author=db.execute("SELECT member_id FROM org_events WHERE id=?",(reply,)).fetchone()
         names={p["name"]:p["id"] for p in people if p["id"] in eligible}
         requested=[author[0]] if author else []
-        for match in org_directory.lookup(db,body):
+        for match in org_directory.lookup(db,body if directory_text is None else directory_text):
             requested.extend(names.get(m["name"]) for m in (match,*match["management_chain"]))
         target=next((m for m in [*requested,*names.values()] if m in eligible),None)
         if target:
@@ -198,6 +226,14 @@ def group_post(db, now, group, sender, event, body, reply, *, question=None, ope
     if sender=="owner" and targets-eligible:
         raise ValueError("This member cannot respond to that request.")
     assigned=sorted(targets & eligible)
+    if assigned and reply:
+        # A thread must be visible even to the most recent recipient. A
+        # passive reply is still a valid post when there is no eligible wake.
+        after = max(p["joined_after"] for p in people if p["id"] in targets and p["id"] in eligible)
+        if not visible_parent(db,now,group["id"],reply,after):
+            if tagged:
+                raise ThreadUnavailable()
+            return []
     for member in assigned:
         _save(db,event,member,group["id"],question)
         from . import org_lineage
@@ -339,7 +375,9 @@ def pending(db,now,*,owner_only=False,actor=None,include_waiting=False,group_sta
                     AND delegate.active AND h.created_at>:since) END AS waiting_until,
                 e.member_id='owner' OR EXISTS(SELECT 1 FROM org_events q
                     WHERE q.id=r.question AND q.member_id='owner') AS priority,
-                m.id IN (SELECT member_id FROM org_reading) AS reader,e.body
+                m.id IN (SELECT member_id FROM org_reading) AS reader,e.body,
+                CASE WHEN r.room IS NOT NULL AND r.answer IS NULL THEN e.reply_to END AS parent_post,
+                c.joined_after
         FROM org_chat_routes r JOIN org_events e ON e.id=r.event
         JOIN org_members m ON m.id=CASE WHEN r.answer IS NULL THEN r.member ELSE e.member_id END
         LEFT JOIN org_chat_members c ON c.group_id=r.room AND c.member_id=m.id
@@ -360,6 +398,14 @@ def pending(db,now,*,owner_only=False,actor=None,include_waiting=False,group_sta
         rows=[r for r in rows if r["waiting_until"] is None]
     if not rows:
         return []
+    branches = {}
+    for row in rows:
+        if row["parent_post"]:
+            branches.setdefault((row["room"],row["joined_after"]),set()).add(row["parent_post"])
+    if branches:
+        visible = visible_branches(db,now,branches)
+        rows = [r for r in rows if not r["parent_post"] or
+                r["parent_post"] in visible[r["room"],r["joined_after"]]]
     ids=[k for r in rows for k in (r["event"],r["answer"],r["question"]) if k]
     held=org_chat._held(db,now,ids)
     from . import org_lineage, org_people_chat

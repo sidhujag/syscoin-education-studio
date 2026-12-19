@@ -85,9 +85,9 @@ def _current(db, now, event, *related):
     return True
 
 
-def _group(db, actor, event, answer=None):
+def _group(db, now, actor, event, answer=None):
     """Access starts at this stay in the room, even on receipt replay."""
-    return db.execute("""SELECT g.id,g.revision,e.reply_to FROM org_chat_routes r
+    group = db.execute("""SELECT g.id,g.revision,c.joined_after,e.reply_to FROM org_chat_routes r
         JOIN org_chat_groups g ON g.id=r.room
         JOIN org_chat_members c ON c.group_id=g.id AND c.member_id=r.member
         JOIN org_events e ON e.id=r.event AND e.kind='group'
@@ -95,6 +95,12 @@ def _group(db, actor, event, answer=None):
         WHERE r.event=? AND r.member=? AND r.answer IS ? AND c.joined_after<r.event
         AND e.work_id IS NULL AND e.id NOT IN (SELECT id FROM org_simulated_events)""",
         (event, actor, answer)).fetchone()
+    # Pending questions check their branches together in org_replies.pending.
+    # Receipt replays need the same check after the question has been answered.
+    if answer and group and group["reply_to"] and not org_replies.visible_parent(
+            db, now, group["id"], group["reply_to"], group["joined_after"]):
+        return None
+    return group
 
 
 def _question(db, now, who, applicant, ctl, event, data, *, media=None):
@@ -223,8 +229,8 @@ def _incoming(db, now, who, applicant, ctl, event=None, *, groups_after=None, me
         key = route["event"]
         if not route["room"] or route["answer"] or route["asked_at"] > now or (event and key != event):
             continue
-        group = _group(db, actor, key)
-        if not group or not _current(db, now, key, group["reply_to"]):
+        group = _group(db, now, actor, key)
+        if not group or not _current(db, now, key):
             continue
         try:
             body = _text(route["body"], 1200)
@@ -322,7 +328,7 @@ def handle(db, now, applicant, action, data, *, intent=None, vector=None, media=
                 WHERE m.applicant=? AND m.operation=? AND m.checksum=? AND e.member_id=? AND e.id>?""",
                 (applicant["id"], "reply:"+str(event), checksum, actor, event)).fetchone()
             if (not ack or not _current(db, now, event, ack[0])
-                    or ack[1]=="group" and not _group(db, actor, event, ack[0])):
+                    or ack[1]=="group" and not _group(db, now, actor, event, ack[0])):
                 return {"event": 0}
             return {"event":ack[0]}
         if set(data) == {"receipt", "checksum"}:
@@ -392,7 +398,7 @@ def handle(db, now, applicant, action, data, *, intent=None, vector=None, media=
         sent = prior["event"]
         group = db.execute("SELECT 1 FROM org_events WHERE id=? AND kind='group'", (sent,)).fetchone()
         if (prior["checksum"] != checksum or not _current(db, now, event or sent, sent)
-                or group and not _group(db, actor, event, sent)):
+                or group and not _group(db, now, actor, event, sent)):
             raise store.Conflict("The original message changed or is unavailable.")
     else:
         if not ctl["enabled"] or busy:

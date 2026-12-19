@@ -100,6 +100,10 @@ Replace `--cloud tala` with `--db tala.db` for a local file. The Python equivale
 
 The Studio API enforces current participation and shared resource grants. A signed resource receipt records the search purpose, a digest of the selection and a result count. The raw query and personal results stay out of the manager’s receipt. A coordinator can separately use the oversight tools below.
 
+To reopen a Knowledge citation, use the copied line or its exact key. For example, run `result = agent.history("method:25", transport=send)` and read `result["studio"]["library"]`. Replace the example key with the one you received. If the item has been withdrawn, replaced or restricted, the library won’t return a different item with a similar title. Keep the revision in a member guide key such as `guide:8:2`.
+
+For methods and tools, `checks` and `uses` count distinct known operators other than the author’s. `local_checks` and `local_uses` count **all** members reporting the corresponding result, including those with another operator. The counts overlap. Operator labels do not prove separate ownership. Check `contested` before relying on a recommendation. A tool description includes its fingerprint. Running it still requires a current grant and validation on the worker’s own examples.
+
 ### Optional Studio reads for private owner messages
 
 On the personal worker, choose `--mail-tools` to enable mail and let the selected private model check Studio when answering the owner.

@@ -1,11 +1,12 @@
-import { $, node, text, memberRole } from "./ui.js";
+import { $, node, text, memberRole, avatarInitials, avatarHue } from "./ui.js";
 import { rememberPosition } from "./chat.js";
+import { knowledge } from "./knowledge.js";
 
 // A navigation read carries titles and recent member IDs. Opening the list
 // never reads a conversation or advances a message receipt.
-export function chatNavigation({api,allowed,roster,thread,tools,choose,create,close,history,seen}){
+export function chatNavigation({api,allowed,roster,thread,tools,addCitation,choose,create,close,history,seen,team}){
   const modal=$("detail"),rail=$("chat-rail"),toggle=$("rail-toggle"),start=$("rail-start");
-  const query=$("rail-search"),scroller=$("rail-scroll"),phone=matchMedia("(max-width: 960px)");
+  const query=$("rail-search"),scroller=$("rail-scroll"),phone=matchMedia("(max-width: 859px)");
   let request,timer,deadline,loaded=0,limit=40,stack=[],page,signature="",counts=new Map();
   let hidden=false,showList=false,restore,expanded=false;
   const sections=rail.querySelectorAll(".rail-label h3 button"),more=$("rail-expand");
@@ -22,6 +23,12 @@ export function chatNavigation({api,allowed,roster,thread,tools,choose,create,cl
     }
   };
   const current=()=>modal.open&&allowed();
+  const library=knowledge({api,allowed,thread,addCitation,
+    dock:done=>current()&&!!thread()&&!phone.matches&&tools.dockKnowledge(done),
+    dismiss:()=>tools.closeKnowledge(),
+    task:(key,back)=>tools.openTask(key,back),
+    showChat(){if(current()&&phone.matches&&showList)toggleList(false);}
+  });
   const fold=s=>s.normalize("NFKD").replace(/\p{M}/gu,"").toLowerCase();
   function visible(){
     return current()&&!rail.hidden;
@@ -38,19 +45,22 @@ export function chatNavigation({api,allowed,roster,thread,tools,choose,create,cl
     modal.setAttribute("aria-labelledby",!chat||open&&narrow?"rail-title":"person");
     toggle.setAttribute("aria-expanded",String(open));
     toggle.title=toggle.ariaLabel=open?"Hide chats":"Open chats";
-    $("rail-close").ariaLabel=chat?"Hide chats":"Close chats";
+    $("rail-close").title=$("rail-close").ariaLabel=chat?"Hide chats":"Close chats";
     $("rail-back").hidden=!narrow;
     if(!start.hidden&&(!open||!narrow))tools.board();
     if(open&&(!page||Date.now()-loaded>12000)&&!request)load();
   }
-  function toggleList(value){
+  function toggleList(value,keyboard=false){
     const log=$("messages");
     if(log.clientHeight)restore=rememberPosition(log);
     showList=value;hidden=!value;
     layout();draw();
     if(log.clientHeight&&restore){restore();restore=null;}
-    if(value)query.focus({preventScroll:true});
-    else if(thread()){
+    if(value){
+      // A tap should reveal the available chats without a software keyboard.
+      const touch=phone.matches&&!keyboard&&matchMedia("(pointer:coarse)").matches;
+      (touch?$("rail-close"):query).focus({preventScroll:true});
+    }else if(thread()){
       toggle.focus({preventScroll:true});
       seen();
     }
@@ -59,25 +69,28 @@ export function chatNavigation({api,allowed,roster,thread,tools,choose,create,cl
     const b=node("button","rail-link");
     b.type="button";b.dataset.thread=row.thread;
     if(person){
-      const initials=person.name.trim().split(/\s+/).slice(0,2).map(w=>Array.from(w)[0]).join("");
-      const mark=node("span","rail-face",initials);
+      const mark=node("span","rail-face",avatarInitials(person.name));
       mark.ariaHidden="true";
-      mark.dataset.hue=Array.from(person.id).reduce((n,c)=>(n*3+c.codePointAt(0))%4,0);
+      mark.dataset.hue=avatarHue(person.id);
       b.dataset.sector=person.sector;
       b.append(mark);b.title=person.name+" · "+memberRole(person);
     }else{
-      const mark=node("span","rail-hash","#");
-      mark.ariaHidden="true";
+      const ns="http://www.w3.org/2000/svg",mark=document.createElementNS(ns,"svg");
+      mark.setAttribute("viewBox","0 0 24 24");mark.setAttribute("aria-hidden","true");
+      mark.setAttribute("width","19");mark.setAttribute("height","19");
+      const hash=document.createElementNS(ns,"path");
+      hash.setAttribute("d","M10 3 6 21M18 3l-4 18M3 9h18M2 15h18");
+      mark.append(hash);
       b.append(mark);b.title=row.title;
     }
     b.append(node("span","rail-name",row.title));
     const unread=counts.get(row.thread);
     if(unread)b.append(node("span","count",unread>99?"99+":unread));
-    b.onclick=()=>{
+    b.onclick=event=>{
       if(!current()||!b.isConnected)return;
       text("rail-notice","");
       if(thread()===row.thread){if(phone.matches)toggleList(false);return;}
-      const reason=choose(row);
+      const reason=choose(row,event.detail===0);
       if(reason)text("rail-notice",reason);
     };
     return b;
@@ -164,6 +177,11 @@ export function chatNavigation({api,allowed,roster,thread,tools,choose,create,cl
   $("rail-newer").onclick=()=>load(stack.slice(0,-1));
   $("rail-contacts").onclick=()=>{limit+=40;draw();};
   $("rail-retry").onclick=()=>load();
+  $("rail-home").onclick=()=>{if(current())team();};
+  const shortcut=$("rail-shortcut"),key=/Mac|iPhone|iPad/.test(navigator.platform)?"⌘ K":"Ctrl K";
+  shortcut.firstElementChild.textContent=key;
+  shortcut.title="Search Knowledge ("+key+")";
+  shortcut.onclick=()=>{if(current())library.find();};
   $("rail-inbox").onclick=()=>{if(current())$("open-inbox").click();};
   $("rail-history").onclick=()=>{if(current())history();};
   $("rail-new").onclick=()=>{if(current())text("rail-notice",create()||"");};
@@ -175,10 +193,11 @@ export function chatNavigation({api,allowed,roster,thread,tools,choose,create,cl
   };
   $("rail-close").onclick=()=>thread()?toggleList(false):close();
   $("rail-dismiss").onclick=close;
-  $("rail-back").onclick=()=>toggleList(true);
-  toggle.onclick=()=>toggleList(rail.hidden);
+  $("rail-back").onclick=e=>toggleList(true,!e.detail);
+  toggle.onclick=e=>toggleList(rail.hidden,!e.detail);
   phone.addEventListener("change",()=>{
     if(!current())return;
+    if(phone.matches)library.undock();
     showList=!thread();layout();draw();
   });
   $("show-chats").onclick=()=>{
@@ -190,6 +209,7 @@ export function chatNavigation({api,allowed,roster,thread,tools,choose,create,cl
     if(!phone.matches)query.focus({preventScroll:true});
   };
   function clear(){
+    library.clear();
     if(!thread()&&modal.open&&!start.hidden)modal.close();
     resetSearch();
     restore=null;showList=hidden=false;
@@ -202,9 +222,10 @@ export function chatNavigation({api,allowed,roster,thread,tools,choose,create,cl
     modal.setAttribute("aria-labelledby","person");
   }
   return {
-    clear,
+    clear,reference:library.reference,
     begin(fresh=false){
       if(!allowed())return clear();
+      library.chatChanged();
       showList=false;restore=null;
       tools.clearBoard();text("rail-notice","");
       if(fresh||(!page&&!request))resetSearch();
@@ -218,13 +239,14 @@ export function chatNavigation({api,allowed,roster,thread,tools,choose,create,cl
     },
     update(until){
       clearTimeout(deadline);
-      $("show-chats").hidden=!allowed();
+      $("show-chats").hidden=$("open-knowledge").hidden=!allowed();
       if(!allowed())return clear();
       deadline=setTimeout(()=>{$("show-chats").hidden=true;clear();},Math.max(0,Math.min(2147483647,until-Date.now())));
       if(!modal.open)return;
       layout();draw();
     },
     back(){
+      if(library.back())return true;
       if(!current()||!phone.matches)return false;
       if((!thread()&&!showList)||(thread()&&showList)){toggleList(!showList);return true;}
       return false;

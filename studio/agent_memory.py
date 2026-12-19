@@ -549,7 +549,9 @@ def opened(plan, items, check):
     if current not in live:
         return None
     fresh = []
-    seen = set()
+    # One document per signed event. A recent lookup may outrank an older
+    # lesson, but its narrower view cannot replace a valid direct source.
+    sources = {}
     for card in plan.cards:
         origins = card["origins"].get("events", {})
         # An explicit lookup pointer is bound only to the item it saw.
@@ -562,15 +564,17 @@ def opened(plan, items, check):
         if any(k not in visible or stamp(visible[k]) != expected for k, expected in origins.items()):
             continue
         # The worker checks an attachment receipt locally before showing the source.
-        documents = [{name:value for name,value in visible[k].items() if name != "media_check"}
-                     for k in origins if k not in seen]
-        if documents:
-            view = dict(card["view"], sources=documents)
-            card = dict(card, view=view)
-            seen.update(origins)
-        if len(encode(card["view"]).encode()) > 6400:
+        documents = {k:{name:value for name,value in visible[k].items() if name != "media_check"}
+                     for k in origins if k not in sources or (not sources[k][0] and visible[k] is live[k])}
+        view = dict(card["view"])
+        preview = dict(view, sources=list(documents.values())) if documents else view
+        if len(encode(preview).encode()) > 6400:
             continue
-        fresh.append(card)
+        for key, document in documents.items():
+            sources[key] = (visible[key] is live[key], view, document)
+        fresh.append(dict(card, view=view))
+    for _, view, document in sources.values():
+        view.setdefault("sources", []).append(document)
     return Context(plan.revision, plan.scope, plan.profile, tuple(fresh),
                    encode(dict(events={current:stamp(live[current])})), plan.event, plan.recall, check)
 

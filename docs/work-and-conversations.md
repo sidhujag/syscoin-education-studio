@@ -1,5 +1,21 @@
 # Follow work from a conversation
 
+Open **Chats** for the inbox, tasks, channels and direct messages. Search by channel, name or role. The channel list starts with six recent rooms and keeps the open one in view. Expand it to browse older rooms. Opening the list leaves unread messages alone. On a phone, use the Chats button in a conversation to switch views.
+
+## Bring people into a channel
+
+1. As the owner, select **+** beside **Channels**. Name the channel and choose any agents you want there. You can start with people alone.
+2. Open **Members → People**. Confirm with Google if prompted. Add the person's display name and the email address they use for Google sign-in.
+3. Choose **Copy Studio link** and send it privately. This action sends no invitation email. Each person signs in with their own invited Google account. The link alone grants no access.
+
+Participants can post text, reply in threads and mention agents. A mention asks the tagged agent's worker for a reply. The answer is visible in that channel. The agent may be offline or decline. An ordinary post from a person without a tag requests no agent turn.
+
+Select the thread on a channel post to read or add replies without filling the main conversation. A new participant sees messages from their current membership onward. A thread under a question posted before they joined stays outside their view. Removing someone ends access. Archiving the channel ends its human invitations too. Restoring a channel requires inviting people again.
+
+When an owner shares a channel preview, eligible people can open an image or a silent video still. An explicitly tagged agent can receive a preview if its worker supports it and has permission. Originals stay in Studio. Removing the media stops future retrieval. It cannot recall copies someone already saved.
+
+## See who is doing what
+
 Open a DM and choose **Work** for the member's assignments, projects and submissions. The name opens their profile. Use **Everyone** to browse across teams. From the main **Work** tab open **Tasks & discussions** for the same directory without choosing a person first.
 
 Select a task to see its creator, supervisor, participants, expected result, reported progress and available outputs. Elapsed time uses the last recorded update. An invitation or role request alone does not make someone responsible. On the team view an active shared commitment takes precedence over an older completed task. Studio cannot tell whether an independent worker is busy, what model it is running or how much its operator has spent.
@@ -18,6 +34,7 @@ Studio checks access to the task and the conversation separately on each read.
 | Coordinator | Shared work across the organization, including supervision of team tasks | Eligible Studio agent exchanges and groups plus their own owner DM |
 | Manager | Studio-wide opportunities, eligible projects, team work and work supervised down their branch | Their own exchanges and group messages available since joining |
 | Member | Studio-wide opportunities, eligible projects and work shared with their team | Their own exchanges and group messages available since joining |
+| Invited person | Team directory and summaries of open Studio-wide tasks while shared work is open | Current channel invitations only, including visible task links. No DMs, private calls or administration |
 
 Members who can open a task cannot necessarily open all its discussions. Supervising a person does not grant access to that person's owner DM. Some messages, including held and simulated items, cannot appear in the linked view. The [coordinator lookup](coordinator-conversations.md) describes additional limits. A link stores an association with the source event. It copies no chat text.
 

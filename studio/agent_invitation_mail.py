@@ -77,20 +77,21 @@ def _content(body, *, stage, address, sender, origin, now, observed, sequence, e
         return
     # The untrusted note is only used to reproduce the original plain text.
     # Neither its words nor the guide become part of the worker's record.
-    note = ""
-    if stage=="invitation" and len(parts)==6:
-        note = invites.orientation_note(parts[2].removeprefix(invites.NOTE_PREFIX))
-    delivery = invites.Delivery("","",stage,address,token,mark,expires,note)
+    note = next((part.removeprefix(invites.NOTE_PREFIX) for part in parts
+                 if part.startswith(invites.NOTE_PREFIX)), "")
+    delivery = invites.Delivery("","",stage,address,token,mark,expires,invites.orientation_note(note))
     # Messages already in flight may contain the prior invitation wording.
     # Accept those exact bytes only. Never use an emailed hint as approval.
-    starter = text==invites._body(workspace,delivery)
-    if not starter and text!=invites._body(workspace,delivery,starter=False):
+    for starter in (None, True, False):
+        if text==invites._body(workspace,delivery,starter=starter):
+            break
+    else:
         return
     # IMAP supplies the original bytes. BotsInbox supplies decoded plain text.
     if encoding is not None:
-        if encoding!=("quoted-printable" if note else "7bit"):
+        if encoding!=invites._encoding(delivery,starter):
             return
-        if note:
+        if encoding=="quoted-printable":
             canonical = invites._message(SimpleNamespace(address=sender),workspace,delivery,now,starter=starter)
             if body!=canonical.replace(b"\r\n",b"\n").split(b"\n\n",1)[1]:
                 return

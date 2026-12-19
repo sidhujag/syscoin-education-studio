@@ -1,0 +1,296 @@
+"""One socket, one enrolled agent, one signed Studio WebRTC request. No network."""
+import asyncio
+from contextlib import nullcontext
+from dataclasses import replace
+import os
+from threading import Event
+from types import SimpleNamespace
+from unittest import TestCase
+from unittest.mock import Mock, patch
+
+from studio import agent_arrival as wire, agent_call, agent_cloud, agent_hiring, agent_live_command, agent_live_sdk
+from studio import client_live, client_stream, cloud_voice, org_arrivals, org_store
+from studio.agent_store import digest
+from tests import test_agent_hiring as hire, test_agent_live as live, test_agent_operator_accounts as accounts
+
+
+REFUSED = dict(type="error", status="refused")
+OFFER = "v=0\r\nm=audio 9"
+ANSWER = "v=0\r\nm=audio 8"
+
+
+class Calls(TestCase):
+    def setUp(self):
+        self.worker = worker = live.Live()
+        self.addCleanup(worker.doCleanups)
+        worker.setUp()
+        self.f = worker.f
+        self.deploy = self.enterContext(patch.object(agent_cloud, "deployment",
+            side_effect=lambda:nullcontext(self.f.fleet)))
+        self.sdk = sdk = Mock()
+        sdk.create.return_value = SimpleNamespace(session=SimpleNamespace(id="session_7",model=client_live.MODEL),
+            transport=SimpleNamespace(type="webrtc",sdp=ANSWER))
+        self.api = self.enterContext(patch.object(client_live,"sdk",return_value=nullcontext(sdk)))
+        self.side = self.enterContext(patch.object(agent_live_sdk, "_personalize"))
+        self.link = client_stream.snapshot(self.f.agent)
+        self.name = hire.PARENT
+        self.receiver = agent_call.receiver(None, live.ROUTE)
+        self.change = lambda kind: None
+
+    def ring(self, *, target=None, channel="Studio call", ticket=None):
+        target = target or self.f.agent
+        member = wire.receipt(target)["member"]
+        with self.f.db() as db:
+            signer = org_arrivals._signer(db)
+            profile = cloud_voice.setup(db, org_store.member(db, member), self.worker.now,
+                                        "ignored-provider", shared=channel=="Meet")
+        packet = dict(type="session.start", session=profile) if channel=="Meet" else dict(
+            type="private", session=profile, sdp=OFFER)
+        frames = self.frames = []
+        responses = []
+
+        async def receive():
+            return responses.pop()
+
+        async def send(frame):
+            frames.append(frame)
+            kind = frame["type"]
+            if kind == "ready":
+                self.record = self.worker.record(target, channel=channel, nonce=frame["nonce"],
+                    content=digest(packet), **({"ticket":ticket} if ticket else {}))
+                responses.append(dict(type="open",packet=packet,
+                    authorization=wire._signed(signer, client_live.LABEL, self.record)))
+            elif kind in ("dispatch","background"):
+                label = client_live.DISPATCH if kind=="dispatch" else client_live.BACKGROUND
+                proof = dict(binding=digest(self.record), nonce=frame["nonce"])
+                responses.append(dict(type=kind, authorization=wire._signed(signer, label, proof)))
+            self.change(kind)
+
+        asyncio.run(self.receiver(self.name, self.link, receive, send))
+        for value in [*accounts.KEYS, *accounts.NAMES]:
+            self.assertNotIn(value, repr(frames))
+        return frames[-1]
+
+    def runs(self, agent=None):
+        with (agent or self.f.agent).store() as db:
+            return list(map(tuple,db.execute("SELECT state,dispatches FROM agent_model_runs WHERE kind='live'")))
+
+    def test_unconfigured_or_paired_only_worker_does_not_offer_socket_calls(self):
+        self.assertIsNone(agent_call.receiver(None, ""))
+        self.assertIsNone(agent_call.receiver(self.worker.cfg, ""))
+        for host, route in ((self.worker.cfg, live.ROUTE), (None, "llama:local"), (None, "openai:")):
+            with self.assertRaises(ValueError):
+                agent_call.receiver(host, route)
+        self.deploy.assert_not_called()
+
+    def test_single_credential_without_operator_or_team(self):
+        os.environ["AGENT_MODEL_POOLS"] = accounts.config(accounts=accounts.NAMES[:1])
+        self.worker.grant()
+        # A routine signed mail exchange changes the serial, not the placement.
+        wire.call(self.f.agent, "status", {}, self.f.send)
+        self.assertNotEqual(client_stream.snapshot(self.f.agent).serial, self.link.serial)
+        with patch.object(agent_hiring, "config", side_effect=AssertionError("No team file")):
+            self.assertEqual(self.ring(), dict(type="private", id="session_7", sdp=ANSWER))
+        self.assertEqual(self.api.call_args.args[0], accounts.KEYS[0])
+        self.assertEqual(self.sdk.create.call_args.kwargs["transport"], dict(type="webrtc",sdp=OFFER))
+        self.assertEqual(self.runs(), [("completed",1)])
+        self.assertEqual(self.ring(ticket=self.record["ticket"]), REFUSED)
+        self.sdk.create.assert_called_once()
+
+    def test_private_call_cannot_start_a_meet_on_same_approved_account(self):
+        self.assertEqual(self.ring(channel="Meet"), REFUSED)
+        self.api.assert_not_called()
+        self.assertFalse(self.runs())
+
+    def test_original_snapshot_rechecked_before_reserving(self):
+        link = self.link
+        for change in [dict(id=link.id+1),dict(workspace="a"*64),dict(member="other"),
+                       dict(reference="b"*32),dict(origin="https://another.invalid:443"),
+                       dict(public_key="f"*64),dict(identity="e"*32)]:
+            self.link = replace(link, **change)
+            with self.subTest(field=next(iter(change))):
+                self.assertEqual(self.ring(), REFUSED)
+        self.link = link
+        self.f.agent.pause()
+        self.f.agent.resume()
+        self.assertEqual(self.ring(), REFUSED)
+        self.api.assert_not_called()
+        self.assertFalse(self.runs())
+        self.link = client_stream.snapshot(self.f.agent)
+        self.assertEqual(self.ring()["type"], "private")
+
+    def test_pause_during_dispatch_handshake_consumes_no_call(self):
+        def revoke(kind):
+            if kind == "dispatch":
+                self.f.agent.pause()
+                self.f.agent.resume()
+        self.change = revoke
+        self.assertEqual(self.ring(), REFUSED)
+        self.sdk.create.assert_not_called()
+        self.assertFalse(self.runs())
+
+    def test_missing_account_or_unapproved_model_is_declined_locally(self):
+        self.receiver = agent_call.receiver(None, accounts.OTHER)
+        self.assertEqual(self.ring(), REFUSED)
+        self.receiver = agent_call.receiver(None, live.ROUTE)
+        del os.environ[accounts.NAMES[0]]
+        self.assertEqual(self.ring(), REFUSED)
+        self.api.assert_not_called()
+        self.assertFalse(self.runs())
+
+    def test_lost_answer_remains_unknown_and_is_not_retried(self):
+        self.sdk.create.side_effect = TimeoutError("offline")
+        self.assertEqual(self.ring(), dict(type="error",status="unknown"))
+        self.assertEqual(self.ring(), REFUSED)
+        self.sdk.create.assert_called_once()
+        self.assertEqual(self.runs(), [("unknown",1)])
+
+    def hangup(self, obj, method, *, shutdown=False):
+        entered, release = Event(), Event()
+        original, receive = getattr(obj,method), self.receiver
+
+        def delayed(*args, **kwargs):
+            result = original(*args, **kwargs)
+            entered.set()
+            if not release.wait(5):
+                raise TimeoutError()
+            return result
+
+        async def interrupt(*args):
+            task = asyncio.create_task(receive(*args))
+            try:
+                self.assertTrue(await asyncio.to_thread(entered.wait, 4))
+                task.cancel()
+                if shutdown:
+                    await asyncio.sleep(0)
+                    task.cancel()
+                release.set()
+                with self.assertRaises(asyncio.CancelledError):
+                    await task
+            finally:
+                release.set()
+
+        with patch.object(obj, method, delayed), patch.object(self, "receiver", interrupt):
+            self.ring()
+
+    def test_hangup_during_reservation_releases_only_unstarted_call(self):
+        self.hangup(agent_live_command, "_authorize")
+        self.api.assert_not_called()
+        self.assertFalse(self.runs())
+        self.assertEqual([r["state"] for r in self.worker.rows()], ["refused"])
+        self.assertEqual(self.ring()["type"], "private")
+
+    def test_stream_shutdown_during_hangup_keeps_the_same_recovery(self):
+        self.hangup(agent_live_command, "_authorize", shutdown=True)
+        self.api.assert_not_called()
+        self.assertFalse(self.runs())
+        self.assertEqual(self.ring()["type"], "private")
+
+    def test_hangup_after_provider_start_never_releases_ambiguous_call(self):
+        self.hangup(self.sdk, "create")
+        self.assertEqual(self.frames[-1]["type"], "dispatch")
+        self.assertEqual(self.runs(), [("unknown",1)])
+        self.assertEqual(self.ring(), REFUSED)
+        self.sdk.create.assert_called_once()
+
+    def test_database_setup_failure_declines_before_start(self):
+        self.deploy.side_effect = ValueError("No database")
+        self.assertEqual(self.ring(), REFUSED)
+        self.assertEqual(self.frames, [REFUSED])
+        self.api.assert_not_called()
+
+    def test_pair_only_child_stays_pair_only_when_host_enables_socket_later(self):
+        child = self.f.invite(self.worker.cfg)
+        self.f.place()
+        self.f.sweep(self.worker.cfg)
+        slot, = agent_hiring.summary(self.f.agent, self.worker.cfg)["slots"]
+        self.name, self.link = slot["slot"], client_stream.snapshot(child)
+        self.receiver = agent_call.receiver(replace(self.worker.cfg,voice_socket=True), "")
+        self.assertEqual(self.ring(target=child), REFUSED)
+        self.api.assert_not_called()
+        self.assertTrue(self.worker.reserve("Meet", agent=child).current())
+
+    def test_two_hosted_slots_cannot_answer_each_others_signed_calls(self):
+        cfg = replace(self.worker.cfg, voice_socket=True)
+        first = self.f.invite(cfg)
+        second = self.f.invite(cfg, "second", hire.OTHER)
+        self.f.place()
+        self.f.sweep(cfg)
+        one, two = agent_hiring.summary(self.f.agent, cfg)["slots"]
+        self.name, self.link = one["slot"], client_stream.snapshot(first)
+        self.receiver = agent_call.receiver(cfg, "")
+        self.assertEqual(self.ring(target=second), REFUSED)
+        self.assertEqual(self.ring(target=self.f.agent), REFUSED)
+        self.name = two["slot"]
+        self.assertEqual(self.ring(target=first), REFUSED)
+        self.api.assert_not_called()
+        self.name = one["slot"]
+        self.assertEqual(self.ring(target=first)["type"], "private")
+        self.assertEqual(self.runs(first), [("completed",1)])
+        self.assertFalse(self.runs(second))
+        self.name, self.link = two["slot"], client_stream.snapshot(second)
+        self.sdk.create.return_value.session.id = "session_8"
+        self.assertEqual(self.ring(target=second)["id"], "session_8")
+        self.assertEqual(self.runs(second), [("completed",1)])
+        self.assertEqual(self.sdk.create.call_count, 2)
+        self.assertFalse(self.runs())
+
+
+class WorkerSocket(TestCase):
+    def setUp(self):
+        from tests import test_agent_cross_provider as workers
+        from studio import cloud_ring
+        self.peer = p = workers.CrossProvider()
+        self.addCleanup(p.doCleanups)
+        p.setUp()
+        self.enterContext(patch.dict(os.environ, STUDIO_LIVE_OPERATOR=""))
+        self.enterContext(patch.object(agent_cloud, "deployment", side_effect=lambda:nullcontext(p.f.fleet)))
+        self.enterContext(patch.object(cloud_ring, "request", self.channel))
+        consent = wire.voice(p.f.agent, p.f.send, enabled=True, worker=True)
+        self.assertTrue(consent["enabled"] and consent["worker"])
+        self.assertFalse(consent["meet"])
+        self.link = client_stream.snapshot(p.f.agent)
+        self.receiver = agent_call.receiver(None, live.ROUTE)
+
+    async def channel(self, identity, profile, sdp):
+        # Replace only the cross-process broker. The gateway and worker still
+        # use their ordinary frame limits, signatures and challenge exchanges.
+        from studio import client_ring as ring, cloud_operator_live as gateway
+        self.assertEqual(identity.route, gateway.WORKER)
+        p = self.peer
+
+        async def forward(frame):
+            if "frame" in frame:
+                p.call.wire.append(frame["frame"])
+                p.call.change(frame["frame"])
+            worker.message(ring.decode(ring.encode(frame)))
+
+        async def back(frame):
+            if "frame" in frame:
+                p.call.wire.append(frame["frame"])
+            server.message(ring.decode(ring.encode(frame), limit=client_stream.REQUEST_FRAME))
+
+        async def respond(receive, send):
+            await self.receiver(hire.PARENT, self.link, receive, send)
+
+        async with ring.Router(forward) as server, ring.Router(back, respond) as worker:
+            return await gateway._private(identity, profile, sdp, channel=server.open())
+
+    def test_signed_chat_to_worker_call_and_back_without_paired_host(self):
+        p = self.peer
+        p.open()
+        self.assertEqual(len(p.posts), 1)
+        p.finish()
+        p.later()
+
+    def test_revocation_after_open_envelope_stops_creation(self):
+        p = self.peer
+        def withdraw(frame):
+            if frame["type"] == "open":
+                wire.voice(p.f.agent, p.f.send, enabled=False)
+        p.call.change = withdraw
+        with self.assertRaises(RuntimeError):
+            p.call.start()
+        self.assertTrue(any(f["type"] == "dispatch" for f in p.call.wire))
+        self.assertFalse(p.posts)
+        self.assertEqual(p.call.status()[1], "")

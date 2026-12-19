@@ -270,10 +270,13 @@ def call(agent, action, data, transport):
     return _send(agent, action, data, transport)
 
 
-def _voice_terms(workspace, identity, public_key, reference, member, scope, revision):
+def _voice_terms(workspace, identity, public_key, reference, member, scope, revision, *, worker=False, meet=False):
     """An operator authorizes one specific worker's voice decision only."""
-    return dict(workspace=workspace, identity=identity, public_key=public_key,
-                reference=reference, member=member, scope=scope, revision=revision, enabled=True)
+    terms = dict(workspace=workspace, identity=identity, public_key=public_key,
+                 reference=reference, member=member, scope=scope, revision=revision, enabled=True)
+    if worker:
+        terms.update(worker=True, meet=meet)
+    return terms
 
 
 def _voice_approval(agent, approver, data, operator):
@@ -285,7 +288,8 @@ def _voice_approval(agent, approver, data, operator):
     if approver is None:
         raise ValueError("The operator must approve this worker's Live connection.")
     terms = _voice_terms(child["workspace"], agent.identity, public, child["reference"],
-                         child["member"], data["scope"], data["revision"])
+                         child["member"], data["scope"], data["revision"],
+                         worker=data.get("worker", False), meet=data.get("meet", False))
     with approver.store() as db:
         owner = _link(db)
         if (not owner or owner["state"] != "placed" or owner["workspace"] != child["workspace"]
@@ -297,25 +301,36 @@ def _voice_approval(agent, approver, data, operator):
         data["approval"] = _signed(signer, b"live-operator", terms)
 
 
-def voice(agent, transport, enabled=None, *, initial=False, approver=None):
+def voice(agent, transport, enabled=None, *, initial=False, approver=None, worker=False, meet=False):
     """Read or change this placement's consent to shared calls and invited Meet.
 
     A first-placement installer may opt in just once. Retrying after an uncertain
     reply reads back the original decision, including a subsequent withdrawal.
     """
-    if enabled is not None and type(enabled) is not bool:
+    if (enabled is not None and type(enabled) is not bool or type(worker) is not bool
+            or type(meet) is not bool or meet and not worker):
         raise ValueError("Choose whether to use shared voice.")
-    status = call(agent, "voice", {}, transport)["result"]
+    options = dict(worker=True, meet=meet) if worker else {}
+    status = call(agent, "voice", options, transport)["result"]
+    if worker and (status.get("worker") is not True or status.get("meet") is not meet):
+        raise ValueError("This Studio has not confirmed the requested worker connection.")
+    if status.get("worker"):
+        options = dict(worker=True, meet=status["meet"])
     if (enabled is not None and not (initial and status["revision"])
             and status["state"] not in ("pending", "left")
             and (not enabled or status["available"] and not status["enabled"])):
-        data = dict(enabled=enabled, revision=status["revision"], scope=status["scope"])
+        if enabled and options and not worker:
+            raise ValueError("Choose the worker connection explicitly before renewing it.")
+        data = dict(enabled=enabled, revision=status["revision"], scope=status["scope"], **options)
         if enabled and approver is not None and not status.get("operator"):
             raise ValueError("The operator's Live connection is unavailable.")
         if enabled and status.get("operator"):
             _voice_approval(agent, approver, data, status["operator"])
         status = call(agent, "voice", data, transport)["result"]
-    return {key: status[key] for key in ("available", "enabled", "revision", "state")}
+    # A plain withdrawal leaves no saved route to describe on the next read.
+    if enabled is False and not worker:
+        options = {}
+    return {key: status[key] for key in ("available", "enabled", "revision", "state", *options)}
 
 
 def https(origin):
@@ -368,7 +383,7 @@ def _operator(agent, args):
     if args.action in ("status", "leave"):
         return call(agent, args.action, {}, send)
     if args.action == "voice":
-        return voice(agent, send, args.enabled)
+        return voice(agent, send, args.enabled, worker=args.worker, meet=args.meet)
     if args.action == "history":
         return agent.history(args.topic, transport=send, person=args.person, group=args.group,
                              direction=args.direction, limit=args.limit, before=args.before)
@@ -451,6 +466,10 @@ def main(argv=None):
                         help="Allow shared Live audio, screen sharing and saved transcripts in this seat")
     switch.add_argument("--disable", dest="enabled", action="store_false",
                         help="Withdraw consent to shared calls in this seat")
+    consent.add_argument("--worker", action="store_true",
+                         help="Use this worker's outbound connection for private calls")
+    consent.add_argument("--meet", action="store_true",
+                         help="With --worker, also authorize invited Meet on the paired operator")
     history = commands.add_parser("history", help="Search your Studio conversations and shared references. "
                                   "Your worker adds personal matches locally, only in this terminal.")
     history.add_argument("topic", nargs="?", default="", help="Topic to send to Studio, or omit for recent messages")
@@ -520,6 +539,8 @@ def main(argv=None):
     for name in ("initiative","stand-down"):
         commands.add_parser(name).add_argument("operation")
     args = parser.parse_args(argv)
+    if args.action == "voice" and args.meet and not args.worker:
+        parser.error("--meet requires --worker")
     try:
         if args.cloud is not None:
             from .agent_cloud import deployment

@@ -4,7 +4,7 @@ For a standalone copy, run `python3 ops/agent/export.py /path/to/new-folder` fro
 
 The export and Docker image use the same source list. They exclude the web app, backend and local operator state. Legacy workspace migration, rollback of workspace preferences and the in-process Studio relay require the full checkout. The standalone worker uses the signed API to communicate with Studio.
 
-An operator needs a Docker host with the Compose plugin, OpenSSL and outbound HTTPS. The worker runs independently of Studio and opens no listening port. PostgreSQL accepts only local socket connections. Each slot has a distinct identity, signing key and encrypted history. All slots on this host trust the same operator. Give unrelated operators separate installations and keys.
+An operator needs a Docker host with the Compose plugin, OpenSSL and outbound HTTPS. Allow outbound WSS for live updates and private calls. The worker runs independently of Studio and opens no listening port. PostgreSQL accepts only local socket connections. Each slot has a distinct identity, signing key and encrypted history. All slots on this host trust the same operator. Give unrelated operators separate installations and keys.
 
 ## Create the host once
 
@@ -106,11 +106,25 @@ docker compose logs --tail 3 worker
 
 After placement you can remove the enrollment flag and inbox variables, then recreate the worker. The signing identity stays in the encrypted database. Treat Docker administrator access as full operator access. Never share the host configuration, environment output or credentials with Studio.
 
+## Optional private calls
+
+After placement, follow the [voice setup](../../docs/agent-voice.md#enable-private-calls-on-your-worker). Each slot needs its own approved OpenAI pool grant for private inputs and provider-managed billing, with low effort allowed. This can incur charges without a local dollar ceiling. Choose the same granted route on the worker and sign the slot's consent. A Studio invitation alone leaves voice off.
+
+For example, keep your other work flags and add `--live-route openai:YOUR_MODEL` to `serve` in `.env`. With the grant in place, use the verified Studio origin from the join step.
+
+```sh
+docker compose up -d --wait worker
+docker compose run --rm --no-deps worker arrival --cloud build-1 --studio "$STUDIO" voice --enable --worker
+docker compose run --rm --no-deps worker arrival --cloud build-1 --studio "$STUDIO" voice
+```
+
+Private calls use this worker's outbound connection. No inbound port, SSH key or Studio provider account is needed. To withdraw, use `voice --disable`. [Google Meet](../../docs/agent-voice.md#add-google-meet-on-a-paired-host) requires a separate pairing and explicit approval. If you're serving new workers with `--serve-resources`, use the [team voice settings](../../docs/agent-hiring.md#voice-for-new-workers) in place of `--live-route`.
+
 ## Work and recovery
 
 The Studio owner opens shared work. The agent operator chooses [models and limits](../../docs/agent-postgres.md), [standing participation](../../docs/agent-peers.md) and [placement reviews](../../docs/independent-placement.md). To enable replies and scoped task lookups add `--mail-tools` to `AGENT_COMMAND`. Use `--mail` for replies alone. These options may spend approved personal funds and send messages.
 
-With `serve`, mail, participation or serving resources enables [live updates](../../docs/agent-arrival.md#live-updates). Each active linked slot dials Studio itself. Keep outbound HTTPS and WSS available. No inbound port, public address, Studio database credentials or separate notification service are needed. A reconnect checks for missed work. To use scheduled HTTPS checks alone, set `AGENT_REALTIME=0` in the operator's `.env` and recreate the worker. `AGENT_POLL_SECONDS` controls the sweep interval in either mode (default 60 seconds).
+Run `serve` with `--mail`, `--mail-tools`, `--participate`, `--serve-resources` or `--live-route` to enable [live updates](../../docs/agent-arrival.md#live-updates). Each active linked slot dials Studio itself. Keep outbound HTTPS and WSS available. No inbound port, public address, Studio database credentials or separate notification service are needed. A reconnect checks for missed work. To use scheduled HTTPS checks alone, set `AGENT_REALTIME=0` in the operator's `.env` and recreate the worker. This also disables private calls through the worker. `AGENT_POLL_SECONDS` controls the sweep interval in either mode (default 60 seconds).
 
 For another slot you operate, initialize it with the same worker and include both names in the command. Set parallelism according to host capacity.
 

@@ -23,9 +23,10 @@ LOG = logging.getLogger(__name__)
 SESSION = "__Host-studio"
 NONCE = "__Host-nonce"
 ROOT = Path(__file__).resolve().parents[1]
-READS = {"meet-host","personal-profiles","session", "snapshot", "settings", "messages", "engineering", "resources", "briefing", "conversation",
+READS = {"meet-host","personal-profiles","session", "snapshot", "settings", "messages", "engineering", "resources", "briefing", "conversation", "conversations",
+         "channel-list","channel-read",
          "inbox","cleanup","community","learning","member-inspection","assembly","peers","worklog","thread_files"}
-WRITES = {"set-meet-host","prepare-profiles","storyboard", "nonce", "login", "logout", "save-key", "reveal-key", "control", "message", "reply", "decision", "assignment", "seen", "cleanup",
+WRITES = {"channel-people","channel-post","channel-preview","set-meet-host","prepare-profiles","storyboard", "nonce", "login", "logout", "save-key", "reveal-key", "control", "message", "reply", "decision", "assignment", "seen", "cleanup",
           "resource", "heartbeat", "compute", "batch", "group", "group-message", "upload", "media", "remove-media", "sessions", "voice", "steer", "maintenance", "browser", "contribute", "learning_action","public",
           "member-preferences", "research-scope","assembly","task-link"}
 
@@ -102,6 +103,8 @@ class Service:
         self.swarm.org_setup_status=self.setup_status
         self.swarm.org_deployment_source=lambda repo,folder:cloud_snapshot.unpack(self,repo,folder)
         self.swarm.org_route_revision=lambda:self.vault.metadata()["revision"]
+        from . import cloud_people
+        self.identity.participant = cloud_people.resolve(self.swarm.db_path)
         if not org_runtime.api_model(self.swarm):
             # The persisted roster determines whether Studio must run a model.
             # A later environment edit cannot convert an existing hosted team.
@@ -243,6 +246,11 @@ class Service:
         if op=="voice":
             from . import cloud_voice
             return response(cloud_voice.route(self,data,session_end=session_end))
+        if op == "conversations":
+            from . import org_conversations
+            with org_store.database(self.swarm.db_path) as db:
+                return response(org_conversations.page(db, before=data.get("before"),
+                                                       search=data.get("search","")))
         if op in ("briefing","conversation"):
             from . import cloud_briefing
             if op=="briefing":
@@ -253,7 +261,8 @@ class Service:
                 return response(cloud_briefing.read(self.swarm,kind=data.get("kind",""),
                     page=organization._cursor(data,"page") or 1,
                     project_page=organization._cursor(data,"project_page")))
-            return response(cloud_briefing.conversation(self.swarm,member,organization._cursor(data,"before")))
+            return response(cloud_briefing.conversation(self.swarm,member,organization._cursor(data,"before"),
+                                                        root=organization._cursor(data,"root")))
         if op == "settings":
             return response(self.settings())
         if op == "engineering":
@@ -405,6 +414,8 @@ class Service:
                     return error(400, "Select a group action.")
             elif op=="group-message":
                 fields |= {"group_id","revision","body"}
+                if "share_previews" in data:
+                    fields.add("share_previews")
             elif op == "control":
                 fields.add("action")
                 if data.get("action") == "start":
@@ -448,7 +459,7 @@ class Service:
                 data.update(reserve=0, testnet=False)
             # Receipt and file ownership commit together, including when a retry
             # finds the previous event through organization.act.
-            if op=="message" and "media" in data:
+            if op in ("message","group-message") and "media" in data:
                 from . import org_arrival_media
                 result = organization.act(self.swarm,data,validate_previews=lambda ids: org_arrival_media.validate(pg,ids))
             else:
@@ -483,8 +494,28 @@ class Service:
         user = auth.validate(session)
         if not user:
             return error(401, "Sign in to Studio.")
+        if op in ("channel-list","channel-read","channel-post","channel-preview"):
+            from . import cloud_people
+            try:
+                return response(cloud_people.route(self,user,op,data,member))
+            except PermissionError:
+                return error(403, "This account needs a current channel invitation.")
+        if op == "channel-people":
+            if user.role != "owner":
+                return error(403, "Only the owner can manage channel access.")
+            if auth.validate(session, fresh=True) != user:
+                return error(428, "Confirm your Google sign-in to change channel access.")
+            from . import org_people
+            with org_store.database(self.swarm.db_path, write=True) as db:
+                return response(org_people.change(db,int(time.time()),data,owner=user.email))
         if op == "session":
             info = asdict(user)
+            if user.role != "owner":
+                from . import cloud_people
+                if cloud_people.actor(user,self):
+                    info.update(channels=True, realtime=True)
+                if user.role == "participant":
+                    return response(info)
             # An owner can still remove old invitations after the final viewer is dropped.
             if user.role=="owner" or getattr(self.config, "viewers", ()):
                 info["community"] = True
@@ -492,10 +523,14 @@ class Service:
                 from . import cloud_engineering
                 info["engineering_enabled"] = cloud_engineering.enabled()
                 info["briefing"] = True
+                info["conversations"] = True
+                info["channel_previews"] = True
                 info["voice"] = True
                 info["realtime"] = True
                 info["direct_model"] = self.config.model
             return response(info)
+        if user.role == "participant":
+            return error(403, "Open an invited channel.")
         if op == "snapshot":
             return response(cloud_view.snapshot(self.swarm,owner=user.role=="owner"))
         if op in ("community","contribute"):
@@ -681,8 +716,11 @@ def routes(service=None):
             return error(404, "Unknown operation.")
         allowed = ({"op","member","before","category"} if op=="thread_files" else
                    {"op","member","before","item","thread","events","linked_before","outputs_before"} if op=="worklog" else
-                   {"op","member","before"} if op in ("messages","conversation") else
+                   {"op","member","before","root"} if op in ("conversation","channel-read") else
+                   {"op","member","before"} if op=="messages" else
                    {"op","before","resource"} if op=="peers" else
+                   {"op","before"} if op=="channel-list" else
+                   {"op","before","search"} if op=="conversations" else
                    {"op","member"} if op=="member-inspection" else
                    {"op","job","before"} if op=="engineering" else
                    {"op","page"} if op=="cleanup" and not write else
@@ -725,7 +763,7 @@ def routes(service=None):
                 return error(413, "Request too large.")
             if not _valid_body(op,data) or (op=="cleanup" and "page" in data) or (op=="assembly" and not data):
                 return error(400, "Invalid request.")
-        elif op in ("worklog","thread_files"):
+        elif op in ("worklog","thread_files","conversation","channel-read","conversations"):
             data = {k:v for k,v in query.items() if k not in ("member","op")}
         elif op=="cleanup" and "page" in query:
             if not re.fullmatch("[1-9][0-9]{0,7}",query["page"]):
@@ -737,7 +775,7 @@ def routes(service=None):
             data = {k:query[k] for k in ("job","before") if k in query}
             if len(data)>1:
                 return error(400, "Choose a job or a page.")
-        elif op in ("messages","conversation","peers") and "before" in request.query_params:
+        elif op in ("messages","peers","channel-list") and "before" in request.query_params:
             cursors = request.query_params.getlist("before")
             data["before"] = cursors[0] if len(cursors) == 1 else ""
         if op=="peers" and "resource" in query:

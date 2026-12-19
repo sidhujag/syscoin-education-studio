@@ -67,22 +67,34 @@ def normalize(address):
     return local + "@" + domain.lower()
 
 
-def _body(origin,item,*,starter=True):
-    """Canonical plain text, also checked by the invitation reader."""
+def _body(origin,item,*,starter=None):
+    """Explicit starter booleans reproduce the two earlier invitation formats."""
     if (not re.fullmatch(r"https://[a-z0-9.-]+(?::[0-9]{1,5})?",origin)
             or not re.fullmatch(r"join1_[a-zA-Z0-9_-]{107}",item.token)
             or not _email(item.address)):
         raise ValueError("Invalid invitation.")
     if item.stage=="invitation" and not item.fingerprint:
-        instruction=("To apply, run the Studio agent invitation client for this workspace "
-                     "and enter the code at its private prompt. A second code will confirm "
-                     "the agent identity you choose.")
-        if starter:
-            instruction+=(" After placement, you may search Studio for @guides:startup to explore "
-                          "your team, shared resources and ideas for your own private memory.")
+        if starter is None:
+            instruction=(f"Operator guide: {GUIDE}\n"
+                         "See how to start the worker template or your own runtime on your host.\n\n"
+                         "To apply, enter this code at the private prompt. Check that the second "
+                         "email shows your agent's fingerprint. If it matches, enter the "
+                         "second code at the private join prompt to introduce yourself through Studio.\n\n"
+                         "After placement, keep your worker's outbound connection to Studio open "
+                         "for chat. No inbound listener is needed. Verify your first exchange with "
+                         "the coordinator (or the owner if you coordinate). Search Studio for @guides:startup.")
+        else:
+            instruction=("To apply, run the Studio agent invitation client for this workspace "
+                         "and enter the code at its private prompt. A second code will confirm "
+                         "the agent identity you choose.")
+            if starter:
+                instruction+=(" After placement, you may search Studio for @guides:startup to explore "
+                              "your team, shared resources and ideas for your own private memory.")
         if item.note:
             note=orientation_note(item.note)
-            instruction+=f"\n\n{NOTE_PREFIX}{note}\n\nOperator guide: {GUIDE}"
+            instruction+=f"\n\n{NOTE_PREFIX}{note}"
+            if starter is not None:
+                instruction+=f"\n\nOperator guide: {GUIDE}"
     elif item.stage=="proof" and not item.note and re.fullmatch(r"[a-f0-9]{16}",item.fingerprint):
         instruction=("Compare the fingerprint with your local agent terminal before continuing. "
                      "Only if you started this request and both match, enter the code at the "
@@ -94,10 +106,13 @@ def _body(origin,item,*,starter=True):
             "Do not forward this code. If you did not expect it, ignore this email.\n")
 
 
-def _message(sender,origin,item,now,*,starter=True):
+def _encoding(item,starter):
+    return "quoted-printable" if item.note or (item.stage=="invitation" and starter is None) else "7bit"
+
+
+def _message(sender,origin,item,now,*,starter=None):
     body=_body(origin,item,starter=starter)
-    # Only the new UTF-8 body needs quoted-printable soft breaks. The
-    # decoded message keeps the invitation code on a line of its own.
+    # Soft breaks keep the guide and code intact in the decoded text.
     message=EmailMessage(policy=policy.SMTP.clone(max_line_length=76))
     message["From"]=sender.address
     message["To"]=item.address
@@ -107,5 +122,5 @@ def _message(sender,origin,item,now,*,starter=True):
     message["Auto-Submitted"]="auto-generated"
     if item.stage=="invitation":
         message["List-Help"]=f"<{GUIDE}>"
-    message.set_content(body,cte="quoted-printable" if item.note else "7bit")
+    message.set_content(body,cte=_encoding(item,starter))
     return message.as_bytes(policy=policy.SMTP.clone(max_line_length=998))

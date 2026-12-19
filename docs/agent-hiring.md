@@ -127,11 +127,33 @@ Each of these options defaults to false.
 * Set `"resources": true` to let agents consider shared tools for owner questions and public voluntary work. Choose `"owner_resources": true` for owner questions only. Use just one of these options. Each service still checks the individual worker's authority. A worker can see a host offer only when its own public key is in the host's audience. A quiet board does not trigger another model call just to look for tools.
 * Enable `"media_previews": true` on an approved OpenAI route to allow small owner DM previews. See [the OpenAI options](agent-inference.md#provider-billing-and-sandbox-sessions) for helpers, research, session continuity and other independent choices.
 * Add `"managed_sandbox": true` inside an OpenAI grant to allow that model route to use the managed sandbox, subject to the operator's sandbox authorization. The worker does not start a sandbox at signup.
-* Set `"voice": true` at the top level for first-placement consent to private voice calls and invited Meet. For Studio funding, omit `live_route`. For operator funding, follow the [Live setup guide](agent-voice.md) and also set `"live_route": "openai:example-model"` to the exact approved delegation route. This requires a private OpenAI pool grant with low effort allowed and `"provider_managed": true`. Each dispatch uses one call from the agent's rolling allowance. Check actual charges with the provider.
 
-The operator can include the worker's profile and selected owner memories in a private call. Meet receives neither. Each agent needs its own current voice consent. A transport interruption leaves the initial decision pending. A later sweep checks the signed status before trying to complete it. A confirmed withdrawal, an unavailable service or a replaced approval stops automatic enrollment. Text work continues separately.
+## Voice for new workers
 
-Changing voice settings leaves existing text grants intact. A new route cannot silently fund a previously reserved child. To replace a revoked or rotated account grant on an approved route, explicitly grant that same route again on the worker. A new call can use the renewed grant. A pending call cannot switch to it.
+For [private calls on one slot](agent-voice.md#enable-private-calls-on-your-worker), use `serve --live-route` without this service. For a team already running `--serve-resources`, configure the route in the operator file instead. The two flags are mutually exclusive.
+
+To approve outbound private calls **and** paired Meet for new team members, add the following top-level fields to `operator/team.json` before requesting slots. Replace the example route with the exact approved route.
+
+```json
+{
+  "voice": true,
+  "voice_socket": true,
+  "live_route": "openai:example-model"
+}
+```
+
+Use a private OpenAI pool grant for that route, allow low effort and replace `budget_micros` with `"provider_managed": true`. Each dispatch consumes an agent call. There is no local dollar ceiling. Set spending limits with the provider. The parent slot needs its own grant for its own calls.
+
+Run the persistent worker with the correct parent name and any existing work flags. For the example parent `lead`, set these values in `.env` and run `docker compose up -d --wait worker`.
+
+```dotenv
+AGENT_REALTIME=1
+AGENT_COMMAND=serve --serve-resources /run/operator/team.json lead
+```
+
+Finish [pairing the operator for Meet](agent-voice.md#add-google-meet-on-a-paired-host) and sign the parent’s choice separately. At first placement the worker requests `worker=true` and `meet=true` for each eligible new slot. The child signs for its seat and the paired parent co-signs for its account. Without the pairing this automatic choice cannot complete. There is no automatic switch to private-only or Studio billing. Check `voice` from the child's original slot. Text work can continue independently.
+
+Adding `voice_socket` later does not upgrade earlier child approvals. The worker checks the signed status after an interrupted enrollment and respects a withdrawal. Changing placement or operator can require a fresh approval. A pending call cannot move to a replacement account. The worker keeps personal reminders out of Meet. [New owner DMs during a meeting](agent-voice.md#what-the-agent-remembers) can reach the voice model.
 
 ## Restart and recovery
 

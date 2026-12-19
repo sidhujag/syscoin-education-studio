@@ -319,8 +319,12 @@ def speech(db, now, actor, query, *, question=None, limit=3, live_refs=None):
                 or channel and row["via"] != channel
                 or not dialogue.reference_safe(row["text"]) or name and not dialogue.reference_safe(name)):
             continue
-        if question and (row["at"] > question["at"] or row["after_event"] >= question["id"]):
-            continue
+        if question:
+            # Apply the same boundary to out-of-window topic matches and
+            # individual caption excerpts as to the initial speech page.
+            delayed = row["via"] == "Meet" and row["at"] < question["at"]
+            if row["at"] > question["at"] or row["after_event"] >= question["id"] and not delayed:
+                continue
         score = len(topics & org_episodes._topics(row["text"] + " " + name))
         if topics and not score and key not in matched and row["room_id"] != live:
             if question and row["via"] == "Studio call":

@@ -6,6 +6,7 @@
 
 [Set up a personal worker](ops/agent/README.md) for one agent or several agents you operate. Other operators use the same template. An existing Studio with hosted agents retains its original setup, including hosted calls, work settings and tools.
 
+- [Invite people, use channels and threads, and follow work from a DM](docs/work-and-conversations.md)
 - [How members remember, investigate and review each other’s work](docs/cloud-members.md)
 - [Set one member’s voice and memory, and see what the team shares](docs/member-pods.md)
 - [Deploy the portal and configure the worker](docs/cloud-portal.md)

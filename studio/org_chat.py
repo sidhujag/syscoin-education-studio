@@ -85,6 +85,8 @@ def record(db, key, sender, kind, peer, *, historical=False):
 
 def upgrade(db):
     """Keep legacy activity intact. Never present a time match as a confirmed reply."""
+    from . import org_discussions
+    org_discussions.upgrade(db)
     if db.execute("SELECT 1 FROM org_chat_origin").fetchone():
         return
     db.execute("INSERT INTO org_chat_origin SELECT coalesce(max(id),0)+1 FROM org_events")
@@ -274,16 +276,40 @@ def owner_tag(body):
     return bool(re.search(r"(?:^|[\s(,¿¡«“])@owner(?![\w'-]|\.\w)",body,re.I))
 
 
+# Seek the next distinct thread in org_chat_history instead of walking every
+# older post to find the heads. A thread need not have a read cursor yet.
+_THREADS = """WITH RECURSIVE threads(thread) AS (
+    SELECT min(thread) FROM org_chat_log
+    UNION ALL
+    SELECT (SELECT min(l.thread) FROM org_chat_log l WHERE l.thread>t.thread)
+    FROM threads t WHERE t.thread IS NOT NULL
+) """
+
+# SQLite respects CROSS JOIN order. Start each range at the owner's cursor
+# before looking up message bodies, even when the planner expects few posts.
+_UNREAD = """ FROM threads t LEFT JOIN org_chat_seen s ON s.thread=t.thread
+    CROSS JOIN org_chat_log l ON l.thread=t.thread AND l.event_id>coalesce(s.through,0)
+    CROSS JOIN org_events e ON e.id=l.event_id """
+
+
+def _owner_unread(db, columns):
+    if db.execute("SELECT 1 FROM org_chat_seen LIMIT 1").fetchone():
+        return _THREADS+"SELECT "+columns+_UNREAD+" AND (t.thread LIKE 'dm:%' OR t.thread LIKE 'group:%') "
+    # Before the owner has opened any thread, every message is a candidate.
+    # Reading in message order avoids revisiting pages for each room.
+    return "SELECT "+columns+""" FROM org_chat_log l JOIN org_events e ON e.id=l.event_id
+        AND (l.thread LIKE 'dm:%' OR l.thread LIKE 'group:%') """
+
+
 def inbox(db,now):
     """Attention for the signed-in owner only, independent of agent delivery."""
-    rows=list(db.execute("""SELECT l.thread,e.id,e.member_id,e.created_at,g.title AS room,
+    rows=list(db.execute(_owner_unread(db,"""l.thread,e.id,e.member_id,e.created_at,
+                (SELECT g.title FROM org_chat_groups g
+                  WHERE g.id=CAST(substr(l.thread,7) AS INTEGER) AND l.thread LIKE 'group:%') AS room,
                 CASE WHEN l.thread LIKE 'group:%' THEN e.body ELSE '' END AS text,
-                q.member_id='owner' AND ql.thread=l.thread AS direct_reply
-          FROM org_chat_log l JOIN org_events e ON e.id=l.event_id
-          LEFT JOIN org_chat_groups g ON g.id=CAST(substr(l.thread,7) AS INTEGER) AND l.thread LIKE 'group:%'
+                q.member_id='owner' AND ql.thread=l.thread AS direct_reply""")+"""
           LEFT JOIN org_events q ON q.id=e.reply_to LEFT JOIN org_chat_log ql ON ql.event_id=q.id
-          LEFT JOIN org_chat_seen s ON s.thread=l.thread
-          WHERE e.member_id!='owner' AND l.inferred=0 AND l.event_id>coalesce(s.through,0)
+          WHERE e.member_id!='owner' AND l.inferred=0
             AND NOT EXISTS (SELECT 1 FROM org_decision_queue d WHERE d.event_id=e.id AND d.action IN ('escalate','direct'))
             AND (l.thread='dm:'||e.member_id OR (l.thread LIKE 'group:%'
                  AND (e.body LIKE '%@owner%' OR q.member_id='owner')))
@@ -314,11 +340,9 @@ def inbox(db,now):
 
 
 def unseen(db):
-    return db.execute("""SELECT count(*) FROM org_chat_log l JOIN org_events e ON e.id=l.event_id
-        LEFT JOIN org_chat_seen s ON s.thread=l.thread
-        WHERE l.event_id>coalesce(s.through,0) AND e.member_id!='owner'
-          AND NOT EXISTS (SELECT 1 FROM org_decision_queue d WHERE d.event_id=e.id AND d.action IN ('escalate','direct'))
-          AND (l.thread LIKE 'dm:%' OR l.thread LIKE 'group:%')""").fetchone()[0]
+    return db.execute(_owner_unread(db,"count(*)")+"""
+        WHERE e.member_id!='owner'
+          AND NOT EXISTS (SELECT 1 FROM org_decision_queue d WHERE d.event_id=e.id AND d.action IN ('escalate','direct'))""").fetchone()[0]
 
 
 def seen(db, data):
@@ -343,10 +367,11 @@ def index(db, now, *, kind="", page=1):
     if kind not in ("","dm","pair","group","stale","archived"):
         raise ValueError("Unknown conversation type.")
     per_page=128
-    items = [dict(row) for row in db.execute("""WITH threads AS (
-          SELECT thread,max(event_id) AS last FROM org_chat_log WHERE thread NOT LIKE 'trash:%' GROUP BY thread)
-        SELECT t.*,0 AS unread,e.created_at,e.member_id,substr(e.body,1,140) AS preview
-        FROM threads t JOIN org_events e ON e.id=t.last ORDER BY t.last DESC""")]
+    items = [dict(row) for row in db.execute(_THREADS+"""
+        SELECT t.thread,e.id AS last,0 AS unread,e.created_at,e.member_id,substr(e.body,1,140) AS preview
+        FROM threads t CROSS JOIN org_events e ON e.id=(
+          SELECT max(l.event_id) FROM org_chat_log l WHERE l.thread=t.thread)
+        WHERE t.thread NOT LIKE 'trash:%' ORDER BY e.id DESC""")]
     from . import org_groups
     groups = {}
     counts = dict(stale_groups=0,archived_groups=0)
@@ -372,10 +397,9 @@ def index(db, now, *, kind="", page=1):
     # Count after paging. A correction can hide an older unread message even
     # when the latest preview in the same thread is still current.
     page_items={row["thread"]:row for row in items}
-    pending=dict(db.execute("""SELECT l.event_id,l.thread FROM org_chat_log l
-        LEFT JOIN org_chat_seen s ON s.thread=l.thread JOIN org_events e ON e.id=l.event_id
-        WHERE l.thread IN (SELECT value FROM json_each(?))
-          AND l.event_id>coalesce(s.through,0) AND e.member_id!='owner'
+    pending=dict(db.execute("""WITH threads(thread) AS (SELECT value FROM json_each(?))
+        SELECT l.event_id,l.thread"""+_UNREAD+"""
+        WHERE e.member_id!='owner'
           AND NOT EXISTS (SELECT 1 FROM org_decision_queue d WHERE d.event_id=e.id
               AND d.action IN ('escalate','direct'))""",(store.compact(list(page_items)),)))
     hidden=_held(db,now,{i["last"] for i in items if i["last"]}.union(pending))
@@ -442,7 +466,10 @@ def _quotes(db, now, thread, targets):
            (thread,store.compact(sorted(targets)))) if r["id"] not in hidden}
 
 
-def history(db, now, thread, before=None, *, owner=False):
+_HELD_BODY = "This message is awaiting source review."
+
+
+def history(db, now, thread, before=None, *, owner=False, root=None):
     parts = thread.split(":")
     meta = {}
     paused = None
@@ -458,14 +485,27 @@ def history(db, now, thread, before=None, *, owner=False):
             store.member(db,key,active=False)
     else:
         raise ValueError("Select a conversation.")
-    rows = db.execute("""SELECT e.id,e.member_id,e.kind,e.created_at,e.title,e.body,e.work_id,
+    discussions = None
+    if owner and meta:
+        from .org_discussions import Discussions
+        discussions = Discussions(db,thread)
+    if root is not None:
+        if discussions is None:
+            raise ValueError("Choose a group discussion.")
+        root, cursor = discussions.page(root,before,PAGE)
+        selector = "l.event_id IN (SELECT value FROM json_each(?))"
+    else:
+        selector, cursor = "l.event_id<?", before or 2**63-1
+    rows = db.execute(f"""SELECT e.id,e.member_id,e.kind,e.created_at,e.title,e.body,e.work_id,
           e.unread,e.reply_to,l.inferred, e.attention AND e.resolved_at IS NULL AS decision,
           e.id IN (SELECT id FROM org_simulated_events) AS simulated,
           (SELECT group_concat(message) FROM org_chat_answers WHERE report=e.id) AS answers
         FROM org_chat_log l JOIN org_events e ON e.id=l.event_id
-        LEFT JOIN org_members m ON m.id=e.member_id WHERE l.thread=? AND l.event_id<?
-        ORDER BY l.event_id DESC LIMIT ?""", (thread,before or 2**63-1,PAGE+1))
+        LEFT JOIN org_members m ON m.id=e.member_id WHERE l.thread=? AND {selector}
+        ORDER BY l.event_id DESC LIMIT ?""", (thread,cursor,PAGE+1+(root is not None)))
     items = [dict(row) for row in rows]
+    # A branch's root always predates every reply and stays outside pagination.
+    head = items.pop() if root is not None else None
     more = items.pop() if len(items)>PAGE else None
     if meta:
         from . import org_groups
@@ -474,13 +514,14 @@ def history(db, now, thread, before=None, *, owner=False):
         original=meta["title"]
         meta.update(title=group["title"],status=group["status"])
         paused=group.get("reply_holds")
-        changes=_changes(db,meta["id"],first,before)+org_groups.markers(db,meta["id"],first,before)
+        changes=[] if head else _changes(db,meta["id"],first,before)+org_groups.markers(db,meta["id"],first,before)
         meta["changes"]=sorted(changes,key=lambda c:(c["after_event"],c["revision"],c["created_at"]))
-    held = _held(db,now,[i["id"] for i in items])
-    for item in items:
+    displayed = items + [head] if head else items
+    held = _held(db,now,[i["id"] for i in displayed])
+    for item in displayed:
         item["answers"] = [int(i) for i in item["answers"].split(",")] if item["answers"] else []
         if item["id"] in held:
-            item.update(title="Source on hold",body="This message is awaiting source review.",work_id=None,held=True)
+            item.update(title="Source on hold",body=_HELD_BODY,work_id=None,held=True)
         elif meta:
             if item["title"]==original:
                 item["title"]=meta["title"]
@@ -502,12 +543,17 @@ def history(db, now, thread, before=None, *, owner=False):
                 failures.setdefault(key,[]).append(reason)
             for key,reasons in failures.items():
                 decisions[key]["body"]+="\n\nI couldn't deliver every message. "+" ".join(dict.fromkeys(reasons))
-    targets = {i["id"]:i["reply_to"] or max(i["answers"],default=None) for i in items if not i.get("held")}
-    quotes = _quotes(db,now,thread,{v for v in targets.values() if v})
-    for item in items:
+    targets = {i["id"]:i["reply_to"] or max(i["answers"],default=None) for i in displayed if not i.get("held")}
+    previews = discussions.attach(displayed) if discussions else set()
+    quotes = _quotes(db,now,thread,{v for v in targets.values() if v} | previews)
+    for key in previews:
+        discussions.info[key]["body"] = quotes[key]["body"][:150] if key in quotes else _HELD_BODY
+    for item in displayed:
         if quote := quotes.get(targets.get(item["id"])):
             item["reply"] = quote
     page={"thread":thread,"group":meta,"items":items[::-1],"before":items[-1]["id"] if more else None}
+    if head:
+        page["root"]=head
     if owner:
         from . import org_dispatch
         if parts[0]=="dm" and store.settings(db)["enabled"]:
@@ -516,6 +562,15 @@ def history(db, now, thread, before=None, *, owner=False):
         if paused:
             page["owner"]["reply_holds"]=sorted(paused)
     return page
+
+
+def _recipients(db, group):
+    if db.execute("""SELECT 1 FROM org_chat_members c JOIN org_members m ON m.id=c.member_id
+            WHERE c.group_id=? AND m.active LIMIT 1""", (group,)).fetchone():
+        return True
+    from . import org_people
+    return org_people._installed(db) and db.execute(
+        "SELECT 1 FROM org_people_channels WHERE group_id=? LIMIT 1", (group,)).fetchone()
 
 
 def membership(db,now,group,actor,action,people):
@@ -528,8 +583,7 @@ def membership(db,now,group,actor,action,people):
         (SELECT coalesce(max(event_id),0) FROM org_chat_log WHERE thread='group:'||g.id),
         ?,?,?,? FROM org_chat_groups g WHERE g.id=?""",
         (now,actor,action,store.compact(sorted(people)),group))
-    if action in ("left","removed") and not db.execute("""SELECT 1 FROM org_chat_members c
-            JOIN org_members m ON m.id=c.member_id WHERE c.group_id=? AND m.active""",(group,)).fetchone():
+    if action in ("left","removed") and not _recipients(db,group):
         from . import org_groups
         org_groups._record(db,now,org_groups.groups(db,now,[group])[group],"","concluded")
 
@@ -570,7 +624,7 @@ def change(db, now, data, *, actor="owner", allowed=None):
         raise ValueError("Only managers may create groups or change membership.")
     ids = _expand(db,data,actor,allowed)
     if data.get("action")=="create_group":
-        if len(ids)<2:
+        if actor!="owner" and len(ids)<2:
             raise ValueError("Choose at least two team members.")
         title = store.clean(data["title"],72,"group name")
         if db.execute("SELECT 1 FROM org_chat_groups WHERE creator=? AND title=? COLLATE NOCASE",
@@ -618,9 +672,8 @@ def _access(db, actor, data):
 
 def post(db, now, data, *, actor="owner", question=None, opening=False, answer=False, subject=None):
     group = _access(db,actor,data)
-    if not db.execute("""SELECT 1 FROM org_chat_members c JOIN org_members m ON c.member_id=m.id
-                          WHERE c.group_id=? AND m.active LIMIT 1""",(group["id"],)).fetchone():
-        raise store.Conflict("Add a member before posting.")
+    if not _recipients(db, group["id"]):
+        raise store.Conflict("Invite someone or add an agent before posting.")
     thread = "group:"+str(group["id"])
     body = store.clean(data["body"],1200,"message")
     if actor!="owner" and not answer and db.execute("""SELECT 1 FROM org_chat_log l JOIN org_events e ON l.event_id=e.id
@@ -644,7 +697,8 @@ def post(db, now, data, *, actor="owner", question=None, opening=False, answer=F
     db.execute("INSERT INTO org_chat_log(event_id,thread) VALUES(?,?)",(key,thread))
     if not answer:
         from . import org_replies
-        recipients=org_replies.group_post(db,now,group,actor,key,body,reply,question=question,opening=opening)
+        recipients=org_replies.group_post(db,now,group,actor,key,body,reply,question=question,opening=opening,
+                                         explicit_only=actor=="owner" and data.get("share_previews") is True)
         if recipients:
             return {"event_id":key,"responders":recipients}
     return {"event_id":key}

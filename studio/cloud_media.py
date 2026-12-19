@@ -186,13 +186,34 @@ def window(path,db=None,actor=None):
     return take
 
 
-def previews(path, context):
+def _addressed(db, context, ids, now):
+    """An unread post in a hosted turn is not necessarily addressed to this agent."""
+    from . import org_channel_media
+    shared = org_channel_media.marked(db, ids)
+    if not shared:
+        return ids
+    from . import org_arrival_media
+    actor = context.get("you", {}).get("id")
+    permitted = org_arrival_media.addressed(db, now, actor, shared)
+    return [key for key in ids if key not in shared or key in permitted]
+
+
+def previews(path, context, db=None, now=None):
     # Only new, delivered messages. Earlier threads and unrelated people never
     # add images to a request. The normal membership checks run again at send.
     if not hasattr(path,"pool"):
         return []
     posts = [*context["messages"],*(m for g in context.get("group_chats",[]) for m in g["posts"])]
     ids = [m["id"] for m in posts if m.get("body") and not m.get("held_event")]
+    if not ids:
+        return []
+    if now is None:
+        now = int(time.time())
+    if db is None:
+        with org_store.database(path) as view:
+            ids = _addressed(view, context, ids, now)
+    else:
+        ids = _addressed(db, context, ids, now)
     if not ids:
         return []
     with path.pool.connection() as pg:

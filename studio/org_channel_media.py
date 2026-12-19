@@ -1,0 +1,20 @@
+"""Explicit permission to show a channel's visual previews, never the originals.
+
+The channel and attachment readers independently check present access, the
+message's audience and any withdrawals. Legacy attachments have no marker.
+"""
+from . import org_peer_access, org_store
+
+
+def share(db, event):
+    db.execute("""CREATE TABLE IF NOT EXISTS org_channel_previews(
+        event INTEGER PRIMARY KEY REFERENCES org_events(id) ON DELETE CASCADE)""")
+    db.execute("INSERT INTO org_channel_previews VALUES(?)", (event,))
+
+
+def marked(db, ids):
+    events = list(ids)
+    if not events or not org_peer_access.installed(db, "org_channel_previews"):
+        return set()
+    return {r[0] for r in db.execute("""SELECT event FROM org_channel_previews
+        WHERE event IN (SELECT value FROM json_each(?))""", (org_store.compact(events),))}

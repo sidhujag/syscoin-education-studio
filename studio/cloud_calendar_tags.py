@@ -38,7 +38,7 @@ def _aliases(db, config, actor=None):
         WHERE g.seat!='' AND m.active AND a.state='placed' AND a.sponsor='' AND (? IS NULL OR m.id=?)
         AND NOT EXISTS(SELECT 1 FROM org_accounts c WHERE c.member_id=m.id AND c.channel='email') {mail}""",
         (actor,actor)):
-        pin=org_voice_access._grant(db,row["id"],config.deployment,route=route)
+        pin=org_voice_access._grant(db,row["id"],config.deployment,route=route,meeting=True)
         if pin!=(row["applicant"],row["revision"]):
             continue
         # The seat binds the workspace batch, applicant, signer, reporting path

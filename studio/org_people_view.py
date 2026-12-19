@@ -1,0 +1,240 @@
+"""Participant reads. Resolve the current grant and all displayed sources together."""
+import json
+import re
+from functools import cached_property
+from itertools import islice
+
+from . import org_chat, org_discussions, org_founder, org_peer_access, org_people
+from . import org_shared_work, org_store as store, org_worklog
+
+
+_DENIED = "A current channel invitation is required."
+_MAX_ID = 10**18 - 1
+_TASK_PAGE = 40
+
+
+def _members(db):
+    if org_founder.pending(db):
+        return {}
+    return {row["id"]:dict(row) for row in db.execute("""SELECT id,name,role FROM org_members m
+        WHERE active AND NOT EXISTS(SELECT 1 FROM org_reading WHERE member_id=m.id)
+        ORDER BY m.rowid""")}
+
+
+def _names(members):
+    return {"owner":"Owner",**{key:row["name"] for key,row in members.items()}}
+
+
+def _visible(db, now, ids, rooms, names):
+    """Recheck the original events, even when using the index to find candidates."""
+    if not ids:
+        return {}
+    rows = list(db.execute("""SELECT e.id,e.member_id,l.thread,e.created_at FROM json_each(?) i
+        CROSS JOIN org_chat_log l ON l.event_id=i.value CROSS JOIN org_events e ON e.id=l.event_id
+        WHERE NOT l.inferred AND e.kind='group' AND e.work_id IS NULL AND e.peer_id IS NULL
+          AND e.created_at BETWEEN 1 AND ?
+          AND NOT EXISTS(SELECT 1 FROM org_simulated_events WHERE id=e.id)
+          AND NOT EXISTS(SELECT 1 FROM org_brief_links WHERE family='event' AND ref=e.id)
+          AND NOT EXISTS(SELECT 1 FROM org_held_events WHERE event_id=e.id)"""+org_chat.replay_filter(db),
+        (store.compact(list(ids)),now)))
+    names.update(org_people.names(db,{r["member_id"] for r in rows}-names.keys()))
+    candidates = {key:at for key,author,thread,at in rows
+                  if thread in rooms and key>rooms[thread].after and author in names}
+    for key in org_chat._held(db,now,candidates):
+        candidates.pop(key,None)
+    return candidates
+
+
+def _heads(db, now, rooms, names):
+    """Verify standalone latest posts together. Replies still need their whole ancestry."""
+    if len(rooms)<2 or not org_discussions.indexed(db):
+        return {}
+    heads, check = {}, {}
+    for thread,last,root in db.execute("""SELECT i.value,r.last,p.root FROM json_each(?) i
+            LEFT JOIN org_discussion_rooms r ON r.thread=i.value
+            LEFT JOIN org_discussion_posts p ON p.event=r.last AND p.thread=r.thread""",
+            (store.compact(list(rooms)),)):
+        if not last or last<=rooms[thread].after:
+            heads[thread] = (0,0)
+        elif root==last:
+            check[thread] = last
+    visible = _visible(db,now,check.values(),rooms,names)
+    heads.update({thread:(key,visible[key]) for thread,key in check.items() if key in visible})
+    return heads
+
+
+class _Room:
+    """A single stay. Never page an owner's view and try to redact it afterward."""
+
+    def __init__(self, db, now, grant, names):
+        self.db, self.now, self.grant, self.names = db, now, grant, names
+        self.thread = "group:"+str(grant["id"])
+        self.after = grant["joined_after"]
+
+    @cached_property
+    def discussion(self):
+        return org_discussions.Discussions(self.db,self.thread,after=self.after,exclude=self._exclude)
+
+    def _exclude(self, ids):
+        # Excluded parents also exclude every descendant from counts and pages.
+        visible = _visible(self.db,self.now,ids,{self.thread:self},self.names)
+        return set(ids)-visible.keys()
+
+    def recent(self, before=None, *, latest=False):
+        # Skip entire pre-join branches by their indexed root, then verify
+        # the current authority of the remaining candidates and parents.
+        source = "org_chat_log l"
+        if self.discussion.fast:
+            source += " CROSS JOIN org_discussion_posts p ON p.event=l.event_id AND p.root>:after"
+        cursor = before or 2**63-1
+        batch = 1 if latest else org_chat.PAGE+1
+        select = self.discussion.visible if latest else self.discussion.resolve
+        while True:
+            keys = [r[0] for r in self.db.execute(f"""SELECT l.event_id FROM {source}
+                WHERE l.thread=:thread AND l.event_id>:after AND l.event_id<:before
+                ORDER BY l.event_id DESC LIMIT :size""",
+                dict(thread=self.thread,after=self.after,before=cursor,size=batch))]
+            if not keys:
+                return
+            visible = select(keys)
+            yield from (key for key in keys if key in visible)
+            if len(keys)<batch:
+                return
+            cursor = keys[-1]
+            batch = org_chat.PAGE+1
+
+    def summary(self, heads):
+        if self.thread in heads:
+            key,at = heads[self.thread]
+        else:
+            key = next(self.recent(latest=True),0)
+            at = self.db.execute("SELECT created_at FROM org_events WHERE id=?",(key,)).fetchone()[0] if key else 0
+        return dict(id=self.grant["id"],title=self.grant["title"],revision=self.grant["revision"],
+                    latest=key,updated_at=at)
+
+    def page(self, before, root):
+        if root is None:
+            keys = list(islice(self.recent(before),org_chat.PAGE+1))
+        else:
+            root, encoded = self.discussion.page(root,before,org_chat.PAGE)
+            keys = json.loads(encoded)[1:]
+        more = len(keys)>org_chat.PAGE
+        keys = keys[:org_chat.PAGE]
+        rows = {r["id"]:dict(r) for r in self.db.execute("""SELECT id,member_id,created_at,kind,body,reply_to
+            FROM org_events WHERE id IN (SELECT value FROM json_each(?))""",
+            (store.compact(([root] if root else [])+keys),))}
+        authors = {item["member_id"] for item in rows.values()}
+        previews = self.discussion.attach(list(rows.values()))
+        parents = {item["reply_to"] for item in rows.values() if item["reply_to"]}
+        quotes = org_chat._quotes(self.db,self.now,self.thread,parents | previews)
+        for key in previews:
+            self.discussion.info[key]["body"] = quotes[key]["body"][:150]
+        for item in rows.values():
+            if parent := item.pop("reply_to"):
+                item["reply"] = quotes[parent]
+                authors.add(quotes[parent]["member_id"])
+            if discussion := item.get("discussion"):
+                authors.add(discussion["member_id"])
+                authors.update(discussion["participants"])
+        result = dict(thread=self.thread,items=[rows[key] for key in reversed(keys)],
+                      before=keys[-1] if more else None,
+                      names={author:self.names[author] for author in sorted(authors)})
+        if root:
+            result["root"] = rows[root]
+        return result
+
+
+def _tasks(db, now, rooms, members, before):
+    if before is not None:
+        if not isinstance(before,str) or not re.fullmatch(r"(?:0|[1-9][0-9]{0,17}):[1-9][0-9]{0,17}",before):
+            raise ValueError("Choose a valid task page.")
+        before = tuple(map(int,before.split(":")))
+    if not org_shared_work.access(db)["enabled"]:
+        return [],None
+    view = org_worklog.View(db,now,"owner")
+    if not view.board:
+        return [],None
+    cards = []
+    for entry in view.board.records.values():
+        if (entry["kind"]!="opportunity" or entry["audience"]!="studio" or view.board.circles[entry["id"]]
+                or entry["actor"] not in members):
+            continue
+        card = view._peer(entry)
+        if not card or card["closed"]:
+            continue
+        # Updates share a one-second clock. The numeric task ID breaks ties
+        # even if the previous page's last task has since been closed.
+        order = card["updated"],entry["id"]
+        if before is None or order<before:
+            cards.append((order,card))
+    cards.sort(key=lambda row:row[0],reverse=True)
+    tasks = [dict(key=card["key"],title=card["title"],updated=card["updated"],
+                  state=card["state"],workers=[m for m in card["assignees"] if m in members],links=[])
+             for _,card in cards[:_TASK_PAGE]]
+    cursor = None
+    if len(cards)>_TASK_PAGE:
+        at,key = cards[_TASK_PAGE-1][0]
+        cursor = f"{at}:{key}"
+    if tasks and org_peer_access.installed(db,"org_task_threads"):
+        # Seek the newest explicit links in (task,event) order. Never resolve
+        # their text, an owner DM or the history of an uninvited room.
+        allowed = store.compact(list(rooms))
+        for task in tasks:
+            for thread,event in db.execute("""SELECT thread,event FROM org_task_threads
+                    WHERE task=? AND thread IN (SELECT value FROM json_each(?)) ORDER BY event DESC""",
+                    (task["key"],allowed)):
+                if event in rooms[thread].discussion.visible([event]):
+                    task["links"].append(dict(thread=thread,id=event))
+                    if len(task["links"])==3:
+                        break
+    return tasks,cursor
+
+
+def overview(db, now, actor, *, before=None):
+    grants = org_people.channels(db,actor)
+    name = org_people.names(db,[actor]).get(actor) if grants else None
+    if not name:
+        raise PermissionError(_DENIED)
+    members = _members(db)
+    names = _names(members)
+    rooms = {"group:"+str(g["id"]):_Room(db,now,g,names) for g in grants}
+    heads = _heads(db,now,rooms,names)
+    channels = [room.summary(heads) for room in rooms.values()]
+    channels.sort(key=lambda c:(c["latest"],c["id"]),reverse=True)
+    tasks,cursor = _tasks(db,now,rooms,members,before)
+    result = dict(id=actor,name=name,channels=channels,members=list(members.values()),tasks=tasks)
+    if cursor:
+        result["before"] = cursor
+    return result
+
+
+def _channel(db, actor, group_id):
+    store.integer(group_id,1,_MAX_ID,"group")
+    grant = next((g for g in org_people.channels(db,actor) if g["id"]==group_id),None)
+    if not grant:
+        raise PermissionError(_DENIED)
+    return grant
+
+
+def verify_reply(db, now, actor, group_id, event):
+    grant = _channel(db,actor,group_id)
+    store.integer(event,1,_MAX_ID,"message")
+    room = _Room(db,now,grant,_names(_members(db)))
+    if event not in room.discussion.visible([event]):
+        raise store.Conflict("Reopen the conversation to choose an available message.")
+    return event
+
+
+def conversation(db, now, actor, group_id, *, before=None, root=None):
+    grant = _channel(db,actor,group_id)
+    for value in (before,root):
+        if value is not None:
+            store.integer(value,1,_MAX_ID,"message")
+    members = _members(db)
+    room = _Room(db,now,grant,_names(members))
+    result = room.page(before,root)
+    agents = [row[0] for row in db.execute("""SELECT member_id FROM org_chat_members
+              WHERE group_id=? ORDER BY rowid""",(group_id,)) if row[0] in members]
+    result["group"] = dict(id=group_id,title=grant["title"],revision=grant["revision"],
+                           members=agents,people=org_people.people(db,group_id))
+    return result

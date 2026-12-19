@@ -100,8 +100,50 @@ class _Hub:
     def __init__(self, pool, topic):
         self.pool, self.topic = pool, topic
         self.clients = set()
+        self.targets = {}
+        self.next_sweep = 0
         self.ready = False
         self.closed = Future()
+
+    # Membership and delivery share _lock. Each subscription has exactly
+    # three opaque targets; two tabs for one identity share those buckets.
+    def add(self, client):
+        if len(self.clients) >= _MAX_CLIENTS:
+            self.prune()
+            if len(self.clients) >= _MAX_CLIENTS:
+                raise ConnectionError("Studio updates busy.")
+        self.clients.add(client)
+        for token in client.areas:
+            self.targets.setdefault(token, set()).add(client)
+        if self.ready:
+            client.started.set()
+
+    def remove(self, client):
+        if client not in self.clients:
+            return
+        self.clients.remove(client)
+        for token in client.areas:
+            group = self.targets[token]
+            group.remove(client)
+            if not group:
+                del self.targets[token]
+        client.fail()
+
+    def prune(self):
+        # A runtime may destroy an event loop without running the socket's
+        # finally block. Sweep by time, not for each batch of notifications.
+        self.next_sweep = monotonic() + 0.5
+        for client in tuple(self.clients):
+            if client.lost or client.loop.is_closed():
+                self.remove(client)
+
+    def deliver(self, payload):
+        for client in tuple(self.targets.get(payload, ())):
+            if not client.lost and not client.loop.is_closed():
+                client.offer(payload)
+                if not client.lost:
+                    continue
+            self.remove(client)
 
     def run(self):
         try:
@@ -121,7 +163,8 @@ class _Hub:
                             raise ConnectionError()
                         check = monotonic() + 30
                     with _lock:
-                        self.clients = {c for c in self.clients if not c.loop.is_closed()}
+                        if monotonic() >= self.next_sweep:
+                            self.prune()
                         if not self.clients:
                             return
                         if not self.ready:
@@ -131,15 +174,16 @@ class _Hub:
                     for hint in pg.notifies(timeout=0.25):
                         if hint.channel == self.topic:
                             with _lock:
-                                for client in self.clients:
-                                    client.offer(hint.payload)
+                                self.deliver(hint.payload)
+                                if not self.clients:
+                                    return
         except Exception:
             pass
         finally:
             with _lock:
                 del _hubs[id(self.pool), self.topic]
-                for client in self.clients:
-                    client.fail()
+                for client in tuple(self.clients):
+                    self.remove(client)
             self.closed.set_result(None)
 
 
@@ -157,11 +201,7 @@ async def _subscribe(pool, topic, client):
                 closed = hub.closed
                 hub = None
             if hub is not None:
-                if len(hub.clients) >= _MAX_CLIENTS:
-                    raise ConnectionError("Studio updates busy.")
-                hub.clients.add(client)
-                if hub.ready:
-                    client.started.set()
+                hub.add(client)
                 return hub
         await asyncio.shield(asyncio.wrap_future(closed))
 
@@ -188,9 +228,8 @@ async def listen(service, member):
     finally:
         if hub is not None:
             with _lock:
-                hub.clients.discard(client)
+                hub.remove(client)
                 last = not hub.clients and hub.ready
-                client.fail()
             if last:
                 # Release the socket before an idle function can be suspended.
                 # A transport outage must not hold the client open indefinitely.

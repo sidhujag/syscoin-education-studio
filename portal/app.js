@@ -11,6 +11,7 @@ import { voicePanel } from "./voice.js";
 import { learningPanel } from "./learning.js";
 import { peerPanel } from "./peers.js";
 import { conversationTools } from "./worklog.js";
+import { chatNavigation } from "./chat-nav.js";
 import { hostingPanel } from "./hosting.js";
 import { resourcePanel } from "./resources.js";
 import { engineeringPanel } from "./engineering.js";
@@ -22,13 +23,31 @@ let checkingSetting=null;
 let roster=new Map();
 let messageCursor=null;
 let chatSequence=0,shownSequence=0,watching=null,waitingRoster=null;
-let returnMember=null;
+let returnMember=null,returnChannel=null;
 let direct=null, memberDetails=null;
 const replying=new Map();
 const slotNames={openai:"Default",engineering:"Engineering",marketing:"Marketing",developers:"Developers",community:"Community"};
 let slot="openai",editingRevision=null;
 const edited=new Set();
 const owner=()=>session?.role==="owner";
+let participant;
+const channelsOnly=()=>session?.role==="participant"||session?.role==="viewer"&&session.channels&&view==="channels";
+async function showChannels(user,area){
+  const {participantHome}=await import("./participants.js");
+  if(retired||!channelsOnly()||session!==user||document.hidden)return;
+  const root=$("participant-home");
+  $("profile").hidden=root.hidden=false;
+  $("account").hidden=$("workspace").hidden=true;
+  $("nav").hidden=user.role==="participant";
+  participant??=participantHome({root,api,session:()=>!retired&&channelsOnly()?session:null});
+  if($("alert").dataset.offline){notice();delete $("alert").dataset.offline;}
+  await participant.refresh(area);
+}
+function closeChannels(){
+  participant?.clear();participant=null;
+  $("participant-home").hidden=true;
+  $("account").hidden=false;
+}
 const expires=()=>session?.fresh_until*1000;
 const steering=taskComposer(()=>busy);
 const decisions=decisionPrompt({api,refresh,notice:decisionNotice,memberName,version:()=>state.version,
@@ -45,12 +64,21 @@ const site=sitePrompt(body=>change(async()=>{
 }));
 const chat=chatPanel({api,name:memberName,steering,busy:()=>busy,refresh,model:()=>session?.direct_model,
   sharedVoice:()=>memberDetails?.sharedVoice,
+  openDiscussion:(root,id,info)=>tools.discussion(root,id,info),
   ready:()=>!waitingRoster,meetReference:liveVisit,removed:(event,id)=>tools.removed(event,id),
   names:()=>[...roster.values(),...(briefing?.retired||[])].map(person=>person.name)});
 const currentMember=()=>owner()&&!retired&&!thread&&roster.has(selected)?selected:null;
 const preferences=memberPreferences(api,currentMember);
 const inspection=memberInspection(api,currentMember);
-const picker=groups({api,state:()=>state,allowed:()=>owner()&&!busy&&!retired,refresh,opened:showConversation});
+const picker=groups({api,state:()=>state,allowed:()=>owner()&&!busy&&!retired,refresh,
+  session:()=>session,updated:()=>refresh(),opened:row=>showConversation(row,true),
+  confirmPeople(id){
+    if(!owner()||busy||retired||selected!=="group:"+id||pendingPost||!canLeaveChat())return;
+    if((edited.size||$("issue").value||pendingControl||learning.hasDraft()||community.hasDraft())&&
+      !confirm("Discard other unsaved edits to confirm your account?"))return;
+    location.assign("/signin.html?confirm=1#channel="+encodeURIComponent(id));
+  }
+});
 const voice=voicePanel(api,(id,ended)=>{
   if(ended&&roster.has(ended)){
     const member=roster.get(ended);
@@ -67,14 +95,16 @@ let inboxTarget=null;
 const conversation=()=>selected&&(thread||"dm:"+selected);
 const tools=conversationTools({api,name:memberName,thread:conversation,clearInspection:inspection.clear,
   session:()=>owner()&&!retired?session:null,resize:chat.resize,changed:refresh,
+  posted:()=>stream.live()?stream.posted():refresh(),
+  version:()=>state.version,busy:()=>busy,ready:()=>!waitingRoster,
+  renderPost:chat.renderPost,focusMessage,seen:()=>inbox.seen(),validate:chat.validTags,
+  assignment:id=>roster.get(id)?.assignment,
   openChat(row){
     if(!owner()||retired)return;
-    if(busy)return "Finish the current operation before switching chats.";
+    if(busy||tools.busy())return "Finish the current operation before switching chats.";
     if(conversation()!==row.thread){
-      if(voice.active())return "Finish the current call before switching chats.";
-      if(pendingPost?.uncertain)return "Delivery is unconfirmed. Close this panel and check the last message before switching chats.";
-      if(pendingPost)return "Finish sending the current message before switching chats.";
-      if(!canLeaveChat())return;
+      const reason=switchReason();
+      if(reason||!canLeaveChat())return reason;
       showConversation(row);
       inboxTarget={thread:row.thread,id:row.id};
       return;
@@ -85,6 +115,36 @@ const tools=conversationTools({api,name:memberName,thread:conversation,clearInsp
     else openPage(row.id+1);
   }
 });
+function switchReason(){
+  if(busy||tools.busy())return "Finish the current operation before switching chats.";
+  if(voice.active())return "Finish the current call before switching chats.";
+  if(pendingPost?.uncertain)return "Delivery is unconfirmed. Close this panel and check the last message before switching chats.";
+  if(pendingPost)return "Finish sending the current message before switching chats.";
+}
+function hasRail(){
+  return owner()&&!retired&&session.conversations===true&&state&&!state.founder_pending&&Date.now()<session.expires_at*1000;
+}
+const rail=chatNavigation({api,tools,allowed:hasRail,roster:()=>roster,thread:conversation,seen:()=>inbox.seen(),
+  choose(row){
+    const reason=switchReason();
+    if(reason||!canLeaveChat())return reason;
+    showConversation(row);
+  },
+  create(){
+    const reason=switchReason();
+    if(reason)return reason;
+    if(chat.hasDraft()||tools.hasDraft()||preferences.editing())return "Save or clear your draft before creating a channel.";
+    picker.open(null);
+  },
+  close:leaveChat,
+  history(){
+    if(switchReason()){text("rail-notice",switchReason());return;}
+    leaveChat();
+    if($("detail").open)return;
+    if(view==="activity")$("conversations").scrollIntoView();
+    else $("team-threads").click();
+  }
+});
 function focusMessage(post){
   post.tabIndex=-1;
   post.focus({preventScroll:true});
@@ -92,16 +152,18 @@ function focusMessage(post){
   post.classList.add("target-message");
   setTimeout(()=>post.classList.remove("target-message"),2600);
 }
-const inbox=inboxPanel({api,name:memberName,owner:()=>owner()&&!retired,refresh,version:()=>state.version,
+const inbox=inboxPanel({api,name:memberName,unread:rail.unread,owner:()=>owner()&&!retired,refresh,version:()=>state.version,
   reading(latest=true){
-    const box=$("messages");
+    const side=tools.reading();
+    if(side&&latest)return null;
+    const box=side||$("messages");
     if(!selected||!$("detail").open||document.hidden||!document.hasFocus()||
        waitingRoster||!box.clientHeight)return null;
     if(latest&&(messageCursor||box.scrollHeight-box.scrollTop-box.clientHeight>=40))return null;
     return conversation();
   },
   canSwitch(key){
-    if(busy||retired||!owner())return false;
+    if(busy||retired||!owner()||tools.busy()||tools.hasDraft())return false;
     if(conversation()===key)return true;
     if(voice.active()||chat.hasDraft()||preferences.editing()||pendingPost||document.querySelector("dialog[open]:not(#chat-inbox):not(#detail)")){
       if($("detail").open)text("receipt","New message in your inbox. Finish here to open it.");
@@ -113,6 +175,7 @@ const inbox=inboxPanel({api,name:memberName,owner:()=>owner()&&!retired,refresh,
     if(row.kind==="decision")return openDecision({id:Number(row.thread.slice(9)),revision:row.id,
       lead_id:row.sender,title:row.title});
     if(conversation()===row.thread){
+      if($("detail").dataset.side)tools.collapse();
       inboxTarget=row;
       if(messageCursor)openPage(null);else refresh();
     }else{
@@ -159,20 +222,21 @@ function clearKeyEdit(){
   $("newkey").value="";
   editingRevision=null;
 }
-// Only a fresh, authenticated owner stream can carry a chat request. The
+// Only a fresh, authenticated portal stream can carry a chat request. The
 // ordinary HTTP path stays available during the handshake and reconnects.
-function ownerStream(){
+function portalStream(){
   const pending=new Map();
   let socket,ready=false,retry,deadline,id=0,delay=500;
-  let chatTimer,workTimer,reading=false,again=false;
-  const allowed=()=>!retired&&!document.hidden&&owner()&&session.realtime===true&&
+  let chatTimer,workTimer,postTimer,reading=false,again=false;
+  const allowed=()=>!retired&&!document.hidden&&(owner()||channelsOnly())&&session.realtime===true&&
     Date.now()<session.expires_at*1000&&location.protocol==="https:";
   const live=()=>ready&&allowed()&&socket?.readyState===WebSocket.OPEN;
   function stop(reconnect=false){
     const previous=socket,wasReady=ready;
     ready=false;socket=null;
     clearTimeout(retry);clearTimeout(deadline);clearTimeout(chatTimer);clearTimeout(workTimer);
-    retry=chatTimer=workTimer=null;
+    clearTimeout(postTimer);
+    retry=chatTimer=workTimer=postTimer=null;
     reading=again=false;
     previous?.close();
     // A write might have committed. Leave the exact request ID and draft
@@ -198,31 +262,49 @@ function ownerStream(){
   }
   function request(op,body,query){
     if(!live()||pending.size>=8)return;
-    if(!body&&(op==="messages"||op==="conversation")){
+    if(!body&&(op==="messages"||op==="conversation"||op==="channel-read")){
       const params=new URLSearchParams(query),before=params.get("before");
-      return send({op,member:params.get("member"),...(before?{before}:{})});
+      const root=op!=="messages"&&params.get("root");
+      return send({op,member:params.get("member"),...(before?{before}:{}),...(root?{root}:{})});
     }
-    if(!body&&!query&&(op==="session"||op==="snapshot"))return send({op});
-    if((op==="message"||op==="group-message")&&body&&!body.direct&&!("media" in body)&&!("analyze" in body))
+    if(!body&&!query&&(op==="session"||op==="snapshot"||op==="channel-list"))return send({op});
+    if((op==="message"||op==="group-message"||op==="channel-post")&&body&&!body.direct&&!("media" in body)&&!("analyze" in body))
       return send({op,body});
+  }
+  function posted(){
+    // An owner's post normally sends its own change hint. Only fall back if
+    // no fresh read starts. Keep every hint that arrives during a read.
+    clearTimeout(postTimer);
+    const member=selected;
+    postTimer=setTimeout(()=>{
+      postTimer=null;
+      if(member===selected)changed("chat");
+    },200);
   }
   function changed(area){
     if(!live())return;
-    if(!selected||area!=="chat"){
-      workTimer??=setTimeout(()=>{
-        workTimer=null;
-        if(!live()||busy)return;
-        if(tick)refresh(session,true);else changed("work");
-      },400);
+    const channels=channelsOnly();
+    if(!channels){
+      if(!selected||area!=="chat"){
+        workTimer??=setTimeout(()=>{
+          workTimer=null;
+          if(!live()||busy)return;
+          if(tick)refresh(session,true);else changed("work");
+        },400);
+      }
+      if(!selected||area==="work")return;
     }
-    if(!selected||area==="work")return;
     if(reading){again=true;return;}
     chatTimer??=setTimeout(async()=>{
       chatTimer=null;
-      if(!live()||busy||!selected)return;
+      if(!live()||channels!==channelsOnly()||(!channels&&(busy||!selected)))return;
       const current=socket;
+      clearTimeout(postTimer);postTimer=null;
       reading=true;
-      try{await readChat(session);}
+      try{
+        if(channels)await participant?.refresh("all");
+        else await readChat(session);
+      }
       catch{if(current===socket)stop(true);}
       finally{
         if(current===socket){
@@ -230,7 +312,7 @@ function ownerStream(){
           if(again){again=false;changed("chat");}
         }
       }
-    },40);
+    },channels?70:40);
   }
   function start(){
     if(!allowed())return stop();
@@ -274,11 +356,11 @@ function ownerStream(){
       }catch{if(current===socket)stop(true);}
     };
   }
-  return {start,stop,request,live,changed};
+  return {start,stop,request,live,changed,posted};
 }
-const stream=ownerStream();
+const stream=portalStream();
 function clean(){
-  stream.stop();
+  stream.stop();closeChannels();rail.clear();
   decisions.close();
   community.clear();
   learning.clear();
@@ -354,7 +436,18 @@ function directory(){
   $("department-purpose").hidden=!purpose;
   text("department-purpose",purpose||"");
   const people=team.filter(p=>matchesMember(p,term));
-  $("people").replaceChildren(...people.map(p=>personCard(p)));
+  $("people").replaceChildren(...people.map(p=>{
+    const person=personCard(p);
+    if(!hasRail()||!p.assignment?.key)return person;
+    const row=node("div","directory-contact");
+    const task=node("button","task-jump",p.assignment.title);
+    task.title=task.ariaLabel=(p.assignment.active?"Assigned to ":"Last task for ")+p.name+" · "+p.assignment.title;
+    task.onclick=()=>{
+      if(!hasRail()||!roster.has(p.id))return;
+      inspect(p.id);tools.tasks(p.assignment.key);
+    };
+    row.append(person,task);return row;
+  }));
   if(!people.length)$("people").append(node("p","",team.length?"No matching members.":
     filter?"No members in this department yet.":"No agents have joined yet."));
 }
@@ -554,7 +647,7 @@ function drawHost(next,offline){
     (next.readings?.summary?" · "+next.readings.summary:""));
   $("worker-warning").hidden=!offline;
   if(offline){
-    text("worker-warning","In Vercel, open Daemons → studio-worker → Scale. Set iad1 to 1 when ready to run. Check the Vercel daemon and its connection to Neon. "+
+    text("worker-warning","In Vercel, open Daemons → studio-worker → Scale. Set iad1 to 1 when ready to run. Check the Vercel daemon and its connection to PostgreSQL. "+
       (next.enabled?"Select Stop hosted work to prevent new calls when the worker reconnects.":"Start is unavailable until the worker reconnects."));
     $("confirm").checked=false;
   }
@@ -741,7 +834,7 @@ function memberName(id){
     (waitingRoster?.group?.members.includes(id)?"Loading name…":"Former member");
 }
 function resetThread(){
-  tools.reset();
+  tools.reset(!!selected&&$("detail").open);
   preferences.reset();inspection.reset();
   clearSchedule();
   clearTimeout(meetReadTimer);
@@ -772,19 +865,31 @@ function clearBriefing(){
 function threadTitle(row){
   return row.title||row.thread.split(":").slice(1).map(memberName).join(" & ");
 }
-function showConversation(row){
+function openConversation(fresh=false){
+  if(!$("detail").open)$("detail").showModal();
+  rail.begin(fresh);
+  if(!owner())return;
+  // On an authenticated live stream, switching threads only needs its
+  // history. The ordinary refresh still reconciles the roster and session.
+  if(!fresh&&hasRail()&&stream.live()&&tick){
+    readChat(session).catch(()=>{if(!retired)refresh();});
+  }else refresh();
+}
+function showConversation(row,fresh=false){
   const [kind,id]=row.thread.split(":");
+  if(row.people&&kind==="group")returnChannel=row.thread;
   if(kind==="dm"&&roster.has(id)){inspect(id);return;}
   resetThread();thread=row.thread;selected=thread;version++;
   messageCursor=pendingPost=null;
-  chat.begin({title:threadTitle(row),sub:kind==="group"?"Group":"Private exchange · Read only",group:kind==="group",person:kind==="group"});
+  chat.begin({title:threadTitle(row),sub:kind==="group"?"Group":"Private exchange · Read only",group:kind==="group",person:kind==="group",
+    channel:kind==="group"&&session.channel_previews===true});
   tools.begin();
   text("description","Loading conversation…");
   text("chat-label","Messages");text("chat-badge",kind==="group"?"Group":"Read only");
   $("draft").value="";$("reports").replaceChildren();$("messages").replaceChildren();$("recent").replaceChildren();
   text("receipt","");
   $("pages").hidden=$("send").hidden=true;$("chat").hidden=false;
-  if(!$("detail").open)$("detail").showModal();refresh();
+  openConversation(fresh);
 }
 const groupReceipts={restore:"Back in Groups.",archive:"Archived. A new message will bring it back.",
   done:"Concluded.",vote:"Your agreement was recorded."};
@@ -819,7 +924,7 @@ function groupStatus(group,paused){
       change(async()=>{
         const result=await api("group",{action,group_id:group.id,checkpoint:s.checkpoint,
           version:state.version,request_id:crypto.randomUUID()});
-        if(selected==="group:"+group.id&&!chat.hasDraft()&&!pendingPost)
+        if(selected==="group:"+group.id&&!chat.hasDraft()&&!tools.hasDraft()&&!pendingPost)
           text("receipt",action==="restore_group"?groupReceipts.restore:action==="archive_group"?
             groupReceipts.archive:result.concluded?groupReceipts.done:groupReceipts.vote);
       });
@@ -827,8 +932,8 @@ function groupStatus(group,paused){
     actions.append(button);
   }
   if(s.can_agree)option("conclude_group","Agree to conclude");
-  if(s.archived)option("restore_group","Restore group");
-  else if(s.can_archive!==false)option("archive_group","Archive group");
+  if(s.archived)option("restore_group","Restore channel");
+  else if(s.can_archive!==false)option("archive_group","Archive channel");
   box.append(actions);
 }
 function drawAudience(list){
@@ -852,7 +957,7 @@ function drawAudience(list){
     $("post").disabled=true;
     $("audience").hidden=true;
     $("manage-group").hidden=true;
-    text("description","Refreshing group members…");
+    text("description","Refreshing channel members…");
     // Keep the last confirmed revision. Never silently rebase an unsent draft.
     waitingRoster=list;
     return;
@@ -860,15 +965,17 @@ function drawAudience(list){
   waitingRoster=null;
   const changed=audience&&(audience.revision!==next.revision||audience.id!==next.id);
   const review=changed&&!!(chat.hasDraft()||pendingPost);
-  text("sector",next.members.length+(next.members.length===1?" member":" members"));
+  const recipients=next.members.map(memberName).concat((next.people||[]).map(p=>p.name));
+  text("sector",recipients.length+(recipients.length===1?" member":" members"));
   groupStatus(next,list.reply_holds||[]);
   $("manage-group").hidden=false;
   $("manage-group").onclick=()=>picker.open(next);
-  text("description",next.members.map(memberName).join(" · ")||"No current members");
-  $("send").hidden=!next.members.length&&!chat.hasDraft();
-  $("audience").hidden=!review||!next.members.length;
-  $("post").disabled=busy||!next.members.length||!!review;
-  if(!next.members.length){
+  text("description",recipients.join(" · ")||"No current members");
+  if(returnChannel===list.thread&&owner()&&!busy){returnChannel=null;picker.open(next,"people");}
+  $("send").hidden=!recipients.length&&!chat.hasDraft();
+  $("audience").hidden=!review||!recipients.length;
+  $("post").disabled=busy||!recipients.length||!!review;
+  if(!recipients.length){
     text("receipt","No active members. Add someone before sending.");
     if(!$("detail").dataset.side)tools.profile();
     return;
@@ -879,7 +986,7 @@ function drawAudience(list){
   const uncertain=pendingPost?.uncertain;
   text("receipt",uncertain?"Delivery unconfirmed. Check the original message before sending to the new members.":
     "Membership changed. Review the recipients before sending.");
-  text("audience",uncertain?"Check delivery":"Review group members");
+  text("audience",uncertain?"Check delivery":"Review channel members");
   $("audience").onclick=()=>{
     if(busy||selected!==list.thread)return;
     const prior=pendingPost;
@@ -891,7 +998,7 @@ function drawAudience(list){
           await api("group-message",prior.payload);
           if(prior!==pendingPost)return;
           pendingPost=null;prior.saved();
-          text("receipt","Already delivered to the earlier group.");
+          text("receipt","Already delivered to the earlier channel.");
         }catch(error){
           if(prior!==pendingPost)return;
           if(error.status!==409)throw error;
@@ -900,9 +1007,9 @@ function drawAudience(list){
       });
       return;
     }
-    if(!confirm("Use this audience?\n"+next.members.map(memberName).join(", ")))return;
+    if(!confirm("Use this audience?\n"+recipients.join(", ")))return;
     audience=next;pendingPost=null;$("audience").hidden=true;$("post").disabled=false;
-    text("receipt",chat.resetAnalysis()?"Recording analysis reset. Select it again to share with this group.":"");
+    text("receipt",chat.resetAnalysis()?"Recording analysis reset. Select it again to share with this channel.":"");
   };
 }
 function openDecision(source){
@@ -971,7 +1078,7 @@ function drawBriefing(next){
     btn.onclick=()=>showConversation(row);return btn;
   });
   $("conversations").replaceChildren(...(rows.length?rows:[node("p","empty",
-    chatKind==="archived"?"No archived groups.":chatKind==="stale"?"No stale groups.":"Team chats will appear here.")]));
+    chatKind==="archived"?"No archived channels.":chatKind==="stale"?"No stale channels.":"Team chats will appear here.")]));
   $("chat-back").hidden=chatPage===1;
   $("chat-more").hidden=maxChats>=filtered.length&&!next.more_threads;
   $("chat-more").dataset.older=String(!!next.more_threads&&maxChats>=filtered.length);
@@ -1153,26 +1260,27 @@ function inspect(id){
   $("draft").value="";$("chat").hidden=!owner();
   $("messages").replaceChildren(); $("recent").replaceChildren(); text("receipt","");
   drawDirect();
-  if(!$("detail").open)$("detail").showModal();
-  if(owner()) refresh();
+  openConversation();
 }
 function canLeaveChat(){
-  if(preferences.editing())return confirm(chat.hasDraft()?
+  if(tools.busy())return false;
+  const draft=chat.hasDraft()||tools.hasDraft();
+  if(preferences.editing())return confirm(draft?
     "Discard your draft and unsaved voice and memory changes?":"Discard unsaved voice and memory changes?");
-  return !chat.hasDraft()||confirm("Discard the unsent draft?");
+  return !draft||confirm("Discard the unsent draft?");
 }
 function leaveChat(){
   if(!canLeaveChat())return;
   selected=null;version++;pendingPost=null;
   $("messages").replaceChildren();$("recent").replaceChildren();$("reports").replaceChildren();
-  resetThread();$("detail").close();
+  returnChannel=null;rail.clear();resetThread();$("detail").close();
 }
 $("close").onclick=leaveChat;
-$("detail").oncancel=e=>{e.preventDefault();if(!tools.collapse())leaveChat();};
+$("detail").oncancel=e=>{e.preventDefault();if(!rail.back()&&!tools.collapse())leaveChat();};
 $("activity").addEventListener("click",event=>{
   if(!event.target.closest('a[href="/signin.html?confirm=1#activity"]'))return;
   if(!owner()||retired||busy||view!=="activity"){event.preventDefault();return;}
-  if((edited.size||$("issue").value||chat.hasDraft()||pendingPost||pendingControl||
+  if((edited.size||$("issue").value||chat.hasDraft()||tools.hasDraft()||pendingPost||pendingControl||
       learning.hasDraft()||community.hasDraft())&&
     !confirm("Discard unsaved edits and drafts to confirm your account?"))event.preventDefault();
 });
@@ -1348,7 +1456,7 @@ function drawMeet(meet,stale=false){
   back.onclick=()=>send(intent);
 }
 function stoppedReceipt(ids){
-  return ids.some(id=>roster.get(id)?.independent)?"Message saved.":"Saved. Hosted work is stopped.";
+  return !ids.length||ids.some(id=>roster.get(id)?.independent)?"Message saved.":"Saved. Hosted work is stopped.";
 }
 function drawMessages(list,auth=session){
   if((thread?list.thread:list.member)!==selected)return;
@@ -1420,16 +1528,16 @@ function drawMessages(list,auth=session){
     const id=inboxTarget.id;
     // The requested mention can be older than the entire latest page.
     if(!messageCursor&&list.before&&id<list.before){openPage(id+1);return;}
-    chat.draw(list);
+    chat.draw(list,tools.decoratePosts);
     const post=$("messages").querySelector('article[data-message="'+id+'"]');
     if(post)focusMessage(post);
-    else text("receipt","This message is no longer available.");
+    else if(!tools.focusReply(list,id))text("receipt","This message is no longer available.");
     inboxTarget=null;
   }else{
-    chat.draw(list);
+    chat.draw(list,tools.decoratePosts);
     restore?.();
   }
-  tools.decorate(list);
+  tools.updateSide(list);
   inbox.seen();
   if(watching&&!messageCursor&&watching.member===selected){
     const {id,remaining}=watching;
@@ -1524,6 +1632,16 @@ async function refresh(verified,overview=false){
   if(!overview){clearTimeout(tick);tick=null;}
   try{
     const auth=verified===session?session:api("session");
+    if(channelsOnly()){
+      const person=await auth;
+      if(retired||v!==version||seq!==refreshNumber)return;
+      if(person.email!==currentUser||person.role!==session.role||!person.channels){
+        clean();location.reload();return;
+      }
+      session=person;stream.start();
+      await showChannels(person);
+      return;
+    }
     const messages=overview?null:readChat(auth);
     const [user,next,prefs,,engineering,brief]=await Promise.all([auth,api("snapshot"),
       owner()&&view==="settings"?api("settings"):null,
@@ -1534,6 +1652,7 @@ async function refresh(verified,overview=false){
     if(retired||v!==version||seq!==refreshNumber)return;
     if(currentUser && (currentUser!==user.email||session.role!==user.role)){clean();location.reload();return;}
     session=user;currentUser=user.email;
+    $("human-channels").hidden=user.role!=="viewer"||!user.channels;
     stream.start();
     // A reserved seat in an older snapshot is not a person the owner can contact.
     state=next.founder_pending?{...next,members:[]}:next;
@@ -1549,6 +1668,7 @@ async function refresh(verified,overview=false){
     peers.update();
     tools.update(view==="activity");
     inbox.update(next.inbox);
+    rail.update(user.expires_at*1000);
     decisions.check(next.inbox,brief?.items);
     text("account",user.email+" · "+user.role);
     $("prefs").hidden=$("engineering-tab").hidden=!owner();$("profile").hidden=$("workspace").hidden=$("nav").hidden=false;
@@ -1559,6 +1679,7 @@ async function refresh(verified,overview=false){
     if(brief)drawBriefing(brief);
     if(member&&waitingRoster)drawMessages(waitingRoster);
     if(member)chat.presence(roster,member,thread);
+    if(returnChannel&&view==="team"&&!selected&&owner())showConversation({thread:returnChannel,title:"Channel"});
     if(returnMember){
       const id=returnMember;returnMember=null;
       if(owner()&&session.voice&&view==="team"&&!selected&&roster.has(id))inspect(id);
@@ -1584,12 +1705,15 @@ async function refresh(verified,overview=false){
 }
 function navigate(){
   let target=location.hash.slice(1);
-  if(!["team","activity"].includes(target)&&!(["settings","engineering"].includes(target)&&owner()))target="team";
-  if(target!==view&&!retired&&(learning.editing()||community.hasDraft())&&
+  if(session?.role==="participant"){refresh(session);return;}
+  if(!["team","activity"].includes(target)&&!(target==="channels"&&session?.channels)&&
+     !(["settings","engineering"].includes(target)&&owner()))target="team";
+  if(target!==view&&!retired&&(learning.editing()||community.hasDraft()||participant?.hasDraft())&&
      !confirm("Discard unsaved edits and drafts to leave this section?")){
     history.replaceState(null,"","#"+view);
     return;
   }
+  if(channelsOnly()&&target!==view)closeChannels();
   version++;hideKey();site.close();
   if(view==="settings"&&target!==view){openSharing=false;checkingSetting=null;managed.reset();models.reset();clearKeyEdit();pool.reset();hosting.reset();$("agent-host").open=false;$("confirm").checked=false;}
   if(target==="settings")waitForSettings();
@@ -1600,15 +1724,15 @@ function navigate(){
   view=target;
   if(view!=="activity")community.clear();
   if(view!=="engineering")focusJob=0;
-  text("heading",{team:"The team",activity:"Work & conversations",engineering:"Review",settings:"Settings"}[view]);
-  for(const b of $("nav").children){
+  text("heading",{team:"The team",activity:"Work & conversations",channels:"Channels",engineering:"Review",settings:"Settings"}[view]);
+  for(const b of $("nav").querySelectorAll("[data-view]")){
     $(b.dataset.view).hidden=b.dataset.view!==view;
     if(b.dataset.view===view)b.setAttribute("aria-current","page");else b.removeAttribute("aria-current");
   }
-  if(state)render();
+  if(state&&!channelsOnly())render();
   refresh();
 }
-for(const b of $("nav").children)b.onclick=()=>location.hash=b.dataset.view;
+for(const b of $("nav").querySelectorAll("[data-view]"))b.onclick=()=>location.hash=b.dataset.view;
 window.addEventListener("hashchange",navigate);
 $("find").oninput=directory;
 $("team-sharing").onclick=$("setup-coordinator").onclick=()=>{
@@ -1628,7 +1752,7 @@ async function change(fn,chatOnly=false){
     busy=false;steering.refresh();
     if(!retired){
       drawDirect();
-      if(chatOnly&&stream.live())stream.changed("chat");else refresh();
+      if(chatOnly&&stream.live())stream.posted();else refresh();
     }
   }
 }
@@ -1735,7 +1859,7 @@ $("send").onsubmit=e=>{
   if(!selected||busy||!owner()||!steering.ready()||!thread&&!roster.has(selected))return;
   const member=selected,task=steering.selected(),draft=chat.capture();
   if(!draft||e.submitter!==$("post"))return;
-  if(thread&&(waitingRoster||!audience||!$("audience").hidden||!audience.members.length))return;
+  if(thread&&(waitingRoster||!audience||!$("audience").hidden||(!audience.members.length&&!audience.people?.length)))return;
   const op=thread?"group-message":task?"steer":"message";
   const recipients=thread?audience.members:[member];
   if(op==="message"&&(replying.has(member)||direct?.state==="pending"))return;
@@ -1800,6 +1924,7 @@ $("send").onsubmit=e=>{
   },!task&&!instant&&!draft.fields.media);
 };
 $("logout").onclick=async()=>{
+  if(tools.busy()||((tools.hasDraft()||chat.hasDraft()||participant?.hasDraft())&&!confirm("Discard your draft and sign out?")))return;
   clean();
   try{await api("logout",{});location.replace("/signin.html");}
   catch{notice("Could not confirm sign-out. Retry before leaving this device.");$("profile").hidden=false;}
@@ -1824,6 +1949,10 @@ window.addEventListener("pageshow",e=>{if(e.persisted)location.reload();});
 (async()=>{
   try{
     session=await api("session");currentUser=session.email;
+    if(owner()&&/^#channel=[1-9][0-9]{0,17}$/.test(location.hash)){
+      returnChannel="group:"+location.hash.slice(9);
+      history.replaceState(null,"","/#team");
+    }
     if(location.hash.startsWith("#member=")){
       returnMember=new URLSearchParams(location.hash.slice(1)).get("member");
       history.replaceState(null,"","/#team");

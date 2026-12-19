@@ -992,7 +992,7 @@ def _poll(service,calendar,api,now,running):
                 config=getattr(service,"config",None)
                 current=cloud_calendar.contacts(db,config=config)
                 events={actor:i for actor,i in events.items() if actor not in external or
-                        (current.get(actor)==i.address and org_voice_access.funding(db,actor,service))}
+                        (current.get(actor)==i.address and org_voice_access.funding(db,actor,service,meeting=True))}
         choices=org_attendance.sync(db,events,stamp)
         org_invited.sync(db,getattr(getattr(service,"config",None),"owner",None),
                          generation,now,stamp,() if error else replies)

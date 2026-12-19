@@ -5,7 +5,7 @@ from . import org_inboxes
 PURPOSE = "Build public goods that help people and agents work together on Syscoin."
 
 CHARTER = (
-    "Aster reports directly to the owner on all four teams.",
+    "The coordinator reports to the owner and organizes the team around the current goal.",
     "Give managers clear goals and let them build their teams.",
     "Try ideas on zkSYS and Tanenbaum and build what people use.",
     "Review work regularly, coach people and adapt the team.",

@@ -21,6 +21,7 @@ from .client_live import (BACKGROUND, BACKGROUND_CHECKS, DISPATCH, LABEL, MAX_FR
                           _UNAVAILABLE, _decode, _encode)
 
 COMMAND = "studio-live"
+WORKER = "worker-stream"
 
 
 @dataclass(frozen=True, repr=False)
@@ -83,9 +84,11 @@ def binding(db, call, who, service, *, address=None):
     if not pin or not org_voice_access.current(db,call,service.config.deployment):
         raise org_store.Conflict(_UNAVAILABLE)
     applicant = db.execute("SELECT * FROM org_arrivals WHERE id=? AND member=?", (pin[0],who["id"])).fetchone()
-    if not available(db,applicant,service):
+    outbound = (call["channel"] == "Studio call" and applicant
+                and org_voice_access.worker(db, who["id"], service.config.deployment))
+    if not outbound and not available(db,applicant,service):
         raise org_store.Conflict(_UNAVAILABLE)
-    return Binding(service,call["ticket"],who["id"],call["channel"],route(),pin,address)
+    return Binding(service,call["ticket"],who["id"],call["channel"],WORKER if outbound else route(),pin,address)
 
 
 def receipt(db, applicant, ticket):
@@ -261,8 +264,10 @@ class _Stream:
 
 
 @asynccontextmanager
-async def meeting(identity, *, authorize=None):
-    async with _channel(identity) as (receive,send):
+async def meeting(identity, *, authorize=None, channel=None):
+    if (identity.route == WORKER) != (channel is not None):
+        raise Refused(_UNAVAILABLE)
+    async with (channel if channel is not None else _channel(identity)) as (receive,send):
         async with asyncio.timeout(6):
             hello = await receive()
         nonce = hello.get("nonce")
@@ -272,11 +277,11 @@ async def meeting(identity, *, authorize=None):
         yield _Stream(identity,receive,send,nonce,authorize)
 
 
-async def _private(identity,profile,sdp):
+async def _private(identity,profile,sdp,*,channel=None):
     stream = None
     try:
         async with asyncio.timeout(18):
-            async with meeting(identity) as stream:
+            async with (meeting(identity,channel=channel) if channel is not None else meeting(identity)) as stream:
                 packet = dict(type="private",session=profile,sdp=sdp)
                 await stream.send(packet)
                 result = await stream.read()
@@ -327,4 +332,7 @@ async def _private(identity,profile,sdp):
 
 
 def private(identity,profile,sdp):
+    if identity.route == WORKER:
+        from . import cloud_ring
+        return asyncio.run(cloud_ring.request(identity,profile,sdp))
     return asyncio.run(_private(identity,profile,sdp))

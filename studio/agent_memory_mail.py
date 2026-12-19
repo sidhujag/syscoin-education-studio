@@ -7,11 +7,16 @@ from . import agent_arrival as wire, agent_local, agent_memory as memory, agent_
 from .agent_store import digest, encode
 
 
-def _read(agent, transport, msg, ids):
-    data = dict(event=msg["id"], source=msg["source"], recall=list(ids))
-    reply = wire.call(agent, "poll", data, transport)
-    page = reply["result"]
-    if reply["state"] != "placed" or not isinstance(page, dict) or set(page) != {"items", "check"}:
+def _read(agent, transport, msg, ids, *, snapshot=None):
+    # The pushed page proves only this one event. A private pointer selecting
+    # other events must reopen those exact sources under current permissions.
+    if snapshot is not None and list(ids) == [msg["id"]]:
+        page = snapshot
+    else:
+        data = dict(event=msg["id"], source=msg["source"], recall=list(ids))
+        reply = wire.call(agent, "poll", data, transport)
+        page = reply["result"] if reply["state"] == "placed" else None
+    if not isinstance(page, dict) or set(page) != {"items", "check"}:
         raise ValueError("Check personal history access.")
     items = page["items"]
     if (not isinstance(items, list) or len(items)>len(ids)
@@ -26,13 +31,13 @@ def _read(agent, transport, msg, ids):
     return items, page["check"]
 
 
-def prepare(agent, transport, msg, *, private_text=False):
+def prepare(agent, transport, msg, *, private_text=False, snapshot=None):
     from dataclasses import replace
     with agent.store() as db:
         plan = memory.owner_plan(db, msg, agent_local.now())
     if not plan:
         return
-    items, check = _read(agent, transport, msg, plan.recall)
+    items, check = _read(agent, transport, msg, plan.recall, snapshot=snapshot)
     source = next((item for item in items if item["id"] == plan.event), {})
     if source.get("live_refs") and not msg.get("reply_to"):
         words = "\n".join(line["text"] for line in source.get("speech", ())
@@ -100,7 +105,7 @@ def current(db, request, *, private_text=True):
                 and memory._valid(db, draft.get("origins", {})))
 
 
-def recheck(agent, transport, msg, request):
+def recheck(agent, transport, msg, request, *, snapshot=None):
     """Recheck the inputs to a paid or interrupted choice before its next step."""
     with agent.store() as db:
         saved = memory.pending(db, request)
@@ -109,7 +114,7 @@ def recheck(agent, transport, msg, request):
         if not current(db, request):
             raise ValueError("Review the changed personal settings.")
     ids = saved["recall"]
-    items, check = _read(agent, transport, msg, ids)
+    items, check = _read(agent, transport, msg, ids, snapshot=snapshot)
     if check != saved["check"] or msg["id"] not in {item["id"] for item in items}:
         raise ValueError("A source changed. Review this reply.")
     return dict(recall=ids, recall_check=check)

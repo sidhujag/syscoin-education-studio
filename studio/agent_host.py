@@ -27,6 +27,8 @@ def _offer(client, cfg):
             "Requires invite rights. Invitations do not guarantee applications.")
     if cfg.live_route:
         terms.append(cfg.live_route)
+    if cfg.voice_socket:
+        terms.append("voice-socket")
     version = digest(terms)
     result = client.resource(dict(action="host_offer", label=cfg.label, audience=audience,
                                   methods=methods, version=version))

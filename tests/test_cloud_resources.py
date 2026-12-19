@@ -7,7 +7,7 @@ from unittest import TestCase
 from unittest.mock import MagicMock, patch
 
 from tests import test_vercel_http as web
-from studio import cloud_resources as resources, org_brain, org_runtime, org_work
+from studio import cloud_resources as resources, cloud_turn, org_brain, org_work
 
 
 class Resources(TestCase):
@@ -113,7 +113,7 @@ class Resources(TestCase):
             context={"available_readings":{}}
             schema=org_brain.schema(True,[])
             allowed=org_work.can_read_capacity(swarm,who)
-            org_runtime._hosted_scope(context,schema,capacity=allowed)
+            cloud_turn.scope(context,schema,capacity=allowed)
             self.assertEqual(expected,allowed)
             self.assertEqual("infrastructure" in schema["properties"]["read"]["enum"],expected)
             self.assertEqual("infrastructure" in context["available_readings"],expected)

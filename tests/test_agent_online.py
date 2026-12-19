@@ -6,7 +6,7 @@ from unittest import TestCase
 from unittest.mock import Mock, patch
 
 from studio import agent_arrival as wire, agent_cloud, agent_models, agent_online as online, agent_worker
-from tests import test_agent_team as team, test_agent_hiring as hiring
+from tests import test_agent_team as team, test_agent_hiring as hiring, test_agent_resource_turn as resources
 
 
 class Wake(TestCase):
@@ -88,6 +88,25 @@ class Wake(TestCase):
         self.assertEqual(self.inbox.respond(self.argv, {name:"all"}), ["idle"])
         self.model.assert_not_called()
 
+    def test_stop_while_waiting_discards_simultaneous_chat_wake(self):
+        stop = threading.Event()
+        self.t.ask(0)
+        self.t.f.sent.clear()
+
+        def interrupted(timeout):
+            stop.set()
+            self.inbox.wake(self.t.slots[0], "chat")
+            return True
+
+        with (patch.object(online, "Inbox", return_value=self.inbox),
+              patch.object(self.inbox.event, "wait", side_effect=interrupted) as wait,
+              patch.object(online.agent_stream, "Connections", return_value=nullcontext(None)),
+              patch.object(agent_worker, "main", return_value=0), patch.object(Path, "write_text")):
+            self.assertEqual(online.serve(self.argv, 3600, stop), 0)
+        wait.assert_called_once()
+        self.model.assert_not_called()
+        self.assertEqual(self.t.f.sent, [])
+
     def test_chat_result_drains_additional_messages_without_timer(self):
         for index in range(3):
             self.t.ask(index)
@@ -115,3 +134,67 @@ class Wake(TestCase):
         self.assertEqual(self.model.call_count, 3)
         tick.assert_called_once()
         self.assertGreaterEqual(health.call_count, 2)
+
+
+class PaidWake(TestCase):
+    def setup_worker(self, case):
+        self.addCleanup(case.doCleanups)
+        case.setUp()
+        self.enterContext(patch.object(agent_cloud, "deployment", side_effect=lambda: nullcontext(case.f.fleet)))
+        self.enterContext(patch.object(wire, "https", return_value=case.h.send))
+        return online.Inbox()
+
+    def test_work_coalesced_with_resource_request_preserves_last_call_for_owner(self):
+        r = resources.Resources()
+        inbox = self.setup_worker(r)
+        self.assertEqual(r.h.sweep(), "idle")
+        agent_cloud.grant_model(r.f.agent, "fixture", hiring.pool.MODEL, value=hiring.pool.VALUES[0],
+                                private=True, calls=3, input_rate=10, output_rate=5, budget_micros=50000)
+        r.f.agent.prefer(hiring.pool.MODEL)
+        r.model.side_effect = lambda *a, **kw: (r.model_answer(*a, **kw)[0], hiring.pool.USAGE)
+        argv = [hiring.PARENT, "--mail-tools", "--resources", "owner",
+                "--participate", "3", "--allow-paid-participation"]
+        r.ask("Can we add one contributor?")
+        self.assertEqual(inbox.respond(argv, {hiring.PARENT: "chat"}), ["ready"])
+        inbox.wake(hiring.PARENT, "work")
+        batch = inbox.take()
+        self.assertEqual(batch, {hiring.PARENT: "all"})
+        state = inbox.respond(argv, batch)
+        self.assertEqual(r.model.call_count, 2)
+        self.assertEqual(state, ["waiting"])
+        self.assertEqual(r.h.sweep(), "completed")
+        self.assertEqual(inbox.respond(argv, batch), ["completed"])
+        self.assertEqual(r.model.call_count, 3)
+        self.assertIn("receipt", r.calls[-1])
+        self.assertEqual(r.answers(), [r.result])
+
+    def test_rejoined_child_cannot_use_previous_paid_placement_on_sync_or_hint(self):
+        t = team.Team()
+        inbox = self.setup_worker(t)
+        t.cohort(2, grants=[hiring.PAID])
+        child, other = t.workers
+        self.assertEqual(wire.call(child, "leave", {}, t.send)["state"], "left")
+        with t.f.db() as db:
+            token = hiring.org_arrivals.invite(db, hiring.NOW, batch=t.f.batch,
+                                               identity=child.identity, public_key=wire.public_key(child))
+        wire.join(child, token, dict(hiring.PROFILE, name=child.name), t.send)
+        t.f.place()
+        self.assertEqual(wire.call(child, "status", {}, t.send)["state"], "placed")
+        t.ask(0)
+        t.ask(1)
+        t.f.sent.clear()
+        argv = [hiring.PARENT, "--serve-resources", str(t.f.root / "team.json")]
+        args, slots, _, host = agent_worker.configuration(argv)
+        inbox.links = Mock()
+        inbox.links.take_mail.return_value = None
+        inbox.sync(t.f.fleet, args, slots, host)
+        with patch.object(agent_models, "complete", return_value=("Checked.", hiring.pool.USAGE)) as model:
+            states = inbox.respond(argv, {name: "chat" for name in t.slots})
+            self.assertEqual(model.call_count, 1)
+        self.assertEqual(states, ["check slot", "completed"])
+        connected = inbox.links.sync.call_args.args[1]
+        self.assertIn(t.slots[1], connected)
+        self.assertNotIn(t.slots[0], connected)
+        self.assertEqual({m["identity"] for m in t.f.sent}, {other.identity})
+        with child.store() as db:
+            self.assertFalse(db.execute("SELECT 1 FROM agent_model_runs").fetchone())

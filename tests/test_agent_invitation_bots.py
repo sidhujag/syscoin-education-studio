@@ -1,6 +1,7 @@
 """Synthetic BotsInbox responses and a real, in-process signed Studio application."""
 from contextlib import nullcontext, redirect_stderr, redirect_stdout
 from datetime import datetime, timezone
+from email import message_from_bytes, policy
 from io import StringIO
 import json
 import os
@@ -22,10 +23,10 @@ CFG = dict(provider="botsinbox",account_id=BOX["id"],address=BOX["address"],send
 
 
 def detail(ident="item-1", raw=None, received=NOW):
-    headers, body = (raw or message(address=BOX["address"])).decode("ascii").split("\r\n\r\n",1)
-    subject = next(line[9:] for line in headers.split("\r\n") if line.startswith("Subject: "))
-    return dict(id=ident,received_at=received,subject=subject,from_addr=SENDER,
-                inbox_id=BOX["id"],to_addr=BOX["address"],text_body=body,
+    # BotsInbox supplies the original decoded text, not SMTP transfer encoding.
+    letter = message_from_bytes(raw or message(address=BOX["address"]),policy=policy.strict)
+    return dict(id=ident,received_at=received,subject=str(letter["Subject"]),from_addr=SENDER,
+                inbox_id=BOX["id"],to_addr=BOX["address"],text_body=letter.get_content(),
                 attachments=[],prompt_injection_suspected=False)
 
 

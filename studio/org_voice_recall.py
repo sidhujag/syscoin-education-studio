@@ -23,15 +23,18 @@ def _read(db, member_id, now, ids=None, *, own_notes=None, question=None):
         args=(org_store.compact(sorted(org_spoken.sources(db,ids))),)
     # Page at the question before limiting the window. Keep today's
     # withdrawals, lineage and speaker checks even on an older page.
+    # Meet captions can arrive after the DM despite starting earlier.
+    # The acknowledged cursor resolves ties, never an earlier second.
     through = min(now, question["at"]) if question else now
     before = question["id"] if question else None
     fragments=list(db.execute(f"""SELECT n.id,n.created_at,c.channel,s.speaker,n.body,c.id,s.after_event
         FROM {source} CROSS JOIN org_spoken s ON s.note=n.id CROSS JOIN org_calls c ON c.id=s.call
         WHERE n.sector=? AND n.member_id=? AND n.group_id='' AND c.actor=?
           AND n.withdrawn_at IS NULL AND n.superseded_by IS NULL AND n.created_at<=?
-          AND (? IS NULL OR s.after_event<?) AND {org_spoken.REPLY_WINDOW}
+          AND (? IS NULL OR s.after_event<? OR (c.channel='Meet' AND n.created_at<?))
+          AND {org_spoken.REPLY_WINDOW}
         ORDER BY n.created_at DESC,c.id DESC,s.start_ms DESC,n.id DESC LIMIT ?""",
-        (*args,member[1],member_id,member_id,through,before,before,own_notes,own_notes,_LIMIT)))
+        (*args,member[1],member_id,member_id,through,before,before,through,own_notes,own_notes,_LIMIT)))
     hidden=org_lineage.Inputs().filter(db,now,"note",[row[0] for row in fragments])
     names=org_spoken.display_names(db,[r[0] for r in fragments if r[2]=="Meet" and r[3]=="user"])
     bodies=org_spoken.compose(db,{r[0]:r[4] for r in fragments

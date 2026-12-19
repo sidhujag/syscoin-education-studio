@@ -64,7 +64,7 @@ async def _request(socket, handle, frame):
     headers = [(k,v) for k,v in socket.headers.raw if k in (b"host",b"origin",b"cookie")]
     headers.append((b"x-studio-request",b"1"))
     extra = frame.keys()-{"type","id","op"}
-    write = op in ("message","group-message")
+    write = op in ("message","group-message","channel-post")
     if write:
         body = frame.get("body")
         if (extra!={"body"} or not isinstance(body,dict) or "media" in body or "analyze" in body
@@ -75,8 +75,10 @@ async def _request(socket, handle, frame):
         except (ValueError,RecursionError):
             return cloud.error(400,"Invalid request.")
         headers.append((b"content-type",b"application/json"))
-    elif op in ("messages","conversation","session","snapshot"):
-        allowed = {"member","before"} if op in ("messages","conversation") else set()
+    elif op in ("messages","conversation","session","snapshot","channel-list","channel-read"):
+        allowed = {"member","before"} if op in ("messages","conversation","channel-read") else set()
+        if op in ("conversation","channel-read"):
+            allowed.add("root")
         if extra-allowed or any(not isinstance(frame[key],str) for key in extra):
             return cloud.error(400,"Invalid query.")
         query.update((k,frame[k]) for k in extra)
@@ -161,27 +163,33 @@ async def _stream(socket, handle, updates, validate):
 
 
 async def serve(socket: WebSocket, get_service, handle):
-    """A socket belongs to one validated owner and one deployment for its entire life."""
+    """A socket belongs to one validated account and one deployment for its entire life."""
     from . import cloud_updates
     try:
         origin,token = _session(socket)
         service = await run_in_threadpool(get_service)
 
-        def owner():
+        def principal():
             if get_service() is not service or origin not in (service.config.origin,service.config.alias):
                 raise _Close(1008)
             user = service.identity.validate(token)
-            if not user or user.role!="owner" or user.expires_at<=time.time():
+            if not user or user.expires_at<=time.time():
                 raise _Close(4401)
-            return user.email,user.expires_at,user.fresh_until
+            actor = None
+            if user.role != "owner":
+                from . import cloud_people
+                actor = cloud_people.actor(user,service)
+                if not actor:
+                    raise _Close(4401)
+            return user.email,user.role,user.expires_at,user.fresh_until,actor
 
-        original = await run_in_threadpool(owner)
+        original = await run_in_threadpool(principal)
 
         async def validate():
-            if await run_in_threadpool(owner)!=original:
+            if await run_in_threadpool(principal)!=original:
                 raise _Close(4401)
 
-        async with cloud_updates.listen(service,None) as updates:
+        async with cloud_updates.listen(service,original[-1]) as updates:
             await _stream(socket,handle,updates,validate)
         return
     except WebSocketDisconnect:

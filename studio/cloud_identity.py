@@ -1,8 +1,8 @@
 """Shared Google sign-in state for short-lived Studio functions.
 
 Store only digests of challenges, browser tokens and Google identities.
-A worker's local configuration, never the browser or a saved role, decides
-which principal a session represents.
+Configured roles and current channel membership decide which principal
+a session represents. The browser cannot supply a role.
 """
 
 from contextlib import contextmanager
@@ -99,7 +99,7 @@ def _digest(value):
 
 
 class Identity:
-    def __init__(self, client_id, owner, viewers, *, pool, clock=time.time):
+    def __init__(self, client_id, owner, viewers, *, pool, clock=time.time, participant=None):
         if not isinstance(client_id, str) or not _CLIENT.fullmatch(client_id):
             raise ValueError("Configure one Google Web client ID.")
         self.client_id = client_id
@@ -113,6 +113,7 @@ class Identity:
         self._names = {_digest(address): address for address in self._roles}
         # A different OAuth audience or permission set requires a new sign-in.
         self._scope = _digest(json.dumps([client_id, self._roles], sort_keys=True))
+        self.participant = participant
         self._pool, self._clock = pool, clock
         with self._db(write=True) as db:
             for statement in _SCHEMA:
@@ -148,10 +149,34 @@ class Identity:
     def _session(self, db, key):
         if key is None:
             return None
-        row = db.execute("""SELECT address, expires_at, fresh_until FROM studio_auth_sessions
-                            WHERE token=%s AND scope=%s""", (key, self._scope)).fetchone()
-        if row and row[0] in self._names and row[1] - SESSION_SECONDS <= int(self._clock()) < row[1]:
+        row = db.execute("""SELECT address, expires_at, fresh_until, scope
+                            FROM studio_auth_sessions WHERE token=%s""", (key,)).fetchone()
+        if row and row[1] - SESSION_SECONDS <= int(self._clock()) < row[1]:
             return row
+        return None
+
+    def _grant(self, address):
+        """Resolve membership only after returning the connection to the auth pool."""
+        email = self._names.get(address)
+        if email:
+            return email, self._roles[email], self._scope
+        if self.participant is None:
+            return None
+        try:
+            person = self.participant(address.hex())
+        except Exception:
+            raise Unavailable() from None
+        if not isinstance(person, str) or not re.fullmatch(r"human-[0-9a-f]{32}", person):
+            return None
+        # Leaving the last channel retires this public ID. Reinviting the same
+        # Google account can never validate a cookie from an earlier membership.
+        return person, "participant", _digest(f"participant:{self._scope.hex()}:{person}")
+
+    def _principal(self, row):
+        if row:
+            grant = self._grant(row[0])
+            if grant and grant[2] == row[3]:
+                return Principal(grant[0], grant[1], row[1], row[2])
         return None
 
     def _consume(self, nonce, previous):
@@ -166,7 +191,7 @@ class Identity:
             original = self._session(db, previous) if challenge else None
         if not challenge or not challenge[0] <= int(self._clock()) < challenge[0] + NONCE_SECONDS:
             raise Denied()
-        return challenge, original
+        return challenge, original if self._principal(original) else None
 
     def _claims(self, credential, nonce):
         if not isinstance(credential, str) or not 0 < len(credential) <= 16384 or not credential.isascii():
@@ -179,7 +204,7 @@ class Identity:
         email = _email(claims.get("email"))
         subject = claims.get("sub")
         domain = claims.get("hd")
-        if (email not in self._roles or not isinstance(subject, str) or not re.fullmatch(r"[!-~]{1,255}", subject)
+        if (not email or not isinstance(subject, str) or not re.fullmatch(r"[!-~]{1,255}", subject)
                 or (not email.endswith("@gmail.com") and
                     not (isinstance(domain, str) and domain.isascii() and _DOMAIN.fullmatch(domain.lower())))):
             raise Denied()
@@ -190,6 +215,10 @@ class Identity:
         challenge, original = self._consume(nonce, previous)
         email, subject, issued, expires = self._claims(credential, nonce)
         address = _digest(email)
+        grant = self._grant(address)
+        if not grant:
+            raise Denied()
+        name, role, scope = grant
         with self._db(write=True) as db:
             now = int(self._clock())
             if (type(issued) is not int or type(expires) is not int
@@ -197,7 +226,7 @@ class Identity:
                     or not challenge[0] <= now < challenge[0] + NONCE_SECONDS):
                 raise Denied()
             if original:
-                if original[0] != address or self._session(db, previous) != original:
+                if original[0] != address or original[3] != scope or self._session(db, previous) != original:
                     raise Denied()
                 db.execute("DELETE FROM studio_auth_sessions WHERE token=%s", (previous,))
 
@@ -216,11 +245,19 @@ class Identity:
                             SELECT id FROM studio_auth_sessions WHERE address=%s ORDER BY id DESC OFFSET %s
                           )""", (address, _MAX_SESSIONS_PER_ACCOUNT - 1))
             token = secrets.token_urlsafe(32)
-            user = Principal(email, self._roles[email], now + SESSION_SECONDS,
-                             min(expires, issued + FRESH_SECONDS))
+            user = Principal(name, role, now + SESSION_SECONDS, min(expires, issued + FRESH_SECONDS))
             db.execute("""INSERT INTO studio_auth_sessions(token,scope,address,expires_at,fresh_until)
                           VALUES (%s,%s,%s,%s,%s)""",
-                       (_key(token), self._scope, address, user.expires_at, user.fresh_until))
+                       (_key(token), scope, address, user.expires_at, user.fresh_until))
+        if role == "participant":
+            # Channel membership can change during the auth transaction.
+            try:
+                if self.validate(token, fresh=True) != user:
+                    raise Denied()
+            except (Denied, Unavailable):
+                with self._db(write=True) as db:
+                    db.execute("DELETE FROM studio_auth_sessions WHERE token=%s", (_key(token),))
+                raise
         return token, user
 
     def validate(self, token, *, fresh=False):
@@ -229,18 +266,26 @@ class Identity:
             return None
         with self._db() as db:
             row = self._session(db, key)
-        if not row or (fresh and int(self._clock()) >= row[2]):
+        user = self._principal(row)
+        if not user:
             return None
-        email = self._names[row[0]]
-        return Principal(email, self._roles[email], row[1], row[2])
+        if user.role == "participant":
+            # A logout or rotation during the workspace lookup also wins.
+            with self._db() as db:
+                if self._session(db, key) != row:
+                    return None
+        return None if fresh and int(self._clock()) >= user.fresh_until else user
 
     def logout(self, token, *, all_sessions=False):
         key = _key(token)
         if key is None:
             return
-        with self._db(write=True) as db:
+        with self._db() as db:
             user = self._session(db, key)
-            if not user:
+        if not self._principal(user):
+            return
+        with self._db(write=True) as db:
+            if self._session(db, key) != user:
                 return
             if all_sessions:
                 # A challenge doesn't yet identify the user. Increment a shared

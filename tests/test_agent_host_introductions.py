@@ -89,7 +89,7 @@ class Personal(TestCase):
             self.f.load(team.EMAIL,grants=[team.LOCAL],self_start=True)
         old = self.f.load(grants=[team.LOCAL],memory=True)
         data = asdict(old)
-        for key in ("self_start","max_agents","voice","live_route","label","audience"):
+        for key in ("self_start","max_agents","voice","live_route","label","audience","voice_socket"):
             data.pop(key)
         self.assertEqual(hiring._terms(self.h.cfg),digest(data))
         self.assertEqual(hiring._terms(old),digest(data))

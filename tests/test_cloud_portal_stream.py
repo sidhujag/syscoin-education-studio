@@ -198,6 +198,78 @@ class Stream(TestCase):
             history = self.request(ws,3,"conversation",member="group:"+str(post["group_id"]))
             self.assertIn(post["body"],str(history))
 
+    def discussion(self):
+        group = dict(action="create_group",title="Report",members=["coordinator","engineering"],
+                     teams=[],request_id="room",version=1)
+        key = self.client.post("/api/studio?op=group",headers=self.http,json=group).json()["group_id"]
+
+        def post(name, text, **extra):
+            body = dict(group_id=key,revision=1,body=text,request_id=name,version=1,**extra)
+            result = self.client.post("/api/studio?op=group-message",headers=self.http,json=body)
+            self.assertEqual(result.status_code,200,result.text)
+            return result.json()["event_id"]
+
+        root = post("first","Review the build.")
+        post("other","Unrelated discussion.")
+        reply = post("next","The build is ready.",reply_to=root)
+        return "group:"+str(key),root,reply
+
+    def test_thread_from_reply_and_before_match_http(self):
+        member,root,reply = self.discussion()
+        with self.ready() as ws:
+            for i,fields in enumerate((dict(root=str(root)),dict(root=str(reply)),
+                                       dict(root=str(root),before=str(reply))),1):
+                query = dict(member=member,**fields)
+                http = self.client.get("/api/studio",headers=self.http,params=dict(op="conversation",**query))
+                self.assertEqual(http.status_code,200,http.text)
+                result = self.request(ws,i,"conversation",**query)
+                self.assertEqual(result,http.json())
+                self.assertEqual(result["root"]["id"],root)
+                self.assertEqual([row["id"] for row in result["items"]],[] if "before" in fields else [reply])
+
+    def test_thread_requires_positive_query_ids_and_group(self):
+        member,root,_ = self.discussion()
+        bad = [dict(member=member,root=value) for value in ("","0","01","-1","1.5","1&op=logout","9"*19)]
+        bad += [dict(member=member,root=str(root),before="0"),
+                dict(member="dm:coordinator",root=str(root)),
+                dict(member="pair:coordinator:engineering",root=str(root))]
+        with self.ready() as ws:
+            for i,query in enumerate(bad,1):
+                with self.subTest(query=query):
+                    http = self.client.get("/api/studio",headers=self.http,params=dict(op="conversation",**query))
+                    self.assertEqual(http.status_code,400,http.text)
+                    self.assertEqual(self.request(ws,i,"conversation",400,**query),http.json())
+
+    def test_thread_cannot_select_an_event_from_another_chat(self):
+        member,root,_ = self.discussion()
+        with self.ready() as ws:
+            sent = self.request(ws,1,"message",body=dict(DM,request_id="separate"))
+            query = dict(member=member,root=str(sent["event_id"]))
+            http = self.client.get("/api/studio",headers=self.http,params=dict(op="conversation",**query))
+            self.assertEqual(http.status_code,409)
+            result = self.request(ws,2,"conversation",409,**query)
+            self.assertEqual(result,http.json())
+            self.assertNotIn(DM["body"],str(result))
+            page = self.request(ws,3,"conversation",member=member,root=str(root))
+            self.assertEqual(page["root"]["id"],root)
+
+    def test_thread_lost_role_after_read_withholds_response(self):
+        member,root,_ = self.discussion()
+        handle = self.service.handle
+        statuses = []
+        def revoke(*args):
+            result = handle(*args)
+            statuses.append(result.status_code)
+            self.user = replace(self.user,role="viewer")
+            return result
+        with self.ready() as ws,patch.object(self.service,"handle",side_effect=revoke):
+            ws.send_json(frame(1,"conversation",member=member,root=str(root)))
+            self.close_code(ws,4401)
+        self.assertEqual(statuses,[200])
+        http = self.client.get("/api/studio",headers=self.http,
+                               params=dict(op="conversation",member=member,root=str(root)))
+        self.assertEqual(http.status_code,403)
+
     def test_only_supported_ops_and_text_messages_reach_service(self):
         cases = [("control",404,dict(body=dict(action="stop"))),("reply",404,dict(body=DM)),
                  ("reveal-key",404,{}),("upload",404,{}),("voice",404,{}),
@@ -208,6 +280,10 @@ class Stream(TestCase):
                  ("message",400,dict(body=DM,member="engineering")),
                  ("messages",400,dict(before=3)),("snapshot",400,dict(member="coordinator")),
                  ("session",400,dict(body={})),("message",413,dict(body=dict(DM,body="x"*12288)))]
+        cases.extend((op,400,dict(root="1")) for op in ("messages","session","snapshot"))
+        cases.extend((op,400,dict(body=DM,root="1")) for op in ("message","group-message"))
+        cases.extend(("conversation",400,dict(member="group:1",root=value))
+                     for value in (None,True,1,1.0,["1"],{"id":"1"}))
         with self.ready() as ws,patch.object(self.service,"handle") as dispatch:
             for i,(op,status,fields) in enumerate(cases,1):
                 self.assertIn("error",self.request(ws,i,op,status,**fields))
@@ -225,6 +301,7 @@ class Stream(TestCase):
     def test_malformed_oversized_and_ambiguous_frames(self):
         bad = [json.dumps(frame(i,"message",body=DM)) for i in (True,1.0,"2",0,-1,2**53)]
         bad += ['{"type":"request","id":1,"op":"message","body":{"body":"a","body":"b"}}',
+                '{"type":"request","id":1,"op":"conversation","member":"group:1","root":"2","root":"3"}',
                 '{"type":"request","id":1,"id":2,"op":"snapshot"}','{"type":"pong"}',
                 '[]','{"id":NaN}',"["*1100+"0"+"]"*1100]
         with patch.object(self.service,"handle") as dispatch:

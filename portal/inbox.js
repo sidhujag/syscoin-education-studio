@@ -7,7 +7,7 @@ function decisionLabel(title){
 
 // One inbox per owner, shared across browsers. Only a local opt-in and numeric
 // notification watermark live on this device. Never put chat text in OS alerts.
-export function inboxPanel({api,owner,name,open,reading,refresh,canSwitch,version}){
+export function inboxPanel({api,owner,name,open,reading,refresh,canSwitch,version,unread}){
   const dialog=$("chat-inbox"),alerts=new Map(),reads=new Map(),sent=new Map();
   const opt="studio.chat.alerts",mark="studio.chat.last",list=$("inbox-items");
   let current=[],ready=false,hiddenTimer,serial=0,rendered="",cleanupSeq=0;
@@ -100,6 +100,7 @@ export function inboxPanel({api,owner,name,open,reading,refresh,canSwitch,versio
     }catch{/* The durable inbox remains usable when site storage is disabled. */}
   }
   function render(total){
+    unread?.(total,current);
     for(const id of ["work-count","team-count","inbox-count"]){
       $(id).hidden=!total;text(id,total>99?"99+":total||"");
     }
@@ -111,7 +112,7 @@ export function inboxPanel({api,owner,name,open,reading,refresh,canSwitch,versio
     const rows=current.map(row=>{
       const button=node("button","lineitem"),copy=node("span","copy");
       button.dataset.thread=row.thread;
-      const group=row.title||"group #"+row.thread.slice(6);
+      const group=row.title||"channel #"+row.thread.slice(6);
       copy.append(node("strong","",name(row.sender)),node("small","",
         row.kind==="decision"?decisionLabel(row.title):
           row.kind==="dm"?"Direct message":(row.kind==="mention"?"Mentioned you in ":"Replied in ")+group));
@@ -128,9 +129,11 @@ export function inboxPanel({api,owner,name,open,reading,refresh,canSwitch,versio
     if(!thread||!owner()||!ready)return;
     const row=current.find(r=>r.thread===thread);
     if(!row||sent.has(thread))return;
-    const box=$("messages");
+    const inThread=$("detail").dataset.side==="discussion";
+    const box=inThread?document.querySelector("#side-discussion .discussion-list"):$("messages");
+    if(!box?.clientHeight)return;
     const last=row.id,post=box.querySelector('article[data-message="'+last+'"]');
-    if(!post||(reading()!==thread&&post!==document.activeElement))return;
+    if(!post||(!inThread&&reading()!==thread&&post!==document.activeElement))return;
     const area=box.getBoundingClientRect(),bounds=post.getBoundingClientRect();
     if(bounds.bottom<=area.top||bounds.top>=area.bottom)return;
     sent.set(thread,last);
@@ -194,29 +197,29 @@ export function inboxPanel({api,owner,name,open,reading,refresh,canSwitch,versio
     return rows.map(row=>{
       const entry=node("label","trash-row"),copy=node("span"),box=node("input");
       box.type="checkbox";box.value=row.key;box.onchange=count;box.disabled=disabled;
-      copy.append(node("strong","",row.title),node("small","","Group #"+row.group_id+" · "+name(row.sender)),
+      copy.append(node("strong","",row.title),node("small","","Channel #"+row.group_id+" · "+name(row.sender)),
         node("small","",row.preview));
       entry.append(box,copy);list.append(entry);return box;
     });
   }
   function quietGroups(rows,execute){
     const panel=node("details"),list=node("div"),all=node("input"),label=node("label","trash-row");
-    const submit=node("button","","Archive groups");
+    const submit=node("button","","Archive channels");
     list.id="quiet-list";
     all.type="checkbox";
-    label.append(all,node("strong","","Select all quiet groups"));
+    label.append(all,node("strong","","Select all quiet channels"));
     const checks=groupChecks(rows,list,count);
     const selected=()=>checks.filter(c=>c.checked).map(c=>c.value);
     function count(){
       const n=selected().length;
       all.checked=n===rows.length;all.indeterminate=n>0&&!all.checked;
       submit.disabled=!n;
-      submit.textContent=n?"Archive "+n+(n===1?" group":" groups"):"Archive groups";
+      submit.textContent=n?"Archive "+n+(n===1?" channel":" channels"):"Archive channels";
     }
     all.onchange=()=>{for(const c of checks)c.checked=all.checked;count();};
     count();
-    panel.append(node("summary","","Quiet groups ("+rows.length+")"),
-      node("p","","One agent post at least an hour ago, with no assigned reply pending. A new post brings the group back. Restore it anytime under Archived."),label,list,submit);
+    panel.append(node("summary","","Quiet channels ("+rows.length+")"),
+      node("p","","One agent post at least an hour ago, with no assigned reply pending. A new post brings the channel back. Restore it anytime under Archived."),label,list,submit);
     submit.onclick=()=>execute({action:"archive_quiet",selected:selected(),version:version(),request_id:crypto.randomUUID()},"group");
     return panel;
   }
@@ -226,7 +229,7 @@ export function inboxPanel({api,owner,name,open,reading,refresh,canSwitch,versio
     const all=node("button","danger","Delete all empty archives ("+total+")");
     panel.id="empty-archives";
     panel.append(node("summary","","Empty archives ("+total+")"),
-      node("p","","Archived groups with at most one agent post. Your messages, replies, linked work and pending requests are excluded."));
+      node("p","","Archived channels with at most one agent post. Your messages, replies, linked work and pending requests are excluded."));
     const navigation=[];
     if(rows.length<total){
       const viewed=page===1?"Showing the first "+rows.length+" of "+total:"Page "+page+" of "+pages;
@@ -260,7 +263,7 @@ export function inboxPanel({api,owner,name,open,reading,refresh,canSwitch,versio
     }
     count();all.disabled=locked;
     remove.onclick=()=>move(false);all.onclick=()=>move(true);
-    panel.append(list,remove,all,node("small","","Restore deleted groups from Trash."));
+    panel.append(list,remove,all,node("small","","Restore deleted channels from Trash."));
     return panel;
   }
   async function review(notice="",page=1,prior=""){
@@ -290,7 +293,7 @@ export function inboxPanel({api,owner,name,open,reading,refresh,canSwitch,versio
             const n=data.all?empty_archives.total:data.selected.length;
             if(!result?.deleted||result.count!==n)throw Error("Missing deletion receipt.");
             receipt="Moved "+n+" empty archive"+(n===1?"":"s")+" to Trash.";
-          }else if(op==="group")receipt="Archived "+result.archived+(result.archived===1?" group.":" groups.");
+          }else if(op==="group")receipt="Archived "+result.archived+(result.archived===1?" channel.":" channels.");
           refresh();
           if(live())await review(receipt);
         }catch(e){
@@ -348,7 +351,7 @@ export function inboxPanel({api,owner,name,open,reading,refresh,canSwitch,versio
       }
       if(deleted.length)section.append(node("h3","","Trash"));
       for(const entry of deleted){
-        const counts=[entry.rooms&&(entry.rooms+" group"+(entry.rooms===1?"":"s")),
+        const counts=[entry.rooms&&(entry.rooms+" channel"+(entry.rooms===1?"":"s")),
           entry.posts+" message"+(entry.posts===1?"":"s")].filter(Boolean);
         const pair=entry.recipient&&entry.posts===1?name(entry.sender)+" → "+name(entry.recipient)+" · ":"";
         const b=node("button","quiet","Restore "+counts.join(" · ")+" · "+pair+"#"+entry.first_message);

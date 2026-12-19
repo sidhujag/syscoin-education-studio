@@ -102,7 +102,15 @@ def _modify(db, ctl, data, provider, now, *, hosted_model=None, cloud_engineerin
     if action in ("create_group","add_group","remove_group"):
         return org_chat.change(db,now,data)
     if action=="group_message":
-        return org_chat.post(db,now,data)
+        if "share_previews" not in data:
+            return org_chat.post(db,now,data)
+        if data["share_previews"] is not True or "analyze" in data or not validate_previews:
+            raise ValueError("Only image previews and silent video stills can be shared in channels.")
+        from . import org_channel_media
+        validate_previews(data.get("media"))
+        post = org_chat.post(db,now,data)
+        org_channel_media.share(db,post["event_id"])
+        return post
     from . import org_coding
     if action=="close_improvement":
         from . import org_improve

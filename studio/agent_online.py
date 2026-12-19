@@ -14,7 +14,8 @@ from .agent import Agent
 def _members(fleet, args, slots, host):
     """Derive the audience from this operator's current configuration, never an incoming frame."""
     eligible = {name: None for name in slots if name not in args.pending and
-                (args.mail or args.mail_tools or args.participate or host and name == host.parent)}
+                (args.mail or args.mail_tools or args.participate or getattr(args, "live_route", None) or
+                 host and name == host.parent)}
     if host:
         from . import agent_hiring as team
         parent = Agent(fleet.slot(host.parent))
@@ -27,7 +28,7 @@ def _members(fleet, args, slots, host):
     return eligible
 
 
-def _answer(fleet, name, row, area, args, host):
+def _answer(fleet, name, row, area, args, host, *, links=None):
     """A hint can accelerate a signed delivery, never start an unrelated personal goal."""
     if row is not None:
         from . import agent_hiring as team
@@ -46,13 +47,22 @@ def _answer(fleet, name, row, area, args, host):
         if (not link or link["state"] != "placed"
                 or db.execute("SELECT paused FROM person").fetchone()[0]):
             return "idle"
+    if row is not None:
+        # Same read-only first-placement check as a scheduled turn. An old
+        # operator grant does not follow a new application by the same key.
+        team._start(agent, host, row)
     if area != "chat" and host and name == host.parent:
         from . import agent_host
         agent_host.serve(fleet, host)
     if mail:
-        result = agent_arrival_mail.idle(agent, transport, mail_tools=tools, resources=resources)
-        if result not in ("idle", "waiting"):
+        pushed = links.take_mail(name, agent) if links and area in ("chat", "all") else None
+        result = agent_arrival_mail.idle(agent, transport, mail_tools=tools, resources=resources,
+                                         distinguish_wait=True, pushed=pushed)
+        # Only a receipt-only wait has left this wake's decision available.
+        if result not in ("idle", "inactive", "confirmed_wait"):
             return result
+        if area == "chat":
+            return {"inactive": "held", "confirmed_wait": "waiting"}.get(result, result)
     if area != "chat":
         # Honor the same opt-ins as the scheduled sweep. A socket signal
         # carries neither work instructions nor activation permissions.
@@ -90,11 +100,36 @@ class Inbox:
             return pending
 
     def sync(self, fleet, args, slots, host):
+        options = {}
         try:
-            names = list(_members(fleet, args, slots, host))
+            seats = _members(fleet, args, slots, host)
+            names = list(seats)
+            if args.live_route:
+                names += [n for n in slots if n not in seats and n not in args.pending]
+            for name in names:
+                child = seats.get(name)
+                caps = []
+                if child is not None:
+                    from . import agent_hiring as team
+                    try:
+                        parent = Agent(fleet.slot(host.parent))
+                        team._start(team._child(fleet, parent, child), host, child)
+                    except Exception:
+                        continue
+                if child is not None or args.mail_tools or args.mail:
+                    caps.append("inbox")
+                    if child is not None or args.mail_tools:
+                        from . import agent_memory
+                        with Agent(fleet.slot(name)).store() as db:
+                            if agent_memory.settings(db):
+                                caps.append("context")
+                if (args.live_route or host and host.voice_socket and
+                        (host.parent == name or child is not None and dict(child).get("voice_socket"))):
+                    caps.append("voice")
+                options[name] = tuple(sorted(caps))
         except Exception:
-            names = []
-        self.links.sync(fleet, names)
+            options = {}
+        self.links.sync(fleet, list(options), capabilities=options)
 
     def respond(self, argv, changes):
         args, slots, plan, host = agent_worker.configuration(argv)
@@ -110,10 +145,13 @@ class Inbox:
 
             def advance(name):
                 try:
-                    state = _answer(fleet, name, seats[name], changes[name], args, host)
+                    state = _answer(fleet, name, seats[name], changes[name], args, host,
+                                    links=getattr(self, "links", None))
                     # Ready means the current private answer needs a follow-up
                     # (for instance after a lookup). Completed may leave a second
                     # message pending when a burst produced just one notification.
+                    if state == "answered":
+                        return "completed"
                     if state in ("ready", "completed"):
                         self.wake(name, "chat")
                 except Exception:
@@ -132,7 +170,15 @@ def serve(argv, interval, stop):
     """Keep the timed poll independent of push traffic, even when a socket is unavailable."""
     inbox = Inbox()
     due = 0
-    with agent_stream.Connections(inbox.wake) as inbox.links:
+    try:
+        args, _, _, host = agent_worker.configuration(argv)
+    except (ValueError, OSError):
+        return 2
+    options = {}
+    if args.live_route or host and host.voice_socket:
+        from . import agent_call
+        options["voice"] = agent_call.receiver(host, args.live_route)
+    with agent_stream.Connections(inbox.wake, **options) as inbox.links:
         while not stop.is_set():
             if time.monotonic() >= due:
                 if agent_worker.main(argv, online=inbox) == 2:
@@ -141,6 +187,8 @@ def serve(argv, interval, stop):
             else:
                 if not inbox.event.wait(min(1, due - time.monotonic())):
                     continue
+                if stop.is_set():
+                    break
                 changed = inbox.take()
                 try:
                     with open(os.devnull, "w") as quiet, redirect_stderr(quiet), redirect_stdout(quiet):

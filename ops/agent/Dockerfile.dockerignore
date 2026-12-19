@@ -9,6 +9,7 @@
 !studio/agent_arrival.py
 !studio/agent_arrival_mail.py
 !studio/agent_authoring.py
+!studio/agent_call.py
 !studio/agent_cli.py
 !studio/agent_cloud.py
 !studio/agent_core.py
@@ -82,6 +83,7 @@
 !studio/client_media.py
 !studio/client_peer_numeric.py
 !studio/client_provider.py
+!studio/client_ring.py
 !studio/client_roster.py
 !studio/client_session_api.py
 !studio/client_stream.py

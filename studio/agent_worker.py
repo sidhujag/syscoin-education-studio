@@ -103,12 +103,19 @@ def configuration(argv):
                              "report can each require a further model call.")
     parser.add_argument("--serve-resources", type=Path, metavar="PATH",
                         help="Serve shared operations approved by this server's operator.")
+    parser.add_argument("--live-route", default="", metavar="ROUTE",
+                        help="In serve mode, answer authorized private calls through this granted OpenAI route.")
     parser.add_argument("--parallel", type=int, default=1, choices=range(1, 17), metavar="N",
                         help="Offer 1 to 16 lanes across slots (default 1). Extra answers can incur charges.")
     args = parser.parse_intermixed_args(argv)
     slots = list(dict.fromkeys(args.slots))
     if len(slots) > 100 or (args.allow_paid_participation or args.oversee_participation) and not args.participate:
         raise ValueError
+    if args.live_route:
+        from . import agent_inference, agent_models
+        if args.serve_resources or agent_models.capabilities(args.live_route)["provider"] != "openai":
+            raise ValueError("Choose one voice configuration and a funded Live route.")
+        agent_inference._id(args.live_route.partition(":")[2])
     plan, host, args.pending = None, None, set()
     if args.serve_resources:
         from . import agent_hiring, agent_host

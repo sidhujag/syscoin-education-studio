@@ -296,8 +296,9 @@ def reserve(service, actor, ticket, *, room="", expiry=None, invitation=None, sc
     with store.database(service.swarm.db_path,write=True) as db:
         now=int(time.time())
         who=store.member(db,actor)
-        pin=org_voice_access.require(db,actor,service.config.deployment)
-        funding=org_voice_access.funding(db,actor,service) if pin else "studio"
+        meeting=bool(room or invitation)
+        pin=org_voice_access.require(db,actor,service.config.deployment,meeting=meeting)
+        funding=org_voice_access.funding(db,actor,service,meeting=meeting) if pin else "studio"
         if not funding:
             raise ValueError("Check this worker's approved voice connection.")
         if funding=="studio" and not key["configured"]:
@@ -396,7 +397,7 @@ def preflight(service,ticket,*,address=None,admitted=False,expected=None):
             org_attendance.check(db,ticket,now)
             cloud_calendar.verify(db,who["id"],address,config=service.config)
         pin=org_voice_access.pinned(db,call)
-        funding=org_voice_access.funding(db,who["id"],service) if pin else "studio"
+        funding=org_voice_access.funding(db,who["id"],service,meeting=bool(call["room"])) if pin else "studio"
         if not funding:
             raise store.Conflict("This worker's voice connection changed.")
         if funding=="operator":
@@ -930,7 +931,7 @@ def route(service,data,*,session_end=None):
             now=int(time.time())
             store.member(db,actor)
             if data["intent"]!="leave":
-                org_voice_access.require(db,actor,getattr(service.config,"deployment",""))
+                org_voice_access.require(db,actor,getattr(service.config,"deployment",""),meeting=True)
             result=org_attendance.request(db,actor,now,data["reference"],data["intent"],owner=True)
             if not result["accepted"]:
                 raise store.Conflict(result["status"])

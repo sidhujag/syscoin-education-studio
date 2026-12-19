@@ -117,16 +117,6 @@ def _correction(text):
         r"after all|quise decir|en su lugar|pensandolo bien|corrijo|correccion)\b",words))
 
 
-def revises(question, text):
-    """An owner can amend a directed room question while a reply is pending."""
-    if "?" in text:
-        return False
-    if _correction(text) and not owner._words(text).startswith(("use ","go with ")):
-        return True
-    topics = _topics(question)
-    return bool(topics) and topics <= _topics(text)
-
-
 def _handles(text):
     # Punctuation is part of a display handle. Decimal amounts are not handles.
     words=re.findall(r"\w+(?:[.-]\w+)*",unicodedata.normalize("NFC",text.casefold()))

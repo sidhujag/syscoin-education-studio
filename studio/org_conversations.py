@@ -1,0 +1,91 @@
+"""Owner navigation. Read channel headings and DM order without opening conversations."""
+from base64 import urlsafe_b64decode, urlsafe_b64encode
+from hashlib import sha256
+import re
+import struct
+import unicodedata
+
+from . import org_chat_cleanup, org_discussions, org_group_sources, org_groups
+
+
+_SIZE = 48
+_KEY = struct.Struct(">qBq")
+
+
+def _fold(text):
+    text = unicodedata.normalize("NFKD", text.casefold())
+    return " ".join("".join(c for c in text if not unicodedata.combining(c)).split())
+
+
+def _cursor(key, search):
+    # A position, never authority. Reject a cursor from a different search.
+    data = _KEY.pack(*key)
+    check = sha256(data + search.encode()).digest()[:8]
+    return urlsafe_b64encode(data + check).decode().rstrip("=")
+
+
+def _position(before, search):
+    if before is None or before == "":
+        return None
+    if isinstance(before, str) and re.fullmatch("[a-zA-Z0-9_-]{34}", before):
+        key = _KEY.unpack_from(urlsafe_b64decode(before + "=="))
+        if key[0] >= 0 and key[1] <= 1 and key[2] > 0 and _cursor(key, search) == before:
+            return key
+    raise ValueError("Refresh the channel list.")
+
+
+def _rooms(db, before):
+    # Follow org_groups.groups' current revision and last-post rules. Neither
+    # a conclusion nor a historical archive decision hides an active channel.
+    if org_discussions.indexed(db):
+        heads = """SELECT g.id,g.title,g.revision,coalesce(d.last,0) AS last,
+                coalesce(d.stamp,g.created_at) AS updated_at
+            FROM org_chat_groups g LEFT JOIN org_discussion_rooms d ON d.thread='group:'||g.id"""
+    else:
+        # A legacy or invalidated workspace may still be awaiting its next write.
+        heads = """SELECT g.id,g.title,g.revision,coalesce(max(l.event_id),0) AS last,
+                coalesce(max(e.created_at),g.created_at) AS updated_at
+            FROM org_chat_groups g LEFT JOIN org_chat_log l ON l.thread='group:'||g.id
+            LEFT JOIN org_events e ON e.id=l.event_id GROUP BY g.id"""
+    where = []
+    if org_groups._installed(db):
+        where.append("""(SELECT a.action FROM org_group_actions a
+            WHERE a.room=h.id AND a.revision=h.revision AND a.after_event=h.last
+              AND a.action IN ('archived','restored') ORDER BY a.id DESC LIMIT 1) IS NOT 'archived'""")
+    if org_chat_cleanup.installed(db):
+        where.append("NOT EXISTS(SELECT 1 FROM org_closed_chats c WHERE c.id=h.id)")
+    # Match org_chat.index including empty rooms and multiple posts in one second.
+    if before:
+        where.append("(updated_at,last=0,coalesce(nullif(last,0),id)) < (?,?,?)")
+    query = "WITH heads AS (" + heads + ") SELECT id,title,updated_at,last FROM heads h"
+    if where:
+        query += " WHERE " + " AND ".join(where)
+    query += " ORDER BY updated_at DESC,(last=0) DESC,coalesce(nullif(last,0),id) DESC"
+    rows = db.execute(query, before or ())
+    while batch := rows.fetchmany(_SIZE+1):
+        rooms = {row["id"]:dict(row) for row in batch}
+        org_group_sources.mask(db, rooms)
+        yield from rooms.values()
+
+
+def page(db, *, before=None, search=""):
+    """Search only visible titles. The same recent contacts apply on every page."""
+    if not isinstance(search, str) or len(search) > 128:
+        raise ValueError("Enter a channel name of up to 128 characters.")
+    search = _fold(search)
+    position = _position(before, search)
+    channels, cursor = [], None
+    for room in _rooms(db, position):
+        if search and search not in _fold(room["title"]):
+            continue
+        if len(channels) == _SIZE:
+            cursor = _cursor(key, search)
+            break
+        last = room.pop("last")
+        key = room["updated_at"], last == 0, last or room["id"]
+        channels.append(room)
+    recent = [r[0] for r in db.execute("""SELECT m.id FROM org_members m
+        CROSS JOIN org_events e ON e.id=(
+            SELECT max(l.event_id) FROM org_chat_log l WHERE l.thread='dm:'||m.id)
+        WHERE m.active ORDER BY e.created_at DESC,e.id DESC LIMIT ?""", (_SIZE,))]
+    return dict(channels=channels, before=cursor, recent=recent)

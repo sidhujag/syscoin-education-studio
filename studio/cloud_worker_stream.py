@@ -2,11 +2,13 @@
 import asyncio
 from contextlib import suppress
 from secrets import token_hex
+import time
 
 from starlette.concurrency import run_in_threadpool
 from starlette.websockets import WebSocketDisconnect
 
 from . import agent_arrival as wire, client_stream as stream
+from .agent_store import digest
 from . import cloud_assembly, cloud_updates, org_arrivals, org_store as store
 
 
@@ -40,28 +42,81 @@ def _challenge(service, origin):
                                                        workspace=wire._public(key), origin=origin))
 
 
+def _seat(db, link):
+    key = _active(db)
+    row = db.execute("SELECT * FROM org_arrivals WHERE reference=?", (link["reference"],)).fetchone()
+    if (wire._public(key) != link["workspace"] or not row or org_arrivals._state(db, row) != "placed"
+            or any(row[k] != link[k] for k in _PLACEMENT)):
+        raise ValueError
+    store.member(db, row["member"])
+    return key, row
+
+
 def _current(service, link):
     with store.database(service.swarm.db_path) as db:
-        if wire._public(_active(db)) != link["workspace"]:
-            raise ValueError
-        row = db.execute("""SELECT a.* FROM org_arrivals a JOIN org_members m ON a.member=m.id
-                            WHERE a.reference=? AND a.state='placed' AND m.active=1""",
-                         (link["reference"],)).fetchone()
-        if not row or any(row[k] != link[k] for k in _PLACEMENT):
-            raise ValueError
+        _seat(db, link)
 
 
 def _authenticate(service, challenge, proof):
     if not wire._hex(proof.get("public_key"), 64):
         raise ValueError
     link = wire._verify(proof["public_key"], stream.PROOF, proof)
-    if (set(link) != {"type", "nonce", "workspace", "origin", *_PLACEMENT}
+    if (set(link) - {"capabilities"} != {"type", "nonce", "workspace", "origin", *_PLACEMENT}
             or link["type"] != "proof" or type(link["id"]) is not int
             or not wire._hex(link["reference"], 32)
             or any(link[k] != challenge[k] for k in ("nonce", "workspace", "origin"))):
         raise ValueError
+    if "capabilities" in link:
+        if not link["capabilities"] or stream.capabilities(link["capabilities"]) != link["capabilities"]:
+            raise ValueError
+        link["proof"] = digest(proof)
     _current(service, link)
     return link
+
+
+def _context(db, now, applicant, first, media):
+    """Use the normal scoped owner recall for this one question, never a speculative search."""
+    from . import org_arrival_context
+    if not stream.simple_owner(first):
+        return None
+    try:
+        who = store.member(db, applicant["member"])
+        return org_arrival_context.recall(db, now, who, applicant, first, [first["id"]], media=media)
+    except ValueError:
+        return None
+
+
+def _changed(service, link, area, sequence):
+    """Read the same mailbox as a signed poll. A hint alone always permits an ordinary refresh."""
+    from . import org_arrival_mail, org_arrival_media
+    hint = dict(type="changed", area=area)
+    path = service.swarm.db_path
+    with store.database(path) as db:
+        key, applicant = _seat(db, link)
+        options = link.get("capabilities", ())
+        if (area not in ("chat", "all") or "inbox" not in options or applicant["sponsor"]
+                or not 0 < applicant["serial"] < 2**63
+                or applicant["batch"] != cloud_assembly.current(db)["batch"]):
+            return hint
+        try:
+            db.execute("PRAGMA query_only=ON")
+            now = int(time.time())
+            media = org_arrival_media.Previews(path, {})
+            poll = org_arrival_mail.handle(db, now, applicant, "poll", {}, media=media)
+            if not poll["enabled"] or poll["busy"] or not poll["messages"]:
+                return hint
+            context = None
+            if "context" in options:
+                context = _context(db, now, applicant, poll["messages"][0], media)
+            fields = dict(proof=link["proof"], sequence=sequence, issued=now, area=area,
+                          serial=applicant["serial"], poll=poll, context=context)
+            inbox = wire._signed(key, stream.INBOX, fields)
+            wire._packet(inbox, wire._RESPONSE)
+            return dict(hint, inbox=inbox)
+        except Exception:
+            # A missing optional table, preview, or oversized message must not
+            # take down regular signed requests or send a partial conversation.
+            return hint
 
 
 def _exchange(service, link, message):
@@ -79,38 +134,76 @@ def _exchange(service, link, message):
         return 503, {"error": "Studio is unavailable."}
 
 
-async def _send(socket, frame):
-    await asyncio.wait_for(socket.send_text(stream.encode(frame)), 10)
+async def _send(socket, frame, *, codec=stream):
+    await asyncio.wait_for(socket.send_text(codec.encode(frame)), 10)
 
 
-async def _receive(socket):
+async def _receive(socket, codec=stream):
     event = await socket.receive()
     if event["type"] == "websocket.disconnect":
         raise WebSocketDisconnect()
     if event.get("bytes") is not None:
         raise ValueError
-    return stream.decode(event.get("text"), limit=stream.REQUEST_FRAME)
+    return codec.decode(event.get("text"), limit=stream.REQUEST_FRAME)
 
 
-async def _request(socket, service, link, frame, last):
+async def _request(send, service, link, frame, last):
     if (set(frame) != {"type", "id", "message"} or frame["type"] != "request"
             or type(frame["id"]) is not int or not last < frame["id"] < 2**53):
         raise ValueError
     status, data = await run_in_threadpool(_exchange, service, link, frame["message"])
-    await _send(socket, dict(type="reply", id=frame["id"], status=status, data=data))
+    await send(dict(type="reply", id=frame["id"], status=status, data=data))
     return frame["id"] if status != 200 or data["state"] == "placed" else None
+
+
+async def _voice(service, link, router):
+    from . import cloud_operator_live, cloud_ring
+
+    async def open_call(identity, profile, sdp):
+        return await cloud_operator_live._private(identity, profile, sdp, channel=router.open())
+
+    delay = 1
+    while True:
+        try:
+            await cloud_ring.listen(service, link, open_call)
+            return
+        except ConnectionError:
+            # Reconnect only the listener. A claimed ticket never re-enters the queue.
+            await asyncio.sleep(delay)
+            delay = min(30, 2 * delay)
 
 
 async def _run(socket, service, link, updates):
     # Subscribe before ready, then recheck after LISTEN so a departure in that
-    # gap cannot create a live subscription. A reconnecting worker polls once.
+    # gap cannot create a live subscription. Never ring before ready.
     await run_in_threadpool(_current, service, link)
     await _send(socket, {"type": "ready"})
+    if "voice" not in link.get("capabilities", ()):
+        return await _pump(socket, service, link, updates, lambda frame: _send(socket, frame))
+
+    from . import client_ring
+    writer = asyncio.Lock()
+
+    async def send(frame):
+        async with writer:
+            await _send(socket, frame, codec=client_ring)
+
+    async with client_ring.Router(send) as router:
+        listener = asyncio.create_task(_voice(service, link, router))
+        try:
+            await _pump(socket, service, link, updates, send, codec=client_ring, router=router)
+        finally:
+            listener.cancel()
+            await asyncio.shield(asyncio.gather(listener, return_exceptions=True))
+
+
+async def _pump(socket, service, link, updates, send, *, codec=stream, router=None):
     last = 0
+    sequence = 0
     waiting = False
     clock = asyncio.get_running_loop().time
     heartbeat = clock() + _PING_INTERVAL
-    incoming = asyncio.create_task(_receive(socket))
+    incoming = asyncio.create_task(_receive(socket, codec))
     change = asyncio.create_task(updates.get())
     try:
         while True:
@@ -118,27 +211,31 @@ async def _run(socket, service, link, updates):
                                          return_when=asyncio.FIRST_COMPLETED)
             if incoming in done:
                 frame = incoming.result()
-                if frame == {"type": "pong"} and waiting:
+                if router is not None and router.message(frame):
+                    pass
+                elif frame == {"type": "pong"} and waiting:
                     waiting = False
                     heartbeat = clock() + _PING_INTERVAL
                 elif frame == {"type": "ping"}:
-                    await _send(socket, {"type": "pong"})
+                    await send({"type": "pong"})
                 else:
-                    last = await _request(socket, service, link, frame, last)
+                    last = await _request(send, service, link, frame, last)
                     if last is None:
                         return
-                incoming = asyncio.create_task(_receive(socket))
+                incoming = asyncio.create_task(_receive(socket, codec))
             if change in done:
                 area = change.result()
                 if area not in ("chat", "work", "all"):
                     raise ConnectionError
-                await run_in_threadpool(_current, service, link)
-                await _send(socket, dict(type="changed", area=area))
+                frame = await run_in_threadpool(_changed, service, link, area, sequence + 1)
+                if "inbox" in frame:
+                    sequence += 1
+                await send(frame)
                 change = asyncio.create_task(updates.get())
             if clock() >= heartbeat:
                 if waiting:
                     raise TimeoutError
-                await _send(socket, {"type": "ping"})
+                await send({"type": "ping"})
                 waiting = True
                 heartbeat = clock() + _PONG_TIMEOUT
     finally:

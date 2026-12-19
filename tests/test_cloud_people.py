@@ -1,0 +1,208 @@
+"""Full Studio HTTP, disposable Postgres and synthetic verified Google accounts."""
+from hashlib import sha256
+from itertools import count
+from unittest import TestCase
+from unittest.mock import patch
+
+from studio import cloud, org_store
+from tests import test_vercel_http as web
+
+
+API = web.API
+GRANTS = API + "channel-people"
+POST = API + "channel-post"
+CHANNEL = API + "channel-read&member=group:"
+EMAIL = "sam@example.org"
+NAME = "Sam Miller"
+
+
+class Channels(TestCase):
+    open, cold, identity, login = (web.VercelHTTP.open, web.VercelHTTP.cold,
+                                   web.VercelHTTP.identity, web.VercelHTTP.login)
+
+    def setUp(self):
+        web.VercelHTTP.setUp(self)
+        self.ids = count()
+        self.owner = self.login().json()
+        self.room = self.create("Workshop")
+
+    def ok(self, reply):
+        self.assertEqual(reply.status_code, 200, reply.text)
+        self.assertIn("no-store", reply.headers["cache-control"])
+        return reply.json()
+
+    def owner_post(self, operation, **data):
+        version = self.ok(self.client.get(API + "settings"))["version"]
+        data.update(version=version, request_id=f"change-{next(self.ids)}")
+        return self.ok(self.client.post(API + operation, json=data))
+
+    def create(self, title):
+        return self.owner_post("group", action="create_group", title=title,
+                               members=["engineering", "developers"], teams=[])["group_id"]
+
+    def owner_page(self):
+        return self.ok(self.client.get(API + f"conversation&member=group:{self.room}"))
+
+    def grant(self, revision=1, room=None, email=EMAIL, name=NAME):
+        return dict(action="add", group_id=room or self.room, revision=revision, email=email, name=name)
+
+    def add(self, *args, **kwargs):
+        data = self.grant(*args, **kwargs)
+        reply = self.ok(self.client.post(GRANTS, json=data))
+        self.assertRegex(reply["id"], r"^human-[0-9a-f]{32}$")
+        self.assertEqual(reply, dict(id=reply["id"], group_id=data["group_id"], revision=data["revision"]+1))
+        return reply["id"]
+
+    def remove(self, actor, revision=2, room=None):
+        data = dict(action="remove", group_id=room or self.room, revision=revision, id=actor)
+        return self.ok(self.client.post(GRANTS, json=data))
+
+    def sign_in(self, name="sam", expected=200):
+        client = self.open()
+        nonce = self.ok(client.post(API + "nonce", json={}))["nonce"]
+        reply = client.post(API + "login", json={"credential": name + "/" + nonce})
+        self.assertEqual(reply.status_code, expected, reply.text)
+        self.assertNotIn(EMAIL, reply.text)
+        if expected == 200:
+            self.assertEqual(reply.json()["role"], "participant")
+            self.assertIn(cloud.SESSION, client.cookies)
+        else:
+            self.assertNotIn(cloud.SESSION, client.cookies)
+        return client
+
+    def post(self, **updates):
+        return dict(dict(group_id=self.room, revision=2, request_id="sam-first", body="A useful reference."), **updates)
+
+    def test_only_the_fresh_owner_can_grant_and_revoke_verified_access(self):
+        data = self.grant()
+        anonymous = self.open()
+        self.assertEqual(anonymous.post(GRANTS, json=data).status_code, 401)
+        self.sign_in(expected=403)
+        for fields in (dict(email="OWNER@example.org"), dict(name="Aster Venn"), dict(role="owner")):
+            self.assertEqual(self.client.post(GRANTS, json={**data, **fields}).status_code, 400)
+        with patch.object(self.service.identity, "_clock", return_value=self.owner["fresh_until"]):
+            self.assertEqual(self.client.post(GRANTS, json=data).status_code, 428)
+        self.sign_in(expected=403)
+        actor = self.add(email=EMAIL.upper())
+        self.assertEqual(self.client.post(GRANTS, json=data).status_code, 409)
+        self.sign_in("sam+other", expected=403)
+        client = self.sign_in()
+        remove = dict(action="remove", group_id=self.room, revision=2, id=actor)
+        with patch.object(self.service.identity, "_clock", return_value=self.owner["fresh_until"]):
+            self.assertEqual(self.client.post(GRANTS, json=remove).status_code, 428)
+        self.assertEqual(self.ok(client.get(API + "channel-list"))["id"], actor)
+        self.assertEqual(client.post(GRANTS, json=remove).status_code, 403)
+        self.remove(actor)
+        self.assertEqual(client.get(API + "channel-list").status_code, 401)
+
+    def test_participant_session_only_has_channels_even_after_cold_start(self):
+        actor = self.add()
+        guest = self.sign_in()
+        for client in (guest, self.cold(guest)):
+            session = self.ok(client.get(API + "session"))
+            self.assertEqual(session["role"], "participant")
+            self.assertEqual(session["email"], actor)
+            self.assertTrue(session["channels"] and session["realtime"])
+            self.assertFalse(set(session) & {"community", "engineering_enabled", "direct_model", "voice", "briefing"})
+            for op in ("snapshot", "settings", "briefing", "inbox", "cleanup", "community", "resources",
+                       "peers", "worklog", "thread_files&member=coordinator", "member-inspection&member=engineering",
+                       "conversation&member=dm:coordinator", f"conversation&member=group:{self.room}",
+                       "messages&member=coordinator"):
+                with self.subTest(op=op):
+                    self.assertEqual(client.get(API + op).status_code, 403)
+            for op in ("control", "message", "group", "group-message", "voice", "seen", "assignment", "contribute"):
+                with self.subTest(op=op):
+                    self.assertEqual(client.post(API + op, json={}).status_code, 403)
+            self.assertEqual(client.get(API + "channel-read&member=dm:coordinator").status_code, 400)
+            self.assertEqual(client.post(POST, json=self.post(actor="owner")).status_code, 400)
+            self.assertEqual(client.post(POST, json=self.post(), headers={"Origin":"https://other.example.org"}).status_code, 403)
+
+    def test_join_boundary_tagged_agent_and_repeated_signed_in_post(self):
+        prior = self.owner_post("group-message", group_id=self.room, revision=1, body="Before Sam.")["event_id"]
+        self.owner_post("message", member_id="coordinator", body="Private strategy draft.")
+        actor = self.add()
+        client = self.sign_in()
+        url = CHANNEL + str(self.room)
+        summary = self.ok(client.get(API + "channel-list"))
+        self.assertEqual((summary["id"], summary["name"]), (actor, NAME))
+        self.assertEqual(summary["channels"], [dict(id=self.room, title="Workshop", revision=2, latest=0, updated_at=0)])
+        self.assertEqual(self.ok(client.get(url))["items"], [])
+        self.assertEqual(client.post(POST, json=self.post(reply_to=prior)).status_code, 409)
+        event = self.owner_post("group-message", group_id=self.room, revision=2, body="Friday build.")["event_id"]
+        payload = self.post(body="@Mika Soren Did this build pass?", reply_to=event)
+        first = self.ok(client.post(POST, json=payload))
+        self.assertEqual(first["responders"], ["engineering"])
+        cold = self.cold(client)
+        self.assertEqual(self.ok(cold.post(POST, json=payload)), first)
+        self.assertEqual(cold.post(POST, json=self.post(body="Different.")).status_code, 409)
+        page = self.ok(cold.get(url))
+        self.assertEqual([i["id"] for i in page["items"]], [event, first["event_id"]])
+        self.assertEqual(page["items"][-1]["member_id"], actor)
+        self.assertEqual(page["items"][-1]["reply"]["id"], event)
+        self.assertEqual(page["names"][actor], NAME)
+        branch = self.ok(client.get(url + f"&root={event}"))
+        self.assertEqual([i["id"] for i in branch["items"]], [first["event_id"]])
+        for secret in ("Before Sam.", "Private strategy draft.", EMAIL, sha256(EMAIL.encode()).hexdigest()):
+            self.assertNotIn(secret, str((summary, page, branch)))
+        owner = self.owner_page()
+        self.assertEqual(owner["group"]["people"], [dict(id=actor, name=NAME)])
+        self.assertEqual(owner["names"][actor], NAME)
+        self.assertNotIn(EMAIL, str(owner))
+        with org_store.database(self.service.swarm.db_path) as db:
+            self.assertNotIn(EMAIL.encode(), db.serialize().lower())
+            self.assertFalse(db.execute("SELECT 1 FROM org_members WHERE id=?", (actor,)).fetchone())
+            self.assertFalse(db.execute("SELECT 1 FROM org_turns").fetchone())
+
+    def test_cross_room_access_membership_changes_and_rejoin_need_current_identity(self):
+        other = self.create("Unrelated discussion")
+        actor = self.add()
+        client = self.sign_in()
+        cold = self.cold(client)
+        url = CHANNEL + str(self.room)
+        for c in (client, cold):
+            self.assertEqual(c.get(CHANNEL + str(other)).status_code, 403)
+            self.assertEqual(c.post(POST, json=self.post(group_id=other, revision=1)).status_code, 409)
+        self.assertEqual(self.add(room=other), actor)
+        self.assertEqual(len(self.ok(cold.get(API + "channel-list"))["channels"]), 2)
+        old_event = self.ok(client.post(POST, json=self.post()))["event_id"]
+        self.remove(actor)
+        self.assertEqual(client.get(url).status_code, 403)
+        self.assertEqual(self.ok(cold.get(API + "channel-list"))["channels"][0]["id"], other)
+        self.assertEqual(cold.post(POST, json=self.post()).status_code, 409)
+        self.remove(actor, room=other)
+        fresh = self.add(revision=3)
+        self.assertNotEqual(actor, fresh)
+        for c in (client, cold, self.cold(client)):
+            self.assertEqual(c.get(API + "session").status_code, 401)
+            self.assertEqual(c.get(url).status_code, 401)
+            self.assertEqual(c.post(POST, json=self.post(revision=4)).status_code, 401)
+        current = self.sign_in()
+        self.assertEqual(self.ok(current.get(API+"session"))["email"], fresh)
+        self.assertEqual(self.ok(current.get(url))["items"], [])
+        self.assertEqual(current.post(POST, json=self.post(revision=4, reply_to=old_event)).status_code, 409)
+        self.assertEqual(self.owner_page()["names"][actor], NAME)
+
+    def test_preconfigured_viewer_keeps_only_existing_rights_outside_the_channel(self):
+        viewer = self.open()
+        self.login("reader", viewer)
+        self.assertEqual(viewer.get(API+"channel-list").status_code, 403)
+        self.assertEqual(viewer.post(GRANTS, json=self.grant()).status_code, 403)
+        actor = self.add(email="reader@example.org", name="Ren Stone")
+        cold = self.cold(viewer)
+        for c in (viewer, cold):
+            info = self.ok(c.get(API+"session"))
+            self.assertEqual((info["email"], info["role"], info["channels"]), ("reader@example.org", "viewer", True))
+            self.assertEqual(self.ok(c.get(API+"channel-list"))["id"], actor)
+            self.assertEqual(c.get(API+"settings").status_code, 403)
+            self.assertEqual(c.get(API+"snapshot").status_code, 200)
+            self.assertEqual(c.post(GRANTS, json=self.grant(2)).status_code, 403)
+        self.ok(viewer.post(POST, json=self.post()))
+        self.remove(actor)
+        for c in (viewer, cold):
+            info = self.ok(c.get(API+"session"))
+            self.assertEqual(info["role"], "viewer")
+            self.assertNotIn("channels", info)
+            self.assertEqual(c.get(API+"snapshot").status_code, 200)
+            self.assertEqual(c.get(API+"channel-list").status_code, 403)
+            self.assertEqual(c.post(POST, json=self.post()).status_code, 403)
+            self.assertEqual(c.post(GRANTS, json=self.grant(3)).status_code, 403)

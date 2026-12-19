@@ -1,6 +1,7 @@
 import { $, node, text } from "./ui.js";
 import { threadFiles } from "./thread-files.js";
 import { rememberPosition } from "./chat.js";
+import { mediaViewer } from "./media.js";
 
 const types={peer:"Shared task",project:"Project",session:"Assignment",work:"Submission",job:"Engineering",case:"Support",research:"Research"};
 const labels={offered:"Invited",offer:"Invited",working:"Accepted",update:"Progress",volunteer:"Volunteered",submit:"Submitted",
@@ -183,7 +184,7 @@ function browser({root,api,name,openChat,current,changed}){
     for(const item of data.items.slice(Math.max(0,start-5),start+1)){
       const post=node("article","task-update");
       post.classList.toggle("task-target",item.id===m.id);
-      post.append(node("strong","",item.member_id==="owner"?"You":name(item.member_id)),
+      post.append(node("strong","",item.member_id==="owner"?"You":(data.names?.[item.member_id]||name(item.member_id))),
         node("small","",new Date(item.created_at*1000).toLocaleString()),
         node("p","task-copy",item.held?"Message on hold":item.body));
       log.append(post);
@@ -261,17 +262,202 @@ function browser({root,api,name,openChat,current,changed}){
   };
 }
 
-export function conversationTools({api,name,thread,session,openChat,changed,resize,clearInspection}){
+// Keep the channel's draft, inline quote, reading position and delivery
+// receipt independent from those in the open thread.
+function discussionPanel({pane,api,name,thread,current,ready,busy,version,changed,posted,show,renderPost,focusMessage,seen,validate,decorate,removed}){
+  const log=node("div","discussion-list"),form=node("form","discussion-compose"),input=node("textarea");
+  const submit=node("button","primary","Reply"),status=node("p","discussion-status");
+  log.setAttribute("role","log");log.ariaLabel="Thread replies";log.tabIndex=0;
+  input.id="discussion-draft";input.rows=2;input.maxLength=1200;input.enterKeyHint="send";
+  input.placeholder=input.ariaLabel="Reply in thread";
+  submit.id="discussion-send";submit.type="submit";status.setAttribute("role","status");
+  form.append(input,submit);pane.append(log,form,status);
+  let group,root,page,cursor,request,revision,pending,readAt,sending=false,notice="";
+  const recipients=()=>[...(group?.members||[]).map(name),...(group?.people||[]).map(p=>p.name)];
+  function remove(box,event,id){
+    for(const file of box.querySelectorAll('article[data-message="'+Number(event)+'"] .chat-file')){
+      if(file.dataset.file===String(id)){file.release();file.remove();}
+    }
+  }
+  const files=mediaViewer(api,msg=>{notice=msg;controls();},changed,name,{
+    root:log,removed(event,id){remove($("messages"),event,id);removed(event,id);}
+  });
+  const hasDraft=()=>!!(input.value||pending);
+  function controls(){
+    const checking=pending&&!sending;
+    const review=revision!=null&&revision!==group?.revision;
+    const waiting=!ready()||!group||!page||page.group.revision!==group.revision;
+    const closed=page?.root.held||!recipients().length;
+    input.readOnly=!!pending||waiting||closed;
+    submit.disabled=!!sending||!checking&&(input.readOnly||!input.value.trim());
+    submit.textContent=checking?"Retry":review?"Review":"Reply";
+    status.textContent=sending?"Sending…":checking?"Delivery unconfirmed. Retry checks the original reply.":
+      !page?notice||"Loading thread…":waiting?"Updating channel members…":
+      closed?"Replies are unavailable.":review?"Membership changed. Review who will see your reply.":notice;
+  }
+  function suspend(){
+    request=page=null;
+    for(const file of log.querySelectorAll(".chat-file"))file.release();
+    log.replaceChildren();controls();
+  }
+  function reset(){
+    root=cursor=revision=pending=null;sending=false;input.value=notice="";
+    suspend();
+  }
+  function canLeave(){
+    if(sending)return false;
+    return !hasDraft()||confirm(pending?"Delivery is unconfirmed. Leave without checking this reply?":"Discard the unsent thread reply?");
+  }
+  function draw(next,focus,end){
+    const restore=page&&rememberPosition(log),previous=new Map([...log.children].map(n=>[n.key,n]));
+    const count=next.root.discussion?.count||0;
+    const divider=node("div","discussion-divider",count?count+(count===1?" reply":" replies"):"No replies yet");
+    if(next.before)divider.append(button("Earlier replies",()=>load(next.before),"discussion-earlier"));
+    if(cursor)divider.append(button("Back to latest",()=>load(null),"discussion-earlier"));
+    const author=id=>Object.hasOwn(next.names||{},id)?next.names[id]:name(id);
+    const rows=[next.root,...next.items],entries=rows.map(item=>{
+      const {discussion,...post}=item,key=JSON.stringify([post,author(item.member_id),item.reply&&author(item.reply.member_id)]);
+      if(previous.has(key))return previous.get(key);
+      const article=renderPost(item,next,log,files);
+      article.key=key;
+      if(item.id===root)article.classList.add("discussion-root");
+      return article;
+    });
+    entries.splice(1,0,divider);
+    for(const old of [...log.children])if(!entries.includes(old)){
+      for(const file of old.querySelectorAll(".chat-file"))file.release();
+      old.remove();
+    }
+    entries.forEach((entry,i)=>{if(entry!==log.children[i])log.insertBefore(entry,log.children[i]||null);});
+    decorate(log,rows);page=next;readAt=Date.now();controls();
+    if(focus){
+      const target=log.querySelector('article[data-message="'+focus+'"]');
+      if(target)focusMessage(target);
+      else status.textContent="This reply is no longer available.";
+    }else if(end)log.scrollTop=log.scrollHeight;
+    else if(restore)restore();
+    else log.scrollTop=0;
+    seen();
+  }
+  async function load(before=cursor,focus,end=false){
+    if(!current())return;
+    if(!page)notice="";
+    if(before!==cursor){suspend();cursor=before;}
+    const read=request={};controls();
+    try{
+      const next=await api("conversation",null,query({member:thread(),before,root}));
+      if(request!==read||!current())return;
+      if(next.thread!==thread()||next.root?.id!==root||next.group?.id!==group?.id)throw Error();
+      draw(next,focus,end);
+    }catch{
+      if(request!==read||!current())return;
+      suspend();
+      log.append(button("Reload thread",()=>load(cursor,focus),"discussion-earlier"));
+      notice="Couldn’t load the thread.";controls();
+    }finally{
+      if(request===read){
+        request=null;
+        // A live channel refresh can arrive while this page is in transit.
+        if(read.again)refresh(read.again);
+      }
+    }
+  }
+  function refresh(list){
+    if(request){request.again=list;return;}
+    // The channel can catch up just after the reply receipt. Avoid a second
+    // identical read, but still pick up changed attachments and periodic checks.
+    if(page&&page.group.revision===group?.revision&&Date.now()-readAt<5000){
+      const items=list.items.filter(i=>i.id===root||i.discussion?.root===root);
+      const rows=new Map([page.root,...page.items].map(i=>[i.id,i]));
+      if(items.length&&items[0].discussion?.latest===page.root.discussion?.latest&&
+        items.every(i=>!rows.has(i.id)||JSON.stringify(rows.get(i.id))===JSON.stringify(i)))return;
+    }
+    load();
+  }
+  function open(id,focus,info,audience=group){
+    if(root&&root!==id&&!canLeave())return;
+    group=audience;
+    if(!root||id!==root){
+      suspend();notice=input.value="";pending=revision=cursor=null;root=id;
+    }
+    show();log.focus({preventScroll:true});
+    load(focus&&info?.latest!==focus?focus+1:null,focus);
+  }
+  input.oninput=()=>{
+    revision=input.value?revision??group?.revision:null;
+    notice="";controls();
+  };
+  input.onkeydown=e=>{
+    if(e.key==="Enter"&&!e.shiftKey&&!e.isComposing&&e.keyCode!==229){
+      e.preventDefault();
+      if(!e.repeat&&!submit.disabled)form.requestSubmit(submit);
+    }
+  };
+  form.onsubmit=async e=>{
+    e.preventDefault();
+    if(!current()||busy()||sending||submit.disabled)return;
+    if(!pending){
+      if(!ready()||page?.group.revision!==group?.revision||!recipients().length||page.root.held)return;
+      if(revision!==group.revision){
+        if(confirm("Use these channel members?\n"+recipients().join(", "))){
+          revision=group.revision;notice="Members reviewed. Send when ready.";controls();
+        }
+        return;
+      }
+      if(!validate(input.value,msg=>{notice=msg;controls();input.focus();}))return;
+      pending={body:input.value,reply_to:root,group_id:group.id,revision,version:version(),request_id:crypto.randomUUID()};
+    }
+    // A lost response may follow a commit. Only an explicit retry can
+    // replay that exact request, even when the channel has since changed.
+    const sent=pending;
+    let saved;
+    sending=true;controls();
+    try{
+      saved=await api("group-message",sent);
+    }catch(error){
+      if(pending!==sent)return;
+      sending=false;
+      if(error.status&&error.status<500){pending=null;notice=error.message;}
+      controls();
+      if(error.status===409)changed();
+      return;
+    }
+    if(sent!==pending)return;
+    pending=revision=null;sending=false;input.value="";notice="Reply saved.";controls();
+    if(!cursor&&page?.items.some(item=>item.id===saved.event_id))log.scrollTop=log.scrollHeight;
+    else load(null,null,true);
+    posted();
+  };
+  log.onscroll=seen;
+  return {
+    open,suspend,reset,canLeave,hasDraft,busy:()=>sending,log,
+    trigger:()=>$("messages").querySelector('button[data-root="'+root+'"]'),
+    removed:(event,id)=>remove(log,event,id),
+    update(list){
+      const fresh=group!==list.group;
+      group=list.group?.id?list.group:null;
+      if(!current())return;
+      controls();
+      if(fresh)refresh(list);
+    }
+  };
+}
+
+export function conversationTools({api,name,thread,session,openChat,changed,posted=changed,resize,clearInspection,
+  version,busy,ready,renderPost,focusMessage,seen,validate,assignment}){
   const modal=$("detail"),side=$("chat-side"),directory=$("task-directory");
   const tabs={profile:$("profile-toggle"),work:$("open-work"),shared:$("open-shared")};
-  const targets={profile:$("person-more"),work:$("side-work"),shared:$("side-shared")};
+  const targets={profile:$("person-more"),work:$("side-work"),shared:$("side-shared"),discussion:$("side-discussion")};
   let panel="",person="",identity="",mediaRefresh=0,expires=0;
   const current=()=>!!session()&&!document.hidden&&Date.now()<session().expires_at*1000;
   const inside=()=>current()&&identity===thread()&&modal.open;
   const service={api,name,openChat,changed};
   const work=browser({...service,root:targets.work,current:()=>inside()&&panel==="work"});
   const all=browser({...service,root:$("directory-work"),current:()=>current()&&directory.open&&!directory.hidden});
+  const board=browser({...service,root:$("rail-board"),current:()=>current()&&modal.open&&!thread()&&!$("rail-start").hidden});
   const gallery=threadFiles({root:targets.shared,api,name,jump:id=>openChat({id,thread:identity})});
+  const discussion=discussionPanel({pane:targets.discussion,api,name,thread,ready,busy,version,changed,posted,renderPost,focusMessage,
+    seen,validate,decorate:decoratePosts,removed:gallery.removed,current:()=>inside()&&panel==="discussion",show:()=>setPanel("discussion")});
   // On a narrow screen a sheet temporarily takes the log's place. A poll may
   // replace the article in the meantime, so retain its message ID and offset.
   let anchor=null;
@@ -283,9 +469,13 @@ export function conversationTools({api,name,thread,session,openChat,changed,resi
     anchor();
     anchor=null;
   }
-  function setPanel(next,item="",message=null){
-    const prior=panel;
+  function setPanel(next,item="",message=null,member=person){
+    const prior=panel,trigger=prior==="discussion"?discussion.trigger():tabs[prior];
     if(next!==panel){
+      if(panel==="discussion"){
+        if(!discussion.canLeave())return;
+        discussion.reset();
+      }
       work.reset();gallery.reset();
       if(panel==="profile")clearInspection();
     }
@@ -295,14 +485,14 @@ export function conversationTools({api,name,thread,session,openChat,changed,resi
       side.hidden=!panel;
       for(const [key,pane] of Object.entries(targets)){
         pane.hidden=key!==panel;
-        tabs[key].setAttribute("aria-expanded",String(key===panel));
+        tabs[key]?.setAttribute("aria-expanded",String(key===panel));
       }
       text("side-title",({profile:identity.startsWith("group:")?"Group details":identity.startsWith("pair:")?"Participants":"Profile",
-        work:"Work",shared:"Shared"})[panel]||"");
+        work:"Work",shared:"Shared",discussion:"Thread"})[panel]||"");
     });
-    if(panel==="work")work.show(person,item,message);
+    if(panel==="work")work.show(member,item,message);
     if(panel==="shared"){gallery.open(identity);mediaRefresh=Date.now();}
-    if(!panel&&prior)tabs[prior].focus({preventScroll:true});
+    if(!panel&&prior)(trigger||$("draft")).focus({preventScroll:true});
   }
   const expand=$("expand-chat");
   function maximize(active){
@@ -317,15 +507,15 @@ export function conversationTools({api,name,thread,session,openChat,changed,resi
   for(const [key,trigger] of Object.entries(tabs))trigger.onclick=()=>{
     if(!modal.classList.contains("view-only"))setPanel(panel===key?"":key);
   };
-  $("profile-work").onclick=()=>setPanel("work");
-  function reset(){
-    work.reset();gallery.reset();
+  $("profile-work").onclick=()=>setPanel("work",assignment?.(person)?.key||"");
+  function reset(keepSize=false){
+    work.reset();gallery.reset();discussion.reset();
     if(panel==="profile")clearInspection();
     panel=identity=person=modal.dataset.side="";
     side.hidden=$("profile-work").hidden=true;
     for(const target of Object.values(targets))target.hidden=true;
     for(const trigger of Object.values(tabs))trigger.setAttribute("aria-expanded","false");
-    maximize(false);
+    if(!keepSize)maximize(false);
     anchor=null;
   }
   function begin(){
@@ -337,10 +527,10 @@ export function conversationTools({api,name,thread,session,openChat,changed,resi
     $("side-close").hidden=profile;
     if(profile)setPanel("profile");
   }
-  function decorate(list){
+  function decoratePosts(container,items){
     // Keep the existing article and its players while adding task references.
-    const rows=new Map(list.items.map(m=>[String(m.id),m]));
-    for(const article of $("messages").querySelectorAll("article[data-message]")){
+    const rows=new Map(items.map(m=>[String(m.id),m]));
+    for(const article of container.querySelectorAll("article[data-message]")){
       const row=rows.get(article.dataset.message);
       if(!row||row.held||row.simulated||article.querySelector(".link-to-task"))continue;
       const b=button(null,()=>setPanel("work","",{thread:identity,id:row.id}),"link-to-task");
@@ -357,18 +547,35 @@ export function conversationTools({api,name,thread,session,openChat,changed,resi
         article.append(chip);
       }
     }
+  }
+  function updateSide(list){
+    discussion.update(list);
     if(panel==="work")work.refresh();
     if(panel==="shared"&&Date.now()-mediaRefresh>12000){mediaRefresh=Date.now();gallery.refresh();}
   }
   function hide(){
-    clearTimeout(expires);
+    clearTimeout(expires);board.reset();
     directory.open=false;directory.hidden=true;all.reset();
+    if(panel==="discussion")discussion.suspend();
     if(panel==="shared"||panel==="work")setPanel("");
   }
   directory.ontoggle=()=>directory.open&&!directory.hidden?all.show():all.reset();
   return {
-    reset,begin,decorate,hide,removed:gallery.removed,
-    profile(){if(panel!=="profile")setPanel("profile");},
+    reset,begin,decoratePosts,updateSide,hide,hasDraft:discussion.hasDraft,busy:discussion.busy,
+    tasks(item=""){setPanel("work",item,null,item?person:"");},
+    board(restart){
+      if(restart||!$("rail-board").hasChildNodes())board.show();
+      else board.refresh();
+    },
+    clearBoard:board.reset,
+    discussion:discussion.open,reading:()=>panel==="discussion"?discussion.log:null,
+    removed(event,id){gallery.removed(event,id);discussion.removed(event,id);},
+    focusReply(list,id){
+      const info=list.group&&list.items.find(item=>item.id===id)?.discussion;
+      if(!info||info.root===id)return false;
+      discussion.open(info.root,id,info,list.group);return true;
+    },
+    profile(){if(panel!=="profile"&&panel!=="discussion")setPanel("profile");},
     collapse(){
       if(panel&&!modal.classList.contains("view-only")){setPanel("");return true;}
       if(modal.classList.contains("maximized")){maximize(false);return true;}

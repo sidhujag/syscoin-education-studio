@@ -5,6 +5,7 @@
 <meta name="robots" content="noindex,nofollow"><meta name="theme-color" content="#0d1816">
 <title>Team · Syscoin Studio</title>
 <link rel="icon" href="/syscoin.svg"><link rel="stylesheet" href="/style.css">
+<link rel="stylesheet" href="/participants.css">
 <script type="module" src="/app.js"></script>
 </head>
 <body>
@@ -12,7 +13,9 @@
 <a class="brand" href="/"><img width="31" height="31" src="/syscoin.svg" alt="">Syscoin <b>Studio</b></a>
 <nav id="nav" aria-label="Workspace" hidden>
 <button data-view="team" aria-current="page">Team</button>
+<button id="show-chats" type="button" aria-haspopup="dialog" hidden>Chats<span id="chat-count" class="count" aria-hidden="true" hidden></span></button>
 <button data-view="activity">Work<span class="count" id="work-count" aria-hidden="true" hidden></span></button>
+<button data-view="channels" id="human-channels" hidden>Channels</button>
 <button data-view="engineering" id="engineering-tab" hidden>Review</button>
 <button data-view="settings" id="prefs" hidden>Settings</button>
 </nav>
@@ -20,6 +23,7 @@
 </div></header>
 <main class="shell">
 <div id="alert" role="status">Checking your workspace…</div>
+<section id="participant-home" hidden></section>
 <div id="workspace" hidden>
 <div class="intro">
 <div><div class="tag"><span id="sync">Connecting</span></div>
@@ -48,6 +52,7 @@
 <p id="department-purpose" hidden></p>
 <div id="people" class="cards"></div></div>
 </section>
+<section id="channels" hidden></section>
 <section id="activity" hidden>
 <details class="panel learn work-index" id="task-directory" hidden>
 <summary>Tasks &amp; discussions</summary>
@@ -92,10 +97,10 @@
 <details class="trace" id="owner-wait" hidden></details>
 <details class="trace learn" id="research-scopes" hidden></details>
 <div id="initiatives"></div><button class="quiet" id="show-more" hidden>Show more</button></section>
-<section class="panel chats"><div class="row chat-heading"><h2>Conversations</h2><button type="button" class="quiet" id="open-inbox" hidden>Inbox<span class="count" id="inbox-count" aria-hidden="true" hidden></span></button><button type="button" id="new-group">New group</button></div>
+<section class="panel chats"><div class="row chat-heading"><h2>Conversation history</h2><button type="button" class="quiet" id="open-inbox" hidden>Inbox<span class="count" id="inbox-count" aria-hidden="true" hidden></span></button><button type="button" id="new-group">New channel</button></div>
 <div class="segments" id="chat-filter" aria-label="Filter conversations">
 <button data-kind="" aria-pressed="true">All</button><button data-kind="dm">Direct</button>
-<button data-kind="group">Groups</button><button data-kind="pair">Between agents</button>
+<button data-kind="group">Channels</button><button data-kind="pair">Between agents</button>
 <button data-kind="stale" id="stale-filter" aria-pressed="false" hidden>Stale</button>
 <button data-kind="archived" id="archived-filter" aria-pressed="false" hidden>Archived</button>
 </div>
@@ -495,7 +500,40 @@
 <div id="job-content"></div>
 </dialog>
 <dialog id="detail" aria-labelledby="person">
+<aside id="chat-rail" aria-label="Chats" hidden>
+<div class="row rail-head"><h2 id="rail-title">Chats</h2>
+<button id="rail-close" class="icon" aria-label="Close chats" title="Close" type="button">×</button></div>
+<label class="rail-search"><svg width="16" height="16" aria-hidden="true" viewBox="0 0 24 24"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></svg>
+<input type="search" id="rail-search" aria-label="Search channels and people" placeholder="Find a channel or person" maxlength="128" autocomplete="off"></label>
+<div class="rail-scroll" id="rail-scroll">
+<div id="rail-shortcuts">
+<button type="button" id="rail-inbox"><svg width="19" height="19" aria-hidden="true" viewBox="0 0 24 24"><path d="M3 13 6 4h12l3 9v6H3zM3 13h5l2 3h4l2-3h5"/></svg>Inbox<span id="rail-count" class="count" hidden></span></button>
+<button type="button" id="rail-tasks"><svg width="19" height="19" aria-hidden="true" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="3"/><path d="m8 12 3 3 6-7"/></svg>Tasks</button>
+</div>
+<div class="row rail-label"><h3><button type="button" aria-expanded="true" aria-controls="rail-room-list">Channels</button></h3><button id="rail-new" type="button" class="icon" aria-label="New channel" title="New channel">+</button></div>
+<div id="rail-room-list">
+<div id="rail-channels"></div>
+<button type="button" id="rail-expand" aria-controls="rail-channels" hidden></button>
+<div id="rail-pages"><button id="rail-newer" type="button" hidden>Newer</button><button id="rail-more" type="button" hidden>Older</button></div>
+<button type="button" id="rail-retry" hidden>Retry channels</button>
+</div>
+<div class="row rail-label"><h3><button type="button" aria-expanded="true" aria-controls="rail-person-list">Direct messages</button></h3></div>
+<div id="rail-person-list">
+<div id="rail-dms"></div>
+<button type="button" id="rail-contacts" hidden>Show more people</button>
+</div>
+</div>
+<p id="rail-notice" role="status"></p>
+<button class="quiet" type="button" id="rail-history">Conversation history <span aria-hidden="true">↗</span></button>
+</aside>
+<section id="rail-start" hidden>
+<div class="row"><button class="quiet" type="button" id="rail-back">‹ Chats</button>
+<h3>Tasks</h3><button id="rail-dismiss" aria-label="Close workspace" type="button" class="icon">×</button></div>
+<div id="rail-board"></div>
+</section>
 <div class="chat-head">
+<button id="rail-toggle" type="button" class="icon" aria-label="Open chats" title="Chats" aria-controls="chat-rail" aria-expanded="false" hidden>
+<svg width="20" height="20" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M10 4v16"/></svg></button>
 <div id="chat-avatar" aria-hidden="true"></div>
 <div class="identity">
 <h2><button id="profile-toggle" type="button" aria-controls="person-more" aria-expanded="false">
@@ -568,6 +606,7 @@
 </section>
 <div id="side-work" hidden></div>
 <div id="side-shared" hidden></div>
+<section id="side-discussion" hidden aria-label="Thread"></section>
 </aside>
 <div id="chat-main">
 <div id="meet-notice" class="row" hidden>
@@ -602,7 +641,7 @@
 <div id="typing" role="status" hidden></div>
 <small id="reply-hold" role="status"></small>
 <small id="former-note" role="status" hidden>This member has left. You can still copy your draft.</small>
-<button id="audience" hidden>Review group members</button>
+<button id="audience" hidden>Review channel members</button>
 <div class="row" id="task-option" hidden><small id="target-task"></small><button type="button" id="steer">Steer task</button></div>
 <div id="direct-mode" hidden>
 <label><input type="checkbox" id="direct-now" checked> Reply now · 1 API call</label>
@@ -612,7 +651,7 @@
 <div id="quote" class="quote" hidden></div>
 <div id="attachments" hidden></div>
 <div id="emoji-tray" role="group" aria-label="Choose an emoji" hidden></div>
-<div id="mentions" role="listbox" aria-label="Mention a group member" hidden></div>
+<div id="mentions" role="listbox" aria-label="Mention a channel member" hidden></div>
 <button type="button" id="follow-up" aria-keyshortcuts="Tab" title="Click or press Tab to edit this suggestion" hidden></button>
 <div class="composer-bar">
 <input type="file" hidden multiple id="files" accept="image/jpeg,image/png,image/webp,image/gif,video/mp4,video/quicktime,video/webm,audio/wav,audio/x-wav,audio/mpeg,audio/mp4,audio/x-m4a,audio/webm,audio/ogg">
@@ -632,15 +671,27 @@
 </dialog>
 <dialog id="group-picker" aria-labelledby="group-title">
 <form id="group-form">
-<div class="row"><h2 id="group-title">New group</h2><button class="icon" type="button" aria-label="Close group settings" id="group-close">×</button></div>
-<label id="group-label">Group name<input id="group-name" required maxlength="72" placeholder="Project or topic"></label>
+<div class="row"><h2 id="group-title">New channel</h2><button class="icon" type="button" aria-label="Close channel settings" id="group-close">×</button></div>
+<label id="group-label">Channel name<input id="group-name" required maxlength="72" placeholder="Project or topic"></label>
+<small id="group-start" hidden>Choose agents below or leave them unchecked to add people with Google accounts next. Studio sends no email.</small>
 <div id="group-modes" class="segments" hidden>
-<button id="group-add" type="button">Add</button><button id="group-remove" type="button">Remove</button>
+<button id="group-add" type="button">Add agents</button><button id="group-remove" type="button">Remove agents</button>
+<button id="group-humans" type="button">People</button>
 </div>
 <input id="group-find" type="search" aria-label="Find members" placeholder="Name, role or department">
 <div id="group-people"></div>
 <div class="row"><small id="group-total" aria-live="polite"></small><button id="group-save" class="primary">Create</button></div>
 <small id="group-notice" role="status"></small>
+</form>
+<form id="people-form" autocomplete="off" hidden>
+<p id="people-note">People see new messages and shared work without admin access. Studio sends no email. Share the link after adding them.</p>
+<div id="people-list"></div>
+<label>Display name<input id="people-name" required maxlength="60" autocomplete="off"></label>
+<label>Google email<input type="email" id="people-email" required maxlength="254" autocomplete="off" autocapitalize="none" spellcheck="false"></label>
+<button class="primary" id="people-add">Add a person</button>
+<small id="people-status" role="status"></small>
+<button type="button" id="people-confirm" hidden>Confirm with Google</button>
+<button type="button" id="people-copy" hidden>Copy Studio link</button>
 </form>
 </dialog>
 <dialog id="photo-view" aria-label="Attached image">

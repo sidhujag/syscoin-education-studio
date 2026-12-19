@@ -358,6 +358,13 @@ class Context:
             for category, values in card["origins"].items():
                 if category == "work":
                     origins[category] = list(dict.fromkeys([*origins.get(category, ()), *values]))
+                elif category == "events":
+                    # If a direct lesson and a search pointer both mention the
+                    # same event, retain the direct lesson's context check.
+                    events = origins.setdefault(category, {})
+                    for key, expected in values.items():
+                        if key not in events or key not in card.get("lookups", ()):
+                            events[key] = expected
                 else:
                     origins.setdefault(category, {}).update(values)
         # Keep a bounded lineage. A new summary must never be detached from a
@@ -466,6 +473,38 @@ def personal(db, goal, now):
     return Context(cfg["revision"], "personal", _base(db, cfg), tuple(cards), encode(dict(work=[goal])))
 
 
+def _owner_card(db, row):
+    """Recover per-event search scope from the retained lineage, including older lessons."""
+    card = _card(row)
+    if row["parents"] == "[]":
+        sources = [row]
+    else:
+        sources = db.execute("""WITH RECURSIVE lineage(id) AS (
+              VALUES(?) UNION SELECT p.value FROM lineage l JOIN agent_insights i ON i.id=l.id,
+              json_each(i.parents) p WHERE i.scope=?)
+            SELECT topic,insight,parents,origins FROM agent_insights JOIN lineage USING(id)
+            WHERE scope=?""", (row["id"], row["scope"], row["scope"]))
+    lookups, direct = {}, {}
+    for source in sources:
+        events = json.loads(source["origins"]).get("events", {})
+        if source["topic"] == "Studio conversation" and not source["insight"] and source["parents"] == "[]":
+            lookups.update(events)
+        elif events:
+            # The worker only accepts parents strictly older than the DM
+            # that created this lesson. A direct use always takes priority.
+            key = max(events, key=int)
+            direct[key] = events[key]
+    # Older merges could keep the bare pointer's stamp instead of the
+    # matching direct parent's. Restore that stricter check on this read.
+    saved = card["origins"].get("events", {})
+    for key in lookups.keys() & direct.keys():
+        if saved.get(key) == lookups[key]:
+            saved[key] = direct[key]
+    if lookups:
+        card["lookups"] = lookups.keys() - direct.keys()
+    return card
+
+
 def owner_plan(db, msg, now, *, speech=""):
     """Choose local candidates first. Do not send a search term or memory to Studio."""
     cfg = settings(db)
@@ -482,7 +521,7 @@ def owner_plan(db, msg, now, *, speech=""):
     for row in _ranked(db, scope, query, now):
         if len(choices) >= 7:
             break
-        card = _card(row)
+        card = _owner_card(db, row)
         extra = [int(k) for k in card["origins"].get("events", {}) if int(k) not in ids]
         if len(ids) + len(extra) <= 8 and all(k < msg["id"] for k in extra):
             ids.extend(extra)
@@ -515,11 +554,11 @@ def opened(plan, items, check):
         origins = card["origins"].get("events", {})
         # An explicit lookup pointer is bound only to the item it saw.
         # It cannot import *other* lines from that item's earlier context.
-        pointer = (not card["view"].get("thought") and card["view"].get("topic") == "Studio conversation"
-                   and any(k in live and stamp(live[k]) != v for k,v in origins.items()))
-        visible = {k:({key:value for key,value in live[k].items()
-                      if key not in ("speech","earlier","earlier_check")} if pointer else live[k])
-                   for k in origins if k in live}
+        visible = {k:live[k] for k in origins if k in live}
+        for k in card.get("lookups", ()):
+            if k in visible and stamp(visible[k]) != origins[k]:
+                visible[k] = {key:value for key,value in visible[k].items()
+                              if key not in ("speech","earlier","earlier_check","live_refs")}
         if any(k not in visible or stamp(visible[k]) != expected for k, expected in origins.items()):
             continue
         # The worker checks an attachment receipt locally before showing the source.

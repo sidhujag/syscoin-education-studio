@@ -1,4 +1,4 @@
-"""Consent and private, per-message visual previews for independent workers."""
+"""Consent and per-message visual previews for independent workers."""
 from base64 import b64encode
 from hashlib import sha256
 
@@ -70,6 +70,47 @@ def _rows(path, ids):
             WHERE size>0 AND event_id=ANY(%s) ORDER BY event_id,position FOR SHARE""", (ids,)))
 
 
+def _without_voice(db, ids):
+    for table in ("org_meet_chat", "org_voice_followups"):
+        if ids and org_peer_access.installed(db, table):
+            ids.difference_update(r[0] for r in db.execute(
+                f"SELECT message FROM {table} WHERE message IN (SELECT value FROM json_each(?))",
+                (store.compact(sorted(ids)),)))
+    return ids
+
+
+def addressed(db, now, actor, shared, *, placed=0):
+    """An explicit pending tag plus the visible branch during this stay.
+
+    Use the same indexed parent and withdrawal checks as the human view.
+    Never infer authority from an open room, a reply or a historical tag.
+    """
+    if not shared or not actor or not org_peer_access.installed(db,"org_chat_routes"):
+        return set()
+    from . import org_people_view as view
+    rooms = {}
+    for event, room, after in db.execute("""SELECT e.id,r.room,c.joined_after
+          FROM json_each(?) j CROSS JOIN org_events e ON e.id=j.value
+          JOIN org_chat_routes r ON r.event=e.id AND r.member=? AND r.answer IS NULL
+          JOIN org_chat_members c ON c.group_id=r.room AND c.member_id=r.member
+          WHERE e.member_id='owner' AND e.kind='group' AND e.created_at>=?
+            AND r.question IS NULL AND r.voice IS NULL AND c.joined_after<e.id""",
+          (store.compact(sorted(shared)),actor,placed)):
+        rooms.setdefault((room,after), []).append(event)
+    if not rooms:
+        return set()
+    names = view._names(view._members(db))
+    allowed = set()
+    if actor in names:
+        for (room,after), events in rooms.items():
+            grant = dict(id=room,joined_after=after)
+            allowed.update(view._Room(db,now,grant,names).discussion.visible(events))
+    if allowed and org_peer_access.installed(db, "org_clip_access"):
+        allowed.difference_update(r[0] for r in db.execute("""SELECT event FROM org_clip_access
+            WHERE event IN (SELECT value FROM json_each(?))""", (store.compact(sorted(allowed)),)))
+    return _without_voice(db, allowed)
+
+
 class Previews:
     """One signed request. Only its selected preview can leave as bytes."""
 
@@ -77,6 +118,27 @@ class Previews:
         self.path = path
         self.selected = (data.get("event"), data.get("preview")) if isinstance(data, dict) else ()
         self.preview = None
+
+    def bind_channel(self, db, now, applicant, messages):
+        """Only current, addressed posts from the signed group mailbox.
+
+        Shared uploads create routes exclusively for explicit agent tags.
+        A room member, a history reader or a reply to the post has no route.
+        """
+        from . import org_channel_media
+        owner = {m["id"]: m for m in messages
+                 if m["sender"]=="owner" and m["kind"]=="group" and m["can_reply"]}
+        ids = org_channel_media.marked(db, owner)
+        if not ids or applicant["sponsor"]:
+            return
+        if available(db, applicant["member"], applicant=applicant["id"]):
+            visible = addressed(db, now, applicant["member"], ids, placed=applicant["placed"])
+            self._bind(db, owner, visible, enabled=True, channel=True)
+        for event in ids:
+            if "media" not in owner[event]:
+                # A text-only worker should say it cannot inspect the file.
+                # Do not expose filenames, sizes, digests or type without consent.
+                owner[event]["preview_unavailable"] = True
 
     def bind(self, db, applicant, messages, *, history=False):
         if applicant["sponsor"]:
@@ -89,22 +151,22 @@ class Previews:
         ids = {row[0] for row in db.execute("""SELECT id FROM org_events WHERE member_id='owner'
             AND kind='message' AND peer_id=? AND created_at>=? AND id IN (SELECT value FROM json_each(?))""",
             (applicant["member"], applicant["placed"], store.compact(sorted(ids))))}
-        for table, field in (("org_meet_chat", "message"), ("org_voice_followups", "message")):
-            if org_peer_access.installed(db, table):
-                ids.difference_update(r[0] for r in db.execute(
-                    f"SELECT {field} FROM {table} WHERE {field} IN (SELECT value FROM json_each(?))",
-                    (store.compact(sorted(ids)),)))
+        enabled = available(db, applicant["member"], applicant=applicant["id"])
+        self._bind(db, owner, _without_voice(db, ids), enabled=enabled, history=history)
+
+    def _bind(self, db, owner, ids, *, enabled, history=False, channel=False):
         if not ids:
             return
-        enabled = available(db, applicant["member"], applicant=applicant["id"])
         blocked = set()
-        if org_peer_access.installed(db, "org_clip_access"):
+        if not channel and org_peer_access.installed(db, "org_clip_access"):
             blocked = {r[0] for r in db.execute("""SELECT event FROM org_clip_access
                 WHERE event IN (SELECT value FROM json_each(?))""", (store.compact(sorted(ids)),))}
         files = {}
         for event, slot, mime, size, preview in _rows(self.path, sorted(ids)):
             if event not in ids or not 0 <= slot < cloud_media.MAX_FILES:
                 raise store.Conflict("Check the current attachment.")
+            if channel and mime not in VISUAL:
+                continue
             raw = bytes(preview)
             withheld = not enabled or event in blocked
             present = (not withheld and mime in VISUAL and len(raw) <= cloud_media.MAX_PREVIEW

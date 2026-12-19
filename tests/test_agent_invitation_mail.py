@@ -107,10 +107,11 @@ class Protocol(TestCase):
             self.assertIsNone(parse(header.encode()+b"\r\n"+raw))
         for old,new in ((ADDRESS,ADDRESS+", other@agents.example.invalid"),
                         (SENDER,"Example <"+SENDER+">"),("Your invitation","Re: Your invitation"),
-                        ("invitation to Studio","invitation to studio"),("7bit","base64"),
+                        ("invitation to Studio","invitation to studio"),("quoted-printable","base64"),
                         ("text/plain","text/html"),("auto-generated","auto-replied"),
                         ("Workspace:", "Forwarded message:"), ("Do not forward","Please forward"),
-                        (FIRST,FIRST[:-1]), ("2027-01", "2027-21")):
+                        (FIRST[:32],FIRST[:31]), ("2027-01", "2027-21")):
+            self.assertIn(old.encode(),raw)
             self.assertIsNone(parse(raw.replace(old.encode(),new.encode(),1)))
         for broken in (raw+b"\nextra",raw+b"\n"+FIRST.encode(),raw+bytes(20000),
                        raw.replace(b"\n",b"\r"),b"not mail",None):

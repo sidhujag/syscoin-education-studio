@@ -210,7 +210,14 @@ class Orientation(TestCase):
     def test_legacy_mail_and_status_remain_unchanged_for_invites_without_notes(self):
         t = self.setup_team()
         t.invite()
-        invite, token = self.letter()
+        current, token = self.letter()
+        self.assertEqual(current["List-Help"], f"<{GUIDE}>")
+        self.assertEqual(current["Content-Transfer-Encoding"], "quoted-printable")
+        self.assertIn(GUIDE, current.get_content())
+        self.assertNotIn(smtp.NOTE_PREFIX, current.get_content())
+        legacy = invites.Delivery("", "", "invitation", relay.ADDRESS, token, "", t.now+invites.TTL)
+        invite = BytesParser(policy=policy.strict).parsebytes(
+            smtp._message(smtp._sender(), relay.ORIGIN, legacy, t.now, starter=True))
         self.assertEqual(invite["List-Help"], f"<{GUIDE}>")
         self.assertEqual(invite["Content-Transfer-Encoding"], "7bit")
         self.assertNotIn(GUIDE, invite.get_content())

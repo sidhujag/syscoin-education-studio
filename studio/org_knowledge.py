@@ -16,7 +16,6 @@ from . import org_roster
 from .client_terms import _CONCEPTS, _RELATED, _terms, _words
 
 
-SECTORS = ("studio", "engineering", "developers", "marketing", "community")
 KINDS = ("note", "lesson", "core")
 MAX_TITLE, MAX_BODY, MAX_SOURCE = 125, 2500, 300
 MAX_QUERY, MAX_TERMS, MAX_RESULTS, MAX_GROUPS = 2000, 32, 100, 128

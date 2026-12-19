@@ -252,5 +252,11 @@ def unsent(db,ticket,message,*,retry=False):
 
 
 def received(db,ticket,message,now):
-    db.execute("""UPDATE org_meet_chat SET received=? WHERE message=? AND sent IS NOT NULL
+    saved=db.execute("""UPDATE org_meet_chat SET received=? WHERE message=? AND sent IS NOT NULL
         AND received IS NULL AND call=(SELECT id FROM org_calls WHERE ticket=?)""",(now,message,ticket))
+    # This exact visit acknowledged every frame. Subsequent transcript
+    # segments can now distinguish speech and DMs in the same second.
+    if saved.rowcount:
+        db.execute("""UPDATE org_calls SET dm_cursor=max(dm_cursor,?)
+            WHERE ticket=? AND channel='Meet' AND room!='' AND status='live' AND expires>?""",
+            (message,ticket,now))

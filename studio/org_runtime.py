@@ -1915,11 +1915,6 @@ def _complete_turn(db,ctl,key,now,usage,title):
     _receipt(db,key,now,usage,"completed",title)
 
 
-def _hosted_scope(context, schema, *, capacity=False):
-    from .cloud_turn import scope
-    return scope(context,schema,capacity=capacity)
-
-
 def process_one(swarm, *, clock=time.time):
     """Run one turn using only the provider selected for this organization."""
     if _shutdown(swarm):
@@ -2133,7 +2128,7 @@ def _run_pod(pod,swarm,clock,now,hosted_model,profile,study_wake,claimed_through
                 offer_lookup=False
             # Only list work still visible after all source and role checks.
             instructions += brain.revision_choices(db,actor,context,schema)
-            images = cloud_media.previews(path,context)
+            images = cloud_media.previews(path,context,db,now)
             if images:
                 from . import cloud_understand
                 def current_media(db,at):

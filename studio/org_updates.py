@@ -17,6 +17,7 @@ from . import org_expenses, org_peer_access, org_shared_work
 _WATCH = {
     "chat_log": ("event_id", ""),
     "chat_groups": ("id", "revision"),
+    "people_channels": ("person", ""),
     "turns": ("member_id", "status"),
     "work": ("id", ""),
     "cases": ("id", "status"),
@@ -37,7 +38,7 @@ _WATCH = {
     "peer_cpu_jobs": ("id", "state"),
     "service_requests": ("id", "state"),
 }
-_CHAT = {"chat_log", "chat_groups"}
+_CHAT = {"chat_log", "chat_groups", "people_channels"}
 
 
 def _tables(db):
@@ -63,7 +64,7 @@ def watch(db):
         if changes:
             when = " OR ".join(f"OLD.{c} IS NOT NEW.{c}" for c in changes)
             actions.append(("UPDATE OF "+",".join(changes), "NEW", "WHEN "+when))
-        if name == "peer_claims":
+        if name in ("peer_claims", "people_channels"):
             actions.append(("DELETE", "OLD", ""))
         for op, row, clause in actions:
             ref = f"{row}.{key}"
@@ -149,7 +150,20 @@ def collect(db, watched):
         return "", {}
     owner = ("chat" if changes.keys() <= _CHAT else
              "all" if changes.keys() & _CHAT else "work")
+    # Human listeners get refresh hints exclusively for their own channels.
+    # These stay live even while autonomous work is stopped.
     members = {}
+    if org_peer_access.installed(db, "org_people_channels"):
+        for person in changes["people_channels"]:
+            members[person] = "chat"
+        rooms = set(changes["chat_groups"])
+        for key in changes["chat_log"]:
+            row = db.execute("SELECT thread FROM org_chat_log WHERE event_id=?", (key,)).fetchone()
+            if row and row[0].startswith("group:"):
+                rooms.add(int(row[0][6:]))
+        for group in rooms:
+            for person, in db.execute("SELECT person FROM org_people_channels WHERE group_id=?", (group,)):
+                members[person] = "chat"
     placed = _placed(db)
     sharing = org_shared_work.access(db)
     if not placed or not sharing["enabled"]:
@@ -160,7 +174,7 @@ def collect(db, watched):
             members[actor] = area if members.get(actor, area)==area else "all"
 
     if "shared_work" in changes or ("control" in changes and not sharing["explicit"]):
-        return owner, dict.fromkeys(placed, "all")
+        return owner, {**members, **dict.fromkeys(placed, "all")}
     if "staffing" in changes["control"]:
         add("coordinator")
     for key in changes["chat_log"]:

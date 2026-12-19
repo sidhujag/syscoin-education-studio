@@ -70,7 +70,7 @@ def origin(db, context, mail):
             return {"event":parents[0][0]}
 
 
-def _mentions(db, body, people):
+def _mentions(db, body, people, *, room=None):
     found=set()
     directory=None
     for tag in re.finditer(r"(?:^|[\s(,¿¡«“])@(?=\w)",body):
@@ -90,6 +90,12 @@ def _mentions(db, body, people):
                 for size,member in matches for p in people if p["id"]==member):
             if directory is None:
                 directory=[org_roster._name_key(n) for n, in db.execute("SELECT name FROM org_members")]
+                if room:
+                    from . import org_people
+                    if org_people._installed(db):
+                        directory.extend(r[0] for r in db.execute("""SELECT p.name_key
+                            FROM org_chat_changes c JOIN json_each(c.members) j JOIN org_people p ON p.id=j.value
+                            WHERE c.room=? AND c.action='removed'""",(room,)))
             if any(tail.startswith(n) and re.match(r"(?![\w'-])",tail[len(n):]) for n in directory):
                 matches=[]
         if not matches:
@@ -143,13 +149,25 @@ def informational(body):
         r"no (?:hace falta|se requiere) (?:responder|respuesta))\b",body,re.I))
 
 
-def group_post(db, now, group, sender, event, body, reply, *, question=None, opening=False, recover=False):
+def group_post(db, now, group, sender, event, body, reply, *, question=None, opening=False, recover=False,
+               explicit_only=False):
     """Only tag current members. An open question has one designated responder."""
     people=list(db.execute("""SELECT m.id,m.name,m.rank,r.member_id IS NOT NULL AS reader
         FROM org_chat_members c JOIN org_members m ON m.id=c.member_id
         LEFT JOIN org_reading r ON r.member_id=m.id WHERE c.group_id=? AND m.active
         ORDER BY m.rank='staff',m.id!=?,m.rowid""",(group["id"],group["creator"])))
-    targets=_mentions(db,body,people)
+    human=sender.startswith("human-")
+    if human or ("@" in body and not recover):
+        from . import org_people
+        participants=org_people.people(db,group["id"])
+        tags=_mentions(db,body,people+participants,room=group["id"])
+        targets=tags-{p["id"] for p in participants}
+        # A human post is not an open assignment. A tag addressed only to a
+        # person must not be redirected to some other member of the room.
+        if not targets and (human or tags):
+            return []
+    else:
+        targets=_mentions(db,body,people)
     if recover and (len(targets)!=1 or not (body.endswith(("?","？")) or
             any(_bare_tag(body,p["name"]) for p in people if p["id"] in targets))):
         return []
@@ -163,7 +181,9 @@ def group_post(db, now, group, sender, event, body, reply, *, question=None, ope
     eligible={p["id"] for p in people if p["id"]!=sender and (not p["reader"] or org_readers._neutral(body))}
     if sender!="owner" and informational(body):
         return []
-    if (not targets and not (sender!="owner" and org_chat.owner_tag(body))
+    # An owner sharing a channel preview may be addressing only the people
+    # in the room. Never assign that upload to an agent by implication.
+    if (not explicit_only and not targets and not (sender!="owner" and org_chat.owner_tag(body))
             and (sender=="owner" or opening or question or "?" in body or "？" in body)):
         # Prefer the person being replied to, then a named colleague or
         # their closest manager in this room. Do not wake every seat.
@@ -342,9 +362,10 @@ def pending(db,now,*,owner_only=False,actor=None,include_waiting=False,group_sta
         return []
     ids=[k for r in rows for k in (r["event"],r["answer"],r["question"]) if k]
     held=org_chat._held(db,now,ids)
-    from . import org_lineage
+    from . import org_lineage, org_people_chat
     hidden=org_lineage.Inputs().filter(db,now,"note",[r["voice"] for r in rows if r["voice"]])
     return [r for r in rows if r["voice"] not in hidden and not held.intersection((r["event"],r["question"],r["answer"]))
+            and (not r["sender"].startswith("human-") or org_people_chat.current(db,r["sender"],r["event"]))
             and (not r["reader"] or org_readers._neutral(r["body"]))]
 
 

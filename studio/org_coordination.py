@@ -35,7 +35,6 @@ CREATE INDEX IF NOT EXISTS org_brief_local_history ON org_brief_local_reviews(pr
 
 CLOSED = ("accepted", "archived")
 HEADS = ("engineering", "marketing")
-PAGE = 12
 MAX_ID = 2**63 - 1
 _JOIN = """SELECT b.*,p.title,p.body,p.status,p.lead_id,p.assignment_id,p.work_id,
            p.last_update AS revision,p.created_at,p.updated_at,l.name AS lead_name,
@@ -166,109 +165,6 @@ def _local(db, now, row, issue=None):
              row["source_id"],row["source_version"],now)).fetchone()
     if receipt and (issue is not None or not _evidence(db,now,row)[2]):
         return dict(receipt)
-
-
-def local_review(db, now, project_id):
-    """Only current private-use receipts count. A later owner decision supersedes one."""
-    return _local(db, now, brief(db,project_id))
-
-
-def _acceptance(db, row):
-    # Replacing a sector lead appends a custody change to the project
-    # timeline. It cannot sign another decision on the owner's behalf.
-    if row and row["phase"]=="accepted" and row["status"]=="done":
-        return db.execute("""SELECT id,created_at,body FROM org_project_updates
-                  WHERE project_id=? AND kind='update' AND member_id IS NULL AND status='done'
-                  ORDER BY id DESC LIMIT 1""",(row["project_id"],)).fetchone()
-
-
-def _item(db, now, row):
-    source, work, issue = _evidence(db, now, row)
-    keys = ("project_id","track","phase","revision","title","body","lead_id","lead_name",
-            "created_at","updated_at","status","update_text","last_author","feedback")
-    item = {k: row[k] for k in keys}
-    item["local_review"] = _local(db,now,row,issue)
-    item["local_accepted"] = bool(item["local_review"])
-    item["local_history"] = [dict(entry) for entry in db.execute("""
-        SELECT revision,engineering_work,marketing_work,accepted_at FROM org_brief_local_reviews
-        WHERE project_id=? ORDER BY revision DESC LIMIT 12""", (row["project_id"],))]
-    accepted = _acceptance(db,row)
-    if accepted:
-        item.update(revision=accepted["id"],updated_at=accepted["created_at"],
-                    last_author=None,update_text=accepted["body"])
-    item.update(issue=issue, work=work,
-                source={k:source[k] for k in ("id","title","at")} if source else None)
-    return item
-
-
-def board(db, now, *, before=None, history=False, reviews=False, project_id=None):
-    """Page on immutable IDs so incoming briefs never displace older ones."""
-    if not integrated(db):
-        raise ValueError("Open the full Studio for cross-team briefs.")
-    from . import org_signals
-    counts = dict(db.execute("SELECT phase,count(*) FROM org_briefs_workflow GROUP BY phase"))
-    delegated = [r["project_id"] for r in db.execute(_JOIN + """
-        JOIN org_brief_local_reviews a ON a.project_id=b.project_id AND a.revision=p.last_update
-        WHERE b.phase='owner' AND p.status='done'""") if _local(db,now,r)]
-    if delegated:
-        counts["owner"] -= len(delegated)
-        counts["local"] = len(delegated)
-    if project_id is not None:
-        item = brief(db, project_id)
-        if not item:
-            raise ValueError("Choose an existing Studio brief.")
-        rows = [item]
-    else:
-        if reviews and history:
-            raise ValueError("Choose open reviews or historical work.")
-        which = "IN" if history else "NOT IN"
-        scope = ("b.phase='owner' AND b.project_id NOT IN (SELECT value FROM json_each(?))"
-                 if reviews else f"b.phase {which} ('accepted','archived')")
-        args = [json.dumps(delegated)] if reviews else []
-        rows = db.execute(_JOIN+f""" WHERE {scope} AND b.project_id<?
-                                     ORDER BY b.project_id DESC LIMIT ?""", (*args,before or MAX_ID,PAGE+1)).fetchall()
-    return {"at":now, "signals":org_signals.snapshot(db,now), "heads":_heads(db),
-            "counts":counts, "items":[_item(db,now,r) for r in rows[:PAGE]],
-            "next_before":rows[PAGE-1]["project_id"] if len(rows)>PAGE else None}
-
-
-def handoff(db, now, project_id, revision):
-    """Export one exact owner decision and its read-only evidence for local use."""
-    from . import org_work
-    row = brief(db,project_id)
-    accepted = _acceptance(db,row)
-    if not accepted or accepted["id"]!=revision:
-        raise store.Conflict("Open the accepted revision in History first.")
-    source, work, issue = _evidence(db,now,row)
-    review = db.execute("""SELECT u.id,m.name,u.body,u.created_at FROM org_project_updates u
-        JOIN org_members m ON m.id=u.member_id WHERE u.project_id=? AND u.id<?
-        AND u.member_id='coordinator' AND u.status='done' AND u.kind!='reassign' ORDER BY u.id DESC LIMIT 1""",
-        (project_id,revision)).fetchone()
-    teams = HEADS if row["track"]=="joint" else (row["track"],)
-    if issue or not review or not all(work.get(t) for t in teams):
-        raise store.Conflict("The source or work has changed. Review it before saving a new copy.")
-    result = {"project_id":project_id,"revision":revision,"title":row["title"],
-              "accepted_at":accepted["created_at"],"review":dict(review),"investigation":source,
-              "scope":"Accepted for local use only. No approval to publish, launch a service or change a network.",
-              "work":{}}
-    for team in teams:
-        info = work[team]
-        # No raw prompts, code, private program input, notes, or account details.
-        part = db.execute("SELECT body,output,story,sources FROM org_work WHERE id=?", (info["id"],)).fetchone()
-        result["work"][team] = {k:info[k] for k in ("id","name","title","version","created_at","kind")}
-        result["work"][team].update(body=part["body"],output=part["output"],
-                                   sources=org_work.sources({"sources":json.loads(part["sources"])}),
-                                   story=json.loads(part["story"]) if part["story"] else None)
-    # A team may have consulted another expert working from a different
-    # investigation. Carry the source pins, never the other brief or its copy.
-    links = db.execute("""SELECT DISTINCT b.project_id,b.source_id AS run_id,b.source_version AS version
-            FROM org_brief_links l JOIN org_briefs_workflow b ON b.project_id=l.project_id
-            WHERE b.source_id IS NOT NULL AND b.project_id!=? AND
-            ((l.family='work' AND l.ref IN (SELECT value FROM json_each(?))) OR
-             (l.family='update' AND l.ref=?)) ORDER BY b.project_id""",
-            (project_id,json.dumps(work_refs(row)),review["id"]))
-    result["related_sources"] = [dict(pin) for pin in links]
-    return result
 
 
 def resume_ready(db, now):

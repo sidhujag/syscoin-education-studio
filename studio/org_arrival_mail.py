@@ -75,7 +75,11 @@ def _current(db, now, event, *related):
             _, stamp = org_continuity.lookup(db, recipient, now, f"@dialogue:dm:{key}", direct=True)
             if key in stamp.replaced_events:
                 return False
-        if sender != "owner" and not db.execute(
+        if sender.startswith("human-"):
+            from . import org_people_chat
+            if not org_people_chat.current(db, sender, key):
+                return False
+        elif sender != "owner" and not db.execute(
                 "SELECT 1 FROM org_members WHERE id=? AND active", (sender,)).fetchone():
             return False
     return True
@@ -214,6 +218,7 @@ def _incoming(db, now, who, applicant, ctl, event=None, *, groups_after=None, me
         yield from direct
         return
     groups = []
+    participants = _installed(db, "org_people_channels")
     for route in org_replies.pending(db, now, actor=actor):
         key = route["event"]
         if not route["room"] or route["answer"] or route["asked_at"] > now or (event and key != event):
@@ -227,10 +232,19 @@ def _incoming(db, now, who, applicant, ctl, event=None, *, groups_after=None, me
             continue
         item = dict(id=key, sender=route["sender"], kind="group", group_id=group["id"],
                     revision=group["revision"], subject=f"Group #{group['id']}", body=body, can_reply=True)
-        item["source"] = digest([applicant["reference"], actor, epoch, item])
+        if participants and db.execute("SELECT 1 FROM org_people_channels WHERE group_id=? LIMIT 1",
+                                       (group["id"],)).fetchone():
+            item["human_participants"] = True
+        if route["sender"].startswith("human-"):
+            from . import org_people_chat
+            item["subject"] = org_people_chat.subject(db, route["sender"])
         groups.append(item)
         if len(groups) + reserved == _PAGE:
             break
+    if media and groups:
+        media.bind_channel(db, now, applicant, groups)
+    for item in groups:
+        item["source"] = digest([applicant["reference"], actor, epoch, item])
 
     # Reserve room for addressed questions before limiting the private
     # backlog. Keep the usual direct-then-group order for manual polling.
@@ -315,12 +329,18 @@ def handle(db, now, applicant, action, data, *, intent=None, vector=None, media=
             allowed = ctl["enabled"] and not busy and not applicant["sponsor"]
             return {"event": _receipt(db, now, applicant, data) if allowed else 0}
         if set(data) in ({"event", "source", "lookup"}, {"event", "source", "recall"},
-                         {"event", "source", "preview"}):
+                         {"event", "source", "preview"}, {"event", "source", "preview_check"}):
             from . import org_arrival_context
             if not ctl["enabled"] or busy:
                 raise store.Conflict("Wait for shared work to open and the member to be free.")
             event = store.integer(data["event"], 1, 2**63-1, "a message")
             msg = _question(db, now, who, applicant, ctl, event, data, media=media)
+            if "preview_check" in data:
+                # A separate owner DM can hide the group page. Confirm only
+                # this exact pending source, without returning another file.
+                if data["preview_check"] is not True or msg["kind"] != "group" or not msg.get("media"):
+                    raise store.Conflict("Check the current channel preview.")
+                return {"event": event, "source": msg["source"]}
             if "preview" in data:
                 if not media:
                     raise store.Conflict("Previews are unavailable.")
@@ -393,7 +413,7 @@ def handle(db, now, applicant, action, data, *, intent=None, vector=None, media=
             sent = _deliver(db, now, actor, msg, body)
             if "lookup" in data or anchors:
                 org_arrival_context.isolate(db, who, msg, data.get("lookup", {}), page, sent, prior=anchors, now=now)
-            if msg.get("media"):
+            if msg["kind"] == "message" and msg.get("media"):
                 from . import org_arrival_media, org_personal
                 org_arrival_media.mark(db, sent)
                 org_personal.isolate(db, sent, {})

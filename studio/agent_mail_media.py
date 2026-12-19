@@ -1,4 +1,4 @@
-"""Current owner DM attachments. Only the approved private turn gets preview bytes."""
+"""Current owner attachments. Only the approved turn gets preview bytes."""
 from base64 import b64decode
 from hashlib import sha256
 import re
@@ -41,7 +41,11 @@ def remember(agent, link):
 
 def _files(msg):
     items = msg["media"]
-    if (msg.get("kind") != "message" or msg.get("sender") != "owner"
+    channel = msg.get("kind") == "group"
+    if (channel and any(type(msg.get(k)) is not int or not 0 < msg[k] < 2**63
+                        for k in ("group_id", "revision"))):
+        raise ValueError(_CHECK)
+    if (msg.get("kind") not in ("message","group") or msg.get("sender") != "owner"
             or type(msg.get("id")) is not int or msg["id"] < 1 or msg.get("can_reply") is not True
             or not isinstance(items, list) or not 1 <= len(items) <= client_media.MAX_FILES):
         raise ValueError(_CHECK)
@@ -54,7 +58,8 @@ def _files(msg):
             raise ValueError(_CHECK)
         previous = item["slot"]
         total += item["size"]
-        if (total > client_media.MAX_MESSAGE or item["preview"] and (
+        if (total > client_media.MAX_MESSAGE or channel and (item["withheld"] or item["mime"].startswith("audio/"))
+                or item["preview"] and (
                 item["withheld"] or item["mime"].startswith("audio/")
                 or not re.fullmatch("[a-f0-9]{64}", item["preview"]))):
             raise ValueError(_CHECK)
@@ -116,6 +121,12 @@ def read(agent, transport, msg, member, route, current):
 
 def recheck(agent, transport, msg, member):
     """A removal or change can occur even while the last file is in transit."""
+    if msg["kind"] == "group":
+        source = dict(event=msg["id"], source=msg["source"])
+        reply = agent_arrival.call(agent, "poll", dict(source, preview_check=True), transport)
+        if reply["state"] != "placed" or reply["member"] != member or reply["result"] != source:
+            raise ValueError(_CHECK)
+        return
     reply = agent_arrival.call(agent, "poll", {}, transport)
     inbox = reply["result"]
     if (reply["state"] != "placed" or reply["member"] != member or not isinstance(inbox, dict)

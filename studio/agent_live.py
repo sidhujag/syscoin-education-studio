@@ -12,7 +12,7 @@ import secrets
 import time
 
 from . import agent_arrival as wire, agent_hiring as hiring, agent_inference as ai
-from . import agent_memory, agent_model_pool as pools, client_live
+from . import agent_memory, agent_model_pool as pools, client_live, client_stream
 from .agent import Agent
 from .agent_store import digest, encode, text
 
@@ -44,7 +44,7 @@ def _seat(db, agent):
                 identity=agent.identity, public_key=wire.seed(db), origin=link["origin"])
 
 
-def _child_slot(parent, cfg, record):
+def _child_slot(parent, cfg, record, *, socket=False):
     """Resolve a hosted child strictly from the parent's private enrollment register."""
     with parent.store() as db:
         who = _seat(db, parent)
@@ -53,6 +53,8 @@ def _child_slot(parent, cfg, record):
         _require(row and row["voice"] and row["state"] == "placed" and row["terms"] == hiring._terms(cfg)
                  and row["workspace"] == who["workspace"] and row["parent_ref"] == who["reference"]
                  and dict(row).get("live_route") == cfg.live_route and row["public_key"] == record["public_key"])
+        if socket:
+            _require(cfg.voice_socket is True and dict(row).get("voice_socket") == 1)
         return row["slot"], row["actor"]
 
 
@@ -106,7 +108,9 @@ def _plan(db, record, packet, now):
         return
     cards, ids = [], []
     for row in agent_memory._ranked(db, scope, query, now, explicit=True):
-        card = agent_memory._card(row)
+        # Recheck the strongest inherited direct-message context. Live still
+        # requires a complete signed stamp, never the text-only search view.
+        card = agent_memory._owner_card(db, row)
         origins = card["origins"]
         # Personal work, generic pointers and other audiences are not consent
         # to speak. Never send local search terms or notebook contents to Studio.
@@ -165,6 +169,7 @@ class Grant:
     _record: dict
     _plan: agent_memory.Context | None = None
     _verified: agent_memory.Context | None = None
+    _connection: client_stream.Snapshot | None = None
 
     @property
     def references(self):
@@ -194,9 +199,11 @@ class Grant:
     def _check(self, dispatch):
         child = self._agent is not self._parent
         if child:
-            _, actor = _child_slot(self._parent, self._cfg, self._record)
+            _, actor = _child_slot(self._parent, self._cfg, self._record, socket=self._connection is not None)
             _require(actor == self._agent.actor)
         with self._agent.store(write=dispatch) as db:
+            if self._connection is not None:
+                _require(client_stream.snapshot_from_db(db) == self._connection)
             call = _row(db, self.ticket)
             row, keys, pin, _ = _authorization(db, self._agent, self._cfg, self._record, child)
             if self._verified:
@@ -207,7 +214,7 @@ class Grant:
                 # the row ID or the memory settings revision.
                 for card in self._verified.cards:
                     current = db.execute("SELECT * FROM agent_insights WHERE id=?", (card["key"],)).fetchone()
-                    _require(current and agent_memory._card(current) == card)
+                    _require(current and agent_memory._owner_card(db, current) == card)
             now = int(time.time())
             _require(call["approval"] == pin and call["binding"] == digest(self._record)
                      and now < call["expires"] and self.api_key in keys
@@ -289,7 +296,7 @@ class Grant:
             _settle(db, self._agent.actor, call, usage, final)
 
 
-def reserve(fleet, cfg, record, *, packet=None):
+def reserve(fleet, cfg, record, *, packet=None, binding=None):
     """Bind a gateway-verified request to one active enrollment and one operator account."""
     _require(isinstance(record, dict) and set(record) == {*_SEAT, "channel", "ticket", "nonce", "content", "expires"}
              and all(isinstance(v, str) and v for k, v in record.items() if k != "expires")
@@ -298,15 +305,25 @@ def reserve(fleet, cfg, record, *, packet=None):
              and re.fullmatch(r"[0-9a-f]{64}", record["nonce"])
              and re.fullmatch(r"[0-9a-f]{64}", record["content"]))
     record = record.copy()
-    parent = agent = Agent(fleet.slot(cfg.parent))
+    slot, connection = cfg.parent, None
+    if binding is not None:
+        name, connection = binding
+        _require(cfg.voice_socket is True and record["channel"] == "Studio call"
+                 and isinstance(connection, client_stream.Snapshot)
+                 and all(record[k] == getattr(connection, k) for k in _SEAT))
+    parent = agent = Agent(fleet.slot(slot))
     hiring._parent(parent, cfg)
     if record["identity"] != parent.identity:
-        slot, actor = _child_slot(parent, cfg, record)
+        slot, actor = _child_slot(parent, cfg, record, socket=connection is not None)
         agent = Agent(fleet.slot(slot))
         _require(actor == agent.actor)
     ticket, channel = record["ticket"], record["channel"]
     request = "live:" + digest([agent.identity, ticket])
     with agent.store(write=True) as db:
+        if connection is not None:
+            # A socket for one placement cannot start another slot's call.
+            # Recheck the original epoch under the reservation lock.
+            _require(name == slot and client_stream.snapshot_from_db(db) == connection)
         row, keys, pin, instructions = _authorization(db, agent, cfg, record, agent is not parent)
         now = int(time.time())
         _require(now < record["expires"] <= now + client_live.LENGTH)
@@ -329,7 +346,8 @@ def reserve(fleet, cfg, record, *, packet=None):
                    (ticket, request, digest(record), digest(_seat(db, agent)), pin, channel,
                     client_live.MODEL, record["expires"]))
     return Grant(key, row["route"].partition(":")[2], instructions,
-                 "private" if channel == "Studio call" else "meet", ticket, agent, parent, cfg, record, plan)
+                 "private" if channel == "Studio call" else "meet", ticket, agent, parent, cfg, record, plan,
+                 _connection=connection)
 
 
 def _record(db, actor, call, now, *, refused=False):

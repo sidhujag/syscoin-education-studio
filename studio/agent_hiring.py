@@ -40,6 +40,7 @@ class Settings:
     allow_paid_participation: bool = False
     oversee_participation: bool = False
     self_start: bool = False
+    voice_socket: bool = False
 
 
 def _grant(item):
@@ -89,7 +90,7 @@ def config(path):
         raise ValueError(_HELD)
     required = {"parent", "studio", "max_agents"}
     optional = {"mode", "grants", "memory", "participate", "allow_paid_participation", "live_route", "self_start",
-                "oversee_participation", "label", "audience", "resources", "owner_resources", "voice"}
+                "oversee_participation", "label", "audience", "resources", "owner_resources", "voice", "voice_socket"}
     mode = data.get("mode", "email")
     if mode == "email":
         required.update(("sender", "key_env"))
@@ -125,7 +126,8 @@ def config(path):
             or type(cfg.max_agents) is not int or not 1 <= cfg.max_agents <= 99
             or type(cfg.participate) is not int or not 0 <= cfg.participate <= 5000
             or not all(type(v) is bool for v in (cfg.memory, cfg.voice, cfg.resources, cfg.owner_resources, cfg.self_start,
-                                                 cfg.oversee_participation, cfg.allow_paid_participation))
+                                                 cfg.oversee_participation, cfg.allow_paid_participation, cfg.voice_socket))
+            or cfg.voice_socket and not cfg.live_route
             or cfg.self_start and (cfg.mode != "private" or not cfg.grants)
             or cfg.resources and cfg.owner_resources
             or (cfg.resources or cfg.owner_resources or cfg.participate) and not cfg.grants
@@ -138,7 +140,7 @@ def _terms(cfg):
     # Changing capacity never rearms a child or releases an older reservation.
     approval = asdict(cfg)
     # Voice and self-introduction are separate approvals pinned at reservation.
-    for key in ("max_agents", "label", "audience", "voice", "live_route", "self_start"):
+    for key in ("max_agents", "label", "audience", "voice", "live_route", "self_start", "voice_socket"):
         del approval[key]
     return digest(approval)
 
@@ -218,11 +220,13 @@ def _reserve_many(agent, cfg, people, current):
             epoch INTEGER, profile TEXT NOT NULL, slot TEXT UNIQUE, actor TEXT UNIQUE, state TEXT NOT NULL,
             tenant TEXT, pools TEXT NOT NULL, voice INTEGER NOT NULL, inbox TEXT DEFAULT '',
             identity TEXT DEFAULT '', public_key TEXT DEFAULT '', live_route TEXT DEFAULT '',
-            self_start INTEGER NOT NULL DEFAULT 0)""")
+            self_start INTEGER NOT NULL DEFAULT 0, voice_socket INTEGER NOT NULL DEFAULT 0)""")
         if not any(c[1] == "live_route" for c in db.execute("PRAGMA table_info(operator_hires)")):
             db.execute("ALTER TABLE operator_hires ADD COLUMN live_route TEXT DEFAULT ''")
         if not any(c[1] == "self_start" for c in db.execute("PRAGMA table_info(operator_hires)")):
             db.execute("ALTER TABLE operator_hires ADD COLUMN self_start INTEGER NOT NULL DEFAULT 0")
+        if not any(c[1] == "voice_socket" for c in db.execute("PRAGMA table_info(operator_hires)")):
+            db.execute("ALTER TABLE operator_hires ADD COLUMN voice_socket INTEGER NOT NULL DEFAULT 0")
         workspace, reference, epoch = _authority(db, cfg)
         reserved = {r["operation"]: r for r in _slots(db)}
         new = profiles.keys() - reserved.keys()
@@ -244,10 +248,11 @@ def _reserve_many(agent, cfg, people, current):
                                                      (operation,)).fetchone()
                 continue
             db.execute("""INSERT INTO operator_hires(operation,terms,workspace,parent_ref,epoch,profile,
-                          slot,actor,state,tenant,pools,voice,live_route,self_start)
-                          VALUES(?,?,?,?,?,?,?,?,'draft',?,?,?,?,?)""",
+                          slot,actor,state,tenant,pools,voice,live_route,self_start,voice_socket)
+                          VALUES(?,?,?,?,?,?,?,?,'draft',?,?,?,?,?,?)""",
                        (operation, terms, workspace, reference, epoch, profile,
-                        "hire-" + token_hex(16), token_hex(16), account, pins, cfg.voice, cfg.live_route, cfg.self_start))
+                        "hire-" + token_hex(16), token_hex(16), account, pins, cfg.voice, cfg.live_route,
+                        cfg.self_start, cfg.voice_socket))
             reserved[operation] = db.execute("SELECT * FROM operator_hires WHERE operation=?", (operation,)).fetchone()
         return [reserved[op] for op in profiles]
 
@@ -527,7 +532,10 @@ def _voice_stamp(db, child, cfg):
         generation = agent_live.funding(db, child, cfg)
         if not generation:
             return ""
-    return digest([_authority(db, cfg), wire._link(db)["member"], cfg.live_route, generation])
+    terms = [_authority(db, cfg), wire._link(db)["member"], cfg.live_route, generation]
+    if cfg.voice_socket:
+        terms.append("voice-socket")
+    return digest(terms)
 
 
 def _start(child, cfg, row):
@@ -559,6 +567,7 @@ def _start(child, cfg, row):
                 agent_memory.configure(db, enabled=True, profile=_profile(db, row))
             _install(db,child,cfg,row)
         if (row["voice"] and dict(row).get("live_route", "") == cfg.live_route
+                and bool(dict(row).get("voice_socket")) == cfg.voice_socket
                 and (stamp := _voice_stamp(db, child, cfg))):
             db.execute("CREATE TABLE operator_voice_start(stamp TEXT PRIMARY KEY, scope TEXT DEFAULT '')")
             db.execute("INSERT INTO operator_voice_start(stamp) VALUES(?)", (stamp,))
@@ -581,6 +590,8 @@ def _voice(child, cfg, approval, transport, parent):
 
     send.studio_origin = cfg.origin
     extra = dict(approver=parent) if cfg.live_route else {}
+    if cfg.voice_socket:
+        extra.update(worker=True, meet=True)
     try:
         wire.voice(child, send, enabled=True, initial=True, **extra)
     except (OSError, wire.Superseded):

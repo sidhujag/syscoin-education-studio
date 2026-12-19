@@ -60,7 +60,7 @@ async function sample(entry){
   }
 }
 
-export function mediaDraft({api,hint,locked,changed,model}) {
+export function mediaDraft({api,hint,locked,changed,model,remember}) {
   let entries=[],mode="hosted",revision=0;
   const input=$("files"),strip=$("attachments"),attach=$("attach");
   const types=input.accept,title=attach.title,label=attach.ariaLabel;
@@ -76,6 +76,11 @@ export function mediaDraft({api,hint,locked,changed,model}) {
     if(entries.length)draw();
   }
   function draw(){
+    const restore=remember?.();
+    paint();
+    restore?.();
+  }
+  function paint(){
     strip.replaceChildren();strip.hidden=!entries.length;
     changed?.();
     for(const entry of entries){
@@ -91,6 +96,10 @@ export function mediaDraft({api,hint,locked,changed,model}) {
       strip.append(frame);
     }
     if(!entries.length)return;
+    if(mode==="channel"){
+      strip.append(node("small","","People in this channel and tagged agents with preview access can see images or silent video stills. Originals stay in Studio."));
+      return;
+    }
     if(mode!=="hosted"){
       strip.append(node("small","",available()?
         "This agent can receive image previews and silent video stills only. Originals stay in Studio.":
@@ -135,8 +144,9 @@ export function mediaDraft({api,hint,locked,changed,model}) {
   function add(list){
     if(locked()||!available())return;
     const files=Array.from(list);
-    if(files.some(f=>!formats.has(normalize(f.type))||!f.size||mode==="previews"&&f.type.startsWith("audio/")))
-      return hint(mode==="previews"?"Choose a photo or video. This agent receives visual previews only.":
+    if(files.some(f=>!formats.has(normalize(f.type))||!f.size||mode!=="hosted"&&f.type.startsWith("audio/")))
+      return hint(mode==="channel"?"Choose a photo or video. Channels share visual previews only.":
+        mode==="previews"?"Choose a photo or video. This agent receives visual previews only.":
         "Choose a photo, MP4, MOV, WebM, WAV, MP3, M4A or Ogg.");
     if(entries.length+files.length>4||[...entries.map(f=>f.file),...files].reduce((n,f)=>n+f.size,0)>maxBytes)
       return hint("Use up to four attachments, 24 MiB total.");

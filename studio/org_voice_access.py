@@ -16,7 +16,20 @@ def _route():
     return cloud_operator_live.route() or "unavailable"
 
 
-def _seat(db, row, route):
+def _mode(seat):
+    # Unmarked digests retain the original paired or vault-funded semantics.
+    return next((mode for mode in ("worker", "worker-meet") if seat.startswith(mode + ":")), "")
+
+
+def _connection(mode, route=None):
+    if mode == "worker":
+        return ""  # The worker's own connection never needs a paired host.
+    if route is None:
+        route = _route()
+    return "unavailable" if mode == "worker-meet" and not route else route
+
+
+def _seat(db, row, route, mode=""):
     """Bind the signing application and reporting line, including moves away and back."""
     from . import cloud_assembly
     assembly = cloud_assembly.current(db)
@@ -39,14 +52,15 @@ def _seat(db, row, route):
         # Keep legacy grants byte-for-byte. A new payer, unavailable connection
         # or return to vault funding cannot inherit consent to another route.
         fields.append(route)
-    return digest(fields)
+    return mode + ":" + digest([mode, fields]) if mode else digest(fields)
 
 
 def _approved(db, row, data, operator):
     from . import agent_arrival as wire, org_arrivals
     space = wire._public(org_arrivals._signer(db))
     expected = wire._voice_terms(space, row["identity"], row["public_key"], row["reference"],
-                                 row["member"], data["scope"], data["revision"])
+                                 row["member"], data["scope"], data["revision"],
+                                 worker=data.get("worker", False), meet=data.get("meet", False))
     fields = wire._verify(operator, b"live-operator", data["approval"])
     if digest(fields) != digest(expected):
         raise store.Conflict("Check the operator approval for this worker.")
@@ -59,11 +73,17 @@ def exchange(db, now, row, data, state, *, deployment):
     if set(data) == {"ticket"}:
         from . import cloud_operator_live
         return cloud_operator_live.receipt(db, row, data["ticket"])
+    options = {}
+    if "worker" in data or "meet" in data:
+        if data.get("worker") is not True or type(data.get("meet")) is not bool:
+            raise ValueError("Choose worker voice before adding Meet.")
+        options = dict(worker=True, meet=data["meet"])
+    writing = set(data) != set(options)
     if state != "placed":
-        if data:
+        if writing:
             raise store.Conflict("Check your current placement before changing shared voice.")
         return dict(state="pending" if state == "submitted" else "left", enabled=False,
-                    available=False, revision=0, scope="")
+                    available=False, revision=0, scope="", **options)
     org_peer_access.install(db)
     db.execute("""CREATE TABLE IF NOT EXISTS org_voice_grants(
         applicant INTEGER PRIMARY KEY REFERENCES org_arrivals(id),
@@ -71,17 +91,22 @@ def exchange(db, now, row, data, state, *, deployment):
     previous = db.execute("SELECT revision,seat FROM org_voice_grants WHERE applicant=?",
                           (row["id"],)).fetchone()
     revision, saved = previous or (0, "")
-    route = _route()
+    # A plain status read describes the existing grant. A different route
+    # requires its own scope and a new explicit decision at this revision.
+    mode = "worker-meet" if options.get("meet") else "worker" if options else ""
+    if not data and (mode := _mode(saved)):
+        options = dict(worker=True, meet=mode == "worker-meet")
+    route = _connection(mode)
     operator = ""
     if route and route != "unavailable":
         from . import cloud_operator_live
         operator = cloud_operator_live.operator()
-    seat = _seat(db, row, route)
+    seat = _seat(db, row, route, mode)
     scope = digest(["voice", deployment, seat, row["reference"]])
     available = bool(seat and _offered(deployment) and (not route or operator))
-    if data:
+    if writing:
         consent = data.get("enabled") is True and operator and operator != row["public_key"]
-        keys = {"enabled", "scope", "revision"}
+        keys = {"enabled", "scope", "revision", *options}
         if consent:
             keys.add("approval")
         if (set(data) != keys or type(data["enabled"]) is not bool
@@ -101,45 +126,62 @@ def exchange(db, now, row, data, state, *, deployment):
             saved = choice
     enabled = bool(available and saved == seat)
     state = ("unavailable" if not available else "enabled" if enabled else "stale" if saved else "off")
-    result = dict(available=available, enabled=enabled, revision=revision, state=state, scope=scope)
+    result = dict(available=available, enabled=enabled, revision=revision, state=state, scope=scope, **options)
     if operator:
         result["operator"] = operator
     return result
 
 
-def _grant(db, actor, deployment, *, route=None):
+def _active(db, actor, deployment, *, route=None, meeting=False):
     if not _offered(deployment) or not org_peer_access.installed(db, "org_voice_grants"):
         return None
     row = db.execute("""SELECT a.*,g.revision,g.seat FROM org_arrivals a
         JOIN org_voice_grants g ON g.applicant=a.id WHERE member=? AND state='placed' AND sponsor=''
         AND g.seat!=''""", (actor,)).fetchone()
-    if route is None:
-        route = _route()
-    if row and route != "unavailable" and row["seat"] == _seat(db, row, route):
-        return row["id"], row["revision"]
+    if not row:
+        return None
+    mode = _mode(row["seat"])
+    if meeting and mode == "worker":
+        return None
+    route = _connection(mode, route)
+    if route != "unavailable" and row["seat"] == _seat(db, row, route, mode):
+        return row, mode, route
 
 
-def funding(db, actor, service):
+def _grant(db, actor, deployment, *, route=None, meeting=False):
+    active = _active(db, actor, deployment, route=route, meeting=meeting)
+    if active:
+        return active[0]["id"], active[0]["revision"]
+
+
+def worker(db, actor, deployment):
+    """Only the placed signer's own outbound connection may open this private call."""
+    active = _active(db, actor, deployment)
+    return bool(active and active[1])
+
+
+def funding(db, actor, service, *, meeting=False):
     """Local selection for a placed independent worker. Never probe a host or key here."""
     config = getattr(service, "config", None)
-    route = _route()
-    pin = _grant(db, actor, getattr(config, "deployment", ""), route=route)
-    if not pin:
+    active = _active(db, actor, getattr(config, "deployment", ""), meeting=meeting)
+    if not active:
         return ""
+    row, mode, route = active
+    if mode and not meeting:
+        return "operator"
     if not route:
         return "studio" if getattr(config, "model", "") else ""
     from . import cloud_operator_live
-    row = db.execute("SELECT * FROM org_arrivals WHERE id=?", (pin[0],)).fetchone()
     return "operator" if cloud_operator_live.available(db, row, service) else ""
 
 
-def permitted(db, actor, deployment):
-    return actor not in org_arrival_mail.external(db) or bool(_grant(db, actor, deployment))
+def permitted(db, actor, deployment, *, meeting=False):
+    return actor not in org_arrival_mail.external(db) or bool(_grant(db, actor, deployment, meeting=meeting))
 
 
-def require(db, actor, deployment):
+def require(db, actor, deployment, *, meeting=False):
     if actor in org_arrival_mail.external(db):
-        pin = _grant(db, actor, deployment)
+        pin = _grant(db, actor, deployment, meeting=meeting)
         if not pin:
             raise ValueError("This independent worker has no sponsored voice connection.")
         return pin
@@ -168,7 +210,8 @@ def pinned(db, call):
 def current(db, call, deployment):
     pin = pinned(db, call)
     if pin:
-        return call["deployment"] == deployment and pin == _grant(db, call["actor"], deployment)
+        return call["deployment"] == deployment and pin == _grant(
+            db, call["actor"], deployment, meeting=call["channel"] == "Meet")
     return call["actor"] not in org_arrival_mail.external(db)
 
 

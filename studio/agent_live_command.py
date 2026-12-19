@@ -11,7 +11,7 @@ from .agent_store import digest
 from .client_live import LABEL, MAX_FRAME, _decode, _encode
 
 
-def _authorize(fleet, cfg, packet, nonce):
+def _authorize(fleet, cfg, packet, nonce, binding=None):
     from . import agent_live
     # Verify against the workspace that this particular operator joined.
     # The other end cannot supply a different trust root or choose a slot.
@@ -32,10 +32,42 @@ def _authorize(fleet, cfg, packet, nonce):
             or (record["channel"],body.get("type")) not in (
                 ("Studio call","private"), ("Meet","session.start"))):
         raise ValueError()
-    return agent_live.reserve(fleet, cfg, record, packet=body)
+    return agent_live.reserve(fleet, cfg, record, packet=body, binding=binding)
 
 
-async def session(fleet,cfg,receive,send):
+async def _finish(cleanup):
+    """A hangup and a stream shutdown may both cancel the same ring."""
+    task = asyncio.create_task(cleanup)
+    stopped = False
+    while not task.done():
+        try:
+            await asyncio.shield(task)
+        except asyncio.CancelledError:
+            stopped = True
+    task.result()
+    if stopped:
+        raise asyncio.CancelledError
+
+
+async def _admit(fleet, cfg, packet, nonce, binding):
+    if binding is None:
+        return await asyncio.to_thread(_authorize, fleet, cfg, packet, nonce)
+    # A remote hangup can cancel the ring while a database worker commits.
+    # Reconcile exactly this reservation before releasing its pool. No SDK
+    # operation has received the grant at this boundary.
+    pending = asyncio.create_task(asyncio.to_thread(_authorize, fleet, cfg, packet, nonce, binding))
+    try:
+        return await asyncio.shield(pending)
+    except asyncio.CancelledError:
+        async def release():
+            with contextlib.suppress(Exception):
+                grant = await pending
+                await asyncio.to_thread(grant.unstarted)
+        await _finish(release())
+        raise
+
+
+async def session(fleet,cfg,receive,send,*,binding=None):
     from . import agent_live_sdk
     sent = False
     try:
@@ -43,7 +75,7 @@ async def session(fleet,cfg,receive,send):
         await send(dict(type="ready",nonce=nonce))
         async with asyncio.timeout(12):
             packet = await receive()
-        grant = await asyncio.to_thread(_authorize,fleet,cfg,packet,nonce)
+        grant = await _admit(fleet,cfg,packet,nonce,binding)
         first = packet["packet"]
         async def incoming():
             nonlocal first

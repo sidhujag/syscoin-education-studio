@@ -8,7 +8,7 @@ export function chatNavigation({api,allowed,roster,thread,tools,addCitation,choo
   const modal=$("detail"),rail=$("chat-rail"),toggle=$("rail-toggle"),start=$("rail-start");
   const query=$("rail-search"),scroller=$("rail-scroll"),phone=matchMedia("(max-width: 859px)");
   const exit=$("rail-close"),listHead=$("rail-title").parentElement,boardHead=$("rail-back").parentElement;
-  let request,timer,deadline,loaded=0,limit=40,stack=[],page,signature="",counts=new Map();
+  let request,timer,loaded=0,limit=40,stack=[],page,signature="",counts=new Map();
   let hidden=false,showList=false,restore,expanded=false;
   const sections=rail.querySelectorAll(".rail-label h3 button"),more=$("rail-expand");
   function expand(button,open){
@@ -58,6 +58,7 @@ export function chatNavigation({api,allowed,roster,thread,tools,addCitation,choo
     const ready=current(),chat=!!thread(),narrow=phone.matches;
     if(ready)recheck();
     const open=ready&&(narrow?showList:!chat||!hidden);
+    const moveFocus=ready&&chat&&!open&&rail.contains(document.activeElement);
     rail.hidden=!open;
     toggle.hidden=!ready||!chat;
     start.hidden=!ready||chat;
@@ -73,6 +74,9 @@ export function chatNavigation({api,allowed,roster,thread,tools,addCitation,choo
     if(exit.parentElement!==head)head.append(exit);
     labelExit(exit,chat&&narrow&&open);
     $("rail-back").hidden=!narrow;
+    // A hidden contact can keep focus for one frame. A quick Escape
+    // belongs to the conversation that has just opened.
+    if(moveFocus)toggle.focus({preventScroll:true});
     if(!start.hidden&&(!open||!narrow))tools.board();
     if(open&&(!page||Date.now()-loaded>12000)&&!request)load();
   }
@@ -262,11 +266,9 @@ export function chatNavigation({api,allowed,roster,thread,tools,addCitation,choo
       for(const id of ["chat-count","rail-count"]){$(id).hidden=!total;text(id,total>99?"99+":total||"");}
       draw();
     },
-    update(until){
-      clearTimeout(deadline);
+    update(){
       $("show-chats").hidden=$("open-knowledge").hidden=!allowed();
       if(!allowed())return clear();
-      deadline=setTimeout(()=>{$("show-chats").hidden=true;clear();},Math.max(0,Math.min(2147483647,until-Date.now())));
       if(!modal.open)return;
       layout();draw();
     },

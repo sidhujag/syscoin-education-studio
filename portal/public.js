@@ -36,10 +36,10 @@ export function projectAccounts({api,members,fresh,visible,saving,saved}){
   const section=$("project-accounts"), form=$("project-connect"), setup=$("project-enable");
   const selector=$("project-service"), token=$("project-access"), operator=$("project-operator");
   const provider=()=>selector.value;
-  let state, history, locked=true, uncertain=false, epoch=0;
+  let state, history, mode, locked=true, uncertain=false, epoch=0;
   const selected=()=>state?.accounts.find(a=>a.provider===provider());
   const editing=()=>setup.open||!!token.value||(section.open&&(history?.page>1||!!history?.changed));
-  const blocked=()=>locked||uncertain||!fresh()||!state||!visible();
+  const blocked=()=>locked||uncertain||!fresh()||!state||section.hidden||!visible();
   const eligible=id=>id!=="coordinator"&&members().has(id)&&!members().get(id).simulated&&
     (!state.operators||state.operators.includes(id));
   const name=id=>members().get(id)?.name||id;
@@ -54,6 +54,7 @@ export function projectAccounts({api,members,fresh,visible,saving,saved}){
   }
   function reset(){
     ++epoch;uncertain=false;state=history=null;
+    mode=undefined;
     section.open=setup.open=false;
     section.hidden=true;
     form.reset();clear();
@@ -317,13 +318,23 @@ export function projectAccounts({api,members,fresh,visible,saving,saved}){
   }
   function draw(data,refreshed=false){
     if(!data){reset();return;}
-    const independent=$("settings").dataset.independent==="true";
+    // The inventory and Settings arrive independently. An unknown mode
+    // cannot tell us which account to show or whether setup is available.
+    const prior=mode;
+    mode=$("settings").dataset.independent;
+    if(mode===undefined){
+      section.hidden=true;setup.open=false;clear();return;
+    }
+    const independent=mode==="true";
     setup.hidden=independent;
     if(independent){
       setup.open=false;clear();
       const first=data.accounts.find(a=>a.state!=="disconnected")||data.accounts[0]||data.posts[0]||data.questions[0];
-      if(!first&&!data.channels?.length){reset();return;}
-      if(!state&&first)selector.value=first.provider;
+      if(!first&&!data.channels?.length){
+        if(state)reset();
+        return;
+      }
+      if((!state||prior!=="true")&&first)selector.value=first.provider;
     }
     if(state!==data||refreshed)history=null;
     const before=selected();
@@ -412,5 +423,8 @@ export function projectAccounts({api,members,fresh,visible,saving,saved}){
     data.value=token.value.trim();
     clear();send(data);
   };
-  return {draw,lock,editing,reset};
+  function update(data){
+    if(data&&mode!==$("settings").dataset.independent)draw(data);
+  }
+  return {draw,update,lock,editing,reset};
 }

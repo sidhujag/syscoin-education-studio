@@ -11501,9 +11501,10 @@ test("Owner chats · a reopened list clears on local expiry before the next poll
   await start();await p.click(aster);await p.waitForSelector("#messages:has-text('Hello from coordinator')");
   await p.click("#close");await p.click("#show-chats");
   await p.waitForSelector(channel);await p.clock.fastForward(2100);
+  await p.waitForSelector("#google button");
   assert.equal(await p.locator("#chat-rail [data-thread],#rail-board .task-card").count(),0);
   assert.ok(await p.isHidden("#person")&&await p.isHidden("#send"));
-  assert.deepEqual(posts,[]);
+  assert.deepEqual(posts,[{op:"nonce",body:{}}]);
 });
 
 test("Owner chats · a phone call keeps its original member during navigation",async t=>{
@@ -13591,4 +13592,124 @@ for(const close of ["button","Escape"])test("Work return · follow the same row 
   assert.equal(await top(),before);
   assert.equal(reads.filter(op=>op==="briefing").length,count);
   assert.deepEqual(posts,[]);
+});
+
+for(const mode of ["independent","empty","managed"])test("Settings ordering · inventory first, "+mode,async t=>{
+  const {p,open,config,handlers,reads,posts}=await portal(t,{width:320});
+  const prefs=Promise.withResolvers(),managed=mode==="managed";
+  if(!managed)Object.assign(config,independentConfig,{founder_pending:false});
+  handlers.settings=()=>prefs.promise;
+  handlers.resources=()=>({servers:{sequencer:{},explorer:{},faucet:{}},
+    providers:{clore:{},runpod:{},agentmail:{},botsinbox:{}},public:{posts:[],questions:[],
+      accounts:mode==="independent"?[projectAccount({provider:"reddit",state:"ready",subreddit:"sample"})]:[]}});
+  await open();await p.click("#prefs");await p.click("#resources > summary");
+  await p.waitForSelector("#resource-body");
+  assert.ok(await p.isHidden("#project-accounts"));
+  prefs.resolve(config);await p.waitForSelector("#settings[data-ready]");
+  if(mode==="empty")assert.ok(await p.isHidden("#project-accounts"));
+  else{
+    await p.click("#project-accounts > summary");
+    assert.equal(await p.isVisible("#project-enable"),managed);
+    if(!managed){
+      assert.match(await p.innerText("#project-current"),/reddit:42/);
+      assert.ok(await p.isVisible("#project-remove"));
+      for(const selector of ["#project-accounts > summary","#project-remove","#project-permissions","#project-totals > summary"])
+        assert.ok((await p.locator(selector).boundingBox()).height>=44,selector);
+    }
+  }
+  assert.equal(reads.filter(r=>r==="resources").length,1);
+  assert.deepEqual(posts,[]);
+});
+
+test("Work return · expire an already visible DM while the briefing is still pending",async t=>{
+  const {p,open,handlers,user,aster,posts}=await chatDesk(t,390);
+  const first=Promise.withResolvers();
+  await p.clock.pauseAt(new Date((now+2)*1000));
+  user.expires_at=now+6;
+  handlers.briefing=()=>first.promise;
+  try{
+    await open("/#activity");await p.click("#show-chats");await p.click(aster);
+    await p.waitForSelector("#messages article");
+    await p.clock.fastForward(4100);
+    await p.waitForSelector("#google button");
+    assert.equal(await p.locator("#workspace,#messages").count(),0);
+    assert.deepEqual(posts,[{op:"nonce",body:{}}]);
+  }finally{first.resolve({retired:[],items:[],threads:[]});}
+});
+
+for(const renewal of [true,false])test("Work return · accept a "+(renewal?"renewed":"shorter")+" session while loading",async t=>{
+  const {p,open,handlers,user,posts}=await chatDesk(t,390);
+  const pending=Promise.withResolvers();
+  await p.clock.pauseAt(new Date((now+2)*1000));
+  user.expires_at=now+(renewal?6:14);
+  await open();
+  user.expires_at=now+(renewal?14:6);
+  handlers.briefing=()=>pending.promise;
+  const auth=p.waitForResponse(r=>r.url().includes("op=session"));
+  try{
+    await p.click('[data-view="activity"]');await (await auth).finished();
+    await p.click("#show-chats");await p.click('#rail-dms [data-thread="dm:eng"]');
+    await p.waitForSelector("#messages article");
+    await p.clock.fastForward(4100);
+    if(renewal){
+      assert.ok(await p.isVisible("#messages article"));
+      await p.clock.fastForward(8100);
+    }
+    await p.waitForSelector("#google button");
+    assert.deepEqual(posts,[{op:"nonce",body:{}}]);
+  }finally{pending.resolve({retired:[],items:[],threads:[]});}
+});
+
+test("Work return · keep the fallback filter and its focus outline onscreen after a reorder",async t=>{
+  const {p,open,handlers,posts}=await chatDesk(t,320);
+  await p.setViewportSize({width:320,height:568});
+  await p.clock.pauseAt(new Date((now+2)*1000));
+  const threads=Array.from({length:5},(_,i)=>({thread:"group:"+(i+1),title:"Team "+i,created_at:now-i}));
+  threads.push({thread:"dm:eng",preview:"Earlier",created_at:now-6});
+  handlers.briefing=()=>({retired:[],items:[],threads});
+  await open("/#activity");
+  await p.locator('#conversations [data-thread="dm:eng"]').press("Enter");
+  await p.waitForSelector("#messages article");
+  threads.unshift({thread:"dm:coordinator",preview:"Just in",created_at:now});
+  await p.clock.fastForward(5100);
+  await p.waitForSelector('#conversations [data-thread="dm:coordinator"]',{state:"attached"});
+  await p.locator("#close").press("Enter");
+  const filter=p.locator("#chat-filter [aria-pressed=true]");
+  await filter.waitFor();
+  assert.ok(await filter.evaluate(el=>{
+    const r=el.getBoundingClientRect();
+    return el===document.activeElement&&r.top>=5&&r.bottom<=innerHeight-5;
+  }));
+  assert.deepEqual(posts,[]);
+});
+
+test("Owner chats · a hidden contact cannot intercept the next Escape",async t=>{
+  const {p,start,aster,posts}=await chatDesk(t,390);
+  await start();
+  const target=await p.locator(aster).evaluate(b=>{
+    b.focus();b.dispatchEvent(new MouseEvent("click",{bubbles:true,detail:1}));
+    return document.activeElement.id;
+  });
+  assert.equal(target,"rail-toggle");
+  await p.keyboard.press("Escape");
+  await p.waitForSelector("#detail",{state:"hidden"});
+  assert.deepEqual(posts,[]);
+});
+
+test("Owner composer · closing a pending send keeps the warning through a second chat",async t=>{
+  const {p,open,handlers,posts}=await chatDesk(t,390);
+  const gate=Promise.withResolvers();
+  handlers.message=body=>body.member_id==="coordinator"?gate.promise:{event_id:79};
+  await open();await p.click("#ask-aster");await p.fill("#draft","First");
+  await p.press("#draft","Enter");await p.waitForSelector("#receipt:has-text('Sending')");
+  let warning;
+  p.once("dialog",d=>{warning=d.message();return d.accept();});
+  await p.click("#close");assert.match(warning,/may still be delivered/);
+  await p.click("#branches button");await p.waitForSelector("#messages:has-text('Hello from eng')");
+  gate.resolve("drop");await p.waitForSelector("#post:enabled");
+  await p.fill("#draft","Second");await p.press("#draft","Enter");
+  await p.waitForFunction(()=>!document.getElementById("draft").value);
+  await p.click("#close");
+  await p.waitForSelector("#alert:has-text('Aster')");
+  assert.deepEqual(posts.map(r=>[r.body.member_id,r.body.body]),[["coordinator","First"],["eng","Second"]]);
 });

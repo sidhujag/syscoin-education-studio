@@ -201,9 +201,12 @@ form>label,#routes label{display:block;margin:19px 0 6px}
 #mail-signup p,#mail-signup button{margin-top:10px}
 #signup-field{display:block;margin-top:10px}
 #signup-entry{margin-top:5px}
-#project-accounts{margin:12px 0;border-block:1px solid var(--hair);padding:12px 0}
+#project-accounts{margin:12px 0;border-block:1px solid var(--hair)}
 #project-accounts[open]{padding-bottom:18px}
-#project-accounts summary{font-size:16px}
+#project-accounts>summary{padding-block:12px}
+#project-accounts[open]>summary{padding-bottom:0}
+#project-accounts details>summary{padding-block:8px}
+#project-accounts :is(summary,button){min-height:44px}
 #project-accounts p{margin:8px 0}
 #project-accounts p:empty{display:none}
 #project-connect{max-width:42rem}
@@ -298,6 +301,7 @@ article p{white-space:pre-wrap;color:var(--fg)}
 #cleanup-results button{display:block;margin-top:12px;white-space:normal}
 #cleanup-results small{display:block;margin-top:8px}
 #chat-filter{gap:3px;margin:15px 0}
+#chat-filter button,#conversations button{scroll-margin-block:8px}
 #chat-filter button,#new-group,#manage-group,#pages button{font-size:13px;padding:7px 10px}
 #detail[open]{display:flex;flex-direction:column;width:min(96vw,680px);height:min(88dvh,810px);max-height:96dvh;
  padding:0;overflow:hidden;isolation:isolate;background:#101e1a;box-shadow:0 24px 90px #0006}

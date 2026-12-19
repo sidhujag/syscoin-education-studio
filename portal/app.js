@@ -20,7 +20,7 @@ import { engineeringPanel } from "./engineering.js";
 const labels={progress:"Reported progress",blocked:"Needs help",waiting:"Waiting for input",work:"Added work",interruption:"Turn interrupted"};
 let session, state, config, view="team", filter="", selected=null, currentUser, busy=false, retired=false;
 let tick, viewRead, version=0, refreshNumber=0, revealNumber=0, hideTimer, pendingPost=null, pendingControl=null;
-let checkingSetting=null;
+let checkingSetting=null,sessionTimer;
 let roster=new Map();
 let messageCursor=null,pageTrail=[];
 let chatSequence=0,shownSequence=0,watching=null,waitingRoster=null;
@@ -40,7 +40,7 @@ function workKind(ids){
   const agents=ids.map(id=>roster.get(id)).filter(Boolean);
   return !agents.length?null:agents.some(m=>m.independent)?"shared":"hosted";
 }
-let delivery;
+let delivery,coveredReceipt;
 function workReceipt(kind,restored=""){
   delivery={label:document.createTextNode(""),kind,restored};
   $("receipt").replaceChildren(delivery.label);
@@ -386,10 +386,8 @@ function portalStream(){
           if(current!==socket)return;
           if(reply.status===401)return signedOut();
           if(reply.status!==200)return stop(true);
-          if(reply.data.email!==currentUser||reply.data.role!==session.role){
-            clean();location.reload();return;
-          }
-          session=reply.data;
+          if(!currentSession(reply.data))return;
+          useSession(reply.data);
           if(!allowed())return stop();
           ready=true;delay=500;
           shownSequence=chatSequence;
@@ -410,6 +408,8 @@ function portalStream(){
 }
 const stream=portalStream();
 function clean(){
+  clearTimeout(sessionTimer);
+  coveredReceipt=null;
   returnMemberFocus=null;
   viewRead?.abort();
   stream.stop();closeChannels();rail.clear();
@@ -434,6 +434,22 @@ function clean(){
 }
 function signedOut(){
   clean(); location.replace("/signin.html");
+}
+// A slow response can postpone the next poll. Expire everything already
+// on screen on its own clock, including an open conversation.
+function useSession(user){
+  if(retired)return;
+  const unchanged=session&&session.expires_at===user.expires_at;
+  session=user;
+  if(unchanged)return;
+  clearTimeout(sessionTimer);
+  function expire(){
+    if(retired||!session)return;
+    const left=session.expires_at*1000-Date.now();
+    if(!(left>0))return signedOut();
+    sessionTimer=setTimeout(expire,Math.min(left,2147483647));
+  }
+  expire();
 }
 // A session read can settle before other pending requests in the same
 // refresh. Retire the old view as soon as the identity or role changes.
@@ -538,10 +554,10 @@ function restoreMemberFocus(anchor){
   if(anchor.thread){
     if(view!=="activity"||$("briefing").inert)return;
     const row=[...$("conversations").children].find(b=>b.dataset.thread===anchor.thread);
-    (row||$("chat-filter").querySelector('[aria-pressed=true]'))?.focus({preventScroll:true});
-    if(row){
-      const pos=row.getBoundingClientRect();
-      if(pos.top<0||pos.bottom>innerHeight)row.scrollIntoView({block:"nearest"});
+    const target=row||$("chat-filter").querySelector('[aria-pressed=true]');
+    if(target){
+      target.focus({preventScroll:true});
+      target.scrollIntoView({block:"nearest"});
     }
     return;
   }
@@ -609,6 +625,7 @@ const managed=managedAccess(payload=>change(async()=>{
 function waitForSettings(){
   delete $("settings").dataset.ready;
   delete $("settings").dataset.independent;
+  if($("resources").open)pool.update();
   hosting.hideInvitation();
   text("mail-health","Inbox status unavailable.");
   text("invitation-health","Invitation status unavailable.");
@@ -1479,6 +1496,7 @@ function inspect(id,cursor=null){
 function canLeaveChat(){
   if(tools.busy())return false;
   const draft=chat.hasDraft()||tools.hasDraft();
+  if(busy&&pendingPost)return confirm("Your message may still be delivered. Close this chat and discard any unsaved edits?");
   if(preferences.editing())return confirm(draft?
     "Discard your draft and unsaved voice and memory changes?":"Discard unsaved voice and memory changes?");
   return !draft||confirm("Discard the unsent draft?");
@@ -1491,9 +1509,13 @@ function leaveChat(){
   // Reset the dialog and search results, but keep the authorized launcher.
   // Opening a conversation can invalidate a pending briefing. Resume an
   // interrupted Work view now instead of waiting for the next poll.
-  if(!retired&&session)rail.update(session.expires_at*1000);
+  if(!retired&&session)rail.update();
   restoreMemberFocus(returnMemberFocus);
   returnMemberFocus=null;
+  if(coveredReceipt){
+    decisionNotice(coveredReceipt);
+    coveredReceipt=null;
+  }
   if(view==="activity"&&!briefing&&owner()&&session.briefing)readView();
 }
 $("close").onclick=leaveChat;
@@ -1891,6 +1913,9 @@ async function refresh(verified,overview=false,signal){
     const read=(op,query="")=>api(op,null,query,false,signal);
     const auth=verified===session?session:read("session").then(user=>{
       if(!currentSession(user))throw Error("Session changed.");
+      // Apply a confirmed renewal or shorter deadline even if another
+      // read in this refresh is still waiting.
+      if(seq===refreshNumber)useSession(user);
       return user;
     });
     if(channelsOnly()){
@@ -1899,7 +1924,7 @@ async function refresh(verified,overview=false,signal){
       if(person.email!==currentUser||person.role!==session.role||!person.channels){
         clean();location.reload();return;
       }
-      session=person;stream.start();
+      stream.start();
       await showChannels(person);
       return;
     }
@@ -1908,9 +1933,9 @@ async function refresh(verified,overview=false,signal){
     // A slow briefing needn't stall an explicitly requested section.
     const early=!state&&view==="activity"&&owner()&&Promise.all([auth,snapshot]).then(([user,next])=>{
       if(!pending||v!==version||seq!==refreshNumber||!currentSession(user))return;
-      session=user;adoptRoster(next);
+      adoptRoster(next);
       inbox.update(next.inbox);
-      rail.update(user.expires_at*1000);
+      rail.update();
     });
     const [user,next,prefs,,engineering,brief]=await Promise.all([auth,snapshot,
       owner()&&view==="settings"?read("settings"):null,
@@ -1920,7 +1945,6 @@ async function refresh(verified,overview=false,signal){
         (chatPage>1?"&page="+chatPage:"")+(projectPage>1||chatPage>1?"&project_page="+projectPage:"")):null,early]);
     if(retired||v!==version||seq!==refreshNumber)return;
     if(!currentSession(user))return;
-    session=user;currentUser=user.email;
     stream.start();
     if(!early)adoptRoster(next);
     community.sync(view==="activity"&&user.community?user:null);
@@ -1935,7 +1959,7 @@ async function refresh(verified,overview=false,signal){
     tools.update(view==="activity",overview);
     if(!early){
       inbox.update(next.inbox);
-      rail.update(user.expires_at*1000);
+      rail.update();
     }
     decisions.check(next.inbox,brief?.items);
     showWorkspace(user);
@@ -2211,7 +2235,12 @@ $("send").onsubmit=e=>{
       }
     }catch(e){
       if(!valid()){
-        if(!retired)notice("Could not confirm the message to "+(roster.get(member)?.name||"the previous member")+". Check that conversation before retrying.");
+        if(retired)return;
+        const name=roster.get(member)?.name||"the previous conversation";
+        const warning="Could not confirm the message to "+name+". Check that conversation before retrying.";
+        // A second chat can cover the notice and clear it on its next save.
+        if($("detail").open)coveredReceipt=warning;
+        decisionNotice(warning);
         return;
       }
       // A rejected draft is still editable. An earlier lost receipt, however,
@@ -2254,6 +2283,7 @@ $("logout").onclick=async()=>{
   catch{notice("Could not confirm sign-out. Retry before leaving this device.");$("profile").hidden=false;}
 };
 document.addEventListener("visibilitychange",()=>{
+  if(!document.hidden&&session&&!currentSession(session))return;
   meetRead=null;chat.showDelivery();
   inbox.visibility();
   if(document.hidden){
@@ -2274,7 +2304,9 @@ window.addEventListener("pageshow",e=>{if(e.persisted)location.reload();});
   try{
     const opening=node("span","opening-workspace");
     $("alert").replaceChildren(showProgress(opening,"Checking your workspace…","Still connecting to Studio…"));
-    session=await api("session");currentUser=session.email;
+    useSession(await api("session"));
+    if(retired)return;
+    currentUser=session.email;
     if(!currentSession(session))return;
     if(owner()&&/^#channel=[1-9][0-9]{0,17}$/.test(location.hash)){
       returnChannel="group:"+location.hash.slice(9);

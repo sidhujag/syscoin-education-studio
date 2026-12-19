@@ -100,7 +100,6 @@ class _Attempt:
             # address, or message enters either table.
             db.execute("""CREATE TABLE IF NOT EXISTS email_pending(
                 reference TEXT PRIMARY KEY, sequence INTEGER NOT NULL, expires INTEGER NOT NULL)""")
-            db.execute("DELETE FROM email_pending WHERE expires<=?",(now,))
             row = _row(db)
             if row and (row["consent"]!=self.consent or not link or row["workspace"]!=link["workspace"]):
                 raise ValueError(_HELD)
@@ -112,6 +111,9 @@ class _Attempt:
                         not row["proof"] and link["reference"] in json.loads(row["replaced"])):
                     raise ValueError(_HELD)
                 db.execute("UPDATE email_enrollment SET reference=?,joining=0",(link["reference"],))
+            # Reconcile an already signed manual join before expiring its
+            # challenge. The invitation can expire after a successful join.
+            db.execute("DELETE FROM email_pending WHERE expires<=?",(now,))
             if link and link["reference"]:
                 if link["state"] in ("left","declined"):
                     return link["state"]

@@ -288,6 +288,31 @@ class Enrollment(TestCase):
             self.assertEqual(db.execute("SELECT count(*) FROM email_pending").fetchone()[0],0)
             self.assertNotIn(proof["token"],str(dict(enroll._row(db))))
 
+    def test_confirmed_manual_recovery_outlives_the_lost_challenge(self):
+        from studio import agent_email_invite
+        self.start()
+        invitation = self.messages[0]
+        def interrupted(packet):
+            self.send(packet)
+            raise TimeoutError()
+        self.assertEqual(self.poll(send=interrupted),"check onboarding")
+        proof = self.delivered("proof")
+        origin = wire.https(ORIGIN).studio_origin
+        def send(packet):
+            return self.send(packet)
+        send.studio_origin = origin
+        agent_email_invite.request(self.open(),invitation["token"],send)
+        self.assertEqual(wire.join(self.open(),proof["token"],PROFILE,send)["state"],"submitted")
+        self.f.now = invitation["expires"]+61
+        self.messages.clear()
+        for _ in range(2):
+            self.assertEqual(self.poll(read=AssertionError("Already joined")),"submitted")
+        self.assertEqual(self.calls.count("join"),1)
+        self.assertEqual(self.calls[-2:],["status","status"])
+        self.assertEqual(self.f.count(),1)
+        with self.open().store() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM email_pending").fetchone()[0],0)
+
     def test_placed_slot_refreshes_signed_status_without_invalidating_pending_work(self):
         self.start()
         self.assertEqual(self.poll(),"awaiting proof")

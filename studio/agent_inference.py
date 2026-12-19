@@ -85,13 +85,18 @@ def _tools(names):
     return tuple(sorted(names))
 
 
-def _key(db, env, route):
+def _credentials(db, env, route):
+    if env.startswith("~"):
+        from .agent_model_pool import resolve
+        return resolve(env, route)
     if env.startswith("@"):
         from .agent_cloud import _read
         key = _read(db, env[1:], route.partition(":")[0])
     else:
         key = os.environ.get(env, "") if env else ""
-    return key if re.fullmatch(r"[!-~]{16,1024}", key) else ""
+    if not re.fullmatch(r"[!-~]{16,1024}", key):
+        return (), ""
+    return (key,), _digest([route, key])
 
 
 def grant(db, actor, *, route=_DEFAULT, payer="self", key_env="", private=None,
@@ -118,12 +123,12 @@ def grant(db, actor, *, route=_DEFAULT, payer="self", key_env="", private=None,
         raise ValueError("The selected route lacks that capability.")
     pin = ""
     if cap["provider"] in ("openai", "anthropic"):
-        if not isinstance(key_env, str) or not re.fullmatch(r"[A-Z][A-Z0-9_]{0,99}|@[A-Za-z0-9][A-Za-z0-9._:-]{0,99}", key_env):
+        if not isinstance(key_env, str) or not re.fullmatch(
+                r"[A-Z][A-Z0-9_]{0,99}|@[A-Za-z0-9][A-Za-z0-9._:-]{0,99}|~[0-9a-f]{64}", key_env):
             raise ValueError("Set a credential reference for this provider.")
-        key = _key(db, key_env, route)
-        if not key:
+        _, pin = _credentials(db, key_env, route)
+        if not pin:
             raise ValueError("The approved credential is unavailable.")
-        pin = _digest([route, key])
         _positive(input_rate)
         _positive(output_rate)
         _positive(budget_micros)
@@ -146,8 +151,8 @@ def revoke(db, actor, route):
 def _ready(db, row):
     if not row["key_env"]:
         return True
-    key = _key(db, row["key_env"], row["route"])
-    return bool(key and hmac.compare_digest(_digest([row["route"], key]), row["pin"]))
+    _, pin = _credentials(db, row["key_env"], row["route"])
+    return bool(pin and hmac.compare_digest(pin, row["pin"]))
 
 
 def discover(db, actor):
@@ -550,9 +555,12 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
                 WHERE actor=? AND objective=? AND route=? AND effort=? AND kind=? AND check_id=?""",
                 (actor, objective, target, decision["effort"], kind, check_id)).fetchone():
             return _hold(target, "This model has already attempted that check. Use its original receipt.")
-        key = _key(db, row["key_env"], row["route"])
-        if row["pin"] and (not key or _digest([target, key]) != row["pin"] or key in prompt):
+        keys, pin = _credentials(db, row["key_env"], target)
+        contract = _json(schema) if schema and keys else ""
+        if (not hmac.compare_digest(pin, row["pin"])
+                or any(k in prompt or k in instructions or k in contract for k in keys)):
             return _hold(target, "Check the approved provider settings.")
+        grammar = personal.grammar(prompt, schema) if personal and target.startswith("llama:") else None
         reserve = decision["reserve_micros"]
         if before_send is not None:
             current = before_send(db, target) if personal is not None else before_send(db)
@@ -560,6 +568,12 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
                     "SELECT * FROM agent_model_grants WHERE actor=? AND route=?", (actor, target)).fetchone()):
                 return _hold(target, "Authorization changed before dispatch.")
         ref = "personal:" + _digest([actor, request_id])
+        if row["key_env"].startswith("~"):
+            from .agent_model_pool import select
+            if isinstance(store, sqlite3.Connection) or not (key := select(db, actor, ref, keys)):
+                return _hold(target, "Check the encrypted personal worker and its current permission.")
+        else:
+            key = keys[0] if keys else ""
         if plan_digest and not any(c[1] == "plan_digest" for c in db.execute("PRAGMA table_info(agent_model_runs)")):
             db.execute("ALTER TABLE agent_model_runs ADD COLUMN plan_digest TEXT")
         db.execute("""INSERT INTO agent_model_runs(actor,request_id,digest,objective,kind,payer,route,effort,
@@ -579,16 +593,18 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
     text, proposal = "", None
     try:
         answer, counts = models.complete(target, prompt, effort=decision["effort"], key=key, port=row["port"],
-                                         limit=output_limit, instructions=instructions, schema=schema)
-        if (not isinstance(answer, str) or not answer.strip() or _unsafe(answer) or key and key in answer
+                                         limit=output_limit, instructions=instructions, schema=schema,
+                                         **({"grammar": grammar} if grammar else {}))
+        if (not isinstance(answer, str) or not answer.strip() or _unsafe(answer) or any(k in answer for k in keys)
                 or len(answer.encode()) > 64000 or counts[1] > output_limit):
             raise ValueError
         if schema:
             from .cloud_provider import _unique
             value = json.loads(answer, object_pairs_hook=_unique)
+            normalized = _json(value)
             if (not model._matches(value, schema)
                     or personal is None and (value["action"] == "tool") != bool(value["name"])
-                    or key and key in _json(value) or _unsafe(_json(value))):
+                    or any(k in normalized for k in keys) or _unsafe(normalized)):
                 raise ValueError
             if personal is not None:
                 answer, selection = personal.unpack(value)

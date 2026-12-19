@@ -124,6 +124,8 @@ def sample(db, slot, revision, label, now, metrics, *, service="", offer=False, 
     if offer and not reading:
         db.execute("INSERT INTO org_compute_hosts VALUES(?,?,?)",(slot,revision,now))
     _update(db,now,latest,reading)
+    from . import org_peer_cpu_alerts
+    org_peer_cpu_alerts.observe(db,slot,revision,now,metrics)
     return True
 
 

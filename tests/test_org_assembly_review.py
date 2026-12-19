@@ -164,6 +164,30 @@ class TeamReview(TestCase):
         self.assertEqual(w.sent[-1]["candidate"]["id"], ticket)
         self.assertEqual(tuple(w.one("SELECT reviewer,revision FROM org_candidates")), ("protocol", 3))
 
+    def test_request_and_verified_work_are_visible_during_the_actual_chart_review(self):
+        from tests.test_peer_turns import NEED
+        from tests.test_peer_turns_formed import FormedTurns
+        from tests.test_peer_participation import step
+        self.f = self.worker
+        request = "Please move me to technical writing for the release guide."
+        feedback = "I checked both versions against the release guide."
+        FormedTurns.ordinary(self, "rpc", peer=NEED)
+        FormedTurns.ordinary(self, "auxpow", peer=step("interest", request))
+        FormedTurns.ordinary(self, "auxpow", peer=step("volunteer", "I can compare two versions."))
+        FormedTurns.ordinary(self, "auxpow", peer=step("submit", "Both versions emitted event 733."))
+        FormedTurns.ordinary(self, "protocol", peer=step("approve", feedback, "auxpow"))
+        self.f.restart()
+        FormedTurns.ordinary(self, "coordinator", management=dict(action="organize", reason="Review this request."))
+        self.f.restart()
+        self.assertTrue(self.f.tick(after=30))
+        packet = self.f.sent[-1]
+        person = next(p for p in packet["applications"] if p["name"] == "Bina Voss")
+        facts = person["evidence"]["task_work"]
+        self.assertEqual(facts["interest"], request)
+        self.assertEqual(facts["review"]["body"], feedback)
+        self.assertEqual(facts["approved"], 1)
+        self.assertNotIn("Both versions emitted event 733.", str(packet))
+
     def test_only_active_assembly_and_available_coordinator(self):
         w = self.worker
         with self.write() as db:

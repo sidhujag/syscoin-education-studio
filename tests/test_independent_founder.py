@@ -1,0 +1,402 @@
+"""A private first coordinator, independent of a hosted key, worker or formation turn."""
+from concurrent.futures import ThreadPoolExecutor
+import os
+import sqlite3
+from threading import Barrier
+from unittest import TestCase
+from unittest.mock import Mock, patch
+from uuid import uuid4
+
+from studio import (agent_arrival, agent_email_invite, cloud_assembly as assembly, cloud_view,
+                    org_arrival_mail, org_arrivals, org_founder, org_runtime, org_store as store,
+                    organization, pg_workspace)
+from studio.agent import Agent
+from tests import test_cloud_email_invites as relay, test_peer_founder as starter
+from tests.test_agent_arrival import PROFILE
+
+
+class Independent(TestCase):
+    # Reuse the synthetic owner sign-in, SMTP relay and in-process portal and agent transports.
+    db, api, code, tick = relay.Email.db, relay.Email.api, relay.Email.code, relay.Email.tick
+
+    def setUp(self):
+        relay.Email.setUp(self)
+        self.path.write_bytes(self.image("independent"))
+        self.service.vault.metadata = lambda: dict(revision=0, configured=False)
+        self.service.swarm.model_provider = "api"
+        self.service.swarm.org_api_request = Mock(side_effect=AssertionError("No model"))
+        self.service.swarm.org_api_model = "test-hosted"
+        self.assertTrue(org_runtime.api_model(self.service.swarm))
+
+    def image(self, mode):
+        with patch.dict(os.environ, {"STUDIO_INITIAL_ROSTER":mode}):
+            return pg_workspace._initial_image(None)
+
+    def send(self, packet):
+        response = self.http.post(relay.AGENT, json=packet)
+        self.assertNotIn("join1_", response.text)
+        self.assertNotIn(relay.ADDRESS, response.text)
+        if response.status_code in (403, 409):
+            raise ValueError("Not accepted")
+        self.assertEqual(response.status_code, 200)
+        return response.json()
+
+    def payload(self, action="invite", team=None, **extra):
+        team = team or self.api()
+        data = dict(action=action, batch=team["batch"], founder=True,
+                    founder_revision=team["founder_revision"], **extra)
+        if action.startswith("email_"):
+            data["request_id"] = uuid4().hex
+        return data
+
+    def owner(self, action, **kwargs):
+        with self.db() as db:
+            version = store.settings(db)["version"]
+        return organization.act(self.service.swarm, dict(action=action, request_id=uuid4().hex,
+                                                         version=version, **kwargs), now=self.now)
+
+    def invite(self):
+        return self.api(self.payload())["invitation"]
+
+    def join(self, code):
+        return agent_arrival.join(self.agent, code, PROFILE, self.send)
+
+    def test_before_claim_no_hosted_fallback_or_prior_mail(self):
+        info = self.api()
+        self.assertTrue(info["independent"] and info["founder_pending"] and info["invite"])
+        self.assertEqual((info["hosted"],info["placed"],info["cap"],info["founder_manual_expires"]),(0,0,0,0))
+        self.assertFalse(info["access"]["enabled"] or info["access"]["can_change"] or info["preview"])
+        view = cloud_view.snapshot(self.service.swarm, self.now, owner=True)
+        self.assertEqual([p["id"] for p in view["members"] if p["independent"]], ["coordinator"])
+        self.assertFalse(view["enabled"] or view["usage"]["calls"] or view["usage"]["budget"])
+        self.api(dict(action="access", enabled=True, goal="Share this", preview=""), expected=409)
+        self.api(dict(action="form", preview=""), expected=409)
+        self.api(dict(action="invite", batch=info["batch"]), expected=409)
+        for direct in (False, True):
+            with self.assertRaises(store.Conflict):
+                self.owner("message", member_id="coordinator", body="Do not pass this on.", direct=direct)
+        with self.assertRaises(store.Conflict):
+            self.owner("start", budget=10)
+        with self.db() as db:
+            self.assertTrue(org_founder.independent(db) and org_founder.pending(db))
+            self.assertEqual(org_arrival_mail.external(db), {"coordinator"})
+            self.assertFalse(assembly.due(db, self.service, self.now))
+            self.assertFalse(db.execute("SELECT 1 FROM org_turns").fetchone())
+            self.assertFalse(db.execute("SELECT 1 FROM org_events WHERE kind!='control'").fetchone())
+            self.assertFalse(db.execute("SELECT 1 FROM org_arrivals").fetchone())
+        self.smtp.assert_not_called()
+        self.service.swarm.org_api_request.assert_not_called()
+
+    def test_manual_operator_designation_and_ordinary_followup(self):
+        before = self.api()
+        manual = self.api(self.payload(team=before))
+        first = manual["invitation"]
+        self.assertEqual(manual["founder_manual_expires"], self.now + org_arrivals.TTL)
+        self.assertNotIn("invitation", self.api())
+        placed = self.join(first)
+        self.assertEqual((placed["state"],placed["member"]), ("placed","coordinator"))
+        self.assertEqual(self.join(first), placed)
+        self.assertEqual(agent_arrival.call(Agent(self.agent.path),"status",{},self.send), placed)
+        team = self.api()
+        self.assertFalse(team["founder_pending"] or team["founder_manual_expires"])
+        self.assertEqual((team["hosted"],team["placed"],team["pending"]), (0,1,0))
+        self.api(self.payload(team=team), expected=409)
+        with self.assertRaises(store.Conflict):
+            self.owner("start", budget=10)
+        with self.assertRaises(store.Conflict):
+            self.owner("message",member_id="coordinator",body="Try paid fallback.",direct=True)
+        self.assertFalse(agent_arrival.call(self.agent,"poll",{},self.send)["result"]["enabled"])
+        self.api(dict(action="access", enabled=True, goal="Check builds", preview=team["access"]["preview"]))
+        self.owner("message", member_id="coordinator", body="Which builds passed?")
+        result = agent_arrival.call(self.agent,"poll",{},self.send)["result"]
+        self.assertEqual([m["body"] for m in result["messages"]], ["Which builds passed?"])
+        second = self.api(dict(action="invite", batch=team["batch"]))["invitation"]
+        other = Agent.create(self.root/"same-name", "Aster Venn")
+        proposal = agent_arrival.join(other, second, dict(PROFILE,name="Aster Venn",role="Coordinator"), self.send)
+        self.assertEqual((proposal["member"],proposal["state"]), ("","submitted"))
+        self.assertEqual(self.api()["hosted"], 0)
+        with self.db() as db:
+            self.assertFalse(store.settings(db)["enabled"] or org_founder.pending(db))
+            self.assertEqual(tuple(db.execute("SELECT member,sponsor,identity FROM org_arrivals WHERE state='placed'").fetchone()),
+                             ("coordinator","",self.agent.identity))
+        self.service.swarm.org_api_request.assert_not_called()
+
+    def test_direct_invite_rotation_and_revocation(self):
+        before = self.api()
+        old = self.invite()
+        self.api(self.payload(team=before), expected=409)
+        self.api(self.payload("email_invite", email=relay.ADDRESS), expected=409)
+        fresh = self.invite()
+        with self.assertRaises(ValueError):
+            self.join(old)
+        self.api(self.payload("founder_revoke"))
+        with self.assertRaises(ValueError):
+            self.join(fresh)
+        self.assertTrue(self.api()["founder_pending"])
+        self.assertEqual(self.api()["founder_manual_expires"], 0)
+        self.assertEqual(self.join(self.invite())["member"], "coordinator")
+
+    def test_emailed_founder_requires_the_matching_private_key(self):
+        team = self.api(self.payload("email_invite", email=relay.ADDRESS))
+        self.assertTrue(team["founder_pending"])
+        self.api(self.payload(), expected=409)
+        self.api(self.payload("email_invite",email="other@example.invalid"), expected=409)
+        first = self.code()
+        with self.assertRaises(ValueError):
+            self.join(first)
+        request = agent_email_invite.request(self.agent, first, self.send)
+        proof = self.code(request["fingerprint"])
+        with self.assertRaises(ValueError):
+            agent_arrival.join(Agent.create(self.root/"wrong","Aster Venn"), proof, PROFILE, self.send)
+        self.assertTrue(self.api()["founder_pending"])
+        placed = self.join(proof)
+        self.assertEqual((placed["state"], placed["member"]), ("placed", "coordinator"))
+        with patch.dict(os.environ, {}, clear=True):
+            self.assertEqual(self.join(proof), placed)
+        self.assertEqual(self.api()["email"]["invites"][0]["state"], "claimed")
+        self.assertFalse(self.api()["founder_pending"])
+
+    def test_only_the_designated_expired_email_can_be_reissued(self):
+        first = self.api(self.payload("email_invite", email="earlier@example.invalid"))
+        earlier, = first["email"]["invites"]
+        self.now = earlier["expires"]
+        second = self.api(self.payload("email_invite", email=relay.ADDRESS))
+        latest = second["email"]["invites"][0]
+        self.now = latest["expires"]
+        before = self.api()
+        self.assertEqual([r["state"] for r in before["email"]["invites"]], ["expired", "expired"])
+        self.assertEqual(before["founder_email_ref"], latest["ref"])
+        self.assertNotIn("earlier@example.invalid", str(before))
+
+        def reissue(item):
+            return self.payload("email_reissue", team=before, ref=item["ref"], revision=item["revision"])
+
+        self.api(reissue(earlier), expected=409)
+        request = reissue(latest)
+        self.user.role = "viewer"
+        self.api(request, expected=403)
+        self.user.role = "owner"
+        with patch.object(self.service.identity, "validate", side_effect=[self.user, self.user, None]):
+            self.api(request, expected=428)
+        with patch.dict(os.environ, {}, clear=True):
+            self.api(request, expected=409)
+        self.assertEqual(self.api(), before)
+        self.smtp.assert_not_called()
+
+        current = self.api(request)
+        self.api(request, expected=409)
+        self.assertEqual(self.api(), current)
+        self.assertEqual(current["founder_email_ref"], latest["ref"])
+        self.assertEqual(current["email"]["invites"][0]["revision"], latest["revision"] + 1)
+        prompt = agent_email_invite.request(self.agent, self.code(), self.send)
+        self.assertEqual(self.join(self.code(prompt["fingerprint"]))["member"], "coordinator")
+        self.assertNotIn("founder_email_ref", self.api())
+        self.api(request, expected=409)
+        self.service.swarm.org_api_request.assert_not_called()
+
+    def test_manual_invitation_supersedes_even_the_newest_expired_email(self):
+        team = self.api(self.payload("email_invite", email=relay.ADDRESS))
+        row, = team["email"]["invites"]
+        self.now = row["expires"]
+        self.assertEqual(self.api()["founder_email_ref"], row["ref"])
+        manual = self.api(self.payload("invite"))
+        self.assertEqual(manual["founder_email_ref"], "")
+        self.now = manual["founder_manual_expires"]
+        expired = self.api()
+        self.assertFalse(expired["founder_manual_expires"] or expired["founder_email_ref"])
+        self.assertEqual(expired["email"]["invites"][0]["state"], "expired")
+        self.api(self.payload("email_reissue", ref=row["ref"], revision=row["revision"]), expected=409)
+        replacement = self.api(self.payload("email_invite", email=relay.ADDRESS))
+        self.assertNotEqual(replacement["founder_email_ref"], row["ref"])
+        self.smtp.assert_not_called()
+
+    def test_email_reissue_then_revoke_cancel_only_their_approved_challenge(self):
+        info = self.api(self.payload("email_invite", email=relay.ADDRESS))
+        email, = info["email"]["invites"]
+        first = self.code()
+        ack = agent_email_invite.request(self.agent, first, self.send)
+        earlier = self.code(ack["fingerprint"])
+        old = self.payload("email_reissue", ref=email["ref"], revision=email["revision"])
+        updated = self.api(old)
+        self.api(old, expected=409)
+        self.assertEqual(updated["email"]["invites"][0]["revision"], 2)
+        with self.assertRaises(ValueError):
+            self.join(earlier)
+        next_invite = self.code()
+        ack = agent_email_invite.request(self.agent, next_invite, self.send)
+        code = self.code(ack["fingerprint"])
+        with patch.dict(os.environ, {}, clear=True):
+            self.api(self.payload("email_revoke", ref=email["ref"], revision=2))
+        with self.assertRaises(ValueError):
+            self.join(code)
+        self.assertTrue(self.api()["founder_pending"])
+        self.assertEqual(self.join(self.invite())["member"], "coordinator")
+
+    def test_fresh_images_only_never_claim_old_or_hosted_founder(self):
+        for initial, count in (("demo",42), ("founder",1)):
+            pool = starter._EmptyStore(sqlite3.connect(":memory:"))
+            self.addCleanup(pool.db.close)
+            with patch.dict(os.environ, {"STUDIO_INITIAL_ROSTER":initial}):
+                workspace = pg_workspace.Workspace(pool, None)
+            with store.database(workspace, write=True) as db:
+                store.event(db, self.now, "owner", "message", "Original", "Keep private.", peer="coordinator")
+            with patch.dict(os.environ, {"STUDIO_INITIAL_ROSTER":"independent"}):
+                reopened = pg_workspace.Workspace(pool, None)
+            with store.database(reopened) as db:
+                self.assertFalse(org_founder.independent(db))
+                self.assertFalse(org_founder.pending(db))
+                self.assertFalse(org_arrival_mail.external(db))
+                self.assertFalse(assembly.current(db))
+                self.assertEqual(db.execute("SELECT count(*) FROM org_members").fetchone()[0], count)
+                self.assertEqual(db.execute("SELECT body FROM org_events").fetchone()[0], "Keep private.")
+            with patch.object(self.service.swarm, "db_path", reopened):
+                team = assembly.status(self.service)
+                self.assertNotIn("independent", team)
+                self.assertNotIn("founder_pending", team)
+                self.assertEqual(team["hosted"], count)
+                with self.assertRaises(store.Conflict):
+                    assembly.change(self.service, dict(action="invite",batch=team["batch"],founder=True,
+                                                       founder_revision=1), authorize=lambda:True)
+
+    def test_initial_image_survives_a_changed_deployment_setting_and_lost_reply(self):
+        pool = starter._EmptyStore(sqlite3.connect(":memory:"))
+        self.addCleanup(pool.db.close)
+        with patch.dict(os.environ, {"STUDIO_INITIAL_ROSTER":"independent"}):
+            self.service.swarm.db_path = pg_workspace.Workspace(pool, None)
+        payload = self.payload(team=assembly.status(self.service))
+        invite = assembly.change(self.service, payload, authorize=lambda:True)
+        with patch.dict(os.environ, {"STUDIO_INITIAL_ROSTER":"founder"}):
+            self.service.swarm.db_path = pg_workspace.Workspace(pool, None)
+
+        def lost(request):
+            assembly.exchange(self.service, request)
+            raise TimeoutError()
+
+        with self.assertRaises(TimeoutError):
+            agent_arrival.join(self.agent, invite["invitation"], PROFILE, lost)
+        with patch.dict(os.environ, {"STUDIO_INITIAL_ROSTER":"demo"}):
+            self.service.swarm.db_path = pg_workspace.Workspace(pool, None)
+        def send(request):
+            return assembly.exchange(self.service, request)
+        receipt = agent_arrival.call(Agent(self.agent.path), "status", {}, send)
+        self.assertEqual(receipt["member"], "coordinator")
+        self.assertEqual(agent_arrival.join(self.agent, invite["invitation"], PROFILE, send), receipt)
+        self.assertEqual(assembly.status(self.service)["placed"], 1)
+        with store.database(self.service.swarm.db_path) as db:
+            self.assertTrue(org_founder.independent(db))
+            self.assertFalse(org_founder.pending(db))
+            self.assertEqual(db.execute("SELECT count(*) FROM org_arrivals").fetchone()[0],1)
+            self.assertFalse(db.execute("PRAGMA foreign_key_check").fetchall())
+
+    def test_no_unapproved_legacy_or_sponsored_entry_during_setup(self):
+        team = self.api()
+        with self.db(True) as db:
+            legacy = org_arrivals.invite(db,self.now,batch=team["batch"])
+            wrong = org_arrivals.invite(db,self.now,batch="another")
+            other = Agent.create(self.root / "sponsored","Sponsor")
+            sponsored = org_arrivals.invite(db,self.now,batch=team["batch"],sponsor="coordinator",
+                                            identity=other.identity,public_key=agent_arrival.public_key(other))
+        for code in (legacy,wrong):
+            with self.assertRaises(ValueError):
+                self.join(code)
+        self.assertEqual(self.join(self.invite())["member"], "coordinator")
+        with self.assertRaises(ValueError):
+            agent_arrival.join(other, sponsored, PROFILE, self.send)
+        with self.db() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM org_arrivals WHERE submitted>0").fetchone()[0],1)
+
+    def test_manual_failure_and_expiry_recover_without_authority_transfer(self):
+        first = self.invite()
+        with self.assertRaises(PermissionError):
+            assembly.change(self.service,self.payload(),authorize=lambda:False)
+        with self.assertRaises(ValueError):
+            self.join(first[:-1] + ("_" if first[-1] != "_" else "A"))
+        self.now += org_arrivals.TTL
+        self.assertEqual(self.api()["founder_manual_expires"], 0)
+        with self.assertRaises(ValueError):
+            self.join(first)
+        self.api(self.payload("email_invite",email=relay.ADDRESS))
+        self.assertTrue(self.api()["founder_pending"])
+        self.now += org_arrivals.TTL
+        self.assertEqual(self.join(self.invite())["state"], "placed")
+        self.tick()
+        self.smtp.assert_not_called()
+
+    def test_late_owner_draft_cannot_cross_personal_activation(self):
+        with self.db() as db:
+            version = store.settings(db)["version"]
+        self.join(self.invite())
+        data = dict(version=version, request_id=uuid4().hex, action="message", member_id="coordinator",
+                    body="This draft predates the personal agent.")
+        with self.assertRaises(store.Conflict):
+            organization.act(self.service.swarm, data, now=self.now)
+        with self.db() as db:
+            self.assertFalse(db.execute("SELECT 1 FROM org_events WHERE kind='message'").fetchone())
+
+    def test_two_different_keys_race_one_direct_invitation(self):
+        first = self.invite()
+        other = Agent.create(self.root / "other","Aster")
+        both = Barrier(2, timeout=10)
+        def place(agent):
+            def send(packet):
+                both.wait()
+                return assembly.exchange(self.service, packet)
+            try:
+                return agent_arrival.join(agent,first,PROFILE,send)["member"]
+            except ValueError:
+                return "refused"
+        with ThreadPoolExecutor(2) as pool:
+            outcomes = list(pool.map(place, (self.agent,other)))
+        self.assertEqual(sorted(outcomes), ["coordinator","refused"])
+        self.assertEqual(self.api()["placed"], 1)
+        self.assertFalse(self.api()["founder_pending"])
+
+
+    def test_owner_disabled_staffing_holds_a_pending_founder_without_host_recovery(self):
+        invitation = self.invite()
+        with self.db(True) as db:
+            db.execute("UPDATE org_control SET staffing=0")
+        with self.assertRaises(ValueError):
+            self.join(invitation)
+        self.api(self.payload(), expected=409)
+        self.api(self.payload("founder_revoke"))
+        self.assertTrue(self.api()["founder_pending"])
+        self.service.swarm.org_api_request.assert_not_called()
+
+    def test_stale_setup_on_an_older_worker_cannot_share_private_history(self):
+        invitation = self.invite()
+        with self.db(True) as db:
+            store.event(db,self.now,"owner","message","Original","Keep private.",peer="coordinator",notify=True)
+        with self.assertRaises(ValueError):
+            self.join(invitation)
+        self.assertTrue(self.api()["founder_pending"])
+        with self.db() as db:
+            self.assertFalse(db.execute("SELECT 1 FROM org_arrivals WHERE member!=''").fetchone())
+
+    def test_roll_back_interrupted_claim_and_retain_only_first_approved_key(self):
+        first = self.invite()
+        original = org_founder.place
+        def interrupt(*args):
+            original(*args)
+            raise TimeoutError()
+        with patch.object(org_founder,"place",interrupt), self.assertRaises(TimeoutError):
+            agent_arrival.join(self.agent, first, PROFILE, lambda packet: assembly.exchange(self.service, packet))
+        self.assertTrue(self.api()["founder_pending"])
+        self.assertEqual(self.join(first)["member"],"coordinator")
+        self.assertFalse(self.api()["founder_pending"])
+
+
+    def test_older_email_receipt_never_adopts_an_unrelated_invitation(self):
+        # Simulate an older API queuing an ordinary invitation after the owner's
+        # earlier receipt expired. A retry must never select the new recipient.
+        previous = self.payload("email_invite", email=relay.ADDRESS)
+        self.api(previous)
+        self.now += org_arrivals.TTL
+        current = self.api()
+        with self.db(True) as db:
+            relay.mail.change(self.service, db, self.now, current, dict(
+                action="email_invite", request_id=uuid4().hex, batch=current["batch"],
+                email="different@example.invalid"))
+        self.api(dict(previous, founder_revision=current["founder_revision"]), expected=409)
+        self.assertTrue(self.api()["founder_pending"])
+        self.assertEqual(self.join(self.invite())["member"], "coordinator")

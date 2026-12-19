@@ -74,7 +74,11 @@ def _occupied(db, now):
 
 
 def _projects(db):
-    rows = db.execute("""SELECT id,lead_id,manager_id,status,created_at,updated_at
+    checked = "0"
+    if db.execute("SELECT 1 FROM sqlite_master WHERE name='org_project_checks'").fetchone():
+        checked = """EXISTS (SELECT 1 FROM org_project_checks c
+                             WHERE c.project=p.id AND c.since=p.updated_at)"""
+    rows = db.execute(f"""SELECT id,lead_id,manager_id,status,created_at,updated_at,{checked} AS checked
         FROM org_projects p WHERE status IN ('proposed','active','blocked')
         AND NOT EXISTS (SELECT 1 FROM org_briefs_workflow WHERE project_id=p.id)
         AND NOT EXISTS (SELECT 1 FROM org_brief_links WHERE family='work' AND ref=p.work_id)
@@ -87,7 +91,7 @@ def _projects(db):
     return result
 
 
-def _need(person, now, assigned, waiting):
+def _need(person, now, assigned, waiting, *, extra=False):
     last = person["last"]
     at = person["signal_at"]
     project = assigned[0] if assigned else None
@@ -101,9 +105,17 @@ def _need(person, now, assigned, waiting):
         prior = [p for p in assigned if p["created_at"]<=at]
         project = prior[0] if len(prior)==1 else None
         reason, since = "reported a blocker", at
-    elif max(last,project["updated_at"] if project else 0)<=now-QUIET:
-        reason = "quiet assignment" if project else "no recent turn"
-        since = max(last,project["updated_at"] if project else 0)
+    elif project:
+        # An unrelated turn cannot advance a project. Surface it on the
+        # manager's normal turn, keeping the old inactivity gate for extra calls.
+        if extra and (last>now-QUIET or project["updated_at"]>now-QUIET):
+            return
+        project = next((p for p in assigned if not p["checked"] and p["updated_at"]<=now-QUIET),None)
+        if not project:
+            return
+        reason, since = "quiet assignment", project["updated_at"]
+    elif last<=now-QUIET:
+        reason, since = "no recent turn", last
     else:
         return
     item = dict(member_id=person["id"],reason=reason,since=since,next_at=person["next_at"])
@@ -112,7 +124,7 @@ def _need(person, now, assigned, waiting):
     return item
 
 
-def _needs(db, now, manager=None, *, occupied=None):
+def _needs(db, now, manager=None, *, occupied=None, extra=False):
     """Select operational facts, never message bodies, private goals or calendar text."""
     from .cloud_view import _SHARED_EVENT
     from . import org_agenda, org_replies
@@ -120,6 +132,11 @@ def _needs(db, now, manager=None, *, occupied=None):
         occupied = _occupied(db,now)
     seen = {}
     if _installed(db):
+        # Apply the same spare-call rule at reservation, preparation and
+        # confirmation even if somebody started work between those steps.
+        if manager:
+            extra = bool(db.execute("""SELECT 1 FROM org_turns t JOIN org_checkins c ON c.turn=t.id
+                WHERE t.member_id=? AND t.status IN ('preparing','working') AND c.extra""",(manager,)).fetchone())
         seen = {(lead,member):at for lead,member,at in db.execute("""
             SELECT manager,j.value,max(c.at) FROM org_checkins c,json_each(c.reports) j
             WHERE c.at>? GROUP BY manager,j.value""",(now-QUIET,))}
@@ -146,7 +163,7 @@ def _needs(db, now, manager=None, *, occupied=None):
             continue
         lead = person["parent_id"]
         key = (lead,actor)
-        item = _need(person,now,assignments.get(key,()),waiting.get(actor))
+        item = _need(person,now,assignments.get(key,()),waiting.get(actor),extra=extra)
         if not item or seen.get(key,-1)>=item["since"]:
             continue
         direct[key] = item
@@ -200,7 +217,7 @@ def candidate(db, now, ctl, used):
         return
     occupied = _occupied(db,now)
     choices = []
-    for lead,rows in _needs(db,now,occupied=occupied).items():
+    for lead,rows in _needs(db,now,occupied=occupied,extra=True).items():
         if lead in occupied:
             continue
         manager = store.member(db,lead)
@@ -248,3 +265,10 @@ def record(db, now, turn, actor, context):
     db.execute("""INSERT INTO org_checkins(turn,manager,at,extra,reports) VALUES(?,?,?,0,?)
         ON CONFLICT(turn) DO UPDATE SET reports=excluded.reports,at=excluded.at""",
         (turn,actor,now,store.compact(reports)))
+    # Only a committed check consumes the reminder. Keep the timestamp
+    # actually offered so a newer project update can earn its own check.
+    quiet = [(r["project_id"],r["since"]) for r in context["team_check"] if r.get("reason")=="quiet assignment"]
+    if quiet:
+        db.execute("""CREATE TABLE IF NOT EXISTS org_project_checks(
+            project INTEGER PRIMARY KEY REFERENCES org_projects(id), since INTEGER NOT NULL)""")
+        db.executemany("INSERT OR REPLACE INTO org_project_checks(project,since) VALUES(?,?)",quiet)

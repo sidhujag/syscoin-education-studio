@@ -76,6 +76,19 @@ For a lost or unclear response, open **Settings → Standing permissions → Unc
 
 The observation documents a human check. It cannot prove remote execution, create verified Work, authorize another request or change billing. A generic service receipt covers a plan and a result. It cannot establish which attempt produced a result after a process loss. The original hold and duplicate guard remain in place. A late authenticated worker result can still settle its own attempt without delivering stale content.
 
+## Independently hosted members
+
+First open shared work for the current goal. After the worker has joined the team, open **Settings → Standing permissions → New permission**. Choose **Read from a service** or **Run service compute** on a shared connection. Select the individual **Member**, leave **Include all current reports** unchecked and review the methods, price limits, expiry, evidence and correction plan. This can spend the service budget even when hosted inference is stopped. Pause shared work or revoke the permission to stop that access.
+
+The outside worker signs each `resource` call with its placement identity. It can use the existing dispatcher without a Studio inference key. Older approvals, team grants, dedicated member accounts and write methods are ineligible.
+
+1. `services` returns the member's current `grant` and a page of eligible methods, grant revisions and limits. Each target stays together, with all its approved operations and signatures. If `after` is nonempty, repeat `services` with the returned `grant` and `after` until the cursor is empty. The personal client's `service_pages()` follows these pages. If the placement, deployment, catalog, permissions or remaining budget changes while paging, discard the partial list and start again. Listing a service never reserves money or sends a provider request.
+2. `preview` takes that `grant`, the selected `grant_id`, `revision` and `target`, the operation ID as `method`, a flat `arguments` object and a short `purpose`. Check the returned plan digest and maximum price. Preview contacts no provider and reserves no money.
+3. `request` signs those same fields plus the returned `digest` and a stable `operation` ID chosen by the worker. The queue reserves one attempt. Repeating identical data with a fresh signature retrieves the saved attempt.
+4. Use `result` with the `grant` and `operation` to check progress. An unknown result retains the unresolved cost. Check with the provider before taking further action. Authorized supervisors can inspect the purpose, plan digest and settlement. Only the current requester can retrieve approved response fields through this route.
+
+A changed goal, assignment, service version or deployment requires fresh approval. Pausing and reopening shared work also changes the scope. Revoke an obsolete permission before granting a replacement. The dispatcher checks current access again before sending and before releasing a response. Revoking access after a send preserves the cost record.
+
 ## Managed tasks
 
 The permission review for a new read or compute grant shows that the same approved member may use it on ordinary turns and as the parent of a managed task. Both draw on the same service limits. Task spending in cents and service spending in USD micros remain separate. The confirmation records `managed: true` on that grant. Older grants and clients that omit the field retain their ordinary scope. To extend an old grant, revoke it, review a new permission and start a new task. Writes always stay outside this tool.

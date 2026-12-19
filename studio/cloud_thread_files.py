@@ -1,0 +1,103 @@
+"""Owner-visible chat attachments. A cursor advances by events even on a sparse page."""
+from collections import Counter
+import re
+import unicodedata
+from urllib.parse import urlsplit
+
+from . import cloud_briefing, cloud_media, org_chat, org_coordination, org_store as store
+
+
+_FIELDS = {"media": "media", "files": "work", "links": "links"}
+_SCAN = 160
+_PAGE = 16
+_URL = re.compile(r'(?<![\w+.-])https?://[^\s<>"\x60]+', re.IGNORECASE)
+_OPEN = {")": "(", "]": "[", "}": "{"}
+
+
+def _links(body):
+    """Mirror the chat renderer's trailing punctuation and balanced brackets."""
+    found = {}
+    for match in _URL.finditer(body):
+        raw = match.group()
+        counts = Counter(raw)
+        end = len(raw)
+        while end:
+            c = raw[end-1]
+            if c not in ".,!?:;’”»'。，、！？" and not (c in _OPEN and counts[c] > counts[_OPEN[c]]):
+                break
+            counts[c] -= 1
+            end -= 1
+        url = raw[:end]
+        if "\\" in url or any(unicodedata.category(c) in ("Cc", "Cf", "Cs") for c in url):
+            continue
+        if len(url.encode("utf-16-le")) > 4096:
+            continue
+        try:
+            parts = urlsplit(url)
+            if (not parts.hostname or "@" in parts.netloc or "%" in parts.netloc
+                    or parts.port == 0):
+                continue
+        except ValueError:
+            continue
+        found[url] = None
+    return list(found)
+
+
+def _check_thread(db, thread):
+    # Match org_chat.history without loading messages, group activity or read state.
+    parts = thread.split(":") if isinstance(thread, str) and len(thread) <= 206 else []
+    if len(parts) == 2 and parts[0] == "group" and re.fullmatch("[1-9][0-9]{0,17}", parts[1]):
+        org_chat._group(db, int(parts[1]))
+    elif ((len(parts) == 2 and parts[0] == "dm") or
+          (len(parts) == 3 and parts[0] == "pair" and parts[1] < parts[2])):
+        for actor in parts[1:]:
+            if not org_chat.ID.fullmatch(actor):
+                raise ValueError("Select a conversation.")
+            store.member(db, actor, active=False)
+    else:
+        raise ValueError("Select a conversation.")
+
+
+def read(swarm, now, thread, category, before=0):
+    """Scan a bounded window of saved events. Return only current attachments."""
+    if not isinstance(category, str) or category not in _FIELDS:
+        raise ValueError("Choose media, files or links.")
+    store.integer(before, 0, 2**63-1, "message cursor")
+    field = _FIELDS[category]
+    with store.database(swarm.db_path) as db:
+        _check_thread(db, thread)
+        # Limit before filtering. Empty pages may still have an older cursor.
+        rows = db.execute("""SELECT e.id,e.member_id,e.created_at,l.inferred,
+            EXISTS(SELECT 1 FROM org_simulated_events s WHERE s.id=e.id) AS simulated,
+            CASE WHEN ? AND length(e.body)<=16384 THEN e.body END AS body
+            FROM org_chat_log l CROSS JOIN org_events e ON e.id=l.event_id
+            WHERE l.thread=? AND l.event_id<? ORDER BY l.event_id DESC LIMIT ?""",
+            (category == "links", thread, before or 2**63-1, _SCAN+1)).fetchall()
+        cursor = rows[_SCAN-1]["id"] if len(rows) > _SCAN else 0
+        rows = [r for r in rows[:_SCAN] if not r["inferred"] and not r["simulated"]]
+        ids = [r["id"] for r in rows]
+        hidden = org_chat._held(db, now, ids)
+        if ids and org_coordination.integrated(db):
+            hidden.update(r[0] for r in db.execute("""SELECT event_id FROM org_held_events
+                WHERE event_id IN (SELECT value FROM json_each(?))""", (store.compact(ids),)))
+        eligible = []
+        for row in rows:
+            if row["id"] in hidden:
+                continue
+            item = {key: row[key] for key in ("id", "member_id", "created_at")}
+            if field == "links":
+                item["links"] = _links(row["body"] or "")
+            eligible.append(item)
+        if field == "work":
+            cloud_briefing.update_attachments(db, now, eligible)
+        elif field == "media" and (pool := getattr(swarm.db_path, "pool", None)):
+            cloud_media.describe(pool, eligible, db=db)
+
+    items = []
+    for item in eligible:
+        if item.get(field):
+            if len(items) == _PAGE:
+                cursor = items[-1]["id"]
+                break
+            items.append(item)
+    return dict(thread=thread, category=category, before=cursor, items=items)

@@ -1,0 +1,286 @@
+"""Use receipts for a member's signed, deliberately shared work.
+
+A catalog describes an operation. Its adapter still decides who may use it,
+which inputs are permitted, and what must be true immediately before dispatch.
+"""
+import json
+
+from . import agent_arrival as wire, org_arrivals, org_knowledge, org_peer_access as seats
+from . import org_roster, org_store as store
+from .agent_store import digest, encode, identifier
+
+
+_RESOURCES = ("knowledge", "tools", "services")
+_CHANGED = "Check the current goal, membership and resource access."
+
+
+def _install(db):
+    seats.install(db)
+    db.execute("""CREATE TABLE IF NOT EXISTS org_peer_use(
+        id INTEGER PRIMARY KEY, at INTEGER NOT NULL, actor TEXT NOT NULL, name TEXT NOT NULL,
+        resource TEXT NOT NULL, purpose TEXT NOT NULL, summary TEXT NOT NULL, reference INTEGER NOT NULL,
+        binding TEXT NOT NULL, supervisors TEXT NOT NULL, request TEXT NOT NULL,
+        result_digest TEXT NOT NULL, operation TEXT NOT NULL, UNIQUE(actor,resource,operation))""")
+    db.execute("""CREATE TABLE IF NOT EXISTS org_peer_limits(
+        actor TEXT NOT NULL,resource TEXT NOT NULL,blocked INTEGER NOT NULL, revision INTEGER NOT NULL,
+        event INTEGER NOT NULL,PRIMARY KEY(actor,resource))""")
+    db.execute("""CREATE TABLE IF NOT EXISTS org_peer_rulings(
+        id INTEGER PRIMARY KEY, at INTEGER NOT NULL, actor TEXT NOT NULL,
+        operation TEXT NOT NULL, event INTEGER NOT NULL, reason TEXT NOT NULL,
+        action TEXT NOT NULL, UNIQUE(actor,operation))""")
+
+
+def _limit(db, actor, resource):
+    if seats.installed(db,"org_peer_limits"):
+        row = db.execute("SELECT * FROM org_peer_limits WHERE actor=? AND resource=?",
+                         (actor,resource)).fetchone()
+        if row:
+            return row
+    return dict(revision=0,blocked=False,event=0)
+
+
+def _scope(db, now, actor):
+    if not seats.active(db):
+        return None
+    try:
+        return seats.Scope(db, now, actor)
+    except store.Conflict:
+        return None
+
+
+def _token(db, scope, resource):
+    if not scope or resource not in _RESOURCES:
+        return None
+    limit = _limit(db,scope.actor,resource)
+    if not limit["blocked"]:
+        return digest([scope.grant,resource,limit["revision"]])
+
+
+def token(db, now, actor, resource):
+    return _token(db,_scope(db,now,actor),resource)
+
+
+def allowed(db, now, actor, resource, *, grant=None):
+    live = token(db,now,actor,resource)
+    return bool(live and (grant is None or live==grant))
+
+
+def _managers(db, scope):
+    return {p["id"]:s.key for p in org_roster._lineage(db,scope.actor)[1:]
+            if (s:=scope.seat(p["id"])) and not s.reader}
+
+
+def _record(db, scope, resource, signed, purpose, summary, result, reference=0, *, operation=""):
+    """The serial and signature were checked before this transaction reached the adapter."""
+    _install(db)
+    actor = scope.actor
+    seat = scope.seat(actor)
+    operation = identifier(operation) if operation else digest(signed)
+    db.execute("""INSERT INTO org_peer_use(
+            at,actor,name,resource,purpose,summary,reference,binding,supervisors,request,result_digest,operation)
+        VALUES(?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(actor,resource,operation) DO NOTHING""",
+        (scope.now,actor,seat.name,resource,purpose,summary[:240],reference,
+         _token(db,scope,resource),encode(_managers(db,scope)),
+         encode(digest(signed) if resource=="services" else signed),digest(result),operation))
+    row=db.execute("SELECT id FROM org_peer_use WHERE actor=? AND resource=? AND operation=?",
+                   (actor,resource,operation)).fetchone()
+    return row[0]
+
+
+def _purpose(value):
+    purpose = store.clean(value,240,"purpose")
+    if "join1_" in purpose or purpose!=value:
+        raise ValueError("Describe the shared work using plain text.")
+    return purpose
+
+
+def tools(db, scope, signed, purpose, result):
+    if not _token(db,scope,"tools"):
+        raise store.Conflict(_CHANGED)
+    row = result["record"]
+    # Only the intended audience can read a team artifact. The use ledger
+    # records the identifier and version, never its source or test data.
+    return _record(db,scope,"tools",signed,_purpose(purpose),
+                   f"Fetched method #{row['id']} · {row['fingerprint'][:16]}",result,row["id"])
+
+
+def _knowledge(db, scope, signed, data):
+    if set(data)!={"action","grant","purpose","query","ids"}:
+        raise ValueError("Supply a search and the intended use.")
+    permit=_token(db,scope,"knowledge")
+    if not permit or permit!=data["grant"]:
+        raise store.Conflict(_CHANGED)
+    purpose = _purpose(data["purpose"])
+    query = store.clean(data["query"],240,"shared query",optional=True)
+    ids=data["ids"]
+    if not isinstance(ids,list) or len(ids)>10:
+        raise ValueError("Use up to ten shared references.")
+    results=org_knowledge.search(db,query,only_scope="shared",member_id=scope.actor,
+                                 sector=store.member(db,scope.actor)["sector"],ids=ids or None,limit=10)
+    notes=[{k:n[k] for k in ("id","kind","title","body","source","created_at")} for n in results]
+    summary = ", ".join(f"#{n['id']}" for n in notes)
+    event = _record(db,scope,"knowledge",signed,purpose,
+                    "Read shared references "+summary if notes else "Shared search returned no matches.",notes)
+    return dict(use=event,notes=notes)
+
+
+def _can_review(db, scope, row):
+    # Historical access never transfers to a new manager. Recheck both ends.
+    if scope is None or scope.owner:
+        return bool(scope and scope.owner)
+    return (scope.seat(scope.actor).key==json.loads(row["supervisors"]).get(scope.actor)
+            and scope.seat(row["actor"]) and scope.actor in {m["id"] for m in
+                org_roster._lineage(db,row["actor"])[1:]})
+
+
+def _reviewer(db, now, actor):
+    if actor is None:
+        return seats.Scope(db,now,"owner",owner=True)
+    view=_scope(db,now,actor)
+    if view and view.seat(actor).rank!="staff":
+        return view
+
+
+def _event(db, view, event):
+    event=store.integer(event,1,2**53-1,"receipt")
+    if seats.installed(db,"org_peer_use"):
+        row=db.execute("SELECT * FROM org_peer_use WHERE id=?",(event,)).fetchone()
+        if row and _can_review(db,view,row):
+            return row
+    raise store.Conflict(_CHANGED)
+
+
+def _summary(db, now, row, active):
+    item={k:row[k] for k in ("id","actor","name","resource","purpose","summary","at","reference")}
+    item["state"]="delivered"
+    if row["resource"]=="services":
+        from . import org_peer_services
+        status=org_peer_services.status(db,now,row["actor"],row["reference"])
+        item["state"]=status["state"] if status else "unavailable"
+    p=(row["actor"],row["resource"])
+    if p not in active:
+        active[p]=token(db,now,*p)
+    item["allowed"]=bool(active[p] and active[p]==row["binding"])
+    limit=_limit(db,*p)
+    item["blocked"]=bool(limit["blocked"] and limit["event"]==row["id"])
+    item["reason"]=""
+    if item["blocked"]:
+        item["reason"]=db.execute("""SELECT reason FROM org_peer_rulings
+            WHERE event=? ORDER BY id DESC LIMIT 1""",(row["id"],)).fetchone()[0]
+    return item
+
+
+def overview(db, actor, now, *, before=0):
+    before=store.integer(before,0,2**53-1,"page")
+    if not seats.installed(db,"org_peer_use") or not (view:=_reviewer(db,now,actor)):
+        return dict(events=[],before=0)
+    entries,active=[],{}
+    for row in db.execute("SELECT * FROM org_peer_use WHERE (?=0 OR id<?) ORDER BY id DESC",(before,before)):
+        if _can_review(db,view,row):
+            if len(entries)==16:
+                return dict(events=entries,before=entries[-1]["id"])
+            entries.append(_summary(db,now,row,active))
+    return dict(events=entries,before=0)
+
+
+def inspect(db, now, actor, event):
+    row=_event(db,_reviewer(db,now,actor),event)
+    request=json.loads(row["request"])
+    # Do not disclose general service arguments to a manager. The resolved
+    # method, purpose, plan digest and settlement are independently recorded.
+    item=_summary(db,now,row,{})
+    details=dict(item,request_digest=digest(request),result_digest=row["result_digest"])
+    if row["resource"]=="services":
+        from . import org_peer_services
+        details["request_digest"]=request
+        details["service"]=org_peer_services.status(db,now,row["actor"],row["reference"])
+    else:
+        details["request"]=request
+    key=org_arrivals._signer(db)
+    return dict(details,proof=wire._signed(key,b"use",details))
+
+
+def restrict(db, actor, now, id, operation, reason, *, restore=False):
+    """Withdraw a named member's access. Only the owner can clear a hold.
+
+    A restored service still needs a fresh approval for its new binding.
+    Replaying a settled decision never writes it a second time.
+    """
+    if restore and actor is not None:
+        raise store.Conflict(_CHANGED)
+    _install(db)
+    row=_event(db,_reviewer(db,now,actor),id)
+    reason=_purpose(reason)
+    operation=identifier(operation)
+    issuer=actor or "owner"
+    action="restore" if restore else "restrict"
+    previous=db.execute("""SELECT id,event,action,reason FROM org_peer_rulings
+        WHERE actor=? AND operation=?""",(issuer,operation)).fetchone()
+    if previous:
+        if tuple(previous)[1:]!=(id,action,reason):
+            raise store.Conflict(_CHANGED)
+        return dict(id=previous["id"],action=action,event=id)
+    member,resource=row["actor"],row["resource"]
+    limit=_limit(db,member,resource)
+    if restore:
+        if not limit["blocked"] or limit["event"]!=id:
+            raise store.Conflict(_CHANGED)
+    elif token(db,now,member,resource)!=row["binding"]:
+        raise store.Conflict(_CHANGED)
+    db.execute("""INSERT INTO org_peer_limits VALUES(?,?,?,1,?)
+        ON CONFLICT(actor,resource) DO UPDATE SET
+        blocked=excluded.blocked,revision=revision+1,event=excluded.event""",
+        (member,resource,not restore,id))
+    receipt=db.execute("""INSERT INTO org_peer_rulings(at,actor,operation,event,reason,action)
+        VALUES(?,?,?,?,?,?)""",(now,issuer,operation,id,reason,action)).lastrowid
+    return dict(id=receipt,action=action,event=id)
+
+
+def exchange(db, now, row, data, state, *, signed, deployment):
+    """One signed request, authenticated by org_arrivals in this transaction."""
+    actor=row["member"]
+    if state!="placed" or row["sponsor"] or not signed or signed.get("data")!=data:
+        raise store.Conflict(_CHANGED)
+    action=data.get("action")
+    if action=="receipt":
+        from . import org_peer_review
+        return org_peer_review.exchange(db,None,data,applicant=row["id"],deployment=deployment)
+    if not (scope:=_scope(db,now,actor)) or not scope.direction:
+        raise store.Conflict(_CHANGED)
+    if action=="catalog" and set(data)=={"action"}:
+        rights={r:key for r in _RESOURCES if (key:=_token(db,scope,r))}
+        return dict(grant=scope.grant,goal=scope.goal,direction=scope.direction,resources=rights)
+    if action=="knowledge":
+        return _knowledge(db,scope,signed,data)
+    if action in ("services","preview","request","result"):
+        from . import org_peer_services
+        if action=="request":
+            purpose=_purpose(data.get("purpose"))
+        result=org_peer_services.exchange(db,now,row,data,state,signed=signed,deployment=deployment)
+        if action=="request":
+            summary=f"Service #{result['grant_id']} · {result['method']} · request #{result['id']}"
+            _record(db,scope,"services",signed,purpose,summary,result,result["id"],operation=data["operation"])
+        return result
+    if action in ("worklog","task-link"):
+        from . import org_worklog
+        view=org_worklog.View(db,now,actor,scope=scope)
+        params={k:v for k,v in data.items() if k!="action"}
+        return view.change(params) if action=="task-link" else view.read(params)
+    if action=="conversations":
+        from . import org_peer_dialogue
+        return org_peer_dialogue.read(db,actor,now,data)
+    if not _reviewer(db,now,actor):
+        raise store.Conflict(_CHANGED)
+    if action=="supervise" or action=="notice" and "grant" in data:
+        from . import org_peer_review
+        return org_peer_review.exchange(db,scope,data,applicant=row["id"],deployment=deployment)
+    if action=="notice" and set(data)=={"action"}:
+        from . import org_peer_review
+        return org_peer_review.notice(db,actor,now,deployment=deployment)
+    if action=="overview" and set(data)<={"action","before"}:
+        return overview(db,actor,now,before=data.get("before",0))
+    if action=="inspect" and set(data)=={"action","id"}:
+        return inspect(db,now,actor,data["id"])
+    if action=="restrict" and set(data)=={"action","id","operation","reason"}:
+        return restrict(db,actor,now,data["id"],data["operation"],data["reason"])
+    raise ValueError("Select a shared resource or review an exact receipt.")

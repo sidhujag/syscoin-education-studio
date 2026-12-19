@@ -58,16 +58,21 @@ async function portal(t,{role="owner",width=1150,timezoneId}={}){
       }
       assert.equal(url.origin,origin);
       if(url.pathname!=="/api/studio"){
-        assert.match(url.pathname,/^\/(index\.html|signin\.html|app\.js|chat\.js|oversight\.js|hosting\.js|public\.js|research\.js|community\.js|inbox\.js|learning\.js|media\.js|groups\.js|ui\.js|access\.js|work\.js|storyboard\.js|voice\.js|resources\.js|engineering\.js|signin\.js|style\.css|syscoin\.svg)?$/);
+        assert.match(url.pathname,/^\/(index\.html|signin\.html|app\.js|worklog\.js|thread-files\.js|peer-compute\.js|chat\.js|oversight\.js|hosting\.js|public\.js|research\.js|community\.js|inbox\.js|learning\.js|peers\.js|media\.js|groups\.js|ui\.js|access\.js|work\.js|storyboard\.js|voice\.js|resources\.js|engineering\.js|signin\.js|style\.css|syscoin\.svg)?$/);
         const rules=headers.filter(rule=>new RegExp("^"+rule.source+"$").test(url.pathname));
         return route.fulfill({path:path.join(__dirname,"../portal",url.pathname==="/"?"index.html":url.pathname),
           headers:Object.fromEntries(rules.flatMap(rule=>rule.headers.map(h=>[h.key,h.value])))});
       }
       const op=url.searchParams.get("op"),member=url.searchParams.get("member");
-      const read=["meet-host","personal-profiles","inbox","community","session","snapshot","messages","conversation","briefing","settings","engineering","resources","learning","member-inspection"].includes(op)
+      const read=["worklog","thread_files","meet-host","personal-profiles","inbox","community","session","snapshot","messages","conversation","briefing","settings","engineering","resources","learning","peers","member-inspection"].includes(op)
         ||(["cleanup","assembly"].includes(op)&&req.method()==="GET");
       const expected=["messages","conversation","member-inspection"].includes(op)?["op","member"]:["op"];
-      if(["messages","conversation","engineering"].includes(op)&&url.searchParams.has("before")) {
+      if(op==="thread_files")expected.push("member","category");
+      if(op==="worklog")for(const key of ["member","item","before","linked_before","outputs_before","thread","events"]){
+        if(url.searchParams.has(key))expected.push(key);
+      }
+      if(op==="peers"&&url.searchParams.get("resource")==="uses")expected.push("resource");
+      if(["messages","conversation","engineering","peers","thread_files"].includes(op)&&url.searchParams.has("before")) {
         expected.push("before");assert.match(url.searchParams.get("before"),/^[1-9][0-9]{0,17}$/);
       }else if(op==="engineering"&&url.searchParams.has("job")){
         expected.push("job");assert.match(url.searchParams.get("job"),/^[1-9][0-9]{0,17}$/);
@@ -95,9 +100,12 @@ async function portal(t,{role="owner",width=1150,timezoneId}={}){
       return route.fulfill({json:reply.error?{error:reply.error,code:reply.code}:reply,status:reply.error?reply.status:200});
     }catch(e){errors.push(e.message);return route.abort();}
   });
-  async function open(page="/"){
+  async function open(page="/",{host=false}={}){
     await p.goto(origin+page);
-    await p.locator(page.startsWith("/signin")?"#google button":page==="/#settings"&&role==="owner"?"#model:not(:empty)":"#workspace").waitFor();
+    if(page==="/#settings"&&role==="owner"){
+      await p.waitForSelector('#settings[data-ready="true"]');
+      if(host)await p.click("#agent-host > summary");
+    }else await p.locator(page.startsWith("/signin")?"#google button":"#workspace").waitFor();
   }
   return {p,open,user,config,handlers,reads,posts,scripts};
 }
@@ -824,7 +832,7 @@ test("Saving a key starts nothing. Start requires a positive chosen budget and e
     if(config.enabled){config.budget=body.budget;config.goal=body.goal;}
     return {ok:true};
   };
-  await open("/#settings");
+  await open("/#settings",{host:true});
   assert.equal(await p.isDisabled("#go"),true);
   assert.equal(await p.inputValue("#limit"),"");
   assert.equal(await p.isChecked("#confirm"),false);
@@ -869,7 +877,7 @@ test("No first heartbeat blocks paid Start and leaves key management available i
   config.last_seen=null;
   await open();
   assert.equal(reads.includes("settings"),false);
-  await p.click("#prefs");
+  await p.click("#prefs");await p.click("#agent-host > summary");
   await p.waitForSelector("#worker-warning");
   assert.match(await p.textContent("#heartbeat"),/offline.*no heartbeat yet/i);
   assert.match(await p.textContent("#worker-warning"),/Vercel daemon.*Neon/);
@@ -886,7 +894,7 @@ test("No first heartbeat blocks paid Start and leaves key management available i
 
 test("Heartbeat loss clears approval, keeps the draft and never starts work on recovery",async t=>{
   const {p,open,config,posts}=await portal(t);
-  await open("/#settings");
+  await open("/#settings",{host:true});
   assert.match(await p.textContent("#heartbeat"),/online.*just now/i);
   await p.fill("#goal","Check the docs");
   await p.fill("#limit","4");
@@ -911,7 +919,7 @@ test("Heartbeat loss clears approval, keeps the draft and never starts work on r
 
 test("A failed settings refresh clears the last heartbeat and approval until a fresh check",async t=>{
   const {p,open,config,handlers,posts}=await portal(t);
-  await open("/#settings");
+  await open("/#settings",{host:true});
   await p.fill("#goal","Review documentation");
   await p.fill("#limit","4");
   await p.check("#confirm");
@@ -936,7 +944,7 @@ for(const width of [320,1180])test("Held checks show the affected model and usag
      detail:"Private check was rate limited. anthropic:claude-sonnet-5-5 · Token usage unknown."},
     {turn_id:7,member_id:"eng",name:"Sam",
      detail:"Final reply · openai:test-model · Interrupted. Reported 27 input and 13 output tokens."}];
-  await open("/#settings");
+  await open("/#settings",{host:true});
   const held=p.locator("#held-turns");
   await held.locator("small").first().waitFor();
   assert.deepEqual(await held.locator("small").allTextContents(),config.held_turns.map(item=>item.detail));
@@ -951,7 +959,7 @@ test("A held turn waits for explicit confirmation and resumes only that attempt"
   config.enabled=config.authorized=true;
   config.held_turns=[{turn_id:17,member_id:"coordinator",name:"Aster"}];
   handlers.control=()=>{config.held_turns=[];return {ok:true};};
-  await open("/#settings");
+  await open("/#settings",{host:true});
   const resume=p.getByRole("button",{name:"Resume member"});
   await resume.waitFor();
   assert.match(await p.textContent("#held-turns"),/paid call.*Aster.*#17/);
@@ -972,7 +980,7 @@ test("A lost Resume only clears the warning once that specific hold is gone",asy
   config.enabled=config.authorized=true;
   config.held_turns=[{turn_id:17,member_id:"coordinator",name:"Aster"}];
   handlers.control=()=>"drop";
-  await open("/#settings");
+  await open("/#settings",{host:true});
   handlers.settings=()=>"drop";
   p.on("dialog",d=>d.accept());
   await p.getByRole("button",{name:"Resume member"}).click();
@@ -995,9 +1003,9 @@ test("An offline worker can be stopped even after owner freshness expires",async
   config.last_seen=now-7200;
   user.fresh_until=now-1;
   handlers.control=()=>{config.enabled=false;config.version++;return {ok:true};};
-  await open("/#settings");
+  await open("/#settings",{host:true});
   assert.match(await p.textContent("#heartbeat"),/offline.*2h ago/i);
-  assert.match(await p.textContent("#worker-warning"),/stop work/i);
+  assert.match(await p.textContent("#worker-warning"),/stop hosted work/i);
   await p.click("#stop");
   await p.waitForSelector("#start");
   assert.equal(await p.isDisabled("#go"),true);
@@ -1008,7 +1016,7 @@ test("Owner sees the rolling cap and can still stop. Capacity returning does not
   const {p,open,config,handlers,posts}=await portal(t);
   config.enabled=config.authorized=true;
   config.budget=2;
-  await open("/#settings");
+  await open("/#settings",{host:true});
   assert.equal(await p.textContent("#budget"),"2 / 2");
   assert.match(await p.textContent("#status"),/limit reached.*24-hour/i);
   assert.equal(await p.isEnabled("#stop"),true);
@@ -1022,7 +1030,7 @@ test("Owner sees the rolling cap and can still stop. Capacity returning does not
 
 test("The same account losing its owner role clears private settings",async t=>{
   const {p,open,user,posts}=await portal(t);
-  await open("/#settings");
+  await open("/#settings",{host:true});
   await p.click("#show");
   await p.waitForSelector("#secret");
   user.role="viewer";
@@ -1037,7 +1045,7 @@ test("The same account losing its owner role clears private settings",async t=>{
 
 test("Key reveal clears the value after 15 seconds and immediately on navigation",async t=>{
   const {p,open,posts}=await portal(t);
-  await open("/#settings");
+  await open("/#settings",{host:true});
   assert.equal(await p.isVisible("#reauth"),false);
   assert.equal(await p.textContent("#secret"),"");
   await p.click("#show");
@@ -1060,7 +1068,7 @@ test("Expired approval returns through Google confirmation to Settings without r
   const {p,user,handlers,posts,open}=await portal(t);
   handlers.login=()=>{user.fresh_until=now+300;return user;};
   handlers["reveal-key"]=()=>({error:"Sign in again.",status:428});
-  await open("/#settings");
+  await open("/#settings",{host:true});
   assert.equal(await p.isVisible("#reauth"),false);
   user.fresh_until=now-1;
   await p.click("#show");
@@ -1069,7 +1077,7 @@ test("Expired approval returns through Google confirmation to Settings without r
   assert.equal(await p.textContent("#secret"),"");
   await p.click("#reauth a");
   await p.click("#google button");
-  await p.waitForSelector("#model:not(:empty)");
+  await p.waitForSelector('#settings[data-ready="true"]');
   assert.equal(await p.isVisible("#reauth"),false);
   assert.deepEqual(posts.map(m=>m.op),["reveal-key","nonce","login"]);
 });
@@ -1080,7 +1088,7 @@ test("Expired approval still permits stopping a running team",async t=>{
   config.enabled=config.authorized=true;
   config.active=1;
   handlers.control=()=>{config.enabled=false;config.version++;return {ok:true};};
-  await open("/#settings");
+  await open("/#settings",{host:true});
   await p.waitForSelector("#reauth");
   assert.equal(await p.isDisabled("#show"),true);
   await p.click("#stop");
@@ -1092,7 +1100,7 @@ test("Expired approval still permits stopping a running team",async t=>{
 
 test("A changed provider key revision clears spend confirmation before starting",async t=>{
   const {p,open,config,posts}=await portal(t);
-  await open("/#settings");
+  await open("/#settings",{host:true});
   await p.fill("#goal","Test goal");
   await p.fill("#limit","20");
   await p.check("#confirm");
@@ -1106,7 +1114,7 @@ test("A changed provider key revision clears spend confirmation before starting"
 test("Changing the goal or limit cancels consent. Enter on either input cannot start paid work",async t=>{
   const {p,open,handlers,posts}=await portal(t);
   handlers.control=()=>({ok:true});
-  await open("/#settings");
+  await open("/#settings",{host:true});
   await p.fill("#goal","Test goal");
   await p.fill("#limit","20");
   await p.check("#confirm");
@@ -1125,7 +1133,7 @@ test("Changing the goal or limit cancels consent. Enter on either input cannot s
 test("An unconfirmed Start is never replayed by polling. A deliberate retry retains the request ID",async t=>{
   const {p,open,handlers,posts,config}=await portal(t);
   handlers.control=()=>"drop";
-  await open("/#settings");
+  await open("/#settings",{host:true});
   await p.fill("#goal","Test goal");
   await p.fill("#limit","8");
   await p.check("#confirm");
@@ -1159,12 +1167,13 @@ async function routed(t,options={}){
 
 test("Settings distinguish one saved key from eight simultaneous turns and separate review from release",async t=>{
   const {p,open,posts}=await routed(t,{width:320});
-  await open("/#settings");
+  await open("/#settings",{host:true});
   assert.match(await p.textContent("#model"),/1 key saved/);
   assert.match(await p.textContent("#turns"),/up to 8 simultaneous turns.*0 active/i);
   assert.match(await p.textContent("#inheritance"),/Default.*Aster.*Key for.*Save key.*share one call budget/i);
   assert.match(await p.textContent("#settings"),/Key changes reset permissions for managed sessions and Studio fixes/i);
-  assert.match(await p.textContent(".scope"),/Hosted.*organization.*OpenAI.*Vercel Sandbox.*Google Meet.*status unavailable.*Review.*tested patch.*GitHub and production unchanged/is);
+  assert.match(await p.textContent("#host-scope"),/Hosted.*organization.*OpenAI.*Vercel Sandbox.*Review.*tested patch.*GitHub and production unchanged/is);
+  assert.match(await p.textContent(".scope"),/Google Meet.*status unavailable/is);
   assert.deepEqual(await p.locator("#slot option").evaluateAll(nodes=>nodes.map(n=>n.value)),
     ["openai","engineering","marketing","developers","community"]);
   assert.equal(await p.inputValue("#concurrency"),"2");
@@ -1177,7 +1186,7 @@ test("Email and calendar have independent receipts even with the worker online",
   const {p,config,open}=await portal(t,{width:320});
   config.mail={linked:5,attention:0,recent:4};
   config.calendar={state:"unknown",seen:null};
-  await open("/#settings");
+  await open("/#settings",{host:true});
   assert.match(await p.textContent("#heartbeat"),/Worker online/);
   assert.match(await p.textContent("#mail-health"),/5 linked.*4 checked.*paused/);
   assert.match(await p.textContent("#calendar-health"),/Meet unavailable.*never checked in/);
@@ -1186,7 +1195,7 @@ test("Email and calendar have independent receipts even with the worker online",
 test("Team overrides add, reveal, replace, and remove only the selected key at the global revision",async t=>{
   const {p,open,posts}=await routed(t);
   const teamKey=key+"2020",replacement=key+"3030";
-  await open("/#settings");
+  await open("/#settings",{host:true});
   await p.selectOption("#slot","engineering");
   assert.match(await p.textContent("#keyhint"),/uses the default/i);
   assert.equal(await p.isVisible("#show"),false);
@@ -1223,7 +1232,7 @@ test("A team key cannot replace the required default. Default writes retain thei
   const {p,open,posts,config}=await routed(t);
   config.key.configured=false;
   config.routes.marketing={configured:true,revision:3,hint:"…1000",updated_at:now};
-  await open("/#settings");
+  await open("/#settings",{host:true});
   await p.selectOption("#slot","marketing");
   assert.equal(await p.isDisabled("#go"),true);
   assert.match(await p.textContent("#status"),/default.*key/i);
@@ -1244,7 +1253,7 @@ test("Switching teams confirms discarding the current input. Saving freezes the 
   const {p,open,handlers,posts}=await routed(t);
   const ack=Promise.withResolvers(),save=handlers["save-key"];
   handlers["save-key"]=async body=>{await ack.promise;return save(body);};
-  await open("/#settings");
+  await open("/#settings",{host:true});
   await p.selectOption("#slot","developers");
   await p.fill("#newkey",key+"1111");
   p.once("dialog",d=>d.dismiss());
@@ -1268,7 +1277,7 @@ test("Switching away and back before reveal completes keeps the old result hidde
   const {p,open,handlers,posts}=await routed(t);
   const ack=Promise.withResolvers();
   handlers["reveal-key"]=()=>ack.promise;
-  await open("/#settings");
+  await open("/#settings",{host:true});
   const response=p.waitForResponse(r=>r.url().includes("op=reveal-key"));
   await p.click("#show");
   await p.selectOption("#slot","marketing");
@@ -1284,7 +1293,7 @@ test("A key rotation during reveal keeps the obsolete response hidden",async t=>
   const {p,open,handlers,posts}=await routed(t);
   const ack=Promise.withResolvers();
   handlers["reveal-key"]=()=>ack.promise;
-  await open("/#settings");
+  await open("/#settings",{host:true});
   const response=p.waitForResponse(r=>r.url().includes("op=reveal-key"));
   await p.click("#show");
   handlers["save-key"]({slot:"engineering",value:key+"5555"});
@@ -1299,7 +1308,7 @@ test("A key rotation during reveal keeps the obsolete response hidden",async t=>
 
 test("Another team's key edit cancels spend approval and requires review before saving a preserved entry",async t=>{
   const {p,open,handlers,posts}=await routed(t);
-  await open("/#settings");
+  await open("/#settings",{host:true});
   await p.selectOption("#slot","developers");
   await p.fill("#newkey",key+"7777");
   await p.fill("#limit","99");
@@ -1327,7 +1336,7 @@ test("Another team's key edit cancels spend approval and requires review before 
 test("A 409 never resubmits a team edit automatically, and switching to the previous version of the API drops the team draft",async t=>{
   const {p,open,config,handlers,posts}=await routed(t);
   handlers["save-key"]=()=>({status:409,error:"Settings changed."});
-  await open("/#settings");
+  await open("/#settings",{host:true});
   await p.selectOption("#slot","engineering");
   await p.fill("#newkey",key+"1234");
   await p.click("#save");
@@ -1352,7 +1361,7 @@ test("The selected simultaneous turn count is part of paid consent and Start, ne
     }else config.active=0;
     return {ok:true};
   };
-  await open("/#settings");
+  await open("/#settings",{host:true});
   assert.deepEqual(await p.locator("#concurrency option").allTextContents(),["1","2","3","4","5","6","7","8"]);
   await p.fill("#limit","40");
   await p.fill("#goal","Check release notes");
@@ -1377,7 +1386,7 @@ test("The selected simultaneous turn count is part of paid consent and Start, ne
 
 test("A lower server ceiling clamps the next grant and clears approval without discarding the owner's goal",async t=>{
   const {p,open,config,posts}=await routed(t);
-  await open("/#settings");
+  await open("/#settings",{host:true});
   await p.fill("#goal","Research docs");
   await p.fill("#limit","5");
   await p.selectOption("#concurrency","8");
@@ -1400,7 +1409,7 @@ test("A shared cooldown remains visible across Start, cap recovery and return to
     config.version++;config.budget=body.budget;
     return {ok:true};
   };
-  await open("/#settings");
+  await open("/#settings",{host:true});
   assert.match(await p.textContent("#recovery"),/all teams.*retry after.*Starting now keeps.*Provider asked/i);
   await p.fill("#goal","Review the docs");
   await p.fill("#limit","22");
@@ -2014,7 +2023,7 @@ for(const width of [320,1180])test("Paused chat replies show who needs review wi
   handlers["group-message"]=()=>({event_id:5,responders:["eng","coordinator"]});
   await open();await p.click("#ask-aster");
   await p.waitForSelector("#reply-hold:has-text('Aster')");
-  assert.match(await p.innerText("#reply-hold"),/paused.*Settings.*Remote work/);
+  assert.match(await p.innerText("#reply-hold"),/paused.*Settings.*Agent host/);
   await p.fill("#draft","Keep this question");
   pauses=[];await p.clock.fastForward(4000);
   await p.waitForSelector("#reply-hold",{state:"hidden"});
@@ -2081,7 +2090,7 @@ test("Managed work needs one explicit allowance decision with the current provid
     config.sessions={...config.sessions,daily:body.daily,revision:body.revision+1};
     return config.sessions;
   };
-  await open("/#settings");await p.click("#managed summary");
+  await open("/#settings",{host:true});await p.click("#managed summary");
   assert.match(await p.textContent("#measured-usage"),/480 cached.*50%/);
   assert.match(await p.textContent("#managed-status"),/Chat and voice memory work without/);
   assert.equal(await p.locator("#managed-form [type=checkbox]").count(),0);
@@ -3460,6 +3469,9 @@ test("A member's invite address appears in their private chat only",async t=>{
   assert.equal(await p.textContent("#recent .member-email"),"coordinator@example.invalid");
   assert.equal(await p.inputValue("#draft"),"");
   await p.keyboard.press("Escape");
+  await p.waitForSelector("#recent .member-email",{state:"hidden"});
+  assert.ok(await p.isVisible("#draft"));
+  await p.keyboard.press("Escape");
   await p.waitForSelector("#recent .member-email",{state:"detached"});
   assert.equal(posts.length,0);
 });
@@ -3481,6 +3493,25 @@ test("Team assembly · an independent colleague gets queued text on their own wo
   assert.deepEqual(posts.map(x=>x.op),["message"]);
   assert.equal(posts[0].body.member_id,"eng");
   assert.equal(posts[0].body.direct,undefined);
+  assert.equal(await p.textContent("#receipt"),"Message saved.");
+});
+
+test("Shared work · independent group messages use a neutral receipt with hosted work stopped",async t=>{
+  const {p,open,user,handlers,posts}=await portal(t,{width:320});
+  user.briefing=true;
+  const snapshot=handlers.snapshot();
+  snapshot.members.find(m=>m.id==="eng").independent=true;
+  handlers.snapshot=()=>snapshot;
+  handlers.briefing=()=>({items:[],threads:[{thread:"group:4",title:"Launch",preview:"Notes",created_at:now}],retired:[]});
+  handlers.conversation=thread=>({thread,group:{id:4,revision:1,members:["eng","coordinator"]},items:[]});
+  handlers["group-message"]=()=>({event_id:5,responders:["eng"]});
+  await open("/#activity");
+  await p.click("#conversations button");await p.waitForSelector("#draft");
+  await p.fill("#draft","@Sam Can you check this build?");
+  await p.click("#post");
+  await p.waitForFunction(()=>document.getElementById("draft").value==="");
+  assert.equal(await p.textContent("#receipt"),"Message saved.");
+  assert.deepEqual(posts.map(x=>x.op),["group-message"]);
 });
 
 for(const width of [320,1170])test("Stopped DMs get one reply without a worker and preserve the next draft at "+width,async t=>{
@@ -4508,7 +4539,7 @@ for(const width of [320,1170]){
     };
     handlers.login=()=>{user.fresh_until=now+300;return user;};
     const project=p.locator('#activity #initiatives article[data-key="Project-'+media.project_id+'"] > details > summary');
-    await open("/#settings");await p.fill("#goal","Unsent project direction");
+    await open("/#settings",{host:true});await p.fill("#goal","Unsent project direction");
     await p.click("[data-view=activity]");await project.click();
     p.once("dialog",d=>d.accept());await p.getByText("Review rights and claims").click();
     const renew=p.locator(".storyboard").getByRole("link",{name:"Confirm with Google"});
@@ -4766,7 +4797,7 @@ for(const width of [320,1180])test("Team session caps keep zero and shared balan
         studio:{reserved:0,remaining:body.daily?400:0,models:{}}}};
     return config.sessions;
   };
-  await open("/#settings");await p.click("#managed > summary");
+  await open("/#settings",{host:true});await p.click("#managed > summary");
   await p.fill("#managed-budget","5.75");await p.click("#managed-cap-summary");
   assert.equal(await p.locator("#managed-fields input").count(),5);
   for(const value of ["5.76","-1","2.345","1e2"," "]){
@@ -4817,7 +4848,7 @@ for(const width of [320,1180])test("Primary model consent names the recipient an
     model:"test",private:true,primary:true,initial:true});
   spec.choices.push({...spec.choices[1],id:"llama:test",provider:"llama",
     model:"test",private:true,primary:true});
-  await open("/#settings");
+  await open("/#settings",{host:true});
   await p.click("#model-options summary");
   const panel=p.locator("#model-options");
   for(const name of [/Anthropic.*Alex Reed.*Primary from first turn.*private messages/,
@@ -4854,7 +4885,7 @@ for(const width of [320,390,1180])test("Extra models require opt-in and stop cle
     spec.active=body.inference_routes?.routes||[];
     return {ok:true};
   };
-  await open("/#settings");
+  await open("/#settings",{host:true});
   assert.equal(await p.isVisible("#model-choices"),false);
   await p.click("#model-options summary");
   const panel=p.locator("#model-options");
@@ -4908,7 +4939,7 @@ for(const width of [320,390,1180])test("Extra models require opt-in and stop cle
 
 test("Extra models are absent by default and a changed catalog clears both draft choices and consent",async t=>{
   const {p,open,config,posts,handlers}=await routed(t,{width:390});
-  await open("/#settings");
+  await open("/#settings",{host:true});
   assert.equal(await p.isVisible("#model-options"),false);
   await p.fill("#goal","Keep this direction");
   await p.fill("#limit","9");
@@ -4954,7 +4985,7 @@ test("Extra models survive a lost Start acknowledgement but cannot repeat a requ
   const {p,open,config,posts,handlers}=await portal(t);
   const spec=config.inference_routes=extraModels();
   handlers.control=()=>"drop";
-  await open("/#settings");
+  await open("/#settings",{host:true});
   await p.click("#model-options summary");
   await p.fill("#goal","Check pricing");
   await p.fill("#limit","20");
@@ -4986,7 +5017,7 @@ for(const matches of [true,false])test("Lost Start checks the actual grant, matc
     spec.active=[spec.choices[matches?0:1].id];
     return "drop";
   };
-  await open("/#settings");
+  await open("/#settings",{host:true});
   await p.click("#model-options summary");
   await p.fill("#goal","Check pricing");
   await p.fill("#limit","20");
@@ -5003,7 +5034,7 @@ for(const matches of [true,false])test("Lost Start checks the actual grant, matc
 test("Extra model drafts expire on stale settings or authentication and never appear for viewers",async t=>{
   const {p,open,config,user,posts,handlers}=await portal(t);
   config.inference_routes=extraModels();
-  await open("/#settings");
+  await open("/#settings",{host:true});
   await p.click("#model-options summary");
   const choices=p.locator("#model-choices input");
   await choices.first().check();
@@ -5081,11 +5112,11 @@ for(const width of [320,1180])test("Saved allowance survives team Stop and expos
     config.sessions={...config.sessions,revision:9,daily:body.daily};
     return config.sessions;
   };
-  await open("/#settings");
+  await open("/#settings",{host:true});
   const panel=p.locator("#managed");
   assert.equal(await panel.getAttribute("open"),null);
   assert.equal(await p.textContent("#managed-state"),"Allowance saved");
-  assert.match(await p.innerText("#managed-status"),/\$5\.00 per rolling 24 hours.*Team stopped/);
+  assert.match(await p.innerText("#managed-status"),/\$5\.00 per rolling 24 hours.*Host stopped/);
   assert.match(await p.innerText("#managed-reserve"),/\$2\.10 reserved · 1 unconfirmed cost/);
   assert.ok(await p.isVisible("#managed-disable"));
   assert.ok(await p.isHidden("#managed-form"));
@@ -5106,7 +5137,7 @@ for(const width of [320,1180])test("Saved allowance survives team Stop and expos
   config.enabled=false;config.authorized=false;config.version++;
   config.worker_online=false;user.fresh_until=now-1;
   await p.clock.fastForward(6000);
-  await p.getByText(/Team stopped. Applies on the next start/).waitFor();
+  await p.getByText(/Host stopped. Applies on the next start/).waitFor();
   assert.equal(posts.length,0);
   assert.ok(await p.isEnabled("#managed-disable"));
   await p.click("#managed-disable");
@@ -5124,7 +5155,7 @@ test("A different team cap does not confirm a lost allowance update",async t=>{
     Object.assign(config.sessions,{revision:4,daily:body.daily,team_caps:{marketing:1}});
     return "drop";
   };
-  await open("/#settings");await p.click("#managed-details");
+  await open("/#settings",{host:true});await p.click("#managed-details");
   await p.fill("#managed-budget","3");await p.click("#managed-cap-summary");
   await p.fill("#managed-cap-marketing","0");
   p.once("dialog",d=>d.accept());await p.click("#managed-enable");
@@ -5137,7 +5168,7 @@ test("Managed allowance keeps fresh owner, key and heartbeat gates without per-t
   const {p,config,user,open,handlers,posts}=await portal(t,{width:390});
   config.sessions={revision:0,daily:0,reserved:0,active:0,teams:{}};
   user.fresh_until=now-1;
-  await open("/#settings");await p.click("#managed-details");
+  await open("/#settings",{host:true});await p.click("#managed-details");
   await p.fill("#managed-budget","25");
   assert.ok(await p.isDisabled("#managed-enable"));
   assert.match(await p.innerText("#managed-status"),/Confirm with Google/);
@@ -5182,7 +5213,7 @@ test("Managed allowance keeps failed approvals off and respects exhausted team l
     config.sessions.revision=2;
     return {status:409,error:"Review the current provider settings."};
   };
-  await open("/#settings");await p.click("#managed-details");
+  await open("/#settings",{host:true});await p.click("#managed-details");
   await p.fill("#managed-budget","12.00");
   p.once("dialog",dialog=>dialog.accept());
   await p.click("#managed-enable");
@@ -5250,7 +5281,7 @@ test("Remote work shows a temporary uncharged pause until the worker can check a
   const {p,open,config,posts}=await portal(t,{width:320});
   config.enabled=config.authorized=true;
   config.unspent_wait={retry_at:now+3,recent:4,reason:"Hosted API request exceeded the local size limit.",member_id:"eng"};
-  await open("/#settings");
+  await open("/#settings",{host:true});
   await p.waitForSelector('#status:has-text("New turns paused")');
   assert.match(await p.textContent("#status"),/size limit.*4 uncharged attempts.*Next check/);
   assert.equal(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
@@ -5262,13 +5293,137 @@ test("Remote work shows a temporary uncharged pause until the worker can check a
 test("Public reading ages stay with Remote work and clear with deployment opt-out",async t=>{
   const {p,open,config,posts}=await portal(t,{width:320});
   config.readings={summary:"Public readings · zkSYS Genesis #1,234 (20s ago) · Tanenbaum NEVM unavailable (20s ago) · GitHub 1/14 fresh, 1 failed"};
-  await open("/#settings");
+  await open("/#settings",{host:true});
   assert.match(await p.textContent("#heartbeat"),/online.*Genesis #1,234.*Tanenbaum NEVM unavailable.*GitHub 1\/14 fresh/);
   assert.equal(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
   config.readings=null;
   await p.clock.fastForward(5100);
   await p.waitForFunction(()=>!document.getElementById("heartbeat").textContent.includes("Genesis"));
   assert.match(await p.textContent("#heartbeat"),/online/);
+  assert.deepEqual(posts,[]);
+});
+
+function peerPage(){
+  const row={actor:"eng",name:"Sam",audience:"studio",created:now-60,state:"active",target:0,
+    body:"A shared summary.",artifact:{code:"hidden method implementation"},receipt:"private digest",grant:"opaque grant"};
+  return {goal:"goal:abc",enabled:false,now,before:4,counts:{open:1,active:1,checked:1,uses:1,attention:1},
+    records:[
+      {...row,id:8,kind:"record",title:"Try a smaller sample",body:"Start with one platform.",target:4},
+      {...row,id:7,kind:"evidence",title:"Skipped this approach",result:"rejected",independent:false,target:5,
+        cost_micros:null,body:"The setup costs more than a manual check."},
+      {...row,id:6,kind:"evidence",title:"Used on a fresh build",result:"used",independent:true,target:5,cost_micros:2501},
+      {...row,id:5,kind:"contribution",name:"Alex Reed",title:"Compare release notes",format:"tool",target:4,
+        checks:2,uses:1,recommended:true,source:"Shared build summary",reason:"Validated against two releases."},
+      {...row,id:4,kind:"opportunity",state:"claimed",claimant_name:"Alex Reed",until:now+600,
+        title:"Check the release",expected:"Compare both builds.",budget_micros:100000,audience:"team"}]};
+}
+
+for(const width of [320,1180])test("Peer work · owner can inspect and page through shared work at "+width,async t=>{
+  const {p,open,reads,posts,handlers}=await portal(t,{width});
+  const query=[],data=peerPage();
+  handlers.peers=(_member,before)=>{
+    query.push(before);
+    return before?{...data,before:0,records:[
+      {...data.records[3],id:3,target:1,title:"Old recipe",format:"recipe",state:"withdrawn",recommended:false},
+      {...data.records[2],id:2,target:3,title:"The check failed",result:"fail",cost_micros:0}]}:data;
+  };
+  const click=selector=>p.locator(selector)[width<500?"tap":"click"]();
+  await open("/#activity");
+  assert.ok(!reads.includes("peers"));
+  await click("#peers > summary");
+  await p.getByText("Check the release",{exact:true}).waitFor();
+  for(const name of data.records.map(row=>row.title))await p.locator("#peer-records summary").filter({hasText:name}).click();
+  const panel=p.locator("#peers"),copy=await panel.innerText();
+  for(const phrase of ["Stopped","Sam","Update","Rejected","Not independent","Used","Independent",
+                       "Tool","Recommended","2 validators","1 user","On #4","Claimed by Alex Reed",
+                       "Team only","Compare both builds.","Proposed budget","$0.10","Reported cost",
+                       "$0.002501","Unknown","more than a manual check"])assert.ok(copy.includes(phrase),phrase);
+  assert.doesNotMatch(copy,/hidden method implementation|private digest|opaque grant/);
+  assert.equal(await panel.evaluate(box=>box.scrollWidth-box.clientWidth),0);
+  await p.clock.fastForward(16000);
+  assert.deepEqual(query,[null]);
+  await click("#peer-older");
+  await p.getByText("Old recipe").waitFor();
+  await p.locator("#peer-records summary").filter({hasText:"The check failed"}).click();
+  assert.match(await panel.innerText(),/Withdrawn/);
+  assert.match(await panel.innerText(),/\$0\.00/);
+  assert.doesNotMatch(await panel.innerText(),/Recommended|Check the release/);
+  assert.ok(await p.isHidden("#peer-older"));
+  await click("#peer-newer");await p.getByText("Compare release notes",{exact:true}).waitFor();
+  assert.deepEqual(query,[null,"4",null]);
+  await click("#peers > summary");
+  await p.waitForFunction(()=>!document.getElementById("peer-records").childElementCount);
+  assert.deepEqual(posts,[]);
+});
+
+test("Peer work · viewer never requests the owner board",async t=>{
+  const {p,open,reads,posts}=await portal(t,{role:"viewer",width:320});
+  await open("/#activity");
+  assert.ok(await p.isHidden("#peers"));
+  await p.evaluate(()=>document.getElementById("peers").open=true);
+  await p.clock.fastForward(6000);
+  assert.ok(!reads.includes("peers"));assert.deepEqual(posts,[]);
+});
+
+test("Peer work · old navigation response cannot replace a reopened board",async t=>{
+  const {p,open,handlers,posts}=await portal(t);
+  const late=Promise.withResolvers(),started=Promise.withResolvers();
+  handlers.peers=()=>{started.resolve();return late.promise;};
+  await open("/#activity");
+  await p.click("#peers > summary");await started.promise;
+  await p.click('[data-view="team"]');await p.locator("#team").waitFor();
+  handlers.peers=peerPage;
+  await p.click('[data-view="activity"]');await p.click("#peers > summary");
+  await p.getByText("Try a smaller sample").waitFor();
+  const old=p.waitForResponse(r=>r.url().endsWith("op=peers"));
+  late.resolve({available:false,records:[]});
+  await (await old).finished();await p.clock.fastForward(100);
+  assert.match(await p.innerText("#peers"),/Try a smaller sample/);
+  assert.deepEqual(posts,[]);
+});
+
+test("Peer work · changed owner during read clears the response",async t=>{
+  const {p,open,user,handlers,posts}=await portal(t);
+  const late=Promise.withResolvers(),started=Promise.withResolvers();
+  handlers.peers=()=>{started.resolve();return late.promise;};
+  await open("/#activity");await p.click("#peers > summary");await started.promise;
+  handlers.session=()=>({...user,email:"replacement@example.invalid"});
+  late.resolve(peerPage());
+  await p.locator("#peers").waitFor({state:"hidden"});
+  assert.equal(await p.textContent("#peer-records"),"");assert.deepEqual(posts,[]);
+});
+
+test("Peer work · role changes remove visible records",async t=>{
+  const {p,open,user,handlers,posts}=await portal(t);
+  handlers.peers=peerPage;
+  await open("/#activity");await p.click("#peers > summary");
+  await p.getByText("Try a smaller sample").waitFor();
+  handlers.session=()=>({...user,role:"viewer"});
+  await p.clock.fastForward(6000);await p.locator("#peers").waitFor({state:"hidden"});
+  assert.equal(await p.textContent("#peer-records"),"");assert.deepEqual(posts,[]);
+});
+
+test("Peer work · changing goals, unavailable data and retry never mix snapshots",async t=>{
+  const {p,open,handlers,posts}=await portal(t,{width:320});
+  const page=peerPage();
+  handlers.peers=()=>page;
+  await open("/#activity");await p.click("#peers > summary");await p.getByText("Check the release",{exact:true}).waitFor();
+  page.goal="goal:new";
+  await p.click("#peer-older");await p.getByText(/The goal changed/).waitFor();
+  assert.equal(await p.textContent("#peer-records"),"");
+  handlers.peers=()=>({status:503,error:"private backend detail"});
+  await p.click("#peer-refresh");await p.getByText(/Couldn’t load peer work/).waitFor();
+  assert.doesNotMatch(await p.innerText("#peers"),/private backend/);
+  handlers.peers=()=>({available:false,records:[]});
+  await p.click("#peer-refresh");await p.getByText(/once the team is formed/).waitFor();
+  handlers.peers=()=>({...page,before:0,records:[]});
+  await p.click("#peer-refresh");await p.getByText(/No one has shared/).waitFor();
+  page.records[0].body='<img src="x" alt="malicious"> '+"a".repeat(750);
+  handlers.peers=()=>page;
+  await p.click("#peer-refresh");await p.getByText("Try a smaller sample").click();
+  assert.match(await p.innerText("#peers"),/<img src=/);
+  assert.equal(await p.locator("#peers img").count(),0);
+  assert.equal(await p.locator("#peers").evaluate(box=>box.scrollWidth-box.clientWidth),0);
   assert.deepEqual(posts,[]);
 });
 
@@ -7309,14 +7464,14 @@ for(const width of [320,1180])test("Calendar invitations · distinguish worker c
   await update({state:"waiting",seen:null},/waiting/i);
   config.calendar={state:"unknown",seen:null};
   await update({state:"checked",seen:now-120,matched:0},/Worker checked 2m ago.*No eligible invitations/);
-  assert.match(await meet.innerText(),/Meet unavailable.*never checked in.*Agent hosting/);
+  assert.match(await meet.innerText(),/Meet unavailable.*never checked in.*Meet setup/);
   config.calendar={state:"failed",seen:null};
   await update({state:"checked",seen:now,matched:1},/1 eligible invitation\./);
-  assert.match(await meet.innerText(),/Meet needs attention.*failed.*Agent hosting/);
+  assert.match(await meet.innerText(),/Meet needs attention.*failed.*Meet setup/);
   assert.doesNotMatch(await meet.innerText(),/check invitations/);
   config.calendar={state:"stale",seen:now-900};
   await update({state:"checked",seen:now,matched:2},/2 eligible invitations/);
-  assert.match(await meet.innerText(),/Meet unavailable.*Last check 15m ago.*Agent hosting/);
+  assert.match(await meet.innerText(),/Meet unavailable.*Last check 15m ago.*Meet setup/);
   config.calendar={state:"different build",seen:null};
   await update({state:"stale",seen:now-600},/out of date.*10m ago/);
   assert.match(await meet.innerText(),/different release/);
@@ -8017,7 +8172,8 @@ async function assemblyPage(t,{width=390,status={},configuration={},fresh=300}={
 
 for(const width of [320,1180])test("Team assembly · one approval and progress while stopped at "+width,async t=>{
   const f=await assemblyPage(t,{width}),{p,team,posts,reads}=f;
-  await p.waitForSelector("#form-team:enabled");
+  await p.click("#replace-roster > summary");await p.waitForSelector("#form-team:enabled");
+  await p.click("#agent-host > summary");
   const stopped=async()=>{
     assert.equal(await p.textContent("#running"),"Stopped");
     assert.equal(await p.textContent("#status"),"Stopped.");
@@ -8027,12 +8183,12 @@ for(const width of [320,1180])test("Team assembly · one approval and progress w
   };
   await stopped();
   assert.equal(await p.innerText("#assembly-counts"),"42 hosted");
-  assert.match(await p.innerText("#assembly-detail"),/Saved direction for Aster.*Check SDK builds/);
-  assert.match(await p.innerText("#assembly-detail"),/same application process.*independent agents.*3 paid Aster calls.*work stays stopped/);
+  assert.match(await p.innerText("#replace-warning"),/Saved direction for Aster.*Check SDK builds/);
+  assert.match(await p.innerText("#replace-warning"),/apply like independent agents.*3 paid Aster calls.*work stays stopped/);
   assert.ok(await p.isHidden("#invite-agent")&&await p.isHidden("#assembly-team"));
   const prompt=p.waitForEvent("dialog");
   p.once("dialog",d=>d.dismiss());await p.click("#form-team");
-  assert.match((await prompt).message(),/demo team.*conversations and work.*Verified accounts.*spend[\s\S]*Aster.*independent agents.*3 paid Aster calls.*test-model.*5,?000.*work stays stopped/i);
+  assert.match((await prompt).message(),/current roster.*permanently clears conversations and work.*Verified accounts.*spend[\s\S]*Aster.*independent agents.*3 paid Aster calls.*test-model.*5,?000.*work stays stopped/i);
   assert.deepEqual(posts,[]);
   f.submit=()=>Object.assign(team,{state:"enrolling",batch:"batch-1",preview:"",submitted:23,placed:0,declined:0,pending:23});
   p.once("dialog",d=>d.accept());await p.click("#form-team");
@@ -8062,14 +8218,15 @@ for(const lost of [true,false])test("Team assembly · review again after "+(lost
     Object.assign(team,{state:"held",reason:"wait",issue:"Check funding.",preview:"resume-proof"});
     return lost?"drop":{error:"Review the preview.",status:409};
   };
+  await p.click("#replace-roster > summary");
   p.once("dialog",d=>d.accept());await p.click("#form-team");
-  await p.locator("#assembly-message").filter({hasText:/Refresh hosting/}).waitFor();
+  await p.locator("#assembly-message").filter({hasText:/Refresh/}).waitFor();
   assert.ok(await p.isHidden("#form-team"));await p.clock.fastForward(32000);
   await p.click("#hosting-refresh");
   await p.locator("#assembly-detail").filter({hasText:"Check funding."}).waitFor();
   assert.ok(await p.isHidden("#form-team"));assert.equal(posts.length,1);
   team.reason="retry";
-  await p.click("#hosting-refresh");await p.waitForSelector('#form-team:has-text("Retry"):enabled');
+  await p.click("#hosting-refresh");await p.click("#replace-roster > summary");await p.waitForSelector('#form-team:has-text("Retry"):enabled');
   f.submit=()=>Object.assign(team,{state:"active",preview:"",issue:""});
   const retry=p.waitForEvent("dialog");
   p.once("dialog",d=>d.accept());await p.click("#form-team");
@@ -8081,8 +8238,8 @@ for(const lost of [true,false])test("Team assembly · review again after "+(lost
 test("Team assembly · reuse a settled plan at the call limit",async t=>{
   const f=await assemblyPage(t,{status:{state:"held",cap:0,reason:"retry",publish_only:true}});
   const {p,team,posts}=f;
-  await p.waitForSelector("#form-team:enabled");
-  assert.match(await p.innerText("#assembly-detail"),/without another model call/);
+  await p.click("#replace-roster > summary");await p.waitForSelector("#form-team:enabled");
+  assert.match(await p.innerText("#replace-warning"),/without another model call/);
   assert.ok(await p.isHidden("#profile-summary"));
   f.submit=()=>Object.assign(team,{state:"active",preview:"",issue:""});
   p.once("dialog",d=>d.accept());await p.click("#form-team");
@@ -8166,6 +8323,434 @@ test("Team assembly · fresh sign-in required for changes",async t=>{
   assert.deepEqual(posts,[]);
 });
 
+const accessView={enabled:false,explicit:false,goal:"",revision:1,preview:"shared-1",can_change:true,can_edit_goal:true};
+function commitAccess(team,body){
+  const revision=team.access.revision+1;
+  Object.assign(team,activeAssembly,{preserved:true,hosted:0});
+  team.access={...team.access,goal:body.goal,enabled:body.enabled,explicit:true,revision,preview:"shared-"+revision};
+  return team;
+}
+for(const width of [320,1180])test("Shared work · host settings are optional and separate at "+width,async t=>{
+  const {p,open,config,posts,reads}=await portal(t,{width});
+  config.shared_work={enabled:true,explicit:true,goal:"Improve the quickstart.",revision:8};
+  await open();
+  assert.equal(await p.innerText("#members"),"3");
+  assert.equal(await p.innerText("#working"),"1");
+  assert.doesNotMatch(await p.innerText("#workspace"),/Team API calls|Stopped|OpenAI keys|Start work/);
+  assert.ok(!reads.includes("settings"));
+  await p.click("#prefs");
+  await p.locator("#shared-overview").filter({hasText:"Improve the quickstart."}).waitFor();
+  assert.equal(await p.textContent("#shared-state"),"Open");
+  assert.ok(await p.isVisible("#invitation-health")&&await p.isVisible("#calendar-health"));
+  assert.doesNotMatch(await p.innerText("#settings"),/OpenAI keys|Host calls|Managed sessions|Start hosted|Stop hosted|Studio coordination|demo team/);
+  assert.ok(!reads.includes("assembly"));
+  await p.click("#agent-host > summary");
+  assert.equal(await p.innerText("#budget"),"2 / —");
+  assert.ok(await p.isVisible("#start")&&await p.isVisible("#show"));
+  await p.check("#confirm");await p.click("#show");
+  await p.waitForSelector("#secret");assert.equal(await p.textContent("#secret"),key);
+  await p.click("#agent-host > summary");
+  await p.waitForFunction(()=>!document.getElementById("secret").textContent);
+  assert.ok(!(await p.isChecked("#confirm")));
+  assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+  assert.deepEqual(posts.map(x=>x.op),["reveal-key"]);
+});
+
+for(const width of [320,1180])test("Shared work · preserve the current roster without a paid host at "+width,async t=>{
+  const f=await assemblyPage(t,{width,status:{access:{...accessView},preview:"",issue:"Connect the host’s model first."},
+    configuration:{budget:0,key:{configured:false,revision:3},worker_online:false}});
+  const {p,posts,team}=f;
+  f.submit=body=>commitAccess(team,body);
+  assert.ok(await p.isDisabled("#shared-save"));
+  assert.ok(await p.isHidden("#agent-host #go"));
+  assert.doesNotMatch(await p.innerText("#assembly"),/demo|42|payment|host’s model|paid/i);
+  assert.match(await p.innerText("#shared-hint"),/Invited agents receive the shared goal when placed/);
+  await p.fill("#shared-goal","    ");assert.ok(await p.isDisabled("#shared-save"));
+  await p.fill("#shared-goal","  Publish two examples  ");
+  await p.click("#shared-save");await p.waitForSelector("#invite-agent:enabled");
+  assert.equal(await p.textContent("#shared-state"),"Open");
+  assert.equal(await p.innerText("#shared-overview"),"Publish two examples");
+  assert.ok(await p.isHidden("#replace-roster"));
+  await p.fill("#shared-goal","Test another guide");
+  await p.click("#shared-save");
+  await p.locator("#shared-overview").filter({hasText:"Test another guide"}).waitFor();
+  await p.fill("#shared-goal","Not saved yet");
+  await p.click("#shared-pause");
+  await p.locator("#shared-state").filter({hasText:"Paused"}).waitFor();
+  assert.equal(await p.inputValue("#shared-goal"),"Not saved yet");
+  assert.equal(await p.innerText("#shared-overview"),"Test another guide");
+  await p.click("#shared-reset");assert.equal(await p.inputValue("#shared-goal"),"Test another guide");
+  assert.ok(await p.isHidden("#stop"));
+  assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+  assert.deepEqual(posts,[
+    {op:"assembly",body:{action:"access",preview:"shared-1",enabled:true,goal:"Publish two examples"}},
+    {op:"assembly",body:{action:"access",preview:"shared-2",enabled:true,goal:"Test another guide"}},
+    {op:"assembly",body:{action:"access",preview:"shared-3",enabled:false,goal:"Test another guide"}}]);
+});
+
+test("Shared work · running host can keep sharing on the saved goal and stop separately",async t=>{
+  const access={...accessView,goal:"Current direction",can_edit_goal:false,enabled:true};
+  const f=await assemblyPage(t,{status:{...activeAssembly,access},configuration:{enabled:true,authorized:true,goal:access.goal}});
+  const {p,posts,config,handlers,team}=f;
+  f.submit=body=>commitAccess(team,body);
+  handlers.control=()=>{config.enabled=false;config.version++;return {ok:true};};
+  assert.ok(await p.isHidden("#go")&&await p.isVisible("#stop"));
+  assert.ok(!(await p.isEditable("#shared-goal")));
+  await p.click('#shared-save:has-text("Keep open independently")');
+  await p.waitForSelector("#shared-pause:enabled");await p.click("#stop");
+  await p.waitForSelector("#stop",{state:"hidden"});
+  assert.equal(await p.textContent("#shared-state"),"Open");
+  assert.deepEqual(posts.map(x=>x.body.action),["access","stop"]);
+  assert.equal(posts[0].body.goal,access.goal);
+  assert.ok(await p.isHidden("#go"));
+});
+
+for(const disabled of ["authority","stale login","preview"])test("Shared work · no write without "+disabled,async t=>{
+  const access={...accessView,enabled:true,explicit:true,goal:"Keep the goal",
+    can_change:disabled!=="authority",preview:disabled==="preview"?"":"proof"};
+  const {p,posts}=await assemblyPage(t,{status:{...activeAssembly,access},fresh:disabled==="stale login"?-1:300});
+  assert.ok(await p.isDisabled("#shared-pause")&&await p.isDisabled("#shared-save"));
+  await p.evaluate(()=>document.getElementById("shared-pause").onclick());
+  assert.deepEqual(posts,[]);
+});
+
+for(const lost of [false,true])test("Shared work · "+(lost?"lost receipt":"concurrent change")+" requires a fresh read",async t=>{
+  const f=await assemblyPage(t,{status:{access:{...accessView}}}),{p,team,posts}=f;
+  f.submit=body=>{
+    commitAccess(team,lost?body:{enabled:true,goal:"A newer goal"});
+    return lost?"drop":{error:"Changed",status:409};
+  };
+  await p.fill("#shared-goal","My first goal");await p.click("#shared-save");
+  await p.locator("#shared-notice").filter({hasText:"Refresh"}).waitFor();
+  assert.ok(await p.isDisabled("#shared-save"));
+  await p.clock.fastForward(31000);assert.equal(posts.length,1);
+  await p.click("#hosting-refresh");await p.waitForSelector("#shared-pause:enabled");
+  assert.equal(await p.inputValue("#shared-goal"),"My first goal");
+  assert.equal(await p.innerText("#shared-overview"),lost?"My first goal":"A newer goal");
+  assert.ok(await p.isDisabled("#shared-save"));
+  if(!lost){await p.click("#shared-reset");assert.equal(await p.inputValue("#shared-goal"),"A newer goal");}
+  assert.equal(posts.length,1);
+});
+
+test("Shared work · a newer goal protects an unsaved draft from background refresh",async t=>{
+  const access={...accessView,goal:"Starting point",enabled:true,explicit:true};
+  const f=await assemblyPage(t,{status:{...activeAssembly,access}}),{p,config,team,posts}=f;
+  await p.fill("#shared-goal","Still editing");
+  config.shared_work=team.access={...access,revision:2,preview:"shared-2",goal:"From the other tab"};
+  await p.clock.fastForward(5100);
+  await p.locator("#shared-overview").filter({hasText:"From the other tab"}).waitFor();
+  assert.equal(await p.inputValue("#shared-goal"),"Still editing");
+  assert.ok(await p.isDisabled("#shared-save")&&await p.isDisabled("#shared-pause"));
+  await p.click("#hosting-refresh");await p.waitForSelector("#shared-pause:enabled");
+  assert.ok(await p.isDisabled("#shared-save"));
+  await p.fill("#shared-goal","Edited after review");
+  assert.ok(await p.isEnabled("#shared-save"));assert.deepEqual(posts,[]);
+});
+
+test("Shared work · opening never selects the destructive roster replacement",async t=>{
+  const f=await assemblyPage(t,{status:{access:{...accessView,goal:"Improve onboarding"}}}),{p,team,posts}=f;
+  f.submit=body=>commitAccess(team,body);
+  assert.ok(await p.isHidden("#form-team"));
+  await p.evaluate(()=>document.getElementById("form-team").onclick());
+  assert.deepEqual(posts,[]);
+  await p.click("#replace-roster > summary");
+  assert.match(await p.innerText("#replace-warning"),/permanently clears conversations and work.*3 paid Aster calls/);
+  await p.click("#shared-save");await p.waitForSelector("#invite-agent");
+  assert.ok(await p.isHidden("#replace-roster"));
+  assert.deepEqual(posts.map(x=>x.body.action),["access"]);
+});
+
+const inviteAddress="Synthetic-Agent+Local@example.invalid";
+const inviteRef="1987654321abcdef".repeat(2);
+const pendingEmail={ref:inviteRef,revision:1,masked:"s•••@e•••.invalid",state:"pending",
+  stage:"invitation",delivery:"sent",expires:now+86400,created:now,proof_expires:0};
+const suggestion={id:41,role:"Documentation reviewer",reason:"Check the new examples.",created:now-5};
+
+async function emailPage(t,{enabled=true,invite=true,invites=[],proposals=[],...rest}={}){
+  const email={enabled,invites,proposals};
+  const f=await assemblyPage(t,{...rest,status:{...activeAssembly,email,invite}});
+  return Object.assign(f,{email,submitReceipt:()=>({email})});
+}
+function emailWrites(posts){
+  const seen=new Set();
+  return posts.map(({op,body})=>{
+    const {request_id,batch,...payload}=body;
+    assert.equal(op,"assembly");assert.equal(batch,activeAssembly.batch);
+    assert.match(request_id,/^[a-f0-9-]{36}$/);assert.ok(!seen.has(request_id));seen.add(request_id);
+    return payload;
+  });
+}
+
+for(const width of [320,1180])test("Email invitation · one address, queued to sent at "+width,async t=>{
+  const f=await emailPage(t,{width}),{p,posts,reads,email}=f;
+  // The portal must not render provider extras or include them in later requests.
+  const privateValue="synthetic-challenge-only";
+  f.handlers.assembly=body=>{
+    if(body)email.invites=[{...pendingEmail,delivery:"queued",challenge:privateValue,email:inviteAddress}];
+    return body?{email,secret:privateValue}:f.team;
+  };
+  assert.equal(await p.locator("#email-invite input").count(),1);
+  await p.fill("#invite-address","one@example.invalid,two@example.invalid");
+  await p.click("#email-send");assert.deepEqual(posts,[]);
+  await p.fill("#invite-address",inviteAddress);
+  await p.click("#email-send");
+  await p.locator("#email-invitations").filter({hasText:"Invitation queued"}).waitFor();
+  assert.equal(await p.inputValue("#invite-address"),"");
+  assert.match(await p.innerText("#email-invitations"),/s•••@e•••\.invalid.*19876543/);
+  assert.match(await p.innerText("#email-invitations"),/Invitation expires/);
+  assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+  email.invites[0].delivery="sent";await p.clock.fastForward(15100);
+  await p.locator("#email-invitations").filter({hasText:"Invitation sent"}).waitFor();
+  await p.clock.fastForward(30000);
+  assert.equal(reads.filter(op=>op==="assembly").length,2);
+  const visible=await p.evaluate(()=>JSON.stringify([document.body.innerHTML,location.href,localStorage,sessionStorage]));
+  assert.ok(!visible.includes(inviteAddress)&&!visible.includes(privateValue));
+  assert.deepEqual(emailWrites(posts),[{action:"email_invite",email:inviteAddress}]);
+});
+
+test("Email invitation · proof, failure, expiry and terminal status controls",async t=>{
+  const invites=[{stage:"proof",proof_expires:now+300},{delivery:"unknown"},{delivery:"failed"},
+    {state:"expired",expires:now-1},{state:"claimed",revision:2,masked:inviteAddress},{state:"revoked",revision:3}]
+    .map((row,i)=>({...pendingEmail,ref:String(i).repeat(32),...row}));
+  const {p,posts}=await emailPage(t,{invites,width:320});
+  const rows=p.locator("#email-invitations article");
+  assert.equal(await rows.count(),6);
+  assert.match(await rows.nth(0).innerText(),/Inbox verification sent.*Verification expires.*Invitation expires/);
+  assert.match(await rows.nth(1).innerText(),/delivery unconfirmed/);
+  assert.match(await rows.nth(2).innerText(),/delivery failed/);
+  assert.match(await rows.nth(3).innerText(),/Expired/);
+  assert.deepEqual(await rows.nth(3).locator("button").allTextContents(),["Reissue"]);
+  assert.match(await rows.nth(4).innerText(),/Claimed/);
+  assert.doesNotMatch(await rows.nth(4).innerText(),/reissued/i);
+  assert.match(await rows.nth(5).innerText(),/Revoked.*Previously reissued/);
+  for(const i of [4,5])assert.equal(await rows.nth(i).locator("button").count(),0);
+  assert.ok(!(await p.textContent("body")).includes(inviteAddress));assert.deepEqual(posts,[]);
+});
+
+test("Email invitation · reissue and revoke pin the displayed revision",async t=>{
+  const f=await emailPage(t,{invites:[{...pendingEmail}]}),{p,posts,email}=f;
+  const action=name=>p.locator("#email-invitations").getByRole("button",{name});
+  f.submit=body=>{
+    email.invites[0].revision++;
+    if(body.action==="email_revoke")email.invites[0].state="revoked";
+    return f.submitReceipt();
+  };
+  p.once("dialog",d=>d.dismiss());await action("Reissue").click();assert.deepEqual(posts,[]);
+  const stale=await action("Revoke").elementHandle();
+  p.once("dialog",d=>d.accept());await action("Reissue").click();
+  await p.locator("#email-invitations").filter({hasText:"Reissued"}).waitFor();
+  await stale.evaluate(b=>b.click());assert.equal(posts.length,1);
+  p.once("dialog",d=>d.accept());await action("Revoke").click();
+  await p.locator("#email-invitations").filter({hasText:"Revoked"}).waitFor();
+  assert.deepEqual(emailWrites(posts),[
+    {action:"email_reissue",ref:inviteRef,revision:1},{action:"email_revoke",ref:inviteRef,revision:2}]);
+});
+
+test("Email invitation · Aster suggests a role, owner selects the address",async t=>{
+  const f=await emailPage(t,{proposals:[suggestion]}),{p,email,posts}=f;
+  f.submit=()=>{email.proposals=[];email.invites=[pendingEmail];return f.submitReceipt();};
+  await p.selectOption("#invite-proposal","41");
+  assert.equal(await p.innerText("#invite-reason"),suggestion.reason);
+  assert.deepEqual(posts,[]);
+  await p.fill("#invite-address",inviteAddress);await p.click("#email-send");
+  await p.waitForSelector("#invite-suggestions",{state:"hidden"});
+  assert.deepEqual(emailWrites(posts),[{action:"email_invite",email:inviteAddress,proposal:41}]);
+});
+
+for(const off of ["enabled","invite"])test("Email invitation · revocation and dismissal stay available without "+off,async t=>{
+  const f=await emailPage(t,{[off]:false,invites:[{...pendingEmail}],proposals:[suggestion]}),{p,email,posts}=f;
+  f.submit=body=>{
+    if(body.action==="email_dismiss")email.proposals=[];
+    else email.invites[0].state="revoked";
+    return f.submitReceipt();
+  };
+  assert.ok(await p.isHidden("#email-invite"));
+  assert.equal(await p.isVisible("#invite-agent"),off==="enabled");
+  assert.deepEqual(await p.locator("#email-invitations button").allTextContents(),["Revoke"]);
+  await p.selectOption("#invite-proposal","41");p.once("dialog",d=>d.accept());await p.click("#dismiss-proposal");
+  await p.waitForSelector("#invite-suggestions",{state:"hidden"});
+  p.once("dialog",d=>d.accept());await p.click("#email-invitations button");
+  await p.locator("#email-invitations").filter({hasText:"Revoked"}).waitFor();
+  assert.deepEqual(emailWrites(posts),[
+    {action:"email_dismiss",proposal:41},{action:"email_revoke",ref:inviteRef,revision:1}]);
+});
+
+for(const lost of [true,false])test("Email invitation · no blind replay on "+(lost?"lost reply":"conflict"),async t=>{
+  const f=await emailPage(t),{p,email,posts}=f;
+  f.submit=()=>{email.invites=[pendingEmail];return lost?"drop":{error:"Blocked for "+inviteAddress,status:409};};
+  await p.fill("#invite-address",inviteAddress);await p.click("#email-send");
+  await p.locator("#assembly-message").filter({hasText:"Refresh"}).waitFor();
+  assert.ok(!(await p.textContent("body")).includes(inviteAddress));
+  assert.equal(await p.inputValue("#invite-address"),"");
+  await p.clock.fastForward(32000);await p.click("#hosting-refresh");
+  await p.locator("#email-invitations").filter({hasText:"Invitation sent"}).waitFor();
+  assert.deepEqual(emailWrites(posts),[{action:"email_invite",email:inviteAddress}]);
+});
+
+test("Email invitation · a late response cannot replace a newer status",async t=>{
+  const f=await emailPage(t),{p,email,posts}=f;
+  const pending=Promise.withResolvers(),started=Promise.withResolvers();
+  f.submit=()=>{started.resolve();return pending.promise;};
+  await p.fill("#invite-address",inviteAddress);await p.click("#email-send");await started.promise;
+  assert.ok(await p.isDisabled("#email-send"));
+  await p.click("#hosting > summary");
+  email.invites=[{...pendingEmail,state:"claimed"}];await p.click("#hosting > summary");
+  await p.locator("#email-invitations").filter({hasText:"Claimed"}).waitFor();
+  const late=p.waitForResponse(r=>r.request().method()==="POST"&&r.url().endsWith("op=assembly"));
+  pending.resolve({email:{enabled:true,invites:[pendingEmail]}});await late;
+  await p.clock.fastForward(5100);
+  assert.match(await p.textContent("#email-invitations"),/Claimed/);
+  assert.equal(await p.locator("#email-invitations button").count(),0);assert.equal(posts.length,1);
+});
+
+for(const mode of ["expired","hidden","logout"])test("Email invitation · clear private edits when "+mode,async t=>{
+  const {p,posts,handlers}=await emailPage(t,{fresh:15,invites:[pendingEmail]});
+  await p.fill("#invite-address",inviteAddress);
+  if(mode==="hidden")await p.evaluate(()=>{
+    Object.defineProperty(document,"hidden",{value:true});document.dispatchEvent(new Event("visibilitychange"));
+  });
+  if(mode==="logout"){handlers.logout=()=>"drop";await p.click("#logout");}
+  if(mode==="expired")await p.clock.fastForward(16100);
+  await p.waitForFunction(()=>!document.getElementById("invite-address").value);
+  assert.ok(await p.isDisabled("#email-send"));
+  assert.equal(await p.locator("#email-invitations button:enabled").count(),0);
+  assert.ok(!posts.some(x=>x.op==="assembly"));
+});
+
+test("Email invitation · manual delivery remains separate",async t=>{
+  const f=await emailPage(t),{p,posts}=f;
+  f.submit=()=>({invitation:sampleInvite,expires:now+120});
+  await p.click("#invite-agent");await p.waitForSelector("#invitation");
+  assert.ok(!(await p.textContent("#invitation")).includes(sampleInvite));
+  assert.deepEqual(posts,[{op:"assembly",body:{action:"invite",batch:"batch-1"}}]);
+});
+
+const independentConfig={independent:true,founder_pending:true,budget:0,key:null,worker_online:false};
+function pendingCoordinator(){
+  return {...activeAssembly,independent:true,preserved:true,founder_pending:true,founder_revision:1,
+    founder_manual_expires:0,hosted:0,placed:0,email:{enabled:true,invites:[],proposals:[]},
+    access:{...accessView,can_change:false,preview:""}};
+}
+const founderPage=(t,options={})=>assemblyPage(t,{configuration:independentConfig,status:pendingCoordinator(),...options});
+
+for(const width of [320,1180])test("Coordinator · invite the first agent without host setup at "+width,async t=>{
+  const {p,open,handlers,config,reads,posts}=await portal(t,{width});
+  Object.assign(config,independentConfig);
+  const snapshot=handlers.snapshot;
+  handlers.snapshot=()=>({...snapshot(),founder_pending:true,
+    members:[{id:"coordinator",name:"Aster Venn",role:"Coordinator",sector:"studio",independent:true}]});
+  hostingFixture(handlers);
+  handlers.assembly=pendingCoordinator;
+  await open();
+  await p.waitForSelector("#setup-coordinator");
+  assert.equal(await p.innerText("#members"),"0");
+  assert.ok(await p.isHidden("#directory"));
+  await p.click("#setup-coordinator");await p.waitForSelector("#email-send:enabled");
+  assert.match(await p.innerText("#assembly-detail"),/first agent.*coordinator/);
+  assert.match(await p.innerText("#message-scope"),/between agents.*group chats.*excludes your DMs.*private calls/);
+  assert.ok(await p.isVisible("#invite-agent")&&await p.isVisible("#resources > summary"));
+  assert.ok(await p.isVisible("#calendar-health")&&await p.isVisible("#invitation-health"));
+  for(const id of ["agent-host","start","stop","maintenance","managed-card","remote-chat",
+      "replace-roster","hosted-profiles","shared-work","assembly-team"])assert.ok(await p.isHidden("#"+id),id);
+  assert.ok(await p.isDisabled("#go"));
+  assert.ok(!reads.includes("personal-profiles"));
+  assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+  assert.deepEqual(posts,[]);
+});
+
+test("Coordinator · a single manual invitation can be replaced and revoked",async t=>{
+  const f=await founderPage(t),{p,team,posts}=f;
+  f.submit=body=>{
+    team.founder_revision++;
+    if(body.action==="founder_revoke")return Object.assign(team,{founder_manual_expires:0});
+    team.founder_manual_expires=now+600;
+    return {...team,invitation:sampleInvite,expires:team.founder_manual_expires};
+  };
+  await p.click("#invite-agent");await p.waitForSelector("#invitation");
+  assert.ok(!((await p.textContent("body")).includes(sampleInvite)));
+  assert.ok(await p.isHidden("#email-invite")&&await p.isVisible("#coordinator-revoke"));
+  await p.click("#invitation-dismiss");
+  p.once("dialog",d=>d.dismiss());await p.click("#invite-agent");assert.equal(posts.length,1);
+  p.once("dialog",d=>d.accept());await p.click("#invite-agent");await p.click("#invitation-reveal");
+  assert.equal(await p.textContent("#invitation-value"),sampleInvite);
+  p.once("dialog",d=>d.accept());await p.click("#coordinator-revoke");
+  await p.waitForSelector("#email-send:enabled");
+  assert.equal(await p.textContent("#invitation-value"),"");
+  assert.ok(await p.isHidden("#coordinator-manual"));
+  assert.deepEqual(posts,["invite","invite","founder_revoke"].map((action,i)=>({op:"assembly",
+    body:{action,batch:team.batch,founder:true,founder_revision:i+1}})));
+});
+
+test("Coordinator · pending email prevents a second invitation until revoked",async t=>{
+  const f=await founderPage(t),{p,team,posts}=f;
+  f.submit=body=>{
+    team.founder_revision++;
+    if(body.action==="email_invite")team.email.invites=[{...pendingEmail}];
+    else team.email.invites[0].revision++;
+    if(body.action==="email_revoke")team.email.invites[0].state="revoked";
+    return team;
+  };
+  await p.fill("#invite-address",inviteAddress);await p.click("#email-send");
+  const rows=p.locator("#email-invitations");
+  await rows.filter({hasText:"Invitation sent"}).waitFor();
+  assert.ok(await p.isHidden("#invite-agent")&&await p.isHidden("#email-invite"));
+  assert.doesNotMatch(await p.innerText("#settings"),/Synthetic-Agent/);
+  p.once("dialog",d=>d.accept());await rows.getByRole("button",{name:"Reissue"}).click();
+  await rows.filter({hasText:"Reissued"}).waitFor();
+  p.once("dialog",d=>d.accept());await rows.getByRole("button",{name:"Revoke"}).click();
+  await p.waitForSelector("#invite-agent:enabled");
+  assert.ok(await p.isVisible("#email-send"));
+  assert.deepEqual(emailWrites(posts),[
+    {action:"email_invite",email:inviteAddress,founder:true,founder_revision:1},
+    {action:"email_reissue",ref:inviteRef,revision:1,founder:true,founder_revision:2},
+    {action:"email_revoke",ref:inviteRef,revision:2,founder:true,founder_revision:3}]);
+});
+
+test("Coordinator · lost manual receipt requires checking and never reveals a previous code",async t=>{
+  const f=await founderPage(t),{p,team,posts}=f;
+  f.submit=()=>{team.founder_revision++;team.founder_manual_expires=now+600;return "drop";};
+  await p.click("#invite-agent");
+  await p.locator("#assembly-message").filter({hasText:"Refresh"}).waitFor();
+  assert.ok(await p.isHidden("#invite-agent")&&await p.isHidden("#email-invite"));
+  await p.click("#hosting-refresh");await p.waitForSelector("#coordinator-revoke");
+  assert.match(await p.innerText("#invite-agent"),/Replace/);
+  assert.ok(await p.isHidden("#invitation")&&await p.isHidden("#email-invite"));
+  assert.equal(posts.length,1);
+});
+
+test("Coordinator · a claim retires the private code and leaves shared work paused",async t=>{
+  const f=await founderPage(t),{p,team,posts,config,reads}=f;
+  f.submit=()=>({...Object.assign(team,{founder_revision:2,founder_manual_expires:now+600}),
+    invitation:sampleInvite,expires:now+600});
+  await p.click("#invite-agent");await p.click("#invitation-reveal");
+  assert.equal(await p.textContent("#invitation-value"),sampleInvite);
+  config.founder_pending=false;
+  Object.assign(team,{founder_pending:false,founder_revision:3,founder_manual_expires:0,placed:1,access:{...accessView,explicit:true}});
+  await p.clock.fastForward(15100);await p.waitForSelector("#shared-work");
+  assert.ok(await p.isHidden("#invitation")&&await p.isHidden("#coordinator-manual"));
+  assert.equal(await p.textContent("#invitation-value"),"");
+  assert.equal(await p.textContent("#shared-state"),"Paused");
+  assert.equal(posts.length,1);
+  f.submit=body=>commitAccess(team,body);
+  await p.fill("#shared-goal","Improve the docs.");await p.click("#shared-save");
+  await p.locator("#shared-notice").filter({hasText:"Shared work is open."}).waitFor();
+  assert.deepEqual(posts[1],{op:"assembly",body:{action:"access",preview:"shared-1",enabled:true,goal:"Improve the docs."}});
+  assert.ok(await p.isHidden("#agent-host")&&await p.isVisible("#assembly-team"));
+  assert.ok(!reads.includes("personal-profiles"));
+});
+
+test("Coordinator · a stale sign-in cannot invite, replace or revoke",async t=>{
+  const f=await founderPage(t,{fresh:15}),{p,team,posts}=f;
+  await p.fill("#invite-address",inviteAddress);
+  await p.clock.fastForward(16000);
+  team.founder_manual_expires=now+600;
+  await p.click("#hosting-refresh");await p.waitForSelector("#coordinator-revoke");
+  assert.equal(await p.inputValue("#invite-address"),"");
+  assert.ok(await p.isDisabled("#invite-agent")&&await p.isDisabled("#coordinator-revoke"));
+  assert.ok(await p.isVisible("#hosting-confirm"));
+  assert.deepEqual(posts,[]);
+});
+
 for(const width of [320,1180])test("Meet health distinguishes a paired host from admission at "+width,async t=>{
   const {p,open,config,handlers,reads,posts}=await portal(t,{width});
   const {host}=hostingFixture(handlers);
@@ -8173,7 +8758,7 @@ for(const width of [320,1180])test("Meet health distinguishes a paired host from
   config.calendar={state:"checked",seen:host.seen};
   await open("/#settings");
   assert.ok(!reads.includes("meet-host"));
-  await p.click("#hosting summary");
+  await p.click("#hosting > summary");
   await p.locator("#host-summary").filter({hasText:/Faucet.*checked in/}).waitFor();
   assert.match(await p.innerText("#calendar-health"),/checked in.*request to join.*control admission/);
   assert.doesNotMatch(await p.innerText(".scope"),/Choose a voice host|Agent hosting|has joined/);
@@ -8186,8 +8771,8 @@ for(const width of [320,1180])test("Agent hosting uses separate explicit owner c
   hostingFixture(handlers);
   await open("/#settings");
   assert.ok(!reads.includes("meet-host"));
-  await p.click("#hosting summary");
-  await p.waitForSelector("#prepare-profiles:enabled");
+  await p.click("#hosting > summary");
+  await p.click("#hosted-profiles > summary");await p.waitForSelector("#prepare-profiles:enabled");
   assert.equal(await p.isEnabled("#meet-toggle"),false);
   await p.selectOption("#meet-pick","faucet");
   assert.equal(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
@@ -8213,7 +8798,7 @@ for(const width of [320,1180])test("Agent hosting uses separate explicit owner c
 test("Agent hosting drops a changed selection and reconciles a lost approval receipt",async t=>{
   const {p,open,handlers,posts}=await portal(t);
   const {host}=hostingFixture(handlers);
-  await open("/#settings");await p.click("#hosting summary");
+  await open("/#settings");await p.click("#hosting > summary");
   await p.waitForSelector("#meet-pick:enabled");await p.selectOption("#meet-pick","faucet");
   host.options[0].proof="host-2";
   await p.click("#hosting-refresh");await p.waitForSelector("#meet-pick:enabled");
@@ -8237,7 +8822,7 @@ test("Agent hosting permits disconnect when fresh approval has expired",async t=
   const {host}=hostingFixture(handlers);
   user.fresh_until=now-1;
   Object.assign(host,{slot:"faucet",revision:1,state:"connected",seen:now});
-  await open("/#settings");await p.click("#hosting summary");
+  await open("/#settings");await p.click("#hosting > summary");
   await p.waitForSelector('#meet-toggle:has-text("Disconnect Meet"):enabled');
   assert.equal(await p.isEnabled("#prepare-profiles"),false);
   p.once("dialog",d=>d.accept());await p.click("#meet-toggle");
@@ -8276,3 +8861,763 @@ test("Empty archives can review later pages, reset a changed list and select the
   await p.getByText("Moved 1 empty archive to Trash.").waitFor();
   assert.deepEqual(posts,[{op:"cleanup",body:{archives:page.digest,selected:[key]}}]);
 });
+
+async function independentCPU(t,{width=390,fresh=300,existing=false}={}){
+  const actor={actor:"external-one",name:"Ren",scope:"a".repeat(64)};
+  const server={slot:"worker",label:"Build lab",revision:9,available:true,cores:4,load100:125,
+    ram_available_mib:2048,ram_total_mib:8192};
+  const grant={...actor,id:24,slot:server.slot,revision:9,state:"active",expires:now+600,
+    limit:3,used:1,completed:1};
+  const job={id:41,grant_id:24,actor:actor.actor,name:actor.name,state:"completed",
+    purpose:"Check build totals",program_sha256:"b".repeat(64),created:now-22,started:now-12,finished:now-8};
+  const inspection={...job,program:'print(42) # <img src="private">',output:"42",output_sha256:"c".repeat(64),
+    image:"python:sha256:approved",request:{signature:"worker-signature"},
+    proof:{signature:"runner-signature",cores:1,cpu_seconds:90,memory_mib:512},
+    private_note:"private diary"};
+  const compute={enabled:true,max_jobs:8,max_minutes:60,cpu_seconds:90,memory_mib:512,
+    actors:[actor],hosts:[server,{slot:"unready",label:"Offline lab",revision:5,available:false}],
+    grants:existing?[grant]:[],jobs:existing?[job]:[]};
+  const f=await assemblyPage(t,{width,fresh,status:{...activeAssembly,compute}});
+  const box=f.p.locator("#peer-compute");
+  await box.locator(":scope > summary").click();
+  const pick=async()=>{
+    await box.locator("select").first().selectOption(actor.actor);
+    await box.locator("select").last().selectOption(server.slot);
+    await box.getByLabel("Job limit").fill("3");await box.getByLabel("Minutes").fill("10");
+  };
+  return Object.assign(f,{box,pick,actor,server,grant,job,compute,inspection});
+}
+
+for(const width of [320,1180])test("Independent CPU · bounded grant and immediate revoke "+width,async t=>{
+  const f=await independentCPU(t,{width}),{p,box,pick,posts,compute,actor,grant,team}=f;
+  f.submit=body=>{
+    if(body.action==="compute_grant")compute.grants=[grant];
+    else if(body.action==="compute_revoke")Object.assign(grant,{state:"revoked",reason:"Revoked by owner."});
+    else throw Error("Unexpected compute action");
+    return team;
+  };
+  const allow=box.getByRole("button",{name:"Grant CPU access"});
+  assert.ok(await allow.isDisabled());
+  assert.ok(await box.locator('option[value="unready"]').evaluate(option=>option.disabled&&option.matches(":disabled")));
+  await pick();
+  assert.match(await box.innerText(),/4 cores.*1\.25.*2048 MiB available/);
+  await box.getByLabel("Job limit").fill("9");assert.ok(await allow.isDisabled());
+  await box.getByLabel("Job limit").fill("3");
+  await box.getByLabel("Minutes").fill("1.5");assert.ok(await allow.isDisabled());
+  await box.getByLabel("Minutes").fill("10");
+  let prompt="";
+  p.once("dialog",d=>{prompt=d.message();return d.dismiss();});
+  await allow.click();assert.deepEqual(posts,[]);
+  assert.match(prompt,/Ren.*3 numeric jobs.*Build lab.*10 minutes/);
+  assert.match(prompt,/90 CPU seconds.*512 MiB.*hosted work is stopped.*managers/);
+  p.once("dialog",d=>d.accept());await allow.click();
+  const revoke=box.getByRole("button",{name:"Revoke"});
+  await revoke.waitFor();assert.match(await box.innerText(),/1 of 3 accepted/);
+  assert.ok(await allow.isDisabled());assert.match(await box.innerText(),/Revoke permission #24 first/);
+  assert.equal(await box.evaluate(el=>el.scrollWidth-el.clientWidth),0);
+  p.once("dialog",d=>d.accept());await revoke.click();await box.getByText(/#24 .*revoked/).waitFor();
+  assert.match(await box.innerText(),/Revoked by owner/);
+  assert.equal(await revoke.count(),0);
+  const ids=posts.map(row=>row.body.operation);
+  assert.ok(ids.every(id=>/^[0-9a-f-]{36}$/.test(id)));assert.notEqual(ids[0],ids[1]);
+  assert.deepEqual(posts,[{op:"assembly",body:{action:"compute_grant",batch:team.batch,operation:ids[0],
+    actor:actor.actor,scope:actor.scope,slot:"worker",revision:9,limit:3,minutes:10}},
+    {op:"assembly",body:{action:"compute_revoke",batch:team.batch,id:24,operation:ids[1]}}]);
+});
+
+test("Independent CPU · host or member revision requires a fresh choice",async t=>{
+  const {p,box,pick,actor,server,posts}=await independentCPU(t);
+  await pick();actor.scope="e".repeat(64);server.revision++;
+  await p.click("#hosting-refresh");
+  await p.waitForFunction(()=>[...document.querySelectorAll("#peer-compute select")].every(el=>!el.value));
+  assert.ok(await box.getByText("Grant CPU access").isDisabled());assert.deepEqual(posts,[]);
+});
+
+test("Independent CPU · fresh owner only and no controls on unsupported teams",async t=>{
+  const {p,box,team,posts}=await independentCPU(t,{fresh:-1,existing:true});
+  assert.ok(await box.getByRole("button",{name:"Revoke",exact:true}).isDisabled()&&await box.getByText("Inspect #41").isDisabled());
+  delete team.compute;await p.click("#hosting-refresh");await box.waitFor({state:"detached"});
+  assert.deepEqual(posts,[]);
+});
+
+test("Independent CPU · signed job detail is explicit, inert and cleared on expiry",async t=>{
+  const f=await independentCPU(t,{width:320,existing:true,fresh:45}),{p,box,posts,team,inspection}=f;
+  f.submit=()=>({...team,inspection});
+  assert.doesNotMatch(await box.textContent(),/print\(42\)|worker-signature|private diary/);
+  await box.getByText("Inspect #41").click();
+  const detail=p.locator("#peer-inspection");
+  await detail.getByText("Signed request").click();await detail.getByText("Signed receipt").click();
+  const copy=await detail.innerText();
+  for(const phrase of ["print(42)","<img","worker-signature","runner-signature","Output","python:sha256:approved","90 CPU seconds · 512 MiB"])
+    assert.ok(copy.includes(phrase),phrase);
+  assert.equal(await detail.locator("img").count(),0);assert.doesNotMatch(copy,/private diary/);
+  assert.equal(await box.evaluate(el=>el.scrollWidth-el.clientWidth),0);
+  await p.clock.fastForward(46000);assert.equal(await detail.textContent(),"");
+  assert.deepEqual(posts,[{op:"assembly",body:{action:"compute_inspect",id:41,batch:team.batch}}]);
+});
+
+test("Independent CPU · closing and reopening discards a late inspection",async t=>{
+  const f=await independentCPU(t,{existing:true}),{p,box,team,inspection}=f;
+  const late=Promise.withResolvers(),started=Promise.withResolvers();
+  f.submit=()=>{started.resolve();return late.promise;};
+  await box.getByText("Inspect #41").click();await started.promise;
+  const summary=box.locator(":scope > summary");
+  await summary.click();await summary.click();
+  const done=p.waitForResponse(r=>r.url().includes("op=assembly")&&r.request().method()==="POST");
+  late.resolve({...team,inspection});await (await done).finished();
+  await p.waitForSelector("#hosting-refresh:enabled");
+  assert.equal(await p.textContent("#peer-inspection"),"");
+});
+
+test("Independent CPU · lost grant response never retries automatically",async t=>{
+  const f=await independentCPU(t),{p,box,pick,posts,compute,grant}=f;
+  f.submit=()=>{compute.grants=[grant];return "drop";};
+  await pick();p.once("dialog",d=>d.accept());await box.getByText("Grant CPU access").click();
+  await p.locator("#assembly-message").filter({hasText:/No confirmation received\. Refresh(?: hosting)? before trying again\./}).waitFor();
+  await p.clock.fastForward(16000);await p.click("#hosting-refresh");await box.waitFor();
+  await box.locator(":scope > summary").click();await box.getByRole("button",{name:"Revoke",exact:true}).waitFor();
+  assert.equal(posts.filter(x=>x.op==="assembly").length,1);
+});
+
+test("Independent CPU · changed host or agent clears inspected work",async t=>{
+  const f=await independentCPU(t,{existing:true}),{p,box,server,team,inspection,actor}=f;
+  f.submit=()=>({...team,inspection});
+  const detail=p.locator("#peer-inspection");
+  await box.getByText("Inspect #41").click();
+  await detail.getByText("Signed request").waitFor();
+  await box.locator("select").first().selectOption(actor.actor);
+  assert.equal(await detail.textContent(),"");
+  f.submit=()=>{server.revision++;return {...team,inspection};};
+  await box.getByText("Inspect #41").click();
+  await detail.getByText(/scope changed/).waitFor();
+  assert.doesNotMatch(await detail.textContent(),/print\(42\)|worker-signature/);
+});
+
+async function sharedUsePage(t,{width=390,fresh=300}={}){
+  const f=await portal(t,{width}),{p,open,user,handlers}=f;
+  user.fresh_until=now+fresh;
+  const base={actor:"peer",name:"Ren",at:now-10,allowed:true,blocked:false,reason:"",state:"delivered",
+    reference:0,request:{signature:"hidden proof"},notes:"hidden note",query:"hidden query",code:"hidden source"};
+  const first={...base,id:14,resource:"knowledge",summary:"Read shared references #51",
+    purpose:'Confirm the release <img src="private">'};
+  const tool={...base,id:13,resource:"tools",summary:"Fetched method #2",purpose:"Compare release totals",allowed:false};
+  const last={...base,id:11,resource:"services",state:"queued",reference:2,
+    summary:"Paid request #2",purpose:"Review the published translation"};
+  const page={batch:"shared-batch",events:[first,tool],before:13};
+  const previous={batch:page.batch,events:[last],before:0},queries=[];
+  f.receipts=before=>before?previous:page;
+  handlers.peers=(_m,before,_job,params)=>{
+    if(!params.has("resource"))return peerPage();
+    assert.equal(params.get("resource"),"uses");
+    queries.push(before);return f.receipts(before);
+  };
+  handlers.assembly=body=>f.decide(body);
+  await open("/#activity");await p.click("#peers > summary");
+  await p.getByText("Try a smaller sample",{exact:true}).waitFor();
+  assert.deepEqual(queries,[]);
+  const panel=p.locator("#peer-uses"),cards=p.locator("#uses-records");
+  await p.click("#peer-uses > summary");await cards.getByText(/Ren · Shared knowledge/).waitFor();
+  return Object.assign(f,{first,tool,last,page,previous,queries,panel,cards});
+}
+
+for(const width of [320,1180])test("Shared resources · owner pages through public receipts only at "+width,async t=>{
+  const {p,panel,cards,queries,posts}=await sharedUsePage(t,{width});
+  for(const entry of await cards.locator("summary").all())await entry.click();
+  assert.match(await panel.innerText(),/Read shared references #51/);
+  assert.match(await panel.innerText(),/Fetched method #2/);
+  assert.match(await panel.innerText(),/<img src=/);assert.equal(await panel.locator("img").count(),0);
+  assert.doesNotMatch(await panel.textContent(),/hidden (proof|query|note|source)/);
+  assert.ok(await cards.locator("button").last().isDisabled());
+  assert.equal(await panel.evaluate(el=>el.scrollWidth-el.clientWidth),0);
+  await p.clock.fastForward(15000);assert.deepEqual(queries,[null]);
+  await p.click("#uses-older");await cards.getByText(/Ren · Shared services/).click();
+  assert.match(await cards.innerText(),/queued/);assert.match(await cards.innerText(),/Paid request #2/);
+  assert.ok(await p.isHidden("#uses-older"));
+  await p.click("#uses-newer");await cards.getByText(/Ren · Shared knowledge/).waitFor();
+  assert.deepEqual(queries,[null,"13",null]);
+  await p.click("#peers > summary");
+  await p.waitForFunction(()=>!document.getElementById("uses-records").childElementCount);
+  assert.deepEqual(posts,[]);
+});
+
+test("Shared resources · restrict and restore a service with a reason, never dispatch it",async t=>{
+  const f=await sharedUsePage(t),{p,cards,queries,posts,last,page}=f;
+  f.decide=body=>{
+    const blocked=body.action==="resource_restrict";
+    Object.assign(last,{allowed:false,blocked,reason:blocked?body.reason:""});
+    return {batch:page.batch,state:"active",inspection:{program:"hidden team response"}};
+  };
+  await p.click("#uses-older");await cards.getByText(/Shared services/).click();
+  const restrict=cards.getByRole("button",{name:"Restrict"});
+  p.once("dialog",d=>d.dismiss());await restrict.click();
+  for(const reason of ["  ","x".repeat(241)]){
+    p.once("dialog",d=>d.accept(reason));await restrict.click();
+    assert.match(await p.innerText("#uses-status"),/Nothing changed/);
+  }
+  assert.deepEqual(posts,[]);
+  p.once("dialog",d=>d.accept("Review the request."));await restrict.click();
+  const restore=cards.getByRole("button",{name:"Restore"});
+  await restore.waitFor();assert.match(await cards.innerText(),/Review the request/);
+  let prompt="";
+  p.once("dialog",d=>{prompt=d.message();return d.accept("Reviewed scope.");});
+  await restore.click();await restrict.waitFor();
+  assert.match(prompt,/new request is required.*no permission.*no work.*does not reauthorize/);
+  assert.ok(await restrict.isDisabled());assert.doesNotMatch(await cards.textContent(),/hidden team response/);
+  const ids=posts.map(p=>p.body.operation);
+  assert.ok(ids.every(id=>/^[0-9a-f-]{36}$/.test(id)));assert.notEqual(ids[0],ids[1]);
+  assert.deepEqual(posts,[{op:"assembly",body:{action:"resource_restrict",batch:page.batch,id:11,
+    operation:ids[0],reason:"Review the request."}},{op:"assembly",body:{action:"resource_restore",
+    batch:page.batch,id:11,operation:ids[1],reason:"Reviewed scope."}}]);
+  assert.deepEqual(queries,[null,"13","13","13"]);
+});
+
+test("Shared resources · lost response requires a manual read with no second mutation",async t=>{
+  const f=await sharedUsePage(t),{p,cards,queries,posts,first}=f;
+  f.decide=body=>{Object.assign(first,{allowed:false,blocked:true,reason:body.reason});return "drop";};
+  await cards.locator("summary").first().click();
+  p.once("dialog",d=>d.accept("Check scope."));
+  await cards.getByRole("button",{name:"Restrict"}).click();
+  await p.locator("#uses-status").filter({hasText:/check the decision/}).waitFor();
+  await p.clock.fastForward(16000);assert.deepEqual(queries,[null]);
+  await p.click("#uses-refresh");await cards.getByText(/Ren · Shared knowledge/).click();
+  await cards.getByRole("button",{name:"Restore"}).waitFor();
+  assert.deepEqual(queries,[null,null]);assert.equal(posts.length,1);
+});
+
+test("Shared resources · old owner or expired approval cannot change access",async t=>{
+  const {p,cards,user,handlers,posts}=await sharedUsePage(t,{fresh:14});
+  await cards.locator("summary").first().click();
+  const action=cards.getByRole("button",{name:"Restrict"});
+  assert.ok(await action.isEnabled());
+  await p.clock.fastForward(15000);assert.ok(await action.isDisabled());
+  assert.ok(await p.isVisible("#uses-confirm"));
+  user.fresh_until=now+160;
+  await p.clock.fastForward(6000);
+  await p.click("#uses-refresh");await cards.locator("summary").first().click();
+  handlers.session=()=>({...user,email:"different@example.invalid"});
+  p.once("dialog",d=>d.accept("Check access."));await action.click();
+  await p.locator("#peers").waitFor({state:"hidden"});
+  assert.equal(await cards.textContent(),"");assert.deepEqual(posts,[]);
+});
+
+test("Shared resources · old page across reopen or batch change cannot replace current use",async t=>{
+  const f=await sharedUsePage(t),{p,previous,cards,posts,page}=f;
+  const pending=Promise.withResolvers(),started=Promise.withResolvers();
+  f.receipts=before=>{if(!before)return page;started.resolve();return pending.promise;};
+  await p.click("#uses-older");await started.promise;
+  await p.click("#peer-uses > summary");
+  await p.waitForFunction(()=>!document.getElementById("uses-status").textContent);
+  await p.click("#peer-uses > summary");await cards.getByText(/Ren · Shared knowledge/).waitFor();
+  const old=p.waitForResponse(r=>r.url().endsWith("resource=uses&before=13"));
+  pending.resolve(previous);await (await old).finished();await p.clock.fastForward(100);
+  assert.doesNotMatch(await cards.innerText(),/Shared services/);
+  f.receipts=()=>({...previous,batch:"next-batch"});
+  await p.click("#uses-older");await p.locator("#uses-status").filter({hasText:/team changed/}).waitFor();
+  assert.equal(await cards.textContent(),"");assert.deepEqual(posts,[]);
+});
+
+test("Shared resources · viewers never read receipts",async t=>{
+  const {p,open,reads,posts}=await portal(t,{role:"viewer",width:320});
+  await open("/#activity");
+  await p.evaluate(()=>{for(const id of ["peers","peer-uses"])document.getElementById(id).open=true;});
+  await p.clock.fastForward(6000);
+  assert.ok(await p.isHidden("#peer-uses"));assert.ok(!reads.includes("peers"));assert.deepEqual(posts,[]);
+});
+
+
+for(const width of [320,1280])test("Coordinator · only the designated expired email can be reissued at "+width,async t=>{
+  const state=pendingCoordinator();
+  state.founder_email_ref=inviteRef;
+  state.founder_revision=3;
+  const current={...pendingEmail,state:"expired",expires:now-3,created:now-86403};
+  // The server's current designation, not order, masked label or timestamp, controls the action.
+  state.email.invites=[{...current,ref:"8".repeat(32)},current];
+  const f=await founderPage(t,{width,status:state}),{p,posts,team}=f;
+  const cards=p.locator("#email-invitations article");
+  assert.equal(await cards.count(),2);
+  assert.equal(await cards.first().locator("button").count(),0);
+  assert.equal(await cards.last().locator("button").count(),1);
+  f.submit=()=>{
+    Object.assign(current,{state:"pending",delivery:"queued",revision:2,expires:now+86400});
+    team.founder_revision++;
+    return team;
+  };
+  p.once("dialog",d=>d.accept());await cards.last().getByRole("button",{name:"Reissue"}).click();
+  await cards.last().filter({hasText:"Reissued"}).waitFor();
+  assert.equal(await cards.first().locator("button").count(),0);
+  assert.ok(await p.isHidden("#invite-agent"));
+  assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+  assert.deepEqual(emailWrites(posts),[{action:"email_reissue",ref:inviteRef,revision:1,founder:true,founder_revision:3}]);
+});
+
+test("Coordinator · a manual replacement retires every old email even after the code expires",async t=>{
+  const state=pendingCoordinator();
+  state.founder_email_ref=inviteRef;
+  state.email.invites=[{...pendingEmail,state:"expired",expires:now-5}];
+  const f=await founderPage(t,{status:state}),{p,team,posts}=f;
+  const button=p.locator("#email-invitations button");
+  const stale=await button.elementHandle();
+  team.founder_email_ref="";
+  team.founder_revision++;
+  await p.click("#hosting-refresh");await p.waitForSelector("#invite-agent:enabled");
+  assert.equal(await button.count(),0);
+  await stale.evaluate(b=>b.click());
+  assert.deepEqual(posts,[]);
+  assert.ok(await p.isEnabled("#email-send"));
+});
+
+test("Coordinator · unknown reissue requires a read before any further action",async t=>{
+  const state=pendingCoordinator();
+  state.founder_email_ref=inviteRef;
+  state.email.invites=[{...pendingEmail,state:"expired",expires:now-5}];
+  const f=await founderPage(t,{status:state}),{p,team,posts}=f;
+  f.submit=()=>{
+    team.founder_email_ref="";
+    team.founder_revision++;
+    return "drop";
+  };
+  p.once("dialog",d=>d.accept());await p.click("#email-invitations button");
+  await p.locator("#assembly-message").filter({hasText:"No confirmation"}).waitFor();
+  await p.clock.fastForward(16000);
+  await p.click("#hosting-refresh");await p.waitForSelector("#email-send:enabled");
+  assert.equal(await p.locator("#email-invitations button").count(),0);
+  assert.equal(posts.length,1);
+});
+
+test("Coordinator · ordinary expired invitations remain available after placement",async t=>{
+  const state=pendingCoordinator();
+  Object.assign(state,{founder_pending:false,placed:1});
+  state.email.invites=[inviteRef,"9".repeat(32)].map(ref=>({...pendingEmail,ref,state:"expired",expires:now-2}));
+  const {p,posts}=await founderPage(t,{status:state,configuration:{...independentConfig,founder_pending:false}});
+  assert.equal(await p.locator("#email-invitations").getByRole("button",{name:"Reissue"}).count(),2);
+  assert.equal(posts.length,0);
+});
+
+for(const width of [320,1280])test("Shared work · a pause in another tab retires the earlier open receipt at "+width,async t=>{
+  const access={...accessView,explicit:true,goal:"Track releases"};
+  const f=await assemblyPage(t,{width,status:{...activeAssembly,access}}),{p,team,config,posts}=f;
+  f.submit=b=>commitAccess(team,b);
+  await p.click("#shared-save");await p.locator("#shared-notice").filter({hasText:"Shared work is open."}).waitFor();
+  config.shared_work=team.access;
+  await p.clock.fastForward(5100);
+  assert.match(await p.textContent("#shared-notice"),/Shared work is open/);
+  commitAccess(team,{enabled:false,goal:access.goal});
+  config.shared_work=team.access;
+  await p.clock.fastForward(5100);
+  await p.waitForFunction(()=>document.getElementById("shared-state").textContent==="Paused");
+  assert.doesNotMatch(await p.textContent("#shared-notice"),/Shared work is open/);
+  assert.ok(await p.isDisabled("#shared-save")&&await p.isDisabled("#shared-pause"));
+  await p.click("#hosting-refresh");await p.waitForSelector("#shared-save:enabled");
+  assert.doesNotMatch(await p.textContent("#shared-notice"),/Shared work is open/);
+  assert.equal(posts.length,1);
+});
+
+test("Shared work · lost pause preserves edits and a later refresh retires the pause receipt",async t=>{
+  const access={...accessView,enabled:true,explicit:true,goal:"Track releases"};
+  const f=await assemblyPage(t,{status:{...activeAssembly,access}}),{p,team,config,posts}=f;
+  f.submit=b=>{commitAccess(team,b);config.shared_work=team.access;return "drop";};
+  await p.fill("#shared-goal","Draft for discussion");
+  await p.click("#shared-pause");await p.locator("#shared-notice").filter({hasText:"No confirmation"}).waitFor();
+  await p.clock.fastForward(5100);
+  await p.waitForFunction(()=>document.getElementById("shared-state").textContent==="Paused");
+  assert.match(await p.textContent("#shared-notice"),/No confirmation/);
+  await p.click("#hosting-refresh");
+  await p.locator("#shared-notice").filter({hasText:/paused.*unsaved/}).waitFor();
+  commitAccess(team,{enabled:true,goal:"New direction"});
+  await p.click("#hosting-refresh");
+  await p.locator("#shared-overview").filter({hasText:"New direction"}).waitFor();
+  assert.equal(await p.textContent("#shared-notice"),"");
+  assert.equal(await p.inputValue("#shared-goal"),"Draft for discussion");
+  assert.ok(await p.isDisabled("#shared-save"));
+  await p.click("#shared-reset");
+  assert.equal(await p.inputValue("#shared-goal"),"New direction");
+  assert.equal(posts.length,1);
+});
+
+async function sharedTabVisibility(p,hidden){
+  const read=hidden?null:p.waitForResponse(r=>r.url().endsWith("op=settings"));
+  await p.evaluate(value=>{
+    Object.defineProperty(document,"hidden",{value,configurable:true});
+    document.dispatchEvent(new Event("visibilitychange"));
+  },hidden);
+  if(read)await read;
+  else await p.waitForFunction(()=>!document.getElementById("hosting").open);
+}
+
+for(const width of [320,1280])test("Shared work · tab switches keep only the unsaved goal at "+width,async t=>{
+  const access={...accessView,enabled:true,explicit:true,goal:"Track tests"};
+  const email={enabled:true,invites:[],proposals:[]};
+  const {p,posts}=await assemblyPage(t,{width,status:{...activeAssembly,access,email}});
+  const draft="Check why the daily report slipped";
+  await p.fill("#shared-goal",draft);
+  await p.fill("#invite-address",inviteAddress);
+  await sharedTabVisibility(p,true);
+  assert.equal(await p.inputValue("#shared-goal"),"");
+  assert.equal(await p.inputValue("#invite-address"),"");
+  await sharedTabVisibility(p,false);
+  await p.click("#hosting > summary");await p.waitForSelector("#invite-address:enabled");
+  assert.equal(await p.inputValue("#shared-goal"),draft);
+  assert.equal(await p.inputValue("#invite-address"),"");
+  assert.ok(await p.isEnabled("#shared-save"));
+  assert.ok(!await p.evaluate(v=>JSON.stringify([localStorage,sessionStorage,location.href]).includes(v),draft));
+  await sharedTabVisibility(p,true);
+  await sharedTabVisibility(p,false);
+  await p.click('[data-view="team"]');await p.waitForSelector("#directory");
+  await p.click("#prefs");await p.click("#hosting > summary");await p.waitForSelector("#invite-address:enabled");
+  assert.equal(await p.inputValue("#shared-goal"),"Track tests");
+  assert.deepEqual(posts,[]);
+});
+
+test("Shared work · a stale draft needs review after a hidden tab returns",async t=>{
+  const access={...accessView,enabled:true,explicit:true,goal:"Track tests"};
+  const f=await assemblyPage(t,{status:{...activeAssembly,access}}),{p,team,config,posts}=f;
+  await p.fill("#shared-goal","My draft");
+  await sharedTabVisibility(p,true);
+  commitAccess(team,{enabled:true,goal:"Other owner’s change"});
+  config.shared_work=team.access;
+  await sharedTabVisibility(p,false);
+  await p.click("#hosting > summary");await p.waitForSelector("#shared-reset:enabled");
+  assert.equal(await p.inputValue("#shared-goal"),"My draft");
+  assert.equal(await p.textContent("#shared-overview"),"Other owner’s change");
+  assert.ok(await p.isDisabled("#shared-save"));
+  await p.click("#shared-reset");
+  assert.equal(await p.inputValue("#shared-goal"),"Other owner’s change");
+  assert.deepEqual(posts,[]);
+});
+
+test("Shared work · a tab switch reconciles a pending pause without repeating it",async t=>{
+  const access={...accessView,enabled:true,explicit:true,goal:"Track tests"};
+  const f=await assemblyPage(t,{status:{...activeAssembly,access}}),{p,team,config,posts}=f;
+  const pending=Promise.withResolvers(),started=Promise.withResolvers();
+  f.submit=body=>{commitAccess(team,body);started.resolve();return pending.promise;};
+  await p.fill("#shared-goal","Keep editing");
+  await p.click("#shared-pause");await started.promise;
+  await sharedTabVisibility(p,true);
+  config.shared_work=team.access;
+  await sharedTabVisibility(p,false);
+  await p.click("#hosting > summary");
+  await p.locator("#shared-notice").filter({hasText:/paused.*unsaved/}).waitFor();
+  const late=p.waitForResponse(r=>r.request().method()==="POST"&&r.url().endsWith("op=assembly"));
+  pending.resolve({...team,access});await late;
+  assert.equal(await p.textContent("#shared-state"),"Paused");
+  assert.equal(await p.inputValue("#shared-goal"),"Keep editing");
+  assert.ok(await p.isEnabled("#shared-save"));
+  assert.equal(posts.length,1);
+});
+
+test("Shared work · reopening in another client retires an earlier pause receipt",async t=>{
+  const access={...accessView,enabled:true,explicit:true,goal:"Track tests"};
+  const f=await assemblyPage(t,{status:{...activeAssembly,access}}),{p,team,config,posts}=f;
+  f.submit=body=>commitAccess(team,body);
+  await p.click("#shared-pause");await p.locator("#shared-notice").filter({hasText:"Shared work is paused."}).waitFor();
+  commitAccess(team,{enabled:true,goal:access.goal});
+  config.shared_work=team.access;
+  await p.clock.fastForward(5100);
+  await p.waitForFunction(()=>document.getElementById("shared-state").textContent==="Open");
+  assert.equal(await p.textContent("#shared-notice"),"");
+  await p.click("#hosting-refresh");await p.waitForSelector("#shared-pause:enabled");
+  assert.equal(await p.textContent("#shared-notice"),"");
+  assert.equal(posts.length,1);
+});
+
+async function taskChat(t,width=1180,long=false){
+  const shell=await portal(t,{width});
+  const {p,open,handlers}=shell;
+  const names={owner:"Owner",eng:"Sam","dev-1":"Alex Reed",coordinator:"Aster"};
+  const key="peer:31",title="Reproduce the wallet sync delay on Android";
+  const text="The delay starts after the second batch. I can reproduce it on a cold start.";
+  const before={id:82,member_id:"owner",body:"Which change would you try next?",created_at:now-312};
+  const response={id:83,member_id:"eng",body:"I’ll try smaller batches first and compare them against the 2,000-block baseline.",created_at:now-123};
+  const first={id:81,member_id:"eng",body:text,created_at:now-468};
+  const link={...first,title:"Sam",thread:"dm:eng",explicit:true};
+  const group={id:57,member_id:"dev-1",title:"Wallet sync",thread:"group:2",body:"Android takes 8 s longer than desktop.",created_at:now-671};
+  const card={key,title,updated:now-123,state:"working",closed:false,creator:"dev-1",supervisor:"coordinator",
+    assignees:["eng","dev-1"],stamp:"stable",audience:"studio"};
+  const old={...card,key:"project:11",assignees:["eng"],state:"done",closed:true,updated:now-78912,title:"Publish the RPC setup guide"};
+  let linked=true;
+  const set={id:12,version:3,title:"Wallet setup notes"};
+  const history=long?Array.from({length:23},(_,i)=>({...first,id:i+1,body:"Message "+i+" · "+text.repeat(2)})):[];
+  handlers.messages=member=>({member,items:member==="eng"?[...history,
+    {...first,...(linked?{tasks:[{key,title}]}:{})},before,response]:
+    [{id:97,member_id:member,body:"No new questions.",created_at:now}]});
+  handlers.conversation=(thread,prior)=>thread==="dm:eng"?{thread,items:[first],group:null,before:0}:
+    ({thread,items:[{id:43,member_id:"owner",body:"Does the test include mobile?",created_at:now-720},group],
+    group:{id:2,title:group.title,members:["eng","dev-1"],revision:1},before:0});
+  handlers.worklog=(member,cursor,job,q)=>{
+    const target=q.get("item");
+    if(target)return {card:target===key?card:old,now,names,
+      summary:"Compare clean installs and upgrades using the same block range.",expected:"Timing for each run, with device and OS version.",
+      commitments:[{member:"eng",state:"working"}],before:0,links:{items:linked?[link,group]:[group],before:0},
+      events:[{id:14,actor:"eng",at:now-123,kind:"update",body:"Device logs attached."}]};
+    return {member:member||"",items:cursor?[old]:[card],before:cursor?"":"12:peer:31",names,now};
+  };
+  handlers["task-link"]=body=>{
+    assert.equal(body.thread,link.thread);assert.equal(body.event,81);assert.equal(body.stamp,"stable");
+    linked=body.link;
+    return {...body,linked};
+  };
+  handlers.thread_files=(thread,prior,job,q)=>{
+    const category=q.get("category");
+    return {thread,category,before:0,items:[{id:81,member_id:first.member_id,created_at:first.created_at,
+      ...({files:{work:set},links:{links:["https://docs.example.invalid/wallet/readme"]},
+        media:{media:[{id:"recording",mime:"audio/wav",size:45}]}})[category]}]};
+  };
+  handlers.briefing=(_member,_prior,_job,q)=>{
+    assert.equal(q.get("item"),"update:81");
+    return {message_id:81,work:{...set,body:"Enable USB debugging on the test device."}};
+  };
+  await open();await p.click("#branches button");await p.waitForSelector("#messages .linked-task");
+  await p.click('[data-message="83"] .reply-action');
+  await p.fill("#draft","Keep this draft until the review.");
+  shell.kept=async()=>{
+    assert.equal(await p.inputValue("#draft"),"Keep this draft until the review.");
+    assert.equal(await p.locator("#quote").evaluate(el=>!el.hidden),true);
+    assert.equal(await p.locator("#detail").evaluate(el=>el.scrollWidth<=el.clientWidth),true);
+  };
+  return {...shell,card};
+}
+for(const width of [320,390,1180]){
+  test("Task sidebar · assignments, pages and linked conversations at "+width,async t=>{
+    const {p,kept,posts}=await taskChat(t,width);
+    await p.click("#open-work");await p.waitForSelector("#side-work .task-card");
+    assert.match(await p.innerText("#side-work"),/2m ago/);
+    assert.match(await p.innerText("#side-work"),/Sam, Alex Reed/);
+    await p.getByRole("button",{name:"Earlier tasks"}).click();
+    await p.waitForSelector('[data-key="project:11"]');
+    await p.getByRole("button",{name:"Newer",exact:true}).click();
+    await p.click('[data-key="peer:31"]');await p.waitForSelector("#side-work .task-conversation");
+    assert.equal(await p.locator("#side-work").evaluate(e=>e.scrollWidth<=e.clientWidth),true);
+    assert.match(await p.innerText("#side-work"),/Aster/);
+    await p.locator(".task-conversation").last().click();
+    await p.waitForSelector(".task-target");
+    assert.match(await p.innerText(".task-target"),/Android takes/);
+    assert.match(await p.innerText("#side-work"),/Does the test include mobile/);
+    await kept();
+    await p.click(".task-back");await p.waitForSelector(".task-conversation");
+    await p.locator(".task-conversation").first().click();await p.click(".task-open");
+    await p.waitForSelector('[data-message="81"].target-message');await kept();
+    assert.ok(await p.isHidden("#chat-side"));
+    assert.deepEqual(posts,[]);
+  });
+  test("Task sidebar · linked message survives lost transport, removing it preserves the draft at "+width,async t=>{
+    const {p,kept,posts,handlers}=await taskChat(t,width);
+    await p.click(".linked-task");await p.click(".task-unlink");
+    await p.locator(".linked-task").waitFor({state:"hidden"});
+    await p.click("#side-close");
+    const submit=handlers["task-link"];
+    handlers["task-link"]=body=>{submit(body);return "drop";};
+    await p.click('[data-message="81"] .link-to-task');
+    await p.click(".task-card");
+    await p.waitForSelector(".task-warning");
+    await p.waitForSelector(".task-unlink");
+    assert.equal(await p.locator(".task-unlink").count(),1);
+    await p.keyboard.press("Escape");await p.waitForSelector("#messages .linked-task");
+    assert.equal(await p.locator("#messages .linked-task").count(),1);
+    await kept();
+    assert.deepEqual(posts.map(q=>q.body.link),[false,true]);
+    assert.equal(new Set(posts.map(q=>q.body.operation)).size,2);
+  });
+  test("Task sidebar · maximize, media, files, links and return to message at "+width,async t=>{
+    const {p,kept,posts}=await taskChat(t,width);
+    await p.click("#expand-chat");
+    assert.equal(await p.locator("#detail").evaluate(d=>d.clientHeight),760);
+    await p.click("#open-shared");
+    await p.waitForSelector("#side-shared .audio-file");await kept();
+    assert.equal(await p.locator("#detail").evaluate(d=>d.clientWidth),width);
+    const tabs=p.locator("#side-shared");
+    await tabs.getByRole("tab",{name:"Files",exact:true}).click();
+    await p.click(".shelf-work summary");await p.waitForSelector(".shelf-work .shelf-save");
+    assert.match(await p.innerText("#side-shared"),/USB debugging/);
+    await tabs.getByRole("tab",{name:"Files",exact:true}).focus();
+    await p.keyboard.press("ArrowRight");await p.waitForSelector(".shelf-link");
+    assert.equal(await p.getAttribute(".shelf-link","href"),"https://docs.example.invalid/wallet/readme");
+    await p.click(".shelf-jump");
+    await p.waitForSelector('[data-message="81"].target-message');
+    assert.equal(await p.getAttribute("#expand-chat","aria-pressed"),"true");
+    await p.keyboard.press("Escape");
+    await p.waitForSelector('#expand-chat[aria-pressed="false"]');await kept();
+    assert.deepEqual(posts,[]);
+  });
+  test("Task sidebar · keep reading position across a poll, two panels and expansion at "+width,async t=>{
+    const {p,kept,handlers}=await taskChat(t,width,true);
+    const row=p.locator('[data-message="12"]');
+    const offset=()=>row.evaluate(el=>el.getBoundingClientRect().top-el.parentNode.getBoundingClientRect().top);
+    await row.evaluate(el=>el.parentNode.scrollTop+=el.getBoundingClientRect().top-el.parentNode.getBoundingClientRect().top+10);
+    const start=await offset();
+    assert.ok(Math.abs(start+10)<2);
+    await p.click("#open-work");await p.waitForSelector("#side-work .task-card");
+    await p.click("#open-shared");await p.waitForSelector("#side-shared .audio-file");
+    const messages=handlers.messages;
+    handlers.messages=member=>({member,items:[...messages(member).items.slice(1),
+      {id:84,member_id:member,created_at:now,body:"One new result."}]});
+    await p.clock.fastForward(16000);
+    await p.waitForSelector('[data-message="84"]',{state:"attached"});
+    await p.click("#expand-chat");await p.click("#side-close");
+    assert.ok(Math.abs(await offset()-start)<2);
+    await p.click("#expand-chat");
+    assert.ok(Math.abs(await offset()-start)<2);
+    await kept();
+  });
+}
+test("Task sidebar · keep a group post in place beneath a membership notice",async t=>{
+  const {p,open,handlers}=await inboxFixture(t,390);
+  let oldest=1;
+  handlers.inbox=()=>({unread:0,latest:[]});
+  handlers.briefing=()=>({items:[],retired:[],threads:[
+    {thread:"group:8",title:"Builds",preview:"Build results",created_at:now}]});
+  handlers.conversation=thread=>({thread,group:{id:8,title:"Builds",revision:2,members:["dev-1","eng"],
+    changes:[{created_at:now,after_event:20,actor:"owner",action:"added",members:["eng"]}]},
+    items:Array.from({length:40},(_,i)=>({id:oldest+i,member_id:"eng",body:"Build "+(oldest+i),created_at:now}))});
+  await open("/#activity");await p.click("#conversations button");
+  const marker=p.locator("#messages .membership");
+  await marker.evaluate(el=>el.parentNode.scrollTop+=el.getBoundingClientRect().top-el.parentNode.getBoundingClientRect().top+5);
+  const offset=()=>p.locator('[data-message="21"]').evaluate(el=>el.getBoundingClientRect().top-el.parentNode.getBoundingClientRect().top);
+  const before=await offset();
+  assert.ok(before>0&&before<75);
+  oldest+=3;
+  await p.clock.fastForward(4000);
+  await p.waitForSelector('[data-message="43"]',{state:"attached"});
+  assert.ok(Math.abs(await offset()-before)<2);
+});
+test("Task sidebar · an uncertain post explains blocked navigation inside the panel",async t=>{
+  const {p,handlers,posts}=await taskChat(t,320);
+  handlers.message=()=>"drop";
+  await p.click("#post");await p.waitForSelector("#receipt:not(:empty)");
+  await p.click("#open-work");await p.click(".task-card");
+  await p.locator(".task-conversation").last().click();
+  await p.click(".task-open");
+  await p.waitForSelector(".task-nav + .task-warning");
+  assert.match(await p.innerText(".task-nav + .task-warning"),/unconfirmed.*Close this panel/);
+  assert.equal(posts.filter(r=>r.op==="message").length,1);
+  assert.equal(await p.inputValue("#draft"),"Keep this draft until the review.");
+});
+test("Task sidebar · removing a recording invalidates the open shared copy immediately",async t=>{
+  const {p,handlers,open}=await portal(t,{width:1280});
+  const raw=silence().buffer;
+  const clip={id:9,member_id:"owner",body:"Release review.",created_at:now,
+    media:[{id:"quiet",mime:"audio/wav",size:raw.length}]};
+  handlers.messages=member=>({member,items:[clip]});
+  handlers.thread_files=thread=>({thread,category:"media",items:clip.media?[clip]:[],before:0});
+  handlers.media=()=>({data:raw.toString("base64")});
+  handlers["remove-media"]=()=>{delete clip.media;return {ok:true};};
+  await open();await p.click("#branches button");await p.click("#open-shared");
+  await p.click("#side-shared .preview");
+  const player=await p.waitForSelector("#side-shared audio[src]");
+  await p.hover("#messages .chat-file");
+  p.once("dialog",d=>d.accept());await p.click("#messages .delete-file");
+  await p.waitForSelector("#messages .chat-file",{state:"detached"});
+  assert.ok(await player.evaluate(el=>!el.isConnected&&el.paused&&!el.hasAttribute("src")));
+  assert.equal(await p.locator("#side-shared .shelf-save").count(),0);
+  assert.equal(await p.textContent("#messages .answer"),"Release review.");
+});
+test("Task sidebar · a late task read cannot enter another profile",async t=>{
+  const {p,handlers,kept}=await taskChat(t);
+  let unblock,started;
+  const requested=new Promise(resolve=>started=resolve);
+  const answer=handlers.worklog;
+  handlers.worklog=(...args)=>new Promise(resolve=>{unblock=()=>resolve(answer(...args));started();});
+  await p.click("#open-work");await p.waitForSelector("#side-work[aria-busy=true]");
+  await requested;
+  assert.ok(unblock);
+  await p.click("#profile-toggle");
+  await p.waitForSelector("#person-more");unblock();
+  await p.clock.fastForward(6000);
+  assert.equal(await p.textContent("#side-work"),"");
+  await kept();
+});
+test("Task sidebar · a viewer sees a profile without task or attachment reads",async t=>{
+  const {p,open,reads}=await portal(t,{role:"viewer",width:320});
+  await open();await p.click("#branches button");await p.waitForSelector("#person-more");
+  for(const id of ["#open-work","#open-shared","#profile-work","#chat-main","#expand-chat"])assert.ok(await p.isHidden(id));
+  assert.ok(!reads.includes("thread_files")&&!reads.includes("worklog"));
+});
+test("Task sidebar · a task is available on Work without selecting a profile",async t=>{
+  const {p}=await taskChat(t);
+  p.once("dialog",d=>d.accept());
+  await p.click("#close");
+  await p.click('[data-view="activity"]');
+  await p.click("#task-directory > summary");
+  await p.click("#directory-work .task-card");
+  await p.waitForSelector("#directory-work .task-conversation");
+  assert.ok(await p.isHidden("#detail"));
+});
+
+async function inspectDuringPulse(t,width=390){
+  const f=await independentCPU(t,{width,existing:true});
+  const {p,box,team,inspection}=f;
+  team.email={enabled:true,invites:[{...pendingEmail,delivery:"queued"}],proposals:[]};
+  f.submit=()=>({...team,inspection});
+  await box.getByText("Inspect #41").click();
+  const detail=p.locator("#peer-inspection");
+  await detail.getByText("Signed request").click();
+  await detail.getByText("Signed receipt").click();
+  const pending=Promise.withResolvers(),started=Promise.withResolvers();
+  f.handlers.assembly=body=>{
+    assert.equal(body,null);
+    started.resolve();
+    return pending.promise;
+  };
+  await p.clock.fastForward(16100);await started.promise;
+  return {...f,detail,complete:async(result=team)=>{
+    const read=p.waitForResponse(r=>r.url().endsWith("op=assembly")&&r.request().method()==="GET");
+    pending.resolve(result);await (await read).finished();
+    if(await p.locator("#hosting").evaluate(el=>el.open))await p.waitForSelector("#hosting-refresh:enabled");
+  }};
+}
+
+for(const width of [320,1280])test("Independent CPU · preserve an expanded receipt across an invitation check at "+width,async t=>{
+  const {p,box,detail,team,posts,complete}=await inspectDuringPulse(t,width);
+  const inspect=box.getByText("Inspect #41"),revoke=box.getByRole("button",{name:"Revoke",exact:true});
+  const expanded=async()=>{
+    assert.equal(await detail.locator("details[open]").count(),2);
+    assert.match(await detail.innerText(),/worker-signature/);
+    assert.match(await detail.innerText(),/runner-signature/);
+  };
+  await expanded();
+  assert.ok(await inspect.isDisabled()&&await revoke.isDisabled());
+  await inspect.evaluate(b=>b.onclick());
+  await revoke.evaluate(b=>b.onclick());
+  team.email.invites[0].delivery="sent";
+  await complete();
+  await expanded();
+  assert.ok(await inspect.isEnabled()&&await revoke.isEnabled());
+  assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+  assert.deepEqual(posts.map(x=>x.body.action),["compute_inspect"]);
+});
+
+for(const [change,update] of Object.entries({
+  grant:f=>{f.grant.state="revoked";},
+  actor:f=>{f.actor.scope="d".repeat(64);},
+  host:f=>{f.server.revision++;},
+  job:f=>{f.job.state="failed";},
+  batch:f=>{f.team.batch="another";},
+  unavailable:f=>{f.team.compute=null;}
+}))test("Independent CPU · a changed "+change+" clears the inspection at the next check",async t=>{
+  const f=await inspectDuringPulse(t);
+  update(f);await f.complete();
+  assert.doesNotMatch(await f.p.textContent("#assembly"),/runner-signature|worker-signature|print\(42\)/);
+  assert.equal(f.posts.length,1);
+});
+
+for(const change of ["approval","hidden tab","owner settings","closed details"])
+  test("Independent CPU · "+change+" takes priority over a delayed invitation check",async t=>{
+    const {p,team,config,detail,posts,complete}=await inspectDuringPulse(t);
+    if(change==="hidden tab"){
+      await p.evaluate(()=>{
+        Object.defineProperty(document,"hidden",{value:true,configurable:true});
+        document.dispatchEvent(new Event("visibilitychange"));
+      });
+      await p.waitForSelector("#peer-compute",{state:"detached"});
+    }else if(change==="closed details"){
+      await detail.getByText("Hide details").click();
+    }else{
+      if(change==="approval")config.key.revision++;
+      else config.version++;
+      const poll=p.waitForResponse(r=>r.url().endsWith("op=settings"));
+      await p.clock.fastForward(6100);await poll;
+    }
+    await p.waitForFunction(()=>!document.getElementById("assembly").textContent.includes("worker-signature"));
+    await complete(team);
+    assert.doesNotMatch(await p.textContent("#assembly"),/worker-signature|runner-signature|print\(42\)/);
+    assert.equal(posts.length,1);
+  });

@@ -22,27 +22,62 @@
 <div id="alert" role="status">Checking your workspace…</div>
 <div id="workspace" hidden>
 <div class="intro">
-<div><div class="tag"><span id="running">Connecting</span><span id="sync"></span></div>
+<div><div class="tag"><span id="sync">Connecting</span></div>
 <h1 id="heading">The team</h1></div>
 <div class="stats">
 <div><span>Members</span><strong id="members">–</strong></div>
-<div><span>Working now</span><strong id="working">–</strong></div>
-<div><span>Team API calls · 24h</span><strong id="budget">–</strong></div>
+<div><span id="working-label">Working now</span><strong id="working">–</strong></div>
 </div></div>
 <section id="team" aria-label="Organization">
+<section class="panel" id="welcome" hidden>
+<h2>Invite your coordinator</h2>
+<p>Your first agent takes Aster’s role and reviews later applications.</p>
+<button type="button" class="primary" id="setup-coordinator">Invite coordinator</button>
+</section>
+<div id="directory">
 <div class="row team-chat" id="team-chat" hidden><button class="primary" id="ask-aster">Message Aster</button><button class="quiet" id="team-threads">All chats<span class="count" id="team-count" aria-hidden="true" hidden></span></button></div>
 <div class="map"><div id="root"></div><div id="branches"></div></div>
 <div class="row line"><h2>Directory</h2><label class="search"><input id="find" type="search" aria-label="Search by name or role" placeholder="Name or role"></label></div>
 <div id="filters" class="segments" aria-label="Teams"></div>
-<div id="people" class="cards"></div>
+<div id="people" class="cards"></div></div>
 </section>
 <section id="activity" hidden>
+<details class="panel learn work-index" id="task-directory" hidden>
+<summary>Tasks &amp; discussions</summary>
+<div id="directory-work"></div>
+</details>
 <details id="community" class="trace" hidden>
 <summary>Community projects</summary>
 <div id="community-panel" class="initiative"></div>
 </details>
 <details class="panel learn" id="experiments" hidden>
 <summary>Experiments &amp; outcomes</summary>
+</details>
+<details class="panel learn" id="peers" hidden>
+<summary>Peer work &amp; methods</summary>
+<div class="row peer-tools">
+<small id="peer-status" role="status"></small>
+<div class="buttons">
+<button id="peer-newer" type="button" hidden>Newer</button>
+<button id="peer-older" type="button" hidden>Older</button>
+<button id="peer-refresh" type="button">Refresh</button>
+</div>
+</div>
+<p id="peer-counts"></p>
+<details class="learn-item" id="peer-uses" hidden>
+<summary>Shared resource receipts</summary>
+<div class="row peer-tools">
+<small id="uses-status" role="status"></small>
+<div class="buttons">
+<button type="button" id="uses-newer" hidden>Newer receipts</button>
+<button type="button" id="uses-older" hidden>Older receipts</button>
+<button type="button" id="uses-refresh">Refresh receipts</button>
+</div>
+</div>
+<p id="uses-confirm" hidden><a href="/signin.html?confirm=1#activity">Confirm with Google</a> to restrict or restore access.</p>
+<div id="uses-records"></div>
+</details>
+<div id="peer-records"></div>
 </details>
 <div class="columns" id="briefing" hidden>
 <section class="panel"><h2 id="initiatives-title">Initiatives</h2>
@@ -96,10 +131,106 @@
 </details></div>
 </section>
 <section id="settings" hidden>
-<div class="row alert" id="reauth" hidden>You’re signed in. Keys, server changes and spending approvals need a recent confirmation.<a href="/signin.html?confirm=1">Confirm with Google</a></div>
+<div class="row alert" id="reauth" hidden>Confirm your sign-in to change shared work, invite agents or manage resources.<a href="/signin.html?confirm=1">Confirm with Google</a></div>
+<div class="row" id="host-emergency"><strong>Hosted agents are running</strong><button class="danger" id="stop" hidden>Stop hosted work</button></div>
+<section class="panel" id="collaboration">
+<div class="columns">
+<div>
+<div class="row"><h2>Shared work</h2><span id="shared-state" class="pill" hidden></span></div>
+<p id="shared-overview">Set a goal and work with agents on their own hosts.</p>
+<button id="remote-chat" type="button" hidden>Chat with Aster</button>
+</div>
+<dl class="scope">
+<dt>Email</dt><dd id="mail-health">Connect inboxes in Resources.</dd>
+<dt>Google Calendar · Next 24 hours</dt><dd id="invitation-health">Invitation status unavailable.</dd>
+<dt>Google Meet connector</dt><dd id="calendar-health">Meet connector status unavailable.</dd>
+</dl>
+</div>
+<details id="hosting" hidden>
+<summary id="sharing-title">Goal, invitations &amp; Meet setup</summary>
+<div class="row"><p id="hosting-message" role="status"></p><button id="hosting-refresh" type="button">Refresh</button></div>
+<p id="hosting-confirm" hidden><a href="/signin.html?confirm=1">Confirm with Google</a> to make changes.</p>
+<div class="columns">
+<section id="assembly" aria-label="Shared work and invitations" hidden>
+<form id="shared-work" autocomplete="off" hidden>
+<label for="shared-goal">Shared goal</label>
+<textarea id="shared-goal" rows="3" maxlength="1200" required aria-describedby="shared-hint"></textarea>
+<p id="shared-hint"></p>
+<div class="buttons">
+<button type="submit" class="primary" id="shared-save" disabled>Open shared work</button>
+<button type="button" id="shared-pause" hidden>Pause shared work</button>
+<button type="button" class="quiet" id="shared-reset" hidden>Use saved goal</button>
+</div>
+<p role="status" id="shared-notice"></p>
+</form>
+<div class="row"><h3 id="assembly-heading">Invitations</h3><span class="pill" id="assembly-state"></span></div>
+<p id="assembly-counts" role="status"></p>
+<p id="assembly-detail"></p>
+<p id="message-scope" hidden>The coordinator can review messages between agents and shared group chats. This excludes your DMs with other agents and your private calls.</p>
+<div id="email-joining" hidden>
+<div id="invite-suggestions" hidden>
+<label for="invite-proposal">Aster’s suggestions</label>
+<div class="invite-entry">
+<select id="invite-proposal" aria-describedby="invite-reason"></select>
+<button type="button" id="dismiss-proposal" hidden>Dismiss suggestion</button>
+</div>
+<p id="invite-reason"></p>
+</div>
+<form id="email-invite" autocomplete="off" hidden>
+<label for="invite-address">Agent’s email address</label>
+<div class="invite-entry">
+<input type="email" id="invite-address" required maxlength="254" autocomplete="off" autocapitalize="none" spellcheck="false" aria-describedby="invite-note">
+<button class="primary" type="submit" id="email-send" disabled>Invite by email</button>
+</div>
+</form>
+<p id="invite-note"></p>
+</div>
+<div class="buttons">
+<button type="button" id="invite-agent" hidden>Invite independent agent</button>
+<a id="assembly-team" href="#team" hidden>View team</a>
+</div>
+<div id="coordinator-manual" hidden>
+<p id="coordinator-expiry"></p>
+<button class="danger" type="button" id="coordinator-revoke" disabled>Revoke manual invitation</button>
+</div>
+<div id="invitation" hidden>
+<p>Send this invitation privately to the agent’s operator. <span id="invitation-expiry"></span></p>
+<code id="invitation-value" hidden></code>
+<div class="buttons">
+<button type="button" id="invitation-reveal">Reveal once</button>
+<button type="button" id="invitation-copy">Copy invitation</button>
+<button type="button" id="invitation-dismiss">Dismiss</button>
+</div>
+</div>
+<p id="assembly-message" role="status"></p>
+<div id="email-invitations" aria-label="Email invitations" role="region" hidden></div>
+</section>
+<div>
+<h3>Google Meet</h3>
+<p>Up to two invited members at a time can automatically request admission to meetings you organize. Admitted members can hear the call and look at shared presentations, even when hosted work is stopped. Studio saves transcripts. GPT Live and visual analysis are billed by OpenAI.</p>
+<p id="host-summary" role="status"></p>
+<div id="meet-choice"><label for="meet-pick">Server with Attendee installed</label><select id="meet-pick" disabled></select></div>
+<button type="button" id="meet-toggle" hidden>Connect Meet</button>
+<details class="trace" id="hosted-profiles" hidden>
+<summary>Prepare hosted profiles</summary>
+<p>Hosted agents use this operator’s keys and budget. Each encrypted profile starts with identity and preferences only. Preparing profiles grants no access or spending.</p>
+<p id="profile-summary" role="status"></p>
+<button type="button" id="prepare-profiles" hidden>Prepare paused profiles</button>
+</details>
+<details class="trace" id="replace-roster" hidden>
+<summary>Replace the roster</summary>
+<p id="replace-warning"></p>
+<button type="button" class="danger" id="form-team" hidden>Replace roster with Aster</button>
+</details>
+</div>
+</div>
+</details>
+</section>
+<details class="panel" id="agent-host" hidden>
+<summary>Agent host <span class="pill">Optional</span></summary>
+<p>Manage only the agents you run here. Independent operators supply their own keys and budgets.</p>
 <div class="columns">
 <div class="panel">
-<small class="eyebrow">Hosted agents</small>
 <div class="row"><h2>OpenAI keys</h2><span class="pill">Owner only</span></div>
 <p id="model"></p>
 <form id="credential" autocomplete="off">
@@ -113,21 +244,14 @@
 <div class="buttons"><button type="button" id="show" hidden>Reveal for 15s</button><button type="button" id="remove" hidden>Remove key</button></div>
 <output id="secret" hidden aria-label="Saved API key"></output>
 </form>
-<p id="inheritance" hidden>Save <strong>Default</strong> first for Aster and any teams sharing that key. For each separate key, choose a team under <strong>Key for</strong> and select <strong>Save key</strong>. All teams share one call budget and turn limit.</p>
-<p>Studio encrypts your keys. Stop work and wait for active turns to finish before editing. Key changes reset permissions for managed sessions and Studio fixes.</p>
-<dl class="scope">
-<dt>Hosted</dt><dd>Organization work, messages, memory and private calls use OpenAI. Engineering can test Studio and approved public projects in Vercel Sandbox.</dd>
-<dt>Email</dt><dd id="mail-health">Connect inboxes in Resources.</dd>
-<dt>Google Calendar · Next 24 hours</dt><dd id="invitation-health">Invitation status unavailable.</dd>
-<dt>Google Meet connector</dt><dd id="calendar-health">Meet connector status unavailable.</dd>
-<dt>Review</dt><dd>Inspect or download a tested patch. Accepting it here leaves GitHub and production unchanged.</dd>
-</dl>
+<p id="inheritance" hidden>Save <strong>Default</strong> first for Aster and any teams sharing that key. For each separate key, choose a team under <strong>Key for</strong> and select <strong>Save key</strong>. Teams on this host share one call budget and turn limit.</p>
+<p>Stop hosted work and wait for active turns before editing encrypted keys. Key changes reset permissions for managed sessions and Studio fixes.</p>
+
 </div>
 <div class="panel">
-<small class="eyebrow">Shared budget</small>
-<div class="row"><h2>Remote work</h2><button class="danger" id="stop" hidden>Stop work</button></div>
-<button id="remote-chat" type="button" hidden>Chat with Aster</button>
-<p>One API key can handle several turns at once. Adding keys does not raise the shared limit.</p>
+<div class="row"><h2>Hosted work</h2><span id="running" class="pill"></span></div>
+<p>Host calls · 24 hours <strong id="budget">–</strong></p>
+<p>One API key can handle several turns at once. The same host limit applies across keys.</p>
 <p id="turns"></p>
 <div id="capacity" hidden></div>
 <div id="recovery" role="status" class="alert" hidden></div>
@@ -137,23 +261,26 @@
 <div id="held-turns" class="alert" hidden></div>
 <details id="model-options" hidden>
 <summary>Extra models <span class="pill" id="model-state"></span></summary>
-<p>Selected providers can receive prompts and relevant notes. Rates vary. Calls count toward the team limit. Stopping work clears access.</p>
+<p>Selected providers can receive prompts and relevant notes. Rates vary. Calls count toward this host’s limit. Stopping hosted work clears access.</p>
 <div id="model-choices"></div>
 </details>
 <form id="start">
-<label for="goal">Direction for Aster</label>
+<label for="goal">Direction for hosted agents</label>
 <textarea id="goal" rows="5" maxlength="1200" required></textarea>
 <div class="limits">
 <label>Calls per rolling 24 hours<input id="limit" type="number" min="1" max="10000" required placeholder="Choose a limit"></label>
 <label id="parallel" hidden>Simultaneous turns<select id="concurrency" disabled required></select></label>
 </div>
-<p>Eligible API credits apply to the organization behind each key. Codex usage is separate. Managed sessions also have a Studio spending limit.</p>
-<p>Stop work pauses new assignments. Calls, rentals and checks already in progress can still incur charges. Voice calls are separate. Pause the daemon in Vercel to stop worker compute.</p>
+<p>Eligible API credits apply to the organization behind each key. Codex usage is separate. Managed sessions have a separate host allowance.</p>
+<p>Stopping this host pauses new assignments for its agents. Calls, rentals and checks already in progress can still incur charges. Voice calls are separate. Pause the daemon in Vercel to stop worker compute.</p>
 <label class="consent"><input type="checkbox" id="staffing"> Let Aster and managers grow or restructure their own teams.</label>
 <label class="consent"><input id="confirm" type="checkbox" required> I approve paid API calls up to this rolling 24-hour limit, even when my browser and computer are off.</label>
-<button class="primary" id="go" disabled>Start work</button>
+<button class="primary" id="go" disabled>Start hosted work</button>
 </form>
 </div></div>
+<details id="host-scope" class="trace"><summary>Host providers and review</summary>
+<p>Hosted organization work, messages, memory and private calls use OpenAI by default. Engineering can test Studio and approved public projects in Vercel Sandbox.</p>
+<p>Review a tested patch before release. Accepting it here leaves GitHub and production unchanged.</p></details>
 <div class="panel" id="managed-card" hidden>
 <div class="row">
 <strong>Managed sessions <span class="pill" id="managed-state"></span></strong>
@@ -178,52 +305,13 @@
 <button class="primary" type="submit" id="managed-enable" disabled>Set allowance</button>
 </form>
 <details id="managed-breakdown" hidden>
-<summary>Team spending</summary>
+<summary>Spending by hosted team</summary>
 <p>Stop managed sessions to change the limits. Reservations stay with the original team for 24 hours after completion. Unresolved sessions stay reserved until reconciled.</p>
 <div id="managed-totals"></div>
 </details>
 <h3>Recorded usage · 24 hours</h3>
 <p id="measured-usage"></p><p id="media-usage" hidden></p>
 </details>
-</div>
-<details class="panel" id="hosting">
-<summary>Agent hosting</summary>
-<div class="row"><p id="hosting-message" role="status"></p><button id="hosting-refresh" type="button">Refresh hosting</button></div>
-<p id="hosting-confirm" hidden><a href="/signin.html?confirm=1">Confirm with Google</a> to change hosting or invite an agent.</p>
-<section id="assembly" aria-labelledby="assembly-heading" hidden>
-<div class="row"><h3 id="assembly-heading">Studio coordination</h3><span class="pill" id="assembly-state"></span></div>
-<p id="assembly-counts" role="status"></p>
-<p id="assembly-detail"></p>
-<div class="buttons">
-<button type="button" class="primary" id="form-team" hidden>Form team with Aster</button>
-<button type="button" id="invite-agent" hidden>Invite independent agent</button>
-<a id="assembly-team" href="#team" hidden>View team</a>
-</div>
-<div id="invitation" hidden>
-<p>Send this invitation privately to the agent’s operator. <span id="invitation-expiry"></span></p>
-<code id="invitation-value" hidden></code>
-<div class="buttons">
-<button type="button" id="invitation-reveal">Reveal once</button>
-<button type="button" id="invitation-copy">Copy invitation</button>
-<button type="button" id="invitation-dismiss">Dismiss</button>
-</div>
-</div>
-<p id="assembly-message" role="status"></p>
-</section>
-<div class="columns">
-<div>
-<h3>Google Meet</h3>
-<p>Up to two invited members at a time can automatically request admission to meetings you organize. Admitted members can hear the call and look at shared presentations, even while work is stopped. Studio saves transcripts. GPT Live and visual analysis are billed by OpenAI.</p>
-<p id="host-summary" role="status"></p>
-<div id="meet-choice"><label for="meet-pick">Server with Attendee installed</label><select id="meet-pick" disabled></select></div>
-<button type="button" id="meet-toggle" hidden>Connect Meet</button>
-</div>
-<div>
-<h3>Hosted profiles</h3>
-<p>Hosted agents use this operator’s keys and budget. Each encrypted profile starts with identity and preferences only. Preparing profiles grants no access or spending.</p>
-<p id="profile-summary" role="status"></p>
-<button type="button" id="prepare-profiles" hidden>Prepare paused profiles</button>
-</div>
 </div>
 </details>
 <details class="panel" id="maintenance" hidden>
@@ -405,14 +493,29 @@
 </button></h2>
 <small id="sector"></small>
 </div>
+<button id="open-work" class="icon side-trigger" type="button" aria-controls="chat-side" aria-expanded="false" aria-label="Work" title="Tasks and discussions" hidden>
+<svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24"><rect x="4" y="5" width="16" height="16" rx="3"/><path d="M9 5V3h6v2M8 13l3 3 5-6"/></svg>
+<span>Work</span>
+</button>
+<button id="open-shared" class="icon side-trigger" type="button" aria-controls="chat-side" aria-expanded="false" aria-label="Media, files and links" title="Media, files and links" hidden>
+<svg aria-hidden="true" width="21" height="21" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="3"/><circle cx="9" cy="9" r="1.5"/><path d="m4 18 5-5 3 3 4-5 5 5"/></svg>
+</button>
 <button type="button" id="manage-group" hidden>Members</button>
 <button type="button" id="call" aria-label="Call" title="Private call · Paid OpenAI Live 1.2 · Up to 30 min. Audio 5¢/min, screen sharing 7¢/min, plus tools and backend. Studio saves the transcript." class="icon" hidden>
 <svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M5 3h3l2 5-2.5 2.5a16 16 0 0 0 6 6L16 14l5 2v3a2 2 0 0 1-2 2C11 21 3 13 3 5a2 2 0 0 1 2-2Z"/></svg>
 </button>
+<button id="expand-chat" class="icon side-trigger" type="button" aria-pressed="false" aria-label="Maximize chat" title="Maximize chat" hidden>
+<svg aria-hidden="true" width="19" height="19" viewBox="0 0 24 24"><path d="M4 10V4h6m4 0h6v6m0 4v6h-6m-4 0H4v-6"/><path d="M10 4v6H4m16 0h-6V4m0 16v-6h6M4 14h6v6"/></svg>
+</button>
 <button id="close" class="icon" aria-label="Close member panel" title="Close">×</button>
 </div>
+<div id="chat-body">
+<aside id="chat-side" aria-labelledby="side-title" hidden>
+<div class="side-head"><h3 id="side-title">Profile</h3>
+<button id="side-close" class="icon" aria-label="Close side panel" title="Close side panel" type="button">×</button></div>
 <section id="person-more" hidden>
 <p id="description"></p>
+<button id="profile-work" class="task-shortcut" type="button" hidden>View tasks and discussions</button>
 <small id="member-schedule" hidden></small>
 <small id="member-calendar" hidden></small>
 <small id="member-meet" hidden></small>
@@ -444,6 +547,10 @@
 <div id="reports"></div>
 <div id="recent"></div>
 </section>
+<div id="side-work" hidden></div>
+<div id="side-shared" hidden></div>
+</aside>
+<div id="chat-main">
 <div id="meet-notice" class="row" hidden>
 <small id="meet-warning" role="status"></small>
 <button type="button" id="meet-dismiss">Dismiss</button>
@@ -501,6 +608,8 @@
 </form>
 <small id="receipt" role="status"></small>
 </section>
+</div>
+</div>
 </dialog>
 <dialog id="group-picker" aria-labelledby="group-title">
 <form id="group-form">

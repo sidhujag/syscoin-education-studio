@@ -291,6 +291,21 @@ def _regress(db, actor, now, request, tool_id, version, manifest, prior, check):
         check["error"] = reason
 
 
+def author_batches(db, actor, name, contract, now):
+    """Upper bound for one private submission, including its regression suite."""
+    install(db)
+    tool = db.execute("SELECT * FROM agent_tools WHERE author=? AND name=?", (actor, name)).fetchone()
+    if not tool or tool["shared"] or not tool["personal"]:
+        return 1
+    try:
+        cases = _history(db, tool["id"], tool["personal"], contract, now)
+    except (ValueError, KeyError, TypeError):
+        # _regress rejects unavailable history without dispatching a batch.
+        return 1
+    size = wasm.LIMITS["cases"]
+    return 1 + (len(cases) + size - 1) // size
+
+
 def _author(db, actor, proposal, origin, *, objective, request_id, now, retry_unavailable=False):
     _actor(db, actor)
     manifest = _manifest(proposal)

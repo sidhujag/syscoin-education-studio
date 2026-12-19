@@ -1,0 +1,559 @@
+"""Operator agreements and cold worker recovery over the real signed board."""
+import json
+from unittest import TestCase, skipUnless
+from unittest.mock import patch
+
+try:
+    from httpx2 import HTTPStatusError
+except ImportError:
+    from httpx import HTTPStatusError
+
+from scripts import peer_build as pilot
+from studio import agent_accounts, agent_arrival, agent_models, agent_peer_work as work
+from studio import agent_peers, agent_tools, agent_wasm, org_store, organization
+from tests.peer_workspace import PeerWorkspace, peer_workspace
+from tests.test_agent_tools import BLIND, TRAIN
+
+
+def diagnostic(package):
+    return dict(input=f"Failed build first{{{package}}} check dependencies", output=package)
+
+
+def kinds(report):
+    return [a["kind"] for a in report["attempts"]]
+
+
+class Interrupted(BaseException):
+    """Abrupt exit without the worker's ordinary error handling."""
+
+
+class Workers(TestCase):
+    def start(self, *, third=False, one_operator=False):
+        for target in ("socket.socket.connect", "socket.getaddrinfo"):
+            self.enterContext(patch(target, side_effect=AssertionError("Stay offline.")))
+        if third:
+            self.enterContext(patch.object(PeerWorkspace, "names", PeerWorkspace.names + ("Kira Sun",)))
+            self.enterContext(patch.object(PeerWorkspace, "actors", PeerWorkspace.actors + ("alternate",)))
+        if one_operator:
+            # Two separately encrypted identities hosted by a single deployment.
+            def sibling(team, index):
+                return team.fleet(0).slot(team.actors[index])
+            self.enterContext(patch.object(PeerWorkspace, "_slot", sibling))
+        self.shared = one_operator
+        self.team = self.enterContext(peer_workspace(postgres=False))
+        self.packets = []
+        self.hosted = pilot._hosted(self.team)
+        self.grants = self.authority()
+
+    def authority(self):
+        personal = []
+        for index in range(len(self.team.actors)):
+            with self.team.reopen(index).store() as db:
+                personal.append(list(map(tuple, db.execute("SELECT * FROM agent_model_grants"))))
+        with self.team.db() as db:
+            hosted = list(map(tuple, db.execute("SELECT * FROM org_improve_grant")))
+        return personal, hosted
+
+    def transport(self, packet):
+        self.packets.append(packet)
+        try:
+            return self.team.transport(packet)
+        except HTTPStatusError as error:
+            self.assertIn(error.response.status_code, (403, 409))
+            # The real arrival transport exposes HTTP denial as unavailability.
+            raise OSError("Check placement.") from None
+
+    def approve(self, index, operation, cases, *, share=True, batches=2, **options):
+        return work.approve(self.team.reopen(index), operation=operation, objective=self.team.goal,
+                            topic=pilot.TOPIC, cases=cases, calls=1, batches=batches,
+                            share=share, transport=self.transport, **options)
+
+    def tick(self, index, transport=None):
+        fleet = self.team.fleet(0 if self.shared else index)
+        name = self.team.actors[index] if self.shared else "worker"
+        return fleet.tick([name], peers={name: transport or self.transport})[name]
+
+    def report(self, index, operation):
+        return work.report(self.team.reopen(index), operation)
+
+    def finish(self, index, operation, *, state="completed", transport=None):
+        for _ in range(20):
+            status = self.tick(index, transport)
+            if status != "ready":
+                break
+        self.assertEqual(status, state)
+        report = self.report(index, operation)
+        self.assertEqual(report["state"], state)
+        return report
+
+    def page(self, index=0):
+        return agent_peers.Client(self.team.reopen(index), self.transport).sync()
+
+    def published(self):
+        return [p["data"]["item"] for p in self.packets if p["data"]["action"] == "publish"]
+
+    def make(self):
+        self.approve(0, "author", [diagnostic("makerCase")], examples=TRAIN)
+        result = self.finish(0, "author")
+        self.assertEqual(kinds(result), ["model", "create", "own"])
+        self.assertEqual(result["answers"], {"0": "makerCase"})
+        self.assertGreater(result["posted"], 0)
+        return result
+
+    def method(self):
+        tool, = [r for r in self.page()["records"] if r["kind"] == "contribution"]
+        return tool
+
+    def restart(self):
+        before = self.page(1)["grant"]
+        for action in ("stop", "start"):
+            with self.team.db() as db:
+                version = org_store.settings(db)["version"]
+            request = dict(action=action, version=version, request_id="peer-" + action)
+            if action == "start":
+                request.update(budget=20)
+            self.team.now += 1
+            organization.act(self.team.service.swarm, request, now=self.team.now)
+        self.assertNotEqual(before, self.page(1)["grant"])
+
+
+class Recovery(Workers):
+    def queue(self):
+        self.approve(1, "ask", BLIND[:1])
+        self.assertEqual([self.tick(1), self.tick(1)], ["ready", "ready"])
+        self.assertEqual(kinds(self.report(1, "ask")), ["model"])
+        self.assertFalse(self.published())
+
+    def test_local_answer_rejoins_the_receipt_after_exit_before_checkpoint(self):
+        self.start()
+        cases = [dict(input="known", output="known")]
+        self.approve(1, "local", cases, share=False, batches=0)
+        with patch.object(agent_models, "complete", wraps=agent_models.complete) as model:
+            with patch.object(work.Study, "finish", side_effect=Interrupted), self.assertRaises(Interrupted):
+                self.tick(1)
+            self.assertFalse(self.report(1, "local")["attempts"])
+            self.approve(1, "local", cases, share=False, batches=0)
+            report = self.finish(1, "local")
+            self.assertEqual(model.call_count, 1)
+        self.assertEqual(report["answers"], {"0": "known"})
+        self.assertFalse(self.packets)
+        pilot._reconcile(self.team, 1, report["attempts"])
+
+    def test_normal_goal_and_personal_pause_take_precedence_over_board_work(self):
+        self.start()
+        self.approve(1, "background", BLIND[:1])
+        reader = self.team.reopen(1)
+        reader.goal("Repeat this line", text="blue")
+        self.assertEqual(self.tick(1), "completed")
+        reader.pause()
+        self.assertEqual(self.tick(1), "paused")
+        self.assertEqual(self.report(1, "background")["attempts"], [])
+        self.assertEqual(len(self.packets), 1)  # Only the signed approval read.
+        reader.resume()
+        self.assertEqual(self.tick(1), "ready")
+        self.assertEqual(self.report(1, "background")["model_calls"], 1)
+
+    def test_departure_settles_already_committed_work_without_resending(self):
+        self.start()
+        self.queue()
+
+        def lose_ack(packet):
+            self.transport(packet)
+            raise TimeoutError("Reply lost after commit.")
+
+        self.assertEqual(self.tick(1, lose_ack), "check slot")
+        reader = self.team.reopen(1)
+        agent_arrival.call(reader, "leave", {}, self.team.transport)
+        self.assertEqual(self.tick(1), "ready")
+        self.assertEqual(self.packets[-1]["data"]["action"], "receipt")
+        self.assertEqual(len(self.published()), 1)
+        with reader.store() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM peer_outbox WHERE result IS NOT NULL")
+                             .fetchone()[0], 1)
+        self.assertEqual(self.report(1, "ask")["model_calls"], 1)
+
+    def test_stop_while_reconciling_an_uncommitted_write(self):
+        self.start()
+        self.queue()
+
+        def drop(packet):
+            self.assertEqual(packet["data"]["action"], "publish")
+            raise TimeoutError("Offline before dispatch.")
+
+        def stop_at_receipt(packet):
+            answer = self.transport(packet)
+            if packet["data"]["action"] == "receipt":
+                work.stop(self.team.reopen(1), "ask")
+            return answer
+
+        self.assertEqual(self.tick(1, drop), "check slot")
+        self.tick(1, stop_at_receipt)
+        self.assertEqual(self.report(1, "ask")["state"], "stopped")
+        self.assertEqual(self.tick(1), "idle")
+        self.assertFalse(self.published())
+        self.assertFalse(self.page()["records"])
+
+    def test_another_worker_settles_before_the_first_worker_gets_its_ack(self):
+        self.start()
+        self.queue()
+
+        def delayed_ack(packet):
+            answer = self.transport(packet)
+            # An overlapping poll reopens the same slot after remote commit.
+            self.assertEqual(self.tick(1), "ready")
+            self.assertEqual(self.packets[-1]["data"]["action"], "receipt")
+            return answer
+
+        self.assertEqual(self.tick(1, delayed_ack), "check slot")
+        finished = self.finish(1, "ask", state="waiting")
+        self.assertEqual(len(self.published()), 1)
+        self.assertEqual(len(self.page()["records"]), 1)
+        self.assertEqual(finished["model_calls"], 1)
+        pilot._reconcile(self.team, 1, finished["attempts"])
+
+    def test_offline_intent_yields_to_private_work_then_resumes_once(self):
+        self.start()
+        self.queue()
+        self.approve(1, "local", [dict(input="known", output="known")], share=False, batches=0)
+        failed = []
+
+        def offline(packet):
+            failed.append(packet["data"])
+            raise TimeoutError("No Studio connection.")
+
+        self.assertEqual(self.tick(1, offline), "check slot")
+        self.assertEqual(self.tick(1, offline), "ready")
+        self.assertEqual(self.report(1, "local")["answers"], {"0": "known"})
+        self.assertEqual(self.tick(1, offline), "check slot")
+        self.assertEqual(self.tick(1, offline), "completed")
+        self.assertEqual([row["action"] for row in failed], ["publish", "receipt"])
+        ask = self.finish(1, "ask", state="waiting")
+        sent, = [p["data"] for p in self.packets if p["data"]["action"] == "publish"]
+        self.assertEqual(sent, failed[0])
+        self.assertEqual(len(self.page()["records"]), 1)
+        pilot._reconcile(self.team, 1, ask["attempts"] + self.report(1, "local")["attempts"])
+
+    def test_departure_cannot_publish_or_block_other_local_work(self):
+        self.start()
+        self.queue()
+        self.assertEqual(agent_arrival.call(self.team.reopen(1), "leave", {},
+                                            self.team.transport)["state"], "left")
+        self.approve(1, "local", [dict(input="ready", output="ready")], share=False, batches=0)
+        for _ in range(4):
+            self.tick(1)
+        local = self.report(1, "local")
+        self.assertEqual((local["state"], local["passed"]), ("completed", 1))
+        self.assertFalse(self.page()["records"])
+        pilot._reconcile(self.team, 1, self.report(1, "ask")["attempts"] + local["attempts"])
+
+    def test_restarting_the_team_does_not_renew_an_approval(self):
+        self.start()
+        self.queue()
+        self.restart()
+        self.assertEqual(self.tick(1), "check slot")
+        self.approve(1, "ask", BLIND[:1])
+        self.assertEqual(self.tick(1), "check slot")
+        self.assertEqual(self.report(1, "ask")["model_calls"], 1)
+        self.assertFalse(self.page()["records"])
+        work.stop(self.team.reopen(1), "ask")
+        self.approve(1, "fresh", BLIND[:1])
+        self.finish(1, "fresh", state="waiting")
+        self.assertEqual(len(self.page()["records"]), 1)
+
+
+@skipUnless(agent_wasm.engine_path(), "Requires the tools extra.")
+class Collaboration(Workers):
+    def test_cold_peer_waits_for_help_with_private_operator_data(self):
+        self.start()
+        author, reader = self.team.agents
+        reader.remember("Private fixture note cobaltBeacon")
+        ref, _ = agent_accounts._add(reader, "Archive desk", "api-key", value="fixtureAmberSeed")
+        models = self.enterContext(patch.object(agent_models, "complete", wraps=agent_models.complete))
+        self.approve(1, "waiting", [diagnostic("readerCase")], checks=BLIND)
+        awaiting = self.finish(1, "waiting", state="waiting")
+        self.assertEqual(kinds(awaiting), ["model"])
+        made = self.make()
+        read = self.finish(1, "waiting")
+        self.assertEqual(kinds(read), ["model", "check", "reuse"])
+        self.assertEqual(read["answers"], {"0": "readerCase"})
+        self.assertEqual([row["kind"] for row in self.published()],
+                         ["opportunity", "contribution", "evidence", "evidence"])
+        self.assertEqual(self.method()["uses"], 1)
+        self.assertEqual(models.call_count, 2)
+        for marker in ["cobaltBeacon", "fixtureAmberSeed", ref, "Archive desk"]:
+            self.assertNotIn(marker, str(models.call_args_list))
+        with self.team.db() as db, author.store() as other:
+            exposed = db.serialize() + other.serialize() + json.dumps(self.packets, ensure_ascii=False).encode()
+        for marker in ["cobaltBeacon", "fixtureAmberSeed", ref, "Archive desk", "readerCase",
+                       BLIND[0]["output"], BLIND[1]["output"]]:
+            self.assertFalse(marker.encode() in exposed, "Private fixture data left its slot.")
+        with self.team.reopen(1).store() as db:
+            self.assertEqual(db.execute("SELECT state FROM private_accounts WHERE id=?", (ref,)).fetchone()[0],
+                             "stored")
+        with self.assertRaises(ValueError):
+            work.report(author, "waiting")
+        self.assertEqual(self.authority(), self.grants)
+        self.assertEqual(pilot._hosted(self.team), self.hosted)
+        pilot._reconcile(self.team, 0, made["attempts"])
+        pilot._reconcile(self.team, 1, read["attempts"])
+
+    def test_private_output_literals_do_not_become_public_method_code(self):
+        self.start()
+        examples = [dict(r, output="cobaltBeacon: " + r["output"]) for r in TRAIN]
+        case = dict(diagnostic("delta"), output="cobaltBeacon: delta")
+        self.approve(0, "private", [case], examples=examples)
+        report = self.finish(0, "private")
+        self.assertEqual(report["answers"], {"0": case["output"]})
+        self.assertEqual(report["posted"], 0)
+        self.assertFalse(any(row.get("artifact") for row in self.published()))
+        self.assertNotIn("cobaltBeacon", json.dumps(self.packets))
+
+    def queued_method(self):
+        self.approve(0, "maker", [diagnostic("newCase")], examples=TRAIN)
+        for _ in range(6):
+            self.assertEqual(self.tick(0), "ready")
+        self.assertEqual([r["kind"] for r in self.published()], ["opportunity"])
+        author = self.team.reopen(0)
+        with author.store() as db:
+            method, = agent_tools.discover(db, author.actor, now=self.team.now)
+        return author, method
+
+    def test_rollback_after_staging_prevents_first_publication(self):
+        self.start()
+        author, method = self.queued_method()
+        self.assertEqual(author.rollback_tool(method["id"], method["version"], reason="Wrong source."), 0)
+        self.assertEqual(self.tick(0), "completed")
+        self.assertEqual(self.tick(0), "idle")
+        self.assertEqual([r["kind"] for r in self.published()], ["opportunity"])
+        self.assertEqual(self.report(0, "maker")["posted"], 0)
+
+    def test_rollback_while_checking_lost_receipt_prevents_new_write(self):
+        self.start()
+        author, method = self.queued_method()
+
+        def drop(packet):
+            self.assertEqual(packet["data"]["item"]["kind"], "contribution")
+            raise TimeoutError("Before submission.")
+
+        def revoke_on_receipt(packet):
+            result = self.transport(packet)
+            if packet["data"]["action"] == "receipt":
+                author.rollback_tool(method["id"], method["version"], reason="Wrong examples.")
+            return result
+
+        self.assertEqual(self.tick(0, drop), "check slot")
+        self.assertEqual(self.tick(0, revoke_on_receipt), "completed")
+        self.assertEqual(self.tick(0), "idle")
+        self.assertEqual([r["kind"] for r in self.published()], ["opportunity"])
+        self.assertEqual(self.report(0, "maker")["posted"], 0)
+
+    def test_rollback_does_not_hide_an_already_committed_contribution(self):
+        self.start()
+        author, method = self.queued_method()
+
+        def lose_ack(packet):
+            self.transport(packet)
+            raise TimeoutError("Reply lost after publication.")
+
+        self.assertEqual(self.tick(0, lose_ack), "check slot")
+        author.rollback_tool(method["id"], method["version"], reason="Recheck the examples.")
+        report = self.finish(0, "maker")
+        self.assertEqual(report["posted"], self.method()["id"])
+        self.assertEqual([r["kind"] for r in self.published()], ["opportunity", "contribution"])
+        pilot._reconcile(self.team, 0, report["attempts"])
+
+    def test_withdrawal_before_execution_fences_the_reader(self):
+        self.start()
+        target = self.make()["posted"]
+        self.approve(1, "reader", [diagnostic("caseR")], checks=BLIND)
+        self.assertEqual(self.tick(1), "ready")
+        author = agent_peers.Client(self.team.reopen(0), self.team.transport)
+
+        def latest(packet):
+            if packet["data"]["action"] == "fetch":
+                author.withdraw(target, grant=author.sync()["grant"], operation="remove")
+            return self.transport(packet)
+
+        with patch.object(agent_wasm, "run", wraps=agent_wasm.run) as sandbox:
+            self.assertEqual(self.tick(1, latest), "check slot")
+            self.assertEqual(self.tick(1), "waiting")
+            sandbox.assert_not_called()
+        self.assertEqual(kinds(self.report(1, "reader")), ["model"])
+        self.assertEqual(self.method()["state"], "withdrawn")
+        self.assertEqual(self.authority(), self.grants)
+
+    def test_lost_publication_and_evidence_are_settled_without_reexecution(self):
+        self.start()
+        lost = []
+
+        def commit_then_exit(packet):
+            reply = self.transport(packet)
+            data = packet["data"]
+            if data["action"] == "publish":
+                self.assertNotIn(data["operation"], lost)
+                lost.append(data["operation"])
+                raise Interrupted
+            return reply
+
+        with patch.object(agent_wasm, "run", wraps=agent_wasm.run) as sandbox:
+            for index, args in enumerate((dict(examples=TRAIN), dict(checks=BLIND))):
+                cases = [diagnostic(("alphaCase", "betaCase")[index])]
+                self.approve(index, "same-name", cases, **args)
+                for _ in range(2):
+                    with self.assertRaises(Interrupted):
+                        self.finish(index, "same-name", transport=commit_then_exit)
+                final = self.finish(index, "same-name")
+                self.assertEqual((final["model_calls"], final["tool_calls"], final["passed"]), (1, 2, 1))
+                self.approve(index, "same-name", cases, **args)
+                self.assertEqual(self.tick(index), "idle")
+                self.assertEqual(self.report(index, "same-name"), final)
+                with self.assertRaises(ValueError):
+                    self.approve(index, "same-name", cases, batches=4, **args)
+                pilot._reconcile(self.team, index, final["attempts"])
+            self.assertEqual(sandbox.call_count, 4)
+        self.assertEqual(len(lost), 4)
+        self.assertCountEqual([p["data"]["operation"] for p in self.packets
+                               if p["data"]["action"] == "receipt"], lost)
+        self.assertEqual(pilot._evidence(self.team)["fresh_uses"], 1)
+        self.assertEqual(self.authority(), self.grants)
+        self.assertEqual(pilot._hosted(self.team), self.hosted)
+
+    def test_same_operator_counts_local_use_only(self):
+        self.start(one_operator=True)
+        self.make()
+        self.approve(1, "try", [diagnostic("sibling")], checks=BLIND)
+        self.assertEqual(self.finish(1, "try")["passed"], 1)
+        tool = self.method()
+        self.assertEqual((tool["checks"], tool["uses"], tool["local_checks"], tool["local_uses"]),
+                         (0, 0, 1, 1))
+        evidence = [r for r in self.page()["records"] if r["kind"] == "evidence"]
+        self.assertEqual([e["independent"] for e in evidence], [False, False])
+
+    def test_repeat_work_is_local_and_a_new_reader_must_check_for_itself(self):
+        self.start(third=True)
+        self.make()
+        self.approve(1, "initial", [diagnostic("firstCase")], checks=BLIND)
+        initial = self.finish(1, "initial")
+        self.approve(1, "second", [diagnostic("firstCase"), diagnostic("otherCase")])
+        later = self.finish(1, "second")
+        self.assertEqual(kinds(later), ["model", "reuse", "reuse"])
+        self.assertEqual(later["passed"], 2)
+        self.assertEqual(pilot._evidence(self.team)["fresh_uses"], 2)
+        self.assertEqual(self.method()["uses"], 1)
+        self.approve(2, "other", [diagnostic("outside")])
+        unchecked = self.finish(2, "other", state="waiting")
+        self.assertEqual((unchecked["passed"], unchecked["tool_calls"]), (0, 0))
+        work.stop(self.team.reopen(2), "other")
+        self.approve(2, "checked", [diagnostic("lastCase")], checks=BLIND)
+        checked = self.finish(2, "checked")
+        self.assertEqual(kinds(checked), ["model", "check", "reuse"])
+        self.assertEqual(self.method()["uses"], 2)
+        pilot._reconcile(self.team, 1, initial["attempts"] + later["attempts"])
+        pilot._reconcile(self.team, 2, unchecked["attempts"] + checked["attempts"])
+        self.assertEqual(self.authority(), self.grants)
+
+    def test_returning_reader_needs_fresh_checks_under_new_authority(self):
+        self.start()
+        self.make()
+        self.approve(1, "prior", [diagnostic("firstCase")], checks=BLIND)
+        prior = self.finish(1, "prior")
+        self.assertEqual(kinds(prior), ["model", "check", "reuse"])
+        self.restart()
+        self.assertTrue(self.method()["recommended"])
+        self.approve(1, "no-checks", [diagnostic("unchecked")])
+        blocked = self.finish(1, "no-checks", state="waiting")
+        self.assertEqual((blocked["passed"], blocked["tool_calls"]), (0, 0))
+        work.stop(self.team.reopen(1), "no-checks")
+        self.approve(1, "repeated", [diagnostic("oldTests")], checks=BLIND)
+        repeated = self.finish(1, "repeated", state="waiting")
+        self.assertEqual((repeated["passed"], repeated["tool_calls"]), (0, 0))
+        work.stop(self.team.reopen(1), "repeated")
+
+        self.approve(1, "refresh", [diagnostic("newCase")],
+                     checks=[diagnostic("firstCheck"), diagnostic("secondCheck")])
+        approved = self.finish(1, "refresh")
+        self.assertEqual(kinds(approved), ["model", "check", "reuse"])
+        self.assertEqual(approved["answers"], {"0": "newCase"})
+        self.assertNotEqual(prior["attempts"][1]["receipt"], approved["attempts"][1]["receipt"])
+        self.assertEqual(self.method()["uses"], 1)  # Still one independent operator.
+        self.assertEqual([item["result"] for item in self.published() if item["kind"] == "evidence"],
+                         ["pass", "used", "pass", "used"])
+        attempts = prior["attempts"] + blocked["attempts"] + repeated["attempts"] + approved["attempts"]
+        pilot._reconcile(self.team, 1, attempts)
+
+    def test_new_scope_does_not_inherit_an_unpublished_check(self):
+        self.start()
+        self.make()
+        self.approve(1, "pending", [diagnostic("oldCase")], checks=BLIND)
+        self.assertEqual([self.tick(1), self.tick(1)], ["ready", "ready"])
+        pending = self.report(1, "pending")
+        self.assertEqual(kinds(pending), ["model", "check"])
+        self.restart()
+        self.assertEqual(self.tick(1), "check slot")
+        self.assertEqual(self.method()["checks"], 0)
+        work.stop(self.team.reopen(1), "pending")
+        self.approve(1, "new", [diagnostic("nextWork")])
+        blocked = self.finish(1, "new", state="waiting")
+        self.assertEqual(kinds(blocked), ["model"])
+        self.assertEqual(self.method()["uses"], 0)
+        self.assertEqual(self.authority(), self.grants)
+        pilot._reconcile(self.team, 1, pending["attempts"] + blocked["attempts"])
+
+    def test_failed_validation_does_not_authorize_fresh_use(self):
+        self.start()
+        self.make()
+        checks = [BLIND[0], dict(BLIND[1], output="different")]
+        self.approve(1, "bad", [diagnostic("fresh")], checks=checks)
+        bad = self.finish(1, "bad", state="waiting")
+        self.assertEqual(kinds(bad), ["model", "check"])
+        self.assertFalse(bad["attempts"][-1]["ok"])
+        self.assertEqual(bad["passed"], 0)
+        self.assertTrue(self.method()["contested"])
+        self.assertEqual([e["result"] for e in self.published() if e["kind"] == "evidence"], ["fail"])
+        self.assertEqual(self.tick(1), "waiting")
+        self.assertEqual(self.report(1, "bad")["attempts"], bad["attempts"])
+        pilot._reconcile(self.team, 1, bad["attempts"])
+
+    def test_a_third_operator_can_contest_a_previously_useful_method(self):
+        self.start(third=True)
+        self.make()
+        self.approve(1, "first", [diagnostic("success")], checks=BLIND)
+        first = self.finish(1, "first")
+        self.assertTrue(self.method()["recommended"])
+
+        # A later log contains both a resolved diagnostic and the actual failure.
+        case = dict(input="Resolved first{old} then failed first{next}", output="next")
+        self.approve(2, "challenge", [case], checks=BLIND)
+        adverse = self.finish(2, "challenge")  # The check and use exhausted the two batches.
+        self.assertEqual(kinds(adverse), ["model", "check", "reuse"])
+        self.assertEqual([a["ok"] for a in adverse["attempts"]], [False, True, False])
+        self.assertEqual(adverse["answers"], {})
+        method = self.method()
+        self.assertTrue(method["contested"])
+        self.assertFalse(method["recommended"])
+        self.assertEqual([r["result"] for r in self.published() if r["kind"] == "evidence"],
+                         ["pass", "used", "pass", "stopped"])
+
+        self.approve(1, "later", [diagnostic("incoming")])
+        later = self.finish(1, "later", state="waiting")
+        self.assertEqual(kinds(later), ["model"])
+        pilot._reconcile(self.team, 1, first["attempts"] + later["attempts"])
+        pilot._reconcile(self.team, 2, adverse["attempts"])
+
+    def test_historical_regression_runs_must_fit_within_batch_allowance(self):
+        self.start()
+        self.approve(0, "first", BLIND[:1], examples=TRAIN, share=False)
+        first = self.finish(0, "first")
+        self.assertEqual(first["tool_calls"], 2)
+        with patch.object(agent_wasm, "run", wraps=agent_wasm.run) as sandbox:
+            self.approve(0, "tiny", [diagnostic("report")], examples=BLIND, batches=1, share=False)
+            held = self.finish(0, "tiny")
+            self.assertEqual(held["passed"], 0)
+            self.assertLessEqual(held["tool_calls"], 1)
+            self.assertEqual(sandbox.call_count, held["tool_calls"])
+            self.approve(0, "enough", [diagnostic("report")], examples=BLIND, batches=3, share=False)
+            allowed = self.finish(0, "enough")
+            self.assertEqual(allowed["attempts"][1]["calls"], 2)
+            self.assertEqual(allowed["tool_calls"] + held["tool_calls"], sandbox.call_count)
+        self.assertFalse(self.packets)
+        pilot._reconcile(self.team, 0, first["attempts"] + held["attempts"] + allowed["attempts"])

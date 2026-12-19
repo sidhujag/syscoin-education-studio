@@ -1,5 +1,12 @@
-"""Advance explicit personal slots once. No discovery, provisioning or retries."""
+"""Advance explicit personal slots once. No discovery, provisioning or retries.
+
+Use --parallel N to offer up to N simultaneous calls across the named slots.
+Spare capacity lets a personal worker select additional ready answers within
+its own grants. This may spend more than a single turn. Decisions, tool
+continuations and peer work still get at most one poll per named slot.
+"""
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import redirect_stderr, redirect_stdout
 import json
 import os
@@ -8,7 +15,7 @@ from . import agent_cloud
 from .agent_store import identifier
 
 
-_OK = {"idle", "paused", "busy", "ready", "completed"}
+_OK = {"idle", "paused", "busy", "ready", "completed", "waiting"}
 _ATTENTION = {"help", "held", "failed", "unknown", "interrupted", "queued", "check slot"}
 
 
@@ -18,10 +25,13 @@ class _Parser(argparse.ArgumentParser):
         raise ValueError("Invalid worker arguments.")
 
 
-def _advance(fleet, slot, args):
+def _advance(fleet, slot, args, answer=None):
     try:
         # Isolate even an unreadable slot without retrying earlier work.
-        state = fleet.tick([slot], steps=args.steps, decide=args.decide)[slot]
+        options = dict(steps=args.steps, decide=args.decide)
+        if args.mail:
+            options["mail"] = True
+        state = answer.run() if answer else fleet.tick([slot], **options)[slot]
         if state in _OK or state in _ATTENTION:
             return state
     except Exception:
@@ -30,15 +40,44 @@ def _advance(fleet, slot, args):
     return "check slot"
 
 
+def _parallel(fleet, slots, args):
+    from . import agent_parallel
+    from .agent import Agent
+    # Budget one ordinary poll per distinct slot first. Never refill a lane
+    # from the queue on completion, failure or an uncertain receipt.
+    spare = max(0, args.parallel - len(slots))
+    groups = []
+    with ThreadPoolExecutor(max_workers=args.parallel) as pool:
+        for slot in slots:
+            answers = []
+            if spare and not args.decide:
+                try:
+                    answers = agent_parallel.choose(Agent(fleet.slot(slot)), spare + 1)
+                except Exception:
+                    groups.append([])
+                    continue
+            spare -= max(0, len(answers) - 1)
+            groups.append([pool.submit(_advance, fleet, slot, args, answer) for answer in answers or [None]])
+    # Preserve the private one-status-per-slot interface. An uncertain call
+    # or a hold must not be hidden by a sibling's successful completion.
+    priority = ("unknown", "check slot", "interrupted", "failed", "help", "held", "queued",
+                "paused", "busy", "waiting", "ready", "completed", "idle")
+    return [min((job.result() for job in group), key=priority.index, default="check slot") for group in groups]
+
+
 def main(argv=None):
-    parser = _Parser(prog="studio-agent-worker", allow_abbrev=False,
-                     description="Advance each named personal agent once, in first occurrence order.")
+    parser = _Parser(prog="studio-agent-worker", allow_abbrev=False, description=__doc__)
     parser.add_argument("slots", metavar="SLOT", nargs="+", type=identifier,
                         help="One to 100 distinct existing slots under one operator")
     parser.add_argument("--steps", type=int, default=1, choices=range(1, 17), metavar="N",
-                        help="Maximum steps per agent, from 1 to 16 (default 1)")
+                        help="Maximum steps on the first goal, from 1 to 16 (default 1)")
     parser.add_argument("--decide", action="store_true",
                         help="Use each agent's selected private generator for a first-step decision")
+    parser.add_argument("--mail", action="store_true",
+                        help="On idle slots, answer one message from the linked Studio using the selected "
+                             "personal model. This can spend an existing paid grant for private messages.")
+    parser.add_argument("--parallel", type=int, default=1, choices=range(1, 17), metavar="N",
+                        help="Offer 1 to 16 lanes across slots (default 1). Extra answers can incur charges.")
     try:
         args = parser.parse_intermixed_args(argv)
         slots = list(dict.fromkeys(args.slots))
@@ -53,8 +92,11 @@ def main(argv=None):
         # Keep driver and provider diagnostics out of the command's output.
         with open(os.devnull, "w") as quiet, redirect_stderr(quiet), redirect_stdout(quiet):
             with agent_cloud.deployment() as fleet:
-                for slot in slots:
-                    states.append(_advance(fleet, slot, args))
+                if args.parallel > 1:
+                    states = _parallel(fleet, slots, args)
+                else:
+                    for slot in slots:
+                        states.append(_advance(fleet, slot, args))
     except Exception:
         print(json.dumps({"error": "deployment unavailable", "states": states}))
         return 2

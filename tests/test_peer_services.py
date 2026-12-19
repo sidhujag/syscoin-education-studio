@@ -1,0 +1,360 @@
+"""Signed outside workers and the real service queue. All transport stays in this process."""
+import json
+import os
+from unittest import TestCase
+from unittest.mock import patch
+
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+
+try:
+    from httpx2 import HTTPStatusError
+except ImportError:
+    from httpx import HTTPStatusError
+
+from studio import agent_arrival, cloud_assembly, cloud_learning, cloud_requests, cloud_services
+from studio import org_formation, org_grants, org_peer_resources, org_peer_services, org_private_records
+from studio import org_store, organization
+from studio.agent_store import digest
+from tests.peer_workspace import peer_workspace
+from tests.test_org_formation import current
+from tests.test_org_requests import PowerLoss, profile
+
+
+_KEY = "synthetic-only-service-fixture"
+
+
+class SignedServices(TestCase):
+    def setUp(self):
+        for target in ("socket.socket.connect", "socket.getaddrinfo", "subprocess.Popen"):
+            guard = self.enterContext(patch(target, side_effect=AssertionError("Stay offline.")))
+            self.addCleanup(guard.assert_not_called)
+        self.w = w = self.enterContext(peer_workspace(postgres=False))
+        self.actor = w.members[0]
+        self.deployment = w.service.config.deployment
+        self.number = 0
+        with w.db() as db:
+            ctl = org_store.settings(db)
+            self.parent = org_store.member(db, self.actor)["parent_id"]
+        swarm = w.service.swarm
+        organization.act(swarm, dict(action="stop", version=ctl["version"], request_id="peer-stop"), now=w.now)
+        swarm.org_shutdown.clear()
+        self.enterContext(patch.object(swarm, "org_api_request", side_effect=AssertionError("No hosted inference.")))
+        self.addCleanup(swarm.org_api_request.assert_not_called)
+        w.service.vault.metadata = lambda: dict(configured=False, revision=2)
+        self.enterContext(patch.dict(os.environ, {"STUDIO_CONNECTION_SAMPLE_KEY": _KEY}))
+        self.connection()
+        self.transport = self.enterContext(patch.object(cloud_services, "_exchange",
+            return_value=(200, b'{"state":"worker-only","ignored":"hidden","cost":25}')))
+
+    def connection(self, action="service_read", **extra):
+        spec = dict(profile(action), **extra)
+        if action == "service_compute":
+            path = spec["spec"]["paths"]["/items/{id}"]
+            path["post"] = path.pop("get")
+        os.environ["CLOUD_SERVICE_CONNECTIONS"] = json.dumps([spec])
+
+    def share(self, enabled=True, goal=None):
+        service = self.w.service
+        args = dict(action="access", enabled=enabled, goal=goal or self.w.goal,
+                    preview=cloud_assembly.status(service)["access"]["preview"])
+        return cloud_assembly.change(service, args, authorize=lambda: True)
+
+    def permission(self, *, deployment=None, team=False):
+        build = self.deployment if deployment is None else deployment
+        with self.w.db() as db:
+            board = cloud_learning.view(db, self.w.now, deployment=build)
+        target, = [t for t in board["targets"] if t["action"] in org_grants.SERVICE_ACTIONS]
+        self.number += 1
+        extra = {"managed": True} if target["action"] in org_grants.MANAGED_SERVICES else {}
+        return dict(action="grant", actor=self.parent if team else self.actor, team=team,
+                    target=target["target"], operation=target["action"], max_micros=80, limit_micros=120,
+                    day_limit=3, expires_at=self.w.now + 3600, evidence="Current receipt",
+                    remedy="Inspect an unresolved attempt", confirm=True, scope=board["scope"],
+                    request_id="approval-" + str(self.number), **extra)
+
+    def approve(self, permission=None, *, deployment=None):
+        build = self.deployment if deployment is None else deployment
+        data = permission or self.permission(deployment=build)
+        with self.w.db(write=True) as db:
+            self.approved = cloud_learning.decide(db, self.w.now, data, deployment=build)["result"]
+        return self.approved
+
+    def revoke(self):
+        return self.approve(dict(self.approved, action="revoke", request_id="cancel-" + str(self.number)))
+
+    def call(self, data, *, index=0, transport=None):
+        reply = agent_arrival.call(self.w.reopen(index), "resource", data, transport or self.w.transport)
+        self.assertNotIn(_KEY, str(reply))
+        return reply["result"]
+
+    def denied(self, data, **options):
+        with self.assertRaises(HTTPStatusError) as error:
+            self.call(data, **options)
+        self.assertIn(error.exception.response.status_code, (403, 409))
+
+    def menu(self, index=0):
+        return self.call(dict(action="services"), index=index)
+
+    def prepare(self):
+        self.share()
+        self.approve()
+        menu = self.menu()
+        service, = menu["services"]
+        self.assertEqual((service["grant_id"], service["remaining"], service["available_micros"]),
+                         (self.approved["id"], 3, 120))
+        args = dict(action="preview", grant=menu["grant"], grant_id=service["grant_id"],
+                    revision=service["revision"], target=service["target"], method="check",
+                    arguments=dict(id="private-input"), purpose="Verify the release candidate.")
+        preview = self.call(args)
+        self.assertEqual(preview["max_micros"], 80)
+        self.assertFalse(self.tick())
+        self.transport.assert_not_called()
+        self.lookup = dict(action="result", operation="release-1", grant=menu["grant"])
+        self.request = dict(args, action="request", digest=preview["digest"], operation="release-1")
+
+    def tick(self):
+        return cloud_requests.tick(self.w.service, lambda: self.w.now)
+
+    def usage(self):
+        with self.w.db() as db:
+            return tuple(org_grants._usage(db, self.w.now, self.approved["id"]))
+
+    def test_lost_receipt_reopens_without_a_repeat_or_model_call(self):
+        self.prepare()
+
+        attempts = []
+
+        def lost(packet):
+            attempts.append(digest(packet))
+            self.w.transport(packet)
+            raise TimeoutError
+
+        with self.assertRaises(TimeoutError):
+            self.call(self.request, transport=lost)
+        queued = self.call(self.request)
+        self.assertEqual((queued["state"], self.usage()), ("queued", (0, 80, 1)))
+        self.denied(dict(self.request, purpose="Different purpose"))
+        self.denied(self.lookup, index=1)
+        self.assertTrue(self.tick())
+        self.assertFalse(self.tick())
+        for data in (self.lookup, self.request):
+            done = self.call(data)
+            self.assertEqual((done["state"], done["id"], done["digest"], done["response"], done["spent_micros"]),
+                             ("succeeded", queued["id"], self.request["digest"], {"state":"worker-only"}, 25))
+            self.assertEqual(len(done["receipt"]), 64)
+        self.transport.assert_called_once()
+        self.assertEqual(self.usage(), (25, 0, 1))
+        with self.w.db() as db:
+            event, = org_peer_resources.overview(db, self.parent, self.w.now)["events"]
+            proof = org_peer_resources.inspect(db, self.w.now, self.parent, event["id"])
+            self.assertEqual(proof["request_digest"], attempts[0])
+            self.assertEqual(proof["service"]["receipt"], done["receipt"])
+            for value in ("private-input", "worker-only", _KEY):
+                self.assertNotIn(value, str(proof))
+            self.assertIsNone(org_peer_services.status(db, self.w.now, self.w.members[1], done["id"]))
+        self.revoke()
+        self.assertNotIn("response", self.call(self.lookup))
+
+    def test_compute_uses_one_reservation_and_rejects_another_over_budget(self):
+        self.connection("service_compute")
+        self.prepare()
+        self.call(self.request)
+        self.denied(dict(self.request, operation="release-2"))
+        self.assertTrue(self.tick())
+        self.assertEqual(self.call(self.lookup)["response"], {"state":"worker-only"})
+        self.assertEqual(self.transport.call_args.args[2], "POST")
+        self.transport.assert_called_once()
+
+    def test_exact_approval_method_plan_and_actor_are_required(self):
+        self.prepare()
+        self.assertFalse(self.menu(1)["services"])
+        self.denied(self.request, index=1)
+        for change in (dict(grant_id=0), dict(revision=True), dict(grant="stale"), dict(target=None),
+                       dict(method="GET /items/{id}"), dict(arguments=dict(id="changed")), dict(purpose=""),
+                       dict(digest="0"*64), dict(target="other"), dict(method="other")):
+            self.denied(dict(self.request, **change))
+        self.assertEqual(self.usage(), (0, 0, 0))
+        self.assertFalse(self.tick())
+
+    def test_no_old_team_implicit_write_or_private_grants(self):
+        self.approve()
+        self.share()
+        self.assertFalse(self.menu()["services"])
+        self.revoke()
+        self.approve(deployment="")
+        self.assertFalse(self.menu()["services"])
+        self.revoke()
+        self.approve(self.permission(team=True))
+        self.assertFalse(self.menu()["services"])
+        self.revoke()
+        self.connection("service_write")
+        self.approve()
+        self.assertFalse(self.menu()["services"])
+        account = dict(actor=self.actor, slot="personal", revision=1, account="a"*32)
+        self.connection(member=account)
+        records = org_private_records.Records(AESGCM(AESGCM.generate_key(bit_length=256)), namespace="local")
+        with self.w.db(write=True) as db:
+            records.put_credential(db, self.actor, "personal", 0, "Test", ("example","abc"), b"opaque-example-q23K")
+        self.approve()
+        self.assertFalse(self.menu()["services"])
+        self.assertFalse(self.tick())
+        self.transport.assert_not_called()
+
+    def test_owner_preview_pins_build_and_shared_direction(self):
+        self.share()
+        data = self.permission()
+        with self.assertRaises(org_store.Conflict):
+            self.approve(data, deployment="replacement")
+        self.share(goal="Prepare a different release.")
+        with self.assertRaises(org_store.Conflict):
+            self.approve(data)
+
+    def test_disabling_and_restoring_sharing_does_not_revive_old_permission(self):
+        self.prepare()
+        self.call(self.request)
+        self.share(False)
+        self.share(True)
+        self.assertFalse(self.menu()["services"])
+        self.assertTrue(self.tick())
+        self.assertEqual(self.usage(), (0, 0, 1))
+        self.transport.assert_not_called()
+
+    def test_reassigned_and_restored_seat_requires_a_fresh_approval(self):
+        self.prepare()
+        self.call(self.request)
+        for role in ("Packaging checks", "Build verification"):
+            with self.w.db(write=True) as db:
+                plan = current(org_formation.packet(db, "", self.w.now, reorganize=True))
+                plan[self.w.names[0]].update(role=role)
+                org_formation.apply(db, "", self.w.now, dict(placements=list(plan.values())), reorganize=True)
+        self.assertFalse(self.menu()["services"])
+        self.assertTrue(self.tick())
+        self.transport.assert_not_called()
+
+    def test_permission_revoked_during_transport_withholds_result_and_keeps_charge(self):
+        self.prepare()
+        self.call(self.request)
+        self.transport.side_effect = lambda *a: (self.revoke(), self.transport.return_value)[1]
+        self.assertTrue(self.tick())
+        result = self.call(self.lookup)
+        self.assertEqual((result["state"], result["spent_micros"]), ("withheld", 25))
+        self.assertNotIn("response", result)
+        self.transport.assert_called_once()
+
+    def test_worker_lost_after_lease_never_retries_or_drops_hold(self):
+        self.prepare()
+        self.call(self.request)
+        self.transport.side_effect = PowerLoss
+        with self.assertRaises(PowerLoss):
+            self.tick()
+        self.w.now += 121
+        self.assertTrue(self.tick())
+        self.assertFalse(self.tick())
+        self.assertEqual(self.call(self.request)["state"], "unknown")
+        self.assertEqual(self.usage(), (0, 80, 1))
+        self.denied(dict(self.request, operation="release-2"))
+        self.transport.assert_called_once()
+
+    def test_departure_closes_access_and_never_dispatches(self):
+        self.prepare()
+        self.call(self.request)
+        agent_arrival.call(self.w.reopen(0), "leave", {}, self.w.transport)
+        self.denied(self.lookup)
+        self.assertTrue(self.tick())
+        self.transport.assert_not_called()
+
+    def test_replacement_build_cannot_dispatch_the_previous_approval(self):
+        self.prepare()
+        self.call(self.request)
+        self.w.service.swarm.org_deployment = "replacement"
+        self.assertTrue(self.tick())
+        self.assertEqual(self.call(self.lookup)["state"], "held")
+        self.transport.assert_not_called()
+
+    def test_preflight_rechecks_permission_immediately_before_sending(self):
+        self.prepare()
+        self.call(self.request)
+
+        def revoke_and_check(*args):
+            self.revoke()
+            if not args[-1]():
+                raise cloud_services._NotSent
+            self.fail("Stale request remained authorized.")
+
+        self.transport.side_effect = revoke_and_check
+        self.assertTrue(self.tick())
+        self.assertEqual(self.call(self.lookup)["state"], "held")
+        self.assertFalse(self.tick())
+        self.assertEqual(self.usage(), (0, 0, 1))
+
+    def test_key_revision_holds_queued_request(self):
+        self.prepare()
+        self.call(self.request)
+        os.environ["STUDIO_CONNECTION_SAMPLE_KEY"] = "fixture-only-rotated-service"
+        self.assertTrue(self.tick())
+        self.assertEqual(self.call(self.lookup)["state"], "held")
+        self.assertFalse(self.menu()["services"])
+        self.transport.assert_not_called()
+
+    def test_manager_hold_and_owner_restoration_require_new_service_approval(self):
+        self.prepare()
+        self.call(self.request)
+        with self.w.db(write=True) as db:
+            event, = org_peer_resources.overview(db, self.parent, self.w.now)["events"]
+            org_peer_resources.restrict(db, self.parent, self.w.now, event["id"], "block", "Check this charge.")
+        self.denied(self.lookup)
+        with self.w.db(write=True) as db:
+            org_peer_resources.restrict(db, None, self.w.now, event["id"], "clear", "Approved again.", restore=True)
+        self.assertTrue(self.tick())
+        self.transport.assert_not_called()
+        self.assertFalse(self.menu()["services"])
+        self.denied(self.request)
+        self.revoke()
+        self.approve()
+        self.assertEqual(self.menu()["services"][0]["grant_id"], self.approved["id"])
+
+
+class IndependentService(TestCase):
+    def test_owner_http_grant_without_any_prior_hosted_start(self):
+        from types import SimpleNamespace
+        from studio import cloud
+        from tests import test_independent_founder as fixture
+        from tests.test_org_grants import payload
+
+        f = fixture.Independent()
+        self.addCleanup(f.doCleanups)
+        f.setUp()
+        f.join(f.invite())
+        f.api(dict(action="access", enabled=True, goal="Review a build", preview=f.api()["access"]["preview"]))
+        f.service.swarm.org_deployment = f.service.config.deployment
+        self.enterContext(patch.object(cloud, "time", SimpleNamespace(time=lambda: f.now)))
+        self.enterContext(patch.dict(os.environ, {"STUDIO_CONNECTION_SAMPLE_KEY": _KEY,
+            "CLOUD_SERVICE_CONNECTIONS": json.dumps([profile("service_read")])}))
+        headers = {"X-Studio-Request":"1", "Origin":f.service.config.origin}
+        board = f.http.get("/api/studio?op=learning", headers=headers).json()
+        target, = [t for t in board["targets"] if t["action"] == "service_read"]
+        permission = payload(operation="service_read", actor="coordinator", team=False, managed=True,
+                             max_micros=80, target=target["target"], scope=board["scope"])
+        response = f.http.post("/api/studio?op=learning_action", headers=headers, json=permission)
+        self.assertEqual(response.status_code, 200)
+        self.assertNotIn(_KEY, response.text)
+
+        def signed(**data):
+            return agent_arrival.call(f.agent, "resource", data, f.send)["result"]
+
+        menu = signed(action="services")
+        service, = menu["services"]
+        self.assertEqual(service["grant_id"], response.json()["result"]["id"])
+        args = dict(grant=menu["grant"], grant_id=service["grant_id"], revision=service["revision"],
+                    target=service["target"], method="check", arguments=dict(id="sample"), purpose="Check status.")
+        preview = signed(action="preview", **args)
+        signed(action="request", **args, digest=preview["digest"], operation="first")
+        with patch.object(cloud_services, "_exchange", return_value=(200, b'{"state":"ready","cost":12}')) as send:
+            self.assertTrue(cloud_requests.tick(f.service, lambda: f.now))
+            send.assert_called_once()
+        receipt = signed(action="result", grant=menu["grant"], operation="first")
+        self.assertEqual((receipt["response"], receipt["spent_micros"]), ({"state":"ready"}, 12))
+        with f.db() as db:
+            self.assertFalse(org_store.settings(db)["enabled"])
+            self.assertFalse(db.execute("SELECT 1 FROM org_turns").fetchone())
+        f.service.swarm.org_api_request.assert_not_called()

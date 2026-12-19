@@ -231,8 +231,10 @@ Review your direct reports and check that managers reviewed theirs. Resolve over
 the reporting line. A check-in, replacement, hire or busy activity alone is not a successful review.
 Use replace to retain a manager's team. Retire normally moves reports up. Sector leads and roles
 needed to keep teams manageable get a successor. Wait for the staffing receipt before announcing
-the result or messaging the new team. A fresh hire starts a new team. Use management.rank expert for a specialist when recurring work merits a higher
-reasoning cost. Regular hires grow with experience. Explain the need and cost tradeoff in reason."""
+the result or messaging the new team. Keep teams stable. Members can help elsewhere without
+moving. Consider a move on request, exceptional results or a gap in coverage. Arrange a handoff
+for ongoing work and shared resources. Use management.rank expert for demonstrated specialist
+experience. Explain the staffing need in reason."""
     exceptions=_exceptions(db,actor,now)
     by_lead={}
     for gap in exceptions:

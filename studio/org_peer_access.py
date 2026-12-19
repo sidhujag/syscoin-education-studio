@@ -1,0 +1,154 @@
+"""Board membership and scope. A receipt never gives its holder a service permission."""
+from dataclasses import dataclass
+
+from . import org_expenses, org_grants, org_shared_work, org_store as store
+from .agent_store import digest
+
+
+def installed(db, table="org_peer_entries"):
+    return db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)).fetchone() is not None
+
+
+def install(db):
+    # A move back into an old seat must not reopen a previous claim. A change
+    # to a manager also changes the effective ancestry of every report.
+    db.execute("""CREATE TABLE IF NOT EXISTS org_peer_positions(
+        actor TEXT PRIMARY KEY, revision INTEGER NOT NULL)""")
+    db.execute("""CREATE TRIGGER IF NOT EXISTS org_peer_position
+        AFTER UPDATE OF parent_id,sector,rank,role,active ON org_members
+        WHEN OLD.parent_id IS NOT NEW.parent_id OR OLD.sector!=NEW.sector OR OLD.rank!=NEW.rank
+          OR OLD.role!=NEW.role OR OLD.active!=NEW.active
+        BEGIN INSERT INTO org_peer_positions VALUES(NEW.id,1)
+          ON CONFLICT(actor) DO UPDATE SET revision=revision+1; END""")
+    db.execute("""CREATE TABLE IF NOT EXISTS org_peer_operators(
+        identity TEXT PRIMARY KEY, operator TEXT NOT NULL)""")
+
+
+def register(db, applicant, tag):
+    """A stable workspace-specific host hint can disqualify, never authorize."""
+    if applicant["sponsor"]:
+        return
+    if not isinstance(tag,str) or len(tag)!=64 or set(tag)-set("0123456789abcdef"):
+        raise ValueError("Use the original operator binding.")
+    db.execute("INSERT OR IGNORE INTO org_peer_operators VALUES(?,?)", (applicant["identity"], tag))
+    if db.execute("SELECT operator FROM org_peer_operators WHERE identity=?",
+                  (applicant["identity"],)).fetchone()[0]!=tag:
+        raise store.Conflict("Check the original operator binding.")
+
+
+def operators(db):
+    """The workspace is the common operator for sponsored seats.
+
+    For outside hosts this is evidence of common custody only, not proof that
+    two unrelated keys are controlled by different people.
+    """
+    if not installed(db,"org_arrivals"):
+        return {}
+    query = ("LEFT JOIN org_peer_operators o ON o.identity=a.identity"
+             if installed(db, "org_peer_operators") else "LEFT JOIN (SELECT NULL operator) o ON 1")
+    return {member: ("hosted" if sponsor else tag if tag and tag!="0"*64 else "unattributed")
+            for member, sponsor, tag in db.execute(
+                f"SELECT member,sponsor,o.operator FROM org_arrivals a {query} WHERE a.member!='' ORDER BY a.id")}
+
+
+def active(db):
+    if not installed(db,"org_assembly"):
+        return False
+    from . import cloud_assembly
+    row = cloud_assembly.current(db)
+    return bool(row and row["state"]=="active")
+
+
+@dataclass(frozen=True)
+class Seat:
+    key: str
+    grant: str
+    name: str
+    operator: str
+    parent: str
+    rank: str
+    reader: bool
+
+
+class Scope:
+    """One transaction's view. Do not persist this object between requests."""
+    def __init__(self, db, now, actor, *, owner=False):
+        self.db, self.now, self.actor, self.owner = db, now, actor, owner
+        ctl = org_shared_work.access(db)
+        self.goal = org_expenses.objective_id(ctl["goal"])
+        self.direction = ctl["goal"] if ctl["explicit"] else ""
+        self.enabled = bool(ctl["enabled"])
+        self.epoch = ctl["epoch"]
+        self._seats = {}
+        self._ops = operators(db)
+        self._changes = (dict(db.execute("SELECT actor,revision FROM org_peer_positions"))
+                         if installed(db, "org_peer_positions") else {})
+        self._arrivals = {member:(identity,ref,state) for member,identity,ref,state in db.execute(
+            "SELECT member,identity,reference,state FROM org_arrivals WHERE member!='' ORDER BY id")}
+        self._readers = {r[0] for r in db.execute("SELECT member_id FROM org_reading")}
+        self._members = {r["id"]:r for r in db.execute(
+            "SELECT id,name,rank,role,parent_id,sector,created_at FROM org_members WHERE active")}
+        if not owner:
+            who = self.seat(actor)
+            if not self.enabled or not who or who.reader:
+                raise store.Conflict("Recheck the current team, assignment and shared work access.")
+            self.grant = who.grant
+
+    def seat(self, actor):
+        if actor in self._seats:
+            return self._seats[actor]
+        member = self._members.get(actor)
+        arrival = self._arrivals.get(actor)
+        if not member or (arrival and arrival[2]!="placed"):
+            return None
+        chain = []
+        p = member
+        while p and len(chain) <= len(self._members):
+            chain.append((p["id"],p["rank"],p["role"],p["sector"],p["created_at"],self._changes.get(p["id"],0)))
+            if p["id"]=="coordinator":
+                break
+            p = self._members.get(p["parent_id"])
+        if not chain or chain[-1][0]!="coordinator":
+            return None
+        key = digest([self.goal,chain,arrival])
+        grant = digest(["peer-v1",key,self.epoch])
+        value = Seat(key,grant,member["name"],self._ops.get(actor,"hosted"),
+                     member["parent_id"],member["rank"],actor in self._readers)
+        self._seats[actor] = value
+        return value
+
+    def circle(self, audience):
+        if audience=="studio":
+            return {}
+        if audience!="team":
+            raise ValueError("Choose the team or the whole Studio.")
+        who = self.seat(self.actor)
+        lead = who.parent if who.rank=="staff" else self.actor
+        # Reuse standing-permission branch selection, then bind exact occupied seats.
+        return {actor: seat.key for actor in org_grants._scope(self.db,lead,True)
+                if (seat:=self.seat(actor)) and not seat.reader}
+
+    def current(self, actor, key):
+        actor_seat = self.seat(actor)
+        return bool(actor_seat and not actor_seat.reader and actor_seat.key==key)
+
+    def permits(self, circle):
+        return self.owner or not circle or self.seat(self.actor).key==circle.get(self.actor)
+
+    def oversees(self, actor):
+        """Strict current reporting line for task review, never a tool grant."""
+        if self.owner or actor==self.actor:
+            return False
+        manager = self.seat(self.actor)
+        if not manager or manager.reader or manager.rank=="staff":
+            return False
+        while actor and (seat:=self.seat(actor)) and not seat.reader:
+            actor = seat.parent
+            if actor==self.actor:
+                return True
+        return False
+
+    def independent(self, author, user):
+        return (user!=author and self.seat(user) and self.seat(author)
+                and self.seat(user).operator!=self.seat(author).operator
+                and "unattributed" not in (self.seat(user).operator,self.seat(author).operator))

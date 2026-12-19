@@ -76,8 +76,15 @@ def _sample(db, slot, rev, info, now, result, *, probe=None):
         reason=("Insufficient spare capacity" if {"ram_available_mib","load100"}<=metrics.keys()
                 else "Available memory or CPU load was not reported")
         metrics=dict(metrics,cpu_reason=reason)
-    return org_fleet.sample(db,slot,rev,info["label"],now,metrics,service=status,jobs=info["jobs"],
-                            offer=bool(info["jobs"] and image and cloud_machine.idle(metrics)),probe=probe)
+    offer=bool(info["jobs"] and image and cloud_machine.idle(metrics))
+    accepted=org_fleet.sample(db,slot,rev,info["label"],now,metrics,service=status,
+                              jobs=info["jobs"],offer=offer,probe=probe)
+    if accepted and offer:
+        # Only a paired SSH observation pins a local image. A reporting-only
+        # host can still serve ordinary work but can't advertise a peer slot.
+        from . import org_peer_compute
+        org_peer_compute.offer(db,slot,rev,now,image)
+    return accepted
 
 
 def edit(service, data):
@@ -261,18 +268,76 @@ def _probe(service, slot, revision, info, *, monitor_only=False):
                 return
             if monitor_only:
                 return True
-            if not info["jobs"] or swarm.org_shutdown.is_set() or not org_runtime.api_authorized(db,swarm):
+            if not info["jobs"] or swarm.org_shutdown.is_set():
                 return
             if not db.execute("SELECT 1 FROM org_compute_hosts WHERE slot=? AND revision=?",(slot,revision)).fetchone():
                 return
-            worker=f"{slot}:{revision}"
-            task=org_compute.exchange(db,now,worker,"cpu",{},image=result[2])
-            if "job" not in task:
+            from . import org_peer_compute
+            peers=org_peer_compute.installed(db)
+            if peers and org_peer_compute.busy(db,now,slot):
                 return
-    return slot, revision, info, {**task,"image":result[2]}
+            # Keep the sponsored queue behind its own gate and give it first
+            # use of spare CPU. Stopped sponsorship never authorizes a job.
+            if org_runtime.api_authorized(db,swarm):
+                task=org_compute.exchange(db,now,f"{slot}:{revision}","cpu",{},image=result[2])
+                if "job" in task:
+                    return slot,revision,info,{**task,"image":result[2]}
+            if peers:
+                task=org_peer_compute.claim(db,now,slot,revision,result[2],
+                                            deployment=getattr(swarm,"org_deployment",""))
+                if task:
+                    return slot,revision,info,task
+
+
+def _execute_peer(service,slot,revision,info,task):
+    from . import cloud_ssh, org_peer_compute as jobs
+    swarm=service.swarm
+    sent=False
+
+    def allowed(check,job,*,write=False):
+        # Same lock order as pairing. Release both locks before any SSH I/O.
+        with vault._database(service,reporter=True) as (pg,_):
+            if not pg.execute("SELECT 1 FROM studio_resources WHERE slot=%s AND revision=%s FOR UPDATE",
+                              (slot,revision)).fetchone():
+                return False
+            with org_store.database(swarm.db_path,write=write) as db:
+                return (info.get("jobs") is True and not swarm.org_shutdown.is_set()
+                        and org_runtime.maintenance_allowed(db,swarm)
+                        and check(db,int(time.time()),slot,revision,job,
+                                  deployment=getattr(swarm,"org_deployment","")))
+
+    def before_send(program,image):
+        nonlocal sent
+        if sent:
+            return False
+        sent=allowed(jobs.preflight,{**task,"program":program,"image":image},write=True)
+        return sent
+
+    output=None
+    try:
+        if allowed(jobs.eligible,task):
+            output=cloud_ssh.call(info,dict(program=task["program"],image=task["image"]),
+                                  before_send=before_send)
+    except (ValueError,OSError):
+        pass
+    # Reconcile the original claim even after a stop or revision change.
+    # A lost reply never permits a second dispatch.
+    with org_store.database(swarm.db_path,write=True) as db:
+        now=int(time.time())
+        if not sent:
+            jobs.cancel(db,now,slot,revision,task)
+        elif output is None:
+            jobs.lost(db,now,slot,revision,task)
+        else:
+            if output=="unavailable":
+                _withhold(db,slot,revision)
+                output="failed"
+            jobs.finish(db,now,slot,revision,task,output)
 
 
 def _execute(service, slot, revision, info, task):
+    if task.get("peer") is True:
+        return _execute_peer(service,slot,revision,info,task)
     from . import cloud_ssh
     swarm=service.swarm
     with vault._database(service,reporter=True) as (pg,_):
@@ -368,4 +433,8 @@ def tick(service, runners):
             return
     with org_store.database(service.swarm.db_path,write=True) as db:
         if org_runtime.maintenance_allowed(db,service.swarm):
-            org_fleet.watch(db,int(time.time()))
+            from . import org_peer_compute
+            now=int(time.time())
+            org_fleet.watch(db,now)
+            if org_peer_compute.installed(db):
+                org_peer_compute.expire(db,now)

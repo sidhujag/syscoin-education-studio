@@ -12,6 +12,7 @@ from pathlib import Path
 from secrets import token_hex
 from tempfile import TemporaryDirectory
 from threading import Lock
+import os
 import sqlite3
 import zlib
 
@@ -21,12 +22,24 @@ BLOCK = 16384
 FORMAT = 3
 
 
-def _bootstrap(sources):
+def _initial_image(sources):
+    # Only the first creation under the workspace lock reads this setting.
+    # Team formation also uses _bootstrap for its empty schema.
+    roster = os.getenv("STUDIO_INITIAL_ROSTER", "").strip().lower()
+    if roster == "independent":
+        from . import org_founder
+        return org_founder.initial(sources)
+    if roster not in ("", "demo", "founder"):
+        raise ValueError("Choose demo, founder or independent for STUDIO_INITIAL_ROSTER.")
+    return _bootstrap(sources, founder_only=roster=="founder")
+
+
+def _bootstrap(sources, *, founder_only=False):
     # Only ever create the empty seed here. No owner messages, keys or existing
     # state touch the filesystem, even at cold start.
     with TemporaryDirectory() as tmp:
         path = Path(tmp) / "empty.sqlite"
-        org_store.init(path)
+        org_store.init(path, founder_only=founder_only)
         with closing(sqlite3.connect(path)) as db:
             if db.execute("PRAGMA journal_mode=DELETE").fetchone()[0] != "delete":
                 raise RuntimeError("Cannot initialize Studio.")
@@ -101,7 +114,7 @@ class Workspace:
                     id integer PRIMARY KEY CHECK(id=1), seen timestamptz NOT NULL, model text NOT NULL,
                     deployment text NOT NULL, capacity integer NOT NULL)""")
                 pg.execute("INSERT INTO studio_workspace VALUES (1,%s,0,0,''::bytea)",(FORMAT,))
-                _persist(pg, b"", _bootstrap(sources), 1)
+                _persist(pg, b"", _initial_image(sources), 1)
             # Keep the singleton available to older daemons during a rollout.
             # Import its actual heartbeat once, without renewing it on API startup.
             if pg.execute("SELECT to_regclass('studio_presence_workers') IS NULL").fetchone()[0]:

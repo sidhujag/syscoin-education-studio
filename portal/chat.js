@@ -120,11 +120,33 @@ const liveDelivery=new Map([
   ["unconfirmed","Live delivery unconfirmed"],["missed","Didn’t reach Live"]
 ]);
 
-export function chatPanel({api,name,steering,busy,refresh,ready,names:directory,model,meetReference}){
+// Preserve the first visible message, even if the oldest message on the
+// current page disappears or polling rebuilds the article while a sheet is open.
+export function rememberPosition(box){
+  const end=box.scrollHeight-box.clientHeight-box.scrollTop<40;
+  if(end)return ()=>{box.scrollTop=box.scrollHeight;};
+  const bounds=box.getBoundingClientRect(),scroll=box.scrollTop,anchors=new Map();
+  // Membership markers have no message ID. Use the first readable post
+  // still on the page after a poll, even if earlier rows rolled off.
+  for(const row of box.children){
+    if(!row.dataset.message)continue;
+    const rect=row.getBoundingClientRect();
+    if(rect.bottom<=bounds.top)continue;
+    if(rect.top>=bounds.bottom)break;
+    anchors.set(row.dataset.message,rect.top-bounds.top);
+  }
+  return ()=>{
+    const live=Array.from(box.children).find(el=>anchors.has(el.dataset.message));
+    if(live)box.scrollTop+=live.getBoundingClientRect().top-box.getBoundingClientRect().top-anchors.get(live.dataset.message);
+    else box.scrollTop=scroll;
+  };
+}
+
+export function chatPanel({api,name,steering,busy,refresh,ready,names:directory,model,meetReference,removed}){
   const box=$("messages"),input=$("draft"),tray=$("emoji-tray");
   const hint=value=>text("receipt",value);
   const media=mediaDraft({api,hint,changed:showQuestion,model,locked:()=>active?.independent||input.readOnly||busy()||!!steering.selected()||$("send").hidden});
-  const viewer=mediaViewer(api,hint,refresh,name);
+  const viewer=mediaViewer(api,hint,refresh,name,{removed});
   const author=id=>id==="owner"?"You":name(id);
   let target=null,signature="",active=null,speaking=null,draftVisit;
   const question=$("follow-up");
@@ -265,11 +287,6 @@ export function chatPanel({api,name,steering,busy,refresh,ready,names:directory,
     $("manage-group").hidden=true;
     input.placeholder=group?"Message group…":"Message "+title.split(" ")[0]+"…";
   }
-  $("profile-toggle").onclick=()=>{
-    const expanded=$("person-more").hidden;
-    $("profile-toggle").setAttribute("aria-expanded",String(expanded));
-    $("person-more").hidden=!expanded;
-  };
   function reset(){
     offered=used=0;question.textContent="";question.hidden=true;
     members=[];dismiss();
@@ -309,7 +326,7 @@ export function chatPanel({api,name,steering,busy,refresh,ready,names:directory,
     }
   };
   $("detail").addEventListener("keydown",e=>{
-    if(e.key==="Escape"&&(!tray.hidden||target)){
+    if(e.key==="Escape"&&(!tray.hidden||target&&!$("detail").dataset.side&&!$("detail").classList.contains("maximized"))){
       e.preventDefault();
       if(!tray.hidden)emojis(false);else reply(null);
       input.focus();
@@ -349,8 +366,7 @@ export function chatPanel({api,name,steering,busy,refresh,ready,names:directory,
     const names=new Set([...next,...list.items.map(i=>i.member_id),...changes.flatMap(c=>[c.actor,...c.members])]);
     const key=JSON.stringify([list.items,list.directions,allowReply,changes,Array.from(names,author)]);
     if(key===signature)return;
-    const atEnd=box.scrollHeight-box.scrollTop-box.clientHeight<40;
-    const top=box.scrollTop;
+    const restore=rememberPosition(box);
     // Reuse unchanged articles so a playing clip survives polling and new replies.
     const previous=new Map(Array.from(box.children,n=>[n.key,n]));
     const entries=list.items.map((item,i)=>{
@@ -425,7 +441,7 @@ export function chatPanel({api,name,steering,busy,refresh,ready,names:directory,
     }
     entries.forEach((article,i)=>{if(box.children[i]!==article)box.insertBefore(article,box.children[i]||null);});
     if(!entries.length)box.append(node("p","empty",active?.group?"No messages yet.":"Your private conversation will appear here."));
-    box.scrollTop=atEnd?box.scrollHeight:top;
+    restore();
     signature=key;
     if(target&&list.items.some(i=>i.id===target.id&&i.held)){
       reply(null);hint("The quoted message is on hold. Your draft is still here.");

@@ -1,0 +1,279 @@
+"""Encrypted personal slots, synthetic operator credentials and no network."""
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import nullcontext, redirect_stderr, redirect_stdout
+from io import StringIO
+import json
+import os
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from threading import Event
+from unittest import TestCase
+from unittest.mock import patch
+from uuid import UUID
+
+from studio import agent_arrival_mail, agent_cli, agent_cloud as cloud, agent_inference as ai
+from studio import agent_models, agent_store, cloud_provider, cloud_usage, org_expenses, org_store, organization
+from studio.agent import Agent
+from tests import test_cloud_provider as http
+from tests.peer_workspace import peer_workspace
+from tests.test_assembly_journey import _Pool
+
+
+LABEL = "build-operators"
+NAMES = ["PERSONAL_FIXTURE_" + str(i) for i in range(3)]
+VALUES = ["simulated-provider-value-" + str(i) for i in range(3)]
+MODEL, OTHER = "openai:test-chat", "openai:other"
+LIMITS = dict(payer="builds", input_rate=2, output_rate=4, budget_micros=5000, calls=8, efforts=["low"])
+PROMPT = "Which step failed?"
+USAGE = cloud_usage.Usage((21, 5), {}, cost_micros=7)
+
+
+def config(provider="openai", names=NAMES):
+    return json.dumps({LABEL: dict(provider=provider, keys=names)})
+
+
+class ModelPool(TestCase):
+    def setUp(self):
+        for method in ("socket.socket.connect", "socket.getaddrinfo"):
+            self.enterContext(patch(method, side_effect=AssertionError("Stay offline.")))
+        self.enterContext(patch.dict(os.environ, dict(zip(NAMES, VALUES)), AGENT_MODEL_POOLS=config()))
+        pool = _Pool()
+        self.addCleanup(pool.db.close)
+        self.fleet = cloud.Fleet(pool, b"a"*32)
+        # Fixed identities and request IDs make the distribution check reproducible.
+        with patch.object(agent_store, "uuid4", side_effect=[UUID(int=i) for i in (1, 2, 3)]):
+            self.a, self.b, self.c = (Agent.create(self.fleet.slot(s), s.title(), actor=s)
+                                      for s in ("alpha", "bravo", "charlie"))
+
+    def grant(self, agent, route=MODEL, **changes):
+        return cloud.grant_pool(agent, LABEL, route, **dict(LIMITS, **changes))
+
+    def invoke(self, agent, request="test", route=MODEL, **options):
+        return ai.infer(agent.path, agent.actor, PROMPT, request_id=request, objective="build",
+                        route=route, now=1800000000, **options)
+
+    def clean(self, data):
+        for word in (LABEL, "AGENT_MODEL_POOLS", *NAMES, *VALUES):
+            self.assertNotIn(word, str(data))
+
+    def test_three_keys_shared_by_two_slots_with_separate_limits_and_cold_replay(self):
+        for worker in (self.a, self.b):
+            self.clean(self.grant(worker))
+        with patch.object(agent_models, "complete", return_value=("Linking", USAGE)) as call:
+            self.assertEqual(self.invoke(self.c)["state"], "held")
+            for worker in (self.a, self.b):
+                cold = Agent(worker.path)
+                sent = call.call_count
+                for i in range(LIMITS["calls"]):
+                    receipt = self.invoke(worker, f"run-{i}")
+                    self.assertEqual(receipt["state"], "completed")
+                    self.assertEqual(self.invoke(cold, f"run-{i}"), receipt)
+                    self.clean(receipt)
+                self.assertEqual(call.call_count - sent, 8)
+                self.assertEqual({c.kwargs["key"] for c in call.call_args_list[sent:]}, set(VALUES))
+                self.grant(worker, OTHER)
+                self.assertEqual(self.invoke(cold, "extra", OTHER)["state"], "held")
+                with cold.store() as db:
+                    totals = org_expenses.summary(db, "build")
+                    self.assertEqual((totals["attempts"], totals["reported_micros"]), (8, 56))
+                    self.clean(db.serialize())
+                self.clean(cold.inspect())
+            self.assertEqual(call.call_count, 16)
+        with TemporaryDirectory() as tmp:
+            archive = Path(tmp) / "archive"
+            self.a.export(archive)
+            self.clean(archive.read_bytes())
+            copy = Agent.restore(self.fleet.slot("copy"), archive)
+            self.assertEqual(len(copy.inspect()["models"]), 2)
+
+    def test_real_decision_selects_another_granted_model_without_credential_options(self):
+        for route in (MODEL, OTHER):
+            self.grant(self.a, route, private=True)
+        self.a.prefer(MODEL)
+        self.a.goal(PROMPT, text="Linking failed.")
+        with patch.object(cloud_provider, "HTTPSConnection") as wire:
+            client = wire.return_value
+            client.getresponse.return_value = http.reply(http.response(
+                dict(action="answer", text="Linking", next=OTHER+"/low")))
+            self.assertEqual(self.fleet.tick(["alpha"], decide=True), {"alpha": "completed"})
+            wire.assert_called_once_with("api.openai.com", timeout=90)
+            client.request.assert_called_once()
+            sent = client.request.call_args.kwargs
+            self.clean(sent["body"])
+            self.assertIn(sent["headers"]["Authorization"], ["Bearer " + k for k in VALUES])
+            choices = json.loads(sent["body"])["text"]["format"]["schema"]["properties"]["next"]["enum"]
+            self.assertEqual(set(choices), {"keep", MODEL+"/low", OTHER+"/low"})
+        cold = Agent(self.a.path)
+        with patch.object(agent_models, "complete", return_value=("Linking", USAGE)):
+            result = cold.run(goal=cold.goal(PROMPT, text="Linking failed again."))
+        self.assertEqual(result["receipt"]["route"], OTHER)
+        self.assertFalse(cold.contacts())
+        self.clean(cold.inspect())
+
+    def test_rate_limit_and_lost_reply_never_try_another_key(self):
+        for worker in (self.a, self.b):
+            self.grant(worker)
+        for worker, failure in ((self.a, http.reply({"error": {"code": "rate_limit_exceeded"}}, 429)),
+                                (self.b, TimeoutError(VALUES[1]))):
+            with patch.object(cloud_provider, "HTTPSConnection") as wire:
+                client = wire.return_value
+                client.getresponse.side_effect = [failure]
+                original = self.invoke(worker)
+                self.assertEqual(original["state"], "unknown")
+                self.clean(original)
+                self.grant(worker, OTHER)
+                self.assertEqual(self.invoke(Agent(worker.path)), original)
+                self.assertEqual(self.invoke(worker, "fresh", OTHER)["state"], "held")
+                client.request.assert_called_once()
+                with worker.store() as db:
+                    self.assertEqual(org_expenses.summary(db, "build")["attempts"], 1)
+
+    def test_no_new_privileges_no_leak_on_reply_and_no_budget_reset(self):
+        self.grant(self.a, budget_micros=8)
+        with patch.object(agent_models, "complete", return_value=("No", USAGE)) as send:
+            for opts in (dict(context="private"), dict(tools=["parser"]), dict(delegate=True),
+                         dict(effort="high"), dict(allow_external=False)):
+                self.assertEqual(self.invoke(self.a, **opts)["state"], "held")
+            send.assert_not_called()
+            # Deliberately return a different pool member in the synthetic answer.
+            send.side_effect = lambda *a, key, **kw: (VALUES[(VALUES.index(key)+1) % 3], USAGE)
+            failed = self.invoke(self.a)
+            self.assertEqual((failed["state"], failed["text"], failed["cost_micros"]), ("failed", "", 7))
+            self.assertTrue(cloud.forget_pool(self.a, LABEL))
+            self.grant(self.a, budget_micros=8)
+            self.assertEqual(self.invoke(self.a, "after")["state"], "held")
+            send.assert_called_once()
+            with self.a.store() as db:
+                self.clean(db.serialize())
+
+    def test_sibling_worker_sees_one_reservation_before_dispatch_finishes(self):
+        self.grant(self.a)
+        waiting, finish = Event(), Event()
+
+        def wait_for_receipt(*args, **kwargs):
+            waiting.set()
+            if not finish.wait(5):
+                raise TimeoutError
+            return "Linking", USAGE
+
+        with patch.object(agent_models, "complete", side_effect=wait_for_receipt) as send, ThreadPoolExecutor(1) as pool:
+            pending = pool.submit(self.invoke, self.a)
+            try:
+                self.assertTrue(waiting.wait(5))
+                sibling = Agent(self.a.path)
+                prior = self.invoke(sibling)
+                self.assertEqual(prior["state"], "unknown")
+                self.assertEqual(self.invoke(sibling, "other")["state"], "held")
+            finally:
+                finish.set()
+            final = pending.result()
+            self.assertEqual((final["state"], final["usage_ref"]), ("completed", prior["usage_ref"]))
+            self.assertEqual(self.invoke(sibling), final)
+            send.assert_called_once()
+
+    def test_provider_and_model_remain_bound_to_the_grant(self):
+        route = "anthropic:claude-sonnet-5-5"
+        with patch.dict(os.environ, AGENT_MODEL_POOLS=config("anthropic")):
+            with self.assertRaises(ValueError):
+                self.grant(self.a, MODEL)
+            self.grant(self.a, route)
+            with patch.object(agent_models, "HTTPSConnection") as wire:
+                client = wire.return_value
+                client.getresponse.return_value = http.reply(dict(type="message", role="assistant",
+                    model="claude-sonnet-5-5", stop_reason="end_turn", content=[dict(type="text", text="Linking")],
+                    usage=dict(input_tokens=18, output_tokens=2)))
+                self.assertEqual(self.invoke(self.a, route=route)["text"], "Linking")
+                self.assertEqual(wire.call_args.args, ("api.anthropic.com",))
+                self.assertEqual(client.request.call_args.args, ("POST", "/v1/messages"))
+                self.clean(client.request.call_args.kwargs["body"])
+        with patch.object(agent_models, "complete") as send:
+            self.assertEqual(self.invoke(self.a, "fresh", route)["state"], "held")
+            send.assert_not_called()
+
+    def test_change_before_or_during_call_retains_one_charged_receipt(self):
+        self.grant(self.a)
+        def rotate(db):
+            os.environ[NAMES[0]] += "-changed"
+        with patch.object(agent_models, "complete") as send:
+            self.assertEqual(self.invoke(self.a, before_send=rotate)["state"], "held")
+            self.assertEqual(self.invoke(self.a)["state"], "held")
+            send.assert_not_called()
+        self.grant(self.a)
+        def unlink(*args, **kw):
+            cloud.forget_pool(Agent(self.a.path), LABEL)
+            return "Discarded output", USAGE
+        with patch.object(agent_models, "complete", side_effect=unlink) as send:
+            receipt = self.invoke(self.a)
+            self.assertEqual((receipt["state"], receipt["text"], receipt["cost_micros"]), ("failed", "", 7))
+            self.assertEqual(self.invoke(Agent(self.a.path)), receipt)
+            send.assert_called_once()
+
+    def test_incomplete_or_rebound_pool_fails_closed(self):
+        self.grant(self.a)
+        for changed in ({NAMES[0]: ""}, {NAMES[1]: VALUES[0]}, {NAMES[2]: "bad value"},
+                        {"AGENT_MODEL_POOLS": "not JSON"}, {"AGENT_MODEL_POOLS": config("anthropic")},
+                        {"AGENT_MODEL_POOLS": config(names=NAMES[:2])},
+                        {"AGENT_MODEL_POOLS": config(names=[*NAMES, "AGENT_KEY"])}):
+            with patch.dict(os.environ, changed), patch.object(agent_models, "complete") as send:
+                self.assertEqual(self.invoke(self.a)["state"], "held")
+                send.assert_not_called()
+        for route in ("local:extractive", "llama:local", "anthropic:claude-sonnet-5-5"):
+            with self.assertRaises(ValueError):
+                self.grant(self.a, route)
+        with TemporaryDirectory() as tmp:
+            local = Agent.create(Path(tmp) / "local", "Local")
+            with self.assertRaises(ValueError):
+                self.grant(local)
+
+    def cli(self, *args, status=0):
+        stream = StringIO()
+        with patch.object(cloud, "deployment", return_value=nullcontext(self.fleet)), \
+                redirect_stdout(stream), redirect_stderr(stream):
+            code = agent_cli.main(Agent, ["--cloud", "alpha", *args])
+        self.clean(stream.getvalue())
+        self.assertEqual(code, status, stream.getvalue())
+        return json.loads(stream.getvalue())
+
+    def test_cli_pause_and_unlink_keep_other_slot_and_single_connection(self):
+        args = ("grant-model", MODEL, "--pool", LABEL, "--private", "--calls", "8",
+                "--budget-micros", "5000", "--input-rate", "2", "--output-rate", "4")
+        self.assertTrue(self.cli(*args)["pooled"])
+        self.cli(*args, "--stdin", status=2)
+        self.cli(*args, "--replace", status=2)
+        self.grant(self.b)
+        single = "a-simulated-single-credential"
+        cloud.grant_model(self.a, LABEL, OTHER, value=single, **LIMITS)
+        self.cli("prefer", MODEL)
+        self.a.goal(PROMPT)
+        with patch.object(agent_models, "complete", return_value=("Linking", USAGE)) as send:
+            self.cli("pause")
+            self.assertEqual(self.fleet.tick(["alpha"]), {"alpha": "paused"})
+            send.assert_not_called()
+            self.cli("resume")
+            self.assertEqual(self.fleet.tick(["alpha"]), {"alpha": "completed"})
+            self.assertIn(send.call_args.kwargs["key"], VALUES)
+            with patch.dict(os.environ, AGENT_MODEL_POOLS=""):
+                self.assertTrue(self.cli("forget-pool", LABEL)["removed"])
+                self.assertFalse(self.cli("forget-pool", LABEL)["removed"])
+            self.assertEqual(self.invoke(self.a)["state"], "held")
+            self.assertEqual(self.invoke(self.b)["state"], "completed")
+            self.assertEqual(self.invoke(self.a, route=OTHER)["state"], "completed")
+            self.assertEqual(send.call_args.kwargs["key"], single)
+
+    def test_signed_studio_reply_contains_only_the_selected_answer(self):
+        with peer_workspace(postgres=False) as w:
+            self.grant(w.reopen(0), private=True)
+            with w.db() as db:
+                version = org_store.settings(db)["version"]
+            organization.act(w.service.swarm, dict(action="message", request_id="ask", version=version,
+                             member_id=w.members[0], body=PROMPT), now=w.now)
+            packets = []
+            def transport(packet):
+                packets.append(packet)
+                return w.transport(packet)
+            with patch.object(agent_models, "complete", return_value=("Linking", USAGE)):
+                result = agent_arrival_mail.run_one(w.reopen(0), transport, route=MODEL)
+            self.assertEqual(result["state"], "delivered")
+            self.clean(packets)
+            self.assertEqual(packets[-1]["data"]["body"], "Linking")
+            self.assertEqual(set(packets[-1]["data"]), {"source", "event", "body"})

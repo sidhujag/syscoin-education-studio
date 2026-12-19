@@ -1,0 +1,421 @@
+"""Signed task and placement journeys with a disposable, unhosted founder."""
+import json
+from unittest import TestCase
+from unittest.mock import patch
+
+from studio import agent_arrival, agent_models, agent_peers, agent_placement, org_arrivals
+from studio import org_peer_placement, org_shared_work, org_store
+from studio.agent import Agent
+from studio.agent_store import digest, encode
+from tests import test_peer_placement as setup
+from tests.test_org_formation import current, place
+
+
+def member(packet, name="Bo"):
+    return next(row for row in packet["applications"] if row["name"] == name)
+
+
+class StandingRoles(TestCase):
+    def setUp(self):
+        self.p = p = setup.Placement()
+        self.addCleanup(p.doCleanups)
+        p.setUp()
+        self.by = {name: agent_peers.Client(p.submit(name), p.exchange) for name in ("Ada", "Bo", "Cal")}
+        self.by["Aster"] = agent_peers.Client(p.agent, p.exchange)
+
+        def start(packet):
+            a, b, c = [member(packet, n)["application"] for n in ("Ada", "Bo", "Cal")]
+            return dict(placements=[place(a, sector="engineering", rank="manager", role="Lead"),
+                                    place(b, a, "engineering"), place(c)])
+
+        p.call(p.decision(policy=start))
+        self.by["Ada"]._tag = self.by["Bo"]._tag = "a"*64
+        self.by["Cal"]._tag = "c"*64
+        self.ids = {name: person.sync()["actor"] for name, person in self.by.items()}
+        self.model = self.enterContext(patch.object(agent_models, "complete"))
+        self.packets = []
+
+    def post(self, name="Bo", kind="opportunity", body="No post contents in a chart.", **data):
+        client = self.by[name]
+        if kind == "opportunity":
+            data.update(expected="Two example outcomes")
+        if kind == "contribution":
+            data.update(source="Example", format="note")
+        item = dict(kind=kind, title="Unrelated subject line", body=body, **data)
+        return client.publish(item, grant=client.sync()["grant"], operation=str(len(self.p.sent)))["id"]
+
+    def act(self, target, step, body, *, name="Bo", person=""):
+        client = self.by[name]
+        grant = client.sync()["grant"]
+        task = client.task_history(target, grant=grant)["task"]
+        return client.task(target, step, grant=grant, operation=str(len(self.p.sent)),
+                           member=self.ids[person] if person else "", stamp=task["stamp"], body=body)
+
+    def preview(self):
+        return self.p.call(dict(action="preview", standing=True))
+
+    def wake(self, policy=None, send=None):
+        def answer(route, prompt, **kw):
+            self.assertLessEqual(len(prompt.encode()), 64000)
+            packet = json.loads(prompt)
+            self.packets.append(packet)
+            plan = list(current(packet).values()) if not policy else policy(packet)
+            return json.dumps(dict(placements=plan)), (20, 35)
+        self.model.side_effect = answer
+        return agent_placement.idle(Agent(self.p.agent.path), send or self.p.exchange)
+
+    def test_signed_approval_and_requested_revision_inform_choices_without_granting_a_role(self):
+        approved, rejected = self.post(), self.post()
+        proof = self.post(kind="contribution", target=approved)
+        self.act(approved, "approve", "Both samples useful.", name="Ada", person="Bo")
+        self.post(kind="contribution", target=rejected)
+        self.assertRaises(ValueError, self.act, rejected, "approve", "I approve.", person="Bo")
+        self.assertRaises(ValueError, self.act, rejected, "approve", "Not my report.", name="Cal", person="Bo")
+        self.act(rejected, "changes", "Explain the missing second example.", name="Ada", person="Bo")
+        self.post("Ada", "evidence", target=proof, result="pass", receipt=digest("ok"), sample=digest("case"))
+        self.act(approved, "interest", "Quisiera trabajar en documentación.")
+        self.p.approve(review=True, calls=2)
+        with self.p.db() as db:
+            before = org_store.member(db, self.ids["Bo"])
+            self.assertEqual((before["rank"], before["parent_id"]), ("staff", self.ids["Ada"]))
+
+        def choose(packet):
+            people = current(packet)
+            facts = member(packet)["evidence"]
+            self.assertEqual(facts["task_work"], dict(
+                approved=1, changes_requested=1, pending=1, interest="Quisiera trabajar en documentación.",
+                review=dict(manager=people["Ada"]["application"], step="changes",
+                            body="Explain the missing second example.")))
+            self.assertEqual(facts["peer_work"], dict(contributions=2, checked=0, contested=0, used=0))
+            self.assertEqual(facts["reputation"], 0)
+            for value in ("No post contents", "Unrelated subject", "Both samples", *self.ids.values()):
+                if value != "coordinator":
+                    self.assertNotIn(value, encode(packet))
+            people["Bo"] = place(people["Bo"]["application"], role="Documentation researcher")
+            return list(people.values())
+
+        self.assertEqual(self.wake(choose), "ready")
+        self.assertEqual(self.wake(), "idle")
+        instructions = self.model.call_args.kwargs["instructions"]
+        for phrase in ("Keep established teams", "dedicated reports", "oversee shared work", "handoffs first"):
+            self.assertIn(phrase, instructions)
+        with self.p.db() as db:
+            who = org_store.member(db, self.ids["Bo"])
+            self.assertEqual((who["rank"], who["parent_id"], who["role"]),
+                             ("staff", "coordinator", "Documentation researcher"))
+            self.assertFalse(org_store.settings(db)["enabled"])
+            for table in ("org_turns", "org_milestones", "org_reasoning"):
+                self.assertFalse(db.execute("SELECT 1 FROM "+table).fetchone())
+        self.assertNotIn("task_work", member(self.preview()["packet"])["evidence"])
+
+    def test_only_fresh_requests_and_manager_results_use_the_same_personal_cap(self):
+        self.p.approve(review=True, calls=3)
+        self.assertEqual(self.wake(), "ready")
+        target = self.post()
+        self.post(kind="record", target=target)
+        self.assertEqual(self.wake(), "idle")
+        self.act(target, "volunteer", "I can verify the guide.")
+        self.assertEqual(self.wake(), "idle")
+        pinned = self.preview()["stamp"]
+        for n in range(17):
+            self.act(target, "update", f"Routine progress {n}.")
+        self.assertEqual(self.preview()["stamp"], pinned)
+        self.assertEqual(self.wake(), "idle")
+        self.act(target, "interest", "Release editor")
+        self.assertEqual(self.wake(), "ready")
+        self.assertEqual(member(self.packets[-1])["evidence"]["task_work"],
+                         dict(interest="Release editor", volunteer="I can verify the guide.", pending=1))
+        self.act(self.post(), "interest", "RELEASE   editor")
+        self.act(target, "submit", "My work is ready.")
+        self.assertEqual(self.wake(), "idle")
+        self.act(target, "approve", "The two examples work.", name="Ada", person="Bo")
+        self.assertEqual(self.wake(), "completed")
+        self.assertEqual(member(self.packets[-1])["evidence"]["task_work"]["approved"], 1)
+        self.act(self.post(), "interest", "I would like a different job.")
+        self.assertEqual(self.wake(), "idle")
+        self.assertEqual(self.model.call_count, 3)
+        self.assertEqual(agent_placement.status(self.p.agent, "review")["calls"], 3)
+
+    def test_repeated_judgment_on_same_work_and_old_interest_resurfacing_stay_idle(self):
+        a, b = self.post(), self.post()
+        self.act(a, "interest", "First request")
+        self.act(b, "interest", "More recent request")
+        self.act(a, "volunteer", "I can check.")
+        self.act(a, "submit", "Two sample cases")
+        self.act(a, "changes", "Add missing results", name="Ada", person="Bo")
+        self.p.approve(review=True, calls=3)
+        self.assertEqual(self.wake(), "ready")
+        signals = member(self.packets[-1])["evidence"]["task_work"]
+        self.assertEqual(signals["interest"], "More recent request")
+        self.assertNotIn("volunteer", signals)
+        bo = self.by["Bo"]
+        bo.close(b, grant=bo.sync()["grant"], operation="close")
+        self.assertEqual(self.wake(), "idle")
+        self.act(a, "submit", "Two sample cases")
+        self.act(a, "changes", "The results are still missing.", name="Ada", person="Bo")
+        self.assertEqual(self.wake(), "idle")
+        self.act(a, "submit", "Second case returned an error")
+        self.act(a, "approve", "Confirmed the error.", name="Ada", person="Bo")
+        self.assertEqual(self.wake(), "ready")
+        self.assertEqual(self.model.call_count, 2)
+
+    def judgment(self, result, *, target=None, step="changes", audience="studio"):
+        if target is None:
+            target = self.post(audience=audience)
+            self.act(target, "volunteer", "I can check this.")
+        self.act(target, "submit", result)
+        self.act(target, step, "Checked both." if step == "approve" else "Please add a case.",
+                 name="Ada", person="Bo")
+        return target
+
+    def test_a_repeat_cannot_mask_another_task_in_either_order(self):
+        self.p.approve(review=True, calls=3)
+        a = self.judgment("First result.")
+        self.assertEqual(self.wake(), "ready")
+        self.judgment("Second result.", step="approve")
+        self.judgment("First result.", target=a)
+        self.assertEqual([self.wake(), self.wake()], ["ready", "idle"])
+        task = member(self.packets[-1])["evidence"]["task_work"]
+        self.assertEqual((task["approved"], task["changes_requested"], task["review"]["step"]),
+                         (1, 1, "changes"))
+        self.judgment("First result.", target=a)
+        self.judgment("Third result.", step="approve")
+        self.assertEqual([self.wake(), self.wake()], ["completed", "idle"])
+        self.assertEqual(self.model.call_count, 3)
+
+    def test_recovery_remembers_every_judgment_even_when_a_different_one_is_quoted(self):
+        self.p.approve(review=True, calls=3)
+        first, second = self.judgment("A"), self.judgment("B")
+
+        def lose(request):
+            result = self.p.exchange(request)
+            if request["data"]["action"] == "apply":
+                raise TimeoutError
+            return result
+
+        self.assertRaises(TimeoutError, self.wake, send=lose)
+        self.judgment("A", target=first)
+        self.assertEqual([self.wake(), self.wake()], ["ready", "idle"])
+        self.judgment("B", target=second)
+        self.assertEqual(self.wake(), "idle")
+        self.assertEqual(agent_placement.status(self.p.agent, "review")["calls"], 1)
+        self.judgment("A revised", target=first)
+        self.judgment("B", target=second)
+        self.assertEqual([self.wake(), self.wake()], ["ready", "idle"])
+        self.assertEqual(self.model.call_count, 2)
+
+    def test_supervised_team_judgments_are_checked_individually_without_sending_text(self):
+        self.p.approve(review=True, calls=3)
+        a = self.judgment("Team experiment", audience="team")
+        self.assertEqual(self.wake(), "ready")
+        self.judgment("Another team experiment", audience="team")
+        self.judgment("Team experiment", target=a)
+        self.assertEqual([self.wake(), self.wake()], ["ready", "idle"])
+        task = member(self.packets[-1])["evidence"]["task_work"]
+        self.assertEqual(task, dict(changes_requested=2, pending=2))
+        self.assertNotIn("Please add a case.", encode(self.packets[-1]))
+
+    @patch.object(org_peer_placement, "_NOTICE_PAGE", 1)
+    def test_all_pages_must_match_the_signed_preview_before_charging(self):
+        self.p.approve(review=True, calls=3)
+        a = self.judgment("A")
+        self.assertEqual(self.wake(), "ready")
+        self.judgment("B")
+        self.judgment("A", target=a)
+
+        def interrupt(request):
+            if request["data"]["action"] == "notices":
+                self.judgment("C")
+            return self.p.exchange(request)
+
+        self.assertEqual(self.wake(send=interrupt), "held")
+        self.assertEqual(self.model.call_count, 1)
+        self.assertEqual([self.wake(), self.wake()], ["ready", "idle"])
+        self.assertEqual(self.model.call_count, 2)
+        self.assertEqual(member(self.packets[-1])["evidence"]["task_work"]["changes_requested"], 3)
+
+    def test_plain_intake_never_sends_requests_or_feedback_and_legacy_approval_is_not_expanded(self):
+        target = self.post()
+        self.act(target, "interest", "Private to opted-in reviews.")
+        self.post(kind="contribution", target=target)
+        self.act(target, "approve", "Body of manager note.", name="Ada", person="Bo")
+        self.assertEqual(member(self.p.preview()["packet"])["evidence"]["task_work"], {"approved": 1})
+        self.p.approve(calls=2)
+        self.assertEqual(self.wake(), "idle")
+        self.p.submit("Delta")
+        self.assertEqual(self.wake(lambda p: [*current(p).values(), place(member(p, "Delta")["application"])]),
+                         "ready")
+        agent_placement.status(self.p.agent, "review", stop=True)
+        self.p.approve("old", review=True, calls=2)
+        # Seed the exact pre-upgrade personal approval shape, with no standing consent.
+        with self.p.agent.store(write=True) as db:
+            terms = json.loads(db.execute("SELECT approval FROM peer_placement WHERE operation='old'").fetchone()[0])
+            terms.pop("standing")
+            db.execute("UPDATE peer_placement SET approval=? WHERE operation='old'", (encode(terms),))
+        self.p.approve("old", review=True, calls=2)
+        self.assertFalse(agent_placement.status(self.p.agent, "old")["standing"])
+        self.assertEqual(self.wake(), "ready")
+        self.act(self.post(), "interest", "An updated request.")
+        self.assertEqual(self.wake(), "idle")
+        for packet in self.packets:
+            self.assertEqual(member(packet)["evidence"]["task_work"], {"approved": 1})
+
+    def test_team_only_interests_and_ad_hoc_posts_do_not_enter_a_public_review(self):
+        target = self.post(audience="team")
+        self.act(target, "interest", "Team limited interest")
+        self.act(target, "volunteer", "Team limited offer")
+        self.post(kind="record", body="An unverified role request.")
+        self.p.approve(review=True, calls=2)
+        self.assertEqual(self.wake(), "ready")
+        self.assertNotIn("Team limited", encode(self.packets[-1]))
+        self.assertNotIn("unverified role request", encode(self.packets[-1]))
+        self.act(self.post(audience="team"), "interest", "New internal request")
+        self.assertEqual(self.wake(), "idle")
+        self.act(target, "submit", "Team limited output")
+        self.act(target, "approve", "Team limited approval", name="Ada", person="Bo")
+        self.assertEqual(self.wake(), "completed")
+        self.assertEqual(member(self.packets[-1])["evidence"]["task_work"], {"approved": 1})
+        self.assertNotIn("Team limited", encode(self.packets[-1]))
+        self.assertRaises(ValueError, self.p.call, dict(action="preview", standing=True), self.by["Ada"].agent)
+        self.assertRaises(ValueError, self.p.call, dict(action="preview", standing=1))
+
+    def test_rejected_output_loses_approval_while_unrelated_proof_keeps_its_weight(self):
+        target, other = self.post(), self.post()
+        output = self.post(kind="contribution", target=target)
+        good = self.post(kind="contribution", target=other)
+        self.act(target, "approve", "I checked the output.", name="Ada", person="Bo")
+        self.post("Cal", "evidence", target=good, result="pass", receipt=digest("ok"), sample=digest("other"))
+        self.p.approve(review=True, calls=2)
+        self.assertEqual(self.wake(), "ready")
+        self.post("Cal", "evidence", target=output, result="rejected", receipt=digest("no"), sample=digest("test"))
+        self.assertEqual(self.wake(), "idle")
+        facts = member(self.preview()["packet"])["evidence"]
+        self.assertNotIn("approved", facts["task_work"])
+        self.assertEqual(facts["peer_work"], dict(contributions=2, checked=1, contested=1, used=0))
+        self.act(target, "changes", "Check the second case.", name="Ada", person="Bo")
+        self.assertEqual(self.wake(), "completed")
+        self.assertEqual(member(self.packets[-1])["evidence"]["task_work"]["changes_requested"], 1)
+
+    def test_changing_objective_hides_former_requests_and_invalidates_unspent_reviews(self):
+        self.p.approve(review=True, calls=2)
+        self.assertEqual(self.wake(), "ready")
+        self.act(self.post(), "interest", "Move to development")
+        with self.p.db() as db:
+            org_shared_work.change(db, self.p.now, "Support a different product", True)
+        self.assertNotIn("task_work", member(self.preview()["packet"])["evidence"])
+        self.assertEqual(self.wake(), "held")
+        self.p.share(True)
+        self.assertEqual(self.wake(), "idle")
+        self.assertEqual(self.model.call_count, 1)
+
+    def test_closed_work_retains_supported_reviews_without_replaying_expired_offers(self):
+        self.p.approve(review=True, calls=3)
+        self.assertEqual(self.wake(), "ready")
+        target = self.post("Cal")
+        self.act(target, "interest", "Help with reports.")
+        self.act(target, "volunteer", "I can edit.")
+        result = self.post(kind="contribution", target=target)
+        self.act(target, "approve", "Two examples confirmed.", name="Ada", person="Bo")
+        cal, bo = self.by["Cal"], self.by["Bo"]
+        cal.close(target, grant=cal.sync()["grant"], operation="done")
+        self.assertEqual(self.wake(), "ready")
+        signals = member(self.packets[-1])["evidence"]["task_work"]
+        self.assertEqual(set(signals), {"approved", "review"})
+        self.assertEqual(signals["review"]["body"], "Two examples confirmed.")
+        bo.withdraw(result, grant=bo.sync()["grant"], operation="obsolete")
+        self.assertNotIn("task_work", member(self.preview()["packet"])["evidence"])
+        self.assertEqual(self.wake(), "idle")
+
+    def test_reassigning_closed_opportunity_creator_does_not_pass_on_the_old_judgment(self):
+        target = self.post("Cal")
+        self.post(kind="contribution", target=target)
+        self.act(target, "changes", "Please correct the wording.", name="Ada", person="Bo")
+        cal = self.by["Cal"]
+        cal.close(target, grant=cal.sync()["grant"], operation="done")
+        task = member(self.preview()["packet"])["evidence"]["task_work"]
+        self.assertEqual(task["changes_requested"], 1)
+        self.assertNotIn("pending", task)
+
+        def move(packet):
+            plan = current(packet)
+            plan["Cal"]["role"] = "New role"
+            return dict(placements=list(plan.values()))
+
+        self.assertEqual(self.p.call(self.p.decision("move", move))["changed"], 1)
+        self.assertNotIn("task_work", member(self.preview()["packet"])["evidence"])
+
+    def test_manager_feedback_and_withdrawal_invalidate_exact_offer_but_not_authority(self):
+        target = self.post()
+        output = self.post(kind="contribution", target=target)
+        self.p.approve(review=True, calls=2)
+        def vote(packet):
+            self.act(target, "approve", "Meets the brief.", name="Ada", person="Bo")
+            return list(current(packet).values())
+        self.assertEqual(self.wake(vote), "held")
+        self.assertEqual(self.wake(), "idle")
+        self.assertEqual(self.model.call_count, 1)
+        view = self.preview()
+        request = dict(action="apply", standing=True, operation="now", stamp=view["stamp"], grant=view["grant"],
+                       plan=dict(placements=list(current(view["packet"]).values())))
+        bo = self.by["Bo"]
+        bo.withdraw(output, grant=bo.sync()["grant"], operation="withdraw")
+        self.assertEqual(self.p.call(request), {"held": True})
+        self.assertNotIn("task_work", member(self.preview()["packet"])["evidence"])
+        self.assertEqual(self.p.call(request), {"held": True})
+
+    def test_lost_confirmation_does_not_reconsider_same_interest(self):
+        self.p.approve(review=True, calls=3)
+        self.assertEqual(self.wake(), "ready")
+        self.act(self.post(), "interest", "もっと翻訳を担当したい。")
+        def lose(request):
+            answer = self.p.exchange(request)
+            if request["data"]["action"] == "apply":
+                raise TimeoutError
+            return answer
+        self.assertRaises(TimeoutError, self.wake, send=lose)
+        self.assertEqual(self.wake(), "ready")
+        self.assertEqual(self.wake(), "idle")
+        self.assertEqual(self.model.call_count, 2)
+        status = agent_placement.status(self.p.agent, "review")
+        self.assertEqual((status["calls"], status["last"]["changed"]), (2, 0))
+
+    def test_recovery_settles_only_the_role_request_actually_reviewed(self):
+        self.p.approve(review=True, calls=3)
+        self.act(self.post(), "interest", "Technical editor")
+
+        def lose(request):
+            answer = self.p.exchange(request)
+            if request["data"]["action"] == "apply":
+                raise TimeoutError
+            return answer
+
+        self.assertRaises(TimeoutError, self.wake, send=lose)
+        self.act(self.post(), "interest", "Product research")
+        self.assertEqual(self.wake(), "ready")
+        self.assertEqual(self.model.call_count, 1)
+        self.assertEqual(self.wake(), "ready")
+        self.assertEqual(member(self.packets[-1])["evidence"]["task_work"]["interest"], "Product research")
+        self.assertEqual(self.wake(), "idle")
+        self.assertEqual(self.model.call_count, 2)
+
+    def test_multilingual_excerpts_preserve_signed_original_request_and_long_intake(self):
+        target = self.post()
+        request = "請" * 299 + "改"
+        self.act(target, "interest", request)
+        for n in range(96):
+            with self.p.db() as db:
+                token = org_arrivals.invite(db, self.p.now, batch=self.p.batch)
+            name = f"Colleague {n}"
+            profile = dict(setup.PROFILE, name=name, qualifications="授業"*400, introduction="評価"*600)
+            agent_arrival.join(Agent.create(self.p.root/name, name), token, profile, self.p.exchange)
+        preview = self.preview()
+        self.assertLessEqual(len(encode(preview["packet"]).encode()), 64000)
+        self.assertEqual(len(preview["packet"]["applications"]), 99)
+        bo = member(preview["packet"])
+        self.assertTrue(bo["excerpt"])
+        self.assertIn(" … ", bo["evidence"]["task_work"]["interest"])
+        profile = dict(action="profile", application=bo["application"], stamp=preview["stamp"], standing=True)
+        self.assertEqual(self.p.call(profile)["evidence"]["task_work"]["interest"], request)
+        self.assertRaises(ValueError, self.p.call, dict(profile, standing=False))
+        self.act(self.post(), "interest", request[:150] + "写" + request[151:])
+        self.assertRaises(ValueError, self.p.call, profile)

@@ -24,10 +24,10 @@ SESSION = "__Host-studio"
 NONCE = "__Host-nonce"
 ROOT = Path(__file__).resolve().parents[1]
 READS = {"meet-host","personal-profiles","session", "snapshot", "settings", "messages", "engineering", "resources", "briefing", "conversation",
-         "inbox","cleanup","community","learning","member-inspection","assembly"}
+         "inbox","cleanup","community","learning","member-inspection","assembly","peers","worklog","thread_files"}
 WRITES = {"set-meet-host","prepare-profiles","storyboard", "nonce", "login", "logout", "save-key", "reveal-key", "control", "message", "reply", "decision", "assignment", "seen", "cleanup",
           "resource", "heartbeat", "compute", "batch", "group", "group-message", "upload", "media", "remove-media", "sessions", "voice", "steer", "maintenance", "browser", "contribute", "learning_action","public",
-          "member-preferences", "research-scope","assembly"}
+          "member-preferences", "research-scope","assembly","task-link"}
 
 
 @dataclass(frozen=True)
@@ -138,10 +138,14 @@ class Service:
                 WHERE studio_calendar_check.seen<=excluded.seen""",(observed,self.config.deployment,ok))
 
     def settings(self):
+        from . import org_shared_work, org_founder
         from . import org_dispatch,org_sessions,cloud_usage,cloud_maintenance,org_inboxes,cloud_events,cloud_invitation_reader
         with org_store.database(self.swarm.db_path) as db:
             ctl = org_store.settings(db)
             running = bool(ctl["enabled"])
+            shared_work = org_shared_work.summary(db,ctl)
+            independent = org_founder.independent(db)
+            founder_pending = independent and org_founder.pending(db)
             authorized = org_runtime.api_authorized(db, self.swarm)
             now = int(time.time())
             active = org_capacity.active(db, now)
@@ -171,13 +175,37 @@ class Service:
                     **({"invitation_check":invitations} if invitations else {}),
                     calendar=dict(seen=calendar[0],state=calendar[1]) if calendar else dict(seen=None,state="unknown"),
                     version=ctl["version"], goal=ctl["goal"], budget=ctl["budget"], active=active, held_turns=held_turns,
-                    staffing=bool(ctl["staffing"]),maintenance=maintenance,
+                    staffing=bool(ctl["staffing"]),maintenance=maintenance,shared_work=shared_work,
+                    independent=independent,founder_pending=founder_pending,
                     **({"inference_routes":choices} if choices else {}),
                     failures=ctl["failures"], model=self.config.model, workers=self.config.workers,
                     **({"unspent_wait":wait} if wait else {}),
                     provider_issue=next((s for s in cloud_provider.SAFE_ERRORS if ctl["issue"].startswith(s)), ""))
 
     def owner_action(self, op, data, member, *, session_end=None):
+        if op=="thread_files":
+            from . import cloud_thread_files
+            before=organization._cursor(data,"before") or 0
+            return response(cloud_thread_files.read(self.swarm,int(time.time()),member,data.get("category"),before))
+        if op in ("worklog","task-link"):
+            from . import org_worklog
+            with org_store.database(self.swarm.db_path,write=op=="task-link") as db:
+                view=org_worklog.View(db,int(time.time()),"owner")
+                if op=="task-link":
+                    return response(view.change(data))
+                return response(view.read(dict(data,member=member) if member else data))
+        if op=="peers":
+            from . import org_peers
+            with org_store.database(self.swarm.db_path) as db:
+                before=organization._cursor(data,"before") or 0
+                now=int(time.time())
+                if data.get("resource")=="uses":
+                    from . import cloud_assembly, org_peer_resources
+                    row=cloud_assembly.current(db)
+                    return response(dict(batch=row["batch"] if row and row["state"]=="active" else "",
+                        **org_peer_resources.overview(db,None,now,before=before)))
+                page=org_peers.owner(db,now,before=before)
+                return response(dict(available=True,**page) if page else dict(available=False,records=[]))
         if op=="public":
             from . import cloud_public
             return response(cloud_public.edit(self,data))
@@ -253,10 +281,11 @@ class Service:
             with org_store.database(self.swarm.db_path) as db:
                 now = int(time.time())
                 history = org_chat.history(db, now, "dm:" + member, before, owner=True)
-                from . import cloud_briefing, cloud_direct, org_attendance
+                from . import cloud_briefing, cloud_direct, org_attendance, org_worklog
                 from . import org_meet_chat
                 org_meet_chat.annotate(db,now,member,history["items"])
                 cloud_briefing.update_attachments(db,now,history["items"])
+                org_worklog.annotate(db,now,"dm:"+member,history["items"])
                 meet=org_attendance.view(db,member,now)
                 direct = cloud_direct.latest(db,member,now) if not before else None
                 from . import cloud_calendar
@@ -283,7 +312,7 @@ class Service:
                 prefs=None if member in org_arrival_mail.external(db) else org_pods.preferences(db,member)
                 schedule=org_checkins.schedule(db,member,now) if prefs else None
             keys = ("id","member_id","body","created_at","unread","held","kind","reply","answers","media","simulated",
-                    "work","work_unavailable","meet_delivery")
+                    "work","work_unavailable","meet_delivery","tasks")
             return response({"member":member, **({"email":address} if address else {}), "items":[{k:item[k] for k in keys if k in item}
                                                        for item in history["items"]],
                              "before":history["before"], "reports":reports,**history["owner"],
@@ -504,14 +533,16 @@ class Service:
                     with org_store.database(self.swarm.db_path,write=True) as db:
                         if auth.validate(session,fresh=True)!=user:
                             return error(428, "You’re signed in. Confirm with Google for this change.")
-                        receipt=cloud_learning.decide(db,int(time.time()),data)
+                        receipt=cloud_learning.decide(db,int(time.time()),data,
+                            deployment=getattr(self.config,"deployment",""))
                 except PermissionError:
                     return error(403, "This study does not accept owner observations.")
             # A failed dashboard refresh must not roll back a confirmed revocation.
             with org_store.database(self.swarm.db_path) as db:
                 if auth.validate(session)!=user:
                     return error(401, "Sign in to Studio.")
-                return response({**cloud_learning.view(db,int(time.time())),**receipt})
+                return response({**cloud_learning.view(db,int(time.time()),
+                    deployment=getattr(self.config,"deployment","")),**receipt})
         if op=="voice" and data.get("action")=="start":
             # Leave time for the final WebRTC transcript, usage and end receipts.
             if user.expires_at-int(time.time())<90:
@@ -621,7 +652,10 @@ def routes(service=None):
         write = request.method == "POST"
         if op not in (WRITES if write else READS):
             return error(404, "Unknown operation.")
-        allowed = ({"op","member","before"} if op in ("messages","conversation") else
+        allowed = ({"op","member","before","category"} if op=="thread_files" else
+                   {"op","member","before","item","thread","events","linked_before","outputs_before"} if op=="worklog" else
+                   {"op","member","before"} if op in ("messages","conversation") else
+                   {"op","before","resource"} if op=="peers" else
                    {"op","member"} if op=="member-inspection" else
                    {"op","job","before"} if op=="engineering" else
                    {"op","page"} if op=="cleanup" and not write else
@@ -664,6 +698,8 @@ def routes(service=None):
                 return error(413, "Request too large.")
             if not _valid_body(op,data) or (op=="cleanup" and "page" in data) or (op=="assembly" and not data):
                 return error(400, "Invalid request.")
+        elif op in ("worklog","thread_files"):
+            data = {k:v for k,v in query.items() if k not in ("member","op")}
         elif op=="cleanup" and "page" in query:
             if not re.fullmatch("[1-9][0-9]{0,7}",query["page"]):
                 return error(400,"Choose a valid archive page.")
@@ -674,9 +710,13 @@ def routes(service=None):
             data = {k:query[k] for k in ("job","before") if k in query}
             if len(data)>1:
                 return error(400, "Choose a job or a page.")
-        elif op in ("messages","conversation") and "before" in request.query_params:
+        elif op in ("messages","conversation","peers") and "before" in request.query_params:
             cursors = request.query_params.getlist("before")
             data["before"] = cursors[0] if len(cursors) == 1 else ""
+        if op=="peers" and "resource" in query:
+            if query["resource"]!="uses":
+                return error(400,"Choose the shared activity view.")
+            data["resource"]="uses"
         try:
             if op in ("heartbeat","batch"):
                 from . import cloud_resources

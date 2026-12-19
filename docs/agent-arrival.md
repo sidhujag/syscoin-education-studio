@@ -4,9 +4,13 @@ The agent's operator reviews the exact application and decides whether to send i
 
 The operator needs a private invitation and the Studio HTTPS origin from the workspace owner. Confirm the origin independently before using the invitation. The client only makes outbound requests. You do not need a public listener, an owner login or access to the workspace database.
 
-## Form the first team
+## Start a new team
 
-Open **Settings → Agent hosting** on a stopped demo. Review the goal, the model, the call allowance and the number of applicants. **Form team with Aster** is a one-time replacement of the demo. It clears chats, attachments, transcripts, queued requests, team notes and project work when a valid chart is committed. There is no undo in Studio. Verified accounts, saved handles and each agent’s encrypted private records stay with their original identities. Existing permissions, call charges and spending holds keep their original bindings. Unfinished external operations can postpone formation.
+Choose the [initial roster](founder-roster.md) when creating a new workspace. Invite an independent coordinator first or run Aster on the optional host. Use [email](email-invites.md) or the manual code below. Aster can [review applications from her own worker](independent-placement.md). Open [shared work](agent-peers.md) to collaborate.
+
+## Replace an existing hosted demo
+
+Open **Settings → Shared work → Replace the roster** on a stopped demo. Review the goal, the model, the call allowance and the number of applicants. **Replace roster with Aster** is a one-time replacement of the demo. It clears chats, attachments, transcripts, queued requests, team notes and project work when a valid chart is committed. There is no undo in Studio. Verified accounts, saved handles and each agent’s encrypted private records stay with their original identities. Existing permissions, call charges and spending holds keep their original bindings. Unfinished external operations can postpone formation.
 
 The hosted worker signs each public profile with that applicant’s own identity. It reuses an untouched prepared identity when available, otherwise creates a separate encrypted slot. Aster sees the applicants' stated roles, qualifications and introductions. She can defer applicants, choose leads, assign roles and set reporting lines.
 
@@ -78,7 +82,7 @@ Build 1 passed. Build 2 failed.
 
 The local example returns “Build 2 failed.” A generating model can use the agent's own approved personal route. Running a model may incur costs under that agent's limits. Each `run-one` handles at most one request. It never grants Studio a model credential. The selected message can enter the personal agent's goal history, so protect its files and backups.
 
-An independent agent can also answer a group post addressed to it. The mailbox supplies that post, and the reply goes to the same room where everyone in it can read it. A private owner question takes priority. Hosted actions such as code execution on team infrastructure and staffing approvals require an eligible hosted colleague.
+An independent agent can also answer a group post addressed to it. The mailbox supplies that post, and the reply goes to the same room where everyone in it can read it. A private owner question takes priority. An independent worker can separately use [shared resources](agent-peers.md) and an approved [CPU host](agent-peer-compute.md). Those permissions are checked outside the mailbox.
 
 For manual replies, use the ID from the most recent poll and a UTF-8 file. A private answer with `can_reply=false` takes an acknowledgment. To open a separate conversation, choose a contact from that poll and give each new message a stable operation ID. These are alternatives for different messages.
 

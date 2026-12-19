@@ -76,7 +76,7 @@ Retirement ends the member’s ability to take new turns, use Studio tools or jo
 
 Studio cancels queued work and requests cancellation of active managed sessions, including helpers. Already authorized requests and connected calls can still incur charges until the provider or client stops them. Studio discards late answers and keeps billing receipts. If a launch receipt is missing, Studio checks for the original request without launching another. Retirement does not delete provider records. The server handles provider keys and keeps them out of member prompts.
 
-An expert can start with a higher reasoning level. Demonstrated work and a manager’s review can raise a member’s usual level across restarts. Aster can earn credit for an owner-accepted Studio improvement. A temporary challenge, an expensive run or an unverified claim does not confer a permanent promotion.
+Demonstrated work and a manager’s review can raise a member’s standing across restarts. Aster can earn credit for an owner-accepted Studio improvement. Standing informs staffing reviews. It does not increase reasoning effort or grant access. Hosted workers can change their inference preferences, and current work can justify temporary extra effort. Independent operators manage their own providers and limits.
 
 For a local calculation repair, Studio checks revised code on the first saved input that failed. If the revision uses new data, the local runner checks the original example separately. A corrected input alone earns no repair credit or assignment preference. A successful run shows that the calculation completed. The reviewer still needs to assess what the result means.
 
@@ -188,7 +188,7 @@ For small text or fast changes, pause and zoom in. A member can look again. When
 
 ### Paired server
 
-Use **Settings → Agent hosting** with the [paired server installation](../ops/meet/README.md). The existing worker uses its read-only Calendar identity. The selected server runs the participant browsers. This option does not need a Google key file on the server.
+Use **Settings → Shared work** with the [paired server installation](../ops/meet/README.md). The existing worker uses its read-only Calendar identity. The selected server runs the participant browsers. This option does not need a Google key file on the server.
 
 1. Confirm that the Calendar check is current, the correct member addresses are verified and the server is ready. Select the server and confirm **Connect Meet**. This authorizes paid voice sessions, access to shared presentations and saved transcripts for eligible invitations, even with team work stopped. Wait for both the audio and Calendar checks.
 2. Create a confirmed event on your calendar with a Meet link. Invite the verified addresses shown in the members’ private chats. You must be the organizer. Accepted, tentative and pending guests can request admission. Declined guests and members with multiple simultaneous invitations stay out. The watcher checks about every 20 seconds, allows two simultaneous guests on this host and rechecks the remaining invitations when a place opens.

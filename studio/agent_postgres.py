@@ -129,6 +129,14 @@ class Postgres:
         self._slot = sha256(_DOMAIN + b"/slot/" + slot.encode("ascii")).digest()
         self._cipher = AESGCM(HKDF(algorithm=SHA256(), length=32, salt=self._slot,
                                   info=_DOMAIN + b"/key").derive(key))
+        # The common operator can be recognized within one workspace without
+        # publishing a slot, device identity or cross-workspace identifier.
+        self._peer_secret = HKDF(algorithm=SHA256(), length=32, salt=None,
+                                 info=_DOMAIN + b"/peer-group").derive(key)
+
+    def peer_operator(self, workspace):
+        import hmac
+        return hmac.digest(self._peer_secret,workspace.encode("ascii"),"sha256").hex()
 
     def _seal(self, data, aad):
         nonce = urandom(_NONCE)

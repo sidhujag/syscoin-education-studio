@@ -1,0 +1,264 @@
+"""Voluntary commitments and management judgments on existing peer opportunities.
+
+The board owns visibility, signed receipts and any exclusive reservation. This
+log cannot move a member, close the underlying opportunity or award credit.
+"""
+from collections import defaultdict
+
+from . import org_peer_access as access, org_store as store
+from .agent_store import digest
+
+
+def _install(db):
+    db.execute("""CREATE TABLE IF NOT EXISTS org_peer_task_events(
+        id INTEGER PRIMARY KEY, target INTEGER NOT NULL REFERENCES org_peer_entries(id),
+        actor TEXT NOT NULL, seat TEXT NOT NULL, name TEXT NOT NULL, at INTEGER NOT NULL,
+        step TEXT NOT NULL, member TEXT NOT NULL, recipient TEXT NOT NULL, body TEXT NOT NULL,
+        through INTEGER NOT NULL, output INTEGER NOT NULL, submission INTEGER NOT NULL,
+        reservation TEXT NOT NULL)""")
+    db.execute("CREATE INDEX IF NOT EXISTS org_peer_task ON org_peer_task_events(target,id)")
+
+
+def _event(row):
+    return {field:row[field] for field in
+            ("id","target","actor","name","at","step","member","body","output","submission")}
+
+
+def attach(board):
+    """One read for the entire board. The parent already enforced its audience."""
+    board.task_log, board.outputs = defaultdict(list), defaultdict(list)
+    for entry in board.records.values():
+        if entry["kind"]=="contribution":
+            board.outputs[entry["target"]].append(entry)
+    scope = board.scope
+    if access.installed(scope.db,"org_peer_task_events"):
+        for row in scope.db.execute("""SELECT t.* FROM org_peer_task_events t
+                JOIN org_peer_entries e ON e.id=t.target WHERE e.goal=? ORDER BY t.id""",
+                (scope.goal,)):
+            if row["target"] in board.records:
+                board.task_log[row["target"]].append(row)
+    for entry in board.records.values():
+        if entry["kind"]=="opportunity":
+            entry["task"] = _project(board,entry)
+
+
+def _timeline(events, outputs):
+    # Contribution IDs and task IDs are separate. The high water mark on each
+    # action orders same-second deliveries, including work predating this log.
+    outputs = iter(outputs)
+    current = next(outputs,None)
+    for row in events:
+        while current and current["id"]<=row["through"]:
+            yield current
+            current = next(outputs,None)
+        yield row
+    if current:
+        yield current
+    yield from outputs
+
+
+def _choices(board, entry, work, curation):
+    scope, key = board.scope, entry["id"]
+    if scope.owner or not scope.enabled:
+        return {}
+    actor, creator = scope.actor, entry["actor"]
+    manager = scope.oversees(creator) or actor==creator and scope.seat(actor).rank!="staff"
+    offers = {}
+    if manager and actor!=creator:
+        for step in ("useful","duplicate","question","revise"):
+            if step!=curation and (curation!="duplicate" or step=="useful"):
+                offers[step] = [""]
+    if curation in ("question","revise") and actor==creator:
+        offers["answer"] = [""]
+    if curation=="duplicate":
+        return offers
+    mine = work.get(actor,{})
+    state = mine.get("state")
+    circle = board.circles[key]
+    participant = not circle or circle.get(actor)==scope.seat(actor).key
+    if participant and not mine.get("interest"):
+        offers["interest"] = [""]
+    if state in ("offered","working","changes"):
+        offers["decline"] = [""]
+    if participant and (not entry["exclusive"] or entry["claimant"]==actor):
+        if state=="offered":
+            offers["accept"] = [""]
+        elif state in ("working","changes"):
+            offers.update(update=[""],submit=[""])
+        elif state not in ("submitted","approved"):
+            offers["volunteer"] = [""]
+    transfer = (state in ("working","changes") and not entry["exclusive"]
+                and not any(c.get("from_member")==actor for c in work.values()))
+    if manager or transfer:
+        targets = [m for m in sorted(scope._members) if m!=actor and
+                   work.get(m,{}).get("state") in (None,"interested") and
+                   (s:=scope.seat(m)) and not s.reader and (not circle or circle.get(m)==s.key)
+                   and (not entry["claimant"] or entry["claimant"]==m)]
+        if targets and manager:
+            offers["offer"] = targets
+        if targets and transfer:
+            offers["transfer"] = targets
+    for member, item in work.items():
+        if member!=actor and item["state"]=="submitted" and (manager or scope.oversees(member)):
+            offers.setdefault("changes",[]).append(member)
+            if curation not in ("question","revise") and not item.get("contested"):
+                offers.setdefault("approve",[]).append(member)
+    return offers
+
+
+def _project(board,entry):
+    scope, key = board.scope, entry["id"]
+    state = entry["state"]
+    closed = state=="closed"
+    if closed and key in board._stale_authors:
+        state = "held"
+    if state not in ("open","claimed","closed"):
+        return dict(state=state,stamp="",offers={},commitments=[],last=None)
+    log, outputs = board.task_log[key], board.outputs[key]
+    lease = digest(board.claims[key]) if key in board.claims else ""
+    work, interests, last, curation = {}, {}, None, None
+    invitations = {}
+
+    def put(member, status, row, **extra):
+        work[member] = dict(member=member,name=scope.seat(member).name,state=status,
+                            body=row["body"],at=row["at"],output=row["output"],**extra)
+
+    def cancel_transfer(sender):
+        for member, item in list(work.items()):
+            if item.get("from_member")==sender:
+                del work[member]
+
+    for row in _timeline(log,outputs):
+        actor = row["actor"]
+        if "kind" in row.keys():  # Board contribution, no duplicate entry in the task log.
+            cancel_transfer(actor)
+            work.pop(actor,None)
+            if row["state"]=="active":
+                last = dict(id=0,target=key,actor=actor,name=row["name"],step="submit",member="",
+                            at=row["created"],body=row["body"][:300],output=row["id"],submission=0)
+                put(actor,"submitted",last,contested=row["contested"],truncated=len(row["body"])>300)
+            else:
+                last = None
+            continue
+        step, member = row["step"],row["member"]
+        current = scope.current(actor,row["seat"])
+        # A valid acceptance ends the sender's commitment permanently. Pair it
+        # with the last invitation to that exact seat before applying today's
+        # membership filter. A later manager offer replaces a cancelled transfer.
+        if step in ("offer","transfer"):
+            invitations[row["recipient"]] = row
+        elif step=="accept":
+            request = invitations.pop(row["seat"],None)
+            if (request and request["step"]=="transfer"
+                    and scope.current(request["actor"],request["seat"])):
+                sender = request["actor"]
+                put(sender,"transferred",row)
+                if not current:
+                    # Retain the sender's own request, not a former seat's reply.
+                    work[sender]["body"] = request["body"]
+                    last = None
+        if step in ("duplicate","revise"):
+            # A challenge invalidates the old judgment even if the reviewer
+            # later leaves. Reopening needs a fresh evaluation of the output.
+            for item in work.values():
+                if item["state"]=="approved":
+                    item.update(state="submitted")
+                    item.pop("reviewer",None)
+                    item.pop("review_id",None)
+        if not current or member and not scope.current(member,row["recipient"]):
+            continue
+        if row["reservation"] and row["reservation"]!=lease:
+            # Leave the accepted offer and its updates in history. They must
+            # not count as current work or revive the original invitation.
+            # A subsequent submission stands on its own delivery receipt.
+            work.pop(actor,None)
+            continue
+        if step in ("question","revise","duplicate","useful","answer"):
+            curation = _event(row)
+        elif step=="interest":
+            interests[actor] = row
+        elif step in ("offer","transfer"):
+            put(member,"offered",row,offer_id=row["id"],
+                **({"from_member":actor} if step=="transfer" else {}))
+        elif step in ("approve","changes"):
+            item = work.get(member)
+            if (not item or item["state"]!="submitted" or item["output"]!=row["output"]
+                    or item.get("submission",0)!=row["submission"] or actor==member
+                    or step=="approve" and item.get("contested")):
+                continue
+            item.update(state="approved" if step=="approve" else "changes",reviewer=actor,
+                        review_id=row["id"],at=row["at"])
+            if step=="changes":
+                item.update(body=row["body"],truncated=False)
+        elif step=="submit":
+            cancel_transfer(actor)
+            put(actor,"submitted",row,submission=row["id"])
+        else:
+            if step=="decline":
+                cancel_transfer(actor)
+            volunteer = row["id"] if step=="volunteer" else work.get(actor,{}).get("volunteer_id")
+            put(actor,"declined" if step=="decline" else "working",row)
+            if volunteer and step!="decline":
+                work[actor]["volunteer_id"] = volunteer
+        last = _event(row)
+    for member,row in interests.items():
+        if member not in work:
+            put(member,"interested",row)
+            work[member]["body"] = row["body"][:100]
+            work[member]["truncated"] = len(row["body"])>100
+        work[member].update(interest=row["id"],interest_body=row["body"][:100])
+    states = {c["state"] for c in work.values()}
+    state = next((s for s in ("changes","submitted","working","offered","approved") if s in states),"open")
+    status = curation["step"] if curation else ""
+    if status in ("question","revise","duplicate"):
+        state = status
+    # Closing retires the reservation, not the record of work done under it.
+    if closed:
+        state = "closed"
+    offers = {} if closed else _choices(board,entry,work,status)
+    recipients = {m:scope.seat(m).key for ids in offers.values() for m in ids if m}
+    version = [entry["id"],entry["state"],lease,log[-1]["id"] if log else 0,
+               [(r["id"],r["state"],r["contested"],r["checks"],r["uses"]) for r in outputs]]
+    stamp = digest([scope.grant,version,work,offers,recipients,curation]) if offers else ""
+    return dict(state=state,stamp=stamp,offers=offers,commitments=list(work.values()),last=last,
+                curation=curation)
+
+
+def summary(board,key):
+    return board.get(key,kind="opportunity",states=None,oversight=True)["task"]
+
+
+def history(board,key,before=0):
+    task = summary(board,key)
+    before = store.integer(before,0,2**63-1,"event")
+    rows = [row for row in reversed(board.task_log[key]) if not before or row["id"]<before]
+    events = [_event(row) for row in rows[:16]]
+    return dict(target=key,task=task,events=events,before=events[-1]["id"] if len(rows)>16 else 0,
+                people=board.people([board.records[key]]))
+
+
+def apply(board,data):
+    scope, key = board.scope, data["target"]
+    task = summary(board,key)
+    step, member = data["step"],data.get("member","")
+    if (not isinstance(step,str) or not isinstance(member,str) or data["stamp"]!=task["stamp"]
+            or member not in task["offers"].get(step,())):
+        raise store.Conflict("Refresh this opportunity, assignment and current output.")
+    body = store.clean(data["body"],300,"task update")
+    seat = scope.seat(scope.actor)
+    item = next((i for i in task["commitments"] if i["member"]==member),{})
+    outputs = board.outputs[key]
+    reservation = digest(board.claims[key]) if key in board.claims and step in (
+        "accept","volunteer","update") else ""
+    _install(scope.db)
+    event = scope.db.execute("""INSERT INTO org_peer_task_events(
+            target,actor,seat,name,at,step,member,recipient,body,through,output,submission,reservation)
+            VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+            (key,scope.actor,seat.key,seat.name,scope.now,step,member,scope.seat(member).key if member else "",
+             body,outputs[-1]["id"] if outputs else 0,item.get("output",0),item.get("submission",0),
+             reservation)).lastrowid
+    board.task_log[key].append(scope.db.execute("SELECT * FROM org_peer_task_events WHERE id=?",
+                                                (event,)).fetchone())
+    entry = board.records[key]
+    entry["task"] = _project(board,entry)
+    return dict(id=event,target=key,step=step,member=member,state=entry["task"]["state"])

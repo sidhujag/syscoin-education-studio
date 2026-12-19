@@ -202,36 +202,51 @@ function evidence(rows,name){
   return detail;
 }
 
-export function mediaViewer(api,hint,refresh,name){
+export function validMedia(file){
+  return file&&typeof file.id==="string"&&file.id.length>0&&formats.has(file.mime)&&
+    Number.isSafeInteger(file.size)&&file.size>0&&file.size<=maxBytes;
+}
+
+export function mediaViewer(api,hint,refresh,name,{root=$("messages"),readOnly=false,removed}={}){
   const urls=new Set();
   let generation=0;
   const close=()=>{$("photo-view").close();$("photo-full").removeAttribute("src");};
-  $("photo-close").onclick=close;
-  $("photo-view").onclose=()=>{if(!$("photo-view").open)$("photo-full").removeAttribute("src");};
+  if(!readOnly){
+    $("photo-close").onclick=close;
+    $("photo-view").onclose=()=>{if(!$("photo-view").open)$("photo-full").removeAttribute("src");};
+  }
   const observer=new IntersectionObserver(changes=>{
     for(const {target,isIntersecting} of changes)if(isIntersecting){
       observer.unobserve(target);
       target.loadPreview?.();
     }
-  },{root:$("messages"),rootMargin:"120px"});
+  },{root,rootMargin:"120px"});
   function reset(){
-    generation++;observer.disconnect();close();
+    generation++;observer.disconnect();
+    if(!readOnly||urls.has($("photo-full").src))close();
     for(const url of urls)URL.revokeObjectURL(url);
     urls.clear();
   }
   function render(item,file){
     const gen=generation,video=file.mime.startsWith("video/"),audio=file.mime.startsWith("audio/");
     const frame=node("div","chat-file"),button=node("button","preview");
-    const image=node("img"),label=node("span","",audio?"▶ Audio":video?"▶ Play":"Open");
+    const open=readOnly?"":"Open";
+    const image=node("img"),label=node("span","",audio?"▶ Audio":video?(readOnly?"▶":"▶ Play"):open);
     image.alt=video?"Video preview":"Image preview";
     button.type="button";if(audio)button.classList.add("audio-file");else button.append(image);button.append(label);
     const remove=node("button","delete-file","×");
     remove.type="button";remove.title=remove.ariaLabel="Remove attachment";
-    frame.append(button,remove);
-    if(file.analysis?.length)frame.append(evidence(file.analysis,name));
-    const valid=()=>gen===generation&&frame.isConnected;
+    frame.append(button);
+    if(!readOnly){
+      frame.append(remove);
+      if(file.analysis?.length)frame.append(evidence(file.analysis,name));
+    }
+    let released=false;
+    const valid=()=>!released&&gen===generation&&frame.isConnected;
     const local=new Set();
     frame.release=()=>{
+      if(released)return;
+      released=true;
       observer.unobserve(button);
       if(local.has($("photo-full").src))close();
       for(const url of local){URL.revokeObjectURL(url);urls.delete(url);}
@@ -244,6 +259,7 @@ export function mediaViewer(api,hint,refresh,name){
       remove.disabled=true;
       try{
         await api("remove-media",{id:file.id,event_id:item.id,confirm:true});
+        removed?.(item.id,file.id);
         if(valid()){frame.release();frame.remove();refresh();}
       }catch(error){
         if(valid()){remove.disabled=false;hint(error.status?error.message:"Removal unconfirmed. Check this chat and try again.");}
@@ -254,7 +270,12 @@ export function mediaViewer(api,hint,refresh,name){
       for(let part=preview?-1:0;part*chunk<file.size;part++){
         if(!valid())return;
         const answer=await api("media",{event_id:item.id,id:file.id,part});
-        parts.push(Uint8Array.from(atob(answer.data),x=>x.charCodeAt(0)));
+        if(!valid())return;
+        const expected=preview?48*1024:Math.min(chunk,file.size-part*chunk);
+        if(readOnly&&(typeof answer.data!=="string"||answer.data.length>Math.ceil(expected/3)*4))throw Error();
+        const bytes=Uint8Array.from(atob(answer.data),x=>x.charCodeAt(0));
+        if(readOnly&&(!bytes.length||(preview?bytes.length>expected:bytes.length!==expected)))throw Error();
+        parts.push(bytes);
         if(preview)break;
       }
       if(!valid())return;
@@ -267,20 +288,22 @@ export function mediaViewer(api,hint,refresh,name){
     };
     if(!audio)observer.observe(button);
     let original;
+    const full=()=>original??=load(false).catch(error=>{original=null;throw error;});
+    if(readOnly)frame.original=full;
     button.onclick=async()=>{
       button.disabled=true;label.textContent="Opening…";
       try{
-        original=original||await load(false);
+        const url=await full();
         if(!valid())return;
         if(video||audio){
           const player=node(audio?"audio":"video");
-          player.controls=true;player.playsInline=true;player.src=original;
+          player.controls=true;player.playsInline=true;player.src=url;
           button.replaceWith(player);
           player.play().catch(()=>{});
         }else{
-          $("photo-full").src=original;
+          $("photo-full").src=url;
           $("photo-view").showModal();
-          label.textContent="Open";
+          label.textContent=open;
         }
       }catch{label.textContent="Try again";}
       finally{button.disabled=false;}

@@ -120,7 +120,7 @@ def run_job(image,source):
                 raw=buf.decode().strip()
                 result=json.loads(raw)
                 items=result if isinstance(result,list) else [result]
-                if 1<=len(items)<=64 and all(type(x) in (float,int) and -1e24<=x<=1e24 for x in items):
+                if 1<=len(items)<=64 and all(type(x) in (float,int) and -(10**24)<=x<=10**24 for x in items):
                     return raw
                 return "failed"
             buf.extend(chunk)

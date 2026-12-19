@@ -51,9 +51,16 @@ def candidate(db, swarm, now, ctl, unavailable):
 
 
 def _packet(db, batch, now):
-    from . import org_formation
+    from . import org_formation, org_peer_access as access, org_shared_work
     try:
-        return org_formation.packet(db, batch, now, reorganize=True)
+        offer = org_formation._snapshot(db, batch, now, True)
+        if access.installed(db) and org_shared_work.access(db)["enabled"]:
+            from . import org_peer_placement
+            # A later chart turn starts with no chat history. Resolve the same
+            # current role requests and review evidence used by a signed founder.
+            # Keep team-only text out and recheck the result at dispatch and commit.
+            org_peer_placement._signals(access.Scope(db, now, "coordinator"), offer, True)
+        return offer.packet
     except ValueError:
         return None
 
@@ -118,12 +125,17 @@ class Review:
         return True
 
     def request(self, who, now):
-        from . import org_formation
+        from . import org_formation, org_peer_placement
+        # Keep the full snapshot for revalidation, even if a large roster
+        # needs shorter excerpts for inference.
         packet = dict(at=datetime.fromtimestamp(now, timezone.utc).isoformat(),
                       you={k:who[k] for k in ("id", "name", "role", "rank", "region")},
-                      messages=[], **deepcopy(self.data))
+                      messages=[], **deepcopy(org_peer_placement._brief(self.data)))
         instructions = org_formation.INSTRUCTIONS + (
-            "\nYou may keep or change each current member's role, sector and reporting line.")
+            "\nYou may keep or change each current member's role, sector and reporting line. "
+            "Consider current role requests and manager feedback in task_work. Volunteering "
+            "alone does not request a move. A manager's approval is distinct from independent use. "
+            "Excerpts are incomplete. Never infer omitted details.")
         return packet, org_formation._schema(self.data), instructions
 
     def finish(self, db, who, context, now, result):

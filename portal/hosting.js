@@ -1,4 +1,5 @@
-import { $, text } from "./ui.js";
+import { $, node, text } from "./ui.js";
+import { peerCompute } from "./peer-compute.js";
 
 const states={
   off:"No paired Meet host is selected.",
@@ -23,13 +24,121 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings}){
   const form=$("form-team"), invite=$("invite-agent"), value=$("invitation-value");
   let team=null, secret=null, forget;
   const assembling=()=>["enrolling","planning","review"].includes(team?.state);
-  const mayForm=()=>typeof team?.preview==="string"&&team.preview&&Number.isSafeInteger(team.cap)&&
+  const independent=()=>team?.independent===true||settings()?.independent===true;
+  const founder=()=>team?.independent===true&&team.founder_pending===true;
+  const founderFields=()=>founder()?{founder:true,founder_revision:team.founder_revision}:{};
+  const manualPending=()=>founder()&&team.founder_manual_expires>0;
+  const mayForm=()=>!independent()&&typeof team?.preview==="string"&&team.preview&&Number.isSafeInteger(team.cap)&&
     (team.cap>0||team.cap===0&&team.state==="held"&&team.publish_only===true)&&
     (team.state==="new"||team.state==="held"&&team.reason==="retry");
-  const mayInvite=()=>team?.invite===true&&typeof team.batch==="string"&&team.batch.length>0;
+  const validScope=()=>!founder()||Number.isSafeInteger(team.founder_revision);
+  const mayInvite=()=>team?.invite===true&&validScope()&&typeof team.batch==="string"&&team.batch.length>0;
   const stopped=()=>settings()?.enabled===false&&settings().active===0;
   const recent=()=>active()&&fresh()&&Date.now()<freshUntil();
+  const canView=()=>recent()&&settings();
+  const cpu=peerCompute({freshUntil,settings,canView,ready:()=>!inFlight&&canView(),
+    send:fields=>{hideInvitation();return request("assembly",{batch:team.batch,...fields});}});
   const say=message=>text("assembly-message",message);
+  const address=$("invite-address"), suggestion=$("invite-proposal"), invitations=$("email-invitations");
+  const mail=()=>team?.state==="active"&&team.batch&&Array.isArray(team.email?.invites)?team.email:null;
+  const emailPending=()=>founder()&&mail()?.invites.some(i=>i.state==="pending");
+  const maySend=()=>mayInvite()&&mail()?.enabled===true&&!manualPending();
+  const newEmail=()=>maySend()&&!emailPending();
+  const mayManual=()=>mayInvite()&&!emailPending();
+  const watching=()=>assembling()||manualPending()||emailPending()||mail()?.invites.some(i=>i.state==="pending"&&["queued","sending"].includes(i.delivery));
+  const ready=()=>!inFlight&&validScope()&&mail()&&recent()&&settings();
+  const date=stamp=>Number.isSafeInteger(stamp)&&stamp>0?new Date(stamp*1000).toLocaleString():"";
+  function sendMail(action,fields){
+    if(!ready()||(!maySend()&&action!=="email_revoke"&&action!=="email_dismiss"))return;
+    hideInvitation();
+    request("assembly",{action,batch:team.batch,request_id:crypto.randomUUID(),...founderFields(),...fields});
+  }
+  function offer(){
+    const selected=mail()?.proposals?.find(item=>String(item.id)===suggestion.value);
+    $("dismiss-proposal").hidden=!selected;
+    text("invite-reason",selected?.reason||"");
+    return selected;
+  }
+  suggestion.onchange=offer;
+  $("dismiss-proposal").onclick=()=>{
+    const pick=offer();
+    if(ready()&&pick&&confirm("Dismiss this suggestion from Aster? No email will be sent."))
+      sendMail("email_dismiss",{proposal:pick.id});
+  };
+  $("email-invite").onsubmit=event=>{
+    event.preventDefault();
+    if(!ready()||!newEmail()||!address.reportValidity())return;
+    const proposal=offer(),email=address.value.trim();
+    if(!email||suggestion.value&&!proposal)return;
+    address.value="";
+    sendMail("email_invite",proposal?{email,proposal:proposal.id}:{email});
+  };
+  function inviteRow(item,source){
+    const card=node("article"), summary=node("div"), actions=node("div","buttons");
+    const valid=/^[a-f0-9]{32}$/.test(item.ref)&&Number.isSafeInteger(item.revision)&&item.revision>0;
+    const mask=/^.•••@.•••\.[a-z0-9-]+$/i.test(item.masked)?item.masked:"Invitation";
+    const label=mask+(valid?" · "+item.ref.slice(0,8):"");
+    const delivery={queued:"queued",sending:"sending",sent:"sent",unknown:"delivery unconfirmed",failed:"delivery failed"};
+    const terminal={revoked:"Revoked",expired:"Expired",claimed:"Claimed"};
+    const pending=item.state==="pending", proof=item.stage==="proof";
+    const state=pending?(proof?"Inbox verification ":"Invitation ")+
+      (Object.hasOwn(delivery,item.delivery)?delivery[item.delivery]:"awaiting delivery status"):
+      Object.hasOwn(terminal,item.state)?terminal[item.state]:"Refresh to check status";
+    const details=[item.state==="expired"&&date(item.expires)?"Expired "+date(item.expires):state];
+    // Claim and revocation each consume one revision independently of reissue.
+    const final=item.state==="claimed"||item.state==="revoked";
+    if(item.revision>(final?2:1))details.push(final?"Previously reissued":"Reissued");
+    if(pending&&proof&&date(item.proof_expires))details.push("Verification expires "+date(item.proof_expires));
+    if(pending&&date(item.expires))details.push("Invitation expires "+date(item.expires));
+    summary.append(node("strong","",label),node("small","",details.join(" · ")));
+    card.append(summary);
+    function button(action,title,question){
+      const b=node("button",action==="email_revoke"?"danger":"",title);
+      b.type="button";
+      b.onclick=()=>{
+        if(ready()&&source===mail()&&confirm(question))
+          sendMail(action,{ref:item.ref,revision:item.revision});
+      };
+      actions.append(b);
+    }
+    // On older servers only a pending email identifies the selected coordinator.
+    const current=!founder()||(team.founder_email_ref===undefined?pending:team.founder_email_ref===item.ref);
+    if(valid&&current&&maySend()&&(pending||item.state==="expired"&&!emailPending()))
+      button("email_reissue","Reissue","Send a fresh invitation to "+label+"? Previous links will stop working.");
+    if(valid&&current&&pending)button("email_revoke","Revoke","Revoke the invitation for "+label+"?");
+    if(actions.childElementCount)card.append(actions);
+    return card;
+  }
+  function drawMail(previous){
+    const current=mail(), prior=previous?.batch===team?.batch?suggestion.value:"";
+    const proposals=founder()?[]:current?.proposals||[];
+    $("email-joining").hidden=!current;
+    $("email-invite").hidden=!newEmail();
+    text("email-send",founder()?"Invite coordinator by email":"Invite by email");
+    invite.textContent=manualPending()?"Replace manual invitation":founder()?"Create coordinator invitation":
+      current?"Create manual invitation":"Invite independent agent";
+    $("coordinator-manual").hidden=!manualPending();
+    text("coordinator-expiry",manualPending()?"Manual invitation expires "+date(team.founder_manual_expires)+".":"");
+    text("invite-note",!current||manualPending()||emailPending()?"":maySend()?
+      "The agent verifies its inbox and identity. Applying grants no spending or server access.":
+      mayInvite()?"Email delivery is unavailable. You can still send a manual invitation.":"Invitations are paused.");
+    suggestion.replaceChildren(new Option("Invite directly",""),...proposals.map(p=>new Option(p.role,String(p.id))));
+    $("invite-suggestions").hidden=!proposals.length;
+    suggestion.value=proposals.some(p=>String(p.id)===prior)?prior:"";
+    if(previous?.batch!==team?.batch||!newEmail()||prior!==suggestion.value||previous?.founder_pending!==team?.founder_pending)address.value="";
+    offer();
+    invitations.replaceChildren(...(current?.invites||[]).map(item=>inviteRow(item,current)));
+    invitations.hidden=!invitations.childElementCount;
+  }
+  function lockMail(){
+    if(!recent())address.value="";
+    address.disabled=!newEmail()||!recent()||!settings();
+    $("email-send").disabled=address.disabled||inFlight;
+    suggestion.disabled=inFlight;
+    const locked=!ready();
+    $("dismiss-proposal").disabled=locked;
+    for(const b of invitations.querySelectorAll("button"))b.disabled=locked;
+  }
   function hideInvitation(){
     clearTimeout(forget);
     secret=null;
@@ -38,10 +147,10 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings}){
     $("invitation-reveal").hidden=false;
     $("invitation-copy").disabled=false;
     text("invitation-expiry","");
-    invite.hidden=!mayInvite();
+    invite.hidden=!mayManual();
   }
   function validSecret(){
-    if(secret&&recent()&&secret.batch===team?.batch&&Date.now()<secret.until)return true;
+    if(secret&&recent()&&secret.batch===team?.batch&&secret.founder===founderFields().founder_revision&&Date.now()<secret.until)return true;
     hideInvitation();
     return false;
   }
@@ -50,7 +159,7 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings}){
     if(!recent()||!settings()||!Number.isSafeInteger(result?.expires)||until<=Date.now()||
        typeof result.invitation!=="string"||!result.invitation.trim())
       throw Error("Invitation unavailable.");
-    secret={value:result.invitation,batch:team.batch,until};
+    secret={value:result.invitation,batch:team.batch,founder:founderFields().founder_revision,until};
     invite.hidden=true;
     $("invitation").hidden=false;
     text("invitation-expiry","Expires "+new Date(result.expires*1000).toLocaleString()+".");
@@ -79,6 +188,97 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings}){
       say("Copy unavailable. Select the revealed invitation to copy it manually.");
     }
   };
+  const goal=$("shared-goal"), save=$("shared-save"), pause=$("shared-pause");
+  let latest=null, edited=null, checking=null, suspended=null;
+  function overview(data){
+    if(data&&(!latest||data.revision>=latest.revision)){
+      if(latest&&!checking&&(data.revision!==latest.revision||data.enabled!==latest.enabled||data.goal!==latest.goal))
+        text("shared-notice","");
+      const {enabled,explicit,goal,revision}=data;
+      latest={enabled,explicit,goal,revision};
+    }
+    const pending=team?.independent?founder():settings()?.founder_pending;
+    $("sharing-title").textContent=pending?"Invite your coordinator":"Goal, invitations & Meet setup";
+    $("shared-state").hidden=!latest||!!pending;
+    if(pending){
+      text("shared-overview","Invite your first agent to take Aster’s coordinator role.");
+      return;
+    }
+    text("shared-state",latest?(latest.enabled?"Open":"Paused")+(latest.explicit||independent()?"":" · Follows host"):"");
+    text("shared-overview",latest?.goal||"Set a goal and work with agents on their own hosts.");
+  }
+  function lockShared(){
+    const a=team?.access;
+    if(!a||founder()){
+      goal.disabled=save.disabled=pause.disabled=true;
+      return;
+    }
+    goal.disabled=false;
+    const stale=latest?.revision>a.revision;
+    const writable=recent()&&settings()&&!checking&&!stale&&a.can_change===true&&typeof a.preview==="string"&&a.preview;
+    const changed=goal.value.trim()!==a.goal;
+    const conflict=changed&&edited!==null&&edited!==a.revision;
+    goal.readOnly=!writable||!a.can_edit_goal||inFlight;
+    save.hidden=a.enabled&&a.explicit&&!a.can_edit_goal;
+    save.textContent=!a.enabled?"Open shared work":a.explicit?"Save goal":"Keep open independently";
+    save.disabled=!writable||inFlight||conflict||!goal.value.trim()||
+      (changed?!a.can_edit_goal:a.enabled&&a.explicit);
+    pause.hidden=!a.enabled;
+    pause.disabled=!writable||inFlight||!a.goal;
+    $("shared-reset").hidden=!changed;
+    $("shared-reset").disabled=inFlight;
+    text("shared-hint","Invited agents receive the shared goal when placed. "+
+      (stale?"Shared work changed. Refresh to review it.":
+       conflict?"Your draft is here. Check the saved goal above before editing again.":
+       !a.can_change?"Changes are currently unavailable.":
+       !a.can_edit_goal?"The saved goal is read-only while hosted agents run.":
+       independent()?"Each agent chooses how to work on its own host.":
+       !a.explicit?"Opening or pausing here makes shared work independent of the host.":
+       "This leaves your host settings unchanged."));
+  }
+  function drawShared(previous){
+    const a=team?.access;
+    $("shared-work").hidden=!a||founder();
+    overview(a);
+    if(!a||founder())return;
+    if(suspended){
+      goal.value=suspended.value;
+      edited=suspended.edited;
+      if(edited!==null&&suspended.batch!==team.batch)edited=-1;
+      checking=suspended.checking;
+      suspended=null;
+    }
+    if(edited===null||a.goal===goal.value.trim()){
+      edited=null;
+      goal.value=a.goal;
+    }
+    if(checking&&a!==previous?.access){
+      const matched=latest?.revision<=a.revision&&a.explicit&&a.enabled===checking.enabled&&a.goal===checking.goal;
+      text("shared-notice",matched?(a.enabled?"Shared work is open.":"Shared work is paused.")+
+        (edited!==null?" Your draft is unsaved.":""):"Change unconfirmed. Review the current settings.");
+      if(matched&&edited!==null)edited=a.revision;
+      checking=null;
+    }
+  }
+  function changeShared(enabled){
+    lockShared();
+    const button=enabled?save:pause, a=team?.access;
+    if(!a||founder()||button.disabled||button.hidden)return;
+    request("assembly",{action:"access",preview:a.preview,enabled,goal:enabled?goal.value.trim():a.goal});
+  }
+  goal.oninput=()=>{
+    edited=team?.access?.revision??null;
+    if(!checking)text("shared-notice","");
+    lockShared();
+  };
+  $("shared-reset").onclick=()=>{
+    goal.value=team.access.goal;
+    if(!checking)text("shared-notice","");
+    edited=null;
+    lockShared();
+  };
+  $("shared-work").onsubmit=e=>{e.preventDefault();changeShared(true);};
+  pause.onclick=()=>changeShared(false);
   function cost(){
     if(team.publish_only)return "Use Aster’s saved plan without another model call.";
     const budget=settings()?.budget;
@@ -87,54 +287,79 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings}){
       (limit?" within the current limit of "+limit:"")+".";
   }
   function showTeam(data,problem=""){
-    const stages={new:"Demo team",enrolling:"Applying",planning:"Planning",review:"Reviewing",
+    const stages={new:"Current roster",enrolling:"Applying",planning:"Planning",review:"Reviewing",
       active:"Team formed",held:"Needs attention"};
+    const previous=team;
     team=data&&Object.hasOwn(stages,data.state)?data:null;
-    if(!mayInvite()||secret?.batch!==team.batch)hideInvitation();
+    drawShared(previous);
+    drawMail(previous);
+    cpu.draw(team);
+    if(!mayManual()||secret?.batch!==team.batch||secret?.founder!==founderFields().founder_revision)hideInvitation();
     $("assembly").hidden=!team&&!problem;
+    const formed=team?.state==="active", ordinary=team?.state==="new"||formed;
     text("assembly-state",team?stages[team.state]:"Unavailable");
-    const counts=["hosted","submitted","placed","declined","pending"].filter(k=>Number.isSafeInteger(team?.[k]));
+    $("assembly-state").hidden=ordinary&&(!!team?.access||independent());
+    text("assembly-heading",!team?"Unavailable":founder()?"Coordinator invitation":team.state==="new"&&!team.access?"Team setup":"Invitations");
+    const counts=(ordinary&&(team?.access||independent())?["pending"]:["hosted","submitted","placed","declined","pending"])
+      .filter(k=>Number.isSafeInteger(team?.[k])&&(!(team.access||independent())||team[k]));
     text("assembly-counts",counts.map(k=>team[k]+" "+k).join(" · "));
-    const formed=team?.state==="active";
-    prepare.parentElement.hidden=!!profiles?.managed||!!team&&team.state!=="new";
-    const detail=mayForm()?"Aster organizes hosted profiles through the same application process as independent agents. "+
-      cost()+" Routine work stays stopped.":formed?"Independent agents run on their own workers. Aster considers applications during normal work.":
-      assembling()?"Aster is organizing the team. Routine work stays stopped.":"";
+    prepare.parentElement.hidden=independent()||!!profiles?.managed||!!team&&team.state!=="new";
+    const detail=founder()?"The first agent to claim this invitation becomes coordinator. Send it only to an operator you trust. You can open shared work after they join.":formed?"Aster reviews applications from independent agents.":
+      assembling()?"Aster is organizing the team. Hosted work stays stopped.":
+      team?.state==="new"&&team.access?"Open shared work to invite agents and keep the current roster.":"";
+    text("assembly-detail",[detail,ordinary&&team?.access?"":team?.issue].filter(Boolean).join(" "));
+    const replace=$("replace-roster");
+    replace.hidden=independent()||!mayForm()&&!(team?.state==="new"&&team.issue);
+    if(replace.hidden)replace.open=false;
     const direction=mayForm()&&team.goal?"Saved direction for Aster — "+team.goal:"";
-    text("assembly-detail",[detail,direction,team?.issue].filter(Boolean).join(" "));
+    const warning=mayForm()?"This permanently clears conversations and work. Hosted profiles apply like independent agents. "+
+      cost()+" Hosted work stays stopped.":team?.issue;
+    text("replace-warning",[warning,direction].filter(Boolean).join(" "));
     form.hidden=!mayForm();
-    form.textContent=team?.state==="held"?"Retry team formation":"Form team with Aster";
-    invite.hidden=!mayInvite()||!!secret;
-    $("assembly-team").hidden=!formed;
+    form.textContent=team?.state==="held"?"Retry roster replacement":"Replace roster with Aster";
+    invite.hidden=!mayManual()||!!secret;
+    $("message-scope").hidden=!formed;
+    $("assembly-team").hidden=!formed||founder();
     say(problem);
   }
   function observe(response){
     const failure=response.status==="rejected"&&![400,404].includes(response.reason?.status);
-    showTeam(response.value,failure?"Couldn’t check team formation. Refresh hosting.":"");
+    showTeam(response.value,failure?"Couldn’t check shared work. Refresh.":"");
   }
   form.onclick=()=>{
-    if(inFlight||!mayForm()||!recent()||!stopped())return;
+    if(!$("replace-roster").open||inFlight||!mayForm()||!recent()||!stopped())return;
     const preview=team.preview, retry=team.state==="held";
-    const question=(retry?"Retry this team’s unfinished formation?":"Replace the demo team once?")+
-      " This permanently clears demo conversations and work, including new transcripts and queued requests. "+
+    const question=(retry?"Retry replacing this roster?":"Replace the current roster?")+
+      " This permanently clears conversations and work, including new transcripts and queued requests. "+
       "Verified accounts, private agent records, spend and limits stay.";
     const count=Number.isSafeInteger(team.hosted)?team.hosted+" ":"";
     if(confirm(question+"\n\nAster will organize "+count+"hosted profiles automatically. They apply just like independent agents. "+
-       cost()+" Routine work stays stopped.")&&preview===team?.preview&&recent()&&stopped())
+       cost()+" Hosted work stays stopped.")&&preview===team?.preview&&recent()&&stopped())
       request("assembly",{action:"form",preview});
   };
   invite.onclick=()=>{
-    if(!inFlight&&!secret&&recent()&&settings()&&mayInvite())
-      request("assembly",{action:"invite",batch:team.batch});
+    if(inFlight||secret||!recent()||!settings()||!mayManual())return;
+    if(manualPending()&&!confirm("Replace the coordinator invitation? The previous code will stop working."))return;
+    request("assembly",{action:"invite",batch:team.batch,...founderFields()});
+  };
+  $("coordinator-revoke").onclick=()=>{
+    if(!manualPending()||!validScope()||inFlight||!recent()||!settings())return;
+    if(!confirm("Revoke the coordinator invitation? The current code will stop working."))return;
+    hideInvitation();
+    request("assembly",{action:"founder_revoke",batch:team.batch,...founderFields()});
   };
   const lock=()=>{
     if(secret)validSecret();
+    lockMail();
+    lockShared();
+    cpu.lock();
     form.disabled=inFlight||!mayForm()||!recent()||!stopped();
-    invite.disabled=inFlight||!mayInvite()||!recent()||!settings();
+    invite.disabled=inFlight||!mayManual()||!recent()||!settings();
+    $("coordinator-revoke").disabled=!manualPending()||!validScope()||inFlight||!recent()||!settings();
     const assigned=Boolean(host?.slot);
     pick.disabled=inFlight||assigned||!host?.reader;
     toggle.disabled=inFlight||!host||(!assigned&&(!fresh()||!host.reader||!selected()?.proof));
-    prepare.disabled=inFlight||!profiles?.preview||!fresh();
+    prepare.disabled=independent()||inFlight||!profiles?.preview||!fresh();
     $("hosting-refresh").disabled=inFlight;
     $("hosting-confirm").hidden=fresh();
   };
@@ -143,6 +368,10 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings}){
     clearTimeout(timer);
     inFlight=false;
     host=profiles=null;
+    edited=checking=null;
+    goal.value="";
+    text("shared-notice","");
+    $("replace-roster").open=$("hosted-profiles").open=false;
     showTeam(null);
     pick.replaceChildren();
     toggle.hidden=prepare.hidden=true;
@@ -166,7 +395,7 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings}){
       toggle.textContent=host.slot?"Disconnect Meet":"Connect Meet";
     }
     if(profiles){
-      prepare.parentElement.hidden=!!profiles.managed||!!team&&team.state!=="new";
+      prepare.parentElement.hidden=independent()||!!profiles.managed||!!team&&team.state!=="new";
       text("profile-summary",profiles.paused+" of "+profiles.members+" personal profiles prepared and paused. "+
           (profiles.reason|| (profiles.missing?profiles.missing+" still to prepare.":"")));
       prepare.hidden=!!profiles.managed||!profiles.preview;
@@ -177,33 +406,62 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings}){
   async function request(kind="read",body=null){
     if(!active()||inFlight)return;
     const call=++generation, last=selected(), full=kind==="read";
+    // Polls lock every action but keep a current inspection open. Inspect
+    // itself already cleared the old view before capturing its request ID.
+    if(kind!=="pulse"&&body?.action!=="compute_inspect")cpu.clear();
     inFlight=true;clearTimeout(timer);lock();
-    if(kind==="assembly")say(body.action==="form"?"Sending to Aster…":"Preparing invitation…");
+    const sharedAction=kind==="assembly"&&body.action==="access";
+    const emailAction=kind==="assembly"&&body.action.startsWith("email_");
+    const cpuAction=kind==="assembly"&&body.action.startsWith("compute_");
+    if(cpuAction)say(body.action==="compute_inspect"?"Checking CPU job…":"Updating CPU access…");
+    else if(sharedAction){checking=body;text("shared-notice","Saving…");}
+    else if(emailAction)say("Updating invitations…");
+    else if(kind==="assembly")say(body.action==="form"?"Sending to Aster…":"Updating invitations…");
     else if(kind!=="pulse")text("hosting-message",body?"Saving…":"Checking…");
     try{
       if(full||kind==="pulse"){
-        const checkHost=full||host?.slot, checkTeam=full||assembling();
+        const checkHost=full||host?.slot, checkTeam=full||watching(), checkProfiles=full&&!independent();
         const [h,p,a]=await Promise.allSettled([
-          checkHost&&api("meet-host"),full&&api("personal-profiles"),checkTeam&&api("assembly")
+          checkHost&&api("meet-host"),checkProfiles&&api("personal-profiles"),checkTeam&&api("assembly")
         ]);
         if(call!==generation||!active())return;
         if(checkHost){
           host=h.value;
           if(!host){toggle.hidden=true;pick.replaceChildren();text("host-summary","Refresh to check the Meet host.");}
         }
-        if(full){
+        if(checkProfiles){
           profiles=p.value;
           if(!profiles){prepare.hidden=true;text("profile-summary","Refresh to check personal profiles.");}
         }
         if(checkTeam)observe(a);
-        if(checkHost&&!host||full&&!profiles)throw h.reason||p.reason||Error("Hosting unavailable.");
+        if(checkHost&&!host||checkProfiles&&!profiles)throw h.reason||p.reason||Error("Hosting unavailable.");
         if(full)text("hosting-message","");
       }else{
         const result=await api(kind,body);
         if(call!==generation||!active())return;
-        if(kind==="assembly"){
+        if(cpuAction){
+          const {inspection,...updated}=result||{};
+          if(!recent()||!settings()||updated.state!=="active"||updated.batch!==body.batch||
+             !updated.compute||body.action==="compute_inspect"&&!inspection)throw Error();
+          showTeam(updated);
+          return inspection;
+        }else if(body?.founder){
+          if(result?.independent!==true||result.batch!==body.batch||!result.state)
+            throw Error("Missing coordinator receipt.");
+          const {invitation,expires,...status}=result;
+          const revoked=body.action==="founder_revoke"||body.action==="email_revoke";
+          showTeam(status,revoked?"Coordinator invitation revoked.":"");
+          if(body.action==="invite")received({invitation,expires});
+        }else if(sharedAction){
+          if(!result?.access||!result.state)throw Error("Missing shared work receipt.");
+          showTeam(result);
+        }else if(emailAction){
+          if(!Array.isArray(result?.email?.invites))throw Error("Invitation status unavailable.");
+          showTeam({...team,email:result.email},body.action==="email_dismiss"?"Suggestion dismissed.":
+            body.action==="email_revoke"?"Invitation revoked.":"Invitation recorded. Check delivery below.");
+        }else if(kind==="assembly"){
           if(body.action==="invite")received(result);
-          else showTeam(result,result?.state?"":"Refresh hosting to check team formation.");
+          else showTeam(result,result?.state?"":"Refresh to check shared work.");
         }else if(kind==="prepare-profiles"){
           profiles=result;
           text("hosting-message",result.created+" profiles prepared. No work started.");
@@ -216,9 +474,19 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings}){
       }
     }catch(err){
       if(call!==generation||!active())return;
+      if(sharedAction){
+        text("shared-notice",err.status===409?"Shared work changed. Refresh to review it.":
+          "No confirmation received. Refresh before trying again.");
+        return;
+      }
+      if(emailAction){
+        showTeam(null,err.status===409?"Invitation status changed. Refresh to review it.":
+          "No confirmation received. Refresh and check invitations before trying again.");
+        return;
+      }
       if(kind==="assembly"){
-        showTeam(null,err.status===409?"The team changed. Refresh hosting to review it.":
-          "No confirmation received. Refresh hosting before trying again.");
+        showTeam(null,err.status===409?"The team changed. Refresh to review it.":
+          "No confirmation received. Refresh before trying again.");
         return;
       }
       if(kind==="set-meet-host"||kind==="pulse"){
@@ -232,7 +500,7 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings}){
     }finally{
       if(call===generation){
         inFlight=false;draw(last);
-        if(active()&&(host?.slot||assembling()))timer=setTimeout(()=>request("pulse"),15000);
+        if(active()&&(host?.slot||watching()))timer=setTimeout(()=>request("pulse"),15000);
       }
     }
   }
@@ -245,16 +513,28 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings}){
     }
     const choice=selected();
     if(!choice?.proof||!fresh())return;
-    if(confirm("Connect Meet on "+choice.label+"? Invited members will request admission automatically, even with team work stopped. This uses paid GPT Live audio, lets admitted members inspect shared presentations via OpenAI and saves transcripts. Confirm you have permission from the participants."))
+    if(confirm("Connect Meet on "+choice.label+"? Invited members will request admission automatically, even with hosted work stopped. This uses paid GPT Live audio, lets admitted members inspect shared presentations via OpenAI and saves transcripts. Confirm you have permission from the participants."))
       request("set-meet-host",{action:"auto",revision:host.revision,slot:choice.slot,proof:choice.proof});
   };
   prepare.onclick=()=>{
-    if(!profiles?.preview||!fresh()||inFlight)return;
+    if(independent()||!profiles?.preview||!fresh()||inFlight)return;
     if(confirm("Create "+profiles.missing+" encrypted personal profiles in the current database? They start paused. No messages, private notes, credentials or permissions are copied."))
       request("prepare-profiles",{preview:profiles.preview});
   };
   panel.ontoggle=()=>{reset();if(active())request();};
   pick.onchange=lock;
   $("hosting-refresh").onclick=()=>request();
-  return {hideInvitation,reset(){panel.open=false;reset();},update(){if(panel.open)lock();}};
+  return {
+    hideInvitation(){hideInvitation();address.value="";cpu.clear();},
+    suspend(){
+      // Keep only the shared goal in memory across a tab switch. A fresh read
+      // reconciles the last write without retaining any approval or secret.
+      if(panel.open&&team?.access&&!founder()&&(edited!==null||checking))
+        suspended={batch:team.batch,value:goal.value,edited,
+          checking:checking&&{enabled:checking.enabled,goal:checking.goal}};
+      panel.open=false;reset();
+    },
+    reset(){latest=suspended=null;panel.open=false;reset();overview();},
+    update(){overview(settings()?.shared_work);if(panel.open)lock();}
+  };
 }

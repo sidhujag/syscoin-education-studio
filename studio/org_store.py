@@ -139,7 +139,7 @@ def connect(db_path):
     return db
 
 
-def init(path, now=None):
+def init(path, now=None, *, founder_only=False):
     now = int(time.time() if now is None else now)
     from . import org_chat, org_decisions, org_signoffs
     from . import org_readers, org_projects, org_growth, org_semantic, org_personality, org_agenda, org_recall, org_inboxes
@@ -159,7 +159,7 @@ def init(path, now=None):
         org_improve.upgrade(db)
         org_coding.reconcile_failures(db,now)
         db.execute("INSERT OR IGNORE INTO org_control(id,goal) VALUES(1,?)", (DEFAULT_GOAL,))
-        roster.bootstrap(db, now)
+        roster.bootstrap(db, now, founder_only=founder_only)
         db.execute("INSERT OR IGNORE INTO org_minds(id) SELECT id FROM org_members")
         org_chat.upgrade(db)
         org_signoffs.upgrade(db,now)

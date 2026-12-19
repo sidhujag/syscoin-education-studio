@@ -3,7 +3,7 @@ from heapq import nlargest
 from itertools import islice, zip_longest
 import re
 
-from . import org_agent_history, org_arrivals, org_conversation, org_delivery, org_guides
+from . import org_agent_history, org_arrivals, org_delivery, org_guides
 from . import org_knowledge as knowledge, org_meet_history, org_meet_memory
 from . import org_peer_dialogue, org_peer_resources as resources, org_peers, org_store as store
 from .agent_history import PURPOSE
@@ -45,7 +45,7 @@ def _public(match):
 
 def _safe(text):
     if len(text) <= org_meet_memory.MAX_CHARS:
-        return org_peer_dialogue._safe(text)
+        return org_peer_dialogue.reference_safe(text)
     # Notes may exceed the chat length limit. Apply the same screens to the
     # full text so an identifier or a qualification cannot straddle excerpts.
     try:
@@ -54,7 +54,7 @@ def _safe(text):
         return False
     return not (org_meet_history._PRIVATE.search(text) or org_meet_memory._PRIVATE.search(text)
                 or org_meet_memory._DOMAIN.search(org_meet_memory._SOURCE_FILE.sub(" ", text))
-                or org_delivery.REFERENCE.search(text) or org_conversation.confidential(text))
+                or org_delivery.REFERENCE.search(text) or org_peer_dialogue.reference_confidential(text))
 
 
 def _item(row, fields):

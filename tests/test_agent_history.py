@@ -118,3 +118,34 @@ class History(TestCase):
         with self.assertRaises(ValueError):
             self.ctx.actor.history(direction="sent")
         self.assertEqual(len(self.p.sent),before)
+
+    def test_technical_vocabulary_is_searchable_but_a_mixed_private_record_is_omitted(self):
+        from studio import org_peer_dialogue
+        c = self.ctx
+        intended = ("Syscoin token metadata", "Syscoin tokens metadata", "Asset verification")
+        hidden = ("API token metadata", "Asset verification code 456123", "My token metadata is private",
+                  "Token metadata and my access token", "Asset verification 456123",
+                  "Asset verification and token", "Never share the token metadata")
+        for phrase in intended + hidden:
+            text = phrase + " for the explorer."
+            self.assertFalse(org_peer_dialogue._safe(text))
+            self.f.owner(body=text)
+            with self.p.db() as db:
+                org_knowledge.remember(db, now=self.p.now, sector="engineering", kind="note",
+                    title="Explorer", body=text, source="Release notes", shared=True)
+            page = c.actor.history("explorer",transport=self.p.exchange)["studio"]
+            self.assertEqual(text in [i["text"] for i in page["items"]],phrase in intended,phrase)
+            self.assertEqual(text in [i["body"] for i in page["library"]["notes"]],phrase in intended,phrase)
+
+    def test_cold_worker_can_answer_from_an_ordinary_technical_reference(self):
+        c = self.ctx
+        with self.p.db() as db:
+            org_knowledge.remember(db, now=self.p.now, sector="engineering", kind="note", shared=True,
+                title="Explorer", body="Syscoin token metadata passed asset verification.", source="Report")
+        self.f.owner(body="Which explorer checks passed?")
+        answer = "Asset verification passed for the Syscoin token metadata."
+        c.model.side_effect = [mail.decision("history","explorer"), mail.decision("answer",answer)]
+        self.assertEqual(c.wake(),"ready")
+        self.assertEqual(c.wake(cold=True),"completed")
+        self.assertIn("Syscoin token metadata",c.model.call_args.args[1])
+        self.assertEqual(c.requests("deliver")[-1]["body"],answer)

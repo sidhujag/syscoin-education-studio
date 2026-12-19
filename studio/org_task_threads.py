@@ -27,7 +27,7 @@ def _tables(db):
     return {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table' AND name LIKE 'org_%'")}
 
 
-def _messages(db, now, actor, ids, *, writing=False):
+def _messages(db, now, actor, ids, *, writing=False, history=False):
     """Resolve exact current messages. Oversight allows reading only, never a new audience."""
     if not ids:
         return {}
@@ -35,7 +35,8 @@ def _messages(db, now, actor, ids, *, writing=False):
     if not owner and not db.execute("""SELECT 1 FROM org_members m WHERE id=? AND active
             AND NOT EXISTS (SELECT 1 FROM org_reading WHERE member_id=m.id)""",(actor,)).fetchone():
         return {}
-    oversight = not writing and org_peer_dialogue._coordinator(db,actor)
+    oversight = not (writing or history) and org_peer_dialogue._coordinator(db,actor)
+    safe = org_peer_dialogue.reference_safe if history else org_peer_dialogue._safe
     extra = " AND NOT "+org_review_links.unavailable(db)
     if org_coordination.integrated(db):
         extra += " AND NOT EXISTS (SELECT 1 FROM org_held_events h WHERE h.event_id=e.id)"
@@ -92,7 +93,7 @@ def _messages(db, now, actor, ids, *, writing=False):
             title = names[person]
         else:
             continue
-        if not owner and not all(org_peer_dialogue._safe(s) for s in
+        if not owner and not all(safe(s) for s in
                 (title,body,subject,names.get(sender,"Owner")) if s):
             continue
         visible[event] = dict(id=event,thread=thread,title=title,member_id=sender,created_at=created,body=body)

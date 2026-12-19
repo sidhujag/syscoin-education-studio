@@ -39,7 +39,7 @@ def _room(db, actor, group):
         JOIN org_chat_members c ON c.group_id=g.id WHERE c.member_id=?""", (actor,))
         if row["id"] not in closed}
     org_group_sources.mask(db, rooms)
-    return _resolve(group, {str(k): r["title"] for k, r in rooms.items() if dialogue._safe(r["title"])})
+    return _resolve(group, {str(k): r["title"] for k, r in rooms.items() if dialogue.reference_safe(r["title"])})
 
 
 def _matches(terms, *fields):
@@ -88,9 +88,9 @@ def _items(db, now, params, names, terms):
             origins.setdefault(report, set()).add(source)
             ids.add(source)
         # This is the read-only resolver used before linking a message.
-        # writing=True requires participation even for Aster. It checks
+        # history=True requires participation even for Aster. It checks
         # current group stay, isolation, inference, evidence and corrections.
-        visible = org_task_threads._messages(db, now, actor, ids, writing=True)
+        visible = org_task_threads._messages(db, now, actor, ids, history=True)
         for row in batch:
             key, sender = row["id"], row["member_id"]
             msg = visible.get(key)
@@ -113,7 +113,7 @@ def _items(db, now, params, names, terms):
                 display, stamp = org_continuity.lookup(db, actor, now, f"@dialogue:dm:{key}", direct=True)
                 sources = {s["id"] for s in stamp.events if s["id"] != key}
                 topic = display[0].get("topic") if display else None
-                if (topic and sources and params["exclude"] not in sources and not stamp.notes and dialogue._safe(topic)
+                if (topic and sources and params["exclude"] not in sources and not stamp.notes and dialogue.reference_safe(topic)
                         and not any(org_review_links.links(db, sources))):
                     item["topic"] = topic
             if not terms or _matches(terms, item["name"], item["title"], row["subject"],

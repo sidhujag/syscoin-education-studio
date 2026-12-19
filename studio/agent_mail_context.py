@@ -186,7 +186,8 @@ def advance(agent, transport, turn, msg, options, choice):
                     WHERE reference=? AND event=? AND stamp=? AND evidence=?""",(observed["check"],*selector))
             # The NEXT operator-enabled poll must see the same live page.
             return result("ready")
-        if proposal!={"action":"answer"} or (check and not org_arrival_context.safe_answer(msg, body)):
+        if proposal!={"action":"answer"} or (check and not org_arrival_context.safe_answer(
+                msg, body, history=lookup.get("action") == "history")):
             return result("held",block=True)
         if check:
             if page(query)["check"]!=check:

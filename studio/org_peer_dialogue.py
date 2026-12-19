@@ -40,6 +40,29 @@ def _safe(text):
             and not org_conversation.confidential(text))
 
 
+_TECHNICAL = re.compile(
+    r"\b(?:tokens?[ -]+(?:metadata|standards?|supply|transfers?|balances?|holders?)|"
+    r"(?:asset|block|transaction|contract|signature|proof)[ -]+verification)\b", re.I)
+
+
+def reference_confidential(text):
+    """Disambiguate technical terms only on a member's own requested reference page."""
+    if not org_conversation.confidential(text):
+        return False
+    # An unqualified token, a verification code, a credential assignment or
+    # any other private material in the same record still excludes the record.
+    rest, count = _TECHNICAL.subn("subject", text)
+    return (not count or org_conversation.confidential(rest)
+            or bool(org_personal._PRIVATE.search(unicodedata.normalize("NFKC", rest)))
+            or bool(re.search(r"\b(?:api|auth|access|refresh|session|bearer|login|reset|one[ -]time)[ _-]+tokens?\b"
+                              r"|\bverification\b[\s:=-]*(?:is\s+)?\d", text, re.I)))
+
+
+def reference_safe(text):
+    return (org_meet_history._safe(text) and not org_delivery.REFERENCE.search(text)
+            and not reference_confidential(text))
+
+
 def _key(text):
     return " ".join(unicodedata.normalize("NFKC",text).casefold().split())
 

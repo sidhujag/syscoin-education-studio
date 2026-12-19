@@ -5,13 +5,14 @@ from . import org_public_support, org_store as store, org_worklog
 from .agent_store import digest, encode
 
 
-def safe_answer(msg, body):
+def safe_answer(msg, body, *, history=False):
     """A directly addressed owner can hear their own description of a task."""
     if msg["sender"] != "owner" or msg["kind"] != "message":
         return False
     if not org_meet_history._safe(body) or org_delivery.REFERENCE.search(body):
         return False
-    if not org_conversation.confidential(body):
+    confidential = dialogue.reference_confidential if history else org_conversation.confidential
+    if not confidential(body):
         return True
     # Screen the complete reply even when the owner used the same words.
     if "@" in body or org_public_support._PHONE.search(body):

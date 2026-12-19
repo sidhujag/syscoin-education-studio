@@ -508,7 +508,7 @@ def _shared_topic(db, now, request):
     if not permit or scope._arrivals.get(actor) != (fields["identity"], fields["reference"], "placed"):
         return ""
     query = agent_history.topic(action, data)
-    if query.startswith("@") or not org_peer_dialogue._safe(query):
+    if query.startswith("@") or not org_peer_dialogue.reference_safe(query):
         return ""
     if action == "resource":
         if (set(data) != {"action", "grant", "purpose", "query", "ids"}

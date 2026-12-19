@@ -305,7 +305,8 @@ def handle(db, now, applicant, action, data, *, intent=None, vector=None):
                 from . import org_arrival_context
                 view = org_arrival_context.read(db, now, who, applicant, msg, data["lookup"],
                                                 vector=vector, checking=True)
-                if data["check"] != view["check"] or not org_arrival_context.safe_answer(msg, body):
+                if data["check"] != view["check"] or not org_arrival_context.safe_answer(
+                        msg, body, history=data["lookup"].get("action") == "history"):
                     raise store.Conflict("Review the current evidence before answering privately.")
             sent = _deliver(db, now, actor, msg, body)
             if "lookup" in data:

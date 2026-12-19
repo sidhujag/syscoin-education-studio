@@ -217,7 +217,9 @@ class MissionJourney(TestCase):
     def test_one_objective_restarts_and_closes_with_no_active_advice_after_withdrawal(self):
         initial = pilot.run(self.root, budget=96, steps=3)
         result = pilot.run(self.root, resume=True)
-        self.assertEqual(result["state"], "verified")
+        self.assertEqual(result["state"], "verified",
+                         msg={"missing": result["missing"], "waiting": result["waiting"],
+                              "steps": [(job["method"], job["state"]) for job in result["jobs"]]})
         self.assertEqual(result["jobs"][:3], initial["jobs"])
         self.assertEqual(result["interventions"], 0)
         self.assertEqual(result["commitments"][0]["disposition"], "declined")

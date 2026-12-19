@@ -114,9 +114,10 @@ def receipt(agent):
             return {k: row[k] for k in ("id", "state", "member")}
 
 
-def _request(agent, action, data, invitation, origin=""):
+def _request(agent, action, data, invitation, origin="", *, observe=False):
     if (not isinstance(action, str) or not re.fullmatch("[a-z][a-z_-]{0,31}", action)
-            or not isinstance(data, dict) or action in ("status", "leave") and data):
+            or not isinstance(data, dict) or action in ("status", "leave") and data
+            or observe and (action != "status" or invitation)):
         raise ValueError("Check the application action and data.")
     if action == "join":
         data = profile(data)
@@ -125,7 +126,7 @@ def _request(agent, action, data, invitation, origin=""):
         raise ValueError("Keep invitations out of messages.")
     data = json.loads(payload)
     agent_store._check(data)
-    with agent.store(write=True) as db:
+    with agent.store(write=not observe) as db:
         if invitation:
             workspace, reference = _destination(invitation)
             seed(db)
@@ -141,18 +142,22 @@ def _request(agent, action, data, invitation, origin=""):
         if origin and origin != row["origin"]:
             raise ValueError("Use the original Studio HTTPS origin.")
         key = Ed25519PrivateKey.from_private_bytes(row["signer"])
+        # Signed status never advances the server's serial. A background
+        # refresh can use the existing serial and its own fresh nonce without
+        # invalidating an independent work request already on the wire.
         fields = dict(action=action, data=data, invitation=invitation, identity=agent.identity,
                       public_key=_public(key), workspace=row["workspace"], reference=row["reference"],
-                      serial=row["serial"] + 1, nonce=token_hex(16))
+                      serial=row["serial"] if observe else row["serial"] + 1, nonce=token_hex(16))
         message = _signed(key, b"request", fields)
         raw = _packet(message)
-        db.execute("UPDATE arrival_link SET serial=serial+1")
+        if not observe:
+            db.execute("UPDATE arrival_link SET serial=serial+1")
     return json.loads(raw)
 
 
-def _send(agent, action, data, transport, invitation=""):
+def _send(agent, action, data, transport, invitation="", *, observe=False):
     origin = getattr(transport, "studio_origin", "")
-    message = _request(agent, action, data, invitation, origin if isinstance(origin, str) else "")
+    message = _request(agent, action, data, invitation, origin if isinstance(origin, str) else "", observe=observe)
     # No personal transaction spans a transport call, even for cohosted agents.
     request_id = agent_store.digest(message)
     workspace, serial = message["workspace"], message["serial"]
@@ -165,11 +170,19 @@ def _send(agent, action, data, transport, invitation=""):
             or not isinstance(reply["member"], str)):
         raise ValueError(_BAD)
     with agent.store(write=True) as db:
-        updated = db.execute("""UPDATE arrival_link SET id=?,state=?,member=?
-            WHERE serial=? AND workspace=? AND (id IS NULL OR id=?)""",
-            (reply["id"], reply["state"], reply["member"], serial, workspace, reply["id"]))
-        if not updated.rowcount:
+        row = _link(db)
+        if (not row or row["serial"]!=serial or row["workspace"]!=workspace
+                or row["reference"]!=message["reference"] or row["id"] not in (None,reply["id"])):
             raise Superseded("A newer application check is in progress. Check status again.")
+        if ((row["state"] in ("left","declined") and row["state"]!=reply["state"])
+                or (row["state"]=="placed" and reply["state"]=="submitted")):
+            # A delayed action still has its own signed receipt. It cannot
+            # reverse a placement or restore access after a confirmed exit.
+            if action=="status":
+                raise Superseded("Application status changed. Check status again.")
+        else:
+            db.execute("UPDATE arrival_link SET id=?,state=?,member=? WHERE singleton=1",
+                       (reply["id"],reply["state"],reply["member"]))
     return reply
 
 

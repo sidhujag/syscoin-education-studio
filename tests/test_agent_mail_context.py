@@ -70,6 +70,39 @@ class Context(TestCase):
         self.assertEqual(reply["event"],event)
         self.assertEqual(self.f.history()[-1]["body"],"Registro de trabajo.")
 
+    def test_private_question_wording_survives_a_read_without_reaching_the_group(self):
+        self.actor.remember("Saffron stays in the personal notebook.")
+        key = f"peer:{self.task()}"
+        question = "Is someone checking packaging for our private build?"
+        answer = "I am checking packaging for our private build."
+        event = self.f.owner(body=question)["event_id"]
+        self.model.side_effect = [decision("worklog",key), decision("answer",answer), ("Ready.",(4,2))]
+        self.assertEqual(self.wake(),"ready")
+        self.assertEqual(self.wake(cold=True),"completed")
+        self.assertIn("Failed build",self.model.call_args.args[1])
+        self.assertNotIn("Saffron",str(self.model.call_args_list))
+        reply, = self.requests("deliver")
+        self.assertEqual((reply["event"],reply["body"],reply["lookup"]),
+                         (event,answer,dict(action="worklog",item=key)))
+        self.assertEqual(self.f.history()[-1]["body"],answer)
+        self.f.group_question()
+        self.assertEqual(self.wake(cold=True),"completed")
+        self.assertNotIn("private build",str(self.model.call_args))
+        self.assertNotIn("Failed build",str(self.model.call_args))
+        self.assertEqual(self.wake(cold=True),"idle")
+        self.assertEqual(self.model.call_count,3)
+
+    def test_same_owner_phrase_does_not_authorize_an_extra_disclosure(self):
+        self.f.owner(body="What about our private build?")
+        self.model.side_effect = [decision("worklog"),
+                                  decision("answer","Our private build passed. My private note says cobalt.")]
+        self.assertEqual(self.wake(),"ready")
+        self.assertEqual(self.wake(cold=True),"held")
+        self.assertEqual(self.wake(cold=True),"held")
+        self.assertFalse(self.requests("deliver"))
+        self.assertEqual(self.model.call_count,2)
+        self.assertEqual(len(self.f.history()),1)
+
     def test_private_page_bound_across_restart_and_flag_change(self):
         self.task()
         self.start()

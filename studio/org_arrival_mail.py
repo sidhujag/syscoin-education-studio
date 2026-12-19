@@ -296,9 +296,9 @@ def handle(db, now, applicant, action, data):
         if event:
             msg = _question(db, now, who, applicant, ctl, event, data)
             if "lookup" in data:
-                from . import org_arrival_context, org_peer_dialogue
+                from . import org_arrival_context
                 view = org_arrival_context.read(db, now, who, applicant, msg, data["lookup"])
-                if data["check"] != view["check"] or not org_peer_dialogue._safe(body):
+                if data["check"] != view["check"] or not org_arrival_context.safe_answer(msg, body):
                     raise store.Conflict("Review the current evidence before answering privately.")
             sent = _deliver(db, now, actor, msg, body)
             if "lookup" in data:

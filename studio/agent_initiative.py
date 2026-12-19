@@ -184,7 +184,7 @@ def _review(row, actor, seen):
         return task,pending
 
 
-def _window(rows, actor, mine, recent, unseen):
+def _window(rows, actor, mine, recent, unseen, direct):
     """Keep the public need and the discussion together even on a busy board."""
     pending = {r["id"] for r in rows if unseen(r)}
     ranks = {r["id"]:tasks.priority(r,actor) for r in rows}
@@ -194,7 +194,7 @@ def _window(rows, actor, mine, recent, unseen):
                 r["kind"]=="opportunity" and r["state"]=="open")
 
     ranked = sorted(rows,key=priority,reverse=True)
-    if len(ranked)<=9 or not recent:
+    if not recent or (len(ranked)<=9 and not direct):
         return ranked[:9]
 
     # Public pages are newest first and every parent predates its replies.
@@ -208,12 +208,23 @@ def _window(rows, actor, mine, recent, unseen):
             latest[root] = key
     engaged = {roots[key] for key in mine if key in roots}
     def focus(r):
-        # An invitation already has a priority slot. Preserve the context
-        # of work in progress while deciding whether to take on anything else.
+        # Preserve the context of work in progress while deciding whether
+        # to take on anything else.
         key = r["id"]
         return (0<ranks[key]<4,key in engaged,latest[key])
 
-    selected = {r["id"]:r for r in ranked if r["id"] in pending or ranks[r["id"]]>=3}
+    # Keep the first pending notice ahead of the new reply, its parent
+    # and its public need. Order matters even on a short board because
+    # the byte limit can still remove whole cards from the end.
+    selected = {}
+    if pending:
+        selected[ranked[0]["id"]] = ranked[0]
+    if direct:
+        selected[direct["id"]] = direct
+        context = {direct["target"],roots.get(direct["id"])}
+        selected.update((r["id"],r) for r in rows if r["id"] in context)
+    # Keep only unseen notices ahead of the remaining discussion.
+    selected.update((r["id"],r) for r in ranked if r["id"] in pending)
     need = max((r for r in rows if r["kind"]=="opportunity"),key=focus,default=None)
     if need:
         selected[need["id"]] = need
@@ -239,7 +250,7 @@ def _snapshot(client, spec, previous, operation, *, recheck=None):
             "SELECT stamp FROM peer_supervision WHERE operation=?",(operation,))} if installed else set()
     # Respect earlier cursors. From now on remember each addressed decision
     # separately: an older, temporarily suspended offer can become useful again.
-    _,_,marks = previous.partition(":")
+    prior,_,marks = previous.partition(":")
     public_mark,_,private_mark = marks.partition(":")
     seen = int(public_mark or 0)
     invited = int(private_mark or public_mark or 0)
@@ -300,9 +311,15 @@ def _snapshot(client, spec, previous, operation, *, recheck=None):
         prompt["team_only"] = True
     else:
         prompt["your_evidence"] = spec["focus"]
-        # Select before trimming. Invitations, reviews and the sole old open
-        # need must be discoverable even beyond the first page.
-        for row in _window(rows,actor,mine,recent,unseen):
+        # An incoming reply can predate a full page of unrelated offers.
+        # Reserve its context once, without displacing notices for an
+        # already seen reply when only the offers change.
+        direct = None
+        if changed!=prior and watch and watch[0].get("target") in mine:
+            discussion = digest(["discussion",public(watch[0])])
+            if discussion not in reviewed:
+                direct = watch[0]
+        for row in _window(rows,actor,mine,recent,unseen,direct):
             card = public(row)
             if row.get("task"):
                 card["task"] = tasks.card(row,actor,decide=True)
@@ -328,6 +345,8 @@ def _snapshot(client, spec, previous, operation, *, recheck=None):
                 # Only settle notices that made it through the card and
                 # prompt limits. Other offers remain available next turn.
                 pending = sorted({s for card in visible for s in unseen(card)})
+                if direct and any(card["id"]==direct["id"] for card in visible):
+                    pending.append(discussion)
                 if pending:
                     stamps["reviews"] = pending
             return changed,payload,stamps

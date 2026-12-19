@@ -5,7 +5,7 @@ from uuid import uuid4
 
 from studio import agent_arrival, agent_arrival_mail as mail, organization, org_chat
 from studio import org_knowledge, org_meet_chat, org_project_sources, org_projects, org_review_links, org_sessions
-from studio import org_store as store
+from studio import org_personal, org_store as store
 from studio.agent import Agent
 from studio.agent_resources import Client
 from studio.agent_store import digest, encode
@@ -87,6 +87,40 @@ class Context(TestCase):
             self.assertFalse(db.execute("SELECT 1 FROM org_turns").fetchone())
             self.assertFalse(db.execute("SELECT 1 FROM org_events e WHERE e.id IN (?,?)"+org_chat.replay_filter(db),
                                         (sent["event"], source["event"])).fetchone())
+
+    def test_owner_wording_is_bound_to_the_current_dm_and_never_opens_a_source(self):
+        with self.p.db() as db:
+            store.event(db, self.p.now, self.b, "handoff", "Review",
+                        "Confidential rehearsal for Indigo.", peer=self.d)
+            isolated = store.event(db, self.p.now, self.b, "handoff", "Review",
+                                   "Saffron rehearsal.", peer=self.d)
+            org_personal.isolate(db, isolated, {})
+        first = self.ask(self.aster, "How did our confidential rehearsal go?")
+        second = self.ask(self.aster, "What else did you find?")
+        page, reply = self.read(self.aster, first, INDEX)
+        self.assertEqual(page["items"], [])
+        _, other = self.read(self.aster, second, INDEX)
+        answer = "I found no result for our confidential rehearsal."
+        self.assertRaises(ValueError, self.call, self.aster, "deliver", dict(other, body=answer))
+        sent = self.call(self.aster, "deliver", dict(reply, body=answer))
+        self.assertEqual(self.request(self.aster, second["event"]), second)
+        with self.p.db() as db:
+            self.assertEqual({r[0] for r in db.execute("SELECT event FROM org_private_exchanges")},
+                             {isolated, first["event"], sent["event"]})
+        spanish = self.ask(self.bob, "¿Quién revisa la presentación privada?")
+        _, reply = self.read(self.bob, spanish, WORK)
+        self.call(self.bob, "deliver", dict(reply, body="Reviso la presentación privada."))
+
+    def test_owner_wording_does_not_exempt_sensitive_data_or_attachments(self):
+        source = self.ask(self.bob, "Check the private build. Do you have a password or a private key?")
+        _, reply = self.read(self.bob, source, WORK)
+        for extra in ("My private note says saffron.", "The password or pin is saffron.", "Use 123-45-6789.",
+                      "A private key was used.", "Call 555-123-4567.", "See Work #3.", "See Project #2.",
+                      "Please ask name@example.test.", "See https://example.test", "Use 123456789."):
+            with self.subTest(extra=extra), self.assertRaises(ValueError):
+                self.call(self.bob, "deliver", dict(reply, body="Checking the private build. " + extra))
+        self.assertEqual(self.request(self.bob, source["event"]), source)
+        self.call(self.bob, "deliver", dict(reply, body="Checking the private build."))
 
     def test_only_coordinator_can_review_unrelated_pairs_groups_or_the_index(self):
         thread, event = self.pair()

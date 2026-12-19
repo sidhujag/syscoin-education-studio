@@ -96,23 +96,34 @@ class _Attempt:
                 lease TEXT DEFAULT '', deadline INTEGER DEFAULT 0, sequence INTEGER DEFAULT 0,
                 expires INTEGER DEFAULT 0, proof INTEGER DEFAULT 0, failed INTEGER DEFAULT 0, checked INTEGER DEFAULT 0,
                 joining INTEGER DEFAULT 0, replaced TEXT DEFAULT '[]')""")
+            # Keep the pre-dispatch cutoff across lost receipts. No raw code,
+            # address, or message enters either table.
+            db.execute("""CREATE TABLE IF NOT EXISTS email_pending(
+                reference TEXT PRIMARY KEY, sequence INTEGER NOT NULL, expires INTEGER NOT NULL)""")
+            db.execute("DELETE FROM email_pending WHERE expires<=?",(now,))
             row = _row(db)
-            if row and (row["consent"]!=self.consent or not link
-                        or (row["workspace"],row["reference"])!=(link["workspace"],link["reference"])):
+            if row and (row["consent"]!=self.consent or not link or row["workspace"]!=link["workspace"]):
                 raise ValueError(_HELD)
+            if row and row["reference"]!=link["reference"]:
+                # A manual join can have recovered this same operator's
+                # interrupted challenge. Never take over a different one.
+                pending = db.execute("SELECT 1 FROM email_pending WHERE reference=?",(link["reference"],))
+                if not link["id"] or not (pending.fetchone() or
+                        not row["proof"] and link["reference"] in json.loads(row["replaced"])):
+                    raise ValueError(_HELD)
+                db.execute("UPDATE email_enrollment SET reference=?,joining=0",(link["reference"],))
             if link and link["reference"]:
-                # Never take over a manual application, or reapply after leaving.
-                if link["state"] in ("placed","left","declined"):
+                if link["state"] in ("left","declined"):
                     return link["state"]
-                if not row:
-                    if link["state"]=="submitted":
-                        return "submitted"
+                if not row and link["state"] not in ("submitted","placed"):
                     raise ValueError(_HELD)
             if row and row["deadline"]>now:
                 return "busy"
             self.mark = agent_email_invite.fingerprint(wire.seed(db))
-            self.serial = wire._link(db)["serial"]
-            db.execute("INSERT OR IGNORE INTO email_enrollment(singleton,consent) VALUES(1,?)",(self.consent,))
+            link = wire._link(db)
+            self.serial = link["serial"]
+            db.execute("""INSERT OR IGNORE INTO email_enrollment(singleton,consent,workspace,reference)
+                VALUES(1,?,?,?)""",(self.consent,link["workspace"],link["reference"]))
             db.execute("UPDATE email_enrollment SET lease=?,deadline=?",(self.lease,now+180))
 
     @contextmanager
@@ -129,21 +140,19 @@ class _Attempt:
             if write:
                 link = wire._link(db)
                 if self.challenge and link["serial"]!=self.serial:
-                    # The signing transaction moves both pins together even
-                    # when the process stops before sending the challenge.
-                    replaced = json.loads(row["replaced"])
-                    if row["reference"]:
-                        replaced.append(row["reference"])
-                    db.execute("""UPDATE email_enrollment SET workspace=?,reference=?,
-                        sequence=?,expires=?,proof=0,failed=0,joining=0,replaced=?""",
-                        (link["workspace"],link["reference"],*self.challenge,json.dumps(replaced)))
+                    # _request selected the candidate to sign it. Restore the
+                    # active reference before committing, keeping its proof.
+                    db.execute("UPDATE arrival_link SET reference=?",(row["reference"],))
+                    db.execute("UPDATE email_enrollment SET workspace=?",(link["workspace"],))
+                    db.execute("INSERT OR IGNORE INTO email_pending VALUES(?,?,?)",self.challenge)
                 self.serial = link["serial"]
 
     def __call__(self, packet):
         # No store transaction spans the inbox or Studio transport.
         with self.store() as db:
             link = wire._link(db)
-            if (packet["workspace"]!=link["workspace"] or packet["reference"]!=link["reference"]
+            reference = self.challenge[0] if self.challenge else link["reference"]
+            if (packet["workspace"]!=link["workspace"] or packet["reference"]!=reference
                     or link["origin"]!=self.studio_origin or packet["serial"]!=self.serial):
                 raise ValueError(_HELD)
             if packet["invitation"] and self.code_deadline<=self.clock():
@@ -153,14 +162,16 @@ class _Attempt:
     def poll(self, reader):
         with self.store() as db:
             link, row = wire._link(db), _row(db)
-        if link["state"]=="submitted" or row["joining"]:
+            pending = dict(db.execute("SELECT reference,sequence FROM email_pending"))
+        if link["state"] in ("submitted","placed"):
+            return wire._send(self,"status",{},self,observe=True)["state"]
+        if row["joining"]:
             try:
                 return wire.call(self,"status",{},self)["state"]
             except (OSError,ValueError):
-                if link["state"]=="submitted":
-                    raise
                 # A lost join may not have reached Studio. Confirm the original
                 # challenge again before considering a still valid proof.
+                pass
         messages = reader(self.item["inbox"],origin=self.studio_origin.removesuffix(":443"),now=self.clock())
         now = self.clock()
         current = (link["workspace"],link["reference"])
@@ -171,7 +182,7 @@ class _Attempt:
                     or type(item["expires"]) is not int or item["expires"]<=now):
                 continue
             target = wire._destination(item["token"])
-            if target[1] in replaced:
+            if row["proof"] and target[1] in replaced:
                 continue
             latest = max(latest,item["sequence"])
             # A redelivery of an older code can follow a reissue in the same
@@ -179,37 +190,63 @@ class _Attempt:
             key = item["stage"],item["token"]
             if key not in records or item["sequence"]<records[key][0]["sequence"]:
                 records[key] = item,target
-        first = max(((m,t) for m,t in records.values() if m["stage"]=="invitation" and not m["fingerprint"]
-                     and (t==current or m["sequence"]>row["sequence"] and m["expires"]>=row["expires"])),
-                    key=lambda pair:(pair[0]["expires"],pair[0]["sequence"]),default=None)
-        if not first:
+        choices = [(m,t) for m,t in records.values() if m["stage"]=="invitation" and not m["fingerprint"]
+                   and (t==current or t[1] in pending or not row["proof"] and t[1] in replaced
+                        or m["sequence"]>row["sequence"] and m["expires"]>=row["expires"])]
+        if not choices:
             # A proof alone cannot tell us if the owner reissued the invitation.
             return "check onboarding" if row["joining"] else "waiting"
-        invite, target = first
-        if current[0] and target[0]!=current[0]:
-            raise ValueError(_HELD)
-        self.code_deadline = invite["expires"]
-        if target!=current:
-            self.challenge = latest, invite["expires"]
-        proofs = [m for m,t in records.values() if m["stage"]=="proof" and t==current
-                  and m["fingerprint"]==self.mark and m["sequence"]>row["sequence"]]
-        expires, failed = row["proof"], row["failed"]
-        # A confirmed challenge may still fail in the delivery queue. Check
-        # sparingly while waiting. The server keeps a single active proof.
-        if self.challenge or expires<=now or proofs or row["joining"] or not failed and row["checked"]+60<=now:
-            receipt = agent_email_invite.request(self,invite["token"],self)
-            changed = bool(self.challenge)
-            self.challenge = None
-            if receipt["state"]=="claimed":
-                return wire.call(self,"status",{},self)["state"]
+        # Delivery order is not issuance order. With tied printed deadlines
+        # check the active reference first. Studio can issue at most three
+        # invitations to this address within one invitation lifetime.
+        choices.sort(key=lambda pair:(pair[0]["expires"],pair[1]==current,pair[0]["sequence"]),reverse=True)
+        for invite,target in choices[:3]:
+            # Only a confirmed challenge pins the initial workspace. A
+            # refused first request can leave an empty reference.
+            if current[1] and target[0]!=current[0]:
+                continue
+            self.code_deadline = invite["expires"]
+            changed = target!=current
+            cutoff = row["sequence"]
+            if changed:
+                # Earlier clients could prematurely mark an active challenge
+                # replaced. A fresh signed receipt can recover that reference.
+                cutoff = pending.get(target[1],invite["sequence"] if target[1] in replaced else latest)
+            proofs = [m for m,t in records.values() if m["stage"]=="proof" and t==target
+                      and m["fingerprint"]==self.mark and m["sequence"]>cutoff]
+            expires, failed = row["proof"], row["failed"]
+            if (not changed and len(choices)==1 and expires>now and not proofs and not row["joining"]
+                    and (failed or row["checked"]+60>now)):
+                return "delivery failed" if failed else "awaiting proof"
+            if changed:
+                self.challenge = target[1],cutoff,invite["expires"]
+            try:
+                receipt = agent_email_invite.request(self,invite["token"],self)
+            except wire.Superseded:
+                raise
+            except (OSError,ValueError):
+                continue
+            finally:
+                self.challenge = None
             expires = receipt["expires"]
-            if not self.clock()<expires<=invite["expires"]+59:
+            if receipt["state"]!="claimed" and not self.clock()<expires<=invite["expires"]+59:
                 return "waiting"
             failed = receipt["state"]=="delivery_failed"
             with self.store(write=True) as db:
+                if changed:
+                    replaced.discard(target[1])
+                    if current[1]:
+                        replaced.add(current[1])
+                    db.execute("UPDATE arrival_link SET reference=?",(target[1],))
+                    db.execute("""UPDATE email_enrollment SET reference=?,sequence=?,expires=?,replaced=?""",
+                               (target[1],cutoff,invite["expires"],json.dumps(sorted(replaced))))
+                    db.execute("DELETE FROM email_pending WHERE reference=?",(target[1],))
                 db.execute("UPDATE email_enrollment SET proof=?,failed=?,checked=?,joining=0",(expires,failed,now))
-            if changed and not failed:
-                return "awaiting proof"
+            if receipt["state"]=="claimed":
+                return wire.call(self,"status",{},self)["state"]
+            break
+        else:
+            return "check onboarding"
         if failed:
             return "delivery failed"
         codes = {m["token"]:m["expires"] for m in proofs if m["expires"] in (expires,expires//60*60)}

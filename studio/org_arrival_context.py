@@ -1,7 +1,39 @@
 """One scoped, read-only observation for a signed private owner reply."""
+from . import org_conversation, org_delivery, org_meet_history, org_personal
 from . import org_peer_dialogue as dialogue, org_peer_resources, org_project_sources, org_review_links
-from . import org_store as store, org_worklog
+from . import org_public_support, org_store as store, org_worklog
 from .agent_store import digest, encode
+
+
+def safe_answer(msg, body):
+    """A directly addressed owner can hear their own description of a task."""
+    if msg["sender"] != "owner" or msg["kind"] != "message":
+        return False
+    if not org_meet_history._safe(body) or org_delivery.REFERENCE.search(body):
+        return False
+    if not org_conversation.confidential(body):
+        return True
+    # Screen the complete reply even when the owner used the same words.
+    if "@" in body or org_public_support._PHONE.search(body):
+        return False
+    try:
+        org_personal._text(" ".join(body.split()), 1200)
+    except ValueError:
+        return False
+    # For each shared-history flag, require the adjacent word from this DM.
+    # Other messages, memory and the looked-up page cannot authorize wording.
+    question = " " + org_conversation._words(msg["body"]) + " "
+    words = org_conversation._words(body)
+    for match in org_conversation._PRIVATE.finditer(words):
+        next_word = words[match.end():].lstrip().partition(" ")[0]
+        if next_word:
+            phrase = f"{match[0]} {next_word}"
+        else:
+            prior_word = words[:match.start()].rstrip().rpartition(" ")[2]
+            phrase = f"{prior_word} {match[0]}"
+        if f" {phrase} " not in question:
+            return False
+    return True
 
 
 def _fit(page):

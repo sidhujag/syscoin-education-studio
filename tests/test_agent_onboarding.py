@@ -108,7 +108,7 @@ class Enrollment(TestCase):
             db.execute("UPDATE org_arrivals SET state='placed',member='member-one'")
         self.assertEqual(self.invoke(read=AssertionError("No inbox after claim"))["onboarding"],["placed"])
         self.assertEqual(self.invoke(read=AssertionError("No inbox after claim"))["onboarding"],["placed"])
-        self.assertEqual(self.calls,["email_challenge","email_challenge","join","status"])
+        self.assertEqual(self.calls,["email_challenge","email_challenge","join","status","status"])
         self.assertEqual(self.f.count(),1)
         archive = self.f.root/"archive"
         agent.export(archive)
@@ -255,6 +255,103 @@ class Enrollment(TestCase):
         self.delivered("proof")
         self.assertEqual(self.poll(),"submitted")
         self.assertEqual(self.calls,["email_challenge","email_challenge","join"])
+
+    def test_delayed_original_cannot_replace_proof_for_a_same_minute_reissue(self):
+        self.start()
+        original = self.messages.pop()
+        self.f.now += 20
+        ref = self.f.status()["ref"]
+        with store.database(self.f.path,write=True) as db:
+            invites.reissue(db,self.f.now,ref,revision=1,**self.f.opts)
+        issued = self.delivered("invitation")
+        self.assertEqual(original["expires"],issued["expires"])
+        self.assertEqual(self.poll(),"awaiting proof")
+        self.delivered("proof")
+        self.messages.insert(0,dict(original,sequence=3))
+        self.assertEqual(self.poll(),"submitted")
+        self.assertEqual(self.poll(read=AssertionError("No inbox after claim")),"submitted")
+        self.assertEqual(self.f.count(),1)
+        self.assertEqual(self.calls.count("join"),1)
+
+    def test_lost_challenge_receipt_keeps_the_first_proof_across_restart(self):
+        self.start()
+        def lost(packet):
+            self.send(packet)
+            raise TimeoutError()
+        self.assertEqual(self.poll(send=lost),"check onboarding")
+        proof = self.delivered("proof")
+        self.assertEqual(self.poll(),"submitted")
+        self.assertEqual(self.calls,["email_challenge","email_challenge","join"])
+        self.assertIsNone(self.f.take())
+        self.assertEqual(self.f.count(),1)
+        with self.open().store() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM email_pending").fetchone()[0],0)
+            self.assertNotIn(proof["token"],str(dict(enroll._row(db))))
+
+    def test_placed_slot_refreshes_signed_status_without_invalidating_pending_work(self):
+        self.start()
+        self.assertEqual(self.poll(),"awaiting proof")
+        self.delivered("proof")
+        self.assertEqual(self.poll(),"submitted")
+        with store.database(self.f.path,write=True) as db:
+            db.execute("UPDATE org_arrivals SET state='placed',member='member-one'")
+        self.assertEqual(self.poll(),"placed")
+        def retiring(packet):
+            earlier = self.send(packet)
+            with store.database(self.f.path,write=True) as db:
+                db.execute("UPDATE org_arrivals SET state='left'")
+            self.assertEqual(self.invoke(read=AssertionError("No inbox after claim"),code=1)["onboarding"],["left"])
+            return earlier
+        with self.assertRaises(wire.Superseded):
+            wire.call(self.open(),"status",{},retiring)
+        self.assertEqual(wire.receipt(self.open())["state"],"left")
+        requests = self.calls.copy()
+        self.assertEqual(self.poll(),"left")
+        self.assertEqual(self.calls,requests)
+
+    def test_late_submission_status_cannot_overwrite_a_fresh_placement(self):
+        self.start()
+        self.assertEqual(self.poll(),"awaiting proof")
+        self.delivered("proof")
+        self.assertEqual(self.poll(),"submitted")
+        def placing(packet):
+            earlier = self.send(packet)
+            with store.database(self.f.path,write=True) as db:
+                db.execute("UPDATE org_arrivals SET state='placed',member='member-one'")
+            self.assertEqual(self.poll(),"placed")
+            return earlier
+        with self.assertRaises(wire.Superseded):
+            wire.call(self.open(),"status",{},placing)
+        self.assertEqual(wire.receipt(self.open())["state"],"placed")
+
+    def test_unconfirmed_first_challenge_does_not_pin_a_workspace(self):
+        self.start()
+        original = self.messages.pop()
+        token = original["token"]
+        self.messages.append(dict(original,token=token[:8]+("A" if token[8]!="A" else "B")+token[9:]))
+        self.assertEqual(self.poll(),"check onboarding")
+        self.assertEqual(self.f.count(),0)
+        self.messages = [dict(original,sequence=2)]
+        self.assertEqual(self.poll(),"awaiting proof")
+        self.delivered("proof")["sequence"] = 3
+        self.assertEqual(self.poll(),"submitted")
+        self.assertEqual(self.calls.count("join"),1)
+
+    def test_fresh_status_and_an_in_flight_request_keep_distinct_nonces(self):
+        self.start()
+        self.assertEqual(self.poll(),"awaiting proof")
+        self.delivered("proof")
+        self.assertEqual(self.poll(),"submitted")
+        requests = []
+        def delayed(packet):
+            requests.append(packet)
+            response = self.send(packet)
+            self.assertEqual(self.poll(send=lambda p:requests.append(p) or self.send(p)),"submitted")
+            return response
+        self.assertEqual(wire.call(self.open(),"status",{},delayed)["state"],"submitted")
+        self.assertEqual(len(requests),2)
+        self.assertEqual(requests[0]["serial"],requests[1]["serial"])
+        self.assertNotEqual(requests[0]["nonce"],requests[1]["nonce"])
 
     def test_failed_delivery_seen_without_resending_a_proof(self):
         self.start()

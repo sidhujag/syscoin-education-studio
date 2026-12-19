@@ -73,7 +73,7 @@ def reserve(db, link, msg, epoch, choice, generation):
 
 def advance(agent, transport, turn, msg, options, choice):
     """At most one inference. A lookup pins only its receipt, never the raw page."""
-    from . import org_peer_dialogue
+    from . import org_arrival_context
     source, event = msg["source"], msg["id"]
     key, check = turn["stamp"], turn["evidence"]
     selector = (turn["reference"], event, key, check)
@@ -162,7 +162,7 @@ def advance(agent, transport, turn, msg, options, choice):
                     WHERE reference=? AND event=? AND stamp=? AND evidence=?""",(observed["check"],*selector))
             # The NEXT operator-enabled poll must see the same live page.
             return result("ready")
-        if proposal!={"action":"answer"} or (check and not org_peer_dialogue._safe(body)):
+        if proposal!={"action":"answer"} or (check and not org_arrival_context.safe_answer(msg, body)):
             return result("held",block=True)
         if check:
             if page(query)["check"]!=check:

@@ -257,10 +257,9 @@ function updateNotices(){
   $("alert").hidden=!$("workspace-notice").hasChildNodes()&&!$("alert").querySelector(".delivery-notice");
 }
 function notice(value=""){text("workspace-notice",value);updateNotices();}
-function focusDeliveryNotice(row){
-  const button=row?.querySelector(".dismiss-notice");
-  if(!button)return;
-  button.focus({preventScroll:true});
+function revealDeliveryNotice(){
+  const button=document.activeElement,row=button?.closest(".delivery-notice");
+  if(!row)return;
   // Keep the directory in place. Scroll only the warning panel, leaving
   // room for the focus ring even if the whole message is taller than it.
   const panel=$("alert"),bounds=panel.getBoundingClientRect(),message=row.getBoundingClientRect();
@@ -268,6 +267,12 @@ function focusDeliveryNotice(row){
   if(target.bottom>bounds.bottom-6)panel.scrollTop+=target.bottom-bounds.bottom+6;
   else if(target.top<bounds.top+6)panel.scrollTop+=target.top-bounds.top-6;
 }
+// A connection warning or its Retry button can move the focused message
+// inside an already full panel without changing the panel's height.
+const noticeSize=new ResizeObserver(revealDeliveryNotice);
+noticeSize.observe($("workspace-notice"));
+noticeSize.observe($("alert"));
+$("alert").addEventListener("focusin",revealDeliveryNotice);
 // A successful refresh only confirms connectivity. Keep each unresolved
 // delivery separate until the owner dismisses it, even behind another chat.
 function deliveryNotice(message){
@@ -276,7 +281,7 @@ function deliveryNotice(message){
   dismiss.onclick=()=>{
     const next=row.nextElementSibling||row.previousElementSibling;
     row.remove();updateNotices();
-    focusDeliveryNotice(next);
+    next?.querySelector(".dismiss-notice")?.focus({preventScroll:true});
   };
   row.append(node("span","",message),dismiss);
   $("alert").append(row);

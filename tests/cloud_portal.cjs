@@ -13937,6 +13937,7 @@ test("Delivery notices · overlapping late failures keep both names and clear in
 
 test("Delivery notices · keyboard dismissal reveals the next warning on a short phone",async t=>{
   const {p,open,user,handlers,posts}=await portal(t,{width:320});
+  await p.clock.pauseAt(new Date((now+2)*1000));
   await p.setViewportSize({width:320,height:432});
   user.conversations=true;
   const roster=handlers.snapshot().members;
@@ -13969,6 +13970,15 @@ test("Delivery notices · keyboard dismissal reveals the next warning on a short
     return r.top>=alert.top&&r.bottom<=alert.bottom&&rect.top>=alert.top+5&&rect.bottom<=alert.bottom-5
       &&[rect.top+2,rect.bottom-2].every(y=>document.elementFromPoint(x,y)===b)?row.innerText:null;
   });
+  assert.match(await visible(),/Alexandria Konstantinopoulos/);
+  const snapshot=handlers.snapshot;
+  handlers.snapshot=()=>({status:503,error:"Offline"});
+  await p.clock.fastForward(5200);
+  await p.waitForSelector("#alert[data-offline] .dismiss-notice");
+  assert.match(await visible(),/Alexandria Konstantinopoulos/);
+  handlers.snapshot=snapshot;
+  await p.clock.fastForward(5200);
+  await p.waitForSelector("#alert:not([data-offline]) .dismiss-notice");
   assert.match(await visible(),/Alexandria Konstantinopoulos/);
   await p.keyboard.press("Enter");
   assert.match(await visible(),/Alba Chen/);

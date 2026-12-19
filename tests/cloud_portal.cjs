@@ -12065,12 +12065,48 @@ test("Chat controls · touch Send stays clear and the Knowledge label fits the a
       return {width:r.width,height:r.height,gap:r.left-emoji.right,
         hits:[[2,22],[22,2],[42,22],[22,42]].every(([x,y])=>hit(r.left+x,r.top+y))};
     });
-    assert.ok(button.width>=44&&button.height>=44&&button.gap>=0&&button.hits,width+" "+JSON.stringify(button));
+    assert.ok(button.width>=44&&button.height>=44&&button.gap>=2&&button.hits,width+" "+JSON.stringify(button));
     assert.equal(await p.isVisible("#top-knowledge span"),width>=540);
     assert.ok(await p.locator(".chat-head").evaluate(el=>el.scrollWidth<=el.clientWidth));
     await deskActions(p,"#top-knowledge","#profile-toggle","#post");
   }
   assert.equal(await p.inputValue("#draft"),"Keep this in the draft");
+  assert.deepEqual(posts,[]);
+});
+
+test("Chat controls · a tap at the edge of Emoji never sends a landscape draft",async t=>{
+  const {p,posts}=await libraryDesk(t,390);
+  await p.click("#messages .reply-action");await p.click("#profile-toggle");
+  await p.fill("#draft","Not ready to send.");
+  await p.setViewportSize({width:568,height:320});
+  const edge=await p.locator("#emoji").evaluate(el=>{
+    const r=el.getBoundingClientRect();
+    return [Math.ceil(r.right)-1,Math.floor(r.top+r.height/2)];
+  });
+  await p.touchscreen.tap(...edge);
+  assert.ok(await p.isVisible("#emoji-tray"));
+  assert.ok(await p.isVisible("#quote"));
+  assert.equal(await p.inputValue("#draft"),"Not ready to send.");
+  assert.deepEqual(posts,[]);
+});
+
+for(const group of [false,true])test("Chat controls · Knowledge stays on one line beside "+(group?"channel":"DM")+" actions",async t=>{
+  const {p,channel,aster,start,posts}=await chatDesk(t,472);
+  await start();await p.click(group?channel:aster);await p.waitForSelector("#messages article");
+  for(const width of [471,472,473,540,568,700,701]){
+    await p.setViewportSize({width,height:width===568?320:760});
+    const state=await p.locator("#top-knowledge").evaluate(button=>{
+      const box=button.getBoundingClientRect(),icon=button.querySelector("svg").getBoundingClientRect();
+      const range=document.createRange();
+      range.selectNodeContents(button.querySelector("span"));
+      const inside=r=>r.left>=box.left&&r.right<=box.right&&r.top>=box.top&&r.bottom<=box.bottom;
+      const lines=[...range.getClientRects()];
+      return {lines:lines.length,labelFits:lines.every(inside),iconFits:icon.width>=15&&inside(icon),
+        headerFits:button.parentElement.scrollWidth<=button.parentElement.clientWidth};
+    });
+    assert.deepEqual(state,{lines:width>=472?1:0,labelFits:true,iconFits:true,headerFits:true},String(width));
+    await deskActions(p,"#profile-toggle","#top-knowledge","#open-work","#close");
+  }
   assert.deepEqual(posts,[]);
 });
 

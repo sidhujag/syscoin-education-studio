@@ -4478,6 +4478,9 @@ for(const width of [320,1180])test("Open project drops withdrawn fields without 
   assert.equal(await project.getByText("Obsolete observation").count(),0);
   card.held_fields=["body","latest"];
   await p.clock.runFor(11000);
+  // The blocker is identical before and after the refresh. Wait for the
+  // withdrawn update to leave before checking the replacement details.
+  await project.getByText("Independent milestone").waitFor({state:"detached"});
   await project.getByText("Still waiting on layout.").waitFor();
   assert.equal(await project.getByText("Independent milestone").count(),0);
   assert.equal(await project.locator("details[open]").count(),1);

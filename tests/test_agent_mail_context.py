@@ -1,0 +1,457 @@
+"""Personal owner replies over real signed exchanges and simulated provider calls."""
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import nullcontext, redirect_stdout
+from io import StringIO
+import json
+from threading import Event
+from unittest import TestCase
+from unittest.mock import patch
+
+from studio import agent_arrival, agent_arrival_mail as mail, agent_cloud, agent_inference as ai
+from studio import agent_models, agent_worker, cloud_usage, org_store
+from studio.agent import Agent
+from studio.agent_peers import Client
+from tests import test_agent_worker_mail as workspace
+from tests.test_peer_records import need
+
+
+def decision(action, text=""):
+    return json.dumps(dict(action=action,text=text)), (12,5)
+
+
+class Context(TestCase):
+    def setUp(self):
+        f = self.f = workspace.IndependentMail()
+        self.addCleanup(f.doCleanups)
+        f.setUp()
+        f.place()
+        f.private_model()
+        self.p = f.p
+        self.actor = f.a
+        self.model = self.enterContext(patch.object(agent_models,"complete"))
+
+    def wake(self, *, send=None, cold=False, tools=True):
+        f = self.f
+        if cold:
+            self.p.now += 5
+            org_store.init(self.p.path,now=self.p.now)
+            f.fleet = agent_cloud.Fleet(f.fleet._pool,f.fleet._key)
+            self.actor = f.a = Agent(f.fleet.slot("agent"))
+        return f.fleet.tick(["agent"],peers={"agent":send or self.p.exchange},
+                            mail_tools=tools,mail=not tools)["agent"]
+
+    def requests(self, action):
+        return [r["data"] for r in self.p.sent if r["action"]==action]
+
+    def task(self):
+        client = Client(self.p.agent,self.p.exchange)
+        return client.publish(need(),grant=client.sync()["grant"],operation="release")["id"]
+
+    def start(self, **options):
+        self.f.owner(body="What did you find?")
+        self.model.return_value = decision("worklog")
+        self.assertEqual(self.wake(**options),"ready")
+        self.assertEqual(self.model.call_count,1)
+        self.assertFalse(self.requests("deliver"))
+        self.assertEqual(self.requests("poll")[-1]["lookup"],{"action":"worklog"})
+
+    def test_direct_answer_is_a_choice_even_when_the_message_names_a_lookup(self):
+        self.actor.remember("Unrelated cobalt annotation")
+        event = self.f.owner(body="Translate the word worklog into Spanish.")["event_id"]
+        self.model.return_value = decision("answer","Registro de trabajo.")
+        self.assertEqual(self.wake(),"completed")
+        self.assertEqual(self.model.call_count,1)
+        self.assertNotIn("cobalt",str(self.model.call_args))
+        schema = self.model.call_args.kwargs["schema"]
+        self.assertEqual(schema["properties"]["action"]["enum"],["answer","worklog","task"])
+        self.assertTrue(all(not data for data in self.requests("poll")))
+        reply, = self.requests("deliver")
+        self.assertEqual(set(reply),{"event","source","body"})
+        self.assertEqual(reply["event"],event)
+        self.assertEqual(self.f.history()[-1]["body"],"Registro de trabajo.")
+
+    def test_private_question_wording_survives_a_read_without_reaching_the_group(self):
+        self.actor.remember("Saffron stays in the personal notebook.")
+        key = f"peer:{self.task()}"
+        question = "Is someone checking packaging for our private build?"
+        answer = "I am checking packaging for our private build."
+        event = self.f.owner(body=question)["event_id"]
+        self.model.side_effect = [decision("worklog",key), decision("answer",answer), ("Ready.",(4,2))]
+        self.assertEqual(self.wake(),"ready")
+        self.assertEqual(self.wake(cold=True),"completed")
+        self.assertIn("Failed build",self.model.call_args.args[1])
+        self.assertNotIn("Saffron",str(self.model.call_args_list))
+        reply, = self.requests("deliver")
+        self.assertEqual((reply["event"],reply["body"],reply["lookup"]),
+                         (event,answer,dict(action="worklog",item=key)))
+        self.assertEqual(self.f.history()[-1]["body"],answer)
+        self.f.group_question()
+        self.assertEqual(self.wake(cold=True),"completed")
+        self.assertNotIn("private build",str(self.model.call_args))
+        self.assertNotIn("Failed build",str(self.model.call_args))
+        self.assertEqual(self.wake(cold=True),"idle")
+        self.assertEqual(self.model.call_count,3)
+
+    def test_same_owner_phrase_does_not_authorize_an_extra_disclosure(self):
+        self.f.owner(body="What about our private build?")
+        self.model.side_effect = [decision("worklog"),
+                                  decision("answer","Our private build passed. My private note says cobalt.")]
+        self.assertEqual(self.wake(),"ready")
+        self.assertEqual(self.wake(cold=True),"held")
+        self.assertEqual(self.wake(cold=True),"held")
+        self.assertFalse(self.requests("deliver"))
+        self.assertEqual(self.model.call_count,2)
+        self.assertEqual(len(self.f.history()),1)
+
+    def test_private_page_bound_across_restart_and_flag_change(self):
+        self.task()
+        self.start()
+        self.assertNotIn("Failed build",self.model.call_args.args[1])
+        self.assertEqual(self.wake(cold=True,tools=False),"held")
+        self.assertEqual(self.model.call_count,1)
+        self.model.return_value = decision("answer","The build needs a package check.")
+        self.assertEqual(self.wake(cold=True),"completed")
+        prompt = json.loads(self.model.call_args.args[1])
+        self.assertIn("Failed build",str(prompt["page"]))
+        self.assertEqual(self.model.call_args.kwargs["schema"]["properties"]["action"]["enum"],["answer"])
+        self.assertEqual(self.wake(cold=True),"idle")
+        self.assertEqual(self.model.call_count,2)
+        self.assertEqual(len(self.f.runs()),2)
+        reply, = self.requests("deliver")
+        self.assertEqual(set(reply),{"event","source","body","lookup","check"})
+        self.assertEqual(reply["lookup"],{"action":"worklog"})
+        self.assertRegex(reply["check"],"[a-f0-9]{64}")
+        self.assertEqual(self.f.history()[-1]["body"],reply["body"])
+        with self.actor.store() as db:
+            self.assertFalse(db.execute("SELECT 1 FROM goals").fetchone())
+            self.assertNotIn("Failed build",str(tuple(db.execute("SELECT * FROM arrival_reads").fetchone())))
+
+    def test_member_detail_and_linked_discussion(self):
+        key = f"peer:{self.task()}"
+        for action, text, lookup in (
+                ("worklog",key,dict(action="worklog",item=key)),
+                ("task","task:"+key,dict(action="conversations",thread="task:"+key))):
+            self.f.owner(body="What is visible now?")
+            self.model.side_effect = [decision(action,text),decision("answer","I checked the available page.")]
+            self.assertEqual(self.wake(),"ready")
+            self.assertEqual(self.requests("poll")[-1]["lookup"],lookup)
+            self.assertEqual(self.wake(cold=True),"completed")
+            self.assertEqual(self.requests("deliver")[-1]["lookup"],lookup)
+
+    def test_signed_coordinator_can_choose_a_scoped_chat_without_private_dm_replay(self):
+        room = self.f.owner("create_group",title="Packing",members=["coordinator",self.f.member])["group_id"]
+        self.f.owner("group_message",group_id=room,revision=1,body="Saffron shipment ready.")
+        self.f.owner(body="Private Amethyst files.")
+        pair = "pair:"+":".join(sorted(("coordinator",self.f.member)))
+        mail.post(self.p.agent,self.f.member,"Saffron carton sealed.",self.p.exchange,operation="packing")
+        for action, text in (("search","saffron"),("search",""),("thread",f"group:{room}"),("thread",pair)):
+            self.f.owner(member_id="coordinator",body="Anything to report?")
+            self.model.side_effect = [decision(action,text),decision("answer","A shipment is ready.")]
+            for state in ("ready","delivered"):
+                reply = mail.run_one(Agent(self.p.agent.path),self.p.exchange,mail_tools=True)
+                self.assertEqual(reply["state"],state)
+            page = json.loads(self.model.call_args.args[1])["page"]
+            self.assertIn("Saffron",str(page))
+            self.assertNotIn("Amethyst",str(self.model.call_args))
+            self.assertEqual(self.requests("deliver")[-1]["lookup"],
+                dict(action="conversations",**{"query" if action=="search" else "thread":text}))
+
+    def test_invalid_choices_never_execute_and_do_not_block_the_next_question(self):
+        with self.actor.store(write=True) as db:
+            ai.grant(db,self.actor.actor,route="llama:test",private=True,calls=6)
+        self.model.side_effect = [decision("search",""),decision("worklog","work:1"),
+                                  decision("task","group:9"),decision("post","To owner"),
+                                  ('{"action":"answer","action":"worklog","text":"x"}',(4,3)),
+                                  decision("answer","I can help.")]
+        for i in range(5):
+            self.f.owner(body=f"Check item {i}.")
+            self.assertEqual(self.wake(cold=True),"failed")
+        self.f.owner(body="Anything else?")
+        self.assertEqual(self.wake(),"completed")
+        self.assertEqual(self.wake(),"held")
+        self.assertEqual(self.model.call_count,6)
+        self.assertFalse(any("lookup" in d for d in self.requests("poll")))
+        self.assertEqual(len(self.requests("deliver")),1)
+        self.assertFalse(self.requests("post"))
+
+    def test_group_and_colleague_receive_ordinary_mail_without_private_evidence(self):
+        self.start()
+        self.model.return_value = decision("answer","A cobalt answer.")
+        self.assertEqual(self.wake(),"completed")
+        self.f.group_question()
+        mail.post(self.p.agent,self.f.member,"Can you help?",self.p.exchange,
+                  operation="fresh",needs_reply=True)
+        self.model.return_value = "I can help.",(4,2)
+        for _ in range(2):
+            self.assertEqual(self.wake(),"completed")
+            self.assertNotIn("lookup",self.requests("deliver")[-1])
+            self.assertIsNone(self.model.call_args.kwargs["schema"])
+            self.assertNotIn("What did you find",self.model.call_args.args[1])
+            self.assertNotIn("cobalt answer",self.model.call_args.args[1])
+
+    def test_plain_mail_can_handle_a_group_without_touching_pending_private_read(self):
+        self.start()
+        _, group = self.f.group_question()
+        self.model.return_value = "Build 2 failed.",(4,1)
+        self.assertEqual(self.wake(cold=True,tools=False),"completed")
+        reply, = self.requests("deliver")
+        self.assertEqual(reply["event"],group)
+        self.assertNotIn("lookup",reply)
+        self.assertIsNone(self.model.call_args.kwargs["schema"])
+        self.assertNotIn("What did you find",self.model.call_args.args[1])
+        self.model.return_value = decision("answer","No task listed.")
+        self.assertEqual(self.wake(cold=True),"completed")
+        self.assertIn("lookup",self.requests("deliver")[-1])
+        self.assertEqual(self.model.call_count,3)
+
+    def test_plain_mail_and_nonstructured_route_keep_original_answer_path(self):
+        self.f.owner()
+        self.model.return_value = "Build 2 failed.",(4,1)
+        self.assertEqual(self.wake(tools=False),"completed")
+        self.assertIsNone(self.model.call_args.kwargs["schema"])
+        self.actor.prefer("local:extractive")
+        self.f.owner()
+        self.assertEqual(self.wake(),"completed")
+        self.assertEqual(self.model.call_args.args[0],"local:extractive")
+        self.assertIsNone(self.model.call_args.kwargs["schema"])
+        self.assertFalse(any("lookup" in p for p in self.requests("poll")))
+
+    def test_withdrawn_private_grant_cannot_be_replaced_between_calls(self):
+        self.start()
+        self.f.private_model(private=False)
+        self.assertEqual(self.wake(),"held")
+        self.f.private_model()
+        self.assertEqual(self.wake(cold=True),"held")
+        self.assertEqual(self.model.call_count,1)
+        self.assertFalse(self.requests("deliver"))
+
+    def test_no_grant_spends_nothing_then_a_fresh_selection_can_read(self):
+        self.f.private_model(private=False)
+        self.f.owner()
+        self.assertEqual(self.wake(),"held")
+        self.model.assert_not_called()
+        self.f.private_model()
+        self.model.return_value = decision("worklog")
+        self.assertEqual(self.wake(cold=True),"ready")
+        self.model.assert_called_once()
+
+    def test_interrupt_before_dispatch_cannot_switch_payer_or_fall_back(self):
+        self.f.owner()
+        with patch.object(ai,"infer",side_effect=OSError("Stopped before dispatch")):
+            self.assertEqual(self.wake(),"check slot")
+        self.assertFalse(self.f.runs())
+        with self.actor.store(write=True) as db:
+            ai.grant(db,self.actor.actor,route="llama:test",private=True,payer="replacement")
+        self.actor.prefer("local:extractive")
+        self.assertEqual(self.wake(cold=True),"held")
+        self.assertEqual(self.wake(tools=False),"held")
+        self.assertFalse(self.f.runs())
+        self.model.assert_not_called()
+
+    def test_rebound_grant_before_reservation_does_not_get_the_page(self):
+        self.start()
+        original = ai.infer
+        def rebound(*args,**options):
+            self.f.private_model()
+            return original(*args,**options)
+        with patch.object(ai,"infer",side_effect=rebound):
+            self.assertEqual(self.wake(),"held")
+        self.assertEqual(self.wake(cold=True),"held")
+        self.model.assert_called_once()
+        self.assertEqual(len(self.f.runs()),1)
+
+    def test_corrupted_signed_read_cannot_reach_the_second_model_call(self):
+        self.start()
+        def alter(packet):
+            result = self.p.exchange(packet)
+            if "lookup" in packet["data"]:
+                result["result"]["page"]["extra"] = "Wrong page"
+            return result
+        self.assertEqual(self.wake(send=alter),"held")
+        self.assertEqual(self.wake(cold=True),"held")
+        self.model.assert_called_once()
+        self.assertFalse(self.requests("deliver"))
+
+    def test_signed_but_mismatched_page_receipt_cannot_be_used(self):
+        from studio import org_arrival_context
+        read = org_arrival_context.read
+        def mismatch(*args):
+            page = read(*args)
+            page["check"] = "0"*64
+            return page
+        self.f.owner()
+        self.model.return_value = decision("worklog")
+        with patch.object(org_arrival_context,"read",side_effect=mismatch):
+            self.assertEqual(self.wake(),"held")
+        self.assertEqual(self.wake(cold=True),"held")
+        self.model.assert_called_once()
+        self.assertFalse(self.requests("deliver"))
+
+    def test_interrupted_first_choice_after_dispatch_stays_unknown(self):
+        self.f.owner()
+        self.model.side_effect = KeyboardInterrupt()
+        with self.assertRaises(KeyboardInterrupt):
+            self.wake()
+        self.assertEqual(self.wake(cold=True),"unknown")
+        self.assertEqual(self.wake(tools=False),"held")
+        self.model.assert_called_once()
+        run, = self.f.runs()
+        self.assertEqual(run["state"],"unknown")
+        self.assertFalse(self.requests("deliver"))
+
+    def test_completed_answer_before_local_crash_recovers_from_its_own_receipt(self):
+        self.start()
+        self.model.return_value = decision("answer","No tasks listed.")
+        original = ai.infer
+        def crash(*args,**options):
+            original(*args,**options)
+            raise KeyboardInterrupt
+        with patch.object(ai,"infer",side_effect=crash), self.assertRaises(KeyboardInterrupt):
+            self.wake()
+        self.assertFalse(self.requests("deliver"))
+        with patch.object(ai,"infer",side_effect=AssertionError("Use the paid receipt")):
+            self.assertEqual(self.wake(cold=True),"completed")
+        self.assertEqual(self.model.call_count,2)
+        self.assertEqual(self.f.history()[-1]["body"],"No tasks listed.")
+
+    def test_ordinary_answer_waiting_for_delivery_does_not_become_a_read(self):
+        self.f.owner()
+        self.model.return_value = "Ready.",(4,1)
+        def lost(packet):
+            if packet["action"]=="deliver":
+                raise TimeoutError
+            return self.p.exchange(packet)
+        self.assertEqual(self.wake(tools=False,send=lost),"check slot")
+        self.assertEqual(self.wake(cold=True),"completed")
+        self.model.assert_called_once()
+        self.assertIsNone(self.model.call_args.kwargs["schema"])
+        self.assertFalse(any("lookup" in p for p in self.requests("poll")))
+
+    def test_second_choice_is_answer_only_and_cannot_trigger_further_reads(self):
+        self.start()
+        self.model.return_value = decision("worklog","peer:3")
+        self.assertEqual(self.wake(),"failed")
+        self.assertEqual(self.wake(cold=True),"held")
+        self.assertEqual(self.model.call_count,2)
+        self.assertFalse(self.requests("deliver"))
+        self.assertTrue(all(p.get("lookup",{}) in ({},{"action":"worklog"}) for p in self.requests("poll")))
+
+    def test_stopped_then_reopened_does_not_transfer_the_old_lookup(self):
+        self.start()
+        self.p.share(False)
+        self.assertEqual(self.wake(),"paused")
+        self.p.share(True)
+        self.assertEqual(self.wake(cold=True),"held")
+        self.assertFalse(self.requests("deliver"))
+        self.assertEqual(self.model.call_count,1)
+
+    def test_change_before_answer_blocks_its_charge(self):
+        self.start()
+        self.task()
+        self.assertEqual(self.wake(cold=True),"held")
+        self.assertEqual(self.model.call_count,1)
+        self.assertFalse(self.requests("deliver"))
+
+    def test_change_during_answer_prevents_stale_delivery(self):
+        self.start()
+        def change(*args,**kwargs):
+            self.task()
+            return decision("answer","No tasks.")
+        self.model.side_effect = change
+        self.assertEqual(self.wake(),"held")
+        self.assertEqual(self.wake(cold=True),"held")
+        self.assertEqual(self.model.call_count,2)
+        self.assertFalse(self.requests("deliver"))
+        self.assertEqual(len(self.f.history()),1)
+
+    def test_change_after_last_read_prevents_commit(self):
+        self.start()
+        def change(packet):
+            if packet["action"]=="deliver":
+                self.task()
+            return self.p.exchange(packet)
+        self.model.return_value = decision("answer","No tasks.")
+        self.assertIn(self.wake(send=change),("held","check slot"))
+        self.assertEqual(self.wake(cold=True),"held")
+        self.assertEqual(self.model.call_count,2)
+        self.assertEqual(len(self.f.history()),1)
+
+    def test_lost_read_and_delivery_receipts_replay_without_extra_inference(self):
+        self.f.owner()
+        self.model.side_effect = [decision("worklog"),decision("answer","Checked the task list.")]
+        def drop_page(packet):
+            response = self.p.exchange(packet)
+            if "lookup" in packet["data"]:
+                raise TimeoutError
+            return response
+        def drop_delivery(packet):
+            if packet["action"]=="deliver":
+                raise TimeoutError
+            return self.p.exchange(packet)
+        def drop_after(packet):
+            result = self.p.exchange(packet)
+            if packet["action"]=="deliver":
+                raise TimeoutError
+            return result
+        self.assertEqual(self.wake(send=drop_page),"check slot")
+        self.assertEqual(self.wake(cold=True),"ready")
+        self.assertEqual(self.model.call_count,1)
+        self.assertEqual(self.wake(send=drop_delivery,cold=True),"check slot")
+        self.assertEqual(self.wake(send=drop_after,cold=True),"check slot")
+        self.assertEqual(self.wake(cold=True),"idle")
+        self.assertEqual(self.model.call_count,2)
+        self.assertEqual(len(self.f.runs()),2)
+        self.assertEqual(len(self.f.history()),2)
+
+    def test_overlapping_workers_and_unknown_answer_never_repeat_a_charge(self):
+        self.start()
+        started, finish = Event(), Event()
+        def wait(*args,**kwargs):
+            started.set()
+            finish.wait(5)
+            raise TimeoutError
+        self.model.side_effect = wait
+        with ThreadPoolExecutor(1) as pool:
+            job = pool.submit(self.wake)
+            try:
+                self.assertTrue(started.wait(5))
+                self.assertIn(self.wake(),("busy","unknown"))
+            finally:
+                finish.set()
+            self.assertEqual(job.result(timeout=5),"unknown")
+        self.assertEqual(self.wake(cold=True),"unknown")
+        self.assertEqual(self.wake(tools=False),"held")
+        self.assertEqual(self.model.call_count,2)
+        self.assertEqual(len(self.f.runs()),2)
+        self.assertFalse(self.requests("deliver"))
+
+    def test_paid_call_cap_applies_to_both_stages(self):
+        route = "openai:test-chat"
+        agent_cloud.grant_model(self.actor,"test-read",route,value="synthetic-demo-only",
+                                private=True,calls=1,input_rate=10,output_rate=5,budget_micros=50000)
+        self.actor.prefer(route)
+        self.f.owner()
+        self.model.return_value = decision("worklog")[0],cloud_usage.Usage((9,5),{},cost_micros=2)
+        self.assertEqual(self.wake(),"ready")
+        self.assertEqual(self.wake(cold=True),"held")
+        self.model.assert_called_once()
+        run, = self.f.runs()
+        self.assertEqual((run["route"],run["cost"]),(route,2))
+        self.assertNotIn("synthetic-demo-only",str(self.p.sent))
+        self.assertFalse(self.requests("deliver"))
+
+    def test_fleet_isolates_other_slots_and_cli_enables_the_mode_explicitly(self):
+        with self.assertRaises(ValueError):
+            self.f.fleet.tick(["agent"],mail_tools=1)
+        Agent.create(self.f.fleet.slot("side"),"Side")
+        self.f.owner()
+        self.model.return_value = decision("answer","All clear.")
+        self.assertEqual(self.f.fleet.tick(["agent","side"],mail_tools=True,
+                         peers={"agent":self.p.exchange}),{"agent":"completed","side":"idle"})
+        self.model.assert_called_once()
+        output = StringIO()
+        with patch.object(agent_cloud,"deployment",return_value=nullcontext(self.f.fleet)), \
+                patch.object(self.f.fleet,"tick",return_value={"agent":"idle"}) as tick, redirect_stdout(output):
+            self.assertEqual(agent_worker.main(["agent","--mail-tools"]),0)
+            tick.assert_called_once_with(["agent"],mail=True,mail_tools=True,steps=1,decide=False)
+        self.assertEqual(json.loads(output.getvalue()),{"states":["idle"]})

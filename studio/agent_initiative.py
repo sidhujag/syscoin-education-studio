@@ -140,7 +140,7 @@ def status(agent, operation, *, stop=False):
                     pending=pending["key"] if pending else "",receipt=charge["state"] if charge else "")
 
 
-def _notices(row, actor):
+def _notices(row, actor, settled=()):
     """An addressed offer or review can matter even after a newer update.
 
     Other people's ordinary task check-ins never trigger a volunteer call.
@@ -149,6 +149,10 @@ def _notices(row, actor):
     options = task.get("offers",{})
     for item in task.get("commitments",()):
         if item["member"]==actor:
+            start = item.get("start_id")
+            if (start and item["state"]=="working" and "submit" in options
+                    and digest(["undertook",row["id"],start]) in settled):
+                yield start
             if "decline" in options:
                 yield item.get("offer_id",0)
             if item.get("state")!="changes" or "submit" in options:
@@ -180,6 +184,63 @@ def _review(row, actor, seen):
         return task,pending
 
 
+def _window(rows, actor, mine, recent, unseen, direct):
+    """Keep the public need and the discussion together even on a busy board."""
+    pending = {r["id"] for r in rows if unseen(r)}
+    ranks = {r["id"]:tasks.priority(r,actor) for r in rows}
+    def priority(r):
+        rank = ranks[r["id"]]
+        return (r["id"] in pending,rank>=3,r["actor"]!=actor and r.get("target") in mine,rank,
+                r["kind"]=="opportunity" and r["state"]=="open")
+
+    ranked = sorted(rows,key=priority,reverse=True)
+    if not recent or (len(ranked)<=9 and not direct):
+        return ranked[:9]
+
+    # Public pages are newest first and every parent predates its replies.
+    # Only link through rows that are still visible on this turn.
+    roots, latest = {}, {}
+    for row in reversed(rows):
+        key = row["id"]
+        root = key if row["kind"]=="opportunity" else roots.get(row.get("target"))
+        if root:
+            roots[key] = root
+            latest[root] = key
+    engaged = {roots[key] for key in mine if key in roots}
+    def focus(r):
+        # Preserve the context of work in progress while deciding whether
+        # to take on anything else.
+        key = r["id"]
+        return (0<ranks[key]<4,key in engaged,latest[key])
+
+    # Keep the first pending notice ahead of the new reply, its parent
+    # and its public need. Order matters even on a short board because
+    # the byte limit can still remove whole cards from the end.
+    selected = {}
+    if pending:
+        selected[ranked[0]["id"]] = ranked[0]
+    if direct:
+        selected[direct["id"]] = direct
+        context = {direct["target"],roots.get(direct["id"])}
+        selected.update((r["id"],r) for r in rows if r["id"] in context)
+    # Keep only unseen notices ahead of the remaining discussion.
+    selected.update((r["id"],r) for r in ranked if r["id"] in pending)
+    need = max((r for r in rows if r["kind"]=="opportunity"),key=focus,default=None)
+    if need:
+        selected[need["id"]] = need
+    selected.update((r["id"],r) for r in recent)
+    if need:
+        remaining = {"contribution":1,"record":2,"evidence":1}
+        for r in rows:
+            if remaining.get(r["kind"]) and roots.get(r["id"])==need["id"]:
+                selected[r["id"]] = r
+                remaining[r["kind"]] -= 1
+    parents = {r.get("target") for r in selected.values()}
+    selected.update((r["id"],r) for r in rows if r["id"] in parents)
+    selected.update((r["id"],r) for r in ranked)
+    return list(selected.values())[:9]
+
+
 def _snapshot(client, spec, previous, operation, *, recheck=None):
     rows, people, invitations, reviews = [], {}, [], []
     actor = spec["member"]
@@ -189,12 +250,12 @@ def _snapshot(client, spec, previous, operation, *, recheck=None):
             "SELECT stamp FROM peer_supervision WHERE operation=?",(operation,))} if installed else set()
     # Respect earlier cursors. From now on remember each addressed decision
     # separately: an older, temporarily suspended offer can become useful again.
-    _,_,marks = previous.partition(":")
+    prior,_,marks = previous.partition(":")
     public_mark,_,private_mark = marks.partition(":")
     seen = int(public_mark or 0)
     invited = int(private_mark or public_mark or 0)
     def unseen(card):
-        return {digest(["public",i]) for i in _notices(card,actor) if i>seen} - reviewed
+        return {digest(["public",i]) for i in _notices(card,actor,reviewed) if i>seen} - reviewed
 
     for page in client.pages(grant=spec["grant"]):
         if page["actor"]!=spec["member"] or page["goal"]!=spec["goal"]:
@@ -224,10 +285,13 @@ def _snapshot(client, spec, previous, operation, *, recheck=None):
                 "exclusive","expected","source","result","checks","uses","reason") if r[k]}
 
     other = [r for r in rows if r["actor"]!=actor]
-    # A response to any of my open records is more useful than recent chatter.
+    # Direct replies can fill the entire cursor. Also notice the latest peer
+    # updates, even when replying to someone else. Own posts stay quiet.
+    recent = other[:2]
     mine = {r["id"] for r in rows if r["actor"]==actor}
     other.sort(key=lambda r:r.get("target") in mine,reverse=True)
-    changed = digest([public(r) for r in other[:7]])
+    watch = other[:7]
+    changed = digest([public(r) for r in watch + [r for r in recent if r not in watch]])
     visible, stamps = [], {}
     prompt = dict(objective=spec["objective"],member=actor,records=visible)
     if invitations:
@@ -247,16 +311,15 @@ def _snapshot(client, spec, previous, operation, *, recheck=None):
         prompt["team_only"] = True
     else:
         prompt["your_evidence"] = spec["focus"]
-        # Select before trimming. Invitations, reviews and the sole old open
-        # need must be discoverable even beyond the first page.
-        def priority(r):
-            rank = tasks.priority(r,actor)
-            return (bool(unseen(r)),rank>=3,r["actor"]!=actor and r.get("target") in mine,rank,
-                    r["kind"]=="opportunity" and r["state"]=="open")
-        picks = sorted(rows,key=priority,reverse=True)
-        for row in picks:
-            if len(visible)>=9:
-                break
+        # An incoming reply can predate a full page of unrelated offers.
+        # Reserve its context once, without displacing notices for an
+        # already seen reply when only the offers change.
+        direct = None
+        if changed!=prior and watch and watch[0].get("target") in mine:
+            discussion = digest(["discussion",public(watch[0])])
+            if discussion not in reviewed:
+                direct = watch[0]
+        for row in _window(rows,actor,mine,recent,unseen,direct):
             card = public(row)
             if row.get("task"):
                 card["task"] = tasks.card(row,actor,decide=True)
@@ -282,6 +345,8 @@ def _snapshot(client, spec, previous, operation, *, recheck=None):
                 # Only settle notices that made it through the card and
                 # prompt limits. Other offers remain available next turn.
                 pending = sorted({s for card in visible for s in unseen(card)})
+                if direct and any(card["id"]==direct["id"] for card in visible):
+                    pending.append(discussion)
                 if pending:
                     stamps["reviews"] = pending
             return changed,payload,stamps
@@ -418,6 +483,7 @@ def idle(agent, transport=None):
     if receipt and receipt["state"]=="held":
         return "held"
     decision = "stale"
+    undertaking = None
     if receipt and receipt["state"]=="completed" and "review" in run:
         decision = supervision.settle(client,cfg,run,receipt["proposal"],
                                       recover=bool(row["run"]),authorized=authorized)
@@ -448,6 +514,9 @@ def idle(agent, transport=None):
                 else:
                     result = client.publish(item,grant=cfg["grant"],operation=key)
             decision = "posted" if result else "stale"
+            if (result and item.get("step") in ("volunteer","accept")
+                    and not json.loads(run["prompt"]).get("team_only")):
+                undertaking = digest(["undertook",item["target"],result["id"]])
     elif receipt:
         decision = "failed"
     with agent.store(write=True) as db:
@@ -465,6 +534,10 @@ def idle(agent, transport=None):
                     operation,encode(run))).rowcount
         if finished and receipt:
             stamps = [*run.get("review",{}).values(),*run.get("stamps",{}).get("reviews",())]
+            # Only a newly acknowledged commitment under this approval
+            # can prompt a follow-up. Leave prior and manual work alone.
+            if undertaking:
+                stamps.append(undertaking)
             if stamps:
                 supervision.install(db)
                 db.executemany("INSERT OR IGNORE INTO peer_supervision VALUES(?,?)",

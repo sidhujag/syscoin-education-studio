@@ -93,7 +93,8 @@ def _credentials(db, env, route):
         from .agent_cloud import _read
         key = _read(db, env[1:], route.partition(":")[0])
     else:
-        key = os.environ.get(env, "") if env else ""
+        from .agent_model_pool import provider_variable
+        key = os.environ.get(env, "") if provider_variable(env) else ""
     if not re.fullmatch(r"[!-~]{16,1024}", key):
         return (), ""
     return (key,), _digest([route, key])

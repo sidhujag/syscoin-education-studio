@@ -84,6 +84,7 @@ class PostgresWorkspaceTest(TestCase):
         self.workspace()
         self.assertEqual(prior,self.snapshot())
 
+    @patch.dict(os.environ, STUDIO_INITIAL_ROSTER="demo")
     def test_existing_member_starts_regular_work_without_relabelling_history(self):
         from studio import org_store
         actor="africa-workshops"
@@ -105,6 +106,7 @@ class PostgresWorkspaceTest(TestCase):
             self.assertEqual(items,[(old,"Keep this old sample.",1),(new,"Return to the community.",0)])
         self.assertEqual(prior,self.snapshot())
 
+    @patch.dict(os.environ, STUDIO_INITIAL_ROSTER="demo")
     def test_simultaneous_start_seeds_one_complete_read_only_workspace(self):
         ready = Barrier(4)
 

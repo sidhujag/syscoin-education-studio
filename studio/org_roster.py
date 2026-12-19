@@ -39,6 +39,10 @@ CREATE TABLE IF NOT EXISTS org_reserved_names (
 ) WITHOUT ROWID;
 """
 
+# Keep the structural root while the owner chooses the first signed agent.
+_PENDING = ("coordinator", None, "coordinator", "Awaiting coordinator", "Studio coordinator",
+            "Global", "", "")
+
 # Parent before child. The seed is an initial team, not a desired state to reconcile at restart.
 # ID, parent, rank, digital alias, role, audience focus (blank inherits), personality, interests.
 _SEED = (
@@ -195,14 +199,15 @@ def _timestamp(now):
     return int(now)
 
 
-def bootstrap(db, now, *, founder_only=False):
+def bootstrap(db, now, *, founder_only=False, pending_founder=False):
     """Seed a new organization and reserve existing names without rewriting history."""
     if not db.execute("SELECT 1 FROM org_members LIMIT 1").fetchone():
         now = _timestamp(now)
         positions = {None: ("studio", "Global")}
-        for key, parent, rank, name, role, focus, personality, interests in _SEED:
-            if founder_only and key!="coordinator":
-                continue
+        seed = (_PENDING,) if pending_founder else _SEED
+        if founder_only:
+            seed = seed[:1]
+        for key, parent, rank, name, role, focus, personality, interests in seed:
             sector, region = positions[parent]
             if parent == "coordinator":
                 sector = key

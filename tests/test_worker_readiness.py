@@ -125,6 +125,11 @@ class DatabaseReadiness(TestCase):
         self.parse.side_effect = ValueError("private URL")
         self.probe(2,"unknown")
 
+    def test_independent_worker_without_hosted_model_still_matches_the_release(self):
+        self.env.pop("CLOUD_API_MODEL")
+        self.heartbeat(0, model="")
+        self.probe(0, "current")
+
     def test_invalid_config_and_extra_arguments_never_connect(self):
         for key, value in (("VERCEL_ENV","preview"),("VERCEL_DEPLOYMENT_ID"," "),
                            ("CLOUD_API_MODEL","bad model"),("CLOUD_WORKERS","9"),("CLOUD_WORKERS","0")):

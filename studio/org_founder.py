@@ -3,16 +3,16 @@ from contextlib import closing
 import secrets
 import sqlite3
 
-from . import org_store as store
+from . import org_roster as roster, org_store as store
 
 
-_CHANGED = "Refresh Aster’s invitation before continuing."
+_CHANGED = "Refresh the coordinator invitation before continuing."
 
 
 def initial(sources):
     """Always start from a fresh image. There is no conversion of a saved roster."""
     from . import cloud_assembly, org_arrivals, org_shared_work, pg_workspace
-    image = pg_workspace._bootstrap(sources, founder_only=True)
+    image = pg_workspace._bootstrap(sources, pending_founder=True)
     with closing(sqlite3.connect(":memory:")) as db:
         db.deserialize(image)
         db.row_factory = sqlite3.Row
@@ -45,8 +45,8 @@ def _owner(db):
 
 
 def pending(db):
-    row = _owner(db)
-    return bool(row and row["claimed"] is None)
+    return independent(db) and db.execute(
+        "SELECT 1 FROM org_founder WHERE singleton=1 AND claimed IS NULL").fetchone() is not None
 
 
 def status(db, now, team):
@@ -143,6 +143,22 @@ def selected(db, now, invitation):
 
 
 def place(db, now, application):
+    # Both manual and email claims arrive here after signature, invitation and
+    # profile validation. Only display fields come from the applicant. Keep
+    # their free-form statements in the application, outside the roster.
+    profile = db.execute("""SELECT a.name,a.role,a.region FROM org_arrivals a
+        JOIN org_founder f ON f.batch=a.batch AND f.reference=a.reference
+        WHERE a.id=? AND a.state='submitted' AND a.sponsor='' AND f.claimed IS NULL""",
+        (application,)).fetchone()
+    if not profile:
+        raise store.Conflict(_CHANGED)
+    placeholder = roster._name_key(store.member(db, "coordinator")["name"])
+    if roster._name_key(profile["name"]) != placeholder:
+        roster._reserve_name(db, profile["name"], None)
+        db.execute("DELETE FROM org_reserved_names WHERE name_key=? AND alias_number IS NULL",
+                   (placeholder,))
+    db.execute("""UPDATE org_members SET name=?,role=?,region=?,personality='',interests=''
+        WHERE id='coordinator'""", tuple(profile))
     db.execute("""UPDATE org_arrivals SET state='placed',member='coordinator',placed=?
         WHERE id=?""", (now, application))
     db.execute("""UPDATE org_founder SET claimed=?,revision=revision+1 WHERE singleton=1""", (application,))

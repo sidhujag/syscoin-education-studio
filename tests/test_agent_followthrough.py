@@ -1,0 +1,158 @@
+"""One opportunity to act on your own fresh commitment, within the same approval."""
+from unittest import TestCase
+
+from studio import agent_inference
+from tests import test_agent_initiative as base
+from tests import test_peer_participation as peers
+
+
+class FollowThrough(TestCase):
+    setUp = peers.Personal.setUp
+    grant = peers.Personal.grant
+    approve = peers.Personal.approve
+    status = peers.Personal.status
+    wake = peers.Personal.wake
+    answer = peers.Personal.answer
+    history = peers.Personal.history
+    wire = peers.Personal.wire
+    need = peers.Personal.need
+    offer = peers.Personal.offer
+    manage = peers.Personal.manage
+
+    def start(self, step="volunteer", calls=4):
+        self.need()
+        if step=="accept":
+            self.offer(1)
+        self.grant()
+        self.approve(calls=calls)
+        self.answer(peers.decision(step,"I'll check the compiler options."))
+        self.assertEqual(self.wake(),"ready" if calls>1 else "completed")
+
+    def act(self, step, *, client=None, member=""):
+        client = client or self.a
+        page = client.sync()
+        client.task(1,step,operation="manual-"+step,body="Another step.",
+                    member=member,stamp=page["records"][0]["task"]["stamp"],grant=page["grant"])
+
+    def quiet(self, calls):
+        for _ in range(2):
+            self.assertEqual(self.wake(),"waiting")
+        self.assertEqual(self.status()["calls"],calls)
+        self.assertEqual(self.local.request.call_count,calls)
+
+    def test_submit_after_other_volunteer_without_any_new_post(self):
+        self.start()
+        self.act("volunteer",client=self.b)
+        self.answer(peers.decision("submit","On build 17 only the debug profile failed."))
+        self.assertEqual(self.wake(),"ready")
+        self.assertIn("submit_1",self.wire()[1])
+        self.assertEqual(self.history()["events"][0]["step"],"submit")
+        self.quiet(2)
+
+    def test_accepted_offer_survives_another_volunteers_update(self):
+        self.start("accept")
+        self.act("volunteer",client=self.b)
+        self.act("update",client=self.b)
+        self.answer(peers.decision("update","Waiting for the build log."))
+        self.assertEqual(self.wake(),"ready")
+        self.assertIn("update_1",self.wire()[1])
+        self.assertEqual(self.history()["events"][0]["step"],"update")
+        self.quiet(2)
+
+    def test_skip_consumes_only_one_followup_even_with_paid_authority(self):
+        self.need()
+        self.grant(paid=True)
+        self.approve(calls=4,allow_paid=True)
+        for choice in (peers.decision("volunteer","I can help."),base.SKIP):
+            self.remote.getresponse.return_value = base.http.reply(base.http.response(choice))
+            self.assertEqual(self.wake(),"ready")
+        self.assertEqual(self.status()["last"],"skip")
+        self.assertEqual(self.wake(),"waiting")
+        self.assertEqual(self.wake(),"waiting")
+        self.assertEqual(self.remote.request.call_count,2)
+        self.local.request.assert_not_called()
+
+    def test_no_new_approval_for_manual_or_preexisting_commitment(self):
+        self.need()
+        self.grant()
+        self.approve(calls=4)
+        self.answer(base.SKIP)
+        self.assertEqual(self.wake(),"ready")
+        self.act("volunteer")
+        self.quiet(1)
+
+    def test_update_from_another_worker_already_advanced_the_commitment(self):
+        self.start()
+        mine, = self.history()["task"]["commitments"]
+        self.assertEqual(mine["start_id"],mine["volunteer_id"])
+        theirs, = self.b.sync()["records"][0]["task"]["commitments"]
+        self.assertNotIn("start_id",theirs)
+        self.act("update")
+        updated, = self.history()["task"]["commitments"]
+        self.assertNotIn("start_id",updated)
+        self.assertEqual(updated["volunteer_id"],mine["volunteer_id"])
+        self.quiet(1)
+
+    def test_submission_from_another_worker_already_finished_the_commitment(self):
+        self.start("accept")
+        self.act("submit")
+        self.quiet(1)
+
+    def test_dropped_commitment_does_not_wake(self):
+        self.start()
+        self.act("decline")
+        self.quiet(1)
+
+    def test_sending_a_handoff_consumes_the_followup(self):
+        self.start()
+        self.act("transfer",member=self.w.members[1])
+        self.quiet(1)
+        self.act("accept",client=self.b)
+        self.quiet(1)
+
+    def test_unavailable_then_reopened_opportunity_allows_only_one_decision(self):
+        self.start()
+        self.manage(1,"duplicate")
+        self.quiet(1)
+        self.manage(1,"useful")
+        self.answer(base.SKIP)
+        self.assertEqual(self.wake(),"ready")
+        self.quiet(2)
+
+    def test_no_followup_beyond_personal_call_limit(self):
+        self.start(calls=1)
+        self.assertEqual(self.wake(),"idle")
+        self.local.request.assert_called_once()
+
+    def test_stopped_approval_cannot_wake(self):
+        self.start()
+        self.status(stop=True)
+        self.assertEqual(self.wake(),"idle")
+        self.local.request.assert_called_once()
+
+    def test_lost_volunteer_receipt_recovers_one_followup_only(self):
+        self.need()
+        self.grant()
+        self.approve(calls=4)
+        self.answer(peers.decision("volunteer","I'll check it."))
+        def lost(packet):
+            result = self.w.transport(packet)
+            if packet["data"]["action"]=="task":
+                raise TimeoutError
+            return result
+        self.assertEqual(self.wake(transport=lost),"check slot")
+        self.assertEqual(self.wake(),"ready")
+        self.assertEqual(self.status()["calls"],1)
+        self.answer(base.SKIP)
+        self.assertEqual(self.wake(),"ready")
+        self.assertEqual(len(self.history()["events"]),1)
+        self.quiet(2)
+
+    def test_no_authority_to_use_revoked_model(self):
+        self.start()
+        agent = self.w.reopen(0)
+        with agent.store(write=True) as db:
+            agent_inference.revoke(db,agent.actor,base.LOCAL)
+        self.assertEqual(self.wake(),"held")
+        self.local.request.assert_called_once()
+        self.remote.request.assert_not_called()

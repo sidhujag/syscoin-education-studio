@@ -2,7 +2,7 @@
 
 import time
 
-from . import org_store
+from . import org_founder, org_store
 
 
 # Reports can double as private chat replies. Use the same visibility rule
@@ -56,10 +56,10 @@ def snapshot(swarm, now=None, *, owner=False):
         # Match the rolling allowance, without loading token counts or turn details.
         calls = db.execute("SELECT count(*) FROM org_turns WHERE charged=1 AND sent_at>?",
                            (now - org_store.DAY,)).fetchone()[0]
-        members = _members(db, now)
+        pending = org_founder.pending(db)
+        members = _members(db, now) if owner or not pending else []
         if owner:
-            from . import cloud_presence, org_chat, org_arrival_mail, org_founder, org_worklog
-            pending=org_founder.pending(db)
+            from . import cloud_presence, org_chat, org_arrival_mail, org_worklog
             outside=org_arrival_mail.external(db)
             tasks=org_worklog.headlines(db,now)
             inbox=org_chat.inbox(db,now)

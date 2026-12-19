@@ -178,6 +178,8 @@ def _project(board,entry):
         elif step=="interest":
             interests[actor] = row
         elif step in ("offer","transfer"):
+            if step=="transfer":
+                work.get(actor,{}).pop("start_id",None)
             put(member,"offered",row,offer_id=row["id"],
                 **({"from_member":actor} if step=="transfer" else {}))
         elif step in ("approve","changes"):
@@ -198,6 +200,10 @@ def _project(board,entry):
                 cancel_transfer(actor)
             volunteer = row["id"] if step=="volunteer" else work.get(actor,{}).get("volunteer_id")
             put(actor,"declined" if step=="decline" else "working",row)
+            # Only the undertaking itself can prompt a follow-up. A progress
+            # update retains volunteer credit but replaces this marker.
+            if actor==scope.actor and entry["audience"]=="studio" and step in ("volunteer","accept"):
+                work[actor]["start_id"] = row["id"]
             if volunteer and step!="decline":
                 work[actor]["volunteer_id"] = volunteer
         last = _event(row)

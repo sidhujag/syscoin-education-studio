@@ -26,7 +26,8 @@ DM = API+"messages&member=coordinator"
 class VercelHTTP(TestCase):
     def setUp(self):
         self.pool = self.enterContext(pg_pool())
-        self.enterContext(patch.dict(os.environ, {"STUDIO_MODEL_PROVIDER":"api"}, clear=True))
+        self.enterContext(patch.dict(os.environ, {"STUDIO_MODEL_PROVIDER":"api",
+                                                 "STUDIO_INITIAL_ROSTER":"demo"}, clear=True))
         self.enterContext(patch("socket.socket.connect", side_effect=AssertionError("offline")))
         self.enterContext(patch("socket.getaddrinfo", side_effect=AssertionError("offline")))
         self.enterContext(patch.object(cloud_identity, "_verify", side_effect=self.identity))

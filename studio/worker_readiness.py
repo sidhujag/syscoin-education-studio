@@ -41,18 +41,16 @@ def _database(env):
     # Do not construct Service or Workspace. Both can initialize persistent state.
     from . import model, org_capacity
     deployment = env["VERCEL_DEPLOYMENT_ID"].strip()
-    expected = env["CLOUD_API_MODEL"]
+    expected = env.get("CLOUD_API_MODEL", "")
     capacity = int(env.get("CLOUD_WORKERS", "8"))
-    if (env["VERCEL_ENV"] != "production" or not deployment or not model._MODEL_NAME.fullmatch(expected)
+    if (env["VERCEL_ENV"] != "production" or not deployment or (expected and not model._MODEL_NAME.fullmatch(expected))
             or not 1 <= capacity <= len(org_capacity.SLOTS)):
         return _NO_SAMPLE
 
     from psycopg import connect
-    from psycopg.conninfo import conninfo_to_dict
-    url = env["DATABASE_URL"]
-    if conninfo_to_dict(url).get("sslmode") not in ("require", "verify-ca", "verify-full"):
-        return _NO_SAMPLE
-    with connect(url, connect_timeout=5, prepare_threshold=None) as pg:
+    from . import pg_tls
+    with (pg_tls.connection_string(pg_tls.settings(env)) as url,
+          connect(url, connect_timeout=5, prepare_threshold=None) as pg):
         pg.read_only = True
         pg.execute("SET LOCAL statement_timeout = '4s'")
         # Match Service.presence, including its legacy row and exact-build preference.

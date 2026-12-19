@@ -1,4 +1,4 @@
-"""Advance explicit personal slots once. No discovery, provisioning or retries.
+"""Advance explicit personal slots once. Enrollment requires an approved local file.
 
 Use --parallel N to offer up to N simultaneous calls across the named slots.
 Spare capacity lets a personal worker select additional ready answers within
@@ -10,6 +10,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import redirect_stderr, redirect_stdout
 import json
 import os
+from pathlib import Path
 
 from . import agent_cloud
 from .agent_store import identifier
@@ -29,8 +30,10 @@ def _advance(fleet, slot, args, answer=None):
     try:
         # Isolate even an unreadable slot without retrying earlier work.
         options = dict(steps=args.steps, decide=args.decide)
-        if args.mail:
+        if (args.mail or args.mail_tools) and slot not in args.pending:
             options["mail"] = True
+            if args.mail_tools:
+                options["mail_tools"] = True
         state = answer.run() if answer else fleet.tick([slot], **options)[slot]
         if state in _OK or state in _ATTENTION:
             return state
@@ -68,7 +71,9 @@ def _parallel(fleet, slots, args):
 def main(argv=None):
     parser = _Parser(prog="studio-agent-worker", allow_abbrev=False, description=__doc__)
     parser.add_argument("slots", metavar="SLOT", nargs="+", type=identifier,
-                        help="One to 100 distinct existing slots under one operator")
+                        help="One to 100 distinct slots under one operator")
+    parser.add_argument("--onboard", type=Path, metavar="PATH", action="append",
+                        help="Create missing named slots and join by email only as approved in this local JSON file")
     parser.add_argument("--steps", type=int, default=1, choices=range(1, 17), metavar="N",
                         help="Maximum steps on the first goal, from 1 to 16 (default 1)")
     parser.add_argument("--decide", action="store_true",
@@ -76,6 +81,9 @@ def main(argv=None):
     parser.add_argument("--mail", action="store_true",
                         help="On idle slots, answer one message from the linked Studio using the selected "
                              "personal model. This can spend an existing paid grant for private messages.")
+    parser.add_argument("--mail-tools", action="store_true",
+                        help="Enable --mail and let a private model check one scoped Studio page for an "
+                             "owner DM. A lookup can cost a second model call on a later poll.")
     parser.add_argument("--parallel", type=int, default=1, choices=range(1, 17), metavar="N",
                         help="Offer 1 to 16 lanes across slots (default 1). Extra answers can incur charges.")
     try:
@@ -83,25 +91,52 @@ def main(argv=None):
         slots = list(dict.fromkeys(args.slots))
         if len(slots) > 100:
             raise ValueError
-    except ValueError:
+        plan, args.pending = None, set()
+        if args.onboard:
+            from . import agent_onboarding
+            if len(args.onboard) != 1:
+                raise ValueError
+            plan = agent_onboarding.load(args.onboard[0])
+    except (ValueError, OSError, RecursionError):
         print(json.dumps({"error": "invalid arguments"}))
         return 2
 
-    states = []
+    states, agents = [], {}
+    result = {}
     try:
         # Keep driver and provider diagnostics out of the command's output.
         with open(os.devnull, "w") as quiet, redirect_stderr(quiet), redirect_stdout(quiet):
             with agent_cloud.deployment() as fleet:
+                if plan:
+                    from . import agent_arrival
+                    for slot in slots:
+                        if slot not in plan.slots:
+                            continue
+                        args.pending.add(slot)
+                        try:
+                            agent = agents[slot] = agent_onboarding.open_slot(fleet, slot, plan)
+                            with agent.store() as db:
+                                link = agent_arrival._link(db)
+                                if link and link["state"] == "placed" and link["origin"] == plan.origin:
+                                    args.pending.remove(slot)
+                        except Exception:
+                            pass
                 if args.parallel > 1:
                     states = _parallel(fleet, slots, args)
                 else:
                     for slot in slots:
                         states.append(_advance(fleet, slot, args))
+                # An unavailable mailbox must not postpone another slot's ordinary work.
+                if plan:
+                    result["onboarding"] = [
+                        agent_onboarding.advance(fleet, slot, plan, agent=agents[slot]) if slot in agents else
+                        "check onboarding" if slot in plan.slots else "off" for slot in slots]
     except Exception:
         print(json.dumps({"error": "deployment unavailable", "states": states}))
         return 2
-    print(json.dumps({"states": states}))
-    return int(any(state not in _OK for state in states))
+    print(json.dumps(dict(states=states, **result)))
+    needs_help = plan and any(state not in agent_onboarding.OK for state in result["onboarding"])
+    return int(any(state not in _OK for state in states) or bool(needs_help))
 
 
 if __name__ == "__main__":

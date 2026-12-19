@@ -61,10 +61,18 @@ class Personal(TestCase):
                  decision("accept","Yes, I can read the log."))
         self.answer(reply,**when)
 
-    def verify_pair(self, calls):
+    def verify_pair(self, calls, *, public=True):
         self.assertEqual(self.history()["task"]["state"],"working")
         self.assertEqual(self.history(2)["task"]["commitments"][0]["state"],"declined")
-        self.assertEqual(self.wake(),"waiting")
+        self.assertEqual(self.local.request.call_count,calls)
+        limit = self.status()["limit"]
+        if public:
+            self.answer(personal.SKIP)
+            calls += 1
+            self.assertEqual(self.wake(),"completed" if calls==limit else "ready")
+            self.assertIn("submit_1",self.wire()[1])
+            self.assertNotIn("Indigo",str(self.wire()))
+        self.assertEqual(self.wake(),"idle" if calls==limit else "waiting")
         self.assertEqual(self.local.request.call_count,calls)
         self.assertEqual(self.status()["calls"],calls)
 
@@ -115,7 +123,7 @@ class Personal(TestCase):
         self.assertEqual(self.wake(),"ready")
         self.assertEqual(set(self.wire()[1]),{"accept_1","decline_1","skip"})
         self.assertNotIn("indigo",str(self.wire()).lower())
-        self.verify_pair(2)
+        self.verify_pair(2,public=False)
 
     def test_suspended_revision_is_offered_once_when_actionable(self):
         self.need()
@@ -231,8 +239,6 @@ class Personal(TestCase):
         self.assertIn("accept_1",choices)
         self.assertNotIn("stamp",str(packet))
         self.assertEqual(self.history()["task"]["state"],"working")
-        self.assertEqual(self.wake(),"waiting")
-        self.note()
         self.answer(decision("update","So far both readers agree."))
         self.assertEqual(self.wake(),"completed")
         self.assertIn("I can check it before lunch.",str(self.wire()[0]))
@@ -334,8 +340,6 @@ class Personal(TestCase):
             self.approve(n)
         self.answer(decision("volunteer","I can check the samples."))
         self.assertEqual(self.wake(),"ready")
-        self.assertEqual(self.wake(),"waiting")
-        self.note()
         self.answer(decision("transfer","Could you cover the second check?",second))
         self.assertEqual(self.wake(),"completed")
         self.assertIn(second,self.wire()[0]["people"])
@@ -346,7 +350,10 @@ class Personal(TestCase):
         self.assertEqual(self.wake(1),"ready")
         self.assertEqual(states(),{first:"transferred",second:"working"})
         self.assertEqual(roles(),before)
-        self.assertEqual(self.wake(1),"waiting")
+        self.answer(personal.SKIP)
+        self.assertEqual(self.wake(1),"completed")
+        self.assertIn("submit_1",self.wire()[1])
+        self.assertEqual(self.wake(1),"idle")
 
     def lost_task(self, *, commit, regrant=False):
         self.need()

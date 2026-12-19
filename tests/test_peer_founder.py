@@ -7,7 +7,7 @@ from tempfile import TemporaryDirectory
 from unittest import TestCase
 from unittest.mock import patch
 
-from studio import agent_arrival, cloud_assembly, model, org_arrivals, org_arrival_mail
+from studio import agent_arrival, cloud_assembly, model, org_arrivals, org_arrival_mail, org_founder
 from studio import org_store as store, pg_workspace
 from studio.agent import Agent
 from tests import test_org_runtime as scripted
@@ -72,8 +72,28 @@ class Founder(TestCase):
                 self.assertEqual(db.execute("SELECT count(*) FROM org_members").fetchone()[0],2)
                 self.assertFalse(db.execute("PRAGMA foreign_key_check").fetchall())
 
-    def test_default_and_clean_schema_leave_existing_members_alone(self):
-        path = self.image("")
+    def test_new_hosted_workspaces_default_to_an_unclaimed_coordinator(self):
+        for mode in (None, "", " \t", "independent"):
+            env = {} if mode is None else {"STUDIO_INITIAL_ROSTER": mode}
+            with self.subTest(mode=mode), patch.dict(os.environ, env, clear=True):
+                pool = _EmptyStore(sqlite3.connect(":memory:"))
+                self.addCleanup(pool.db.close)
+                workspace = pg_workspace.Workspace(pool, None)
+                with store.database(workspace) as db:
+                    self.assertTrue(org_founder.pending(db))
+                    self.assertTrue(cloud_assembly.current(db))
+                    person, = db.execute("SELECT * FROM org_members")
+                    self.assertEqual((person["id"], person["name"], person["rank"]),
+                                     ("coordinator", "Awaiting coordinator", "coordinator"))
+                    self.assertFalse(person["personality"] or person["interests"])
+                    ctl = store.settings(db)
+                    self.assertFalse(ctl["enabled"] or ctl["budget"])
+                    self.assertEqual(ctl["goal"], store.DEFAULT_GOAL.replace("Aster, help", "Help"))
+                    self.assertNotIn("42", ctl["goal"])
+                    self.assertFalse(db.execute("SELECT 1 FROM org_arrivals").fetchone())
+
+    def test_explicit_demo_and_clean_schema_leave_existing_members_alone(self):
+        path = self.image("demo")
         with patch.dict(os.environ,{"STUDIO_INITIAL_ROSTER":"founder"}):
             store.init(path,scripted.NOW,founder_only=True)
             schema = self.root/"clean"

@@ -1,0 +1,70 @@
+# Operator-owned deployment. The socket volume contains no database files.
+services:
+  database:
+    image: postgres@sha256:84962f84a57fd2e6333de040999ad81cb6497e10bbf428579955fec06c5db325
+    user: postgres
+    entrypoint: ["postgres"]
+    command: ["-D", "/var/lib/postgresql/data/cluster", "-c", "listen_addresses=",
+      "-c", "shared_buffers=48MB", "-c", "work_mem=2MB", "-c", "max_connections=24",
+      "-c", "maintenance_work_mem=32MB", "-c", "max_parallel_workers_per_gather=0",
+      "-c", "max_wal_size=512MB", "-c", "log_min_error_statement=panic"]
+    network_mode: none
+    volumes:
+      - data:/var/lib/postgresql/data
+      - socket:/var/run/postgresql
+    restart: unless-stopped
+    stop_signal: SIGINT
+    stop_grace_period: 45s
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    pids_limit: 90
+    mem_limit: 512m
+    memswap_limit: 512m
+    cpus: 0.5
+    tmpfs: ["/tmp:rw,noexec,nosuid,size=8m,mode=1777"]
+    healthcheck:
+      test: ["CMD","pg_isready","-h","/var/run/postgresql","-U","postgres","-d","agents"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 6s
+    logging: &logs
+      driver: local
+      options: {max-size: "5m", max-file: "3"}
+  worker:
+    image: ${AGENT_IMAGE:?Select an immutable operator image}
+    pull_policy: never
+    env_file: ./worker.env
+    command: ${AGENT_COMMAND:?Choose serve and the personal slots}
+    depends_on:
+      database: {condition: service_healthy}
+    environment:
+      AGENT_DATABASE_URL: "postgresql://agent_store@/agents?host=/var/run/postgresql"
+      AGENT_POLL_SECONDS: ${AGENT_POLL_SECONDS:-60}
+    volumes:
+      - socket:/var/run/postgresql:ro
+      - ${AGENT_OPERATOR_DIR:?Choose the private operator folder}:/run/operator:ro
+    user: "65534:65534"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    pids_limit: 96
+    mem_limit: 512m
+    memswap_limit: 512m
+    cpus: 0.6
+    tmpfs: ["/tmp:rw,noexec,nosuid,size=32m,mode=1777"]
+    restart: unless-stopped
+    stop_grace_period: 180s
+    healthcheck:
+      test: ["CMD","python","-B","/app/worker_host.py","health"]
+      interval: 30s
+      timeout: 5s
+      start_period: 120s
+      retries: 3
+    logging: *logs
+volumes:
+  data:
+    external: true
+    name: ${AGENT_DATA_VOLUME:?Select the existing encrypted slot store}
+  socket: {}

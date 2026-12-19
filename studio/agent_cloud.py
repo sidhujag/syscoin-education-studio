@@ -22,7 +22,7 @@ class Fleet:
     def slot(self, name):
         return Postgres(self._pool, name, self._key)
 
-    def tick(self, slots, *, steps=1, decide=False, studios=None, peers=None, mail=False):
+    def tick(self, slots, *, steps=1, decide=False, studios=None, peers=None, mail=False, mail_tools=False):
         """Advance personal work, optional Studio mail, then approved idle work."""
         from .agent import Agent
         from .agent_connector import Unavailable
@@ -33,7 +33,7 @@ class Fleet:
             raise ValueError("Choose one to 16 steps per agent.")
         if type(decide) is not bool:
             raise ValueError("Choose whether to use personal decisions.")
-        if type(mail) is not bool:
+        if type(mail) is not bool or type(mail_tools) is not bool:
             raise ValueError("Choose whether to answer Studio mail.")
         if studios is not None and (not isinstance(studios, dict) or not set(studios) <= set(names)):
             raise ValueError("Supply adapters only for the requested slots.")
@@ -51,9 +51,10 @@ class Fleet:
                         # permission checks. Unrelated local work can continue.
                         agent.disconnect()
                 result[name] = agent.run(steps=steps, decide=decide).get("state", "idle")
-                if mail and result[name]=="idle":
+                if (mail or mail_tools) and result[name]=="idle":
                     from . import agent_arrival_mail
-                    result[name] = agent_arrival_mail.idle(agent,transport=(peers or {}).get(name))
+                    result[name] = agent_arrival_mail.idle(agent,transport=(peers or {}).get(name),
+                                                           mail_tools=mail_tools)
                 if result[name]=="idle":
                     from . import agent_peer_work, agent_initiative, agent_placement
                     result[name] = agent_peer_work.advance(agent,transport=(peers or {}).get(name),
@@ -75,13 +76,14 @@ class Fleet:
 @contextmanager
 def deployment():
     """Read only the personal host settings. Never fall back to Studio."""
-    dsn = os.environ.get("AGENT_DATABASE_URL")
+    from . import pg_tls
+    dsn = pg_tls.settings(os.environ, personal=True)
     try:
         key = base64.b64decode(os.environ.get("AGENT_KEY", ""), altchars=b"-_", validate=True)
     except ValueError:
         key = b""
     if not dsn or len(key) != 32:
-        raise ValueError("Set AGENT_DATABASE_URL and a base64-encoded 32-byte AGENT_KEY.")
+        raise ValueError("Set AGENT_DATABASE_URL or AGENT_DATABASE_MTLS and a base64-encoded 32-byte AGENT_KEY.")
     try:
         from .pg_store import Pool
         pool = Pool(dsn)

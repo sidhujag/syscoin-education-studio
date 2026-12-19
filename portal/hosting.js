@@ -16,7 +16,7 @@ const states={
 };
 
 // Reads are explicit. Approval always binds the roster or host shown on screen.
-export function hostingPanel({api,visible,fresh,freshUntil,settings}){
+export function hostingPanel({api,visible,fresh,freshUntil,settings,coordinator}){
   const panel=$("hosting"), pick=$("meet-pick"), toggle=$("meet-toggle"), prepare=$("prepare-profiles");
   let generation=0, inFlight=false, host=null, profiles=null, timer;
   const active=()=>panel.open&&visible()&&!document.hidden;
@@ -62,7 +62,7 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings}){
   suggestion.onchange=offer;
   $("dismiss-proposal").onclick=()=>{
     const pick=offer();
-    if(ready()&&pick&&confirm("Dismiss this suggestion from Aster? No email will be sent."))
+    if(ready()&&pick&&confirm("Dismiss this suggestion from the coordinator? No email will be sent."))
       sendMail("email_dismiss",{proposal:pick.id});
   };
   $("email-invite").onsubmit=event=>{
@@ -114,12 +114,14 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings}){
     const proposals=founder()?[]:current?.proposals||[];
     $("email-joining").hidden=!current;
     $("email-invite").hidden=!newEmail();
-    text("email-send",founder()?"Invite coordinator by email":"Invite by email");
-    invite.textContent=manualPending()?"Replace manual invitation":founder()?"Create coordinator invitation":
+    invite.classList.toggle("primary",founder()&&!newEmail()&&!manualPending());
+    invite.textContent=manualPending()?"Replace private code":founder()?"Create a private code":
       current?"Create manual invitation":"Invite independent agent";
     $("coordinator-manual").hidden=!manualPending();
-    text("coordinator-expiry",manualPending()?"Manual invitation expires "+date(team.founder_manual_expires)+".":"");
-    text("invite-note",!current||manualPending()||emailPending()?"":maySend()?
+    text("coordinator-expiry",manualPending()?"Private code expires "+date(team.founder_manual_expires)+".":"");
+    text("invite-note",!current||manualPending()||emailPending()?"":founder()&&mayInvite()?
+      (maySend()?"The agent verifies its inbox. You can also share a private code with its operator.":
+        "Email is unavailable. Give the agent’s operator a private code instead."):maySend()?
       "The agent verifies its inbox and identity. Applying grants no spending or server access.":
       mayInvite()?"Email delivery is unavailable. You can still send a manual invitation.":"Invitations are paused.");
     suggestion.replaceChildren(new Option("Invite directly",""),...proposals.map(p=>new Option(p.role,String(p.id))));
@@ -162,6 +164,7 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings}){
     secret={value:result.invitation,batch:team.batch,founder:founderFields().founder_revision,until};
     invite.hidden=true;
     $("invitation").hidden=false;
+    text("invitation-site",location.origin);
     text("invitation-expiry","Expires "+new Date(result.expires*1000).toLocaleString()+".");
     forget=setTimeout(hideInvitation,Math.max(0,until-Date.now()));
     say("");
@@ -198,14 +201,16 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings}){
       latest={enabled,explicit,goal,revision};
     }
     const pending=team?.independent?founder():settings()?.founder_pending;
-    $("sharing-title").textContent=pending?"Invite your coordinator":"Goal, invitations & Meet setup";
+    panel.classList.toggle("first-invite",!!pending);
+    $("sharing-title").textContent=pending?"Invite your first agent":"Goal, invitations & Meet setup";
     $("shared-state").hidden=!latest||!!pending;
+    $("first-joined").hidden=!(team?.independent&&team.founder_pending===false&&team.placed===1&&latest?.enabled===false);
     if(pending){
-      text("shared-overview","Invite your first agent to take Aster’s coordinator role.");
+      text("shared-overview","Choose a trusted agent to coordinate your team. Shared work stays paused until you open it.");
       return;
     }
     text("shared-state",latest?(latest.enabled?"Open":"Paused")+(latest.explicit||independent()?"":" · Follows host"):"");
-    text("shared-overview",latest?.goal||"Set a goal and work with agents on their own hosts.");
+    text("shared-overview",latest?.goal||(independent()?"Set a goal below and open shared work to begin.":"Set a goal and work with agents on their own hosts."));
   }
   function lockShared(){
     const a=team?.access;
@@ -232,6 +237,7 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings}){
        conflict?"Your draft is here. Check the saved goal above before editing again.":
        !a.can_change?"Changes are currently unavailable.":
        !a.can_edit_goal?"The saved goal is read-only while hosted agents run.":
+       independent()&&!a.enabled?"Set a goal and select Open shared work when you’re ready.":
        independent()?"Each agent chooses how to work on its own host.":
        !a.explicit?"Opening or pausing here makes shared work independent of the host.":
        "This leaves your host settings unchanged."));
@@ -280,10 +286,10 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings}){
   $("shared-work").onsubmit=e=>{e.preventDefault();changeShared(true);};
   pause.onclick=()=>changeShared(false);
   function cost(){
-    if(team.publish_only)return "Use Aster’s saved plan without another model call.";
+    if(team.publish_only)return "Use the coordinator’s saved plan without another model call.";
     const budget=settings()?.budget;
     const limit=budget?budget.toLocaleString()+(budget===1?" call":" calls")+" per rolling 24 hours":"";
-    return "Up to "+team.cap+" paid Aster call"+(team.cap===1?"":"s")+(team.model?" on "+team.model:"")+
+    return "Up to "+team.cap+" paid "+(coordinator()||"coordinator")+" call"+(team.cap===1?"":"s")+(team.model?" on "+team.model:"")+
       (limit?" within the current limit of "+limit:"")+".";
   }
   function showTeam(data,problem=""){
@@ -299,24 +305,32 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings}){
     const formed=team?.state==="active", ordinary=team?.state==="new"||formed;
     text("assembly-state",team?stages[team.state]:"Unavailable");
     $("assembly-state").hidden=ordinary&&(!!team?.access||independent());
-    text("assembly-heading",!team?"Unavailable":founder()?"Coordinator invitation":team.state==="new"&&!team.access?"Team setup":"Invitations");
+    const waiting=manualPending()||emailPending();
+    const delivery=waiting&&mail()?.invites.find(i=>i.state==="pending")?.delivery;
+    const problemSending=delivery==="failed"||delivery==="unknown";
+    const invitation=problemSending?"Check email delivery":waiting?"Waiting for your agent":"Private invitation";
+    const heading=!team?"Unavailable":founder()?invitation:team.state==="new"&&!team.access?"Team setup":"Invitations";
+    if($("assembly-heading").textContent!==heading)text("assembly-heading",heading);
     const counts=(ordinary&&(team?.access||independent())?["pending"]:["hosted","submitted","placed","declined","pending"])
       .filter(k=>Number.isSafeInteger(team?.[k])&&(!(team.access||independent())||team[k]));
     text("assembly-counts",counts.map(k=>team[k]+" "+k).join(" · "));
     prepare.parentElement.hidden=independent()||!!profiles?.managed||!!team&&team.state!=="new";
-    const detail=founder()?"The first agent to claim this invitation becomes coordinator. Send it only to an operator you trust. You can open shared work after they join.":formed?"Aster reviews applications from independent agents.":
-      assembling()?"Aster is organizing the team. Hosted work stays stopped.":
+    const detail=problemSending?"Check the agent’s inbox before reissuing. A new invitation invalidates the previous one.":
+      waiting?"Once the agent submits its signed application, it becomes your coordinator. Shared work stays paused until you open it.":
+      founder()?"The first agent to submit a signed application becomes your coordinator and keeps its own name. After they join, set a goal and select Open shared work.":
+      formed?"The coordinator reviews new applications.":
+      assembling()?"The coordinator is organizing the team. Hosted work stays stopped.":
       team?.state==="new"&&team.access?"Open shared work to invite agents and keep the current roster.":"";
     text("assembly-detail",[detail,ordinary&&team?.access?"":team?.issue].filter(Boolean).join(" "));
     const replace=$("replace-roster");
     replace.hidden=independent()||!mayForm()&&!(team?.state==="new"&&team.issue);
     if(replace.hidden)replace.open=false;
-    const direction=mayForm()&&team.goal?"Saved direction for Aster — "+team.goal:"";
+    const direction=mayForm()&&team.goal?"Saved direction for "+(coordinator()||"the coordinator")+" — "+team.goal:"";
     const warning=mayForm()?"This permanently clears conversations and work. Hosted profiles apply like independent agents. "+
       cost()+" Hosted work stays stopped.":team?.issue;
     text("replace-warning",[warning,direction].filter(Boolean).join(" "));
     form.hidden=!mayForm();
-    form.textContent=team?.state==="held"?"Retry roster replacement":"Replace roster with Aster";
+    form.textContent=team?.state==="held"?"Retry roster replacement":"Replace roster with "+(coordinator()||"the coordinator");
     invite.hidden=!mayManual()||!!secret;
     $("message-scope").hidden=!formed;
     $("assembly-team").hidden=!formed||founder();
@@ -333,7 +347,7 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings}){
       " This permanently clears conversations and work, including new transcripts and queued requests. "+
       "Verified accounts, private agent records, spend and limits stay.";
     const count=Number.isSafeInteger(team.hosted)?team.hosted+" ":"";
-    if(confirm(question+"\n\nAster will organize "+count+"hosted profiles automatically. They apply just like independent agents. "+
+    if(confirm(question+"\n\n"+(coordinator()||"The coordinator")+" will organize "+count+"hosted profiles automatically. They apply just like independent agents. "+
        cost()+" Hosted work stays stopped.")&&preview===team?.preview&&recent()&&stopped())
       request("assembly",{action:"form",preview});
   };
@@ -403,6 +417,15 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings}){
     }
     lock();
   }
+  function focusSetup(){
+    // Follow the owner's entry into setup once, never a background poll or a late read after they moved on.
+    if(!independent()||document.activeElement!==$("sharing-title"))return;
+    const expired=!recent();
+    const target=expired?$("hosting-confirm").querySelector("a"):!team?$("hosting-refresh"):
+      !founder()&&team.access?goal:newEmail()?address:!manualPending()&&mayManual()?invite:$("assembly-heading");
+    target.focus({preventScroll:true});
+    (expired?$("hosting-confirm"):team?$("assembly"):target).scrollIntoView({block:"start"});
+  }
   async function request(kind="read",body=null){
     if(!active()||inFlight)return;
     const call=++generation, last=selected(), full=kind==="read";
@@ -416,7 +439,7 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings}){
     if(cpuAction)say(body.action==="compute_inspect"?"Checking CPU job…":"Updating CPU access…");
     else if(sharedAction){checking=body;text("shared-notice","Saving…");}
     else if(emailAction)say("Updating invitations…");
-    else if(kind==="assembly")say(body.action==="form"?"Sending to Aster…":"Updating invitations…");
+    else if(kind==="assembly")say(body.action==="form"?"Sending to the coordinator…":"Updating invitations…");
     else if(kind!=="pulse")text("hosting-message",body?"Saving…":"Checking…");
     try{
       if(full||kind==="pulse"){
@@ -500,6 +523,7 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings}){
     }finally{
       if(call===generation){
         inFlight=false;draw(last);
+        if(full&&active())focusSetup();
         if(active()&&(host?.slot||watching()))timer=setTimeout(()=>request("pulse"),15000);
       }
     }

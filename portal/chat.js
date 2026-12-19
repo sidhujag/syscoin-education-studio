@@ -170,6 +170,7 @@ export function chatPanel({api,name,steering,busy,refresh,ready,references,names
   const author=id=>id==="owner"?"You":people.get(id)||name(id);
   let target=null,signature="",active=null,speaking=null,draftVisit;
   const unsent=new Map();
+  const clearFirst=document.createTextNode(" Send or clear the current draft first.");
   // Remember only references explicitly picked for this draft. A pasted
   // snippet, copied line or ordinary mention remains normal message text.
   let cited=new Map();
@@ -678,16 +679,15 @@ export function chatPanel({api,name,steering,busy,refresh,ready,references,names
           row.append(head,node("p","bubble",raw||body));
           if(files.length){
             const recover=node("button","quiet","Restore draft");
-            const clearFirst="Send or clear the current draft first.";
             recover.type="button";
             recover.onclick=()=>{
               if(busy()||!active?.owner||input.readOnly||input.disabled||steering.selected())return;
-              if(input.value||target||media.list().length)return hint(clearFirst);
+              // The prompt is temporary. Keep the current delivery and any
+              // work warning in place until the draft can actually be restored.
+              if(input.value||target||media.list().length)return $("receipt").append(clearFirst);
+              clearFirst.remove();
               if(!resume())return hint("Check the previous delivery before restoring this draft.");
               restore();input.focus();
-              // The later message's receipt is stale. Keep any active warnings.
-              if(["","Message saved.",clearFirst].includes($("receipt").textContent))
-                hint(uncertain?"Draft restored. Delivery unconfirmed.":"Draft restored. Not sent.");
             };
             row.append(recover);
           }

@@ -101,6 +101,43 @@ class OwnerMemory(TestCase):
             self.assertIn("Ask reviewer 7.", str(cards))
             self.assertNotIn("reviewer", str(self.f.history()))
 
+    def test_independent_targets_in_different_formats_with_optional_qualifiers(self):
+        with self.c.actor.store(write=True) as db:
+            agent_inference.grant(db, self.c.actor.actor, route="llama:test", private=True, calls=24)
+        saved = {}
+        for ref in ("XZ-4205", "#761", "AB703"):
+            event = self.ask(f"Check {ref} for v2 by 5pm.")
+            saved[ref] = event
+            self.model.return_value = offer(topic="audit", lesson="Call the reviewer.")
+            self.wake()
+            self.assertEqual(self.c.actor.reflections()[0]["events"], [event])
+        self.model.return_value = offer()
+        for request, keep in (("Compare #761 and XZ-4205.", ["#761", "XZ-4205"]),
+                              ("Compare AB703 and #761 for v2.", ["AB703", "#761"]),
+                              ("Compare #762 with XZ-4205.", ["XZ-4205"]),
+                              ("Check v2 for XZ-4205 by 5pm.", ["XZ-4205"]),
+                              ("Check v2 for KL-4205 by 5pm.", [])):
+            self.ask(request)
+            self.wake()
+            cards = self.packet()["your_memory"]["reminders"]
+            self.assertCountEqual([s["id"] for c in cards for s in c.get("sources", ())],
+                                  [saved[ref] for ref in keep], request)
+
+    def test_short_codes_are_more_distinctive_than_their_common_qualifier(self):
+        with self.c.actor.store(write=True) as db:
+            agent_inference.grant(db, self.c.actor.actor, route="llama:test", private=True, calls=12)
+        events = []
+        for ref in ("X1", "Y2", "Z3"):
+            events.append(self.ask(f"Check v2 at desk {ref}."))
+            self.model.return_value = offer(topic="office", lesson="Ask for the log.")
+            self.wake()
+            self.assertEqual(self.c.actor.reflections()[0]["events"], events[-1:])
+        self.ask("Review X1 and Z3.")
+        self.model.return_value = offer()
+        self.wake()
+        cards = self.packet()["your_memory"]["reminders"]
+        self.assertCountEqual([s["id"] for c in cards for s in c.get("sources", ())], events[::2])
+
     def test_subjects_with_a_shared_date_version_and_time_remain_independent(self):
         with self.c.actor.store(write=True) as db:
             agent_inference.grant(db, self.c.actor.actor, route="llama:test", private=True, calls=30)

@@ -12595,6 +12595,36 @@ for(const lost of [false,true])test("Owner composer · restoring a "+(lost?"lost
   assert.deepEqual(posts.map(r=>r.op),["upload","message","message"]);
 });
 
+for(const independent of [false,true])for(const lost of [false,true])
+test("Owner composer · blocked restore preserves "+(independent?"shared pause":"hosted stop")+" after "+(lost?"loss":"refusal"),async t=>{
+  const {p,handlers,start,aster,posts,config}=await chatDesk(t,390);
+  const snapshot=handlers.snapshot,messages=handlers.messages,work={enabled:false};
+  snapshot().members[0].independent=independent;
+  handlers.snapshot=()=>({...snapshot(),shared_work:work});
+  handlers.messages=member=>({...messages(member),media_previews:independent});
+  const first=Promise.withResolvers(),second=Promise.withResolvers();
+  handlers.upload=()=>({ok:true});
+  handlers.message=body=>body.body==="Moss"?second.promise:first.promise;
+  await start();await p.click(aster);await p.waitForSelector("#attach");
+  await pasteMedia(p);await p.waitForSelector(".thumb img[src]");
+  await p.press("#draft","Enter");await p.waitForSelector("#receipt:has-text('Sending')");
+  await p.keyboard.type("Moss");first.resolve(lost?"drop":{status:400,error:"Rejected."});
+  const restore=".unsent button:text-is('Restore draft')";
+  await p.waitForSelector(restore);await p.press("#draft","Enter");
+  await p.waitForSelector("#receipt:has-text('Sending')");
+  await p.keyboard.type("Newer edits");second.resolve({event_id:8});
+  const warning=independent?"Open shared work in Settings for agents to pick up messages.":"Hosted work is stopped.";
+  await p.waitForSelector("#receipt:text-is('Saved. "+warning+"')");
+  await p.click(restore);await p.waitForSelector("#receipt:has-text('Send or clear')");
+  assert.equal(await p.inputValue("#draft"),"Newer edits");
+  await p.fill("#draft","");await p.click(restore);await p.waitForSelector(".thumb img[src]");
+  const restored=lost?"Draft restored. Delivery unconfirmed.":"Draft restored. Not sent.";
+  assert.equal(await p.innerText("#receipt"),restored+" "+warning);
+  if(independent)work.enabled=true;else config.enabled=true;
+  await p.clock.fastForward(4100);await p.waitForSelector("#receipt:text-is('"+restored+"')");
+  assert.deepEqual(posts.map(r=>r.op),["upload","message","message"]);
+});
+
 for(const outcome of ["drop","refused","paused"])test("Owner composer · restored photo receipt · "+outcome,async t=>{
   const {p,handlers,posts}=await previewDM(t,320);
   if(outcome==="paused"){

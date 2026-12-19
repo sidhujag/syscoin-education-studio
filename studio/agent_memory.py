@@ -4,6 +4,7 @@ A model can offer a short lesson, never edit its instructions or promote a
 claim to verified evidence. Working notes, held results and ordinary chat
 remain in their own stores. Reconstruct detail from the identified source.
 """
+from collections import Counter
 from dataclasses import dataclass
 import json
 import math
@@ -255,7 +256,10 @@ def _labels(value, *, writing=False):
                 # Group alternatives without retaining either the reference or
                 # its prefix. For example QX-7 and QX-8 share a format, v2 does not.
                 kind = digest(re.sub(r"\d+", "0", word))[:12]
-                labels.add("#" + kind + "." + digest(word)[:16])
+                # Explicit numbering and compound codes give a useful hint
+                # even when there is only one example in the notebook.
+                marked = word.startswith("#") or re.search(r"[-_]\d|[^\W\d_]{2}\d", word)
+                labels.add(("##" if marked else "#") + kind + "." + digest(word)[:16])
             # Sentence-initial capitals and all-caps requests provide little
             # information about a name. Case only matters when saving.
             if i+1 == len(tokens) or writing and (not i or all_caps or not raw[0].isupper()):
@@ -274,12 +278,22 @@ def _references(terms):
     return groups
 
 
-def _related(requested, saved):
+def _related(requested, saved, frequency):
     """Allow a narrower question or explicit comparison, not conflicting references."""
     common = requested.keys() & saved.keys()
-    if len(common) < min(len(requested), len(saved)):
+    if any(not (requested[k] <= saved[k] or saved[k] <= requested[k]) for k in common):
         return False
-    return all(requested[k] <= saved[k] or saved[k] <= requested[k] for k in common)
+    if len(common) == min(len(requested), len(saved)):
+        return True
+    if not common:
+        return False
+    # A comparison can name two tickets without repeating the shared deadline.
+    # Prefer the more distinctive reference. A common qualifier by itself
+    # should not bind new assignments to one another.
+    def priority(tag):
+        return (tag.startswith("##"), -frequency[tag])
+    matched = max(priority(t) for k in common for t in requested[k] & saved[k])
+    return matched > max(priority(t) for k in saved.keys() - common for t in saved[k])
 
 
 def _valid(db, origins):
@@ -299,12 +313,15 @@ def _ranked(db, scope, query, now, *, explicit=False, subject=""):
     identifiers = _references(terms)
     focus = _terms(subject) if subject else set()
     candidates = []
-    for row in db.execute("SELECT * FROM agent_insights WHERE scope=? ORDER BY rowid DESC", (scope,)):
-        indexed = json.loads(row["terms"])
+    rows = [(r, json.loads(r["terms"])) for r in db.execute(
+        "SELECT * FROM agent_insights WHERE scope=? ORDER BY rowid DESC", (scope,))]
+    # At most 128 lessons, already loaded locally for ranking.
+    frequency = Counter(t for _, tags in rows for t in tags if t.startswith("#")) if identifiers else {}
+    for row, indexed in rows:
         matches = terms.intersection(indexed)
         # A shared qualifier (version, quarter or time) must not link two
         # different tickets. A comparison can name both. Manual searches stay broad.
-        if identifiers and not explicit and not _related(identifiers, _references(indexed)):
+        if identifiers and not explicit and not _related(identifiers, _references(indexed), frequency):
             continue
         overlap = len(matches) + sum(t.startswith("#") for t in matches)
         # Pinned notes travel with the worker. Importance makes a learned

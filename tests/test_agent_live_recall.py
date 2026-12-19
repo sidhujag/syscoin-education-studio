@@ -124,6 +124,20 @@ class Recall(TestCase):
         self.assertNotIn("Oslo", result)
         self.assertEqual(self.requests(), [dict(type="recall", ids=[event])])
 
+    def test_call_can_compare_different_numbering_systems_without_a_shared_deadline(self):
+        events = []
+        for ref, advice in (("XY-458", "Check Lima."), ("#58", "Call Riga."), ("#59", "Ask Rome.")):
+            events.append(self.ask(f"Please review {ref} by 5pm."))
+            self.model.return_value = mail.offer(topic="Review", lesson=advice)
+            result = self.f.fleet.tick([hiring.PARENT], peers={hiring.PARENT:self.f.send}, mail_tools=True)
+            self.assertEqual(result[hiring.PARENT], "completed")
+        self.ask("Compare #58 and XY-458.")
+        result = self.start(model_calls=3)
+        self.assertIn("Call Riga.", result)
+        self.assertIn("Check Lima.", result)
+        self.assertNotIn("Rome", result)
+        self.assertCountEqual(self.requests()[0]["ids"], events[:2])
+
     def test_prior_correction_hides_the_source_without_disabling_the_call(self):
         first = self.teach()
         self.ask("Use Cherry for the compiler instead.",reply_to=first)

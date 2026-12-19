@@ -34,19 +34,22 @@ const owner=()=>session?.role==="owner";
 const sharedPaused=()=>owner()&&state?.shared_work?.enabled===false;
 const sharedWarning="Open shared work in Settings for agents to pick up messages.";
 const hostedWarning="Hosted work is stopped.";
-const restoredState=uncertain=>uncertain?"Draft restored. Delivery unconfirmed.":"Draft restored. Not sent.";
-// The outcome belongs to the selected draft. A work pause is independent
-// of that outcome and can also end while the draft is open.
-function workReceipt(restored){
-  const receipt=$("receipt").textContent;
-  for(const [warning,active,after] of [[hostedWarning,!state.enabled,""],[sharedWarning,sharedPaused(),"Message saved."]]){
-    if(active&&!restored)continue;
-    const status=["Saved.",restoredState(true),restoredState(false)].find(s=>receipt===s+" "+warning);
-    if(!status)continue;
-    const current=restored||status;
-    text("receipt",active?current+" "+warning:current==="Saved."?after:current);
-    return;
-  }
+// Refresh a delivery result only while it owns the notice. Other warnings
+// and switching chats replace its text node and take precedence.
+let delivery;
+function workReceipt(kind,restored=""){
+  delivery={label:document.createTextNode(""),kind,restored};
+  $("receipt").replaceChildren(delivery.label);
+  refreshReceipt();
+}
+function refreshReceipt(){
+  if(!delivery?.label.isConnected)return;
+  const {label,kind,restored}=delivery;
+  const warning=kind==="shared"&&sharedPaused()?sharedWarning:kind==="hosted"&&!state.enabled?hostedWarning:"";
+  const status=restored||(warning?"Saved.":kind==="hosted"?"":"Message saved.");
+  const message=warning?status+" "+warning:status;
+  if(!message)label.remove();
+  else if(label.data!==message)label.data=message;
 }
 let participant;
 const channelsOnly=()=>session?.role==="participant"||session?.role==="viewer"&&session.channels&&view==="channels";
@@ -1519,7 +1522,7 @@ function drawMeet(meet,stale=false){
   back.onclick=()=>send(intent);
 }
 function stoppedReceipt(ids){
-  return !ids.length||ids.some(id=>roster.get(id)?.independent)?"Message saved.":"Saved. "+hostedWarning;
+  workReceipt(ids.length&&!ids.some(id=>roster.get(id)?.independent)?"hosted":null);
 }
 function drawMessages(list,auth=session){
   if((thread?list.thread:list.member)!==selected)return;
@@ -1626,8 +1629,10 @@ function drawMessages(list,auth=session){
     // A busy group may have moved the entire exchange onto an older page.
     // The current window can no longer establish who is still expected to reply.
     if(thread&&list.before&&id<list.before)remaining.clear();
-    if($("receipt").textContent.startsWith("Waiting for ")&&thread)
-      text("receipt",!remaining.size?"":state.enabled?"Waiting for "+[...remaining].map(memberName).join(", ")+".":stoppedReceipt([...remaining]));
+    if($("receipt").textContent.startsWith("Waiting for ")&&thread){
+      if(remaining.size&&!state.enabled)stoppedReceipt([...remaining]);
+      else text("receipt",remaining.size?"Waiting for "+[...remaining].map(memberName).join(", ")+".":"");
+    }
     if(!remaining.size||!state.enabled)stopWatching();
   }
   if(!thread&&!messageCursor&&!replying.has(selected)&&!busy){
@@ -1739,7 +1744,7 @@ async function refresh(verified,overview=false){
       if(!thread&&owner()&&!roster.has(member))setFormer(true);
       if(!thread){memberStatus();drawReports(member);}
       drawDirect();
-      workReceipt();
+      refreshReceipt();
     }
     learning.update(view);
     peers.update();
@@ -1963,7 +1968,9 @@ $("send").onsubmit=e=>{
       pendingPost=request;
       if(thread&&checkingDelivery(audience)){$("post").disabled=true;refresh();}
     }
-    workReceipt(restoredState(request.uncertain));
+    if(delivery?.label.isConnected||!$("receipt").firstChild)
+      workReceipt(delivery?.label.isConnected?delivery.kind:null,
+        request.uncertain?"Draft restored. Delivery unconfirmed.":"Draft restored. Not sent.");
     return true;
   });
   change(async()=>{
@@ -2021,12 +2028,14 @@ $("send").onsubmit=e=>{
     // A paused mailbox delays signed workers, not people or a current Live session.
     if(!task&&sharedPaused()&&!notifyCall&&!voice.active()&&!request.payload.meet_reference&&
        (thread?saved.responders||[]:[member]).some(id=>roster.get(id)?.independent)){
-      text("receipt","Saved. "+sharedWarning);
+      workReceipt("shared");
       return;
     }
     if(!task&&state.enabled)watchReply(member,saved.event_id,thread?saved.responders||[]:[member]);
-    text("receipt",task?"Queued for task #"+task+".":state.enabled?
-      (queued?"Waiting for "+queued+".":"Message saved."):stoppedReceipt(recipients));
+    if(task)text("receipt","Queued for task #"+task+".");
+    else if(!state.enabled)stoppedReceipt(recipients);
+    else if(queued)text("receipt","Waiting for "+queued+".");
+    else workReceipt(null);
   },!task&&!instant&&!draft.fields.media);
 };
 $("logout").onclick=async()=>{

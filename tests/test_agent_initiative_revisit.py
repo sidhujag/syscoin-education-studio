@@ -91,6 +91,42 @@ class Revisit(TestCase):
         self.assertEqual(self.wake(),"waiting")
         self.assertEqual(self.local.request.call_count,3)
 
+    def _due_post(self, proposal, expected="skip"):
+        self.schedule()
+        self.now += 1800
+        self.answer(choice(proposal))
+        sent = []
+        def send(packet):
+            sent.append(packet)
+            return self.w.transport(packet)
+        self.assertEqual(self.wake(transport=send),"ready")
+        self.assertEqual(self.wire()[0]["personal_reminder"],PURPOSE)
+        self.assertIn(proposal["action"],self.wire()[1])
+        self.assertEqual(self.status()["last"],expected)
+        self.assertNotIn(PURPOSE,str(sent))
+        self.now += 3600
+        self.assertEqual(self.wake(),"waiting")
+        self.assertEqual(self.local.request.call_count,2)
+
+    def test_labeled_reminder_cannot_become_a_public_message(self):
+        self._due_post(dict(base.IDEA,text="Follow-up: "+PURPOSE))
+        self.assertEqual(self.b.sync()["records"],[])
+
+    def test_public_title_cannot_include_a_reminder(self):
+        self._due_post(dict(base.NEED,title=PURPOSE+" Build reports"))
+        self.assertEqual(self.b.sync()["records"],[])
+
+    def test_volunteer_update_cannot_add_a_question_to_a_reminder(self):
+        self.need()
+        self._due_post(peers.decision("volunteer",PURPOSE+" Can anyone share the log?"))
+        self.assertFalse(self.b.sync()["records"][0]["task"]["commitments"])
+
+    def test_public_question_can_share_words_with_the_reminder(self):
+        body = "Which build evidence is still missing from the public report?"
+        self._due_post(dict(base.NEED,text=body),"posted")
+        row, = self.b.sync()["records"]
+        self.assertEqual(row["body"],body)
+
     def test_public_news_supersedes_an_older_check_and_empty_purpose_clears_it(self):
         self.schedule()
         self.note()

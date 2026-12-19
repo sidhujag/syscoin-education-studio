@@ -94,6 +94,59 @@ def _resolver(db, now, actor, placed):
     return owner_dm
 
 
+def _corrected_exchanges(db, now, params, visible):
+    """A lesson saved with an owner question also depends on its signed answer.
+
+    Old notebooks have only the question ID. Resolve its exact delivery in
+    this placement, even for an isolated answer whose body must stay private.
+    A linked correction retires the exchange, even in a legacy notebook.
+    """
+    from . import org_dialogue_index
+    questions = [key for key, row in visible.items()
+                 if row["thread"] == params["direct"] and row["member_id"] == "owner"]
+    if not questions or not org_peer_access.installed(db, "org_arrival_mail"):
+        return set()
+    args = dict(params, now=now, questions=store.compact(questions))
+    replies = db.execute("""SELECT a.message,r.id,r.created_at FROM org_arrivals p
+        CROSS JOIN json_each(:questions) q
+        CROSS JOIN org_arrival_mail m ON m.applicant=p.id AND m.operation='reply:'||q.value
+        JOIN org_chat_answers a ON a.report=m.event AND a.message=q.value
+        JOIN org_events r ON r.id=a.report AND r.reply_to=a.message
+        JOIN org_chat_log l ON l.event_id=r.id AND l.thread=:direct AND NOT l.inferred
+        WHERE p.member=:actor AND p.sponsor='' AND p.state='placed' AND p.placed=:placed
+          AND r.member_id=:actor AND r.kind='progress' AND r.peer_id IS NULL
+          AND r.created_at BETWEEN :placed AND :now""", args)
+    pairs, rows = {}, {}
+    for message, report, at in replies:
+        key = "dm", report
+        pairs[key] = message
+        # _relations needs only the target and its order for a member reply.
+        rows[key] = org_continuity._Line(at, 2*report, 0, False, "", None, "progress", True)
+    if not pairs:
+        return set()
+    actor = params["actor"]
+    quotes = org_dialogue_index.Index(db, actor, participant=True).related(rows)
+    if not quotes:
+        return set()
+    rows.update(org_continuity._read(db, actor, now, quotes, None, None, True,
+                                     participant_since=params["placed"]))
+    changed = {pairs[key] for key in org_continuity._relations(rows) if key in pairs}
+    # A later private lookup can isolate the correction itself. The index
+    # links owner statements, not questions. If such a statement quotes this
+    # exact report but can no longer be checked, withhold its lesson without
+    # reading the isolated text or making either side replayable.
+    hidden = [key for kind, key in quotes - rows.keys() if kind == "dm"]
+    if hidden and org_peer_access.installed(db, "org_private_exchanges"):
+        for (report,) in db.execute("""SELECT e.reply_to FROM json_each(:hidden) h
+            CROSS JOIN org_events e ON e.id=h.value
+            JOIN org_private_exchanges x ON x.event=e.id
+            WHERE e.member_id='owner' AND e.peer_id=:actor AND e.created_at BETWEEN :placed AND :now""",
+            dict(args, hidden=store.compact(hidden))):
+            if ("dm", report) in pairs:
+                changed.add(pairs["dm", report])
+    return changed
+
+
 def _items(db, now, params, names, terms, *, owner_dm=None):
     actor = params["actor"]
     owner_dm = owner_dm or _resolver(db, now, actor, params["placed"])
@@ -118,6 +171,8 @@ def _items(db, now, params, names, terms, *, owner_dm=None):
         # A history lookup requires participation even for Aster. It checks
         # current group stay, isolation, inference, evidence and corrections.
         visible = org_task_threads._messages(db, now, actor, ids, history=owner_dm)
+        for question in _corrected_exchanges(db, now, params, visible):
+            del visible[question]
         # The owner may have corrected the member's answer directly. Include
         # source reports here too, so quoting an old answer cannot restore it.
         for key, msg in list(visible.items()):

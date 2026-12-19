@@ -42,12 +42,34 @@ def _calls(remote, settings, keys):
     return sorted(calls),digest([remote.id,remote.agent.id,raw])
 
 
+def separate_receipts(db):
+    """Upgrade the first-used ledger in the caller's write transaction.
+
+    Earlier workers used one name for two incompatible tables. A rename
+    keeps both in-flight and terminal rows, including the original keys and
+    WITHOUT ROWID constraint. Never guess or overwrite a conflicting ledger.
+    """
+    columns = tuple(r[1] for r in db.execute("PRAGMA table_info(agent_session_actions)"))
+    if not columns:
+        return True
+    if columns==("operation","checksum","summary"):
+        target = "agent_session_commands"
+    elif columns==("request","call_id","stamp","kind","output","accepted"):
+        target = "agent_session_callbacks"
+    else:
+        return False
+    if db.execute("SELECT 1 FROM sqlite_master WHERE name=?", (target,)).fetchone():
+        return False
+    db.execute(f"ALTER TABLE agent_session_actions RENAME TO {target}")
+    return True
+
+
 def _reserve(db, request, calls, stamp):
-    db.execute("""CREATE TABLE IF NOT EXISTS agent_session_actions(
+    db.execute("""CREATE TABLE IF NOT EXISTS agent_session_callbacks(
         request TEXT,call_id TEXT,stamp TEXT,kind TEXT,output TEXT,accepted INTEGER DEFAULT 0,
         PRIMARY KEY(request,call_id)) WITHOUT ROWID""")
     old = {row["call_id"]:row for row in db.execute(
-        "SELECT * FROM agent_session_actions WHERE request=?", (request,))}
+        "SELECT * FROM agent_session_callbacks WHERE request=?", (request,))}
     used = [old[call] for _,call,_ in calls if call in old]
     if used:
         if (len(used)!=len(calls) or any(r["stamp"]!=stamp or r["output"] is None for r in used)
@@ -58,7 +80,7 @@ def _reserve(db, request, calls, stamp):
     for kind,limit in (("read",inspect.LIMIT),("skill",skills.MAX_CALLS*inspect.LIMIT)):
         if sum(r["kind"]==kind for r in old.values()) + sum(r[-1]==kind for r in add)>limit:
             raise ValueError()
-    db.executemany("INSERT INTO agent_session_actions(request,call_id,stamp,kind) VALUES(?,?,?,?)",add)
+    db.executemany("INSERT INTO agent_session_callbacks(request,call_id,stamp,kind) VALUES(?,?,?,?)",add)
     return {},False
 
 
@@ -93,7 +115,7 @@ def _run(agent, job, settings, api, remote, authorized, keys, calls):
             if any(key in output for key in keys):
                 raise ValueError()
             agent_store.text(output,65536)
-            db.execute("UPDATE agent_session_actions SET output=? WHERE request=? AND call_id=?",
+            db.execute("UPDATE agent_session_callbacks SET output=? WHERE request=? AND call_id=?",
                        (output,job["request"],call))
             results[call] = output
     return results
@@ -103,7 +125,7 @@ def resolve(agent,job,settings,api,remote,authorized,keys,*,cooling):
     try:
         calls, stamp = _calls(remote,settings,keys)
         with agent.store(write=True) as db:
-            if not authorized(db):
+            if not authorized(db) or not separate_receipts(db):
                 return False
             outputs, accepted = _reserve(db,job["request"],calls,stamp)
         if accepted:
@@ -128,6 +150,6 @@ def resolve(agent,job,settings,api,remote,authorized,keys,*,cooling):
     api.events.create(job["session"],events=events,idempotency_key="tools-"+job["nonce"]+"-"+stamp)
     with agent.store(write=True) as db:
         if authorized(db):
-            db.execute("UPDATE agent_session_actions SET accepted=1 WHERE request=? AND stamp=?",
+            db.execute("UPDATE agent_session_callbacks SET accepted=1 WHERE request=? AND stamp=?",
                        (job["request"],stamp))
     return True

@@ -38,7 +38,8 @@ Choose actual names. Give each a role, a region or working context, intended qua
 and a short starting direction in introduction. Describe the work without inventing achievements.
 The host supplies its agent template, storage and any model access. A self-starting worker
 decides how to introduce itself before review. No email is needed for a private invitation.
-Include any relevant team and reporting preferences so the coordinator can review them later.
+Put any team and reporting preferences in role or qualifications for later review. A worker can
+replace the draft introduction when applying.
 Use nonempty plain text only. No account or contact details. Keep profiles concise, preferably
 under 500 bytes each. All arguments together must fit within 22000 UTF-8 bytes."""
             profile = _object(**{k:words for k in agent_arrival._LIMITS})

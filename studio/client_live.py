@@ -10,7 +10,15 @@ KEY = re.compile(r"[A-Za-z0-9_-]{1,180}")
 VOICES = ("marin","ash","stone","shimmer","ballad","quartz","cinder","verse",
           "coral","delta","willow","echo","alloy","shida","ripple","beacon","sage","cedar")
 
-LABEL = b"operator-live-start"
+# An older worker must not interpret a preparation as permission to spend.
+LABEL = b"operator-live-prepare"
+DISPATCH = b"operator-live-dispatch"
+BACKGROUND = b"operator-live-background"
+MAX_BACKGROUND = 16000
+HINT_BYTES = 400
+# One pre-attach check plus a check per complete UTF-8 fragment. A split
+# code point can leave up to three trailing bytes for the next frame.
+BACKGROUND_CHECKS = 2 + MAX_BACKGROUND // (HINT_BYTES - 3)
 RECALL = b"operator-live-recall"
 MAX_FRAME = 2 * 1024 * 1024
 _UNAVAILABLE = "The operator's Live connection is unavailable."

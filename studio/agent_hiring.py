@@ -367,7 +367,7 @@ def activate(agent, cfg, operation):
     _activate(agent,cfg,operation,self_start=False)
 
 
-def _activate(agent, cfg, operation, *, self_start):
+def _activate(agent, cfg, operation, *, self_start, checkpoint=None):
     _parent(agent, cfg)
     with agent.store(write=True) as db:
         row = next((r for r in _slots(db) if r["operation"] == operation), None)
@@ -376,6 +376,8 @@ def _activate(agent, cfg, operation, *, self_start):
             raise ValueError(_HELD)
         _check(db, cfg, row)
         db.execute("UPDATE operator_hires SET state='invited' WHERE operation=? AND state='ready'", (operation,))
+        if checkpoint is not None:
+            checkpoint(db)
 
 
 def _install(db, child, cfg, row):
@@ -402,7 +404,7 @@ def _offer(db, operation):
         return db.execute("SELECT * FROM operator_offer WHERE operation=?", (operation,)).fetchone()
 
 
-def _stage_private(agent, cfg, operation, child, issue, current, *, expected=None):
+def _stage_private(agent, cfg, operation, child, issue, current, *, expected=None, checkpoint=None):
     """The host can offer one identity-bound invitation. Only the recipient can apply."""
     _parent(agent,cfg)
     agent_cloud._sealed(child)
@@ -450,7 +452,7 @@ def _stage_private(agent, cfg, operation, child, issue, current, *, expected=Non
                 db.execute("""INSERT INTO operator_offer(singleton,operation,reference,invitation,expires,grants)
                     VALUES(1,?,?,?,?,?)""",(operation,reference,token,receipt["expires"],_grants(db,child)))
     _current(current)
-    _activate(agent,cfg,operation,self_start=True)
+    _activate(agent,cfg,operation,self_start=True,checkpoint=checkpoint)
     return "invited"
 
 

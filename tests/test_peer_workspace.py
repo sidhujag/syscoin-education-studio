@@ -4,7 +4,7 @@ from unittest import TestCase, skipUnless
 from unittest.mock import patch
 
 from studio import agent_arrival, agent_arrival_mail as mail, agent_cloud, org_arrival_mail
-from studio import org_chat, org_runtime, org_store, organization
+from studio import agent_template, org_chat, org_runtime, org_store, organization
 from studio.agent import Agent
 from studio.agent_postgres import StoreError
 from tests.peer_workspace import peer_workspace
@@ -41,7 +41,7 @@ class IndependentWorkers(TestCase):
             saved = agent_arrival.receipt(agent)
             self.assertEqual((saved["member"], saved["state"]), (team.members[i], "placed"))
             self.assertEqual(agent_arrival.call(team.reopen(i), "status", {}, team.transport),
-                             dict(saved, result=None))
+                             dict(saved, result={"starter": agent_template.STARTER}))
             signed[saved["member"]] = (saved["id"], agent.identity, agent_arrival.public_key(agent, create=False))
         self.assertEqual(len({r[1] for r in signed.values()}), 2)
         self.assertEqual(len({r[2] for r in signed.values()}), 2)

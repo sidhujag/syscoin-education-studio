@@ -52,7 +52,7 @@ def invitations(events, owner, accounts, now, *, replies=None):
     # Tags may only match authenticated owner titles, never a guest field.
     expected={address.casefold() for address in accounts.values() if not address.startswith("tag:")}
     found={}
-    eligible,tagged=[],[]
+    eligible,pending=[],[]
     seen,duplicate=set(),set()
     for event in events:
         if not isinstance(event,dict):
@@ -95,14 +95,14 @@ def invitations(events, owner, accounts, now, *, replies=None):
                 label=organizer.get("displayName")
                 invite=Invitation(actor,room,link,start,end,email.casefold(),
                                   organizer=label if isinstance(label,str) else "")
-                if email in aliases:
-                    tagged.append((ident,invite))
-                elif start<=now:
-                    found.setdefault(actor,set()).add(invite)
+                if start<=now:
+                    pending.append((ident,invite))
                 # A signed guest proof is a Calendar identity, never a mailbox.
                 if replies is not None and "@" in email and matches[0]["email"].isascii():
                     eligible.append((invite,event))
-    for ident,invite in tagged:
+    # A later row may cancel or replace this very occurrence. Resolve a
+    # complete snapshot before admitting either verified guests or tagged ones.
+    for ident,invite in pending:
         if ident not in duplicate:
             found.setdefault(invite.actor,set()).add(invite)
     current={a:next(iter(rows)) for a,rows in found.items() if len(rows)==1}

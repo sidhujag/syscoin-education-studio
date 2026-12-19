@@ -741,7 +741,7 @@ async def visit(service, api, lobby, invite, floor, *, connect=sdk, authorize=No
                     from . import cloud_operator_live
                     if key!=identity:
                         raise store.Conflict("The operator binding changed.")
-                    session=cloud_operator_live.meeting(key)
+                    session=cloud_operator_live.meeting(key,authorize=authorize)
                 else:
                     session=connect(key)
                 async with session as live:

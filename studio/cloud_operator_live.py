@@ -17,7 +17,8 @@ from types import SimpleNamespace
 
 from . import agent_arrival as wire, cloud_ssh, org_arrivals, org_peer_access, org_store, org_voice_access
 from .agent_store import digest
-from .client_live import LABEL, MAX_FRAME, RECALL, _UNAVAILABLE, _decode, _encode
+from .client_live import (BACKGROUND, BACKGROUND_CHECKS, DISPATCH, LABEL, MAX_FRAME, RECALL,
+                          _UNAVAILABLE, _decode, _encode)
 
 COMMAND = "studio-live"
 
@@ -131,8 +132,8 @@ def _witness(db, now, actor, ids):
     return dict(ids=ids,topic=digest(typed[-1][1]),events=checks)
 
 
-def _signed(identity, nonce, packet, *, recall=None):
-    """Recheck the original call after the SSH handshake, just before sending."""
+def _signed(identity, nonce, packet, *, challenge=None, recall=None):
+    """Recheck this exact opening for preparation, provider dispatch and recall."""
     from . import cloud_voice, cloud_calendar, org_attendance
     service = identity.service
     revision = service.vault.metadata()["revision"]
@@ -151,6 +152,13 @@ def _signed(identity, nonce, packet, *, recall=None):
                       identity=applicant["identity"],public_key=applicant["public_key"],
                       member=identity.actor,ticket=identity.ticket,channel=identity.channel,
                       expires=call["expires"], nonce=nonce,content=digest(packet))
+        if challenge is not None:
+            if (set(challenge)!={"type","nonce"} or challenge["type"] not in ("dispatch","background")
+                    or challenge["type"]=="background" and identity.channel!="Studio call"
+                    or not isinstance(challenge["nonce"],str) or not re.fullmatch("[0-9a-f]{64}",challenge["nonce"])):
+                raise ValueError(_UNAVAILABLE)
+            purpose = DISPATCH if challenge["type"]=="dispatch" else BACKGROUND
+            return wire._signed(signer, purpose, dict(binding=digest(record),nonce=challenge["nonce"]))
         if recall is not None:
             if identity.channel!="Studio call" or set(recall)!={"type","ids"} or recall["type"]!="recall":
                 raise ValueError(_UNAVAILABLE)
@@ -199,9 +207,19 @@ def _event(data):
 
 
 class _Stream:
-    def __init__(self, identity, receive, send, nonce):
+    def __init__(self, identity, receive, send, nonce, authorize):
         self.identity,self.read,self.write,self.nonce = identity,receive,send,nonce
+        self.authorize = authorize
         self.started = False
+
+    async def confirm(self,data,challenge):
+        try:
+            if self.authorize:
+                await asyncio.to_thread(self.authorize)
+            proof = await asyncio.to_thread(_signed,self.identity,self.nonce,data,challenge=challenge)
+        except Exception:
+            proof = None
+        await self.write(dict(type=challenge["type"],authorization=proof))
 
     async def send(self,data):
         if not self.started:
@@ -213,6 +231,14 @@ class _Stream:
                 raise Refused(_UNAVAILABLE) from None
             self.started = True
             await self.write(dict(type="open",authorization=signed,packet=data))
+            # The worker asks again after setting up the SDK. A failed check
+            # lets the worker release its unused ticket and report a refusal.
+            challenge = await self.read()
+            if challenge == {"type":"error","status":"refused"}:
+                raise Refused(_UNAVAILABLE)
+            if challenge.get("type") != "dispatch":
+                raise RuntimeError(_UNAVAILABLE)
+            await self.confirm(data,challenge)
         elif data.get("type") not in ("private","session.start"):
             await self.write(data)
         else:
@@ -229,7 +255,7 @@ class _Stream:
 
 
 @asynccontextmanager
-async def meeting(identity):
+async def meeting(identity, *, authorize=None):
     async with _channel(identity) as (receive,send):
         async with asyncio.timeout(6):
             hello = await receive()
@@ -237,7 +263,7 @@ async def meeting(identity):
         if (hello.get("type") != "ready" or not isinstance(nonce,str)
                 or not re.fullmatch("[0-9a-f]{64}",nonce)):
             raise Refused(_UNAVAILABLE)
-        yield _Stream(identity,receive,send,nonce)
+        yield _Stream(identity,receive,send,nonce,authorize)
 
 
 async def _private(identity,profile,sdp):
@@ -249,6 +275,11 @@ async def _private(identity,profile,sdp):
                 await stream.send(packet)
                 result = await stream.read()
                 owner_sources = None
+                # A recall or background request already proves creation.
+                # Only a refusal before either can clear a pending expense.
+                if result == {"type":"error","status":"refused"}:
+                    raise Refused(_UNAVAILABLE)
+                approved = {}
                 if result.get("type")=="recall":
                     # One optional exchange on this same pinned channel, after
                     # creation. Unavailable evidence must not interrupt audio.
@@ -262,15 +293,19 @@ async def _private(identity,profile,sdp):
                     approved = check["events"].copy() if check else {}
                     await stream.send(dict(type="recall",authorization=check))
                     result = await stream.read()
+                # The worker checks before attaching and before each private
+                # fragment. Studio receives only the challenge, never its text.
+                for _ in range(BACKGROUND_CHECKS):
+                    if result.get("type")!="background":
+                        break
+                    await stream.confirm(packet,result)
+                    result = await stream.read()
+                if approved:
                     sources = result.get("sources")
                     if (isinstance(sources,list) and 0 < len(sources) <= len(approved)
                             and all(type(k) is int and str(k) in approved for k in sources)
                             and len(set(sources)) == len(sources)):
                         owner_sources = {str(k):approved[str(k)] for k in sources}
-                # A recall request already proves creation. Never reclassify
-                # an interrupted paid opening as a pre-creation rejection.
-                elif result == {"type":"error","status":"refused"}:
-                    raise Refused(_UNAVAILABLE)
                 if (result.get("type") != "private" or not isinstance(result.get("id"),str)
                         or not result["id"].strip() or not isinstance(result.get("sdp"),str)
                         or not result["sdp"].startswith("v=0")):

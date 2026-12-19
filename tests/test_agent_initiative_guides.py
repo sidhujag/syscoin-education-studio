@@ -393,6 +393,34 @@ class Guides(TestCase):
             self.assertEqual(self.wake(),"waiting")
         self.assertEqual((len(self.submissions()),self.local.request.call_count),(1,2))
 
+    def _reminder_copy(self, propose, expected):
+        reminder = 'Check the "docs" variant on the clean image.'
+        self.approve(revisit=True,calls=3)
+        self.answer(choice(purpose=reminder,minutes=30))
+        self.assertEqual(self.wake(),"ready")
+        key, = (e["key"] for e in self.wire()[0]["services"] if e.get("public_guides"))
+        proposal = propose(key,reminder)
+        self.answer(choice(proposal))
+        with patch.object(initiative.agent_local,"now",return_value=self.status()["revisit_at"]):
+            self.assertEqual(self.wake(),"ready")
+            self.assertIn(proposal["action"],self.wire()[1])
+            self.assertEqual(self.wire()[0]["personal_reminder"],reminder)
+            self.assertEqual(self.status()["last"],expected)
+            self.assertEqual(self.wake(),"waiting")
+        self.assertFalse(self.submissions())
+        self.assertFalse(any(p["data"].get("action")=="guides" for p in self.sent))
+        self.assertNotIn(reminder,str(self.sent))
+        self.assertEqual(self.local.request.call_count,2)
+
+    def test_lesson_cannot_include_a_reminder_alongside_new_evidence(self):
+        self._reminder_copy(lambda key,note:dict(LESSON,text=OBSERVATION+" "+note),"skip")
+
+    def test_public_guide_query_cannot_include_a_reminder(self):
+        self._reminder_copy(lambda key,note:request(key,dict(query="Docs "+note),PURPOSE),"invalid")
+
+    def test_public_guide_purpose_cannot_include_a_reminder(self):
+        self._reminder_copy(lambda key,note:request(key,dict(query="Docs"),note+" Find examples."),"invalid")
+
     def _lose_lesson(self, committed):
         reader = agent_resources.Client(self.w.reopen(0),self.send)
         event = reader.knowledge(grant=reader.catalog()["resources"]["knowledge"],

@@ -57,7 +57,9 @@ class Recall(TestCase):
         self.assertIn(self.call.secret,result)
         self.assertIn(LESSON,result)
         self.assertEqual(self.requests(),[dict(type="recall",ids=[event])])
-        self.assertEqual([p["type"] for p in self.call.wire],["ready","open","recall","recall","private"])
+        self.assertEqual([p["type"] for p in self.call.wire],
+                         ["ready","open","dispatch","dispatch","recall","recall",
+                          "background","background","private"])
 
     def test_answered_current_line_is_itself_an_eligible_source(self):
         self.teach()

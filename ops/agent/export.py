@@ -26,9 +26,10 @@ def _files():
     # One explicit manifest for the production image and the starter. No globs
     # over an operator's working tree, which can include local code and secrets.
     files = {}
-    for line in _source("ops/agent/Dockerfile.dockerignore").decode().splitlines():
-        if line == "**":
-            continue
+    manifest = _source("ops/agent/Dockerfile.dockerignore").decode().splitlines()
+    if manifest[:1] != ["**"]:
+        raise ValueError("The worker manifest must start by excluding all files.")
+    for line in manifest[1:]:
         if not re.fullmatch(r"!(studio/[a-z_0-9]+\.py|pyproject\.toml|ops/agent/worker_host\.py)", line):
             raise ValueError(f"Expected a literal worker file, got {line!r}")
         files[line[1:]] = _source(line[1:])
@@ -77,6 +78,6 @@ if __name__ == "__main__":
     args = parser.parse_args()
     try:
         export(args.destination)
-    except (OSError, ValueError, SyntaxError) as error:
+    except (OSError, ValueError) as error:
         parser.error(str(error))
     print(f"Worker ready in {args.destination}. Start with README.md.")

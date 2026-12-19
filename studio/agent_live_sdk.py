@@ -123,21 +123,22 @@ def _profile(grant,packet,meet):
     return config,names
 
 
-async def _personalize(grant,session):
+async def _personalize(grant,session,receive,send):
     """A brief optional hint. Never put it into a config returned in a session snapshot."""
     from openai import AsyncOpenAI, DefaultAsyncHttpxClient
-    text = agent_store.text(grant.instructions,16000)
+    text = agent_store.text(grant.instructions,client_live.MAX_BACKGROUND)
     _require(grant.api_key not in text)
     async with AsyncOpenAI(api_key=grant.api_key,base_url="https://api.openai.com/v1",max_retries=0,
              http_client=DefaultAsyncHttpxClient(follow_redirects=False,trust_env=False)) as client:
         async with client.live.sideband.connect(session_id=session,max_retries=0,
                 websocket_connection_options={"proxy":None,"open_timeout":1,"close_timeout":.2,
                                               "max_size":MAX_PACKET}) as side:
-            _require(await asyncio.to_thread(grant.current))
             raw = text.encode()
             pending = set()
             while raw:
-                part = raw[:400].decode(errors="ignore")
+                await grant.confirm(receive,send,background=True)
+                _require(await asyncio.to_thread(grant.current))
+                part = raw[:client_live.HINT_BYTES].decode(errors="ignore")
                 key = "hint-" + secrets.token_hex(16)
                 pending.add(key)
                 await side.send(dict(type="session.thinking.append",delegation_id=None,event_id=key,
@@ -153,7 +154,7 @@ async def _personalize(grant,session):
 
 
 async def _background(grant,sid,receive,send):
-    """The worker runs a single optional post-create check before using an insight."""
+    """Check any insight sources before opening the private hint channel."""
     if ids := getattr(grant,"references",()):
         with contextlib.suppress(Exception):
             async with asyncio.timeout(.8):
@@ -162,7 +163,8 @@ async def _background(grant,sid,receive,send):
                 if await asyncio.to_thread(candidate.current):
                     grant = candidate
     if grant.instructions:
-        await _personalize(grant,sid)
+        await grant.confirm(receive,send,background=True)
+        await _personalize(grant,sid,receive,send)
         # All parts must be acknowledged before the same call can receive
         # a worker answer based on those lessons. Never pass the lessons back.
         if sources := getattr(grant,"verified_sources",()):
@@ -384,9 +386,10 @@ async def run(grant,receive,send):
         config,names = _profile(grant,packet,meet)
         _require(await asyncio.to_thread(grant.current))
         if not meet:
-            def create():
-                nonlocal dispatched,rejected
-                with client_live.sdk(grant.api_key,observe_headers=headers) as client:
+            with client_live.sdk(grant.api_key,observe_headers=headers) as client:
+                await grant.confirm(receive,send)
+                def create():
+                    nonlocal dispatched,rejected
                     grant.dispatch()
                     dispatched = True
                     try:
@@ -396,7 +399,7 @@ async def run(grant,receive,send):
                         with contextlib.suppress(Exception):
                             rejected = _refused(exc)
                         raise
-            reply = await asyncio.to_thread(create)
+                reply = await asyncio.to_thread(create)
             sid = _id(reply.session.id)
             _require(reply.session.model==client_live.MODEL and reply.transport.type=="webrtc"
                      and reply.transport.sdp.startswith("v=0"))
@@ -413,6 +416,7 @@ async def run(grant,receive,send):
             return
         async with client_live.meeting_sdk(grant.api_key) as live:
             async with asyncio.timeout(10):
+                await grant.confirm(receive,send)
                 await asyncio.to_thread(grant.dispatch)
                 dispatched = True
                 await live.send(dict(type="session.start",session=config))
@@ -430,6 +434,11 @@ async def run(grant,receive,send):
                 await relay.pump(receive)
             finally:
                 await relay.abort()
+    except asyncio.CancelledError:
+        if not dispatched:
+            with contextlib.suppress(Exception):
+                await asyncio.to_thread(grant.unstarted)
+        raise
     except Exception as exc:
         with contextlib.suppress(Exception):
             response = getattr(exc,"response",None)

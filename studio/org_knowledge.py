@@ -11,7 +11,6 @@ from hashlib import sha256
 import json
 import math
 import re
-import unicodedata
 
 from . import org_roster
 from .client_terms import _CONCEPTS, _RELATED, _terms, _words

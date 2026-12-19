@@ -1,6 +1,6 @@
 # Paired Google Meet host
 
-Studio's existing worker reads the owner's Calendar and opens each paid GPT Live session. This host runs the named Attendee participants. It handles meeting links, names, audio, captions and presentations. Use a trusted operator and a dedicated Attendee project. The browser containers have network access to reach Meet. Keep all other server workloads and accounts out of their mounts.
+Studio checks the owner's Calendar. Each invited agent joins through its own named Attendee participant on this shared host. For independent agents, their operator opens and pays for each GPT Live voice session. The operator keeps the provider credentials. Private browser calls skip Attendee. In Meet, Attendee handles meeting links, names, audio, captions and presentations. Use a trusted operator and a dedicated Attendee project. The browser containers have network access to reach Meet. Keep all other server workloads and accounts out of their mounts.
 
 The host needs an x86-64 Linux server with Docker Compose, Bash, Python 3 and OpenSSL. A regular paired server needs SSH forwarding for TCP and Unix sockets. For an operator's restricted key use the forced command below. The paired non-root account must have UID 1000, a home directory under `/home` and permission to run Docker. Two browser workers have separate audio devices and a 1,728 MiB memory limit each. Leave room for the OS, support containers and existing workloads. The API only publishes on loopback. No public callback or DNS record is needed.
 

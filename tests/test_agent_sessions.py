@@ -13,9 +13,13 @@ from tests.test_agent_session_skills import echo
 @skipUnless(fixture.openai, "Install the OpenAI SDK for managed session checks.")
 class Extended(TestCase):
     def setUp(self):
-        self.s = s = fixture.Sessions()
+        s = fixture.Sessions()
         self.addCleanup(s.doCleanups)
         s.setUp()
+        self.attach(s)
+
+    def attach(self,s):
+        self.s = s
         self.base = s.handle
         self.agent = s.agent
         s.handle = self.handle

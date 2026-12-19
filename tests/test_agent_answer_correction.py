@@ -1,0 +1,183 @@
+"""An owner can correct the reply as well as the message that prompted it."""
+from unittest import TestCase
+
+from studio import agent_inference
+from tests import test_agent_mail_context as context
+from tests import test_agent_live_recall as live, test_agent_memory_mail as mail
+from tests import test_voice_reminder_reply as voice
+
+
+QUESTION = "How many token metadata fields shall we include for Explorer?"
+ANSWER = "Include 12 fields."
+LESSON = "The Explorer launch plan includes 12 fields."
+CORRECTION = "Correction, Explorer token metadata covers 14 fields."
+FOLLOWUP = "Which Explorer field count did we settle on?"
+
+
+class Text(TestCase):
+    def setUp(self):
+        worker = self.worker = mail.OwnerMemory()
+        self.addCleanup(worker.doCleanups)
+        worker.setUp()
+        self.f, self.model = worker.f, worker.model
+        with worker.c.actor.store(write=True) as db:
+            agent_inference.grant(db, worker.c.actor.actor, route="llama:test", private=True, calls=32)
+
+    def turn(self, question, reply="I need details.", *, topic="", lesson="", target=None, lose=False):
+        def lost(packet):
+            response = self.worker.p.exchange(packet)
+            if packet["action"] == "deliver":
+                raise TimeoutError
+            return response
+
+        source = self.f.owner(body=question, **({"reply_to": target} if target else {}))["event_id"]
+        self.model.return_value = mail.offer(reply, topic=topic, lesson=lesson)
+        self.worker.wake("check slot" if lose else "completed", lost if lose else None)
+        last = self.f.history()[-1]
+        self.assertEqual(last["body"], reply)
+        return source, last["id"]
+
+    def gap(self):
+        for n in range(3):
+            self.turn(f"Is poster {n} ready?")
+
+    def check_corrected(self, question, *, lost=False):
+        original, answer = self.turn(question, ANSWER, topic="Explorer", lesson=LESSON, lose=lost)
+        correction, _ = self.turn(CORRECTION, target=answer)
+        self.assertNotIn(LESSON, str(self.worker.packet()))
+        self.gap()
+        # The old receipt stored only the owner message, never the answer
+        # body or its ID. Reading a legacy lesson must use the same check.
+        self.assertEqual(self.f.a.reflections("Explorer")[0]["events"], [original])
+        self.turn(FOLLOWUP)
+        packet = str(self.worker.packet())
+        self.assertNotIn("12 fields", packet)
+        self.assertNotIn(LESSON, packet)
+        history = self.f.a.history("fields", person="owner", transport=self.worker.p.exchange)["studio"]["items"]
+        self.assertIn(correction, [row["id"] for row in history])
+        self.assertNotIn("12 fields", str(history))
+        self.assertEqual(len(self.f.runs()), 6)
+        self.assertEqual(len(self.worker.c.requests("deliver")), 6)
+        self.assertNotIn(LESSON, str(self.worker.p.sent))
+
+    def test_quoted_reply_to_original_claim(self):
+        self.check_corrected("Explorer token metadata covers 12 fields.")
+
+    def test_lost_receipt_before_correction_to_answered_question(self):
+        self.check_corrected(QUESTION, lost=True)
+
+    def test_question_quoting_the_answer_is_not_a_correction(self):
+        _, answer = self.turn(QUESTION, ANSWER, topic="Explorer", lesson=LESSON)
+        self.turn("Are you sure that is correct?", target=answer)
+        self.gap()
+        self.turn(FOLLOWUP)
+        self.assertIn(LESSON, str(self.worker.packet()))
+
+    def test_same_answer_on_a_different_subject_survives(self):
+        other = "Wallet uses 12 fields."
+        self.turn("How many fields does Wallet use?", ANSWER, topic="Wallet", lesson=other)
+        self.gap()
+        _, answer = self.turn(QUESTION, ANSWER, topic="Explorer", lesson=LESSON)
+        self.turn(CORRECTION, target=answer)
+        self.gap()
+        self.turn("Which Wallet field count did we settle on?")
+        self.assertIn(other, str(self.worker.packet()))
+        self.assertNotIn(LESSON, str(self.worker.packet()))
+
+    def test_isolated_reply_can_be_corrected_without_reopening_the_reply(self):
+        self.turn("Please check the original Explorer design.", topic="Explorer",
+                  lesson="Check the Explorer design before release.")
+        _, answer = self.turn(QUESTION, ANSWER, topic="Explorer", lesson=LESSON)
+        with self.worker.p.db() as db:
+            self.assertTrue(db.execute("SELECT 1 FROM org_private_exchanges WHERE event=?", (answer,)).fetchone())
+        self.turn(CORRECTION, target=answer)
+        self.gap()
+        self.turn(FOLLOWUP)
+        packet = str(self.worker.packet())
+        self.assertNotIn(LESSON, packet)
+        self.assertIn("Check the Explorer design", packet)
+
+    def private_correction(self, lookup, text=CORRECTION):
+        self.turn("Check the original Explorer design.", topic="Explorer", lesson="Check design first.")
+        _, answer = self.turn(QUESTION, ANSWER, topic="Explorer", lesson=LESSON)
+        change = self.f.owner(body=text, reply_to=answer)["event_id"]
+        self.model.side_effect = [mail.offer("Explorer" if lookup == "history" else "", action=lookup),
+                                  context.decision("answer", "Understood.")]
+        self.worker.wake("ready")
+        self.worker.wake()
+        self.model.side_effect = None
+        self.gap()
+        self.turn(FOLLOWUP)
+        history = self.f.a.history("", person="owner", transport=self.worker.p.exchange)["studio"]["items"]
+        self.assertTrue({answer, change}.isdisjoint(row["id"] for row in history))
+        self.assertIn("Check design first.", str(self.worker.packet()))
+        return str(self.worker.packet())
+
+    def test_correction_to_isolated_answer_followed_by_history_read(self):
+        self.assertNotIn(LESSON, self.private_correction("history"))
+
+    def test_correction_to_isolated_answer_followed_by_worklog_read(self):
+        self.assertNotIn(LESSON, self.private_correction("worklog"))
+
+    def test_private_followup_question_does_not_retire_a_lesson(self):
+        self.assertIn(LESSON, self.private_correction("worklog", "Which build was this?"))
+
+    def overlap(self, *, before_delivery):
+        _, answer = self.turn(QUESTION, ANSWER, topic="Explorer", lesson=LESSON)
+        self.gap()
+        self.worker.ask(FOLLOWUP)
+
+        def change():
+            self.f.owner(body=CORRECTION, reply_to=answer)
+
+        def dispatch(packet):
+            if before_delivery and packet["action"] == "deliver":
+                change()
+            return self.worker.p.exchange(packet)
+
+        def model(*args, **kwargs):
+            if not before_delivery:
+                change()
+            return mail.offer("The old estimate stands.", topic="Explorer", lesson="Never committed.")
+
+        self.model.side_effect = model
+        self.worker.wake("check slot" if before_delivery else "held", dispatch)
+        self.assertNotIn("The old estimate stands.", str(self.f.history()))
+        self.assertNotIn("Never committed.", str(self.f.a.reflections()))
+        self.assertEqual(len(self.f.runs()), 5)
+
+    def test_correction_during_generation(self):
+        self.overlap(before_delivery=False)
+
+    def test_correction_between_last_check_and_signed_delivery(self):
+        self.overlap(before_delivery=True)
+
+
+class Voice(TestCase):
+    def test_corrected_answer_disqualifies_its_legacy_private_lesson_on_call_open(self):
+        fixture = live.Recall()
+        self.addCleanup(fixture.doCleanups)
+        fixture.setUp()
+        question = fixture.teach()
+        with fixture.f.db() as db:
+            answer = db.execute("SELECT report FROM org_chat_answers WHERE message=?", (question,)).fetchone()[0]
+        fixture.ask("Use Cherry for the compiler instead.", reply_to=answer)
+        fixture.ask("Please discuss compiler testing.")
+        instructions = fixture.start()
+        self.assertEqual(fixture.requests(), [dict(type="recall", ids=[question])])
+        self.assertNotIn(live.LESSON, instructions)
+        self.assertIn(fixture.call.secret, instructions)
+
+    def test_prior_answer_correction_between_delivery_and_spoken_receipt(self):
+        fixture = voice.Reminder()
+        self.addCleanup(fixture.doCleanups)
+        fixture.setUp()
+        with fixture.f.db() as db:
+            answer = db.execute("SELECT report FROM org_chat_answers WHERE message=?",
+                                (fixture.source,)).fetchone()[0]
+        fixture.start()
+        fixture.work()
+        fixture.r.ask("Use Cherry for the compiler instead.", reply_to=answer)
+        events = fixture.poll()
+        self.assertIn("Cherry", str(events))
+        self.assertNotIn(voice.ANSWER, str(events))

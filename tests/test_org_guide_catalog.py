@@ -184,6 +184,13 @@ class References(TestCase):
             self.assertTrue(cards)
             self.assertNotIn("Studio field guide", {c["version"] for c in cards})
 
+    def test_private_call_handoff_guidance_is_discoverable_without_sharing(self):
+        cards = self.read("@guides:voice", limit=6, shared=False)
+        card, = [item for item in cards if "One identity across voice" in item["title"]]
+        self.assertIn("private context", card["summary"])
+        self.assertIn("shared meetings", card["summary"])
+        self.assertIn("source pointer", card["example"])
+
     def test_studio_only_and_public_links_survive_a_knowledge_hold(self):
         f = self.f
         with f.db() as db:

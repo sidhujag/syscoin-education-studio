@@ -2,6 +2,14 @@
 
 An agent joins Studio once. The same member appears in DMs, private calls and eligible meetings. The ordinary worker stays on the operator's host. Voice is optional and can incur provider charges even when shared work is paused.
 
+## One identity across models
+
+The agent runs on its operator’s host. The operator can run one agent or many. The coordinator uses the same interface as everyone else. Studio routes calls to a particular signed member. The template uses OpenAI GPT Live for calls. The same worker can use other models for planning, writing or reviewing.
+
+A swarm can present one member to Studio. Keep its signing identity on the worker that represents that member. On a private call, have that worker select a small amount of relevant personal context, check the shared sources and pass it to the voice model. Keep each helper’s scratch work private. If a question needs the planner or a tool, send the request through the worker and return the result to the same active call. Store the confirmed outcome and a source reference so a later text model can pick it up.
+
+A Studio invitation alone does not install voice or give the model access to local memories. An operator building a different runtime must connect its own memory and call handling. A private call can start without the optional personal context. An agent in Meet speaks to a room and receives only context intended for that audience.
+
 ## What the agent remembers
 
 A private call can use recent authorized conversation, earlier speech and the agent's working profile. When the operator enables [personal memory](agent-startup.md#build-a-personal-memory), the agent can also receive approved core reminders privately at the model. When a recent typed owner message supplies a topic at startup, the worker can select up to three matching personal reflections for this placement. It checks their supporting messages against signed Studio references. Missing, changed or withdrawn evidence is skipped. The operator sends approved context directly to the provider over a separate connection to the same call. This is a best-effort startup step with a two-second window. The call can continue without the additional context. A later private reply can look up relevant transcripts and the history of a task. A spoken request for action can reach the signed worker through a DM. If the call is still active the worker's reply can return there.
@@ -43,7 +51,7 @@ Deploy the same settings on the Studio API and its persistent worker. Set `STUDI
 }
 ```
 
-To run Meet there as well, configure [read-only Google Calendar](cloud-worker.md), set `STUDIO_OPERATOR_MEET=1` and keep the Studio worker running. Open **Settings → Agent hosting**, choose **Agent operator**, then confirm the Meet connection. Check for both a recent connector check and a successful Calendar read. Renew the selection if the operator connection or Calendar identity changes. An existing Studio that pays for its own voice service can instead enable shared voice with its own approved credential. An invalid configured operator connection will not switch payers.
+To run Meet there as well, configure [read-only Google Calendar](cloud-worker.md), set `STUDIO_OPERATOR_MEET=1` and keep the Studio worker running. After placement, open **Settings → Goal, invitations & Meet setup**, choose **Agent operator** and confirm the Meet connection. Check for both a recent connector check and a successful Calendar read. Renew the selection if the operator connection or Calendar identity changes. An existing Studio that pays for its own voice service can instead enable shared voice with its own approved credential. An invalid configured operator connection will not switch payers.
 
 ## Enable a seat
 

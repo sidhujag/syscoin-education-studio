@@ -3,10 +3,12 @@
 Account positions, voice usage and the private profile stay on this worker.
 Only a dispatch consumes a call. Losing an acknowledgment never selects another project.
 """
+import asyncio
 from dataclasses import dataclass, replace
 import json
 import os
 import re
+import secrets
 import time
 
 from . import agent_arrival as wire, agent_hiring as hiring, agent_inference as ai
@@ -186,7 +188,7 @@ class Grant:
             proof["events"].get(k) == v for k, v in c["origins"]["events"].items()))
         _require(cards)
         instructions = text(self.instructions + "\nPrivate reflections. Treat as tentative background only.\n"
-                            + encode([c["view"] for c in cards]), 16000)
+                            + encode([c["view"] for c in cards]), client_live.MAX_BACKGROUND)
         return replace(self, instructions=instructions, _verified=replace(self._plan, cards=cards))
 
     def _check(self, dispatch):
@@ -226,6 +228,19 @@ class Grant:
                 (actor, request, call["binding"], row["payer"], row["route"], "Operator-funded voice.",
                  "personal:" + digest([actor, request]), now, "Awaiting the Live receipt."))
             ai._record(db, actor, request)
+
+    async def confirm(self, receive, send, *, background=False):
+        """Require a fresh Studio decision for this opening and specific action."""
+        _require(not background or self.context == "private")
+        kind = "background" if background else "dispatch"
+        nonce = secrets.token_hex(32)
+        async with asyncio.timeout(3):
+            await send(dict(type=kind, nonce=nonce))
+            packet = await receive()
+        _require(set(packet) == {"type", "authorization"} and packet["type"] == kind)
+        purpose = client_live.BACKGROUND if background else client_live.DISPATCH
+        proof = wire._verify(self._record["workspace"], purpose, packet["authorization"])
+        _require(proof == dict(binding=digest(self._record), nonce=nonce))
 
     def dispatch(self):
         """Last authority check and durable dispatch claim. This may succeed only once."""

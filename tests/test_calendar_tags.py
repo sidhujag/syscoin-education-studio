@@ -257,6 +257,20 @@ class CalendarTags(TestCase):
         self.publish([item])
         self.assertFalse(self.messages(actor)["calendar"]["invitations"])
 
+    def test_conflicting_occurrence_never_admits_either_recipient(self):
+        tag=self.ready()
+        agent,actor=verified.CalendarGuests.applicant(self)
+        self.consent(agent=agent)
+        item=event(tag,attendees=[dict(email=verified.GUEST,responseStatus="accepted")])
+        cancelled=dict(id=item["id"],status="cancelled")
+        for rows in ([item,cancelled],[cancelled,item],[item,item]):
+            self.assertFalse(self.poll(*rows))
+            self.assertFalse(self.watch(*rows))
+            self.publish(rows)
+            for member in (ACTOR,actor):
+                self.assertFalse(self.messages(member)["calendar"]["invitations"])
+        self.assertEqual(set(self.poll(item,dict(cancelled,id="unrelated"))),{ACTOR,actor})
+
     def test_cancellation_reaches_owner_without_starting_a_turn(self):
         tag=self.ready()
         item=event(tag)

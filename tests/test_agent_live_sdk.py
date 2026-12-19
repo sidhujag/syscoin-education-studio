@@ -38,6 +38,11 @@ class Grant:
         self.receipts = []
         self.pauses = []
 
+    async def confirm(self, receive, send, *, background=False):
+        # The real signed exchange is exercised by test_live_connection.
+        if not self.active:
+            raise ValueError()
+
     def dispatch(self):
         if not self.active or self.charges:
             raise ValueError()
@@ -158,11 +163,20 @@ class Live(TestCase):
             return dict(type="session.start",session=config)
         return dict(type="private",session=config,sdp=AUDIO+VIDEO+DATA)
 
-    def exercise(self,first,*,emit=None):
+    def exercise(self,first,*,emit=None,worker=None):
         self.inbox.put_nowait(first)
+        async def forward(data):
+            if worker and data["type"]=="dispatch":
+                from studio import agent_arrival, agent_store, client_live, org_arrivals
+                with worker.f.db() as db:
+                    proof = agent_arrival._signed(org_arrivals._signer(db),client_live.DISPATCH,
+                        dict(binding=agent_store.digest(self.grant._record),nonce=data["nonce"]))
+                self.inbox.put_nowait(dict(type="dispatch",authorization=proof))
+            else:
+                await (emit or self.studio)(data)
         async def check():
             async with asyncio.timeout(5):
-                await sdk.run(self.grant,self.inbox.get,emit or self.studio)
+                await sdk.run(self.grant,self.inbox.get,forward)
         asyncio.run(check())
         self.assertNotIn(KEY,str(self.out))
         self.assertNotIn(NOTE,str(self.out))
@@ -543,7 +557,7 @@ class Live(TestCase):
                      response=dict(id="usage_1",usage=dict(input_tokens=25,output_tokens=14))))
                 for receipt in (record,record,event("session.usage.updated",usage=dict(seconds=5)),self.terminal):
                     self.ws.put_nowait(receipt)
-        self.exercise(start,emit=emit)
+        self.exercise(start,emit=emit,worker=worker)
         call, = worker.rows(agent=child)
         usage, = worker.rows("agent_live_responses",child)
         charge, = worker.rows("agent_model_runs",child)
@@ -585,7 +599,7 @@ class Live(TestCase):
         self.grant = worker.reserve(content=agent_store.digest(start))
         self.fail = True
         for _ in range(2):
-            self.exercise(start)
+            self.exercise(start,worker=worker)
             call, = worker.rows()
             run, = worker.rows("agent_model_runs")
             self.assertEqual(call["state"],"unknown")

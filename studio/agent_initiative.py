@@ -572,6 +572,14 @@ def _with_services(client, cfg, prompt):
     return encode(dict(packet,services=offered)) if offered else prompt
 
 
+def _copies_note(page, title, content):
+    # Compare each complete note, even with a label or additional public text.
+    # The same encoding covers nested service arguments and quoted strings.
+    packet = encode([title,content])
+    return any(encode(note)[1:-1] in packet for key in ("onboarding_context","personal_reminder")
+               if (note:=page.get(key,"").strip()))
+
+
 def _request(proposal, page):
     from .client_provider import _unique
     entry, = (e for e in page["services"] if proposal["action"]=="use_"+e["key"])
@@ -580,10 +588,8 @@ def _request(proposal, page):
     if len(purpose)>240 or not isinstance(args,dict):
         raise ValueError("Supply a short public purpose and one object of arguments.")
     agent_store._check(args)
-    packet = encode([purpose,args])
-    for key in ("onboarding_context","personal_reminder"):
-        if page.get(key) and encode(page[key].strip())[1:-1] in packet:
-            raise ValueError("Keep personal reminders and welcome notes out of requests.")
+    if _copies_note(page,purpose,args):
+        raise ValueError("Keep personal reminders and welcome notes out of requests.")
     return entry,purpose,args
 
 
@@ -610,8 +616,9 @@ def _item(proposal, prompt, stamps):
     if action=="skip":
         return None
     page = json.loads(prompt)
-    # Never turn a copied welcome note or reminder into a board message.
-    for key in ("onboarding_context","personal_reminder","service_result","reference_guides"):
+    if _copies_note(page,proposal["title"],proposal["text"]):
+        return None
+    for key in ("service_result","reference_guides"):
         if page.get(key) and page[key].strip() in (proposal["title"].strip(),proposal["text"].strip()):
             return None
     if action not in ("new_need","idea","lesson") and not action.startswith(("contribute_","recipe_","reply_")):

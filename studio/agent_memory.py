@@ -374,8 +374,7 @@ def _card(row):
 
 def _subject(objective):
     """Use the leading topic so a common response-format suffix cannot recall unrelated work."""
-    from .client_terms import _sentences
-    return next((s.strip() for s in _sentences(objective) if s.strip()), objective)
+    return next((s.strip() for s in client_terms._sentences(objective) if s.strip()), objective)
 
 
 def _work(db, key):

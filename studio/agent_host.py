@@ -88,9 +88,18 @@ class _Job:
     def _eligible(self, **params):
         return self._invite("eligible", mode=self.cfg.mode, **params)["current"] is True and self._held()
 
-    def _one(self, index, operation, person):
+    def _one(self, completed, operation, person):
+        index = len(completed)
         if not self._eligible(index=index):
             raise ValueError
+
+        def checkpoint(db):
+            # A new worker can apply and even leave before the next host sweep.
+            # Make its invitation receipt durable as soon as it can run.
+            if not db.execute("UPDATE operator_jobs SET progress=? WHERE key=? AND lease=?",
+                              (encode([*completed, result]), self.key, self.lease)).rowcount:
+                raise ValueError
+
         if self.cfg.mode == "email":
             email = hiring.provision(self.agent, self.cfg, operation, person,
                                      current=lambda: self._eligible(index=index))
@@ -105,8 +114,10 @@ class _Job:
                 return self._invite("fulfill", index=index, identity=child.identity,
                                     public_key=wire.public_key(child, create=False))
             if self.cfg.self_start:
-                state = hiring._stage_private(self.agent,self.cfg,operation,child,issue,self._current)
-                return dict(name=person["name"],state=state)
+                result = dict(name=person["name"], state="invited")
+                hiring._stage_private(self.agent, self.cfg, operation, child, issue, self._current,
+                                      checkpoint=checkpoint)
+                return result
             reply = issue()
             if reply["state"] == "invited":
                 code = reply["invitation"]
@@ -123,7 +134,7 @@ class _Job:
             result = dict(name=person["name"], application=receipt["id"])
         if not self._held():
             raise ValueError
-        hiring.activate(self.agent, self.cfg, operation)
+        hiring._activate(self.agent, self.cfg, operation, self_start=False, checkpoint=checkpoint)
         return result
 
     def _execute(self, completed):
@@ -139,7 +150,10 @@ class _Job:
             return None
         if len(completed) == len(people):
             return dict(people=completed)
-        if not self._eligible():
+        # Progress records issued invitations. Only unfinished positions need a
+        # live invitation now, even if an earlier applicant has since left.
+        progress = dict(completed=len(completed)) if completed else {}
+        if not self._eligible(**progress):
             return None
         if self.cfg.self_start:
             try:
@@ -155,12 +169,7 @@ class _Job:
         except hiring.Capacity:
             return None
         for op, person in work:
-            completed.append(self._one(len(completed), op, person))
-            # A large cohort can span multiple short-lived host offers.
-            with self.agent.store(write=True) as db:
-                if not db.execute("UPDATE operator_jobs SET progress=? WHERE key=? AND lease=?",
-                                  (encode(completed), self.key, self.lease)).rowcount:
-                    raise ValueError
+            completed.append(self._one(completed, op, person))
         return dict(people=completed)
 
     def run(self):

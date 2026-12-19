@@ -278,17 +278,18 @@ def menu(agent, *, public=False):
 
 def use(agent, entry, purpose, arguments, operation, *, current):
     """One authenticated owner action, including the exact receipt on retry."""
+    from .agent_session_tools import separate_receipts
     agent_store.identifier(operation)
     agent_store.text(purpose,240)
     if not isinstance(arguments,dict):
         return dict(state="held")
     with agent.store(write=True) as db:
         scope = agent_memory.owner(db)
-        if not scope or not current(db):
+        if not scope or not current(db) or not separate_receipts(db):
             return dict(state="held")
         checksum = digest([scope,entry,purpose,arguments])
-        if db.execute("SELECT 1 FROM sqlite_master WHERE name='agent_session_actions'").fetchone():
-            old = db.execute("SELECT checksum,summary FROM agent_session_actions WHERE operation=?",
+        if db.execute("SELECT 1 FROM sqlite_master WHERE name='agent_session_commands'").fetchone():
+            old = db.execute("SELECT checksum,summary FROM agent_session_commands WHERE operation=?",
                              (operation,)).fetchone()
             if old:
                 return dict(state="succeeded",summary=old["summary"]) if old["checksum"]==checksum else dict(state="held")
@@ -318,7 +319,7 @@ def use(agent, entry, purpose, arguments, operation, *, current):
                     ORDER BY rowid DESC LIMIT 1""", (job["request"],scope)).fetchone()
                 if latest:
                     summary += " Your latest update's delivery status is " + latest["state"] + "."
-        db.execute("""CREATE TABLE IF NOT EXISTS agent_session_actions(
+        db.execute("""CREATE TABLE IF NOT EXISTS agent_session_commands(
             operation TEXT PRIMARY KEY, checksum TEXT NOT NULL, summary TEXT NOT NULL)""")
-        db.execute("INSERT INTO agent_session_actions VALUES(?,?,?)",(operation,checksum,summary))
+        db.execute("INSERT INTO agent_session_commands VALUES(?,?,?)",(operation,checksum,summary))
         return dict(state="succeeded",summary=summary)

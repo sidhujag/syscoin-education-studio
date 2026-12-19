@@ -126,8 +126,10 @@ def _modify(db, ctl, data, provider, now, *, hosted_model=None, cloud_engineerin
         from . import org_arrival_mail, org_delivery
         independent = recipient in org_arrival_mail.external(db)
         if independent:
-            if direct or "analyze" in data:
-                raise Conflict("This member's worker handles replies and cannot analyze original files.")
+            if direct:
+                raise Conflict("Send a normal message. This member’s own worker checks it when shared work is open.")
+            if "analyze" in data:
+                raise Conflict("This member’s worker can see supported previews only. Remove the original file request.")
             if "media" in data:
                 from . import org_arrival_media
                 if ("meet_reference" in data or not validate_previews

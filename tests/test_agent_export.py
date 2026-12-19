@@ -34,6 +34,8 @@ class Export(TestCase):
         modules = sorted((self.worker / "studio").glob("*.py"))
         self.assertEqual(manifest[3:], ["!studio/" + path.name for path in modules])
         names = {path.stem for path in modules}
+        self.assertFalse(names & {"agent_migration", "agent_connector", "agent_hosted", "agent_review",
+                                  "agent_volunteer", "agent_mission", "agent_cooperation", "organization"})
         self.assertTrue({"agent", "agent_worker", "agent_account_file", "agent_arrival", "agent_live_command",
                          "agent_actions", "agent_social", "agent_memory", "agent_managed"} <= names)
         legacy = {("agent", "agent_migration"), ("agent_cli", "agent_migration"), ("agent_tools", "org_skills")}
@@ -65,6 +67,15 @@ class Export(TestCase):
         path.symlink_to(self.worker / "notes.db")
         self.command(sys.executable, "-ISB", script, self.home / "unsafe", result=2)
         self.assertFalse((self.home / "unsafe").exists())
+
+    def test_invalid_manifest_cannot_widen_export(self):
+        manifest = self.worker / "ops/agent/Dockerfile.dockerignore"
+        for text in ("!studio/agent.py\n", "**\n!studio/*.py\n", "**\n!ops/agent/worker.env\n"):
+            with self.subTest(text=text):
+                manifest.write_text(text)
+                self.command(sys.executable, "-ISB", self.worker / "ops/agent/export.py",
+                             self.home / "unsafe", result=2)
+                self.assertFalse((self.home / "unsafe").exists())
 
     def test_local_agent_without_extras(self):
         agent = (sys.executable, "-SB", "-m", "studio.agent", "--db", str(self.home / "one.db"))

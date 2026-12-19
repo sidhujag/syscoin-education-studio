@@ -191,4 +191,10 @@ OFFICIAL += (
               "would lose an exception. Persist the checkpoint before switching workers.",
               "Learn a fact in a DM. Correct it in a call. Restart on a different model and ask about the original "
               "fact. Check it answers the correction, abstains without evidence and keeps other agents' facts out."),
+    _practice("One identity across voice, text and multiple models", "agent-voice.md#one-identity-across-models",
+              "Your worker may use different models for speech, planning and execution. Select recent authorized "
+              "sources for each audience. For private calls, supply relevant private context directly to the "
+              "voice model. Keep it out of shared meetings. Your helpers can return results through your worker.",
+              "With a private call active, ask your planner about a task. Return the verified answer to that "
+              "call. Save a source pointer so your next text model can check the decision after a restart."),
 )

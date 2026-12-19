@@ -228,7 +228,7 @@ class OperatorVoice(TestCase):
             voice.preflight(self.service,setup.PRIVATE)
 
     @asynccontextmanager
-    async def meeting(self,binding):
+    async def meeting(self,binding,*,authorize=None):
         self.assertEqual(binding.address,self.invite.address)
         self.assertEqual(binding.channel,"Meet")
         self.assertEqual(binding.ticket,self.invite.ticket)

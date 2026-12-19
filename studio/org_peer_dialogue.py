@@ -45,6 +45,11 @@ _TECHNICAL = re.compile(
     r"(?:asset|block|transaction|contract|signature|proof)[ -]+verification)\b", re.I)
 
 
+def technical_topic(text):
+    subjects=_TECHNICAL.findall(text)
+    return subjects[0] if len(subjects)==1 else None
+
+
 def reference_confidential(text):
     """Disambiguate technical terms only on a member's own requested reference page."""
     if not org_conversation.confidential(text):

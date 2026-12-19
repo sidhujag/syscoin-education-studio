@@ -164,7 +164,7 @@ def _pool(db,actor,sector):
     return refs
 
 
-def _read(db,actor,now,refs,before,own_notes,direct):
+def _read(db,actor,now,refs,before,own_notes,direct,*,participant_since=None):
     # Start from exact keys. Do not enumerate either the member's history or group rooms.
     result={}
     integrated=org_coordination.integrated(db)
@@ -173,7 +173,13 @@ def _read(db,actor,now,refs,before,own_notes,direct):
         if not ids:
             continue
         if family=="dm":
+            safe=_safe
             extra=org_chat.replay_filter(db)
+            if participant_since is not None:
+                from .org_agent_history import source_filter
+                from .org_peer_dialogue import reference_safe
+                extra+=source_filter(db)
+                safe=reference_safe
             if integrated:
                 extra+=""" AND NOT EXISTS (SELECT 1 FROM org_brief_links
                   WHERE family='event' AND ref=e.id)
@@ -188,7 +194,10 @@ def _read(db,actor,now,refs,before,own_notes,direct):
                 (store.compact(ids),"dm:"+actor,now,actor,actor,before,before))
             held=org_chat._held(db,now,ids)
             for r in rows:
-                if r["id"] in held or org_dialogue._channel(r,actor)!="owner DM" or not _safe(r["body"]):
+                if participant_since is not None and (r["created_at"]<participant_since
+                        or (r["title"] and not safe(r["title"]))):
+                    continue
+                if r["id"] in held or org_dialogue._channel(r,actor)!="owner DM" or not safe(r["body"]):
                     continue
                 pending=bool(r["attention"] and r["resolved_at"] is None
                              and next(org_decisions.owner_requests(db,now,r["id"]),None))
@@ -490,7 +499,8 @@ def _display(rows,links,parents,key,terms,*,full):
     return item
 
 
-def _resolve(db,actor,now,query,before,own_notes,direct,search,*,prior=None,questions=(),recall=None):
+def _resolve(db,actor,now,query,before,own_notes,direct,search,*,prior=None,questions=(),recall=None,
+             participant_since=None):
     who=_member(db,actor)
     if not who:
         return [],Stamp(actor)
@@ -507,7 +517,9 @@ def _resolve(db,actor,now,query,before,own_notes,direct,search,*,prior=None,ques
         elif query=="@dialogue":
             query=""
     refs=_pool(db,actor,who[0])
-    index=org_dialogue_index.Index(db,actor)
+    index=org_dialogue_index.Index(db,actor,participant=participant_since is not None)
+    def read(keys):
+        return _read(db,actor,now,keys,before,own_notes,direct,participant_since=participant_since)
     terms=_topic(query)
     # "Is this still current?" can rely entirely on the quoted source.
     # Resolve each reply from the stored owner question, never from a guess
@@ -529,7 +541,7 @@ def _resolve(db,actor,now,query,before,own_notes,direct,search,*,prior=None,ques
         refs.update(index.topics(terms))
     if prior:
         refs.update(k for k,_ in prior.visible)
-    rows=_read(db,actor,now,refs,before,own_notes,direct)
+    rows=read(refs)
     if direct and not exact and before is None:
         # On redial a recent owner question may still depend on the quoted
         # value. Follow only visible messages from the private tail. A
@@ -544,7 +556,7 @@ def _resolve(db,actor,now,query,before,own_notes,direct,search,*,prior=None,ques
             quoted.append(("dm",row.parent))
         if extra:=set(quoted)-refs:
             refs.update(extra)
-            rows.update(_read(db,actor,now,extra,before,own_notes,direct))
+            rows.update(read(extra))
     frontier=rows
     # A direct reply may amend a prior amendment. Stop at a fixed point,
     # never on an intermediate value. Each reference is loaded at most once.
@@ -553,7 +565,7 @@ def _resolve(db,actor,now,query,before,own_notes,direct,search,*,prior=None,ques
         if not extra:
             break
         refs.update(extra)
-        frontier=_read(db,actor,now,extra,before,own_notes,direct)
+        frontier=read(extra)
         rows.update(frontier)
     links=_relations(rows)
     parents={child:parent for parent,child in links.items()}
@@ -617,6 +629,13 @@ def _resolve(db,actor,now,query,before,own_notes,direct,search,*,prior=None,ques
     for key in keys:
         full=exact or (search and query and len(rows[key].text.encode())<=1200)
         item=_display(rows,links,parents,key,terms|wanted,full=full)
+        if participant_since is not None and "replaces" in item and "topic" not in item:
+            # A quoted instruction may have no "X is Y" heading. Carry only
+            # its unambiguous technical subject, never the superseded value.
+            from .org_peer_dialogue import technical_topic
+            origin=_origin(rows,parents,key)
+            if origin[0]=="dm" and (topic:=technical_topic(rows[origin].text)):
+                item["topic"]=topic
         if not exact and len(store.compact([*out,item]).encode())>_BUDGET:
             if not full:
                 continue
@@ -650,6 +669,11 @@ def context(db,actor,now,query="",*,before=None,own_notes=None,direct=False,ques
 def lookup(db,actor,now,query,*,before=None,own_notes=None,direct=False):
     """Resolve an exact @dialogue:dm:7 or @dialogue:voice:3, or search by topic."""
     return _resolve(db,actor,now,query,before,own_notes,direct,True)
+
+
+def participant_dm(db,actor,now,event,placed):
+    """Resolve corrections for one exact owner message on a signed history page."""
+    return _resolve(db,actor,now,f"@dialogue:dm:{event}",None,None,True,True,participant_since=placed)
 
 
 def current(db,stamp,now):

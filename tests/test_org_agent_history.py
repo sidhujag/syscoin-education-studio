@@ -110,6 +110,61 @@ class History(TestCase):
         self.assertEqual(self.ids(group=str(room), person=self.ada), [])
         self.assertEqual(self.ids(group=str(room), direct_only=True), [])
 
+    def test_buried_technical_amendment_rechecked_on_read_only_upgrade_and_first_write(self):
+        from studio import org_continuity, org_dialogue_index as index
+        old = self.dm("Token metadata covers 12 fields.")
+        original = self.f.request(self.f.bob, old)
+        self.f.call(self.f.bob, "deliver", dict(original, body="I will check the 12 fields."))
+        for i in range(14):
+            self.dm(f"Is the opening slide {i} ready?")
+        latest = self.dm("Correction, token metadata covers 14 fields.", reply_to=old)
+        for i in range(14):
+            self.dm(f"Is the demo {i} ready?")
+        def verify():
+            self.assertEqual(self.ids("token metadata",person="owner"),[latest])
+            self.assertEqual(self.ids("12 fields",before=latest),[])
+            self.assertEqual(self.ids("12 fields",direction="sent"),[])
+            with self.p.db() as db:
+                visible,_ = org_continuity.lookup(db,self.bob,self.p.now,f"@dialogue:dm:{old}",direct=True)
+                self.assertEqual(visible,[])
+        verify()
+        with self.p.db() as db:
+            db.execute("DELETE FROM org_dialogue_terms WHERE tag IN (?,?)",
+                       (index._tag(self.bob,"participant:ready"),index._tag(self.bob,f"participant:r:{old}")))
+        verify()
+        self.dm("Remember the new slide schedule.")
+        with self.p.db() as db:
+            self.assertTrue(index._indexed(db,self.bob,participant=True))
+        verify()
+
+    def test_restatement_of_a_technical_field_after_the_owner_messages_leave_the_window(self):
+        for i in range(14):
+            self.dm(f"Was request {i} sent?")
+        old = self.dm("The token supply is 80 SYS.")
+        new = self.dm("The token supply is 92 SYS.")
+        for i in range(14):
+            self.dm(f"Is the build for test {i} available?")
+        self.assertEqual(self.ids("token supply"),[new])
+        self.assertEqual(self.ids("supply",before=new),[])
+        self.assertNotIn(old,self.ids("80 SYS"))
+
+    def test_never_inherit_a_technical_subject_from_a_private_or_other_member_message(self):
+        old = self.dm("My private token metadata is 117.")
+        self.dm("Use 118 instead.",reply_to=old)
+        self.assertFalse(self.ids("token metadata"))
+        self.assertFalse(self.ids("117"))
+        self.assertNotIn("topic",self.page()["items"][0])
+        self.assertFalse(self.ids(actor=self.ada))
+
+    def test_quoted_account_question_cannot_contribute_a_topic_to_a_technical_update(self):
+        old = self.dm("Use token metadata revision 117.")
+        with self.p.db() as db:
+            account = store.event(db, self.p.now, self.bob, "personal_account", "Directory", "Saved.")
+            org_chat.answer(db, self.bob, account, [dict(id=old,body="Use token metadata revision 117.")])
+        self.dm("Use revision 118 instead.",reply_to=old)
+        self.assertEqual(self.ids("token metadata"),[])
+        self.assertNotIn("topic",self.page()["items"][0])
+
     def test_last_five_sent_to_a_person_and_last_ten_sent_on_a_topic(self):
         room = self.room()
         sent, group = [], []

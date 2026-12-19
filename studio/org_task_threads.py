@@ -27,7 +27,7 @@ def _tables(db):
     return {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table' AND name LIKE 'org_%'")}
 
 
-def _messages(db, now, actor, ids, *, writing=False, history=False):
+def _messages(db, now, actor, ids, *, writing=False, history=None):
     """Resolve exact current messages. Oversight allows reading only, never a new audience."""
     if not ids:
         return {}
@@ -85,7 +85,8 @@ def _messages(db, now, actor, ids, *, writing=False, history=False):
                 if peer!=person or kind not in ("message","decision"):
                     continue
                 if not owner:
-                    _,stamp = org_continuity.lookup(db,person,now,f"@dialogue:dm:{event}",direct=True)
+                    _,stamp = (history(event) if history else
+                               org_continuity.lookup(db,person,now,f"@dialogue:dm:{event}",direct=True))
                     if event in stamp.replaced_events:
                         continue
             elif sender!=person or peer not in (None,"owner"):

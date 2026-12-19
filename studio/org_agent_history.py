@@ -1,4 +1,5 @@
 """Private, read-only Studio history for the authenticated independent member."""
+from functools import lru_cache
 from itertools import islice
 
 from . import org_chat, org_chat_cleanup, org_continuity, org_dialogue, org_group_sources
@@ -47,15 +48,22 @@ def _matches(terms, *fields):
     return all(term in text for term in terms)
 
 
+def source_filter(db):
+    """Apply the same exclusions when following a quoted owner instruction."""
+    extra = """ AND NOT EXISTS (SELECT 1 FROM org_chat_answers a JOIN org_events r ON r.id=a.report
+                  WHERE a.message=e.id AND r.kind IN ('personal_account','private_note'))"""
+    if org_peer_access.installed(db, "org_portable_relay"):
+        extra += " AND e.id NOT IN (SELECT event FROM org_portable_relay)"
+    return extra
+
+
 def _candidates(db, params):
     # Narrow the search before resolving exact messages. Never search the
     # coordinator's oversight index or use a model-supplied conversation key.
     scope = "l.thread=:thread" if params["thread"] else """(l.thread=:direct OR
         (l.thread LIKE 'pair:%' AND :actor IN (e.member_id,e.peer_id)) OR
         l.thread IN (SELECT 'group:'||group_id FROM org_chat_members WHERE member_id=:actor))"""
-    if org_peer_access.installed(db, "org_portable_relay"):
-        scope += " AND e.id NOT IN (SELECT event FROM org_portable_relay)"
-    scope += org_chat.replay_filter(db)
+    scope += org_chat.replay_filter(db) + source_filter(db)
     return db.execute(f"""SELECT e.id,e.member_id,e.peer_id,e.kind,e.reply_to,l.thread,
                 CASE WHEN :search AND l.thread=:direct AND (e.member_id=:actor OR
                      (e.member_id='owner' AND e.peer_id=:actor AND e.reply_to IS NULL)) THEN e.body END AS hint,
@@ -67,13 +75,17 @@ def _candidates(db, params):
           AND NOT l.inferred AND e.work_id IS NULL AND e.id NOT IN (SELECT id FROM org_simulated_events)
           AND (:direction='both' OR (:direction='sent')=(e.member_id=:actor))
           AND (:author='' OR e.member_id=:author)
-          AND NOT EXISTS (SELECT 1 FROM org_chat_answers a JOIN org_events r ON r.id=a.report
-                           WHERE a.message=e.id AND r.kind IN ('personal_account','private_note'))
         ORDER BY l.event_id DESC""", params)
 
 
 def _items(db, now, params, names, terms):
     actor = params["actor"]
+    # Corrections and inherited subjects must agree even on sent-only pages
+    # where an original owner message is visible only as an answer's source.
+    @lru_cache(maxsize=64)
+    def owner_dm(event):
+        return org_continuity.participant_dm(db, actor, now, event, params["placed"])
+
     rows = _candidates(db, params)
     if terms:
         # Skip expensive exact continuity lookups for obvious DM misses.
@@ -88,9 +100,9 @@ def _items(db, now, params, names, terms):
             origins.setdefault(report, set()).add(source)
             ids.add(source)
         # This is the read-only resolver used before linking a message.
-        # history=True requires participation even for Aster. It checks
+        # A history lookup requires participation even for Aster. It checks
         # current group stay, isolation, inference, evidence and corrections.
-        visible = org_task_threads._messages(db, now, actor, ids, history=True)
+        visible = org_task_threads._messages(db, now, actor, ids, history=owner_dm)
         for row in batch:
             key, sender = row["id"], row["member_id"]
             msg = visible.get(key)
@@ -110,7 +122,7 @@ def _items(db, now, params, names, terms):
                 item["subject"] = row["subject"]
             if thread == params["direct"] and sender == "owner" and row["reply_to"]:
                 # A short correction can inherit a topic, never the obsolete value.
-                display, stamp = org_continuity.lookup(db, actor, now, f"@dialogue:dm:{key}", direct=True)
+                display, stamp = owner_dm(key)
                 sources = {s["id"] for s in stamp.events if s["id"] != key}
                 topic = display[0].get("topic") if display else None
                 if (topic and sources and params["exclude"] not in sources and not stamp.notes and dialogue.reference_safe(topic)

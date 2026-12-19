@@ -149,3 +149,36 @@ class History(TestCase):
         self.assertEqual(c.wake(cold=True),"completed")
         self.assertIn("Syscoin token metadata",c.model.call_args.args[1])
         self.assertEqual(c.requests("deliver")[-1]["body"],answer)
+
+    def test_short_technical_correction_cancels_a_pending_answer_before_inference(self):
+        c = self.ctx
+        original = self.f.owner(body="Use token metadata revision 117.")["event_id"]
+        c.model.return_value = mail.decision("answer","I will check revision 117.")
+        self.assertEqual(c.wake(),"completed")
+        self.f.owner(body="Which revision are we using?")
+        c.model.return_value = mail.decision("history",fields(person="owner",direction="received",
+                                                               query="token metadata"))
+        self.assertEqual(c.wake(cold=True),"ready")
+        self.f.owner(body="Use revision 118 instead.",reply_to=original)
+        c.model.return_value = mail.decision("answer","We are using revision 117.")
+        self.assertEqual(c.wake(cold=True),"held")
+        self.assertEqual(c.model.call_count,2)
+        self.assertEqual(len(c.requests("deliver")),1)
+        current = c.actor.history("token metadata",person="owner",transport=self.p.exchange)["studio"]
+        self.assertEqual([r["text"] for r in current["items"]],["Use revision 118 instead."])
+        self.assertEqual(current["items"][0]["topic"],"token metadata")
+
+    def test_sent_only_lookup_loses_the_earlier_answer_when_the_owner_corrects_its_source(self):
+        c = self.ctx
+        original = self.f.owner(body="Asset verification covers 12 fields.")["event_id"]
+        c.model.return_value = mail.decision("answer","I checked 12 fields.")
+        self.assertEqual(c.wake(),"completed")
+        self.f.owner(body="What did you check?")
+        c.model.return_value = mail.decision("history",fields(person="owner",direction="sent"))
+        self.assertEqual(c.wake(cold=True),"ready")
+        self.f.owner(body="Correction, asset verification covers 14 fields.",reply_to=original)
+        self.assertEqual(c.wake(cold=True),"held")
+        self.assertEqual(c.model.call_count,2)
+        self.assertEqual(len(c.requests("deliver")),1)
+        page = c.actor.history(person="owner",direction="sent",transport=self.p.exchange)["studio"]
+        self.assertEqual(page["items"],[])

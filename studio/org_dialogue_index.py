@@ -30,19 +30,27 @@ def _heading(body):
 
 def _postings(actor, source, body, parent):
     from .org_continuity import _topic, _safe, _statement, _slot, _tentative, _CHANGE, conversation
+    prefix=""
     if not _safe(body):
-        return
+        # Technical DM subjects can be eligible on a signed participant read
+        # only. Keep their correction edges out of ordinary recall and voice.
+        from .org_peer_dialogue import reference_safe
+        if source<0 or not reference_safe(body):
+            return
+        prefix="participant:"
     statement=_statement(body)
     if "?" in statement or "¿" in statement:
         return
     # Reply links are not ranked search results. A single short correction
     # may be buried among many questions quoting the same parent.
     if parent:
-        yield _tag(actor,"r:"+str(parent)),source
+        yield _tag(actor,prefix+"r:"+str(parent)),source
     if heading:=_heading(body):
-        yield _tag(actor,heading),source
+        yield _tag(actor,prefix+heading),source
         if not _tentative(statement) and (_slot(statement) or _CHANGE.search(conversation._words(statement))):
-            yield _tag(actor,"v:"+heading),source
+            yield _tag(actor,prefix+"v:"+heading),source
+    if prefix:
+        return
     for term in _terms(_topic(body),16):
         yield _tag(actor,"t:"+term),source
 
@@ -64,9 +72,9 @@ def _older(db, actor):
             yield from _postings(actor,*row)
 
 
-def _indexed(db, actor):
+def _indexed(db, actor, participant=False):
     return db.execute("SELECT 1 FROM org_dialogue_terms WHERE tag=? AND source=0",
-                      (_tag(actor,"ready"),)).fetchone()
+                      (_tag(actor,"participant:ready" if participant else "ready"),)).fetchone()
 
 
 def prepare(db, actor):
@@ -74,10 +82,11 @@ def prepare(db, actor):
     db.execute("""CREATE TABLE IF NOT EXISTS org_dialogue_terms(
         tag BLOB NOT NULL, source INTEGER NOT NULL, PRIMARY KEY(tag,source)) WITHOUT ROWID""")
     insert="INSERT OR IGNORE INTO org_dialogue_terms VALUES(?,?)"
-    if _indexed(db,actor):
+    if _indexed(db,actor,participant=True):
         return False
     db.executemany(insert,_older(db,actor))
     db.execute(insert,(_tag(actor,"ready"),0))
+    db.execute(insert,(_tag(actor,"participant:ready"),0))
     return True
 
 
@@ -89,13 +98,14 @@ def observe(db, actor, family, ident, body, parent):
 
 
 class Index:
-    def __init__(self, db, actor):
+    def __init__(self, db, actor, *, participant=False):
         self.db=db
         self.actor=actor
+        self.participant=participant
         self.legacy=None
         self.checked=set()
         if not (db.execute("SELECT 1 FROM sqlite_master WHERE name='org_dialogue_terms'").fetchone()
-                and _indexed(db,actor)):
+                and _indexed(db,actor,participant)):
             # Voice can be the first action after upgrade, on a read-only
             # transaction. Do not write, retain text, or use a global cache.
             self.legacy=defaultdict(list)
@@ -148,6 +158,9 @@ class Index:
         headings={h for r in rows.values() if r.owner and (h:=_heading(r.text))}
         related={"r:"+str(i) for family,i in rows if family=="dm"}
         related.update("v:"+h for h in headings)
+        if self.participant:
+            related |= {"participant:"+k for k in related}
+            headings |= {"participant:"+k for k in headings}
         refs.update(self._read(related))
         refs.update(self._read(headings,4))
         return refs

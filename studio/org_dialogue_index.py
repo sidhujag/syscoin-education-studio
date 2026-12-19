@@ -28,6 +28,16 @@ def _heading(body):
         return "s:"+" ".join(sorted(subject))
 
 
+def _amendment_terms(statement):
+    """Match the continuity resolver's two-topic rule for unquoted amendments."""
+    from .org_continuity import _anchors, _tentative
+    if not _tentative(statement):
+        terms=_anchors(statement)
+        if len(terms)>=2:
+            return _terms(terms,16)
+    return ()
+
+
 def _postings(actor, source, body, parent):
     from .org_continuity import _topic, _safe, _statement, _slot, _tentative, _CHANGE, conversation
     prefix=""
@@ -49,10 +59,13 @@ def _postings(actor, source, body, parent):
         yield _tag(actor,prefix+heading),source
         if not _tentative(statement) and (_slot(statement) or _CHANGE.search(conversation._words(statement))):
             yield _tag(actor,prefix+"v:"+heading),source
-    if prefix:
-        return
+    if source>0 and not parent and _CHANGE.search(conversation._words(statement)):
+        # A standalone correction may have neither a parent nor an "X is Y"
+        # heading. Seek candidate corrections even after both leave the window.
+        for term in _amendment_terms(statement):
+            yield _tag(actor,"participant:change:"+term),source
     for term in _terms(_topic(body),16):
-        yield _tag(actor,"t:"+term),source
+        yield _tag(actor,prefix+"t:"+term),source
 
 
 def _older(db, actor):
@@ -159,8 +172,21 @@ class Index:
         related={"r:"+str(i) for family,i in rows if family=="dm"}
         related.update("v:"+h for h in headings)
         if self.participant:
+            from .org_continuity import _statement, _CHANGE, conversation
             related |= {"participant:"+k for k in related}
             headings |= {"participant:"+k for k in headings}
+            subjects=set()
+            for (family,_),r in rows.items():
+                if family!="dm" or not r.owner:
+                    continue
+                body=_statement(r.text)
+                anchors=_amendment_terms(body)
+                related.update("participant:change:"+term for term in anchors)
+                # Include competing earlier subjects in the existing bounded
+                # lookup. Only _relations decides whether a match is unique.
+                if not r.parent and _CHANGE.search(conversation._words(body)):
+                    subjects.update(prefix+"t:"+term for term in anchors for prefix in ("","participant:"))
+            refs.update(k for k in self._read(subjects,4) if k[0]=="dm")
         refs.update(self._read(related))
         refs.update(self._read(headings,4))
         return refs

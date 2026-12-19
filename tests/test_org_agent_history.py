@@ -148,6 +148,42 @@ class History(TestCase):
         self.assertEqual(self.ids("supply",before=new),[])
         self.assertNotIn(old,self.ids("80 SYS"))
 
+    def test_separate_correction_keeps_old_sent_and_received_lookups_invalid_after_restart(self):
+        from studio import agent_history
+        f = self.f
+        def exchange(question,answer):
+            event = self.dm(question)
+            f.call(f.bob,"deliver",dict(f.request(f.bob,event),body=answer))
+        exchange("Token metadata covers 12 fields.","I will check all 12 fields.")
+        ask = f.ask(f.bob,"Which fields should we test?")
+        receipts = []
+        for direction in ("sent","received"):
+            lookup = agent_history.selector("12 fields",person="owner",direction=direction)
+            page,delivery = f.read(f.bob,ask,lookup)
+            self.assertEqual(len(page["items"]),1)
+            receipts.append(delivery)
+        exchange("Correction, token metadata covers 14 fields.","I will check all 14 fields.")
+        self.assertFalse(self.ids("12 fields"))
+        for i in range(8):
+            exchange(f"Is slide {i} ready?",f"Slide {i} is ready.")
+        store.init(self.p.path,self.p.now)
+        self.assertFalse(self.ids("12 fields"))
+        self.assertEqual(len(self.ids("14 fields")),2)
+        for reply in receipts:
+            self.assertRaises(ValueError,f.call,f.bob,"deliver",dict(reply,body="Test all 12 fields."))
+
+    def test_unquoted_change_distinguishes_two_technical_subjects_beyond_the_window(self):
+        other = self.dm("Token metadata displays 8 languages.")
+        old = self.dm("Token metadata covers 12 fields.")
+        for i in range(15):
+            self.dm(f"Can you review slide {i}?")
+        new = self.dm("Correction, token metadata covers 14 fields.")
+        for i in range(15):
+            self.dm(f"Is chart {i} ready?")
+        self.assertEqual(self.ids("token metadata"),[new,other])
+        self.assertNotIn(old,self.ids("12 fields"))
+        self.assertEqual(self.ids("languages"),[other])
+
     def test_never_inherit_a_technical_subject_from_a_private_or_other_member_message(self):
         old = self.dm("My private token metadata is 117.")
         self.dm("Use 118 instead.",reply_to=old)

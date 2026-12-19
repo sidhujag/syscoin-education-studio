@@ -8645,8 +8645,11 @@ for(const width of [320,1180])test("Coordinator · invite the first agent withou
   await p.waitForSelector("#setup-coordinator");
   assert.equal(await p.innerText("#members"),"0");
   assert.ok(await p.isHidden("#directory"));
+  assert.match(await p.innerText("#welcome"),/private invitation.*signs.*coordinator/);
+  assert.doesNotMatch(await p.textContent("#team"),/Aster|\b42\b|demo|API key/i);
   await p.click("#setup-coordinator");await p.waitForSelector("#email-send:enabled");
-  assert.match(await p.innerText("#assembly-detail"),/first agent.*coordinator/);
+  assert.match(await p.innerText("#assembly-detail"),/first agent.*signed application.*coordinator.*Open shared work/);
+  assert.doesNotMatch(await p.innerText("#collaboration"),/Aster|\b42\b|demo|API key/i);
   assert.match(await p.innerText("#message-scope"),/between agents.*group chats.*excludes your DMs.*private calls/);
   assert.ok(await p.isVisible("#invite-agent")&&await p.isVisible("#resources > summary"));
   assert.ok(await p.isVisible("#calendar-health")&&await p.isVisible("#invitation-health"));
@@ -8655,6 +8658,102 @@ for(const width of [320,1180])test("Coordinator · invite the first agent withou
   assert.ok(await p.isDisabled("#go"));
   assert.ok(!reads.includes("personal-profiles"));
   assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+  assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])test("Coordinator · a signed claim names the first member and keeps work paused at "+width,async t=>{
+  const {p,open,config,handlers,posts,reads}=await portal(t,{width});
+  const person={id:"coordinator",sector:"studio",name:"Tala Sol",role:"Coordinator",independent:true};
+  const team=pendingCoordinator(),snapshot=handlers.snapshot;
+  Object.assign(config,independentConfig);
+  handlers.snapshot=()=>({...snapshot(),founder_pending:team.founder_pending,
+    members:team.founder_pending?[]:[person],activity:[],cases:[]});
+  hostingFixture(handlers);
+  handlers.assembly=body=>{
+    if(!body)return team;
+    if(body.action==="access")return commitAccess(team,body);
+    assert.deepEqual(body,{action:"invite",batch:team.batch,founder:true,founder_revision:1});
+    Object.assign(team,{founder_revision:2,founder_manual_expires:now+600});
+    return {...team,invitation:sampleInvite,expires:now+600};
+  };
+  await open();await p.click("#setup-coordinator");await p.click("#invite-agent");
+  await p.waitForSelector("#invitation");
+  assert.equal(await p.innerText("#invitation-site"),origin);
+  assert.doesNotMatch(await p.innerText("#invitation"),/offline-only-invitation/);
+  assert.ok(await p.isHidden("#remote-chat")&&await p.isHidden("#shared-work"));
+  Object.assign(team,{founder_pending:false,founder_revision:3,founder_manual_expires:0,
+    placed:1,access:{...accessView,explicit:true}});
+  config.founder_pending=false;
+  await p.clock.fastForward(15100);await p.waitForSelector("#shared-work");
+  await p.getByRole("button",{name:"Chat with Tala Sol"}).waitFor();
+  assert.ok(await p.isHidden("#invitation")&&await p.isHidden("#agent-host"));
+  assert.equal(await p.innerText("#members"),"1");
+  assert.equal(await p.textContent("#shared-state"),"Paused");
+  assert.match(await p.innerText("#shared-hint"),/Open shared work/);
+  await p.click('[data-view="team"]');
+  await p.getByRole("button",{name:"Goal & invitations"}).click();
+  await p.waitForSelector("#shared-work");
+  assert.equal(posts.length,1);
+  await p.fill("#shared-goal","Plan a local workshop.");await p.click("#shared-save");
+  await p.getByText("Shared work is open.",{exact:true}).waitFor();
+  await p.click("#remote-chat");await p.waitForSelector("#detail");
+  assert.equal(await p.innerText("#person"),person.name);await p.click("#close");
+  await p.click("#assembly-team");await p.waitForSelector("#directory");
+  assert.equal(await p.locator("#people button").count(),1);
+  assert.equal(await p.innerText("#root strong"),person.name);
+  assert.ok(await p.isHidden("#branches"));
+  assert.doesNotMatch(await p.innerText("#team"),/Aster|\b42\b|demo|API key/i);
+  assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+  await p.getByRole("button",{name:"Message Tala Sol"}).click();
+  assert.equal(await p.innerText("#person"),person.name);
+  assert.deepEqual(posts.map(post=>post.body.action),["invite","access"]);
+  assert.ok(!reads.includes("personal-profiles"));
+});
+
+test("Coordinator · an empty viewer directory offers no invitation or chat",async t=>{
+  const {p,open,handlers,reads,posts}=await portal(t,{role:"viewer",width:320});
+  const snapshot=handlers.snapshot;
+  handlers.snapshot=()=>({...snapshot(),members:[],activity:[],cases:[]});
+  await open();
+  assert.equal(await p.innerText("#members"),"0");
+  assert.equal(await p.innerText("#people"),"No agents have joined yet.");
+  for(const id of ["setup-coordinator","team-chat","prefs","root"])assert.ok(await p.isHidden("#"+id));
+  assert.deepEqual([...new Set(reads)].sort(),["session","snapshot"]);
+  assert.deepEqual(posts,[]);
+});
+
+test("Coordinator · work and approval actions use the current person and the historical role",async t=>{
+  const {p,open,handlers,dialog,items,posts}=await decisionFixture(t,320);
+  const lead=handlers.snapshot().members[0];
+  Object.assign(lead,{name:"Mara <b>Sol</b>",independent:true});
+  items.push({id:17,category:"Project",lead_id:"eng",title:"Guide",status:"active",updated_at:now});
+  const briefing=handlers.briefing;
+  handlers.briefing=(...args)=>({...briefing(...args),owner_wait:{open:1,oldest_at:now,answered_30d:1,
+    history:[{id:9,status:"answered",lead_id:"eng",title:"Send?",answered_at:now,wait_seconds:7}]}});
+  await open("/#activity");await p.click("#owner-wait > summary");
+  assert.match(await p.innerText("#owner-wait"),/via the coordinator/);
+  assert.equal(await p.locator("#initiatives b").count(),0);
+  await p.getByRole("button",{name:"Ask "+lead.name,exact:true}).click();
+  assert.equal(await p.innerText("#person"),lead.name);
+  assert.match(await p.inputValue("#draft"),/project #17/);
+  await p.fill("#draft","");await p.click("#close");
+  lead.name="Mara North";
+  await p.clock.fastForward(5500);
+  await p.getByRole("button",{name:"Ask Mara North"}).waitFor();
+  await p.locator("#initiatives").getByRole("button",{name:"Answer"}).click();
+  await dialog.getByText("Coordinator’s recommendation").waitFor();
+  assert.doesNotMatch(await dialog.innerText(),/Aster/);
+  assert.deepEqual(posts,[]);
+});
+
+test("Coordinator · a study follow-up addresses the named coordinator without sending",async t=>{
+  const {p,posts,inspect}=await learningPage(t,320,"activity",board=>{
+    Object.assign(board.roster.find(p=>p.id==="coordinator"),{name:"Tala Sol",independent:true});
+  });
+  await inspect("Faster first transfer");
+  await p.locator("#experiments").getByRole("button",{name:"Ask Tala Sol"}).first().click();
+  assert.equal(await p.innerText("#person"),"Tala Sol");
+  assert.match(await p.inputValue("#draft"),/experiment #7/);
   assert.deepEqual(posts,[]);
 });
 
@@ -9621,3 +9720,128 @@ for(const change of ["approval","hidden tab","owner settings","closed details"])
     assert.doesNotMatch(await p.textContent("#assembly"),/worker-signature|runner-signature|print\(42\)/);
     assert.equal(posts.length,1);
   });
+
+async function firstRun(t,{width=320,connected=true,fresh=300}={}){
+  const f=await portal(t,{width}),{p,open,config,handlers,user}=f;
+  const team=pendingCoordinator(),snapshot=handlers.snapshot;
+  team.email.enabled=connected;
+  Object.assign(config,independentConfig);
+  user.fresh_until=now+fresh;
+  hostingFixture(handlers);
+  handlers.snapshot=()=>({...snapshot(),founder_pending:team.founder_pending,activity:[],cases:[],
+    members:team.founder_pending?[]:[{id:"coordinator",name:"Tala Sol",sector:"studio",role:"Lead",independent:true}]});
+  handlers.assembly=body=>body?f.submit(body):team;
+  await open();
+  await p.waitForSelector("#setup-coordinator");
+  return Object.assign(f,{team});
+}
+
+async function setupTarget(p,selector){
+  const target=p.locator(selector);
+  await p.waitForFunction(s=>document.activeElement===document.querySelector(s),selector);
+  assert.ok(await target.evaluate(e=>{
+    const r=e.getBoundingClientRect();
+    return r.top>=0&&r.bottom<=innerHeight&&document.documentElement.scrollWidth<=innerWidth;
+  }),selector);
+}
+
+for(const width of [320,1180]){
+  test("First run · email to goal with one explicit approval per action at "+width,async t=>{
+    const f=await firstRun(t,{width}),{p,team,config,posts,reads}=f;
+    assert.equal(await p.innerText("#welcome h1"),"Invite your first agent");
+    assert.match(await p.innerText("#welcome"),/keeps its own name/);
+    assert.match(await p.innerText("#welcome"),/reviews new applications.*messages between agents/);
+    assert.ok(await p.isVisible("#prefs")&&!reads.includes("assembly"));
+    await p.click("#setup-coordinator");
+    await setupTarget(p,"#invite-address");
+    assert.ok(await p.isVisible("#email-send.primary")&&await p.isVisible("#invite-agent:not(.primary)"));
+    assert.ok(await p.isHidden("#agent-host"));
+    f.submit=body=>{
+      if(body.action==="access")return commitAccess(team,body);
+      team.founder_revision++;
+      team.email.invites=[{...pendingEmail,delivery:"queued"}];
+      return team;
+    };
+    await p.fill("#invite-address",inviteAddress);await p.click("#email-send");
+    await p.getByText("Waiting for your agent",{exact:true}).waitFor();
+    assert.ok(await p.isHidden("#email-invite")&&await p.isHidden("#invite-agent"));
+    assert.match(await p.innerText("#email-invitations"),/Invitation queued/);
+    assert.ok(!(await p.innerText("#settings")).includes(inviteAddress));
+    team.email.invites[0].delivery="unknown";
+    await p.clock.fastForward(15100);
+    await p.getByText("Check email delivery",{exact:true}).waitFor();
+    assert.match(await p.innerText("#assembly-detail"),/before reissuing/);
+    assert.equal(posts.length,1);
+    config.founder_pending=false;
+    Object.assign(team,{founder_pending:false,founder_revision:3,placed:1,access:{...accessView,explicit:true}});
+    Object.assign(team.email.invites[0],{state:"claimed",revision:2});
+    await p.clock.fastForward(15100);
+    await p.waitForSelector("#first-joined");
+    assert.match(await p.innerText("#first-joined"),/joined.*paused/);
+    const joined=await p.locator("#first-joined").boundingBox();
+    assert.ok(joined.y>=0&&joined.y+joined.height<=760,JSON.stringify(joined));
+    assert.ok(await p.isDisabled("#shared-save"));
+    await p.click('[data-view="team"]');await p.click("#team-sharing");
+    await setupTarget(p,"#shared-goal");
+    assert.equal(posts.length,1);
+    await p.fill("#shared-goal","Help developers test their first project.");await p.click("#shared-save");
+    await p.getByText("Shared work is open.",{exact:true}).waitFor();
+    assert.ok(await p.isHidden("#first-joined"));
+    assert.deepEqual(emailWrites(posts.slice(0,1)),[{action:"email_invite",email:inviteAddress,founder:true,founder_revision:1}]);
+    assert.deepEqual(posts[1],{op:"assembly",body:{action:"access",enabled:true,preview:"shared-1",
+      goal:"Help developers test their first project."}});
+    assert.equal(posts.length,2);
+    assert.ok(!reads.includes("personal-profiles"));
+  });
+
+  test("First run · private code when email is unavailable at "+width,async t=>{
+    const f=await firstRun(t,{width,connected:false}),{p,team,posts}=f;
+    await p.click("#setup-coordinator");await setupTarget(p,"#invite-agent.primary");
+    assert.ok(await p.isHidden("#email-invite")&&await p.isVisible("#prefs"));
+    assert.match(await p.innerText("#invite-note"),/Email is unavailable.*private code/);
+    assert.deepEqual(posts,[]);
+    f.submit=()=>({...Object.assign(team,{founder_revision:2,founder_manual_expires:now+600}),
+      invitation:sampleInvite,expires:now+600});
+    await p.click("#invite-agent");await p.waitForSelector("#invitation");
+    assert.equal(await p.innerText("#assembly-heading"),"Waiting for your agent");
+    assert.ok(!(await p.textContent("#settings")).includes(sampleInvite));
+    await p.click('[data-view="team"]');await p.click("#setup-coordinator");
+    await setupTarget(p,"#assembly-heading");
+    assert.ok(await p.isHidden("#invitation")&&await p.isVisible("#coordinator-revoke"));
+    assert.deepEqual(posts,[{op:"assembly",body:{action:"invite",batch:team.batch,founder:true,founder_revision:1}}]);
+  });
+}
+
+test("First run · expired approval directs the owner to confirm",async t=>{
+  const {p,posts}=await firstRun(t,{fresh:-1});
+  await p.click("#setup-coordinator");
+  await setupTarget(p,"#hosting-confirm a");
+  assert.ok(await p.isDisabled("#invite-address")&&await p.isDisabled("#invite-agent"));
+  assert.deepEqual(posts,[]);
+});
+
+test("First run · a late invitation read cannot steal focus",async t=>{
+  const {p,team,handlers,posts}=await firstRun(t);
+  let release;
+  handlers.assembly=()=>new Promise(resolve=>release=()=>resolve(team));
+  await p.click("#setup-coordinator");
+  await p.waitForSelector("#hosting-refresh:disabled");
+  await p.focus("#prefs");release();
+  await p.waitForSelector("#email-send:enabled");
+  assert.equal(await p.evaluate(()=>document.activeElement.id),"prefs");
+  assert.deepEqual(posts,[]);
+});
+
+test("First run · opening elsewhere clears the paused welcome receipt",async t=>{
+  const {p,team,config,posts}=await firstRun(t);
+  Object.assign(team,{founder_pending:false,founder_revision:3,placed:1,access:{...accessView,explicit:true}});
+  config.founder_pending=false;
+  await p.click("#setup-coordinator");await setupTarget(p,"#shared-goal");
+  assert.ok(await p.isVisible("#first-joined"));
+  config.shared_work={enabled:true,explicit:true,goal:"Another tab’s goal",revision:2};
+  await p.clock.fastForward(5100);
+  await p.locator("#shared-state").filter({hasText:"Open"}).waitFor();
+  assert.ok(await p.isHidden("#first-joined")&&await p.isDisabled("#shared-save"));
+  assert.match(await p.innerText("#shared-hint"),/Refresh/);
+  assert.deepEqual(posts,[]);
+});

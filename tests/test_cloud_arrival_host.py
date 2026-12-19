@@ -217,6 +217,9 @@ class _Cases(TestCase):
 
 @skipUnless(os.getenv("STUDIO_TEST_PG_URL"), "Needs disposable loopback PostgreSQL")
 class PostgreSQL(_Cases):
+    def setUp(self):
+        self.enterContext(patch.dict(os.environ, STUDIO_INITIAL_ROSTER="demo"))
+
     def test_team(self):
         from tests.pg_fixture import pg_pool
         from studio.pg_workspace import Workspace

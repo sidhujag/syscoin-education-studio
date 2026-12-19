@@ -54,7 +54,7 @@ class Config:
             raise ValueError("Enable Vercel system environment variables for this deployment.")
         return cls(env["STUDIO_PORTAL_ORIGIN"],env["CLOUD_GOOGLE_CLIENT_ID"],
                    env["CLOUD_OWNER_EMAIL"],tuple(s.strip() for s in env.get("CLOUD_VIEWERS","").split(",") if s.strip()),
-                   env["CLOUD_VAULT_KEY"], env["CLOUD_API_MODEL"], int(env.get("CLOUD_WORKERS","8")),
+                   env["CLOUD_VAULT_KEY"], env.get("CLOUD_API_MODEL", ""), int(env.get("CLOUD_WORKERS","8")),
                    deployment, alias=env.get("STUDIO_PORTAL_ALIAS", ""),
                    inference_routes=org_routes.parse(env.get("CLOUD_INFERENCE_ROUTES","[]")))
 
@@ -103,7 +103,12 @@ class Service:
         self.swarm.org_deployment_source=lambda repo,folder:cloud_snapshot.unpack(self,repo,folder)
         self.swarm.org_route_revision=lambda:self.vault.metadata()["revision"]
         if not org_runtime.api_model(self.swarm):
-            raise ValueError("Select an API model.")
+            # The persisted roster determines whether Studio must run a model.
+            # A later environment edit cannot convert an existing hosted team.
+            from . import org_founder
+            with org_store.database(self.swarm.db_path) as db:
+                if config.model != "" or not org_founder.independent(db):
+                    raise ValueError("Select an API model.")
 
     def server_capacity(self):
         from . import cloud_resources
@@ -612,12 +617,9 @@ def _valid_body(op, data):
 
 
 def configured_service():
-    from psycopg.conninfo import conninfo_to_dict
+    from . import pg_tls
     config = Config.env()
-    url = os.environ["DATABASE_URL"]
-    if conninfo_to_dict(url).get("sslmode") not in ("require","verify-ca","verify-full"):
-        raise ValueError("Use a TLS Postgres connection.")
-    pool = Pool(url)
+    pool = Pool(pg_tls.settings(os.environ))
     try:
         return Service(config,pool)
     except BaseException:

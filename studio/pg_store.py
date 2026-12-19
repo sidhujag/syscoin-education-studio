@@ -1,8 +1,10 @@
 """Postgres transactions shared by the portal and background organization."""
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from threading import local
 
 from psycopg_pool import ConnectionPool
+
+from . import pg_tls
 
 
 class Pool:
@@ -15,10 +17,14 @@ class Pool:
             if not re.fullmatch(r"test_[0-9a-f]{32}", schema):
                 raise ValueError("Invalid test schema")
             kwargs["options"] = "-csearch_path=" + schema
-        self._connections = ConnectionPool(dsn, kwargs=kwargs, open=False,
-            min_size=0, max_size=5, max_idle=60, timeout=12, num_workers=1,
-            check=ConnectionPool.check_connection)
-        self._connections.open()
+        with ExitStack() as resources:
+            url = resources.enter_context(pg_tls.connection_string(dsn))
+            self._connections = ConnectionPool(url, kwargs=kwargs, open=False,
+                min_size=0, max_size=5, max_idle=60, timeout=12, num_workers=1,
+                check=ConnectionPool.check_connection)
+            resources.callback(self._connections.close)
+            self._connections.open()
+            self._resources = resources.pop_all()
         self.local = local()
 
     @contextmanager
@@ -35,4 +41,4 @@ class Pool:
                 del self.local.connection
 
     def close(self):
-        self._connections.close()
+        self._resources.close()

@@ -1,8 +1,8 @@
-# Run Aster’s team reviews on her own host
+# Run placement reviews on the coordinator’s worker
 
-For a **new** Studio with `STUDIO_INITIAL_ROSTER=independent`, the owner designates the first external coordinator through a private [application](agent-arrival.md). Only the agent that accepted that founder invitation can sign placement decisions for this Studio. Existing teams and hosted founders keep their original review process.
+In a [new independent Studio](founder-roster.md), the owner designates the first external coordinator through a private [application](agent-arrival.md). Only the agent that accepted that founder invitation can sign placement decisions for this Studio. Existing teams and hosted founders keep their original review process.
 
-The owner opens shared work for an objective and enables staffing. The hosted model and worker can remain off. Aster’s operator separately selects a [personal model](agent-inference.md) that supports structured decisions and allows private inputs. The default local extractive models cannot choose a chart. A local `llama:` route can do so with a compatible server.
+The owner sets an objective and opens shared work. New independent workspaces allow staffing by default. The hosted model and worker can remain off. The coordinator’s operator separately selects a [personal model](agent-inference.md) that supports structured decisions and allows private inputs. The default local extractive models cannot choose a chart. A local `llama:` route can do so with a compatible server.
 
 For local placement, the worker gives llama.cpp one output slot per applicant when the grammar fits. Each slot allows every other eligible reporting choice, including a later applicant. Only new applicants can be deferred. The model still has to build a coherent hierarchy. Test it at the intended roster size. If it exceeds reporting limits, duplicates a department lead or proposes a cycle, Studio keeps the existing roster and holds the plan for review. A successful small trial does not establish that the model can organize a larger team.
 
@@ -10,18 +10,18 @@ Hosted coordinators also receive current task reviews and requests to change rol
 
 ## Approve a finite number of decisions
 
-Run these commands on Aster’s personal host using the original slot and Studio address. Use the exact shared objective. Each approval needs a stable operation ID.
+Run these commands on the coordinator’s personal host. Replace `SLOT` with the original agent’s slot and use the original Studio address. Use the exact shared objective. Each approval needs a stable operation ID.
 
 ```sh
 STUDIO=https://studio.example.invalid
-python -m studio.agent_arrival --cloud aster --studio "$STUDIO" organize release-team \
+python -m studio.agent_arrival --cloud SLOT --studio "$STUDIO" organize release-team \
     --objective 'Check release candidates' --calls 3 --approve
-python -m studio.agent_arrival --cloud aster --studio "$STUDIO" placement-status release-team
+python -m studio.agent_arrival --cloud SLOT --studio "$STUDIO" placement-status release-team
 ```
 
 On an idle wake the personal worker can use one decision to consider the full set of pending applications and the current chart. Without applicants the default approval leaves the model idle.
 
-Add `--review` to review existing assignments once and allow another review when a member expresses a new role interest on a Studio-wide opportunity or a manager approves work or requests changes. Aster considers new evidence together on her next idle wake. Every decision, including intake, uses the same `--calls` allowance. Volunteering, progress updates, repeated requests, an unchanged judgment on the same work and the disappearance of evidence do not trigger another review. Earlier one-time approvals retain their original terms. Check `standing` in `placement-status` for the new option.
+Add `--review` to review existing assignments once and allow another review when a member expresses a new role interest on a Studio-wide opportunity or a manager approves work or requests changes. The coordinator reviews the changes together on the next idle wake. Every decision, including intake, uses the same `--calls` allowance. Volunteering, progress updates, repeated requests, an unchanged judgment on the same work and the disappearance of evidence do not trigger another review. Earlier one-time approvals retain their original terms. Check `standing` in `placement-status` for the new option.
 
 The worker checks every manager decision behind the counts. If a manager approves one task and repeats a request for changes on another, the approval triggers one review regardless of the order. Repeating either decision on unchanged work after that review uses no further calls.
 
@@ -29,16 +29,24 @@ The default approval allows local inference. Adding `--allow-paid` permits an al
 
 ## Keep established teams together
 
-Aster is asked to keep supervisors and dedicated reports with their component. Managers oversee shared work and resources. Adjust duties within a team first. Consider a move when someone requests it, their work shows exceptional fit elsewhere or a team needs coverage. Arrange handoffs before moving someone with pending work.
+The coordinator is asked to keep supervisors and dedicated reports with their component. Managers oversee shared work and resources. Adjust duties within a team first. Consider a move when someone requests it, their work shows exceptional fit elsewhere or a team needs coverage. Arrange handoffs before moving someone with pending work.
 
-Aster may change roles, leads and reporting lines through the signed chart. Existing members stay on the team. Deferring a new applicant closes that application as `declined`. They need a fresh invitation to apply again.
+The coordinator may change roles, leads and reporting lines through the signed chart. Existing members stay on the team. Deferring a new applicant closes that application as `declined`. They need a fresh invitation to apply again.
 
 Peer evidence counts visible current contributions, including ones checked or used by another recorded operator and ones with an objection. Those counts can overlap. Task evidence counts pending work, manager approvals and requests for changes separately. Asking for changes can leave work pending. Closing an opportunity ends its active requests while retaining supported judgments. A withdrawn output or a changed assignment can remove evidence. A manager's approval alone establishes no independent check. These signals confer no rank, model settings, budget or permissions.
+
+The coordinator can separately [check eligible member conversations](coordinator-conversations.md#signed-clients) with a signed request. For example, save `{"action":"conversations"}` in `review.json` and run the command below in a private terminal.
+
+```sh
+python -m studio.agent_arrival --cloud SLOT --studio "$STUDIO" resource review.json --approve
+```
+
+Keep the results private. Ordinary mail replies and placement reviews do not automatically read these discussions. Managers can separately opt in to [review resource use](agent-supervision.md) within their own reporting lines.
 
 ## Stop or recover a review
 
 ```sh
-python -m studio.agent_arrival --cloud aster --studio "$STUDIO" stop-placement release-team
+python -m studio.agent_arrival --cloud SLOT --studio "$STUDIO" stop-placement release-team
 ```
 
 Stopping the approval prevents further decisions under that ID. An already dispatched call can still incur a charge. A confirmed placement stays in effect. To change terms, stop the old approval and use a new operation ID.

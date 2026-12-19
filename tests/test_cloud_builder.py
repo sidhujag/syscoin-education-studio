@@ -156,7 +156,8 @@ class PostgresAssignment(BuilderFixture, TestCase):
 
     def workspace(self):
         from studio.pg_workspace import Workspace
-        return Workspace(self.pool, SOURCES)
+        with patch.dict(os.environ, STUDIO_INITIAL_ROSTER="demo"):
+            return Workspace(self.pool, SOURCES)
 
     def test_tested_patch_and_receipts_survive_reopening_postgres(self):
         self.check_ready()

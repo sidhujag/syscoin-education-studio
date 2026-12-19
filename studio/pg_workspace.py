@@ -26,20 +26,20 @@ def _initial_image(sources):
     # Only the first creation under the workspace lock reads this setting.
     # Team formation also uses _bootstrap for its empty schema.
     roster = os.getenv("STUDIO_INITIAL_ROSTER", "").strip().lower()
-    if roster == "independent":
+    if roster in ("", "independent"):
         from . import org_founder
         return org_founder.initial(sources)
-    if roster not in ("", "demo", "founder"):
+    if roster not in ("demo", "founder"):
         raise ValueError("Choose demo, founder or independent for STUDIO_INITIAL_ROSTER.")
     return _bootstrap(sources, founder_only=roster=="founder")
 
 
-def _bootstrap(sources, *, founder_only=False):
+def _bootstrap(sources, *, founder_only=False, pending_founder=False):
     # Only ever create the empty seed here. No owner messages, keys or existing
     # state touch the filesystem, even at cold start.
     with TemporaryDirectory() as tmp:
         path = Path(tmp) / "empty.sqlite"
-        org_store.init(path, founder_only=founder_only)
+        org_store.init(path, founder_only=founder_only, pending_founder=pending_founder)
         with closing(sqlite3.connect(path)) as db:
             if db.execute("PRAGMA journal_mode=DELETE").fetchone()[0] != "delete":
                 raise RuntimeError("Cannot initialize Studio.")

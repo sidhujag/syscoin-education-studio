@@ -23,7 +23,7 @@ export function decisionWait(info,now,memberName,same){
     if(info.mean_seconds_30d!=null)stats.push(waitTime(info.mean_seconds_30d)+" average wait");
     if(info.superseded_30d)stats.push(info.superseded_30d+" superseded");
     panel.replaceChildren(node("summary"),node("small","","Past 30 days · "+stats.join(" · ")),
-      node("small","","Time starts when a member asks you directly or Aster refers the question to you."));
+      node("small","","Time starts when a member asks you directly or the coordinator refers the question to you."));
     if(info.unavailable)panel.append(node("small","",info.unavailable+" unavailable · Excluded from answer times"));
     for(const row of info.history){
       const label="Decision #"+row.id;
@@ -31,7 +31,7 @@ export function decisionWait(info,now,memberName,same){
         panel.append(node("small","",label+" · "+(row.status==="superseded"?"Superseded":"Unavailable")));
         continue;
       }
-      const via=row.route==="direct"?"direct":"via Aster";
+      const via=row.route==="direct"?"direct":"via the coordinator";
       const line=node("small","",label+" · "+memberName(row.lead_id)+" · "+via+" · "+row.title);
       line.append(node("br"),document.createTextNode("Answered in "+waitTime(row.wait_seconds)+" · "+
         new Date(row.answered_at*1000).toLocaleString()));
@@ -197,7 +197,7 @@ export function initiative(item,{memberName,elapsed,review,ask,available,browser
   }
   for(const actor of new Set(["coordinator",item.lead_id])){
     if(!available(actor))continue;
-    const btn=node("button","",actor==="coordinator"?"Ask Aster":"Ask lead");
+    const btn=node("button","",actor==="coordinator"?"Ask "+memberName(actor):"Ask lead");
     btn.onclick=()=>ask(actor,(item.case_id?"case #"+item.case_id:item.category.toLowerCase()+" #"+item.id),item.title);
     buttons.append(btn);
   }
@@ -295,7 +295,7 @@ export function decisionPrompt({api,refresh,notice,memberName,version,ready}){
     item.source=data;
     content.append(node("small","",who+" · Decision #"+id),node("h2","",data.title),
        node("p","",data.question));
-    if(!direct)content.append(node("strong","","Aster’s recommendation"),node("p","",data.recommendation));
+    if(!direct)content.append(node("strong","","Coordinator’s recommendation"),node("p","",data.recommendation));
     if(data.work){
       const work=node("details","trace");
       work.append(node("summary","","Work #"+data.work_id+" · Revision "+data.work_version+" · "+data.work.title),

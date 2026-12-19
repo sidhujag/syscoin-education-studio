@@ -141,7 +141,7 @@ def _dispatch(db, now, row, action, data, handler, *, signed=None, deployment=""
         if row["member"]=="coordinator":
             from . import org_founder, org_store as store
             if org_founder.independent(db):
-                raise store.Conflict("Choose a successor before leaving the coordinator seat.")
+                raise store.Conflict("This coordinator seat is bound to its first agent. Keep the original agent store available.")
         if state == "placed" and handler:
             handler(db, now, row, action, data)
         if row["state"] in ("submitted", "placed"):

@@ -91,6 +91,13 @@ def _direct_cursor(messages):
     return digest([m["source"] for m in messages if m["can_reply"] and not m.get("manual_only")])
 
 
+def _question(db, now, who, applicant, ctl, event, data):
+    msg = next(_incoming(db, now, who, applicant, ctl, event), None)
+    if not msg or msg["source"] != data["source"]:
+        raise store.Conflict("Check the current messages before replying.")
+    return msg
+
+
 def _incoming(db, now, who, applicant, ctl, event=None, *, groups_after=None):
     actor = who["id"]
     # Explicit sharing follows the current seat, including changes to managers.
@@ -242,6 +249,13 @@ def handle(db, now, applicant, action, data):
     busy = db.execute("""SELECT 1 FROM org_turns WHERE member_id=? AND deadline>?
         AND status IN ('preparing','working')""", (actor, now)).fetchone()
     if action == "poll":
+        if set(data) == {"event", "source", "lookup"}:
+            from . import org_arrival_context
+            if not ctl["enabled"] or busy:
+                raise store.Conflict("Wait for shared work to open and the member to be free.")
+            event = store.integer(data["event"], 1, 2**63-1, "a message")
+            msg = _question(db, now, who, applicant, ctl, event, data)
+            return org_arrival_context.read(db, now, who, applicant, msg, data["lookup"])
         cursor = data.get("groups_after")
         if data and (set(data) != {"groups_after"} or not isinstance(cursor, str) or len(cursor) != 64):
             raise ValueError("Check current messages before requesting group posts.")
@@ -257,7 +271,8 @@ def handle(db, now, applicant, action, data):
         subject = _text(data["subject"], 125, optional=True) or "Team message"
         if recipient not in _contacts(db, who) or type(data["needs_reply"]) is not bool:
             raise ValueError("Choose a current contact and whether to request a reply.")
-    elif action == "deliver" and set(data) == {"event", "body", "source"}:
+    elif action == "deliver" and set(data) in ({"event", "body", "source"},
+                                               {"event", "body", "source", "lookup", "check"}):
         event = store.integer(data["event"], 1, 2**63-1, "a message")
         key = "reply:" + str(event)
     else:
@@ -279,10 +294,15 @@ def handle(db, now, applicant, action, data):
         if not ctl["enabled"] or busy:
             raise store.Conflict("Wait for shared work to open and the member to be free.")
         if event:
-            msg = next(_incoming(db, now, who, applicant, ctl, event), None)
-            if not msg or msg["source"] != data["source"]:
-                raise store.Conflict("Check the current messages before replying.")
+            msg = _question(db, now, who, applicant, ctl, event, data)
+            if "lookup" in data:
+                from . import org_arrival_context, org_peer_dialogue
+                view = org_arrival_context.read(db, now, who, applicant, msg, data["lookup"])
+                if data["check"] != view["check"] or not org_peer_dialogue._safe(body):
+                    raise store.Conflict("Review the current evidence before answering privately.")
             sent = _deliver(db, now, actor, msg, body)
+            if "lookup" in data:
+                org_arrival_context.isolate(db, who, msg, data["lookup"], view["page"], sent)
         else:
             sent = _handoff(db, now, actor, recipient, subject, body)
             if data["needs_reply"]:

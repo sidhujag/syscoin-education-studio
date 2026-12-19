@@ -10,9 +10,10 @@ from . import org_knowledge as knowledge, org_roster as roster, text_rules
 from .text_rules import CONTROLS, INLINE_SECRET
 
 
-DEFAULT_GOAL = ("Aster, help members earn through work they choose and put those earnings to use on Syscoin. "
-                "Build apps people return to, keep services reliable and reach local communities by email and on "
-                "social platforms in their own languages. Show who benefited and why.")
+_PURPOSE = ("members earn through work they choose and put those earnings to use on Syscoin. "
+            "Build apps people return to, keep services reliable and reach local communities by email and on "
+            "social platforms in their own languages. Show who benefited and why.")
+DEFAULT_GOAL = "Aster, help " + _PURPOSE
 DAY = 86400
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS org_control(
@@ -139,7 +140,7 @@ def connect(db_path):
     return db
 
 
-def init(path, now=None, *, founder_only=False):
+def init(path, now=None, *, founder_only=False, pending_founder=False):
     now = int(time.time() if now is None else now)
     from . import org_chat, org_decisions, org_signoffs
     from . import org_readers, org_projects, org_growth, org_semantic, org_personality, org_agenda, org_recall, org_inboxes
@@ -158,8 +159,9 @@ def init(path, now=None, *, founder_only=False):
         org_coding.upgrade(db)
         org_improve.upgrade(db)
         org_coding.reconcile_failures(db,now)
-        db.execute("INSERT OR IGNORE INTO org_control(id,goal) VALUES(1,?)", (DEFAULT_GOAL,))
-        roster.bootstrap(db, now, founder_only=founder_only)
+        goal = "Help " + _PURPOSE if pending_founder else DEFAULT_GOAL
+        db.execute("INSERT OR IGNORE INTO org_control(id,goal) VALUES(1,?)", (goal,))
+        roster.bootstrap(db, now, founder_only=founder_only, pending_founder=pending_founder)
         db.execute("INSERT OR IGNORE INTO org_minds(id) SELECT id FROM org_members")
         org_chat.upgrade(db)
         org_signoffs.upgrade(db,now)

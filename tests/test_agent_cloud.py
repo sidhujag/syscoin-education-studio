@@ -146,6 +146,7 @@ with deployment() as fleet:
                 "SELECT payload FROM agent_snapshot_blocks")))
 
     @skipUnless(find_spec("wasmtime"), "Install the standalone tools extra")
+    @patch.dict(os.environ, STUDIO_INITIAL_ROSTER="demo")
     def test_cooperation_reopens_encrypted_slots_with_a_separate_studio(self):
         from studio.pg_workspace import Workspace
         from tests.test_agent_cooperation import charter, advance
@@ -162,6 +163,7 @@ with deployment() as fleet:
             self.assertEqual(reopen().tick()["state"], "completed")
 
     @skipUnless(find_spec("wasmtime"), "Install the standalone tools extra")
+    @patch.dict(os.environ, STUDIO_INITIAL_ROSTER="demo")
     def test_slot_adapter_discovers_shared_tools_without_draining_the_outbox(self):
         from studio.agent_connector import Studio
         from studio.pg_workspace import Workspace
@@ -192,6 +194,7 @@ with deployment() as fleet:
                 self.assertEqual(db.execute("SELECT result FROM goals WHERE id=?", (task,)).fetchone()[0],
                                  "The local build succeeded.")
 
+    @patch.dict(os.environ, STUDIO_INITIAL_ROSTER="demo")
     def test_personal_agent_runs_while_studio_pool_is_closed_then_delivers_once(self):
         from studio.agent_connector import Studio, WorkspaceOffline
         from studio.pg_store import Pool
@@ -241,6 +244,7 @@ with deployment() as fleet:
                 self.assertNotIn(b"Personal notebook", db.serialize())
             self.assertFalse(a.recall("notebook"))
 
+    @patch.dict(os.environ, STUDIO_INITIAL_ROSTER="demo")
     def test_owner_aster_personal_worker_aster_owner(self):
         from studio.agent_connector import Studio
         from studio.pg_workspace import Workspace

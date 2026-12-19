@@ -5,6 +5,14 @@ import os
 import re
 
 
+def provider_variable(name):
+    return (isinstance(name, str) and bool(re.fullmatch(r"[A-Z][A-Z0-9_]{0,99}", name))
+            and not name.startswith(("AGENT_INVITE_", "CLOUD_INVITE_"))
+            and name not in {"AGENT_KEY", "AGENT_MODEL_POOLS", "AGENT_DATABASE_URL",
+                             "DATABASE_URL", "CLOUD_VAULT_KEY", "AGENT_DATABASE_MTLS",
+                             "STUDIO_DATABASE_MTLS"})
+
+
 def reference(label):
     from .agent_store import identifier
     return "~" + sha256(identifier(label).encode()).hexdigest()
@@ -27,9 +35,7 @@ def resolve(ref, route):
         return (), ""
     names = pool["keys"]
     if (not isinstance(names, list) or not names
-            or not all(isinstance(n, str) and re.fullmatch(r"[A-Z][A-Z0-9_]{0,99}", n)
-                       and n not in {"AGENT_KEY", "AGENT_MODEL_POOLS", "AGENT_DATABASE_URL",
-                                     "DATABASE_URL", "CLOUD_VAULT_KEY"} for n in names)):
+            or not all(provider_variable(n) for n in names)):
         return (), ""
     keys = tuple(os.environ.get(n, "") for n in names)
     if len(set(keys)) != len(keys) or not all(re.fullmatch(r"[!-~]{16,1024}", k) for k in keys):

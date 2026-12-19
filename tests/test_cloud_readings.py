@@ -21,7 +21,7 @@ class CloudReadings(TestCase):
     def setUp(self):
         from tests.pg_fixture import pg_pool
         self.pool = self.enterContext(pg_pool())
-        self.enterContext(patch.dict(os.environ, STUDIO_MONITOR="1"))
+        self.enterContext(patch.dict(os.environ, STUDIO_MONITOR="1", STUDIO_INITIAL_ROSTER="demo"))
         self.enterContext(patch("socket.socket.connect", side_effect=AssertionError("Offline fixture only")))
         self.enterContext(patch("studio.cloud_provider.Provider.__call__", side_effect=AssertionError("No model calls")))
         self.rpc = self.enterContext(patch.object(operations, "_request", side_effect=self.reply))

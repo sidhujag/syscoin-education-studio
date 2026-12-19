@@ -18,6 +18,7 @@ from studio.agent_postgres import StoreError
 
 class PersonalSlots(TestCase):
     def setUp(self):
+        self.enterContext(patch.dict(os.environ, STUDIO_INITIAL_ROSTER="demo"))
         self.pool = self.enterContext(pg_pool())
         self.config = cloud.Config("https://studio.example.invalid", "synthetic.apps.googleusercontent.com", "owner@example.invalid", (),
                                    self.new_root(), "test-model", deployment="build-one")

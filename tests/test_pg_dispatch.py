@@ -31,6 +31,7 @@ def turn_input(request):
 
 class SharedDispatch(TestCase):
     def setUp(self):
+        self.enterContext(patch.dict(os.environ, STUDIO_INITIAL_ROSTER="demo"))
         self.pool = self.enterContext(pg_pool())
         with self.pool.connection() as pg:
             self.schema, = pg.execute("SELECT current_schema()").fetchone()

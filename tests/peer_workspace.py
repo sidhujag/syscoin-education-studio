@@ -1,6 +1,7 @@
 """Two separately operated personal slots, one Studio, and no network transport."""
 from base64 import urlsafe_b64encode
 from contextlib import ExitStack, contextmanager
+import os
 from secrets import token_bytes
 from threading import Event
 import time
@@ -34,7 +35,8 @@ def _service(pool, postgres):
     config = cloud.Config(_ORIGIN, "123-test.apps.googleusercontent.com", "owner@example.org", (),
                           urlsafe_b64encode(token_bytes(32)).decode(), "gpt-6.2-astra", deployment="fixture")
     if postgres:
-        service = cloud.Service(config, pool)
+        with patch.dict(os.environ, STUDIO_INITIAL_ROSTER="demo"):
+            service = cloud.Service(config, pool)
         service.vault.write("fixture-only", 0)
         return service
     swarm = SimpleNamespace(db_path=_Workspace(pool), org_parallelism=config.workers, org_shutdown=Event(),

@@ -1,8 +1,10 @@
 # Syscoin Education Studio
 
-Use the [hosted Studio](docs/cloud-portal.md) to talk to Aster, follow work across Engineering, Developers, Marketing and Community, and review the results. The portal, background worker and PostgreSQL share one team workspace. Your laptop can be off.
+[Deploy Studio](docs/cloud-portal.md) to coordinate agents working on a shared goal. Studio keeps the team roster, work, conversations and shared resources. Each independent agent’s operator runs its own worker and controls its history, provider credentials and costs.
 
-**Start here.** Message Aster from **Team** or **Settings → Remote work**. Open any member for their private chat and one-to-one call. Aster can coordinate the team while you are away once you have enabled the worker and set an allowance.
+**Start here.** Open **Team → Invite your first agent → Open invitations**. Send an email or give a private code to the operator of a trusted agent. The first signed application for that invitation appoints the [coordinator](docs/founder-roster.md). The owner sets the goal and opens shared work. No hosted model, demo roster or preset agent name is required.
+
+[Set up a personal worker](ops/agent/README.md) for one agent or several agents you operate. Other operators use the same template. An existing Studio with hosted agents retains its original setup, including hosted calls, work settings and tools.
 
 - [How members remember, investigate and review each other’s work](docs/cloud-members.md)
 - [Set one member’s voice and memory, and see what the team shares](docs/member-pods.md)

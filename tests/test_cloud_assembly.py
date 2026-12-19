@@ -27,6 +27,7 @@ class Team(TestCase):
     origin="https://workspace.example.invalid"
 
     def setUp(self):
+        self.enterContext(patch.dict(os.environ, STUDIO_INITIAL_ROSTER="demo"))
         self.pool=self.enterContext(pg_pool())
         self.model="gpt-6.2-astra"
         self.cfg=cloud.Config(self.origin,CLIENT,OWNER,(VIEWER,),urlsafe_b64encode(os.urandom(32)).decode(),

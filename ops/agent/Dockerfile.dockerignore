@@ -1,0 +1,4 @@
+**
+!pyproject.toml
+!studio/*.py
+!ops/agent/worker_host.py

@@ -13,6 +13,7 @@ from studio import (agent_arrival, agent_email_invite, cloud_assembly as assembl
 from studio.agent import Agent
 from tests import test_cloud_email_invites as relay, test_peer_founder as starter
 from tests.test_agent_arrival import PROFILE
+from tests.test_org_formation import place
 
 
 class Independent(TestCase):
@@ -156,6 +157,81 @@ class Independent(TestCase):
         self.assertEqual(self.api()["email"]["invites"][0]["state"], "claimed")
         self.assertFalse(self.api()["founder_pending"])
 
+    def test_emailed_profile_names_the_coordinator_but_only_its_signer_can_place_others(self):
+        self.api(self.payload("email_invite", email=relay.ADDRESS))
+        request = agent_email_invite.request(self.agent, self.code(), self.send)
+        proof = self.code(request["fingerprint"])
+        profile = dict(PROFILE, name=" Síla   Mori ", role="Release planning", region="Southeast Asia")
+        placed = agent_arrival.join(self.agent, proof, profile, self.send)
+        self.assertEqual(placed["member"], "coordinator")
+        signer = Agent(self.agent.path)
+        self.assertEqual(agent_arrival.join(signer, proof, profile, self.send), placed)
+        with self.assertRaises(ValueError):
+            agent_arrival.join(signer, proof, dict(profile, name="New name"), self.send)
+        with self.db() as db:
+            person = store.member(db, "coordinator")
+            self.assertEqual((person["rank"], person["parent_id"], person["sector"]),
+                             ("coordinator", None, "studio"))
+            self.assertEqual((person["name"], person["role"], person["region"]),
+                             ("Síla Mori", profile["role"], profile["region"]))
+            self.assertFalse(person["personality"] or person["interests"])
+            self.assertEqual([r[0] for r in db.execute("SELECT name_key FROM org_reserved_names")], ["sila mori"])
+        view, = cloud_view.snapshot(self.service.swarm, self.now, owner=True)["members"]
+        self.assertEqual((view["name"], view["role"]), ("Síla Mori", profile["role"]))
+        self.assertNotIn(profile["introduction"], str(view))
+        self.assertNotIn(profile["qualifications"], str(view))
+
+        team = self.api()
+        self.api(dict(action="access", enabled=True, goal="Review builds", preview=team["access"]["preview"]))
+        invite = self.api(dict(action="invite", batch=team["batch"]))["invitation"]
+        other = Agent.create(self.root/"other", "Sila Mori")
+        same = dict(PROFILE, name="Sila Mori", role="Studio coordinator")
+        self.assertEqual(agent_arrival.join(other, invite, same, self.send)["state"], "submitted")
+        with self.assertRaises(ValueError):
+            agent_arrival.call(other, "placement", dict(action="preview"), self.send)
+        offer = agent_arrival.call(signer, "placement", dict(action="preview"), self.send)["result"]
+        lead, = offer["packet"]["leads"]
+        self.assertEqual((lead["manager"], lead["name"], lead["role"]), ("founder", "Síla Mori", profile["role"]))
+        applicant, = offer["packet"]["applications"]
+        action = dict(action="apply", operation="placement", stamp=offer["stamp"], grant=offer["grant"],
+                      plan=dict(placements=[place(applicant["application"], role="Release writer")]))
+        self.assertEqual(agent_arrival.call(signer, "placement", action, self.send)["result"]["placed"], 1)
+        with self.assertRaises(ValueError):
+            agent_arrival.call(other, "placement", dict(action="preview"), self.send)
+        member = agent_arrival.call(other, "status", {}, self.send)["member"]
+        with self.db() as db:
+            report = store.member(db, member)
+            self.assertEqual((report["rank"], report["parent_id"]), ("staff", "coordinator"))
+            self.assertNotEqual(report["name"], same["name"])
+            self.assertEqual(store.member(db, "coordinator")["name"], "Síla Mori")
+        self.service.swarm.org_api_request.assert_not_called()
+
+    def test_reserved_names_do_not_consume_the_first_invitation(self):
+        invitation = self.invite()
+        for reserved in ("Owner", "Stúdio"):
+            with self.assertRaises(ValueError):
+                agent_arrival.join(self.agent, invitation, dict(PROFILE, name=reserved), self.send)
+            self.assertTrue(self.api()["founder_pending"])
+        agent_arrival.join(self.agent, invitation, dict(PROFILE, name="Aster Venn"), self.send)
+        with self.db() as db:
+            self.assertEqual(store.member(db, "coordinator")["name"], "Aster Venn")
+            self.assertEqual([r[0] for r in db.execute("SELECT name_key FROM org_reserved_names")], ["aster venn"])
+
+    def test_old_pending_slot_loses_demo_profile_only_at_claim(self):
+        old = pg_workspace._bootstrap(None, founder_only=True)
+        with patch.object(pg_workspace, "_bootstrap", return_value=old):
+            self.path.write_bytes(org_founder.initial(None))
+        store.init(self.path, self.now)
+        with self.db() as db:
+            self.assertEqual(store.member(db, "coordinator")["name"], "Aster Venn")
+            self.assertTrue(org_founder.pending(db))
+        self.join(self.invite())
+        with self.db() as db:
+            person = store.member(db, "coordinator")
+            self.assertEqual(person["name"], PROFILE["name"])
+            self.assertFalse(person["personality"] or person["interests"])
+            self.assertEqual([r[0] for r in db.execute("SELECT name_key FROM org_reserved_names")], ["tala"])
+
     def test_only_the_designated_expired_email_can_be_reissued(self):
         first = self.api(self.payload("email_invite", email="earlier@example.invalid"))
         earlier, = first["email"]["invites"]
@@ -285,6 +361,7 @@ class Independent(TestCase):
         with store.database(self.service.swarm.db_path) as db:
             self.assertTrue(org_founder.independent(db))
             self.assertFalse(org_founder.pending(db))
+            self.assertEqual(store.member(db, "coordinator")["name"], PROFILE["name"])
             self.assertEqual(db.execute("SELECT count(*) FROM org_arrivals").fetchone()[0],1)
             self.assertFalse(db.execute("PRAGMA foreign_key_check").fetchall())
 
@@ -382,6 +459,10 @@ class Independent(TestCase):
         with patch.object(org_founder,"place",interrupt), self.assertRaises(TimeoutError):
             agent_arrival.join(self.agent, first, PROFILE, lambda packet: assembly.exchange(self.service, packet))
         self.assertTrue(self.api()["founder_pending"])
+        with self.db() as db:
+            self.assertEqual(store.member(db, "coordinator")["name"], "Awaiting coordinator")
+            self.assertEqual([r[0] for r in db.execute("SELECT name_key FROM org_reserved_names")],
+                             ["awaiting coordinator"])
         self.assertEqual(self.join(first)["member"],"coordinator")
         self.assertFalse(self.api()["founder_pending"])
 

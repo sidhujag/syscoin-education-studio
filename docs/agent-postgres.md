@@ -16,6 +16,8 @@ Inspect the two process IDs, the same agent identity, the measured routes, the c
 
 ## Host integration
 
+For a dedicated host, the [Docker setup](../ops/agent/README.md) creates a private database and a replaceable worker. A remote PostgreSQL service can instead use [client certificates](private-postgres.md).
+
 Use Python 3.11 or newer with SQLite serialization, psycopg 3 and cryptography. The repository pins the database driver, pool and cryptography in `requirements.txt`. The host controls the database endpoint, trusted schema, authorized slot and storage root. Use a writable primary and a psycopg pool whose `connection()` returns a connection with tuple rows. The initial creation needs permission to create two tables in that schema. Later transactions use those tables directly.
 
 ```python
@@ -185,7 +187,7 @@ studio-agent-worker --parallel 4 build-1 review-1
 From a checkout, `python -B -m studio.agent_worker` accepts the same arguments.
 The command validates the full list before opening the operator's store. It
 accepts one to 100 distinct slots and keeps the first occurrence of each name.
-It never lists, creates or resumes agents. An unavailable slot returns
+It never lists or resumes agents. Only an explicit [enrollment plan](email-invites.md) can create a missing named slot. An unavailable slot returns
 `check slot` and processing continues. A misspelling that matches a different
 existing slot would select that slot, so supply the approved IDs directly.
 

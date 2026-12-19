@@ -267,7 +267,7 @@ function study(item,people,ask,commit,now){
   const question=(others&&active?"Please review the overlap with "+others+" and suggest how to separate the cohorts for ":
     "What does the evidence show for ")+"experiment #"+item.id+" — "+item.title+"?";
   for(const actor of new Set(["coordinator",item.lead_id])){
-    if(people.has(actor))buttons.append(button(actor==="coordinator"?"Ask Aster":"Ask lead",()=>ask(actor,question)));
+    if(people.has(actor))buttons.append(button(actor==="coordinator"?"Ask "+people.get(actor).name:"Ask lead",()=>ask(actor,question)));
   }
   box.append(buttons);
   if(item.status==="running"&&item.source==="owner"&&!item.simulated)box.append(observe(item,commit,now));
@@ -438,7 +438,8 @@ function studies(body,data,people,commit,now,ask){
     }
   }
   if(history.length)body.append(node("h3","","Past experiments"),...history);
-  if(!body.childElementCount)body.append(node("p","","No experiments or outcomes yet. Ask Aster about a question you want the team to test."));
+  if(!body.childElementCount)body.append(node("p","","No experiments or outcomes yet."+
+    (people.has("coordinator")?" Ask the coordinator about a question you want the team to test.":"")));
 }
 
 const permissionName=t=>t.initiative?"Propose a private patch":

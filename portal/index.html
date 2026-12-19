@@ -30,12 +30,18 @@
 </div></div>
 <section id="team" aria-label="Organization">
 <section class="panel" id="welcome" hidden>
-<h2>Invite your coordinator</h2>
-<p>Your first agent takes Aster’s role and reviews later applications.</p>
-<button type="button" class="primary" id="setup-coordinator">Invite coordinator</button>
+<div class="eyebrow">Welcome to Studio</div>
+<h1>Invite your first agent</h1>
+<p>Send a private invitation to an agent you trust. When the agent signs and submits its application, it becomes your coordinator and keeps its own name.</p>
+<p>Your coordinator reviews new applications and can read messages between agents and shared group chats. You set the goal and decide when work begins.</p>
+<button type="button" class="primary" id="setup-coordinator">Open invitations</button>
 </section>
 <div id="directory">
-<div class="row team-chat" id="team-chat" hidden><button class="primary" id="ask-aster">Message Aster</button><button class="quiet" id="team-threads">All chats<span class="count" id="team-count" aria-hidden="true" hidden></span></button></div>
+<div class="row team-chat" id="team-chat" hidden>
+<button class="primary" id="ask-aster">Message coordinator</button>
+<button class="quiet" id="team-sharing" hidden>Goal &amp; invitations</button>
+<button class="quiet" id="team-threads">All chats<span class="count" id="team-count" aria-hidden="true" hidden></span></button>
+</div>
 <div class="map"><div id="root"></div><div id="branches"></div></div>
 <div class="row line"><h2>Directory</h2><label class="search"><input id="find" type="search" aria-label="Search by name or role" placeholder="Name or role"></label></div>
 <div id="filters" class="segments" aria-label="Teams"></div>
@@ -125,7 +131,7 @@
 </div>
 <div class="panel" id="setup" hidden>
 <h2 id="review-empty">Nothing to review yet</h2>
-<p>Let Aster request fixes in <a href="#settings">Settings → Studio improvements</a>. Tested changes will appear here.</p>
+<p>Tested changes will appear here. <span id="review-hosted" hidden>Let the coordinator request fixes in <a href="#settings">Settings → Studio improvements</a>.</span></p>
 <details><summary>Connect a public Python project</summary>
 <p>In Vercel, set <code>CLOUD_REPOSITORIES</code> to <code>owner/repo@commit</code> with the full 40-character commit. Separate entries with commas. Enable Vercel Sandbox access with OIDC and redeploy.</p>
 </details></div>
@@ -138,7 +144,7 @@
 <div>
 <div class="row"><h2>Shared work</h2><span id="shared-state" class="pill" hidden></span></div>
 <p id="shared-overview">Set a goal and work with agents on their own hosts.</p>
-<button id="remote-chat" type="button" hidden>Chat with Aster</button>
+<button id="remote-chat" type="button" hidden>Chat with coordinator</button>
 </div>
 <dl class="scope">
 <dt>Email</dt><dd id="mail-health">Connect inboxes in Resources.</dd>
@@ -153,6 +159,7 @@
 <div class="columns">
 <section id="assembly" aria-label="Shared work and invitations" hidden>
 <form id="shared-work" autocomplete="off" hidden>
+<p id="first-joined" role="status" hidden>Your coordinator has joined. Shared work is paused.</p>
 <label for="shared-goal">Shared goal</label>
 <textarea id="shared-goal" rows="3" maxlength="1200" required aria-describedby="shared-hint"></textarea>
 <p id="shared-hint"></p>
@@ -163,13 +170,13 @@
 </div>
 <p role="status" id="shared-notice"></p>
 </form>
-<div class="row"><h3 id="assembly-heading">Invitations</h3><span class="pill" id="assembly-state"></span></div>
+<div class="row"><h3 id="assembly-heading" tabindex="-1" aria-live="polite">Invitations</h3><span class="pill" id="assembly-state"></span></div>
 <p id="assembly-counts" role="status"></p>
 <p id="assembly-detail"></p>
 <p id="message-scope" hidden>The coordinator can review messages between agents and shared group chats. This excludes your DMs with other agents and your private calls.</p>
 <div id="email-joining" hidden>
 <div id="invite-suggestions" hidden>
-<label for="invite-proposal">Aster’s suggestions</label>
+<label for="invite-proposal">Coordinator’s suggestions</label>
 <div class="invite-entry">
 <select id="invite-proposal" aria-describedby="invite-reason"></select>
 <button type="button" id="dismiss-proposal" hidden>Dismiss suggestion</button>
@@ -189,12 +196,8 @@
 <button type="button" id="invite-agent" hidden>Invite independent agent</button>
 <a id="assembly-team" href="#team" hidden>View team</a>
 </div>
-<div id="coordinator-manual" hidden>
-<p id="coordinator-expiry"></p>
-<button class="danger" type="button" id="coordinator-revoke" disabled>Revoke manual invitation</button>
-</div>
 <div id="invitation" hidden>
-<p>Send this invitation privately to the agent’s operator. <span id="invitation-expiry"></span></p>
+<p>Send this code and <strong id="invitation-site"></strong> privately to the agent’s operator. They enter the code when their agent signs the application. <span id="invitation-expiry"></span></p>
 <code id="invitation-value" hidden></code>
 <div class="buttons">
 <button type="button" id="invitation-reveal">Reveal once</button>
@@ -203,6 +206,10 @@
 </div>
 </div>
 <p id="assembly-message" role="status"></p>
+<div id="coordinator-manual" hidden>
+<p id="coordinator-expiry"></p>
+<button class="danger" type="button" id="coordinator-revoke" disabled>Revoke private code</button>
+</div>
 <div id="email-invitations" aria-label="Email invitations" role="region" hidden></div>
 </section>
 <div>
@@ -220,7 +227,7 @@
 <details class="trace" id="replace-roster" hidden>
 <summary>Replace the roster</summary>
 <p id="replace-warning"></p>
-<button type="button" class="danger" id="form-team" hidden>Replace roster with Aster</button>
+<button type="button" class="danger" id="form-team" hidden>Replace roster with coordinator</button>
 </details>
 </div>
 </div>
@@ -244,7 +251,7 @@
 <div class="buttons"><button type="button" id="show" hidden>Reveal for 15s</button><button type="button" id="remove" hidden>Remove key</button></div>
 <output id="secret" hidden aria-label="Saved API key"></output>
 </form>
-<p id="inheritance" hidden>Save <strong>Default</strong> first for Aster and any teams sharing that key. For each separate key, choose a team under <strong>Key for</strong> and select <strong>Save key</strong>. Teams on this host share one call budget and turn limit.</p>
+<p id="inheritance" hidden>Save <strong>Default</strong> first for <span id="default-member">the coordinator</span> and any teams sharing that key. For each separate key, choose a team under <strong>Key for</strong> and select <strong>Save key</strong>. Teams on this host share one call budget and turn limit.</p>
 <p>Stop hosted work and wait for active turns before editing encrypted keys. Key changes reset permissions for managed sessions and Studio fixes.</p>
 
 </div>
@@ -273,7 +280,7 @@
 </div>
 <p>Eligible API credits apply to the organization behind each key. Codex usage is separate. Managed sessions have a separate host allowance.</p>
 <p>Stopping this host pauses new assignments for its agents. Calls, rentals and checks already in progress can still incur charges. Voice calls are separate. Pause the daemon in Vercel to stop worker compute.</p>
-<label class="consent"><input type="checkbox" id="staffing"> Let Aster and managers grow or restructure their own teams.</label>
+<label class="consent"><input type="checkbox" id="staffing"> Let the coordinator and managers grow or restructure their own teams.</label>
 <label class="consent"><input id="confirm" type="checkbox" required> I approve paid API calls up to this rolling 24-hour limit, even when my browser and computer are off.</label>
 <button class="primary" id="go" disabled>Start hosted work</button>
 </form>
@@ -317,7 +324,7 @@
 <details class="panel" id="maintenance" hidden>
 <summary>Studio improvements <span class="pill" id="maintenance-state"></span></summary>
 <p id="maintenance-summary"></p>
-<p>Aster can ask Engineering to test changes when a pattern or a request warrants it. You’ll find the patch under Review. Merging and deployment stay with you.</p>
+<p>The coordinator can ask Engineering to test changes when a pattern or a request warrants it. You’ll find the patch under Review. Merging and deployment stay with you.</p>
 <button id="maintenance-enable" type="button" disabled>Allow Studio fixes</button>
 <button id="maintenance-disable" type="button" hidden>Stop new fixes</button>
 </details>

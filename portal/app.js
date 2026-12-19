@@ -129,8 +129,9 @@ const learning=learningPanel({api,expires,members:()=>roster,owner:()=>owner()&&
     chat.resize();$("draft").focus();
   }
 });
-let inviteCoordinator=false;
+let openSharing=false;
 const hosting=hostingPanel({api,visible:()=>!retired&&owner()&&view==="settings",
+  coordinator:()=>roster.get("coordinator")?.name,
   fresh:()=>!!session&&Date.now()<expires()&&$("reauth").hidden,
   freshUntil:()=>Math.min(expires(),session?.expires_at*1000),
   settings:()=>config&&!busy&&!$("alert").dataset.offline?config:null});
@@ -229,7 +230,7 @@ function directory(){
   const term=$("find").value.trim().toLowerCase();
   const people=state.members.filter(p=>(!filter||p.sector===filter) && (p.name+" "+p.role).toLowerCase().includes(term));
   $("people").replaceChildren(...people.map(p=>personCard(p)));
-  if(!people.length) $("people").append(node("p","","No matching members."));
+  if(!people.length) $("people").append(node("p","",state.members.length?"No matching members.":"No agents have joined yet."));
 }
 function listRow(p,title,when){
   const row=node(p?"button":"div","lineitem");
@@ -243,16 +244,21 @@ function render(){
   const active=document.activeElement?.dataset?.member;
   text("sync","Updated "+new Date().toLocaleTimeString([], {hour:"2-digit",minute:"2-digit",second:"2-digit"}));
   const onboarding=owner()&&state.founder_pending===true;
-  text("members",onboarding?0:roster.size);
+  text("members",roster.size);
   const outside=state.members.some(p=>p.independent);
   text("working-label",outside?"With shared tasks":"Working now");
-  text("working",onboarding?0:state.members.filter(p=>outside?p.assignment?.active:p.working).length);
+  text("working",state.members.filter(p=>outside?p.assignment?.active:p.working).length);
   $("team-threads").hidden=!session.briefing;
   $("welcome").hidden=!onboarding;
   $("directory").hidden=onboarding;
   $("remote-chat").hidden=$("team-chat").hidden=onboarding||!owner()||!roster.has("coordinator");
+  const first=roster.get("coordinator");
+  $("team-sharing").hidden=!first?.independent||roster.size!==1;
+  $("review-hosted").hidden=!first||first.independent===true;
+  text("ask-aster","Message "+(first?.name||"coordinator"));
+  text("remote-chat","Chat with "+(first?.name||"coordinator"));
+  text("default-member",first?.name||"the coordinator");
   if(view==="team"){
-    const first=roster.get("coordinator");
     $("root").replaceChildren(...(first?[personCard(first,"leader")]:[]));
     $("branches").replaceChildren(...state.members.filter(p=>p.manager_id==="coordinator").map(p=>personCard(p,"lead")));
     const groups=[...new Set(["",...state.members.map(p=>p.sector)])];
@@ -489,10 +495,11 @@ function drawSettings(next){
   $("settings").dataset.ready="true";
   $("hosting").hidden=false;
   $("agent-host").hidden=next.independent===true;
-  if(inviteCoordinator){
-    inviteCoordinator=false;
+  if(openSharing){
+    openSharing=false;
     $("hosting").open=true;
-    $("sharing-title").scrollIntoView({block:"nearest"});
+    $("sharing-title").focus({preventScroll:true});
+    $("sharing-title").scrollIntoView({block:"start"});
   }
   if(next.independent){
     config=next;
@@ -584,7 +591,7 @@ function maintain(enabled){
   }else return;
   change(async()=>{
     await api("maintenance",data);
-    if(!retired)notice(enabled?"Aster can commission Studio fixes on this version.":"New automatic fixes are off.");
+    if(!retired)notice(enabled?"The coordinator can request Studio fixes on this version.":"New automatic fixes are off.");
   });
 }
 $("maintenance-enable").onclick=()=>maintain(true);
@@ -769,6 +776,7 @@ function drawAudience(list){
 function openDecision(source){
   return decisions.open(source,state.inbox,view==="activity"?briefing?.items:null);
 }
+let briefingCoordinator;
 function drawBriefing(next){
   if(chatPage>1&&!next.threads.length&&!next.more_threads){
     changePage(chatPage-1);
@@ -780,7 +788,9 @@ function drawBriefing(next){
     return;
   }
   site.check(next.items,expires());
-  const same=briefing&&JSON.stringify(briefing)===JSON.stringify(next);
+  const coordinator=roster.get("coordinator")?.name;
+  const same=briefing&&briefingCoordinator===coordinator&&JSON.stringify(briefing)===JSON.stringify(next);
+  briefingCoordinator=coordinator;
   briefing=next;
   if(same&&$("initiatives").childNodes.length)return decisionWait(next.owner_wait,state.now,memberName,true);
   text("initiatives-title",projectPage===1?"Initiatives":"Projects · page "+projectPage);
@@ -1320,8 +1330,10 @@ async function refresh(){
         (chatPage>1?"&page="+chatPage:"")+(projectPage>1||chatPage>1?"&project_page="+projectPage:"")):null]);
     if(retired||v!==version||seq!==refreshNumber)return;
     if(currentUser && (currentUser!==user.email||session.role!==user.role)){clean();location.reload();return;}
-    session=user;currentUser=user.email;state=next;
-    roster=new Map(next.members.map(p=>[p.id,p]));
+    session=user;currentUser=user.email;
+    // A reserved seat in an older snapshot is not a person the owner can contact.
+    state=next.founder_pending?{...next,members:[]}:next;
+    roster=new Map(state.members.map(p=>[p.id,p]));
     community.sync(view==="activity"&&user.community?user:null);
     if(member){
       if(!thread&&owner()&&!roster.has(member))setFormer(true);
@@ -1374,7 +1386,7 @@ function navigate(){
     return;
   }
   version++;hideKey();site.close();
-  if(view==="settings"&&target!==view){inviteCoordinator=false;checkingSetting=null;managed.reset();models.reset();clearKeyEdit();pool.reset();hosting.reset();$("agent-host").open=false;$("confirm").checked=false;}
+  if(view==="settings"&&target!==view){openSharing=false;checkingSetting=null;managed.reset();models.reset();clearKeyEdit();pool.reset();hosting.reset();$("agent-host").open=false;$("confirm").checked=false;}
   if(target==="settings")waitForSettings();
   if(view==="engineering"||target==="engineering"){
     issues.leave();
@@ -1394,9 +1406,9 @@ function navigate(){
 for(const b of $("nav").children)b.onclick=()=>location.hash=b.dataset.view;
 window.addEventListener("hashchange",navigate);
 $("find").oninput=directory;
-$("setup-coordinator").onclick=()=>{
-  if(!owner()||!state?.founder_pending)return;
-  inviteCoordinator=true;
+$("team-sharing").onclick=$("setup-coordinator").onclick=()=>{
+  if(!owner()||view!=="team"||(!state?.founder_pending&&!roster.get("coordinator")?.independent))return;
+  openSharing=true;
   location.hash="settings";
 };
 async function change(fn){

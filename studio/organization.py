@@ -85,7 +85,7 @@ def _modify(db, ctl, data, provider, now, *, hosted_model=None, cloud_engineerin
         if action in ("start", "configure"):
             raise Conflict("These agents run privately. Use shared work to change the team’s goal or access.")
         if org_founder.pending(db):
-            raise Conflict("Confirm Aster’s private agent before sending work.")
+            raise Conflict("The first coordinator must accept your Shared work invitation before you can send work.")
     if action in ("code_issue","review_code","cancel_coding","close_improvement") and not cloud_engineering:
         raise Conflict("That action is unavailable on the hosted worker.")
     if action=="chat_seen":
@@ -126,7 +126,7 @@ def _modify(db, ctl, data, provider, now, *, hosted_model=None, cloud_engineerin
         from . import org_arrival_mail, org_delivery
         if recipient in org_arrival_mail.external(db):
             if direct or any(k in data for k in ("analyze","media","meet_reference")):
-                raise Conflict("Send plain text to this member’s own worker. It checks mail while the team is running.")
+                raise Conflict("Send plain text. This member’s own worker can reply while shared work is open.")
             org_arrival_mail._text(body,1200)
             if org_delivery._references(dict(sender="owner",body=body)):
                 raise Conflict("This worker receives text only. Describe the item without a Studio reference.")

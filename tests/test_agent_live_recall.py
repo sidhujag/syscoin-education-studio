@@ -38,11 +38,11 @@ class Recall(TestCase):
         self.assertEqual(self.f.agent.reflections("compiler")[0]["events"],[event])
         return event
 
-    def start(self):
+    def start(self, *, model_calls=1):
         self.call.start()
         self.assertEqual(self.call.status(),("live","session_7"))
         self.assertEqual(self.call.sdk.create.call_count,1)
-        self.assertEqual(self.model.call_count,1)
+        self.assertEqual(self.model.call_count,model_calls)
         for value in (self.call.secret,LESSON):
             self.assertNotIn(value,str(self.call.wire))
             self.assertNotIn(value,str(self.call.sdk.create.call_args))
@@ -111,6 +111,18 @@ class Recall(TestCase):
         _, instructions = self._ticket("Discuss the daily audit of ticket QX1008.")
         self.assertNotIn(LESSON,instructions)
         self.assertEqual(self.requests(),[])
+
+    def test_shared_version_does_not_merge_private_call_subjects(self):
+        for ref, advice in (("#462", "Ask the Oslo team."), ("#463", "Ask the Lima team.")):
+            event = self.ask("We use v2 for " + ref)
+            self.model.return_value = mail.offer(topic="Support", lesson=advice)
+            result = self.f.fleet.tick([hiring.PARENT], peers={hiring.PARENT:self.f.send}, mail_tools=True)
+            self.assertEqual(result[hiring.PARENT], "completed")
+        self.ask("Discuss v2 for #463.")
+        result = self.start(model_calls=2)
+        self.assertIn("Ask the Lima team.", result)
+        self.assertNotIn("Oslo", result)
+        self.assertEqual(self.requests(), [dict(type="recall", ids=[event])])
 
     def test_prior_correction_hides_the_source_without_disabling_the_call(self):
         first = self.teach()

@@ -252,7 +252,10 @@ def _labels(value, *, writing=False):
         for i, raw in enumerate(tokens):
             word = raw.casefold()
             if word.startswith("#") or (any(c.isdigit() for c in word) and any(c.isalpha() for c in word)):
-                labels.add("#" + digest(word)[:16])
+                # Group alternatives without retaining either the reference or
+                # its prefix. For example QX-7 and QX-8 share a format, v2 does not.
+                kind = digest(re.sub(r"\d+", "0", word))[:12]
+                labels.add("#" + kind + "." + digest(word)[:16])
             # Sentence-initial capitals and all-caps requests provide little
             # information about a name. Case only matters when saving.
             if i+1 == len(tokens) or writing and (not i or all_caps or not raw[0].isupper()):
@@ -261,6 +264,22 @@ def _labels(value, *, writing=False):
             if word != other and word not in client_terms._STOP and other not in client_terms._STOP:
                 labels.add(digest([word,other])[:16])
     return labels
+
+
+def _references(terms):
+    groups = {}
+    for tag in terms:
+        if tag.startswith("#"):
+            groups.setdefault(tag.partition(".")[0], set()).add(tag)
+    return groups
+
+
+def _related(requested, saved):
+    """Allow a narrower question or explicit comparison, not conflicting references."""
+    common = requested.keys() & saved.keys()
+    if len(common) < min(len(requested), len(saved)):
+        return False
+    return all(requested[k] <= saved[k] or saved[k] <= requested[k] for k in common)
 
 
 def _valid(db, origins):
@@ -277,18 +296,17 @@ def _ranked(db, scope, query, now, *, explicit=False, subject=""):
     terms = _terms(query)
     if scope != "personal":
         terms.update(_labels(query))
-    identifiers = {t for t in terms if t.startswith("#")}
+    identifiers = _references(terms)
     focus = _terms(subject) if subject else set()
     candidates = []
     for row in db.execute("SELECT * FROM agent_insights WHERE scope=? ORDER BY rowid DESC", (scope,)):
         indexed = json.loads(row["terms"])
         matches = terms.intersection(indexed)
-        # A repeated topic alone cannot establish that a different numbered
-        # request is the current one. Explicit notebook searches stay broad.
-        if identifiers and not explicit and identifiers.isdisjoint(matches) and any(
-                t.startswith("#") for t in indexed):
+        # A shared qualifier (version, quarter or time) must not link two
+        # different tickets. A comparison can name both. Manual searches stay broad.
+        if identifiers and not explicit and not _related(identifiers, _references(indexed)):
             continue
-        overlap = len(matches) + len(identifiers & matches)
+        overlap = len(matches) + sum(t.startswith("#") for t in matches)
         # Pinned notes travel with the worker. Importance makes a learned
         # insight last longer and rank higher on its topic. Offering it on
         # every turn would also make it a premise of every unrelated lesson,

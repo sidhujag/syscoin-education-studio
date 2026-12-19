@@ -32,7 +32,22 @@ let slot="openai",editingRevision=null;
 const edited=new Set();
 const owner=()=>session?.role==="owner";
 const sharedPaused=()=>owner()&&state?.shared_work?.enabled===false;
-const pausedReceipt="Saved. Open shared work in Settings for agents to pick up messages.";
+const sharedWarning="Open shared work in Settings for agents to pick up messages.";
+const hostedWarning="Hosted work is stopped.";
+const restoredState=uncertain=>uncertain?"Draft restored. Delivery unconfirmed.":"Draft restored. Not sent.";
+// The outcome belongs to the selected draft. A work pause is independent
+// of that outcome and can also end while the draft is open.
+function workReceipt(restored){
+  const receipt=$("receipt").textContent;
+  for(const [warning,active,after] of [[hostedWarning,!state.enabled,""],[sharedWarning,sharedPaused(),"Message saved."]]){
+    if(active&&!restored)continue;
+    const status=["Saved.",restoredState(true),restoredState(false)].find(s=>receipt===s+" "+warning);
+    if(!status)continue;
+    const current=restored||status;
+    text("receipt",active?current+" "+warning:current==="Saved."?after:current);
+    return;
+  }
+}
 let participant;
 const channelsOnly=()=>session?.role==="participant"||session?.role==="viewer"&&session.channels&&view==="channels";
 async function showChannels(user,area){
@@ -1504,7 +1519,7 @@ function drawMeet(meet,stale=false){
   back.onclick=()=>send(intent);
 }
 function stoppedReceipt(ids){
-  return !ids.length||ids.some(id=>roster.get(id)?.independent)?"Message saved.":"Saved. Hosted work is stopped.";
+  return !ids.length||ids.some(id=>roster.get(id)?.independent)?"Message saved.":"Saved. "+hostedWarning;
 }
 function drawMessages(list,auth=session){
   if((thread?list.thread:list.member)!==selected)return;
@@ -1724,8 +1739,7 @@ async function refresh(verified,overview=false){
       if(!thread&&owner()&&!roster.has(member))setFormer(true);
       if(!thread){memberStatus();drawReports(member);}
       drawDirect();
-      if(state.enabled&&$("receipt").textContent==="Saved. Hosted work is stopped.")text("receipt","");
-      if(!sharedPaused()&&$("receipt").textContent===pausedReceipt)text("receipt","Message saved.");
+      workReceipt();
     }
     learning.update(view);
     peers.update();
@@ -1949,6 +1963,7 @@ $("send").onsubmit=e=>{
       pendingPost=request;
       if(thread&&checkingDelivery(audience)){$("post").disabled=true;refresh();}
     }
+    workReceipt(restoredState(request.uncertain));
     return true;
   });
   change(async()=>{
@@ -2006,7 +2021,7 @@ $("send").onsubmit=e=>{
     // A paused mailbox delays signed workers, not people or a current Live session.
     if(!task&&sharedPaused()&&!notifyCall&&!voice.active()&&!request.payload.meet_reference&&
        (thread?saved.responders||[]:[member]).some(id=>roster.get(id)?.independent)){
-      text("receipt",pausedReceipt);
+      text("receipt","Saved. "+sharedWarning);
       return;
     }
     if(!task&&state.enabled)watchReply(member,saved.event_id,thread?saved.responders||[]:[member]);

@@ -101,6 +101,29 @@ class OwnerMemory(TestCase):
             self.assertIn("Ask reviewer 7.", str(cards))
             self.assertNotIn("reviewer", str(self.f.history()))
 
+    def test_subjects_with_a_shared_date_version_and_time_remain_independent(self):
+        with self.c.actor.store(write=True) as db:
+            agent_inference.grant(db, self.c.actor.actor, route="llama:test", private=True, calls=30)
+        tickets = []
+        for i in range(9):
+            event = self.ask(f"For the Q2 audit of v2, check QX-{900+i} by 5pm.")
+            tickets.append(event)
+            self.model.return_value = offer(topic="audit", lesson=f"See folder {i}.")
+            self.wake()
+            self.assertEqual(self.c.actor.reflections()[0]["events"], [event])
+        self.model.return_value = offer()
+        for query, expected in (("Q2 audit on v2 for qx-907?", [7]),
+                                ("Review QX-907 and QX-903 together.", [7, 3]),
+                                ("Any news for QX-906 by 5pm?", [6]),
+                                ("Q2 audit, v2. Check QX-999 by 5pm.", [])):
+            self.ask(query)
+            self.wake()
+            cards = self.packet()["your_memory"]["reminders"]
+            self.assertCountEqual([s["id"] for c in cards for s in c.get("sources", ())],
+                                  [tickets[i] for i in expected])
+            for i in expected:
+                self.assertIn(f"See folder {i}.", str(cards))
+
     def test_unrelated_important_topics_do_not_displace_the_next_learning(self):
         # An early private project must not become a premise of every later DM.
         # Keep one hand-pinned note throughout the unrelated exchanges.

@@ -12576,6 +12576,25 @@ test("Owner composer · parking a photo cannot restore a quote that is now on ho
   assert.deepEqual(restored.media,original.media);
 });
 
+for(const lost of [false,true])test("Owner composer · restoring a "+(lost?"lost":"refused")+" photo keeps the hosted stop notice",async t=>{
+  const {p,handlers,start,aster,posts,config}=await chatDesk(t,390);
+  const sent=Promise.withResolvers(),delivery=Promise.withResolvers();
+  handlers.upload=()=>({ok:true});
+  handlers.message=()=>{sent.resolve();return delivery.promise;};
+  await start();await p.click(aster);await pasteMedia(p);await p.waitForSelector(".thumb img[src]");
+  await p.press("#draft","Enter");await sent.promise;
+  await p.keyboard.type("Moss");delivery.resolve(lost?"drop":{status:400,error:"Rejected."});
+  await p.waitForSelector(".unsent");
+  handlers.message=()=>({event_id:8});await p.press("#draft","Enter");
+  await p.waitForSelector("#receipt:text-is('Saved. Hosted work is stopped.')");
+  await p.click(".unsent button:text-is('Restore draft')");await p.waitForSelector(".thumb img[src]");
+  const restored=lost?"Draft restored. Delivery unconfirmed.":"Draft restored. Not sent.";
+  assert.equal(await p.innerText("#receipt"),restored+" Hosted work is stopped.");
+  config.enabled=true;await p.clock.fastForward(4100);
+  await p.waitForSelector("#receipt:text-is('"+restored+"')");
+  assert.deepEqual(posts.map(r=>r.op),["upload","message","message"]);
+});
+
 for(const outcome of ["drop","refused","paused"])test("Owner composer · restored photo receipt · "+outcome,async t=>{
   const {p,handlers,posts}=await previewDM(t,320);
   if(outcome==="paused"){

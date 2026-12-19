@@ -42,6 +42,8 @@ _DAY = re.compile(r"(?:(?:on|el) )?(?:monday|tuesday|wednesday|thursday|friday|s
 _PREFERENCE = re.compile(r"\b(?:favou?rite|preferred|preferid[oa]|favorit[ao]|colou?r|name|nombre)\b")
 _MEASURE = re.compile(r"(?<!\w)\d+(?:[.:,]\d+)*(?:\s*[^\W\d_]+)?(?!\w)")
 _QUALIFIER = re.compile(r"\b(?:for|by|in|with|about|of|per|until|after|para|por|en|de|con)\b")
+_REPLACES = re.compile(r"^(?:\w+ ){1,3}(?:will replace|has replaced|replaces) (\w+)(?: (?:on|for) (.+))?$")
+_TICKET = re.compile(r"(?<!\w)(?:#\d+|[^\W\d_]{2,}[-_]?\d+)(?!\w)")
 _SKIP = re.compile(r"^(?:please |could you |can you |por favor )?(?:read|write|check|review|tidy|"
                    r"find|send|publish|search|tell|show|run|look up|open|haz|busca|envia|revisa)\b")
 _STOP = set("actually instead correction corrected now please use change new planned friday monday tuesday "
@@ -308,6 +310,19 @@ def _short_value(text):
     return ""
 
 
+def _reassignment(original,text):
+    # Only an explicit reply can supply the missing subject of a handoff.
+    # The outgoing person must be named on that assignment, not another ticket.
+    words=conversation._words(text)
+    change=_REPLACES.match(words)
+    if not change or change[1] not in _anchors(original) or re.search(r"\b(?:no|not|never|nobody)\b",words):
+        return False
+    refs=set(_TICKET.findall(text.casefold()))
+    if refs:
+        return refs==set(_TICKET.findall(original.casefold()))
+    return not change[2] or change[2].split()[0] in ("this","that","it")
+
+
 def _relations(rows):
     """Ordered corrections, with an explicit quote taking precedence over lexical clues."""
     heads={}
@@ -340,6 +355,7 @@ def _relations(rows):
                 claim=heads.get(candidate)
                 mismatch=claim and _conflicts(claim.heading,_details(_label(text)))
                 if row.kind=="decision" or (not mismatch and (changed or org_episodes._correction(text)
+                        or _reassignment(rows[candidate].text,text)
                         or (claim and _restates(claim,subject,slot,text)))):
                     prior=candidate
         else:
@@ -615,6 +631,10 @@ def _resolve(db,actor,now,query,before,own_notes,direct,search,*,prior=None,ques
             origin=_origin(rows,parents,key)
             if origin[0]=="dm" and (topic:=technical_topic(rows[origin].text)):
                 item["topic"]=topic
+            elif origin[0]=="dm" and _REPLACES.match(conversation._words(item["text"])):
+                tickets=_TICKET.findall(rows[origin].text)
+                if len(tickets)==1:
+                    item["topic"]=tickets[0]
         if not exact and len(store.compact([*out,item]).encode())>_BUDGET:
             if not full:
                 continue

@@ -214,6 +214,47 @@ class OwnerMemory(TestCase):
         self.assertNotIn("Magnolia",str(self.packet()))
         self.assertIn(self.secret,str(self.packet()))
 
+    def test_quoted_handoff_retires_both_directions_but_keeps_the_sibling_after_restart(self):
+        with self.c.actor.store(write=True) as db:
+            agent_inference.grant(db,self.c.actor.actor,route="llama:test",private=True,calls=20)
+        sibling = self.ask("Ask Morgan to handle #472 by 5pm.")
+        self.model.return_value = offer(topic="Audit",lesson="Morgan handles #472.")
+        self.wake()
+        old = self.ask("Ask Heidi to handle QX-1007 by 5pm.")
+        self.model.return_value = offer("I assigned QX-1007 to Heidi.",topic="Audit",lesson="Heidi handles QX-1007.")
+        self.wake()
+        change = self.f.owner(body="Drew will replace Heidi on that assignment.",reply_to=old)["event_id"]
+        self.model.return_value = offer()
+        self.wake()
+        for i in range(7):
+            self.ask(f"Please check parcel {i}.")
+            self.wake()
+        history = self.c.actor.history
+        rows = history("QX-1007",transport=self.p.exchange)["studio"]["items"]
+        self.assertEqual([r["id"] for r in rows],[change])
+        self.assertEqual(rows[0]["topic"],"QX-1007")
+        self.assertIn("Drew",rows[0]["text"])
+        self.assertEqual(history("QX-1007",direction="sent",transport=self.p.exchange)["studio"]["items"],[])
+        self.ask("Compare QX-1007 and #472.")
+        self.wake()
+        reminders = str(self.packet()["your_memory"]["reminders"])
+        self.assertNotIn("Heidi handles",reminders)
+        self.assertIn("Morgan handles",reminders)
+        self.assertIn(sibling,self.c.requests("deliver")[-1]["recall"])
+
+    def test_quoted_handoff_during_answer_holds_stale_delivery(self):
+        old = self.ask("Ask Heidi to handle QX-1007 by 5pm.")
+        self.model.return_value = offer(topic="Audit",lesson="Heidi handles QX-1007.")
+        self.wake()
+        self.ask("Who handles QX-1007?")
+        def change(*args,**kwargs):
+            self.f.owner(body="Drew will replace Heidi on QX-1007.",reply_to=old)
+            return offer("Heidi.",lesson="Keep asking Heidi.")
+        self.model.side_effect = change
+        self.wake("held")
+        self.assertEqual(len(self.c.requests("deliver")),1)
+        self.assertNotIn("Keep asking Heidi",str(self.c.actor.reflections()))
+
     def test_correction_during_generation_withholds_the_answer(self):
         first = self.teach()
         self.ask("Which compiler target?")

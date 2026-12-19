@@ -60,7 +60,7 @@ async function sample(entry){
   }
 }
 
-export function mediaDraft({api,hint,locked,changed,model,remember}) {
+export function mediaDraft({api,hint,feedback,locked,changed,model,remember}) {
   let entries=[],mode="hosted",revision=0;
   // An in-flight draft can finish uploading while the next one is typed.
   // Only its own restore action can put those files back in the composer.
@@ -158,12 +158,12 @@ export function mediaDraft({api,hint,locked,changed,model,remember}) {
     if(locked()||!available())return;
     const files=Array.from(list);
     if(files.some(f=>!formats.has(normalize(f.type))||!f.size||mode!=="hosted"&&f.type.startsWith("audio/")))
-      return hint(mode==="channel"?"Choose a photo or video. Channels share visual previews only.":
+      return feedback(mode==="channel"?"Choose a photo or video. Channels share visual previews only.":
         mode==="previews"?"Choose a photo or video. This agent receives visual previews only.":
         "Choose a photo, MP4, MOV, WebM, WAV, MP3, M4A or Ogg.");
     if(entries.length+files.length>4||[...entries.map(f=>f.file),...files].reduce((n,f)=>n+f.size,0)>maxBytes)
-      return hint("Use up to four attachments, 24 MiB total.");
-    hint("");
+      return feedback("Use up to four attachments, 24 MiB total.");
+    feedback();
     for(const entry of entries)entry.analyze="";
     for(const file of files){
       const f={id:crypto.randomUUID(),file,mime:normalize(file.type),url:URL.createObjectURL(file),next:0};
@@ -176,7 +176,7 @@ export function mediaDraft({api,hint,locked,changed,model,remember}) {
         return encode(blob);
       }).catch(error=>{
         if(!kept(f))return;
-        discard([f]);hint(error.message);
+        discard([f]);feedback(error.message);
       });
     }
     draw();$("draft").focus();

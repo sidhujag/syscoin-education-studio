@@ -163,14 +163,23 @@ export function messageSize(value){
 export function chatPanel({api,name,steering,busy,refresh,ready,references,names:directory,model,meetReference,sharedVoice,removed,openDiscussion,openQuote}){
   const box=$("messages"),input=$("draft"),tray=$("emoji-tray");
   const hint=value=>text("receipt",value);
-  const media=mediaDraft({api,hint,remember:()=>rememberPosition(box),changed(){showQuestion();previewPost();},model,
+  // Independent prompts can clear themselves without clearing a delivery
+  // result or another active warning.
+  function prompt(){
+    const label=document.createTextNode("");
+    return value=>{
+      if(!value)return label.remove();
+      label.data=" "+value;$("receipt").append(label);
+    };
+  }
+  const media=mediaDraft({api,hint,feedback:prompt(),remember:()=>rememberPosition(box),changed(){showQuestion();previewPost();},model,
     locked:()=>!active?.owner||input.readOnly||busy()||!!steering.selected()||$("send").hidden});
   const viewer=mediaViewer(api,hint,refresh,name,{removed});
   let people=new Map();
   const author=id=>id==="owner"?"You":people.get(id)||name(id);
   let target=null,signature="",active=null,speaking=null,draftVisit;
   const unsent=new Map();
-  const clearFirst=document.createTextNode(" Send or clear the current draft first.");
+  const clearFirst=prompt();
   // Remember only references explicitly picked for this draft. A pasted
   // snippet, copied line or ordinary mention remains normal message text.
   let cited=new Map();
@@ -674,7 +683,7 @@ export function chatPanel({api,name,steering,busy,refresh,ready,references,names
           row=node("article","unsent");
           const head=node("div","message-head"),remove=node("button","icon","×");
           remove.type="button";remove.ariaLabel="Dismiss unsent copy";
-          remove.onclick=()=>{forget();if(files.length)media.discard(files);};
+          remove.onclick=()=>{forget();clearFirst();if(files.length)media.discard(files);};
           head.append(node("strong","",uncertain?"Delivery unconfirmed":"Not sent"),remove);
           row.append(head,node("p","bubble",raw||body));
           if(files.length){
@@ -682,10 +691,8 @@ export function chatPanel({api,name,steering,busy,refresh,ready,references,names
             recover.type="button";
             recover.onclick=()=>{
               if(busy()||!active?.owner||input.readOnly||input.disabled||steering.selected())return;
-              // The prompt is temporary. Keep the current delivery and any
-              // work warning in place until the draft can actually be restored.
-              if(input.value||target||media.list().length)return $("receipt").append(clearFirst);
-              clearFirst.remove();
+              if(input.value||target||media.list().length)return clearFirst("Send or clear the current draft first.");
+              clearFirst();
               if(!resume())return hint("Check the previous delivery before restoring this draft.");
               restore();input.focus();
             };

@@ -237,6 +237,27 @@ class PrivateContinuity(TestCase):
         self.assertEqual(current[0]["text"],pairs[0][0])
         self.assertIn(pairs[0][1],[r["text"] for r in current if r["kind"]=="history"])
 
+    def test_only_a_confirmed_handoff_of_the_quoted_assignment_retires_it(self):
+        old=self.dm("Ask Heidi to handle QX-1007 by 5pm.")
+        ref=f"dm:{old}"
+        _,stamp=self.find(ref)
+        self.dm("Drew will replace Heidi on QX-1007.")
+        for text in ("Will Drew replace Heidi on QX-1007?",
+                     "Drew will replace Heidi on that assignment if we get approval.",
+                     "Drew may replace Heidi on that assignment.",
+                     "Drew will not replace Heidi on QX-1007.",
+                     "No one will replace Heidi on QX-1007.",
+                     "Drew will replace Heidi's laptop on QX-1007.",
+                     "Drew will replace Heidi on #472.",
+                     "Drew will replace Morgan on QX-1007.",
+                     "Drew will replace Heidi on another assignment."):
+            with self.subTest(text=text):
+                self.dm(text,reply=old)
+                self.assertTrue(dialogue.current(self.db,stamp,self.now))
+        new=self.dm("Drew will replace Heidi on QX-1007.",reply=old)
+        self.assertFalse(dialogue.current(self.db,stamp,self.now))
+        self.assertEqual(self.find(ref)[0][0]["ref"],f"dm:{new}")
+
     def test_hypothetical_and_ambiguous_clauses_are_history_only(self):
         key=self.dm("The guide budget is 0.125 SYS.")
         _,stamp=self.find(f"dm:{key}")

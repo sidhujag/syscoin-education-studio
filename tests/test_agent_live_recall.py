@@ -145,6 +145,20 @@ class Recall(TestCase):
         self.assertNotIn(LESSON,self.start())
         self.assertEqual(self.requests(),[dict(type="recall",ids=[first])])
 
+    def test_live_comparison_withholds_only_the_reassigned_ticket_lesson(self):
+        events = []
+        for ref, name in (("#472","Morgan"), ("QX-1007","Heidi")):
+            events.append(self.ask(f"Ask {name} to handle {ref} by 5pm."))
+            self.model.return_value = mail.offer(topic="Audit",lesson=f"{name} handles {ref}.")
+            result = self.f.fleet.tick([hiring.PARENT],peers={hiring.PARENT:self.f.send},mail_tools=True)
+            self.assertEqual(result[hiring.PARENT],"completed")
+        self.ask("Drew will replace Heidi on that assignment.",reply_to=events[1])
+        self.ask("Compare QX-1007 and #472.")
+        result = self.start(model_calls=2)
+        self.assertIn("Morgan handles #472.",result)
+        self.assertNotIn("Heidi handles QX-1007.",result)
+        self.assertCountEqual(self.requests()[0]["ids"],events)
+
     def test_new_subject_while_provider_creates_is_rechecked(self):
         self.teach()
         def create(**kwargs):

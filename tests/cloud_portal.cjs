@@ -12595,8 +12595,8 @@ for(const lost of [false,true])test("Owner composer · restoring a "+(lost?"lost
   assert.deepEqual(posts.map(r=>r.op),["upload","message","message"]);
 });
 
-for(const independent of [false,true])for(const lost of [false,true])
-test("Owner composer · blocked restore preserves "+(independent?"shared pause":"hosted stop")+" after "+(lost?"loss":"refusal"),async t=>{
+for(const independent of [false,true])for(const lost of [false,true])for(const photo of [false,true])
+test("Owner composer · blocked restore preserves "+(independent?"shared pause":"hosted stop")+" after "+(lost?"loss":"refusal")+(photo?" with another photo":""),async t=>{
   const {p,handlers,start,aster,posts,config}=await chatDesk(t,390);
   const snapshot=handlers.snapshot,messages=handlers.messages,work={enabled:false};
   snapshot().members[0].independent=independent;
@@ -12615,14 +12615,55 @@ test("Owner composer · blocked restore preserves "+(independent?"shared pause":
   await p.keyboard.type("Newer edits");second.resolve({event_id:8});
   const warning=independent?"Open shared work in Settings for agents to pick up messages.":"Hosted work is stopped.";
   await p.waitForSelector("#receipt:text-is('Saved. "+warning+"')");
+  if(photo){
+    await pasteMedia(p);await p.waitForSelector(".thumb img[src]");
+    assert.equal(await p.innerText("#receipt"),"Saved. "+warning);
+  }
   await p.click(restore);await p.waitForSelector("#receipt:has-text('Send or clear')");
   assert.equal(await p.inputValue("#draft"),"Newer edits");
-  await p.fill("#draft","");await p.click(restore);await p.waitForSelector(".thumb img[src]");
+  await p.fill("#draft","");
+  if(photo)await p.click(".thumb .remove");
+  await p.click(restore);await p.waitForSelector(".thumb img[src]");
   const restored=lost?"Draft restored. Delivery unconfirmed.":"Draft restored. Not sent.";
   assert.equal(await p.innerText("#receipt"),restored+" "+warning);
   if(independent)work.enabled=true;else config.enabled=true;
   await p.clock.fastForward(4100);await p.waitForSelector("#receipt:text-is('"+restored+"')");
   assert.deepEqual(posts.map(r=>r.op),["upload","message","message"]);
+});
+
+for(const kind of ["hosted","independent","people"])
+test("Owner composer · restored "+kind+" draft uses its own audience after settings change",async t=>{
+  const {p,handlers,start,aster,channel,posts,config,user}=await chatDesk(t,390);
+  const independent=kind==="independent",people=kind==="people";
+  const snapshot=handlers.snapshot,work={enabled:true},op=people?"group-message":"message";
+  config.enabled=true;user.channel_previews=true;
+  snapshot().members[0].independent=independent;
+  handlers.snapshot=()=>({...snapshot(),shared_work:work});
+  const items=()=>[{id:78,member_id:"owner",body:work.enabled?"Before":"After",created_at:now}];
+  handlers.messages=member=>({member,media_previews:independent,items:items()});
+  handlers.conversation=thread=>({thread,items:items(),group:{id:7,title:"Wallet beta",revision:2,members:[],
+    people:[{id:"human-"+"b".repeat(32),name:"Moss Smith"}]}});
+  const send=Promise.withResolvers();
+  handlers.upload=()=>({ok:true});
+  handlers[op]=body=>body.body==="Second"?{event_id:79}:send.promise;
+  await start();await p.click(people?channel:aster);await p.waitForSelector("#attach");
+  await pasteMedia(p);await p.waitForSelector(".thumb img[src]");
+  await p.press("#draft","Enter");await p.waitForSelector("#receipt:has-text('Sending')");
+  await p.keyboard.type("Second");send.resolve({status:400,error:"Rejected."});
+  const restore=".unsent button:text-is('Restore draft')";
+  await p.waitForSelector(restore);await p.press("#draft","Enter");
+  await p.waitForSelector("#receipt:text-is('Message saved.')");
+  await p.fill("#draft","Newer edits");await pasteMedia(p);await p.waitForSelector(".thumb img[src]");
+  await p.click(restore);assert.equal(await p.inputValue("#draft"),"Newer edits");
+  config.enabled=work.enabled=false;
+  await p.clock.fastForward(4100);await p.waitForSelector("#messages :text-is('After')");
+  await p.fill("#draft","");await p.click(".thumb .remove");await p.click(restore);
+  const warning=people?"":independent?" Open shared work in Settings for agents to pick up messages.":" Hosted work is stopped.";
+  assert.equal(await p.innerText("#receipt"),"Draft restored. Not sent."+warning);
+  await p.reload();await p.waitForSelector("#workspace");await p.click("#show-chats");
+  await p.click(people?aster:channel);await p.waitForSelector("#messages :text-is('After')");
+  assert.doesNotMatch(await p.innerText("#receipt"),/Draft restored|work is stopped|Open shared work/);
+  assert.ok(await p.isHidden("#attachments"));assert.deepEqual(posts.map(r=>r.op),["upload",op,op]);
 });
 
 for(const outcome of ["drop","refused","paused"])test("Owner composer · restored photo receipt · "+outcome,async t=>{

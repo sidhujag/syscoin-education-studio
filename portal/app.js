@@ -34,8 +34,12 @@ const owner=()=>session?.role==="owner";
 const sharedPaused=()=>owner()&&state?.shared_work?.enabled===false;
 const sharedWarning="Open shared work in Settings for agents to pick up messages.";
 const hostedWarning="Hosted work is stopped.";
-// Refresh a delivery result only while it owns the notice. Other warnings
-// and switching chats replace its text node and take precedence.
+// A restored draft has its own audience. A newer post or a temporary
+// composer hint says nothing about which workers can receive this one.
+function workKind(ids){
+  const agents=ids.map(id=>roster.get(id)).filter(Boolean);
+  return !agents.length?null:agents.some(m=>m.independent)?"shared":"hosted";
+}
 let delivery;
 function workReceipt(kind,restored=""){
   delivery={label:document.createTextNode(""),kind,restored};
@@ -43,7 +47,7 @@ function workReceipt(kind,restored=""){
   refreshReceipt();
 }
 function refreshReceipt(){
-  if(!delivery?.label.isConnected)return;
+  if(!delivery)return;
   const {label,kind,restored}=delivery;
   const warning=kind==="shared"&&sharedPaused()?sharedWarning:kind==="hosted"&&!state.enabled?hostedWarning:"";
   const status=restored||(warning?"Saved.":kind==="hosted"?"":"Message saved.");
@@ -881,8 +885,12 @@ function memberName(id){
     (waitingRoster?.group?.members.includes(id)?"Loading name…":"Former member");
 }
 function resetThread(){
+  delivery=null;
   tools.reset(!!selected&&$("detail").open);
   preferences.reset();inspection.reset();
+  // Release the local previews before revoking the previous member's
+  // preview mode. Otherwise teardown redraws an image during pagehide.
+  steering.reset();chat.reset();
   clearSchedule();
   clearTimeout(meetReadTimer);
   meetRead=meetRequest=null;
@@ -894,7 +902,6 @@ function resetThread(){
   text("reply-hold","");
   stopWatching();
   waitingRoster=null;
-  steering.reset();chat.reset();
   direct=null;$("direct-mode").hidden=true;$("direct-now").checked=true;
   voice.select(null);
   thread=null;audience=null;
@@ -1522,7 +1529,7 @@ function drawMeet(meet,stale=false){
   back.onclick=()=>send(intent);
 }
 function stoppedReceipt(ids){
-  workReceipt(ids.length&&!ids.some(id=>roster.get(id)?.independent)?"hosted":null);
+  workReceipt(workKind(ids)==="hosted"?"hosted":null);
 }
 function drawMessages(list,auth=session){
   if((thread?list.thread:list.member)!==selected)return;
@@ -1945,7 +1952,7 @@ $("send").onsubmit=e=>{
   if(!draft||e.submitter!==$("post"))return;
   if(thread&&(waitingRoster||!audience||checkingDelivery(audience)||!$("audience").hidden||(!audience.members.length&&!audience.people?.length)))return;
   const op=thread?"group-message":task?"steer":"message";
-  const recipients=thread?audience.members:[member];
+  const recipients=thread?[...audience.members]:[member];
   if(op==="message"&&(replying.has(member)||direct?.state==="pending"))return;
   const instant=op==="message"&&!$("direct-mode").hidden&&$("direct-now").checked;
   const fields={...draft.fields,...(thread?{group_id:audience.id,revision:audience.revision}:{member_id:member}),
@@ -1968,9 +1975,8 @@ $("send").onsubmit=e=>{
       pendingPost=request;
       if(thread&&checkingDelivery(audience)){$("post").disabled=true;refresh();}
     }
-    if(delivery?.label.isConnected||!$("receipt").firstChild)
-      workReceipt(delivery?.label.isConnected?delivery.kind:null,
-        request.uncertain?"Draft restored. Delivery unconfirmed.":"Draft restored. Not sent.");
+    if(!thread||(!waitingRoster&&$("audience").hidden&&!checkingDelivery(audience)))
+      workReceipt(workKind(recipients),request.uncertain?"Draft restored. Delivery unconfirmed.":"Draft restored. Not sent.");
     return true;
   });
   change(async()=>{

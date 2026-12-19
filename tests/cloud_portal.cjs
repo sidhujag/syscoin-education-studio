@@ -13934,3 +13934,43 @@ test("Delivery notices · overlapping late failures keep both names and clear in
   await p.keyboard.press("Enter");assert.ok(await p.isHidden("#alert"));
   assert.deepEqual(posts.map(r=>r.body.member_id),["coordinator","eng"]);
 });
+
+test("Delivery notices · keyboard dismissal reveals the next warning on a short phone",async t=>{
+  const {p,open,user,handlers,posts}=await portal(t,{width:320});
+  await p.setViewportSize({width:320,height:432});
+  user.conversations=true;
+  const roster=handlers.snapshot().members;
+  for(const name of ["Alba Chen","Sam Miller","Alexandria Konstantinopoulos","Omar Frost"])
+    roster.push({id:name.split(" ")[0].toLowerCase(),name,manager_id:"eng",sector:"engineering",role:"Developer",working:false});
+  handlers.conversations=()=>({channels:[],recent:[]});
+  const chat=id=>p.tap('#people [data-member="'+id+'"]');
+  await open();await chat("alba");
+  for(const next of ["sam","alexandria","omar"]){
+    const reply=Promise.withResolvers(),started=Promise.withResolvers();
+    handlers.message=()=>{started.resolve();return reply.promise;};
+    await p.waitForSelector("#post:enabled");
+    await p.fill("#draft","Could you review this?");await p.press("#draft","Enter");await started.promise;
+    p.once("dialog",dialog=>dialog.accept());await p.tap("#close");
+    await chat(next);await p.waitForSelector("#messages:has-text('Private note for "+next+"')");
+    reply.resolve(next==="alexandria"?{status:409,error:"Refused."}:"drop");
+    await p.waitForSelector("#post:enabled");
+  }
+  await p.tap("#close");
+  const dismiss=p.locator("#alert .dismiss-notice");
+  assert.equal(await dismiss.count(),3);
+  await dismiss.first().focus();await p.keyboard.press("Tab");
+  assert.ok(await dismiss.nth(1).evaluate(b=>document.activeElement===b));
+  await p.keyboard.press("Enter");
+  assert.equal(await dismiss.count(),2);
+  const visible=()=>p.evaluate(()=>{
+    const b=document.activeElement,alert=document.querySelector("#alert").getBoundingClientRect();
+    const row=b.closest(".delivery-notice"),r=row.getBoundingClientRect(),rect=b.getBoundingClientRect();
+    const x=rect.left+rect.width/2;
+    return r.top>=alert.top&&r.bottom<=alert.bottom&&rect.top>=alert.top+5&&rect.bottom<=alert.bottom-5
+      &&[rect.top+2,rect.bottom-2].every(y=>document.elementFromPoint(x,y)===b)?row.innerText:null;
+  });
+  assert.match(await visible(),/Alexandria Konstantinopoulos/);
+  await p.keyboard.press("Enter");
+  assert.match(await visible(),/Alba Chen/);
+  assert.deepEqual(posts.map(r=>r.body.member_id),["alba","sam","alexandria"]);
+});

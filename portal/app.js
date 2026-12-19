@@ -257,6 +257,17 @@ function updateNotices(){
   $("alert").hidden=!$("workspace-notice").hasChildNodes()&&!$("alert").querySelector(".delivery-notice");
 }
 function notice(value=""){text("workspace-notice",value);updateNotices();}
+function focusDeliveryNotice(row){
+  const button=row?.querySelector(".dismiss-notice");
+  if(!button)return;
+  button.focus({preventScroll:true});
+  // Keep the directory in place. Scroll only the warning panel, leaving
+  // room for the focus ring even if the whole message is taller than it.
+  const panel=$("alert"),bounds=panel.getBoundingClientRect(),message=row.getBoundingClientRect();
+  const target=message.height+12<=bounds.height?message:button.getBoundingClientRect();
+  if(target.bottom>bounds.bottom-6)panel.scrollTop+=target.bottom-bounds.bottom+6;
+  else if(target.top<bounds.top+6)panel.scrollTop+=target.top-bounds.top-6;
+}
 // A successful refresh only confirms connectivity. Keep each unresolved
 // delivery separate until the owner dismisses it, even behind another chat.
 function deliveryNotice(message){
@@ -265,7 +276,7 @@ function deliveryNotice(message){
   dismiss.onclick=()=>{
     const next=row.nextElementSibling||row.previousElementSibling;
     row.remove();updateNotices();
-    next?.querySelector("button")?.focus({preventScroll:true});
+    focusDeliveryNotice(next);
   };
   row.append(node("span","",message),dismiss);
   $("alert").append(row);

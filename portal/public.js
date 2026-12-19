@@ -1,4 +1,4 @@
-import { $, node, text, citation } from "./ui.js";
+import { $, node, text, citation, showProgress } from "./ui.js";
 import { video } from "./storyboard.js";
 
 const count=(n,item)=>n+" "+item+(n===1?"":"s");
@@ -75,7 +75,7 @@ export function projectAccounts({api,members,fresh,visible,saving,saved}){
     if(blocked()||!section.open)return;
     const start=epoch;
     saving(true);
-    text("project-result","Saving…");
+    showProgress($("project-result"),"Saving…","Still saving…");
     try{
       const result=await api("public",data);
       if(start!==epoch||!visible())return;
@@ -108,7 +108,7 @@ export function projectAccounts({api,members,fresh,visible,saving,saved}){
     window.addEventListener("hashchange",leave);
     document.addEventListener("visibilitychange",leave);
     saving(true);
-    text("project-result","Checking the reviewed file…");
+    showProgress($("project-result"),"Checking the reviewed file…","Still checking the file…");
     try{
       const packet=await api("public",{...base,action:"media_export"});
       if(!active())return;

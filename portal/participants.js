@@ -157,7 +157,7 @@ export function participantHome({root,api,session}){
     const {id,event,slot,preview,frame,controller,toggle,note,alt}=view;
     const restore=rememberPosition(view.feed);
     note.textContent="";toggle.setAttribute("aria-expanded","true");
-    frame.textContent="Loading preview…";frame.hidden=false;restore();
+    showProgress(frame,"Loading preview…","Still loading preview…");frame.hidden=false;restore();
     try{
       const reply=await api("channel-preview",{group_id:id,event,slot,preview},"",false,controller.signal);
       if(open!==view||!checkPreview())return;

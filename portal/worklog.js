@@ -334,7 +334,7 @@ function discussionPanel({pane,api,name,thread,current,ready,busy,version,change
   input.placeholder=input.ariaLabel="Reply in thread";
   submit.id="discussion-send";submit.type="submit";status.setAttribute("role","status");
   form.append(input,submit);pane.append(log,form,status);
-  let group,root,page,cursor,request,revision,pending,readAt,sending=false,notice="";
+  let group,root,page,cursor,request,revision,pending,readAt,progress,sending=false,notice="";
   const recipients=()=>[...(group?.members||[]).map(name),...(group?.people||[]).map(p=>p.name)];
   function remove(box,event,id){
     for(const file of box.querySelectorAll('article[data-message="'+Number(event)+'"] .chat-file')){
@@ -354,7 +354,14 @@ function discussionPanel({pane,api,name,thread,current,ready,busy,version,change
     const size=messageSize(input.value);
     submit.disabled=!!sending||!checking&&(input.readOnly||size.over||!input.value.trim());
     submit.textContent=checking?"Retry":review?"Review":"Reply";
-    status.textContent=sending?"Sending…":checking?"Delivery unconfirmed. Retry checks the original reply.":
+    // Live updates also call controls. Keep the original two-second timer
+    // running until this send or initial thread read settles.
+    const operation=sending?pending:!checking&&!page&&!notice&&request;
+    if(operation&&operation===progress)return;
+    progress=operation;
+    if(sending)return showProgress(status,"Sending…","Still sending…");
+    if(operation)return showProgress(status,"Loading thread…","Still loading thread…");
+    status.textContent=checking?"Delivery unconfirmed. Retry checks the original reply.":
       !page?notice||"Loading thread…":waiting?"Updating channel members…":
       closed?"Replies are unavailable.":size.over?size.hint:
       review?"Membership changed. Review who will see your reply.":notice||size.hint;

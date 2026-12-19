@@ -534,7 +534,18 @@ function memberFocus(){
   if(id)return {section,id,task};
 }
 function restoreMemberFocus(anchor){
-  if(!anchor||view!=="team"||$("detail").open)return;
+  if(!anchor||$("detail").open)return;
+  if(anchor.thread){
+    if(view!=="activity"||$("briefing").inert)return;
+    const row=[...$("conversations").children].find(b=>b.dataset.thread===anchor.thread);
+    (row||$("chat-filter").querySelector('[aria-pressed=true]'))?.focus({preventScroll:true});
+    if(row){
+      const pos=row.getBoundingClientRect();
+      if(pos.top<0||pos.bottom>innerHeight)row.scrollIntoView({block:"nearest"});
+    }
+    return;
+  }
+  if(view!=="team")return;
   const person=[...anchor.section.querySelectorAll("[data-member]")].find(b=>b.dataset.member===anchor.id);
   const task=anchor.task&&person?.closest(".directory-contact")?.querySelector(".task-jump");
   (task||person||$("find")).focus({preventScroll:true});
@@ -975,11 +986,15 @@ function chatUnavailable(){
 }
 function openConversation(fresh=false){
   if(!$("detail").open){
-    returnMemberFocus=memberFocus();
+    const source=document.activeElement?.closest("#conversations [data-thread]");
+    returnMemberFocus=source?{thread:source.dataset.thread}:memberFocus();
     $("detail").showModal();
   }
   rail.begin(fresh);
   if(!owner())return;
+  // The owner may open a DM as soon as the roster arrives, before
+  // the rest of Work has finished and started the live connection.
+  stream.start();
   // History has its own server-side authorization. A thread switch shouldn't
   // restart the dashboard or queue behind a slow read on the serial socket.
   const box=$("messages");
@@ -1152,6 +1167,26 @@ function workSections(){
   $("shared-activity").hidden=!!(owner()&&session?.briefing);
   $("briefing").hidden=!$("shared-activity").hidden;
 }
+// A disclosure can open before we know the roster. Only defer its
+// first read. Closing it or leaving Work cancels that intent.
+$("activity").addEventListener("toggle",event=>{
+  const box=event.target;
+  if(box.parentNode!==$("activity")||!box.ontoggle)return;
+  if(!state&&box.open){
+    box.setAttribute("aria-busy","true");
+    event.stopPropagation();
+  }else box.removeAttribute("aria-busy");
+},true);
+function adoptRoster(next){
+  // A reserved seat in an older snapshot is not a person the owner can contact.
+  state=next.founder_pending?{...next,members:[]}:next;
+  roster=new Map(state.members.map(p=>[p.id,p]));
+  if(view!=="activity"||!owner()||document.hidden)return;
+  for(const box of $("activity").querySelectorAll(":scope > details[aria-busy]")){
+    box.removeAttribute("aria-busy");
+    if(box.open&&!box.hidden)box.ontoggle();
+  }
+}
 let returningWork;
 function prepareWork(){
   if(!session||retired||Date.now()>=session.expires_at*1000){
@@ -1173,7 +1208,7 @@ function prepareWork(){
   tools.update(true);
   $("activity").setAttribute("aria-busy","true");
   $("activity").classList.toggle("awaiting-knowledge",!state&&owner()&&session.conversations===true);
-  $("activity").inert=!state;
+  if(!state)text("working-label","Activity");
   $("briefing").inert=true;
   showProgress($("sync"),"Loading work…","Still loading…");
 }
@@ -1197,12 +1232,12 @@ function drawBriefing(next){
   const focused=document.activeElement;
   const keep=$("briefing").contains(focused)&&!revealProjects&&!revealChats;
   const top=keep&&focused.getBoundingClientRect().top;
-  // On a phone the columns stack. If someone has already scrolled
-  // to the end while loading, keep Conversation history in sight.
+  // Anchor the lower column when the user has scrolled far enough to
+  // see the history rows, without moving someone reading an initiative.
   const historyPane=$("conversations").closest("section");
-  const atEnd=$("activity").hasAttribute("aria-busy")&&!selected&&!revealProjects&&!revealChats&&
-    scrollY>0&&scrollY+innerHeight>=document.documentElement.scrollHeight-1;
-  const historyTop=atEnd&&historyPane.getBoundingClientRect().top;
+  const readingHistory=$("activity").hasAttribute("aria-busy")&&!selected&&!keep&&!revealProjects&&!revealChats&&
+    scrollY>0&&!document.querySelector("dialog[open]")&&$("conversations").getBoundingClientRect().bottom<=innerHeight+1;
+  const historyTop=readingHistory&&historyPane.getBoundingClientRect().top;
   text("initiatives-title",projectPage===1?"Initiatives":"Projects · page "+projectPage);
   research.draw(next.research);
   drawWork(cards.slice(0,maxWork),{
@@ -1261,7 +1296,7 @@ function drawBriefing(next){
     current?.focus({preventScroll:true});
     if(current&&scrollY&&top>=0&&top<innerHeight)scrollBy(0,current.getBoundingClientRect().top-top);
   }
-  if(atEnd)scrollBy(0,historyPane.getBoundingClientRect().top-historyTop);
+  if(readingHistory)scrollBy(0,historyPane.getBoundingClientRect().top-historyTop);
   if(revealChats){
     revealChats=false;
     $("chat-filter").closest("section").scrollIntoView({block:"start"});
@@ -1280,7 +1315,7 @@ for(const b of $("chat-filter").children)b.onclick=()=>{
 function changeProjectPage(next){
   projectPage=next;maxWork=6;version++;revealProjects=true;
   briefing=null;
-  $("initiatives").replaceChildren(node("p","empty","Loading…"));
+  $("initiatives").replaceChildren(showProgress(node("p","empty"),"Loading…","Still loading initiatives…"));
   $("project-back").hidden=$("show-more").hidden=true;
   refresh();
 }
@@ -1294,7 +1329,7 @@ $("show-more").onclick=()=>{
 function changePage(next){
   chatPage=next;maxChats=12;version++;revealChats=true;
   briefing=null;
-  $("conversations").replaceChildren(node("p","empty","Loading…"));
+  $("conversations").replaceChildren(showProgress(node("p","empty"),"Loading…","Still loading conversations…"));
   $("chat-more").hidden=$("chat-back").hidden=true;
   refresh();
 }
@@ -1453,8 +1488,13 @@ function leaveChat(){
   selected=null;version++;pendingPost=null;
   $("messages").replaceChildren();$("recent").replaceChildren();$("reports").replaceChildren();
   returnChannel=null;rail.clear();resetThread();$("detail").close();
+  // Reset the dialog and search results, but keep the authorized launcher.
+  // Opening a conversation can invalidate a pending briefing. Resume an
+  // interrupted Work view now instead of waiting for the next poll.
+  if(!retired&&session)rail.update(session.expires_at*1000);
   restoreMemberFocus(returnMemberFocus);
   returnMemberFocus=null;
+  if(view==="activity"&&!briefing&&owner()&&session.briefing)readView();
 }
 $("close").onclick=leaveChat;
 $("detail").oncancel=e=>{e.preventDefault();if(!rail.back()&&!tools.collapse())leaveChat();};
@@ -1841,6 +1881,7 @@ function watchReply(member,id,responders){
 
 async function refresh(verified,overview=false,signal){
   if(retired||document.hidden)return;
+  let pending=true;
   const seq=++refreshNumber, v=version, member=selected;
   // An overview hint must not postpone the periodic session and Meet checks.
   if(!overview){clearTimeout(tick);tick=null;}
@@ -1863,19 +1904,25 @@ async function refresh(verified,overview=false,signal){
       return;
     }
     const messages=overview?null:readChat(auth);
-    const [user,next,prefs,,engineering,brief]=await Promise.all([auth,read("snapshot"),
+    const snapshot=read("snapshot");
+    // A slow briefing needn't stall an explicitly requested section.
+    const early=!state&&view==="activity"&&owner()&&Promise.all([auth,snapshot]).then(([user,next])=>{
+      if(!pending||v!==version||seq!==refreshNumber||!currentSession(user))return;
+      session=user;adoptRoster(next);
+      inbox.update(next.inbox);
+      rail.update(user.expires_at*1000);
+    });
+    const [user,next,prefs,,engineering,brief]=await Promise.all([auth,snapshot,
       owner()&&view==="settings"?read("settings"):null,
       messages,
       owner()&&"engineering_enabled" in session&&view==="engineering"?read("engineering",issues.before()):null,
       owner()&&session.briefing&&view==="activity"?read("briefing",(filterRemote?"&kind="+chatKind:"")+
-        (chatPage>1?"&page="+chatPage:"")+(projectPage>1||chatPage>1?"&project_page="+projectPage:"")):null]);
+        (chatPage>1?"&page="+chatPage:"")+(projectPage>1||chatPage>1?"&project_page="+projectPage:"")):null,early]);
     if(retired||v!==version||seq!==refreshNumber)return;
     if(!currentSession(user))return;
     session=user;currentUser=user.email;
     stream.start();
-    // A reserved seat in an older snapshot is not a person the owner can contact.
-    state=next.founder_pending?{...next,members:[]}:next;
-    roster=new Map(state.members.map(p=>[p.id,p]));
+    if(!early)adoptRoster(next);
     community.sync(view==="activity"&&user.community?user:null);
     if(member){
       if(!thread&&owner()&&!roster.has(member))setFormer(true);
@@ -1886,8 +1933,10 @@ async function refresh(verified,overview=false,signal){
     learning.update(view,prefs?.shared_work);
     peers.update();
     tools.update(view==="activity",overview);
-    inbox.update(next.inbox);
-    rail.update(user.expires_at*1000);
+    if(!early){
+      inbox.update(next.inbox);
+      rail.update(user.expires_at*1000);
+    }
     decisions.check(next.inbox,brief?.items);
     showWorkspace(user);
     if($("alert").querySelector(".opening-workspace"))notice();
@@ -1899,7 +1948,7 @@ async function refresh(verified,overview=false,signal){
     if(view==="activity"&&($("briefing").hidden||briefing)){
       $("activity").removeAttribute("aria-busy");
       $("activity").classList.remove("awaiting-knowledge");
-      $("activity").inert=$("briefing").inert=false;
+      $("briefing").inert=false;
     }
     if(member&&waitingRoster)drawMessages(waitingRoster);
     if(member)chat.presence(roster,member,thread);
@@ -1926,6 +1975,7 @@ async function refresh(verified,overview=false,signal){
       $("alert").append(" ",retry);
     }
   }finally{
+    pending=false;
     if(seq===refreshNumber&&!retired){
       if(member)chat.showDelivery();
       const slower=stream.live()&&view!=="settings"&&view!=="engineering";
@@ -1967,6 +2017,9 @@ function navigate(verified){
   }
   else if(!state&&view!=="activity")$("workspace").hidden=true;
   else if(state)showProgress($("sync"),"Updating…","Still updating…");
+  readView(verified);
+}
+function readView(verified){
   viewRead?.abort();
   const active=viewRead=new AbortController();
   refresh(verified,false,active.signal).finally(()=>{if(viewRead===active)viewRead=null;});
@@ -2144,7 +2197,7 @@ $("send").onsubmit=e=>{
             }
             return;
           }
-          text("receipt","Sending…");
+          showProgress($("receipt"),"Sending…","Still sending…");
           if(op==="message"){
             notifyCall=await voice.beforeMessage(member);
             if(!valid())return;

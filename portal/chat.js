@@ -1,4 +1,4 @@
-import { $, node, text, answerWithSources, memberRole, avatarInitials, avatarHue } from "./ui.js";
+import { $, node, text, answerWithSources, memberRole, avatarInitials, avatarHue, showProgress } from "./ui.js";
 import { deliveryLabel } from "./work.js";
 import { mediaDraft, mediaViewer } from "./media.js";
 
@@ -109,7 +109,7 @@ function attachedWork(api,item){
     const request=++serial;
     if(!detail.open){body.replaceChildren();return;}
     const current=()=>detail.isConnected&&detail.open&&serial===request;
-    body.replaceChildren(node("small","","Loading…"));
+    body.replaceChildren(showProgress(node("small"),"Loading…","Still loading file…"));
     try{
       const data=await api("briefing",null,"&item=update:"+item.id);
       if(!current())return;

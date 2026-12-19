@@ -1,4 +1,4 @@
-import { $, node, text, answerWithSources, waitTime } from "./ui.js";
+import { $, node, text, answerWithSources, waitTime, showProgress } from "./ui.js";
 import { storyboardPanel } from "./storyboard.js";
 
 const labels={
@@ -105,7 +105,7 @@ function brief(item,load,memberName,storyboard,ask,available){
   detail.ontoggle=async()=>{
     const request=++serial;
     if(!detail.open){body.replaceChildren();return;}
-    body.replaceChildren(node("small","","Loading…"));
+    body.replaceChildren(showProgress(node("small"),"Loading…","Still loading details…"));
     try{
       const data=await load(item);
       if(!detail.isConnected){delete detail.dataset.version;return;}
@@ -255,7 +255,7 @@ export function decisionPrompt({api,refresh,notice,memberName,version,ready}){
     if(!ready()||current)return;
     const {id,revision}=source,who=memberName(source.lead_id);
     let data,request,unconfirmed=false;
-    const dialog=node("dialog","site-request"),content=node("div"),status=node("p","","Loading…");
+    const dialog=node("dialog","site-request"),content=node("div"),status=showProgress(node("p"),"Loading…","Still loading the decision…");
     const form=node("form"),buttons=node("div","buttons"),later=node("button","","Later");
     const send=node("button","primary","Send decision"),input=node("textarea");
     const item=current={source,dialog,stale(){
@@ -321,7 +321,7 @@ export function decisionPrompt({api,refresh,notice,memberName,version,ready}){
           revision,member_id:data.lead_id,work_id:data.work_id,work_version:data.work_version,body};
       }
       item.sending=send.disabled=later.disabled=input.disabled=true;
-      status.textContent="Sending…";
+      showProgress(status,"Sending…","Still sending…");
       try{
         const receipt=await api("decision",request);
         if(receipt?.ok!==true||receipt.version!==request.version||receipt.question_id!==id||

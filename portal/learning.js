@@ -1,4 +1,4 @@
-import { $, node, waitTime } from "./ui.js";
+import { $, node, waitTime, showProgress } from "./ui.js";
 
 export const operations={
   draft_pr:"Open a draft pull request",social_read:"Read social activity",publish:"Publish a post",
@@ -939,7 +939,7 @@ function section(box,draw,{api,expires,members,owner,ask}){
     if(!here()||loading||saving)return;
     if(manual&&dirty&&!pending&&!confirm("Discard unsaved changes and refresh?"))return;
     const seq=++serial;
-    loading=true;controls();message.textContent="Loading…";
+    loading=true;controls();showProgress(message,"Loading…","Still loading experiments…");
     try{
       const data=await api("learning");
       if(seq!==serial)return;
@@ -965,7 +965,7 @@ function section(box,draw,{api,expires,members,owner,ask}){
   async function send(intent){
     if(!intent||!available()||!sameScope(intent)||!confirm(intent.question)||!available())return;
     const seq=++serial,request=intent.body,wasUnknown=!!pending;
-    pending=intent;saving=true;controls();message.textContent="Saving…";
+    pending=intent;saving=true;controls();showProgress(message,"Saving…","Still saving…");
     try{
       const data=await api("learning_action",request);
       if(!valid(data))throw Error();

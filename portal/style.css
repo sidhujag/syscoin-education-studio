@@ -526,16 +526,35 @@ article p{white-space:pre-wrap;color:var(--fg)}
 /* A cold visit needs the roster before it can offer Knowledge. Reserve
    the space without exposing the action or any previous results. */
 body:has(#activity.awaiting-knowledge:not([hidden])) #show-chats[hidden],
-#activity[aria-busy][inert] #briefing:not([hidden]) #open-inbox[hidden]{
- display:block!important;visibility:hidden;pointer-events:none
+#activity.awaiting-knowledge #briefing:not([hidden]) #open-inbox[hidden]{
+ display:block!important;visibility:hidden;pointer-events:none;position:relative
 }
-#activity.awaiting-knowledge:has(#open-knowledge[hidden])::before{
- content:"";display:block;height:77px;margin-bottom:12px;border-radius:14px;
- border:1px solid var(--hair);box-sizing:border-box;
+body:has(#activity.awaiting-knowledge:not([hidden])) #show-chats[hidden]::before,
+#activity.awaiting-knowledge #briefing:not([hidden]) #open-inbox[hidden]::before{
+ visibility:visible;position:absolute;content:"";inset:calc(50% - 3px) 18% auto;
+ height:6px;border-radius:4px;background:var(--hair)
+}
+#workspace:has(#activity:not([hidden])) #working-label::after{
+ content:"With shared tasks";display:block;visibility:hidden;height:0
+}
+#briefing[inert] :is(#chat-filter,#new-group,#open-inbox:not([hidden])){opacity:.55}
+#activity>details[aria-busy]>:not(summary){display:none!important}
+#activity>details[open][aria-busy]::after{
+ display:block;content:"Loading team details…";margin-top:10px;color:var(--muted)
+}
+@media(max-width:750px){
+ #briefing #initiatives{min-height:10.6rem}
+ #briefing #initiatives>.empty{margin:0;padding-block:0;display:grid;align-items:center;min-height:inherit}
+}
+#activity.awaiting-knowledge #open-knowledge[hidden]{
+ display:flex!important;position:relative;visibility:hidden;pointer-events:none
+}
+#activity.awaiting-knowledge #open-knowledge[hidden]::before{
+ visibility:visible;content:"";position:absolute;inset:-1px;border-radius:inherit;
+ border:1px solid var(--hair);
  background:linear-gradient(#324e43 0 0) 21px 35% / 96px 12px no-repeat,
             linear-gradient(#243c34 0 0) 21px 67% / min(67%,244px) 9px no-repeat var(--surface)
 }
-@media(max-width:409px){#activity.awaiting-knowledge:has(#open-knowledge[hidden])::before{height:97px}}
 #activity[aria-busy] :is(#initiatives,#conversations,#timeline,#jobs):empty::before{
  content:"";display:block;box-sizing:border-box;height:calc(1.5em + 96px);border-top:1px solid var(--hair);
  background:linear-gradient(#2c453c 0 0) left 23px / 32% 9px no-repeat,

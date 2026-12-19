@@ -1,4 +1,4 @@
-import { $, node } from "./ui.js";
+import { $, node, showProgress } from "./ui.js";
 
 const chunk=256*1024, maxBytes=24*1024*1024;
 const formats=new Set(["image/jpeg","image/png","image/webp","image/gif","video/mp4","video/webm","video/quicktime",
@@ -336,7 +336,9 @@ export function mediaViewer(api,hint,refresh,name,{root=$("messages"),readOnly=f
     const full=()=>original??=load(false).catch(error=>{original=null;throw error;});
     if(readOnly)frame.original=full;
     button.onclick=async()=>{
-      button.disabled=true;label.textContent="Opening…";
+      button.disabled=true;
+      const progress=showProgress(node("small"),"Opening…","Loading…");
+      label.replaceWith(progress);
       try{
         const url=await full();
         if(!valid())return;
@@ -351,7 +353,7 @@ export function mediaViewer(api,hint,refresh,name,{root=$("messages"),readOnly=f
           label.textContent=open;
         }
       }catch{label.textContent="Try again";}
-      finally{button.disabled=false;}
+      finally{progress.replaceWith(label);button.disabled=false;}
     };
     return frame;
   }

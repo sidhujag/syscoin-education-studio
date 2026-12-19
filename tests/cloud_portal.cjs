@@ -12999,6 +12999,79 @@ test("Independent grants · keep prior Reddit history and disconnect without off
   assert.ok(await p.isVisible("#project-measures")&&await p.isHidden("#project-enable"));
 });
 
+function coldWork(page){
+  const {user,handlers}=page,team=Promise.withResolvers(),work=Promise.withResolvers();
+  Object.assign(user,{briefing:true,conversations:true});
+  const initial=handlers.snapshot(),members=initial.members.map(m=>({...m,independent:true,simulated:false}));
+  handlers.snapshot=()=>team.promise;
+  handlers.briefing=()=>work.promise;
+  handlers.worklog=()=>({now,member:"",items:[],before:0,names:{}});
+  handlers.learning=()=>({now,roster:members,scope:"v1:"+"a".repeat(64),actions:[],studies:[],grants:[],targets:[],outcomes:[]});
+  handlers.peers=()=>({available:false});
+  return {team:()=>team.resolve({...initial,members,inbox:{unread:0,latest:[]}}),
+    finish:(items=[])=>work.resolve({retired:[],threads:[],items})};
+}
+for(const width of [320,1180])for(const [id,op,loaded] of [
+  ["task-directory","worklog","All tasks"],["experiments","learning","No experiments or outcomes"],
+  ["peers","peers","Peer work will appear"]
+])test("Work intent · "+op+" waits only for the roster at "+width,async t=>{
+  const page=await portal(t,{width}),{p,open,posts,reads}=page,gate=coldWork(page);
+  await open("/#activity");
+  const summary=p.locator("#"+id+">summary"),before=await summary.elementHandle();
+  if(width<500)await summary.tap();else await summary.click();
+  await p.waitForSelector("#"+id+"[open][aria-busy=true]");
+  const sections=()=>reads.filter(name=>["worklog","learning","peers"].includes(name));
+  assert.deepEqual(sections(),[]);
+  gate.team();
+  await p.locator("#"+id).filter({hasText:loaded}).waitFor();
+  assert.deepEqual(sections(),[op]);
+  assert.ok(await p.locator("#briefing").evaluate(el=>el.inert));
+  gate.finish();
+  await p.waitForSelector("#activity:not([aria-busy])");
+  assert.ok(await before.evaluate(el=>el.isConnected&&el.parentNode.open&&el===document.activeElement));
+  assert.deepEqual(sections(),[op]);
+  assert.deepEqual(posts,[]);
+});
+
+test("Work intent · closing a disclosure before the roster cancels its read",async t=>{
+  const page=await portal(t),{p,open,reads}=page,gate=coldWork(page);
+  await open("/#activity");
+  const head=p.locator("#task-directory>summary");
+  await head.focus();
+  await p.keyboard.press("Enter");await p.waitForSelector("#task-directory[aria-busy]");
+  await p.keyboard.press("Enter");await p.waitForSelector("#task-directory:not([open])");
+  await p.click("#peers>summary");await p.waitForSelector("#peers[aria-busy]");
+  gate.team();gate.finish();
+  await p.locator("#peers").filter({hasText:"Peer work will appear"}).waitFor();
+  assert.deepEqual(reads.filter(n=>["worklog","learning","peers"].includes(n)),["peers"]);
+});
+
+test("Work intent · leaving cancels an open request even on a late roster response",async t=>{
+  const page=await portal(t),{p,open,reads}=page,gate=coldWork(page);
+  await open("/#activity");
+  await p.click("#task-directory>summary");await p.waitForSelector("#task-directory[aria-busy]");
+  await p.click("[data-view=team]");await p.waitForURL("**/#team");
+  gate.team();gate.finish();
+  await p.waitForSelector("#branches button");
+  await p.click("[data-view=activity]");await p.waitForSelector("#activity:not([aria-busy])");
+  assert.ok(!reads.includes("worklog"));assert.ok(!await p.locator("#task-directory").evaluate(el=>el.open));
+});
+
+for(const width of [320,390,1180])test("Work intent · active counts and first decision keep their place at "+width,async t=>{
+  const page=await portal(t,{width}),{p,open}=page,gate=coldWork(page);
+  await open("/#activity");
+  const measure=()=>p.evaluate(()=>["#members","#working","#briefing .chats h2","#new-group"].map(q=>{
+    const {x,y}=document.querySelector(q).getBoundingClientRect();
+    return [Math.round(x),Math.round(y)];
+  }));
+  const before=await measure();
+  gate.team();gate.finish([{category:"Decision",id:11,revision:12,title:"Check the release build",
+    question:"Can we release the build?",recommendation:"Wait for review.",lead_id:"eng",updated_at:now,status:"needs_decision"}]);
+  await p.waitForSelector("#initiatives .initiative");
+  assert.equal(await p.textContent("#working-label"),"With shared tasks");
+  assert.deepEqual(await measure(),before);
+});
+
 for(const width of [320,390,1180])for(const cold of [false,true])
   test("Work shell · slow "+(cold?"direct visit":"navigation")+" at "+width,async t=>{
     const {p,open,user,handlers,reads,posts}=await portal(t,{width}),base=handlers.snapshot;
@@ -13300,4 +13373,222 @@ test("Work opening · failed reads replace progress with a retry, returning to c
   await p.waitForSelector("#conversations button");
   assert.ok(await p.isHidden("#alert"));
   assert.equal(await p.locator("#activity[aria-busy]").count(),0);
+});
+
+for(const width of [320,1180])test("Slow operations · a delayed DM receipt belongs only to the first draft at "+width,async t=>{
+  const {p,open,handlers,posts}=await chatDesk(t,width);
+  const sent=Promise.withResolvers(),delivery=Promise.withResolvers();
+  handlers.message=()=>{sent.resolve();return delivery.promise;};
+  await p.clock.pauseAt(new Date((now+3)*1000));
+  await open();await p.click("#ask-aster");await p.waitForSelector("#messages article");
+  await p.fill("#draft","Check the build.");await p.press("#draft","Enter");await sent.promise;
+  await p.fill("#draft","Do not ship it.");
+  await p.clock.fastForward(1900);
+  assert.equal(await p.locator("#receipt .still-loading").count(),0);
+  await p.clock.fastForward(101);
+  await p.waitForSelector("#receipt .still-loading:has-text('Still sending')");
+  assert.equal(await p.inputValue("#draft"),"Do not ship it.");
+  assert.ok(await p.locator("#post").isDisabled());
+  delivery.resolve({event_id:79});await p.waitForSelector("#post:enabled");
+  await p.clock.fastForward(2100);
+  assert.equal(await p.locator("#receipt .still-loading").count(),0);
+  assert.equal(await p.inputValue("#draft"),"Do not ship it.");
+  assert.deepEqual(posts.filter(r=>r.op==="message").map(r=>r.body.body),["Check the build."]);
+});
+
+test("Slow operations · a thread read and its send have independent feedback",async t=>{
+  const {p,handlers,posts,enter}=await channelFixture(t,320);
+  const read=handlers.conversation,save=handlers["group-message"];
+  const loading=Promise.withResolvers(),saving=Promise.withResolvers();
+  handlers.conversation=async(...args)=>{
+    if(args[3].has("root"))await loading.promise;
+    return read(...args);
+  };
+  handlers["group-message"]=async body=>{await saving.promise;return save(body);};
+  await p.clock.pauseAt(new Date((now+3)*1000));
+  await enter();await p.fill("#draft","Separate thought");await p.click("#messages .thread-summary");
+  await p.waitForSelector(".discussion-status:has-text('Loading thread')");
+  await p.clock.fastForward(2001);
+  await p.waitForSelector(".discussion-status .still-loading:has-text('thread')");
+  loading.resolve();await p.waitForSelector(".discussion-root");
+  assert.equal(await p.locator(".discussion-status .still-loading").count(),0);
+  await p.fill("#discussion-draft","Try both clients");await p.click("#discussion-send");
+  await p.waitForSelector(".discussion-status:has-text('Sending')");
+  await p.clock.fastForward(2001);
+  await p.waitForSelector(".discussion-status .still-loading:has-text('sending')");
+  saving.resolve();await p.waitForSelector(".discussion-list [data-message='13']");
+  assert.equal(await p.locator(".discussion-status .still-loading").count(),0);
+  assert.equal(await p.inputValue("#draft"),"Separate thought");
+  assert.deepEqual(posts.filter(r=>r.op==="group-message").map(r=>r.body.reply_to),[4]);
+});
+
+test("Slow operations · closing peer work retires its indicator and result",async t=>{
+  const {p,open,posts,handlers}=await portal(t,{width:320});
+  const load=Promise.withResolvers(),began=Promise.withResolvers();
+  handlers.peers=()=>{began.resolve();return load.promise;};
+  await p.clock.pauseAt(new Date((now+3)*1000));
+  await open("/#activity");await p.waitForSelector("#activity:not([aria-busy])");
+  await p.click("#peers > summary");await began.promise;
+  await p.clock.fastForward(2001);await p.waitForSelector("#peer-status .still-loading");
+  await p.click("#peers > summary");
+  await p.waitForSelector("#peer-status .still-loading",{state:"detached"});
+  load.resolve(peerPage());await p.clock.fastForward(2200);
+  assert.equal(await p.textContent("#peer-records"),"");
+  assert.equal(await p.locator("#peer-status .still-loading").count(),0);
+  assert.deepEqual(posts,[]);
+});
+
+async function heldRead(p,target){
+  await p.waitForSelector(target+":has-text('…')");
+  await p.clock.fastForward(1999);
+  assert.equal(await p.locator(target+" .still-loading").count(),0);
+  await p.clock.fastForward(1);
+  const hint=p.locator(target+" .still-loading");
+  assert.ok(await hint.evaluate(el=>{
+    const {x,y,width,height}=el.getBoundingClientRect();
+    return el.contains(document.elementFromPoint(x+width/2,y+height/2));
+  }),target);
+  assert.equal(await hint.getAttribute("role"),"status");
+}
+
+test("Slow reads · Knowledge detail, inline evidence and a cancelled source keep the draft",async t=>{
+  const {p,handlers,row,item,posts}=await libraryDesk(t,320);
+  await p.setViewportSize({width:320,height:340});
+  await p.clock.pauseAt(new Date((now+3)*1000));
+  await p.fill("#draft","Keep this note");await p.click("#top-knowledge");await row.waitFor();
+  const evidence=Promise.withResolvers(),source=Promise.withResolvers(),record=Promise.withResolvers();
+  handlers.knowledge=()=>evidence.promise;
+  await row.getByRole("button",{name:"Evidence",exact:true}).click();
+  await heldRead(p,".kb-inline");
+  evidence.resolve({item});await row.getByText("Restored the original balance.").waitFor();
+  handlers.knowledge=()=>source.promise;
+  await row.getByRole("button",{name:"Source",exact:true}).click();
+  await heldRead(p,".kb-inline");
+  handlers.knowledge=()=>record.promise;
+  await row.locator(".kb-card").click();source.resolve({item});
+  await heldRead(p,"#knowledge-detail");
+  assert.equal(await p.evaluate(()=>document.activeElement.id),"knowledge-detail");
+  record.resolve({item});await p.waitForSelector("#knowledge-detail h3");
+  assert.equal(await p.locator("#knowledge .still-loading").count(),0);
+  await p.click("#knowledge-close");
+  assert.equal(await p.inputValue("#draft"),"Keep this note");assert.deepEqual(posts,[]);
+});
+
+test("Slow reads · switching away from a held file does not disturb the links tab",async t=>{
+  const {p,handlers,kept,posts}=await taskChat(t,320);
+  await p.clock.pauseAt(new Date((now+3)*1000));
+  const files=handlers.thread_files,first=Promise.withResolvers(),work=Promise.withResolvers();
+  handlers.thread_files=async(...args)=>{
+    const page=files(...args);
+    if(page.category==="media")await first.promise;
+    return page;
+  };
+  handlers.briefing=()=>work.promise;
+  await p.click("#open-shared");await heldRead(p,".shelf-status");
+  await p.click(".shelf-tab[data-category=files]");await p.waitForSelector(".shelf-work summary");
+  first.resolve();await p.click(".shelf-work summary");await heldRead(p,".shelf-work");
+  await p.click(".shelf-tab[data-category=links]");await p.waitForSelector(".shelf-link");
+  work.resolve({status:409,error:"Unavailable."});await p.clock.fastForward(2200);
+  assert.equal(await p.locator("#side-shared .still-loading,#side-shared .shelf-work").count(),0);
+  assert.ok(await p.isVisible(".shelf-link"));await kept();assert.deepEqual(posts,[]);
+});
+
+test("Slow reads · a failed recording keeps its retry label",async t=>{
+  const {p,handlers,kept}=await taskChat(t,320);
+  await p.clock.pauseAt(new Date((now+3)*1000));
+  const audio=Promise.withResolvers();handlers.media=()=>audio.promise;
+  await p.click("#open-shared");await p.click(".shelf-list .audio-file");
+  await heldRead(p,".shelf-list .audio-file");
+  audio.resolve({status:503,error:"Unavailable."});
+  await p.waitForSelector(".audio-file:enabled:has-text('Try again')");
+  await p.clock.fastForward(2100);
+  assert.equal(await p.locator(".audio-file").textContent(),"Try again");await kept();
+});
+
+test("Slow reads · an inline file opens immediately after a dismissed request",async t=>{
+  const {p,handlers,open,posts}=await portal(t,{width:320});
+  const work={id:4,version:2,title:"Test report"},first=Promise.withResolvers();
+  handlers.messages=member=>({member,items:[{id:8,member_id:member,body:"Review this.",created_at:now,work}]});
+  handlers.briefing=()=>first.promise;
+  await p.clock.pauseAt(new Date((now+3)*1000));
+  await open();await p.click("#branches button");
+  const toggle=p.locator("#messages summary");
+  await toggle.click();await heldRead(p,"#messages .trace");
+  await toggle.click();await p.waitForSelector("#messages .trace .still-loading",{state:"detached"});
+  handlers.briefing=()=>({message_id:8,work:{...work,body:"Both passed."}});
+  await toggle.click();await p.waitForSelector("#messages .trace .answer");
+  first.resolve({status:409,error:"Obsolete."});await p.clock.fastForward(2200);
+  assert.equal(await p.textContent("#messages .trace .answer"),"Both passed.");
+  assert.equal(await p.locator("#messages .still-loading").count(),0);assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,390])for(const spot of ["history","initiative","top"])
+  test("Work scroll · keep the "+spot+" position with pending decisions at "+width,async t=>{
+    const {p,open,user,handlers}=await portal(t,{width});
+    await p.setViewportSize({width,height:width===320?568:844});
+    const pending=Promise.withResolvers();
+    Object.assign(user,{briefing:true,conversations:true});
+    handlers.briefing=()=>pending.promise;
+    await open();await p.click("[data-view=activity]");
+    await p.waitForSelector('#activity[aria-busy=true]');
+    if(spot!=="top")await p.evaluate(offset=>scrollTo(0,document.documentElement.scrollHeight-innerHeight-offset),
+      spot==="history"?60:180);
+    const anchor=p.locator(spot==="history"?"#briefing .chats h2":"#initiatives-title");
+    const y=()=>anchor.evaluate(el=>el.getBoundingClientRect().top);
+    const before=await y();
+    if(spot!=="top")assert.ok(await anchor.evaluate(el=>el.getBoundingClientRect().bottom<=innerHeight));
+    pending.resolve({retired:[],items:Array.from({length:6},(_,i)=>({category:"Decision",id:i+1,revision:5,
+      title:"Check the release build",question:"Can we release the build?",recommendation:"Wait for review.",
+      lead_id:"eng",updated_at:now,status:"needs_decision"})),threads:[{thread:"dm:eng",preview:"Ready",created_at:now}]});
+    await p.waitForSelector("#conversations button");
+    assert.ok(Math.abs(await y()-before)<2);
+    if(spot==="top")assert.equal(await p.evaluate(()=>scrollY),0);
+  });
+
+for(const width of [320,1180])test("Work return · an interrupted briefing resumes on close without a poll at "+width,async t=>{
+  const {p,open,handlers,reads,posts}=await chatDesk(t,width);
+  const first=Promise.withResolvers(),sent=Promise.withResolvers();
+  const board=handlers.briefing;
+  handlers.briefing=()=>{sent.resolve();return first.promise;};
+  await p.clock.pauseAt(new Date((now+3)*1000));
+  await open("/#activity");await sent.promise;
+  await p.waitForSelector("#show-chats");
+  assert.ok(await p.isVisible("#open-knowledge"));
+  assert.ok(await p.isVisible("#activity[aria-busy]"));
+  await p.click("#task-directory summary");await p.click("#directory-work .task-card");
+  await p.click("#directory-work .task-conversation");await p.click("#directory-work .task-open");
+  await p.waitForSelector("#messages [data-message='44']");
+  handlers.briefing=board;
+  await p.click("#close");
+  await p.waitForSelector("#conversations button[data-thread='group:99']");
+  first.resolve({items:[],threads:[],retired:[]});
+  await p.clock.fastForward(500);
+  assert.equal(reads.filter(op=>op==="briefing").length,2);
+  assert.ok(await p.isVisible("#conversations button[data-thread='group:99']"));
+  assert.equal(await p.locator("#activity[aria-busy]").count(),0);
+  assert.ok(await p.isVisible("#open-knowledge"));
+  assert.deepEqual(posts,[]);
+});
+
+for(const close of ["button","Escape"])test("Work return · follow the same row after a history refresh and "+close,async t=>{
+  const {p,open,handlers,posts,reads}=await chatDesk(t,390);
+  const row='#conversations [data-thread="dm:eng"]';
+  const board={items:[],retired:[],threads:[{thread:"dm:eng",preview:"Original",created_at:now-1}]};
+  handlers.briefing=()=>board;
+  await p.clock.pauseAt(new Date((now+3)*1000));
+  await open("/#activity");await p.waitForSelector(row);
+  const top=()=>p.locator("#task-directory").evaluate(el=>el.getBoundingClientRect().top+scrollY);
+  const before=await top();
+  await p.focus(row);await p.keyboard.press("Enter");await p.waitForSelector("#messages article");
+  board.threads.unshift({thread:"dm:coordinator",preview:"Just arrived",created_at:now});
+  await p.clock.fastForward(6000);
+  await p.waitForSelector("#conversations button:nth-child(2)",{state:"attached"});
+  const count=reads.filter(op=>op==="briefing").length;
+  if(close==="button")await p.click("#close");else await p.keyboard.press("Escape");
+  await p.waitForSelector("#detail",{state:"hidden"});
+  assert.ok(await p.locator(row).evaluate(el=>document.activeElement===el));
+  assert.ok(await p.isVisible("#open-knowledge"));
+  assert.equal(await top(),before);
+  assert.equal(reads.filter(op=>op==="briefing").length,count);
+  assert.deepEqual(posts,[]);
 });

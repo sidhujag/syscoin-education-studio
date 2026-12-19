@@ -242,7 +242,8 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
     const request=pick=new AbortController();
     target?.setAttribute("aria-current","true");
     box.classList.add("kb-selected");
-    detail.replaceChildren(node("p","kb-info","Opening…"));detail.focus({preventScroll:true});
+    detail.replaceChildren(showProgress(node("p","kb-info"),"Opening…","Still opening this record…"));
+    detail.focus({preventScroll:true});
     try{
       const {item}=await get({item:id},request);
       if(!valid()||request!==pick||request.signal.aborted)return;
@@ -273,7 +274,8 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
         const request=peek=new AbortController();
         activeRow={control,inline};
         if(mode==="evidence"||mode==="source")control.setAttribute("aria-expanded","true");
-        inline.textContent="Opening…";
+        showProgress(inline,"Opening…","Still opening…");
+        inline.scrollIntoView({block:"nearest"});
         try{
           const {item:current}=await get({item:item.key},request);
           if(!valid()||peek!==request||request.signal.aborted||!entry.isConnected)return;

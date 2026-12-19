@@ -5,7 +5,7 @@ import json
 import re
 from secrets import token_hex
 
-from . import agent_inference as ai, agent_social as social, org_expenses
+from . import agent_inference as ai, agent_social as social, client_expenses
 from .agent_local import now
 from .agent_store import database, digest, encode, identifier, text
 
@@ -65,7 +65,7 @@ def approve_mastodon(agent, request_id, objective, options, *, host, uid, expire
         p = social._profile(db)
         if (host, uid) != (p.get("host"), p["uid"]) or not now() < expires <= p["expires"]:
             raise ValueError("Check the intended instance, account ID and permission expiry.")
-        goal = org_expenses.objective_id(objective)
+        goal = client_expenses.objective_id(objective)
         model = ai.choose(db, agent.actor, objective=goal, tools=("select_action",))
         authority = _authority(db, agent, model["route"], goal)
         drafts = _drafts(db, agent, options, _Mastodon("", video, candidate))
@@ -151,7 +151,7 @@ def act(agent, request_id, objective, options, *, expires, mastodon=None):
     Mastodon requires a separate approve_mastodon() for the exact same request.
     """
     key, objective, options, offer = _offer(agent, request_id, objective, options, expires)
-    goal = org_expenses.objective_id(objective)
+    goal = client_expenses.objective_id(objective)
     if mastodon is not None and type(mastodon) is not _Mastodon:
         raise ValueError("Use approve_mastodon for an explicit personal offer.")
     signature = digest([offer, mastodon.pin]) if mastodon else offer

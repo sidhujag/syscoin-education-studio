@@ -1,0 +1,85 @@
+"""Read one current member's review evidence for the owner's profile panel."""
+import re
+
+from . import org_economy, org_peer_access as access, org_peers, org_reviews, org_store as store
+
+
+def _work(db, now, member):
+    if not access.active(db) or not access.installed(db):
+        return
+    scope = access.Scope(db, now, "owner", owner=True)
+    # A review needs either a written submission or a published contribution.
+    # Load whole branches for those tasks only. The same projection as Work
+    # checks the seats, audience, withdrawal, challenge and exact submission.
+    roots = {row[0] for row in db.execute("""SELECT target FROM org_peer_entries
+        WHERE goal=? AND kind='contribution' AND actor=? AND state='active'""", (scope.goal, member))}
+    if access.installed(db, "org_peer_task_events"):
+        roots.update(row[0] for row in db.execute("""SELECT t.target FROM org_peer_task_events t
+            JOIN org_peer_entries e ON e.id=t.target
+            WHERE e.goal=? AND t.actor=? AND t.step='submit'""", (scope.goal, member)))
+    if not roots:
+        return
+    board = org_peers.Board(scope, opportunities=sorted(roots))
+    result = dict(approved=0, changes=0, awaiting=0, latest=None,
+                  contributions=0, checked=0, used=0, contested=0)
+    latest = 0
+    for row in board.records.values():
+        if row["kind"] == "contribution" and row["actor"] == member and row["state"] == "active":
+            # Match the independent coordinator's evidence. These are counts
+            # of contributions, never proof of distinct human owners.
+            result["contributions"] += 1
+            result["checked"] += bool(row["checks"])
+            result["used"] += bool(row["uses"])
+            result["contested"] += row["contested"]
+        if row["kind"] != "opportunity" or row["state"] not in ("open", "claimed", "closed"):
+            continue
+        task = row["task"]
+        if (task.get("curation") or {}).get("step") == "duplicate":
+            continue
+        for entry in task["commitments"]:
+            if entry["member"] != member:
+                continue
+            if entry["state"] == "submitted" and row["state"] != "closed":
+                result["awaiting"] += 1
+            if review := entry.get("review_id"):
+                result[entry["state"]] += 1
+                if review > latest:
+                    latest = review
+                    result["latest"] = dict(key=f'peer:{row["id"]}', title=row["title"],
+                                            outcome=entry["state"], at=entry["at"],
+                                            reviewer=entry["reviewer"])
+    return result
+
+
+def view(db, member, now):
+    if not isinstance(member, str) or not re.fullmatch(r"[a-z0-9_-]{1,100}", member):
+        raise ValueError("Choose one member.")
+    person = db.execute("""SELECT parent_id FROM org_members WHERE id=? AND active
+        AND NOT EXISTS (SELECT 1 FROM org_reading WHERE member_id=?)""", (member, member)).fetchone()
+    if not person:
+        raise store.Conflict("Choose a current member.")
+
+    # Reputation includes verified guide use. Only winning workflow adoptions
+    # earn credits. A profile does not need the spending or scheduling ledger.
+    tasks, withdrawn = set(), 0
+    if org_economy.installed(db):
+        for task, removed in db.execute("SELECT task,withdrawn FROM org_contributions WHERE author=?", (member,)):
+            if removed is None:
+                tasks.add(task)
+            else:
+                withdrawn += 1
+    winners = org_economy._winners(db, tasks=tasks)
+    adopters = org_economy._adopters(db, now, winners).get(member, ())
+    result = dict(member=member, as_of=now, work=_work(db, now, member),
+                  reputation=len(adopters), credits=sum(r["author"] == member for r in winners.values()),
+                  withdrawn_uses=withdrawn, assessment=None, advances=0, reassessment=0)
+    if org_reviews.installed(db):
+        review = db.execute("""SELECT manager,outcome,at FROM org_assessments
+            WHERE actor=? AND manager=? ORDER BY id DESC LIMIT 1""", (member, person["parent_id"])).fetchone()
+        if review:
+            result["assessment"] = dict(review)
+        # Count supported awards, excluding appointments and withdrawn proof.
+        for row in db.execute(f"""SELECT {org_reviews.supported(db)} FROM org_advances
+                WHERE actor=? AND milestone IS NOT NULL""", (member,)):
+            result["advances" if row[0] else "reassessment"] += 1
+    return result

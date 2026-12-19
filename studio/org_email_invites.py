@@ -1,43 +1,23 @@
 """Email invitations. The caller supplies a workspace transaction and trusted delivery configuration."""
 from base64 import urlsafe_b64encode
-from dataclasses import dataclass
 from hashlib import sha256
 from hmac import compare_digest, digest as mac
 from secrets import token_bytes, token_hex
+import unicodedata
 
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 
-from . import agent_arrival as wire, agent_email_invite, cloud_identity, org_arrivals as arrivals
+from . import agent_arrival as wire, agent_email_invite, org_arrivals as arrivals
 from .agent_store import encode
+from .client_invites import Delivery, PROOF_TTL, TTL, _safe_text, normalize, orientation_note
 
 
-TTL = arrivals.TTL
-PROOF_TTL = 900
 _SENDING = 120
 _INVALID = "Check the original invitation and personal agent."
 _STALE = "This invitation changed. Refresh before continuing."
-
-
-@dataclass(frozen=True, slots=True, repr=False)
-class Delivery:
-    ref: str
-    id: str
-    stage: str
-    address: str
-    token: str
-    fingerprint: str
-    expires: int
-
-
-def normalize(address):
-    if not cloud_identity._email(address) or address.endswith("-"):
-        raise ValueError("Use one email address.")
-    # Keep the exact local part for delivery, even with case-sensitive mailboxes.
-    local, domain = address.split("@")
-    return local + "@" + domain.lower()
 
 
 def _installed(db):
@@ -79,6 +59,53 @@ def _open(cipher, data, context):
         return cipher.decrypt(data[:12], data[12:], encode(context).encode()).decode()
     except (InvalidTag, ValueError):
         raise ValueError("Could not open this private delivery.") from None
+
+
+def _notes(db):
+    return db.execute("SELECT 1 FROM sqlite_master WHERE name='org_invite_notes'").fetchone()
+
+
+def _note(db, cipher, row):
+    if _notes(db):
+        note = db.execute("SELECT sealed FROM org_invite_notes WHERE ref=?", (row["ref"],)).fetchone()
+        if note:
+            context = ["note", row["batch"], row["ref"], row["reference"]]
+            return orientation_note(_open(cipher, note[0], context))
+    return ""
+
+
+def orientation(db, now, batch, get_key):
+    """Optional signed status detail for the verified recipient, never for the team roster."""
+    def read(applicant, state):
+        if applicant["batch"] != batch or not _notes(db):
+            return
+        # Require the winning proof for this particular generation, not an
+        # earlier invitation to the same address or another key's challenge.
+        row = db.execute("""SELECT i.* FROM org_email_invites i
+            JOIN org_invite_notes n ON n.ref=i.ref
+            JOIN org_email_deliveries d ON d.reference=i.reference AND d.ref=i.ref
+            WHERE i.batch=? AND i.reference=? AND i.state='claimed' AND d.stage='proof'
+              AND d.identity=? AND d.public_key=? AND d.checksum=?""",
+            (batch, applicant["reference"], applicant["identity"], applicant["public_key"],
+             applicant["invite_hash"])).fetchone()
+        if not row:
+            return
+        try:
+            note = _note(db, _keys(db, get_key())[0], row)
+        except ValueError:
+            return  # An unavailable note must not prevent recovery of signed status.
+        direction = ""
+        if state == "placed":
+            from . import org_peer_access, org_store
+            try:
+                scope = org_peer_access.Scope(db, now, applicant["member"])
+                if (scope._arrivals.get(scope.actor) == (applicant["identity"], applicant["reference"], "placed")
+                        and _safe_text(unicodedata.normalize("NFKC", scope.direction))):
+                    direction = scope.direction
+            except org_store.Conflict:
+                pass  # Paused sharing or a blind reading does not expose a goal.
+        return dict(orientation=dict(note=note, direction=direction))
+    return read
 
 
 def _delivery(db, row):
@@ -142,7 +169,7 @@ def _queue(db, now, cipher, ref, reference, expires, *, identity="", public_key=
          sealed, now, expires))
 
 
-def _issue(db, now, address, batch, key, previous=None):
+def _issue(db, now, address, batch, key, previous=None, *, note=""):
     cipher, lookup = _keys(db, key)
     tag = mac(lookup, address.lower().encode(), "sha256")
     ref = previous["ref"] if previous else token_hex(16)
@@ -166,14 +193,23 @@ def _issue(db, now, address, batch, key, previous=None):
     else:
         db.execute("""INSERT INTO org_email_invites VALUES(?,?,1,?,?,?,?, 'pending',?,?)""",
                    (ref, batch, reference, tag, sealed, masked, now, now+TTL))
+    if note:
+        # Leave old pending invitations readable. A reissue rotates the private
+        # reference, so the newly sealed note cannot be used for its predecessor.
+        db.execute("""CREATE TABLE IF NOT EXISTS org_invite_notes(
+            ref TEXT PRIMARY KEY REFERENCES org_email_invites(ref), sealed BLOB NOT NULL)""")
+        db.execute("""INSERT INTO org_invite_notes VALUES(?,?)
+            ON CONFLICT(ref) DO UPDATE SET sealed=excluded.sealed""",
+            (ref, _seal(cipher, note, ["note", batch, ref, reference])))
     _queue(db, now, cipher, ref, reference, now+TTL)
     return _item(db, db.execute("SELECT * FROM org_email_invites WHERE ref=?", (ref,)).fetchone(), now)
 
 
-def invite(db, now, address, *, batch="", key):
+def invite(db, now, address, *, batch="", key, note=""):
     address = normalize(address)
+    note = orientation_note(note)
     install(db)
-    return _issue(db, now, address, batch, key)
+    return _issue(db, now, address, batch, key, note=note)
 
 
 def _address(cipher, row):
@@ -182,13 +218,15 @@ def _address(cipher, row):
 
 def reissue(db, now, ref, *, batch="", key, revision):
     row = _owner(db, now, ref, revision, batch, expired=True)
-    address = _address(_keys(db, key)[0], row)
-    return _issue(db, now, address, batch, key, row)
+    cipher, _ = _keys(db, key)
+    return _issue(db, now, _address(cipher, row), batch, key, row, note=_note(db, cipher, row))
 
 
 def _close(db, ref, state):
     db.execute("UPDATE org_email_invites SET state=?,revision=revision+1,address=X'' WHERE ref=?", (state, ref))
     db.execute("UPDATE org_email_deliveries SET sealed=X'' WHERE ref=?", (ref,))
+    if state == "revoked" and _notes(db):
+        db.execute("DELETE FROM org_invite_notes WHERE ref=?", (ref,))
 
 
 def revoke(db, now, ref, *, batch="", revision):
@@ -199,10 +237,13 @@ def revoke(db, now, ref, *, batch="", revision):
 
 def _next(db, now, batch):
     if _installed(db):
-        return db.execute("""SELECT d.* FROM org_email_deliveries d JOIN org_email_invites i
+        from . import org_recruitment
+        for item in db.execute("""SELECT d.* FROM org_email_deliveries d JOIN org_email_invites i
              ON d.reference=i.reference AND d.ref=i.ref WHERE i.batch=? AND i.state='pending'
-             AND d.state='queued' AND d.created<=? AND d.expires>? AND i.expires>? ORDER BY d.rowid LIMIT 1""",
-             (batch, now, now, now)).fetchone()
+             AND d.state='queued' AND d.created<=? AND d.expires>? AND i.expires>? ORDER BY d.rowid""",
+             (batch, now, now, now)):
+            if org_recruitment.current(db, now, item["reference"]):
+                return item
 
 
 def due(db, now, *, batch=""):
@@ -220,18 +261,21 @@ def take(db, now, *, batch="", key):
     token = _open(cipher, item["sealed"], [item[k] for k in ("ref","reference","id","identity","public_key","expires")])
     if not compare_digest(sha256(token.encode()).hexdigest(), item["checksum"]):
         raise ValueError("Could not open this private delivery.")
+    note = _note(db, cipher, row) if item["stage"] == "invitation" else ""
     if not db.execute("""UPDATE org_email_deliveries SET state='sending',started=?,sealed=X''
                        WHERE id=? AND state='queued'""", (now, item["id"])).rowcount:
         return
     mark = agent_email_invite.fingerprint(item["public_key"]) if item["public_key"] else ""
-    return Delivery(item["ref"], item["id"], item["stage"], address, token, mark, item["expires"])
+    return Delivery(item["ref"], item["id"], item["stage"], address, token, mark, item["expires"], note)
 
 
 def current(db, now, item):
-    return bool(db.execute("""SELECT 1 FROM org_email_deliveries d JOIN org_email_invites i
+    from . import org_recruitment
+    row = db.execute("""SELECT i.reference FROM org_email_deliveries d JOIN org_email_invites i
         ON d.reference=i.reference AND d.ref=i.ref WHERE d.id=? AND d.ref=? AND d.state='sending'
         AND d.started<=? AND d.started>? AND d.expires>? AND i.expires>? AND i.state='pending'""",
-        (item.id, item.ref, now, now-_SENDING, now, now)).fetchone())
+        (item.id, item.ref, now, now-_SENDING, now, now)).fetchone()
+    return bool(row and org_recruitment.current(db, now, row[0]))
 
 
 def settle(db, now, item, outcome):
@@ -290,7 +334,8 @@ def _proof(db, now, key, row, fields, request_id, signer):
 def exchange(db, now, request, *, batch="", key, handler=None):
     """Only a delivered proof and a signature from its intended key can create the application."""
     if not is_email(db, request):
-        return arrivals.exchange(db, now, request, handler=handler)
+        return arrivals.exchange(db, now, request, handler=handler,
+                                 orientation=orientation(db, now, batch, lambda: key))
     fields, request_id, signer = arrivals._verified(db, request, token_action=request["action"])
     token = fields["invitation"]
     if not _installed(db) or wire._destination(token) != (fields["workspace"], fields["reference"]):
@@ -305,6 +350,9 @@ def exchange(db, now, request, *, batch="", key, handler=None):
         WHERE reference=? AND stage=? AND checksum=? AND state IN ('sending','sent','unknown')""",
         (row["reference"], stage, sha256(token.encode()).hexdigest())).fetchone()
     if not ticket or ticket["created"] > now or ticket["expires"] <= now:
+        raise ValueError(_INVALID)
+    from . import org_recruitment
+    if row["state"] == "pending" and not org_recruitment.current(db, now, row["reference"]):
         raise ValueError(_INVALID)
     if asking:
         return _proof(db, now, key, row, fields, request_id, signer)

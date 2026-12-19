@@ -1,0 +1,336 @@
+"""Opting into calls never opts an independent worker into sponsored work."""
+from contextlib import nullcontext, redirect_stdout
+from dataclasses import replace
+from io import StringIO
+import json
+import os
+from types import SimpleNamespace
+from unittest import TestCase
+from unittest.mock import Mock, patch
+
+from studio import agent_arrival, agent_arrival_mail, cloud, cloud_live_chat, cloud_meet, cloud_sponsor
+from studio import cloud_usage, cloud_voice as voice, org_store as store, org_voice_access
+from studio.agent import Agent
+from tests import test_org_attendance as attendance, test_peer_placement as placement
+
+
+ACTOR = "coordinator"
+PRIVATE = "private_call_in_a_shared_studio"
+
+
+def tool(name, **args):
+    return dict(name=name, call_id="request_"+name, arguments=json.dumps(args))
+
+
+def line(text, offset=0):
+    return {"id":"speech_"+str(offset), "role":"user", "text":text, "from":offset, "to":offset+400}
+
+
+def names(session):
+    return {item["name"] for item in session["delegation"]["responses"]["tools"] if "name" in item}
+
+
+class IndependentVoice(TestCase):
+    def setUp(self):
+        self.team = t = placement.Placement()
+        self.addCleanup(t.doCleanups)
+        t.setUp()
+        self.enterContext(patch("time.time", side_effect=lambda:t.now))
+        self.enterContext(patch.dict(os.environ, STUDIO_SHARED_VOICE="1"))
+        self.service = s = t.service
+        s.config.model = "synthetic"
+        s.swarm.model_provider = None
+        s.swarm.org_deployment = s.config.deployment
+        s.swarm.org_index = SimpleNamespace(query=lambda q:None)
+        self.configured = True
+        s.vault = SimpleNamespace(metadata=lambda:dict(configured=self.configured, revision=1),
+                                  for_sector=Mock(return_value="test-shared-route"))
+        s.pool = SimpleNamespace(connection=lambda:nullcontext(SimpleNamespace(execute=lambda *args:[])))
+
+    def consent(self, enabled=None, agent=None, **kwargs):
+        return agent_arrival.voice(agent or self.team.agent, self.team.exchange, enabled=enabled, **kwargs)
+
+    def messages(self, actor=ACTOR):
+        return json.loads(cloud.Service.owner_action(self.service,"messages",{},actor).body)
+
+    def send(self, body, **extra):
+        with self.team.db() as db:
+            version=store.settings(db)["version"]
+        data=dict(member_id=ACTOR, body=body, request_id="voice-dm", version=version, **extra)
+        result=cloud.Service.owner_action(self.service,"message",data,ACTOR)
+        self.assertEqual(result.status_code,200)
+        return json.loads(result.body)["event_id"]
+
+    def account(self):
+        visit=attendance.event(ACTOR,self.team.now)
+        with self.team.db() as db:
+            db.execute("""INSERT INTO org_accounts(member_id,channel,provider,account_id,handle,key_ref,checked_at)
+                VALUES(?,'email','agentmail',?,?,'fixture',?)""",(ACTOR,ACTOR,visit.address,self.team.now))
+        return visit
+
+    def private(self):
+        self.consent(True)
+        profile,_=voice.reserve(self.service,ACTOR,PRIVATE,screen=True)
+        voice.preflight(self.service,PRIVATE,admitted=True)
+        voice.mark_live(self.service,PRIVATE,"live_private")
+        return profile
+
+    def admitted(self):
+        self.consent(True)
+        visit=self.account()
+        voice.reserve(self.service,ACTOR,visit.ticket,room=visit.room,expiry=visit.end,invitation=visit)
+        cloud_meet._name(self.service,visit)
+        cloud_meet._bot(self.service,visit.ticket,"bot_synthetic")
+        session=voice.preflight(self.service,visit.ticket,address=visit.address,admitted=True)
+        voice.mark_live(self.service,visit.ticket,"live_meet")
+        return visit,session
+
+    def test_independent_calls_need_both_consents_and_shared_funding(self):
+        self.assertEqual(self.consent(),dict(enabled=False,available=True,state="off",revision=0))
+        self.assertFalse(self.messages()["voice"])
+        with self.assertRaises(ValueError):
+            voice.reserve(self.service,ACTOR,PRIVATE)
+        with patch.dict(os.environ,STUDIO_SHARED_VOICE="true"):
+            self.assertEqual(self.consent(True)["state"],"unavailable")
+        self.assertEqual(self.consent(True)["revision"],1)
+        self.assertTrue(self.messages()["voice"])
+        self.assertNotIn("preferences",self.messages())
+        with patch.dict(os.environ,STUDIO_SHARED_VOICE=""):
+            self.assertFalse(self.messages()["voice"])
+            with self.assertRaises(ValueError):
+                voice.reserve(self.service,ACTOR,PRIVATE)
+        self.configured=False
+        self.assertFalse(self.messages()["voice"])
+        with self.assertRaises(ValueError):
+            voice.reserve(self.service,ACTOR,PRIVATE)
+        self.service.vault.for_sector.assert_not_called()
+
+    def test_cli_defaults_to_status_and_first_placement_does_not_reset_a_withdrawal(self):
+        def run(*flags):
+            with patch.object(agent_arrival,"https",return_value=self.team.exchange), redirect_stdout(StringIO()) as out:
+                result=agent_arrival.main(["--db",str(self.team.agent.path),"--studio","https://studio.invalid",
+                                           "voice",*flags])
+                self.assertEqual(result,0)
+                return json.loads(out.getvalue())
+        self.assertEqual(run()["revision"],0)
+        self.assertEqual(run("--enable")["revision"],1)
+        self.assertTrue(run()["enabled"])
+        self.assertEqual(run("--disable")["revision"],2)
+        self.assertEqual(self.consent(True,initial=True),run())
+        self.assertFalse(run()["enabled"])
+        self.assertTrue(run("--enable")["enabled"])
+
+    def test_lost_ack_and_withdrawal_while_operator_off_do_not_replay(self):
+        def lose(request):
+            reply=self.team.exchange(request)
+            if request["data"]:
+                raise OSError("lost")
+            return reply
+        with self.assertRaises(OSError):
+            agent_arrival.voice(self.team.agent,lose,enabled=True,initial=True)
+        fresh=Agent(self.team.agent.path)
+        self.assertEqual(self.consent(True,fresh,initial=True)["revision"],1)
+        with patch.dict(os.environ,STUDIO_SHARED_VOICE="0"):
+            self.assertEqual(self.consent(False,fresh)["revision"],2)
+        self.assertEqual(self.consent(True,fresh,initial=True)["state"],"off")
+        self.assertEqual(sum(bool(m["data"]) for m in self.team.sent if m["action"]=="voice"),2)
+
+    def test_no_transfer_to_another_placement_or_old_decision_after_a_move_back(self):
+        t=self.team
+        other=t.submit("Ana")
+        self.assertEqual(self.consent(True,other)["state"],"pending")
+        t.call(t.decision())
+        actor=agent_arrival.call(other,"status",{},t.exchange)["member"]
+        self.assertTrue(self.consent(True)["enabled"])
+        self.assertFalse(self.messages(actor)["voice"])
+        offered=agent_arrival.call(t.agent,"voice",{},t.exchange)["result"]
+        with self.assertRaises(store.Conflict):
+            agent_arrival.call(other,"voice",dict(enabled=True,scope=offered["scope"],revision=0),t.exchange)
+        self.assertTrue(self.consent(True,other)["enabled"])
+        with t.db() as db:
+            role=store.member(db,ACTOR)["role"]
+            db.execute("UPDATE org_members SET role='A different role' WHERE id=?",(ACTOR,))
+            db.execute("UPDATE org_members SET role=? WHERE id=?",(role,ACTOR))
+        self.assertEqual(self.consent(True,initial=True)["state"],"stale")
+        self.assertEqual(self.consent(True,other,initial=True)["state"],"stale")
+        with self.assertRaises(store.Conflict):
+            agent_arrival.call(t.agent,"voice",dict(enabled=True,scope=offered["scope"],revision=1),t.exchange)
+        self.assertTrue(self.consent(True,other)["enabled"])
+        voice.reserve(self.service,actor,PRIVATE)
+        self.assertEqual(voice.credential(self.service,PRIVATE),"test-shared-route")
+        self.service.vault.for_sector.assert_called_once_with("studio")
+        with t.db() as db:
+            self.assertEqual(db.execute("SELECT sector FROM org_calls").fetchone()[0],store.member(db,actor)["sector"])
+            with self.assertRaisesRegex(ValueError,"independent"):
+                cloud_sponsor.turn(db,1,actor,store.member(db,actor)["sector"],"synthetic")
+
+    def test_private_call_and_owner_text_work_without_opening_shared_work(self):
+        self.team.share(False)
+        profile=self.private()
+        self.assertIn("screen sharing off",profile["instructions"])
+        self.assertNotIn("remember_next",names(profile))
+        self.assertIn("studio_work",names(profile))
+        self.assertIn("send_studio_message",names(profile))
+        self.assertNotIn("test-shared-route",json.dumps(profile))
+        self.send("Please show the short version.")
+        update=voice.process(self.service,PRIVATE,dict(seconds=1))
+        self.assertIn("Please show the short version.",json.dumps(update["events"]))
+        with patch("studio.cloud_servers.refresh",side_effect=AssertionError("Not authorized")):
+            actions=[tool("studio_status",refresh_servers=True),tool("search_studio",query="@accounts"),
+                     tool("send_studio_message",body="Here is the short version.")]
+            result=voice.process(self.service,PRIVATE,dict(tools=actions,through=update["through"]))
+        self.assertNotIn("worker_online",json.dumps(result))
+        self.assertNotIn("accounts",json.dumps(result))
+        self.assertEqual(self.messages()["items"][-1]["id"],result["message_id"])
+        with self.assertRaises(ValueError):
+            voice.process(self.service,PRIVATE,dict(tools=[tool("remember_next",thought="Save it.")]))
+        with self.team.db() as db:
+            self.assertFalse(store.settings(db)["enabled"])
+            self.assertFalse(db.execute("SELECT 1 FROM org_turns").fetchone())
+
+    def test_early_and_late_withdrawal_cannot_revive_a_ticket(self):
+        self.consent(True)
+        voice.reserve(self.service,ACTOR,PRIVATE)
+        voice.preflight(self.service,PRIVATE,admitted=True)
+        self.consent(False)
+        self.consent(True)
+        with self.assertRaises(store.Conflict):
+            voice.mark_live(self.service,PRIVATE,"late")
+        voice.end(self.service,PRIVATE,failed=True)
+        second=PRIVATE+"2"
+        voice.reserve(self.service,ACTOR,second)
+        voice.mark_live(self.service,second,"live")
+        self.consent(False)
+        self.consent(True)
+        self.team.now+=2
+        result=voice.process(self.service,second,dict(seconds=2,lines=[line("Late")],tools=[tool("leave_call")]))
+        self.assertEqual(result,dict(saved=0,events=[],leaving=True))
+        with self.team.db() as db:
+            final=db.execute("SELECT live_seconds,last_ping FROM org_calls WHERE ticket=?",(second,)).fetchone()
+            self.assertEqual(tuple(final),(2,self.team.now-2))
+            self.assertFalse(db.execute("SELECT 1 FROM org_spoken").fetchone())
+            self.assertFalse(db.execute("SELECT 1 FROM org_voice_tools").fetchone())
+
+    def test_private_followup_reaches_the_original_worker_and_returns_to_the_same_call(self):
+        self.private()
+        t=self.team
+        text="Please check the size of our latest build."
+        request=dict(lines=[line(text)],tools=[tool("studio_work",request=text)],seconds=1)
+        receipt=voice.process(self.service,PRIVATE,request)
+        self.assertEqual(voice.process(self.service,PRIVATE,request)["message_id"],receipt["message_id"])
+        message,=self.messages()["items"]
+        self.assertEqual((message["subject"],message["body"]),("Voice follow-up",text))
+        worker=Agent(t.agent.path)
+        item,=agent_arrival_mail.poll(worker,t.exchange)["result"]["messages"]
+        self.assertEqual((item["id"],item["body"]),(receipt["message_id"],text))
+        answer="I saw the request. I need the build artifact."
+        agent_arrival_mail.deliver(worker,item["id"],answer,t.exchange)
+        update=voice.process(self.service,PRIVATE,dict(through=receipt["through"]))
+        # The reply can quote the original question. It is never a new owner instruction.
+        reply,=update["events"]
+        self.assertIn("You wrote",reply["content"])
+        self.assertIn(answer,reply["content"])
+        with t.db() as db:
+            self.assertFalse(db.execute("SELECT 1 FROM org_turns").fetchone())
+
+    def test_withdrawing_during_a_late_transcript_cancels_the_pending_followup(self):
+        self.private()
+        text="Please check the latest build."
+        receipt=voice.process(self.service,PRIVATE,dict(tools=[tool("studio_work",request=text)]))
+        self.assertNotIn("message_id",receipt)
+        self.consent(False)
+        self.consent(True)
+        self.assertTrue(voice.process(self.service,PRIVATE,dict(lines=[line(text)]))["leaving"])
+        self.assertFalse(self.messages()["items"])
+
+    def test_signed_opt_in_review_is_bound_to_one_build_and_one_revision(self):
+        t=self.team
+        offer=agent_arrival.call(t.agent,"voice",{},t.exchange)["result"]
+        payload=dict(enabled=True,revision=offer["revision"],scope=offer["scope"])
+        with patch.object(self.service.config,"deployment","replacement"),self.assertRaises(store.Conflict):
+            agent_arrival.call(t.agent,"voice",payload,t.exchange)
+        self.assertEqual(self.consent(False)["revision"],1)
+        with self.assertRaises(store.Conflict):
+            agent_arrival.call(t.agent,"voice",payload,t.exchange)
+        self.assertFalse(self.consent(True,initial=True)["enabled"])
+        self.consent(True)
+        with patch.object(self.service.config,"deployment","replacement"):
+            self.assertTrue(self.consent()["enabled"])
+
+    def test_poll_and_admission_require_the_same_signed_seat_and_invited_address(self):
+        t=self.team
+        visit=self.account()
+        def poll(v):
+            calendar=SimpleNamespace(poll=lambda now:{ACTOR:v})
+            return cloud_meet._poll(self.service,calendar,None,t.now,{})
+        self.assertFalse(poll(visit))
+        self.consent(True)
+        changed=replace(visit,address="other@example.invalid")
+        self.assertFalse(poll(changed))
+        self.assertEqual(poll(visit),{ACTOR:visit})
+        with self.assertRaises(store.Conflict):
+            voice.reserve(self.service,ACTOR,visit.ticket,room=visit.room,invitation=changed)
+        voice.reserve(self.service,ACTOR,visit.ticket,room=visit.room,invitation=visit)
+        self.consent(False)
+        with self.assertRaises(store.Conflict):
+            cloud_meet._name(self.service,visit)
+        self.assertFalse(poll(visit))
+
+    def test_meet_owner_dm_and_receipt_survive_but_same_visit_revocation_stops_sends(self):
+        visit,session=self.admitted()
+        blocked={"remember_next","studio_work","send_studio_message"}
+        self.assertFalse(blocked.intersection(names(session)))
+        with self.assertRaises(ValueError):
+            voice.process(self.service,visit.ticket,dict(tools=[tool("studio_work",request="Do it")]),meeting=True)
+        ref=self.messages()["meet"]["reference"]
+        msg=self.send("Please ask for my view.",meet_reference=ref)
+        guide=cloud_live_chat.Guidance(self.service,visit,"bot_synthetic",lambda:True,lambda:"")
+        self.assertEqual(guide._claim()[0],msg)
+        self.assertEqual(guide._current(msg),("owner","Please ask for my view."))
+        voice.process(self.service,visit.ticket,dict(seconds=4),meeting=True)
+        self.consent(False)
+        self.consent(True)
+        self.assertFalse(guide._current(msg))
+        self.assertFalse(guide._claim())
+        record=dict(seconds=7,tools=[tool("studio_status",refresh_servers=True)],lines=[line("Late")])
+        self.assertEqual(voice.process(self.service,visit.ticket,record,meeting=True,terminal=True),
+                         dict(saved=0,events=[],leaving=True))
+        voice.end(self.service,visit.ticket,departed=True)
+        with self.team.db() as db:
+            usage=cloud_usage.summary(db,self.team.now+7)
+            self.assertEqual((usage["voice_seconds"],usage["voice_unreported"]),(7,0))
+            self.assertFalse(db.execute("SELECT 1 FROM org_spoken").fetchone())
+
+    def test_a_move_without_withdrawal_stops_screen_and_delivery_before_next_poll(self):
+        visit,_=self.admitted()
+        msg=self.send("Use my latest comment.",meet_reference=self.messages()["meet"]["reference"])
+        guide=cloud_live_chat.Guidance(self.service,visit,"bot_synthetic",lambda:True,lambda:"")
+        self.assertEqual(guide._claim()[0],msg)
+        api=Mock(return_value={"state":"joined_not_recording"})
+        self.assertTrue(cloud_meet._can_view(self.service,api,visit,"bot_synthetic",None))
+        with self.team.db() as db:
+            db.execute("UPDATE org_members SET role='New role' WHERE id=?",(ACTOR,))
+            self.assertFalse(org_voice_access.connected(db,visit.ticket,self.service.config.deployment))
+        self.assertFalse(guide._current(msg))
+        with self.assertRaises(store.Conflict):
+            cloud_meet._can_view(self.service,api,visit,"bot_synthetic",None)
+
+    def test_private_signed_worker_answer_is_context_for_its_original_meet_only(self):
+        visit,_=self.admitted()
+        ref=self.messages()["meet"]["reference"]
+        with self.assertRaises(store.Conflict):
+            self.send("Only during this meeting",meet_reference="0"*20)
+        key=self.send("Please bring me into this discussion.",meet_reference=ref)
+        worker=Agent(self.team.agent.path)
+        item,=agent_arrival_mail.poll(worker,self.team.exchange)["result"]["messages"]
+        self.assertEqual(item["id"],key)
+        answer="I will ask for your view at the next pause."
+        agent_arrival_mail.deliver(worker,key,answer,self.team.exchange)
+        guide=cloud_live_chat.Guidance(self.service,visit,"bot_synthetic",lambda:True,lambda:"")
+        self.assertEqual(guide._claim()[0],key)
+        self.assertEqual(guide._current(key),("owner",item["body"]))
+        guide._received(key)
+        receipt=guide._claim()[0]
+        self.assertEqual(guide._current(receipt),(ACTOR,answer))
+        guide._received(receipt)
+        self.assertFalse(guide._claim())

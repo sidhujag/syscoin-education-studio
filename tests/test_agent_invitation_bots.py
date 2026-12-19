@@ -1,6 +1,7 @@
 """Synthetic BotsInbox responses and a real, in-process signed Studio application."""
 from contextlib import nullcontext, redirect_stderr, redirect_stdout
 from datetime import datetime, timezone
+from email import message_from_bytes, policy
 from io import StringIO
 import json
 import os
@@ -8,7 +9,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from studio import agent_arrival as wire, agent_cloud, agent_invitation_mail as mail
-from studio import agent_onboarding, agent_worker, org_botsinbox, org_email_invites, org_store
+from studio import agent_onboarding, agent_worker, client_mail, org_botsinbox, org_email_invites, org_store
 from studio.agent import Agent
 from tests import test_email_invites as fixture
 from tests.test_agent_invitation_mail import FIRST, NOW, ORIGIN, SENDER, emit, message
@@ -22,10 +23,10 @@ CFG = dict(provider="botsinbox",account_id=BOX["id"],address=BOX["address"],send
 
 
 def detail(ident="item-1", raw=None, received=NOW):
-    headers, body = (raw or message(address=BOX["address"])).decode("ascii").split("\r\n\r\n",1)
-    subject = next(line[9:] for line in headers.split("\r\n") if line.startswith("Subject: "))
-    return dict(id=ident,received_at=received,subject=subject,from_addr=SENDER,
-                inbox_id=BOX["id"],to_addr=BOX["address"],text_body=body,
+    # BotsInbox supplies the original decoded text, not SMTP transfer encoding.
+    letter = message_from_bytes(raw or message(address=BOX["address"]),policy=policy.strict)
+    return dict(id=ident,received_at=received,subject=str(letter["Subject"]),from_addr=SENDER,
+                inbox_id=BOX["id"],to_addr=BOX["address"],text_body=letter.get_content(),
                 attachments=[],prompt_injection_suspected=False)
 
 
@@ -40,6 +41,7 @@ class _Offline(MailFixture):
     def setUp(self):
         super().setUp()
         self.enterContext(patch("socket.getaddrinfo",side_effect=AssertionError("Offline only")))
+        self.enterContext(patch.object(client_mail, "HTTPSConnection", side_effect=self.connect))
         self.enterContext(patch.dict(os.environ,{CFG["key_env"]:KEY}))
         self.imap = self.enterContext(patch.object(mail,"_Reader",side_effect=AssertionError("Unexpected IMAP")))
         self.addCleanup(self.imap.assert_not_called)

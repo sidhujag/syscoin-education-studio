@@ -9,10 +9,8 @@ from hashlib import sha256
 from typing import Callable
 
 from . import cloud_sponsor, org_store as store
+from .client_live import VOICES
 
-
-VOICES = ("marin","ash","stone","shimmer","ballad","quartz","cinder","verse",
-          "coral","delta","willow","echo","alloy","shida","ripple","beacon","sage","cedar")
 _SCHEMA = """CREATE TABLE IF NOT EXISTS org_pod_settings(
     actor TEXT PRIMARY KEY REFERENCES org_members(id), revision INTEGER NOT NULL,
     voice TEXT NOT NULL, recall INTEGER NOT NULL CHECK(recall IN (3,6))) WITHOUT ROWID"""

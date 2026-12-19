@@ -8,7 +8,7 @@ import re
 import sqlite3
 from uuid import uuid4
 
-from . import agent_inference, agent_tools, org_expenses, text_rules
+from . import agent_inference, agent_tools, client_expenses, text_rules
 
 # No raw database backups or SQL dumps. Keep the transfer list independent of
 # the tables installed by deployments and optional adapters.
@@ -133,6 +133,8 @@ def database(path, *, write=False, detached=False):
     with closing(sqlite3.connect(uri, uri=True, timeout=15)) as db, db:
         db.row_factory = sqlite3.Row
         db.execute("PRAGMA foreign_keys=ON")
+        # A released draft can occupy overflow pages before its delivery receipt.
+        db.execute("PRAGMA secure_delete=ON")
         if not detached:
             db.execute("BEGIN IMMEDIATE" if write else "BEGIN")
         yield db
@@ -160,7 +162,7 @@ def _new(path):
         for sql in _SCHEMA:
             db.execute(sql)
         db.execute("INSERT INTO device(singleton) VALUES(1)")
-        org_expenses.install(db)
+        client_expenses.install(db)
         agent_inference.install(db)
         agent_tools.install(db)
         yield db
@@ -253,4 +255,4 @@ def restore(path, archive):
         for expense in data["expenses"]:
             if expense["actor"] != actor:
                 raise ValueError("The receipt belongs to another agent.")
-            org_expenses.record(db, expense.pop("started"), **expense)
+            client_expenses.record(db, expense.pop("started"), **expense)

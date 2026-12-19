@@ -24,7 +24,7 @@ def _event(row):
             ("id","target","actor","name","at","step","member","body","output","submission")}
 
 
-def attach(board):
+def attach(board, *, opportunities=None):
     """One read for the entire board. The parent already enforced its audience."""
     board.task_log, board.outputs = defaultdict(list), defaultdict(list)
     for entry in board.records.values():
@@ -32,9 +32,14 @@ def attach(board):
             board.outputs[entry["target"]].append(entry)
     scope = board.scope
     if access.installed(scope.db,"org_peer_task_events"):
-        for row in scope.db.execute("""SELECT t.* FROM org_peer_task_events t
-                JOIN org_peer_entries e ON e.id=t.target WHERE e.goal=? ORDER BY t.id""",
-                (scope.goal,)):
+        params = dict(goal=scope.goal)
+        branch = ""
+        if opportunities is not None:
+            params["roots"] = store.compact(opportunities)
+            branch = "AND t.target IN (SELECT value FROM json_each(:roots))"
+        for row in scope.db.execute(f"""SELECT t.* FROM org_peer_task_events t
+                JOIN org_peer_entries e ON e.id=t.target WHERE e.goal=:goal {branch} ORDER BY t.id""",
+                params):
             if row["target"] in board.records:
                 board.task_log[row["target"]].append(row)
     for entry in board.records.values():

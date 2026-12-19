@@ -201,6 +201,34 @@ class PostgresWorkspaceTest(TestCase):
         self.assertEqual(self.snapshot(), before)
         self.assertEqual(state(self.workspace()), (0, 0))
 
+    def test_reuse_written_bytes_only_after_checking_the_locked_header(self):
+        workspace = self.workspace()
+        self.assertEqual(state(workspace), (0, 0))
+        with queries() as calls:
+            with self.pool.connection():
+                with org_store.database(workspace, write=True) as db:
+                    db.execute("UPDATE org_control SET budget=21")
+                self.assertEqual(state(workspace), (21, 0))
+            self.assertEqual(state(workspace), (21, 0))
+            with org_store.database(workspace, write=True) as db:
+                self.assertEqual(org_store.settings(db)["budget"], 21)
+        self.assertEqual(len([1 for sql, _ in calls if "FROM studio_workspace" in sql]), 4)
+        self.assertFalse(any("FROM studio_block" in sql for sql, _ in calls))
+        self.assertEqual(state(self.workspace(separate=True)), (21, 0))
+
+    def test_rolled_back_savepoint_reuses_revision_but_never_wrong_image(self):
+        first, other = self.workspace(), self.workspace(separate=True)
+        with self.pool.connection() as pg:
+            with self.assertRaisesRegex(ValueError, "cancel"):
+                with pg.transaction():
+                    with org_store.database(first, write=True) as db:
+                        db.execute("UPDATE org_control SET budget=28")
+                    self.assertEqual(state(first), (28, 0))
+                    raise ValueError("cancel")
+        with org_store.database(other, write=True) as db:
+            db.execute("UPDATE org_control SET budget=59")
+        self.assertEqual(state(first), (59, 0))
+
     def test_outer_rollback_cannot_poison_the_cache_after_two_later_commits(self):
         first, other = self.workspace(), self.workspace(separate=True)
         self.assertEqual(state(first), (0, 0))

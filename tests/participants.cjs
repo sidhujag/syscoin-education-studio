@@ -1,0 +1,927 @@
+// Offline Chromium. Mount just the participant client with an in-memory API.
+const {test,before,after}=require("node:test");
+const assert=require("node:assert/strict");
+const path=require("node:path");
+const {chromium}=require("playwright-core");
+const origin="https://studio.example.invalid";
+let browser;
+before(async()=>{browser=await chromium.launch({executablePath:process.env.CHROME_PATH});});
+after(()=>browser?.close());
+
+async function mount(t,width){
+  const page=await browser.newPage({viewport:{width,height:760},isMobile:width<500,hasTouch:width<500,
+    offline:true,serviceWorkers:"block"});
+  const errors=[];
+  page.on("pageerror",e=>errors.push(e.message));
+  page.setDefaultTimeout(3200);
+  t.after(async()=>{await page.close();assert.deepEqual(errors,[]);});
+  await page.route("**/*",route=>{
+    const url=new URL(route.request().url());
+    if(url.origin===origin&&url.pathname==="/")return route.fulfill({contentType:"text/html",
+      headers:{"Content-Security-Policy":"default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' blob:"},body:
+      '<!doctype html><meta name="viewport" content="width=device-width, initial-scale=1">'+
+      '<link rel="stylesheet" href="/style.css"><link rel="stylesheet" href="/participants.css">'+
+      '<header><div class="shell mast"><a class="brand"><img src="/syscoin.svg" width="31" height="31">Syscoin <b>Studio</b></a>'+
+      '<div class="actions" id="profile"><button class="quiet">Sign out</button></div></div></header>'+
+      '<main class="shell"><div id="alert" hidden></div><section id="participant-home"></section></main>'});
+    if(url.origin!==origin||!/^\/((participants|ui|chat|media|work|storyboard)\.js|(participants|style)\.css|syscoin\.svg)$/.test(url.pathname)){
+      errors.push("Unexpected request");return route.abort();
+    }
+    return route.fulfill({path:path.join(__dirname,"../portal",url.pathname)});
+  });
+  await page.goto(origin);
+  await page.evaluate(async()=>{
+    const {participantHome}=await import("/participants.js");
+    const me={id:"human-"+"1".repeat(32),name:"Marie Weber"};
+    const joined={id:"human-"+"2".repeat(32),name:"Luis Kim"};
+    const members=[{id:"ana",name:"Ana Cruz",role:"Product engineer"},{id:"kai",name:"Kai Lee",role:"Coordinator"}];
+    const channels=[{id:1,title:"Release planning",latest:42,revision:2,updated_at:1800000042},
+      {id:2,title:"Design",latest:0,revision:7,updated_at:0}];
+    const info={...me,channels,members,tasks:[
+      {key:"peer:3",title:"Check the release notes",state:"working",workers:["ana"],links:[{id:40,thread:"group:1"}]},
+      {key:"peer:4",title:"Test a cold start",state:"open",workers:[],links:[]}]};
+    const calls=[],saved=new Map(),names={owner:"Owner",ana:"Ana Cruz",kai:"Kai Lee",[me.id]:me.name};
+    const messages={1:[],2:[]};
+    function add(group,id,member_id,body,reply_to){
+      const row={id,kind:"group",member_id,created_at:1800000000+id,body};
+      const items=messages[group];
+      if(reply_to){
+        const parent=items.find(m=>m.id===reply_to);
+        row.reply={member_id:parent.member_id,body:parent.body,id:reply_to};
+        parent.discussion=row.discussion={root:reply_to,count:(parent.discussion?.count||0)+1,latest:id};
+      }
+      items.push(row);channels.find(c=>c.id===group).latest=id;
+    }
+    for(let i=1;i<=38;i++)add(1,i,"kai","Progress report "+i);
+    add(1,39,"owner","The patch is ready to try.");
+    add(1,40,"ana","I ran a clean install on both machines. Could someone check the release notes?");
+    add(1,41,me.id,"On it. I’ll post an update here.",40);
+    add(1,42,"kai","We can ship once both checks pass.");
+    let signedIn=true,sequence=100;
+    window.fixture={info,messages,saved,calls,add,people:[me],joined,
+      auth:{role:"participant",expires_at:Date.now()/1000+3600},logout(){signedIn=false;home.clear();}};
+    const api=async (op,body,query="")=>{
+      const f=window.fixture;
+      calls.push(structuredClone({op,body,query}));
+      if(op==="channel-list"){
+        const result=structuredClone(info),cursor=new URLSearchParams(query).get("before");
+        if(f.pages)Object.assign(result,f.pages[cursor||"first"]);
+        return result;
+      }
+      if(op==="channel-read"){
+        const q=new URLSearchParams(query),id=Number(q.get("member").slice(6));
+        const group=channels.find(c=>c.id===id),root=Number(q.get("root"));
+        const focus=messages[id].find(m=>m.id===root);
+        const roots=focus?.reply?messages[id].find(m=>m.id===focus.reply.id):focus;
+        if(root&&f.blockedRoots?.includes(root))throw Object.assign(Error("Select a message from this group."),{status:409});
+        if(root&&f.disconnected)throw Error("Connection interrupted");
+        const rows=messages[id].filter(m=>(!q.has("before")||m.id<Number(q.get("before")))&&(!root||m.reply?.id===roots.id));
+        const items=rows.slice(-40);
+        const data=structuredClone({thread:"group:"+id,names,root:roots,group:{id,revision:group.revision,title:group.title,
+          members:id===1?["ana","kai"]:[],people:f.people},items,before:rows.length>40?items[0].id:null});
+        if(f.wait){f.wait=false;await new Promise(resolve=>{f.release=resolve;});}
+        return data;
+      }
+      if(op==="channel-preview"){
+        if(f.delayPreview)await new Promise(resolve=>{f.finishPreview=resolve;});
+        if(f.failedPreview)throw Object.assign(Error("Denied"),{status:f.failedPreview});
+        return {data:f.bytes};
+      }
+      if(op!=="channel-post")throw Error("Unexpected action");
+      if(saved.has(body.request_id))return saved.get(body.request_id);
+      const g=channels.find(c=>c.id===body.group_id);
+      if(f.newAgent&&body.reply_to&&body.body.includes("@Ana Cruz")){
+        throw Object.assign(Error("Start a new channel post to reach the tagged agents. This thread is unavailable to one or more of them."),
+          {status:409,code:"thread_unavailable"});
+      }
+      if(f.conflict){g.revision++;f.people.push(joined);f.conflict=false;}
+      if(g.revision!==body.revision)throw Object.assign(Error("Membership changed"),{status:409});
+      if(f.delay)await new Promise(resolve=>{f.complete=resolve;});
+      add(g.id,++sequence,me.id,body.body,body.reply_to);
+      const receipt={event_id:sequence,responders:body.body.includes("@Ana Cruz")?["ana"]:[]};
+      saved.set(body.request_id,receipt);
+      if(f.lost){f.lost=false;throw Error("Receipt lost");}
+      return receipt;
+    };
+    window.home=participantHome({root:document.querySelector("#participant-home"),api,session:()=>signedIn?fixture.auth:null});
+    await home.refresh();
+  });
+  return page;
+}
+const button=(p,name)=>p.getByRole("button",{name,exact:true});
+const menu=async(p,w)=>{if(w<751)await button(p,"Workspace").click();};
+const typed=(p,label)=>p.getByRole("textbox",{name:label});
+async function fits(page){
+  const boxes=await page.evaluate(()=>{
+    const el=document.querySelector("#participant-home");
+    return [document.documentElement.scrollWidth-innerWidth,Math.ceil(el.getBoundingClientRect().bottom)-innerHeight,
+      ...[...el.querySelectorAll(".ph-feed,.ph-list,.ph-content,.ph-space")].map(n=>n.scrollWidth-n.clientWidth)];
+  });
+  assert.ok(boxes.every(n=>n<=1),JSON.stringify(boxes));
+}
+
+for(const width of [320,390,1280]){
+  test("Tasks, people, thread and return to the same channel at "+width,async t=>{
+    const p=await mount(t,width);
+    await fits(p);
+    assert.equal(await p.getByText("On it. I’ll post an update here.",{exact:true}).count(),1);
+    assert.ok(await p.getByText("Agent",{exact:true}).first().isVisible());
+    assert.ok(await p.getByText("You",{exact:true}).isVisible());
+    const input=typed(p,"Message #Release planning");
+    await input.fill("An unsent thought");
+    const feed=p.locator(".ph-main .ph-feed");
+    await feed.evaluate(el=>el.scrollTop=el.scrollHeight-el.clientHeight-90);
+    const position=await feed.evaluate(el=>el.scrollTop);
+    await p.locator("[data-message='40'] .ph-reply").click();
+    await p.getByText("Thread",{exact:true}).waitFor();
+    const reply=typed(p,"Reply in thread");
+    await reply.fill("Thanks @An");
+    await button(p,"@Ana Cruz").click();
+    assert.equal(await reply.inputValue(),"Thanks @Ana Cruz ");
+    await fits(p);
+    await button(p,"Back").click();
+    assert.equal(await input.inputValue(),"An unsent thought");
+    assert.ok(Math.abs(await feed.evaluate(el=>el.scrollTop)-position)<=1);
+    await menu(p,width);
+    await p.getByRole("searchbox").fill("engineer");
+    await p.locator(".ph-list .ph-member").click();
+    await p.locator(".ph-side .ph-task").click();
+    await button(p,"Discussion in #Release planning").click();
+    await reply.waitFor();
+    assert.equal(await reply.inputValue(),"Thanks @Ana Cruz ");
+    await p.locator(".ph-side [aria-label='Send message']").click();
+    await p.locator(".ph-side .ph-body").filter({hasText:"Thanks @Ana Cruz"}).waitFor();
+    const sent=await p.evaluate(()=>fixture.calls.filter(c=>c.op==="channel-post").map(c=>c.body));
+    assert.equal(sent.length,1);assert.equal(sent[0].reply_to,40);
+    assert.equal(sent[0].body,"Thanks @Ana Cruz");assert.equal(sent[0].revision,2);
+    assert.ok(sent[0].request_id);
+    for(let i=0;i<3;i++)await button(p,"Back").click();
+    await menu(p,width);
+    await p.getByRole("searchbox").fill("");
+    await p.locator(".ph-list .ph-nav").filter({hasText:"Tasks"}).click();
+    await p.getByText("Test a cold start").waitFor();
+    await fits(p);
+    await menu(p,width);
+    await p.locator(".ph-list .ph-nav").filter({hasText:"Design"}).click();
+    await p.getByText("No messages yet.",{exact:false}).waitFor();
+    await menu(p,width);
+    await p.locator(".ph-list .ph-nav").filter({hasText:"Release planning"}).click();
+    await input.waitFor();
+    assert.equal(await input.inputValue(),"An unsent thought");
+    await fits(p);
+    assert.equal(await p.locator("#participant-home").getByText(/human-1|Direct message|Settings/).count(),0);
+  });
+}
+
+for(const width of [320,390,1280]){
+  test("Lost receipt, channel switch and membership change at "+width,async t=>{
+    const p=await mount(t,width);
+    const text="Please check sentence 3.";
+    const input=typed(p,"Message #Release planning");
+    await p.evaluate(()=>{fixture.lost=true;});
+    await input.fill(text);
+    await button(p,"Send message").click();
+    await button(p,"Retry same message").waitFor();
+    await p.locator(".ph-body").filter({hasText:text}).waitFor();
+    await menu(p,width);await p.locator(".ph-list .ph-nav").filter({hasText:"Design"}).click();
+    await typed(p,"Message #Design").fill("An unrelated message");
+    await p.evaluate(async()=>{
+      fixture.people.push(fixture.joined);
+      fixture.info.channels[0].revision++;
+      await home.refresh("chat");
+    });
+    await menu(p,width);await p.locator(".ph-list .ph-nav").filter({hasText:"Release planning"}).click();
+    await button(p,"Retry same message").waitFor();
+    assert.ok(await input.isDisabled());
+    assert.ok(await p.evaluate(()=>home.hasDraft()));
+    assert.equal(await input.inputValue(),text);
+    await fits(p);
+    await button(p,"Retry same message").click();
+    await p.waitForFunction(()=>document.querySelector("textarea").value==="");
+    const [calls,posted]=await p.evaluate(()=>[fixture.calls.filter(c=>c.op==="channel-post"),fixture.saved.size]);
+    assert.equal(posted,1);assert.equal(calls.length,2);assert.deepEqual(calls[0],calls[1]);
+    assert.equal(calls[0].body.revision,2);
+    assert.equal(await p.evaluate(()=>home.hasDraft()),true); // Design is still in progress.
+    assert.equal(await p.locator(".ph-body").filter({hasText:text}).count(),1);
+  });
+  test("Draft held for a changed audience, conflict in flight and explicit approval at "+width,async t=>{
+    const p=await mount(t,width);
+    const input=typed(p,"Message #Release planning");
+    await input.fill("Draft for the current audience");
+    await p.evaluate(async()=>{fixture.info.channels[0].revision++;await home.refresh();});
+    assert.equal(await input.inputValue(),"Draft for the current audience");
+    assert.ok(await button(p,"Send message").isDisabled());
+    await button(p,"Use current audience").click();
+    await p.evaluate(()=>{fixture.conflict=true;});
+    await button(p,"Send message").click();
+    await p.getByText("Luis Kim",{exact:false}).waitFor();
+    await fits(p);
+    assert.ok(await button(p,"Send message").isDisabled());
+    assert.equal(await p.evaluate(()=>fixture.saved.size),0);
+    await button(p,"Use current audience").click();
+    await button(p,"Send message").click();
+    await p.locator(".ph-body").filter({hasText:"Draft for the current audience"}).waitFor();
+    const posts=await p.evaluate(()=>fixture.calls.filter(c=>c.op==="channel-post").map(c=>c.body));
+    assert.deepEqual(posts.map(p=>p.revision),[3,4]);
+    assert.notEqual(posts[0].request_id,posts[1].request_id);
+  });
+}
+
+for(const width of [320,1280]){
+  test("Keyboard activation reaches the selected pane without walking the directory at "+width,async t=>{
+    const p=await mount(t,width);
+    await p.evaluate(async()=>{
+      for(let id=3;id<=40;id++)fixture.info.channels.push({id,title:"Project "+id,revision:1,latest:0});
+      await home.refresh();
+    });
+    await menu(p,width);
+    const tasks=p.locator('[data-anchor="tasks"]');
+    await tasks.focus();
+    await p.evaluate(async()=>{
+      fixture.info.channels.unshift(fixture.info.channels.pop());
+      await home.refresh();
+    });
+    assert.ok(await tasks.evaluate(el=>el===document.activeElement));
+    await p.keyboard.press("Enter");
+    assert.ok(await p.getByRole("region",{name:"Tasks"}).evaluate(el=>el===document.activeElement));
+    if(width===320)await p.keyboard.press("Tab"); // Workspace
+    await p.keyboard.press("Tab");
+    const first=p.locator(".ph-main .ph-task").first();
+    assert.ok(await first.evaluate(el=>el===document.activeElement));
+    await p.evaluate(()=>home.refresh());
+    assert.ok(await first.evaluate(el=>el===document.activeElement));
+    await menu(p,width);
+    await p.locator('[data-anchor="channel:1"]').press("Space");
+    await typed(p,"Message #Release planning").waitFor();
+    assert.ok(await p.locator(".ph-main").evaluate(el=>el===document.activeElement));
+  });
+  test("A late agent can be addressed in a separately reviewed channel post at "+width,async t=>{
+    const p=await mount(t,width),message="@Ana Cruz could you share the build number?";
+    await p.evaluate(()=>{fixture.newAgent=true;});
+    await p.locator(".ph-main [data-message='40'] .ph-reply").click();
+    const thread=typed(p,"Reply in thread"),side=p.locator(".ph-side");
+    await thread.fill(message);
+    await button(side,"Send message").click();
+    const move=button(side,"Review as channel post");
+    await move.waitFor();
+    assert.match(await side.innerText(),/Start a new channel post/);
+    assert.ok(await thread.isEditable());
+    assert.ok(await button(side,"Send message").isDisabled());
+    assert.equal(await button(side,"Use current audience").count(),0);
+    await fits(p);
+    await move.click();
+    const draft=typed(p,"Message #Release planning");
+    await draft.waitFor();assert.equal(await draft.inputValue(),message);
+    assert.equal(await p.evaluate(()=>fixture.saved.size),0);
+    await button(p,"Send message").click();
+    await p.locator(".ph-body").filter({hasText:message}).waitFor();
+    const posts=await p.evaluate(()=>fixture.calls.filter(c=>c.op==="channel-post").map(c=>c.body));
+    assert.deepEqual(posts.map(m=>m.reply_to),[40,undefined]);
+    assert.notEqual(posts[0].request_id,posts[1].request_id);
+    assert.equal(await p.evaluate(()=>home.hasDraft()),false);
+  });
+}
+
+test("Recovering a refused thread never replaces an unconfirmed channel draft",async t=>{
+  const p=await mount(t,1280),main=p.locator(".ph-main"),side=p.locator(".ph-side");
+  await p.evaluate(()=>{fixture.newAgent=fixture.lost=true;});
+  await typed(p,"Message #Release planning").fill("Unconfirmed channel message");
+  await button(main,"Send message").click();
+  await button(main,"Retry same message").waitFor();
+  await main.locator("[data-message='40'] .ph-reply").click();
+  const thread=typed(p,"Reply in thread");
+  await thread.fill("@Ana Cruz could you check this?");
+  await button(side,"Send message").click();
+  await button(side,"Review as channel post").click();
+  await side.getByText(/Finish your existing channel draft/).waitFor();
+  assert.equal(await typed(p,"Message #Release planning").inputValue(),"Unconfirmed channel message");
+  assert.ok(await button(main,"Retry same message").isVisible());
+  await thread.fill("I’ll check this instead.");
+  await button(side,"Send message").click();
+  await side.locator(".ph-body").filter({hasText:"I’ll check this instead."}).waitFor();
+  const saved=await p.evaluate(()=>fixture.calls.filter(c=>c.op==="channel-post").map(c=>c.body));
+  assert.deepEqual(saved.map(m=>m.reply_to),[undefined,40,40]);
+  assert.equal(await p.evaluate(()=>fixture.saved.size),2);
+});
+
+test("Rejoin retires only a definitively unavailable thread draft, including a link to a reply",async t=>{
+  const p=await mount(t,390);
+  await p.evaluate(async()=>{
+    fixture.info.tasks[0].links[0].id=41;
+    await home.refresh("work");
+  });
+  await menu(p,390);await p.locator('[data-anchor="tasks"]').click();
+  await p.locator(".ph-main .ph-task").first().click();
+  await button(p,"Discussion in #Release planning").click();
+  await typed(p,"Reply in thread").fill("Only earlier readers should see this");
+  await p.evaluate(async()=>{
+    fixture.blockedRoots=[40,41];fixture.info.channels[0].revision+=2;
+    await home.refresh();
+  });
+  await p.getByText("This conversation is no longer available.").waitFor();
+  assert.equal(await p.evaluate(()=>home.hasDraft()),false);
+  assert.equal(await p.locator(".ph-side textarea").inputValue(),"");
+});
+
+test("Hidden drafts are checked once per revision, preserving accessible and temporarily offline replies",async t=>{
+  const p=await mount(t,1280),open=id=>p.locator(".ph-main [data-message='"+id+"'] .ph-reply").click();
+  const draft=typed(p,"Reply in thread");
+  for(const id of [39,40]){
+    await open(id);await draft.fill("Reply "+id);
+    await button(p,"Back").click();
+  }
+  await p.evaluate(async()=>{
+    fixture.calls.length=0;fixture.blockedRoots=[39];fixture.disconnected=true;
+    fixture.info.channels[0].revision+=2;
+    await home.refresh();await home.refresh();await home.refresh();
+    fixture.disconnected=false;
+  });
+  const requests=await p.evaluate(()=>fixture.calls.filter(c=>c.op==="channel-read"&&c.query.includes("&root=")));
+  assert.equal(requests.length,2);
+  await open(40);await draft.waitFor();assert.equal(await draft.inputValue(),"Reply 40");
+  assert.ok(await button(p,"Use current audience").isVisible());
+  await draft.fill("");
+  assert.equal(await p.evaluate(()=>home.hasDraft()),false);
+});
+
+test("Chat polling reads only changed visible content and ignores revoked or stale data",async t=>{
+  const p=await mount(t,390);
+  await p.evaluate(async()=>{
+    fixture.calls.length=0;
+    for(const area of ["all","work","chat"]){
+      fixture.info.channels[1].latest++;
+      await home.refresh(area);
+    }
+  });
+  assert.deepEqual(await p.evaluate(()=>fixture.calls.map(c=>c.op)),Array(3).fill("channel-list"));
+  await button(p,"Workspace").click();
+  await p.evaluate(async()=>{
+    fixture.add(1,50,"ana","This will appear after returning");
+    await home.refresh("chat");
+  });
+  assert.equal(await p.evaluate(()=>fixture.calls.filter(c=>c.op==="channel-read").length),0);
+  await button(p,"Back to workspace").click();
+  await p.getByText("This will appear after returning").waitFor();
+  await p.evaluate(()=>{
+    fixture.add(1,51,"ana","Late message");
+    fixture.wait=true;fixture.older=home.refresh("chat");
+  });
+  await p.waitForFunction(()=>fixture.release);
+  await p.evaluate(async()=>{
+    fixture.info.channels.shift();
+    await home.refresh("all");
+    fixture.release();await fixture.older;
+  });
+  await typed(p,"Message #Design").waitFor();
+  assert.equal(await p.getByText("Late message").count(),0);
+  await p.evaluate(()=>fixture.logout());
+  assert.equal(await p.locator("#participant-home").textContent(),"");
+});
+
+test("A cold page, earlier posts and a new arrival retain the reader's place",async t=>{
+  const p=await mount(t,1280),feed=p.locator(".ph-main .ph-feed");
+  const y=id=>p.locator('[data-message="'+id+'"]').evaluate(row=>row.getBoundingClientRect().top);
+  await feed.evaluate(el=>el.scrollTop=0);
+  const before=await y(3);
+  await button(p,"Earlier messages").click();
+  assert.equal(await p.locator("[data-message='1']").count(),1);
+  assert.ok(Math.abs(await y(3)-before)<1);
+  const query=await p.evaluate(()=>fixture.calls.filter(c=>c.op==="channel-read").at(-1).query);
+  assert.ok(query.includes("&before=3"));
+  await p.evaluate(async()=>{fixture.add(1,43,"ana","A new message");await home.refresh("chat");});
+  assert.ok(Math.abs(await y(3)-before)<1);
+  assert.equal(await p.locator("[data-message]").count(),43);
+});
+
+for(const width of [320,390,1180]){
+  test("A mention follows the current caret in either direction at "+width,async t=>{
+    const p=await mount(t,width),draft=typed(p,"Message #Release planning"),text="Is it ready?";
+    for(const right of [true,false]){
+      await draft.fill(text);
+      const box=await draft.boundingBox();
+      const move=end=>p.mouse.click(box.x+(end?box.width-3:2),box.y+11);
+      await move(!right);
+      assert.equal(await draft.evaluate(el=>el.selectionStart),right?0:text.length);
+      await button(p,"Mention an agent").click();
+      await move(right);
+      assert.equal(await draft.evaluate(el=>el.selectionStart),right?text.length:0);
+      await button(p,"@Ana Cruz").click();
+      assert.equal(await draft.inputValue(),right?text+" @Ana Cruz ":"@Ana Cruz "+text);
+    }
+    assert.equal(await p.evaluate(()=>fixture.calls.some(c=>c.op==="channel-post")),false);
+  });
+}
+
+for(const width of [320,1180])test("Tab chooses a highlighted mention and otherwise moves focus at "+width,async t=>{
+  const p=await mount(t,width),draft=typed(p,"Message #Release planning");
+  await draft.fill("Don't ship this build.");await draft.press("Home");await p.keyboard.type("@");
+  await draft.press("ArrowDown");await draft.press("Tab");
+  assert.equal(await draft.inputValue(),"@Kai Lee Don't ship this build.");
+  assert.ok(await draft.evaluate(e=>document.activeElement===e));
+  await draft.press("Tab");
+  assert.ok(!await draft.evaluate(e=>document.activeElement===e));
+  await draft.fill("@An");await draft.press("Shift+Tab");
+  assert.equal(await draft.inputValue(),"@An");
+  assert.ok(!await draft.evaluate(e=>document.activeElement===e));
+  assert.equal(await p.evaluate(()=>fixture.calls.some(c=>c.op==="channel-post")),false);
+});
+
+test("An open picker cannot replace a selection, a different name or a following word",async t=>{
+  const p=await mount(t,1180),draft=typed(p,"Message #Release planning");
+  const pick=async(text,start,end=start)=>{
+    await draft.fill(text);
+    await button(p,"Mention an agent").click();
+    await draft.evaluate((el,range)=>el.setSelectionRange(...range),[start,end]);
+    await button(p,"@Ana Cruz").click();
+    return draft.inputValue();
+  };
+  assert.equal(await pick("Keep this text.",0,4),"Keep this text.");
+  assert.equal(await pick("@Kai Lee replied.",3),"@Kai Lee replied.");
+  assert.equal(await pick("@Ana Cruz, can you check?",3),"@Ana Cruz, can you check?");
+  assert.equal(await pick("@An can you check?",3),"@Ana Cruz can you check?");
+});
+
+test("Long insertions and text drops remain editable and cannot send a shortened draft",async t=>{
+  const p=await mount(t,390),draft=typed(p,"Message #Release planning");
+  const over="🔎".repeat(1197)+"TAIL";
+  const cdp=await p.context().newCDPSession(p);
+  for(const drop of [false,true]){
+    await draft.fill("");
+    assert.equal(await draft.evaluate(el=>el.maxLength),-1);
+    if(drop){
+      const box=await draft.boundingBox();
+      const data={items:[{mimeType:"text/plain",data:over}],dragOperationsMask:1};
+      for(const type of ["dragEnter","dragOver","drop"])
+        await cdp.send("Input.dispatchDragEvent",{type,x:box.x+10,y:box.y+10,data});
+    }else await p.keyboard.insertText(over);
+    assert.equal(await draft.inputValue(),over);
+    await p.getByText("Shorten your message to 1,200 characters.").waitFor();
+    assert.ok(await button(p,"Send message").isDisabled());
+    await draft.press("Control+Enter");
+    assert.equal(await p.evaluate(()=>fixture.calls.some(c=>c.op==="channel-post")),false);
+    assert.equal(await draft.inputValue(),over);
+  }
+  // A native drop can select the entire inserted range.
+  await draft.evaluate(el=>el.setSelectionRange(el.value.length,el.value.length));
+  await draft.press("Backspace");
+  assert.equal(await draft.inputValue(),over.slice(0,-1));
+  assert.ok(await button(p,"Send message").isEnabled());
+  await button(p,"Send message").click();
+  await p.waitForFunction(()=>!home.hasDraft());
+  assert.deepEqual(await p.evaluate(()=>fixture.calls.filter(c=>c.op==="channel-post").map(c=>c.body.body)),
+    [over.slice(0,-1)]);
+});
+
+test("A second send before acknowledgement cannot post twice or lose the pending text",async t=>{
+  const p=await mount(t,1180),draft=typed(p,"Message #Release planning");
+  await draft.fill("Send exactly once.");
+  await p.evaluate(()=>{
+    fixture.delay=true;
+    const send=document.querySelector(".ph-main [aria-label='Send message']");
+    send.click();send.click();
+  });
+  await p.waitForFunction(()=>fixture.complete);
+  await p.getByText("Sending…").waitFor();
+  assert.ok(await draft.isDisabled());
+  assert.ok(await button(p,"Send message").isDisabled());
+  await p.evaluate(()=>home.refresh());
+  assert.equal(await draft.inputValue(),"Send exactly once.");
+  assert.equal(await p.evaluate(()=>fixture.calls.filter(c=>c.op==="channel-post").length),1);
+  await p.evaluate(()=>fixture.complete());
+  await p.waitForFunction(()=>!home.hasDraft());
+  assert.equal(await draft.inputValue(),"");
+  assert.equal(await p.evaluate(()=>fixture.saved.size),1);
+});
+
+test("Keyboard mentions, Unicode limit, literal text and no delayed send across teardown",async t=>{
+  const p=await mount(t,1280),input=typed(p,"Message #Release planning");
+  await input.fill("@An");await input.press("Enter");
+  assert.equal(await input.inputValue(),"@Ana Cruz ");
+  await input.fill("🔎".repeat(1201));assert.ok(await button(p,"Send message").isDisabled());
+  await input.fill("🔎".repeat(1200));assert.ok(await button(p,"Send message").isEnabled());
+  const text="<b>Tuesday</b> https://example.invalid/notes";
+  await input.fill(text);await input.press("Enter");
+  await p.getByText(text).waitFor();
+  assert.equal(await p.locator(".ph-body a, .ph-body b").count(),0);
+  await p.evaluate(()=>{fixture.delay=true;});
+  await input.fill("Pending at logout");await input.press("Enter");
+  await p.waitForFunction(()=>fixture.complete);
+  assert.ok(await button(p,"Send message").isDisabled());
+  await p.evaluate(()=>{fixture.logout();fixture.complete();});
+  assert.equal(await p.locator("#participant-home").textContent(),"");
+});
+
+test("A task linked to a reply reopens the canonical thread and recovers its draft",async t=>{
+  const p=await mount(t,390);
+  await p.evaluate(async()=>{
+    fixture.info.tasks[0].links[0].id=41;
+    await home.refresh("work");
+  });
+  await button(p,"Workspace").click();
+  await p.locator(".ph-nav").filter({hasText:"Tasks"}).click();
+  await p.locator(".ph-main .ph-task").first().click();
+  await button(p,"Discussion in #Release planning").click();
+  const reply=typed(p,"Reply in thread");
+  await reply.fill("Ready to verify");
+  assert.equal(await p.evaluate(()=>home.hasDraft()),true);
+  await button(p,"Back").click();
+  await button(p,"Back").click();
+  await button(p,"Workspace").click();
+  await p.locator(".ph-nav").filter({hasText:"Release planning"}).click();
+  await p.locator("[data-message='40'] .ph-reply").click();
+  await reply.waitFor();
+  assert.equal(await reply.inputValue(),"Ready to verify");
+  await p.locator(".ph-side [aria-label='Send message']").click();
+  await p.locator(".ph-side .ph-body").filter({hasText:"Ready to verify"}).waitFor();
+  assert.equal(await p.evaluate(()=>fixture.calls.find(c=>c.op==="channel-post").body.reply_to),40);
+  assert.equal(await p.evaluate(()=>home.hasDraft()),false);
+});
+
+test("Mobile viewer navigation, channel people and explicit zero states",async t=>{
+  const p=await mount(t,320);
+  await p.evaluate(()=>{
+    const nav=document.createElement("nav");
+    for(const title of ["Team","Work","Channels"]){
+      const b=document.createElement("button");b.textContent=title;nav.append(b);
+    }
+    document.querySelector(".mast").append(nav);
+  });
+  await p.waitForFunction(()=>document.querySelector("#participant-home").getBoundingClientRect().bottom<=innerHeight+1);
+  await fits(p);
+  assert.ok(await button(p,"Team").isVisible()&&await button(p,"Sign out").isVisible());
+  await button(p,"4 channel members").click();
+  assert.equal(await p.locator(".ph-side .ph-member").count(),4);
+  await button(p,"Back").click();
+  await p.evaluate(async()=>{fixture.info.tasks=[];await home.refresh("work");});
+  await button(p,"Workspace").click();
+  await p.locator(".ph-nav").filter({hasText:"Tasks"}).click();
+  await p.getByText("No public tasks to show yet.").waitFor();
+  await fits(p);
+  await button(p,"Workspace").click();
+  await p.getByRole("searchbox").fill("No possible match");
+  await p.getByText("No matches").waitFor();
+});
+
+test("Delayed channel read after changing identities cannot repaint the next visitor",async t=>{
+  const p=await mount(t,1280);
+  await typed(p,"Message #Release planning").fill("Do not transfer");
+  await p.evaluate(()=>{
+    fixture.wait=true;fixture.add(1,50,"ana","Late from previous visit");
+    fixture.late=home.refresh("chat");
+  });
+  await p.waitForFunction(()=>fixture.release);
+  await p.evaluate(async()=>{
+    fixture.info.channels.shift();
+    Object.assign(fixture.info,fixture.joined);
+    await home.refresh("all");
+    fixture.release();await fixture.late;
+  });
+  await typed(p,"Message #Design").waitFor();
+  assert.equal(await p.locator(".ph-identity strong").textContent(),"Luis Kim");
+  assert.equal(await p.locator("#participant-home").getByText("Late from previous visit").count(),0);
+  assert.equal(await p.evaluate(()=>home.hasDraft()),false);
+});
+
+for(const width of [320,390,1280]){
+  test("A channel moving to the top keeps the current directory rows in place at "+width,async t=>{
+    const p=await mount(t,width);
+    await p.evaluate(async()=>{
+      for(let id=3;id<=36;id++)fixture.info.channels.push({id,title:"Project "+id,revision:2,latest:0});
+      await home.refresh();
+    });
+    await menu(p,width);
+    const room=p.locator(".ph-list .ph-nav").filter({hasText:"Project 17"});
+    await room.evaluate(el=>el.scrollIntoView({block:"center"}));
+    const y=()=>room.evaluate(el=>el.getBoundingClientRect().top);
+    const first=await y();
+    await p.evaluate(async()=>{
+      fixture.info.channels.unshift(fixture.info.channels.pop());
+      await home.refresh("chat");
+    });
+    assert.ok(Math.abs(await y()-first)<=1);
+  });
+
+  test("Older public tasks, personal results and live changes on another page at "+width,async t=>{
+    const p=await mount(t,width);
+    const main=p.locator(".ph-main");
+    await p.evaluate(async()=>{
+      const tasks=start=>Array.from({length:40},(_,i)=>({key:"peer:"+(start+i),title:"Release "+(start+i),workers:["ana"],state:"open"}));
+      fixture.pages={
+        first:{tasks:tasks(1),before:"1800000000:42"},
+        "1800000000:42":{tasks:tasks(41),before:"1800000000:2"},
+        "1800000000:2":{tasks:[{key:"peer:1",title:"Check final file",workers:["kai"],state:"working"}]}
+      };
+      await home.refresh("work");
+    });
+    await menu(p,width);
+    await p.locator(".ph-list .ph-nav").filter({hasText:"Tasks"}).click();
+    assert.equal(await main.locator(".ph-task").count(),40);
+    await button(main,"Older tasks").click();
+    await p.getByText("Release 80",{exact:true}).waitFor();
+    await button(main,"Older tasks").click();
+    await p.getByText("Check final file").waitFor();
+    await fits(p);
+    await p.evaluate(async()=>{
+      fixture.pages["1800000000:2"].tasks[0].title="Check corrected file";
+      await home.refresh("work");
+    });
+    assert.equal(await main.locator(".ph-task").count(),1);
+    await p.getByText("Check corrected file").waitFor();
+    await button(main,"Newer tasks").click();
+    await p.getByText("Release 41",{exact:true}).waitFor();
+    await menu(p,width);
+    await p.locator(".ph-list .ph-member").filter({hasText:"Kai Lee"}).click();
+    const side=p.locator(".ph-side");
+    await side.getByText("No tasks for Kai Lee on this page.").waitFor();
+    await button(side,"Older tasks").click();
+    await side.getByText("Check corrected file").waitFor();
+    await fits(p);
+    await button(side,"Latest").click();
+    await side.getByText("No tasks for Kai Lee on this page.").waitFor();
+    await button(side,"Back").click();
+    await p.getByText("Release 1",{exact:true}).waitFor();
+    const calls=await p.evaluate(()=>fixture.calls.filter(c=>c.op==="channel-list").map(c=>c.query));
+    assert.ok(calls.includes("&before=1800000000%3A42"));
+    assert.equal(calls.at(-1),"");
+  });
+}
+
+test("Refreshing a 200-post feed retains unchanged rows and refreshes the changed discussion",async t=>{
+  const p=await mount(t,1280);
+  await p.evaluate(async()=>{
+    for(let i=43;i<=200;i++)fixture.add(1,i,"ana","Build note "+i);
+    await home.refresh("chat");
+  });
+  for(let i=0;i<4;i++)await button(p,"Earlier messages").click();
+  const result=await p.evaluate(async()=>{
+    const articles=()=>[...document.querySelectorAll(".ph-main article")];
+    const rows=articles(),r=rows[50];
+    r.scrollIntoView({block:"center"});
+    const top=r.getBoundingClientRect().top;
+    for(let i=201;i<=210;i++)fixture.add(1,i,"ana","Next item "+i);
+    await home.refresh("chat");
+    return [rows.length,articles().length,rows.filter(el=>!el.isConnected).length,r.getBoundingClientRect().top-top];
+  });
+  assert.deepEqual(result,[200,210,0,0]);
+  await p.evaluate(async()=>{
+    fixture.add(1,211,"ana","This one needs a follow-up",201);
+    await home.refresh("chat");
+  });
+  assert.equal(await p.locator("[data-message='201'] .ph-reply").textContent(),"1 reply");
+});
+
+test("An earlier page already requested is recovered when the channel advances",async t=>{
+  const p=await mount(t,390);
+  await p.evaluate(()=>{fixture.wait=true;});
+  await button(p,"Earlier messages").click();
+  await p.waitForFunction(()=>fixture.release);
+  await p.evaluate(async()=>{
+    fixture.add(1,43,"ana","A message after requesting history");
+    await home.refresh("chat");
+    fixture.release();
+  });
+  await p.waitForFunction(()=>!!document.querySelector("[data-message='43']"));
+  assert.equal(await p.locator("[data-message='1']").count(),1);
+  assert.equal(await p.locator("[data-message]").count(),43);
+});
+
+test("An earlier-page click during a delayed refresh uses the updated cursor once",async t=>{
+  const p=await mount(t,1280);
+  await p.evaluate(()=>{
+    fixture.add(1,43,"ana","A message before requesting history");
+    fixture.wait=true;
+    fixture.fresh=home.refresh("chat");
+  });
+  await p.waitForFunction(()=>fixture.release);
+  await button(p,"Earlier messages").click();
+  await p.evaluate(async()=>{fixture.release();await fixture.fresh;});
+  await p.waitForFunction(()=>!!document.querySelector("[data-message='1']"));
+  assert.equal(await p.locator("[data-message]").count(),43);
+  const earlier=await p.evaluate(()=>fixture.calls.filter(c=>c.query.includes("&before=")));
+  assert.equal(earlier.length,1);
+});
+
+test("A delayed page cannot restore history from the previous channel stay",async t=>{
+  const p=await mount(t,390);
+  await p.evaluate(()=>{fixture.wait=true;});
+  await button(p,"Earlier messages").click();
+  await p.waitForFunction(()=>fixture.release);
+  await p.evaluate(async()=>{
+    fixture.info.channels[0].revision++;
+    fixture.messages[1].length=0;
+    fixture.add(1,45,"kai","After rejoining");
+    await home.refresh("chat");
+    fixture.release();
+  });
+  await p.getByText("After rejoining").waitFor();
+  assert.equal(await p.locator("[data-message]").count(),1);
+  assert.equal(await p.locator("[data-message='1']").count(),0);
+});
+
+async function visualPost(p){
+  await p.evaluate(async()=>{
+    const f=fixture,canvas=document.createElement("canvas");
+    canvas.width=160;canvas.height=90;
+    const pen=canvas.getContext("2d");
+    pen.fillStyle="#bee0cd";pen.fillRect(0,0,160,90);
+    pen.fillStyle="#164639";pen.fillRect(20,22,102,8);pen.fillRect(20,40,63,8);pen.fillRect(20,58,88,8);
+    f.bytes=canvas.toDataURL("image/jpeg").split(",")[1];
+    const raw=Uint8Array.from(atob(f.bytes),ch=>ch.charCodeAt(0));
+    const hash=await crypto.subtle.digest("SHA-256",raw);
+    f.digest=Array.from(new Uint8Array(hash),n=>n.toString(16).padStart(2,"0")).join("");
+    f.owner=f.messages[1].find(m=>m.id===39);
+    f.owner.previews=["image/png","video/mp4","image/webp","video/webm"].map((mime,slot)=>({mime,slot,preview:f.digest}));
+    // Neither another author nor unsupported, malformed metadata can offer a preview.
+    f.messages[1].at(-1).previews=f.owner.previews;
+    f.messages[1][36].member_id="owner";
+    f.messages[1][36].previews=[{slot:0,mime:"audio/wav",preview:f.digest},{slot:1,mime:"image/png",preview:"bad"}];
+    f.info.channels[0].updated_at++;
+    const create=URL.createObjectURL.bind(URL),revoke=URL.revokeObjectURL.bind(URL);
+    f.urls=new Set();
+    URL.createObjectURL=blob=>{const url=create(blob);f.urls.add(url);return url;};
+    URL.revokeObjectURL=url=>{f.urls.delete(url);revoke(url);};
+    await home.refresh("chat");
+  });
+}
+const previewCalls=p=>p.evaluate(()=>fixture.calls.filter(x=>x.op==="channel-preview").map(x=>x.body));
+const urls=p=>p.evaluate(()=>fixture.urls.size);
+
+for(const width of [320,390,1280]){
+  test("Channel and thread offer owner images and video stills only on demand at "+width,async t=>{
+    const p=await mount(t,width);await visualPost(p);
+    const row=p.locator(".ph-main [data-message='39']");
+    assert.equal(await p.locator(".ph-preview").count(),4);
+    assert.deepEqual(await previewCalls(p),[]);
+    await button(row,"Video still 2 of 4").click();
+    await row.locator("img").waitFor();
+    await fits(p);
+    const digest=await p.evaluate(()=>fixture.digest);
+    assert.deepEqual(await previewCalls(p),[{group_id:1,event:39,slot:1,preview:digest}]);
+    assert.match(await row.locator("img").getAttribute("alt"),/Video still/);
+    assert.match(await row.locator("img").getAttribute("src"),/^blob:/);
+    assert.equal(await p.locator("#participant-home audio,#participant-home video,#participant-home [download]").count(),0);
+    await button(row,"Image preview 1 of 4").click();
+    await row.getByRole("img",{name:"Image preview 1 of 4"}).waitFor();
+    assert.equal(await urls(p),1);
+    await row.locator(".ph-reply").click();
+    const root=p.locator(".ph-side [data-message='39']");
+    await button(root,"Image preview 3 of 4").click();
+    await root.locator("img").waitFor();
+    assert.equal(await urls(p),1);
+    await fits(p);
+    await p.evaluate(async()=>{fixture.owner.previews=[];await home.refresh("chat");});
+    assert.equal(await urls(p),0);
+    assert.equal(await p.locator(".ph-frame img").count(),0);
+    assert.equal((await previewCalls(p)).length,3);
+  });
+}
+
+test("A refreshed attachment from an older page is checked without downloading more bytes",async t=>{
+  const p=await mount(t,1280);await visualPost(p);
+  const row=p.locator("[data-message='39']");
+  await button(row,"Video still 2 of 4").click();
+  await row.locator("img").waitFor();
+  await p.evaluate(async()=>{
+    for(let j=0;j<5;j++){
+      for(let i=0;i<10;i++)fixture.add(1,43+j*10+i,"kai","Ship checklist");
+      await home.refresh("chat");
+    }
+  });
+  assert.equal(await urls(p),1);
+  await p.evaluate(async()=>{fixture.owner.previews.splice(1,1);await home.refresh("chat");});
+  assert.equal(await urls(p),0);
+  assert.equal((await previewCalls(p)).length,1);
+  assert.equal(await row.locator("img").count(),0);
+  assert.equal(await p.evaluate(()=>fixture.calls.at(-1).query),"&member=group:1&before=40");
+});
+
+for(const change of ["switch","membership","expiry","logout"]){
+  test("Ignore an unresolved preview after "+change,async t=>{
+    const p=await mount(t,1280);await visualPost(p);
+    await p.evaluate(()=>{fixture.delayPreview=true;});
+    await button(p,"Image preview 1 of 4").click();
+    await p.waitForFunction(()=>fixture.finishPreview);
+    if(change==="switch")await p.locator(".ph-nav").filter({hasText:"Design"}).click();
+    await p.evaluate(async change=>{
+      if(change==="membership"){fixture.info.channels[0].revision++;await home.refresh();}
+      if(change==="expiry")fixture.auth.expires_at=0;
+      if(change==="logout")fixture.logout();
+      fixture.finishPreview();
+    },change);
+    await p.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+    assert.equal(await urls(p),0);
+    assert.equal(await p.locator(".ph-frame img").count(),0);
+    assert.equal((await previewCalls(p)).length,1);
+  });
+}
+
+test("Preview bytes must match the selected digest, fit the allowance and survive a fresh permission check",async t=>{
+  const p=await mount(t,390);await visualPost(p);
+  const row=p.locator(".ph-main [data-message='39']");
+  const open=button(row,"Image preview 1 of 4");
+  await p.evaluate(()=>{fixture.good=fixture.bytes;fixture.bytes=fixture.good.slice(0,40)+"AA"+fixture.good.slice(42);});
+  await open.click();
+  await row.getByText("Couldn’t load this preview.",{exact:false}).waitFor();
+  assert.equal(await urls(p),0);
+  await p.evaluate(()=>{fixture.bytes="A".repeat(65540);});
+  await open.click();
+  await row.getByText("Couldn’t load this preview.",{exact:false}).waitFor();
+  assert.equal(await urls(p),0);
+  await p.evaluate(()=>{fixture.bytes=fixture.good;fixture.failedPreview=409;});
+  await open.click();
+  await row.getByText("This preview is no longer available.").waitFor();
+  assert.equal(await open.count(),0);
+  assert.equal(await urls(p),0);
+});
+
+test("Expiry clears an already decoded JPEG without another poll",async t=>{
+  const p=await mount(t,390);await p.clock.install();await visualPost(p);
+  await p.evaluate(()=>{fixture.auth.expires_at=(Date.now()+5000)/1000;});
+  await button(p,"Image preview 1 of 4").click();
+  await p.locator(".ph-frame img").waitFor();
+  assert.equal(await urls(p),1);
+  await p.clock.fastForward(6000);
+  assert.equal(await urls(p),0);
+  assert.equal(await p.locator(".ph-frame img").count(),0);
+});
+
+test("A superseded JPEG cannot replace the user's selection, even through a new reply",async t=>{
+  const p=await mount(t,390);await visualPost(p);
+  const row=p.locator(".ph-main [data-message='39']");
+  await p.evaluate(()=>{fixture.delayPreview=true;});
+  await button(row,"Video still 2 of 4").click();
+  await p.waitForFunction(()=>fixture.finishPreview);
+  await p.evaluate(()=>{fixture.delayPreview=false;});
+  await button(row,"Image preview 1 of 4").click();
+  const picture=row.getByRole("img",{name:"Image preview 1 of 4"});
+  await picture.waitFor();
+  const src=await picture.getAttribute("src");
+  await p.evaluate(async()=>{
+    fixture.finishPreview();
+    fixture.add(1,43,"kai","New reply about the image",39);
+    await home.refresh("chat");
+  });
+  assert.equal(await picture.getAttribute("src"),src);
+  assert.equal(await urls(p),1);
+  assert.equal((await previewCalls(p)).length,2);
+  await button(row,"Image preview 1 of 4").click();
+  assert.equal(await urls(p),0);
+});
+
+test("Removed metadata cancels an unresolved image even with no new post or membership change",async t=>{
+  const p=await mount(t,1280);await visualPost(p);
+  await p.evaluate(()=>{fixture.delayPreview=true;});
+  await button(p,"Video still 4 of 4").click();
+  await p.waitForFunction(()=>fixture.finishPreview);
+  await p.evaluate(async()=>{
+    fixture.owner.previews.pop();
+    await home.refresh("all");
+    fixture.finishPreview();
+    await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+  });
+  assert.equal(await urls(p),0);
+  assert.equal(await p.locator(".ph-frame img").count(),0);
+  assert.equal(await button(p,"Video still 4 of 4").count(),0);
+  assert.equal((await previewCalls(p)).length,1);
+});
+
+for(const width of [320,390,1320])test("Guest identity, audience and message controls at "+width,async t=>{
+  const p=await mount(t,width),main=p.locator(".ph-main"),post=main.locator("[data-message='42']");
+  await main.getByText("4 members · Studio channel").waitFor();
+  await main.getByText("Visible to channel members").waitFor();
+  const face=post.locator(".post-face");
+  assert.equal(await face.textContent(),"KL");
+  assert.equal(await face.getAttribute("aria-hidden"),"true");
+  await post.locator(".ph-author").click();
+  const profile=p.locator(".ph-side .ph-head");
+  assert.equal(await profile.locator(".post-face").getAttribute("data-hue"),await face.getAttribute("data-hue"));
+  assert.equal(await profile.locator("small").textContent(),"Agent · Coordinator");
+  await button(p,"Back").click();
+  const reply=button(post,"Reply to Kai Lee");
+  await reply.focus();
+  assert.equal(await reply.evaluate(el=>getComputedStyle(el).opacity),"1");
+  await reply.press("Enter");
+  await typed(p,"Reply in thread").fill("An unsent reply");
+  const send=button(p.locator(".ph-side"),"Send message");
+  const icon=await send.locator("svg").boundingBox(),box=await send.boundingBox();
+  for(const [a,d] of [["x","width"],["y","height"]])
+    assert.ok(Math.abs(icon[a]+icon[d]/2-box[a]-box[d]/2)<1);
+  await fits(p);await button(p,"Back").click();
+  await menu(p,width);
+  assert.ok(await button(p,"Sign out").isVisible());
+  await p.getByText("Channel guest",{exact:true}).waitFor();
+  assert.equal(await p.locator(".ph-identity .post-face").textContent(),"MW");
+  assert.equal(await p.getByText(/Knowledge|Direct messages/).count(),0);
+  assert.ok(await p.evaluate(()=>fixture.calls.every(c=>["channel-read","channel-list"].includes(c.op))));
+});
+
+test("A long channel name keeps the full audience label and a single-line empty composer",async t=>{
+  const p=await mount(t,320),room="Release engineering — mobile builds and cold start review";
+  await p.evaluate(async title=>{fixture.info.channels[0].title=title;await home.refresh();},room);
+  const draft=typed(p,"Message #"+room);
+  await draft.waitFor();
+  assert.ok(await draft.evaluate(el=>el.scrollHeight<=el.clientHeight+1&&el.clientHeight<=44));
+  await draft.fill("First line\nSecond line");
+  assert.ok(await draft.evaluate(el=>el.clientHeight>44));
+  await fits(p);
+});

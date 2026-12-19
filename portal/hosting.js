@@ -2,7 +2,7 @@ import { $, node, text } from "./ui.js";
 import { peerCompute } from "./peer-compute.js";
 
 const states={
-  off:"No paired Meet host is selected.",
+  off:"No Meet host selected.",
   changed:"The server or calendar connection changed. Disconnect Meet and review it again.",
   waiting:"Waiting for the worker to verify the host.",
   connecting:"Checking the participant service and private audio connection.",
@@ -25,6 +25,7 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings,coordinator}
   let team=null, secret=null, forget;
   const assembling=()=>["enrolling","planning","review"].includes(team?.state);
   const independent=()=>team?.independent===true||settings()?.independent===true;
+  const pauseState=()=>independent()?"shared work is paused":"hosted work is stopped";
   const founder=()=>team?.independent===true&&team.founder_pending===true;
   const founderFields=()=>founder()?{founder:true,founder_revision:team.founder_revision}:{};
   const manualPending=()=>founder()&&team.founder_manual_expires>0;
@@ -40,6 +41,7 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings,coordinator}
     send:fields=>{hideInvitation();return request("assembly",{batch:team.batch,...fields});}});
   const say=message=>text("assembly-message",message);
   const address=$("invite-address"), suggestion=$("invite-proposal"), invitations=$("email-invitations");
+  const message=$("invite-message"), send=$("email-send");
   const mail=()=>team?.state==="active"&&team.batch&&Array.isArray(team.email?.invites)?team.email:null;
   const emailPending=()=>founder()&&mail()?.invites.some(i=>i.state==="pending");
   const maySend=()=>mayInvite()&&mail()?.enabled===true&&!manualPending();
@@ -65,13 +67,30 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings,coordinator}
     if(ready()&&pick&&confirm("Dismiss this suggestion from the coordinator? No email will be sent."))
       sendMail("email_dismiss",{proposal:pick.id});
   };
+  function checkNote(){
+    const note=message.value.trim();
+    // Match the server's Unicode character count, even for emoji.
+    message.setCustomValidity([...note].length>240?"Use up to 240 characters.":
+      /[\p{C}\p{Zl}\p{Zp}<>@]|:\/\/|www\.|join1_/iu.test(note.normalize("NFKC"))?
+      "Use plain text without addresses, links or codes.":"");
+    send.textContent=note?"Review invitation":"Invite by email";
+    return note;
+  }
+  message.oninput=checkNote;
+  function clearDraft(){
+    address.value=message.value="";
+    checkNote();
+  }
   $("email-invite").onsubmit=event=>{
     event.preventDefault();
     if(!ready()||!newEmail()||!address.reportValidity())return;
-    const proposal=offer(),email=address.value.trim();
-    if(!email||suggestion.value&&!proposal)return;
-    address.value="";
-    sendMail("email_invite",proposal?{email,proposal:proposal.id}:{email});
+    const source=team,proposal=offer(),email=address.value.trim(),note=checkNote();
+    if(!email||suggestion.value&&!proposal||!message.reportValidity())return;
+    if(note&&!confirm("Send this invitation to "+email+"?\n\n"+note))return;
+    if(!ready()||!newEmail()||source!==team||proposal!==offer()||
+       email!==address.value.trim()||note!==message.value.trim())return;
+    clearDraft();
+    sendMail("email_invite",{email,...(proposal?{proposal:proposal.id}:{}),...(note?{note}:{})});
   };
   function inviteRow(item,source){
     const card=node("article"), summary=node("div"), actions=node("div","buttons");
@@ -104,7 +123,7 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings,coordinator}
     // On older servers only a pending email identifies the selected coordinator.
     const current=!founder()||(team.founder_email_ref===undefined?pending:team.founder_email_ref===item.ref);
     if(valid&&current&&maySend()&&(pending||item.state==="expired"&&!emailPending()))
-      button("email_reissue","Reissue","Send a fresh invitation to "+label+"? Previous links will stop working.");
+      button("email_reissue","Reissue","Send a fresh invitation to "+label+"? Any original note stays the same. Previous links will stop working.");
     if(valid&&current&&pending)button("email_revoke","Revoke","Revoke the invitation for "+label+"?");
     if(actions.childElementCount)card.append(actions);
     return card;
@@ -127,15 +146,16 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings,coordinator}
     suggestion.replaceChildren(new Option("Invite directly",""),...proposals.map(p=>new Option(p.role,String(p.id))));
     $("invite-suggestions").hidden=!proposals.length;
     suggestion.value=proposals.some(p=>String(p.id)===prior)?prior:"";
-    if(previous?.batch!==team?.batch||!newEmail()||prior!==suggestion.value||previous?.founder_pending!==team?.founder_pending)address.value="";
+    if(previous?.batch!==team?.batch||!newEmail()||prior!==suggestion.value||previous?.founder_pending!==team?.founder_pending||
+       previous?.founder_revision!==team?.founder_revision)clearDraft();
     offer();
     invitations.replaceChildren(...(current?.invites||[]).map(item=>inviteRow(item,current)));
     invitations.hidden=!invitations.childElementCount;
   }
   function lockMail(){
-    if(!recent())address.value="";
-    address.disabled=!newEmail()||!recent()||!settings();
-    $("email-send").disabled=address.disabled||inFlight;
+    if(!recent())clearDraft();
+    message.disabled=address.disabled=!newEmail()||!recent()||!settings();
+    send.disabled=address.disabled||inFlight;
     suggestion.disabled=inFlight;
     const locked=!ready();
     $("dismiss-proposal").disabled=locked;
@@ -194,6 +214,7 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings,coordinator}
   const goal=$("shared-goal"), save=$("shared-save"), pause=$("shared-pause");
   let latest=null, edited=null, checking=null, suspended=null;
   function overview(data){
+    text("meet-pause",pauseState());
     if(data&&(!latest||data.revision>=latest.revision)){
       if(latest&&!checking&&(data.revision!==latest.revision||data.enabled!==latest.enabled||data.goal!==latest.goal))
         text("shared-notice","");
@@ -400,7 +421,7 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings,coordinator}
       text("host-summary",label+(states[host.state]||"Refresh to check Meet.")+when+
            (!host.reader?" Configure read-only Calendar access before connecting.":
             !host.options.length?" Add a paired server in Resources.":""));
-      pick.replaceChildren(new Option("Choose a prepared server",""),
+      pick.replaceChildren(new Option("Choose a Meet host",""),
                            ...host.options.map(option=>new Option(option.label,option.slot)));
       const unchanged=host.options.find(item=>item.slot===last?.slot&&item.proof===last.proof);
       pick.value=host.slot||unchanged?.slot||"";
@@ -503,7 +524,9 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings,coordinator}
         return;
       }
       if(emailAction){
-        showTeam(null,err.status===409?"Invitation status changed. Refresh to review it.":
+        showTeam(null,err.status===400&&body.note?
+          "Check the address and note. Refresh to try again without links, codes or private details.":
+          err.status===409?"Invitation status changed. Refresh to review it.":
           "No confirmation received. Refresh and check invitations before trying again.");
         return;
       }
@@ -537,7 +560,7 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings,coordinator}
     }
     const choice=selected();
     if(!choice?.proof||!fresh())return;
-    if(confirm("Connect Meet on "+choice.label+"? Invited members will request admission automatically, even with hosted work stopped. This uses paid GPT Live audio, lets admitted members inspect shared presentations via OpenAI and saves transcripts. Confirm you have permission from the participants."))
+    if(confirm("Connect Meet on "+choice.label+"? Invited agents will request admission automatically, even when "+pauseState()+". This uses paid GPT Live audio, lets admitted agents inspect shared presentations via OpenAI and saves transcripts. Confirm you have permission from the participants."))
       request("set-meet-host",{action:"auto",revision:host.revision,slot:choice.slot,proof:choice.proof});
   };
   prepare.onclick=()=>{
@@ -549,7 +572,7 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings,coordinator}
   pick.onchange=lock;
   $("hosting-refresh").onclick=()=>request();
   return {
-    hideInvitation(){hideInvitation();address.value="";cpu.clear();},
+    hideInvitation(){hideInvitation();clearDraft();cpu.clear();},
     suspend(){
       // Keep only the shared goal in memory across a tab switch. A fresh read
       // reconciles the last write without retaining any approval or secret.

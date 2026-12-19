@@ -151,6 +151,9 @@ def _copy(old, db, table, now):
     names = ['"' + c.replace('"','""') + '"' for c in columns]
     projection = ",".join(changes.get(c, name) for c,name in zip(columns,names))
     condition = ""
+    if table == "org_reserved_names" and "org_people" in _tables(old):
+        # No human room grants or their display-name reservations migrate.
+        condition = " WHERE name_key NOT IN (SELECT name_key FROM org_people)"
     if table in ("org_accounts","org_pod_settings"):
         actor = "member_id" if table == "org_accounts" else "actor"
         condition = f""" WHERE {actor} IN (SELECT id FROM org_members WHERE active
@@ -198,6 +201,12 @@ def activity(db):
     # and explicit work receipts can arrive in either order, or on their own.
     for table in ("org_spoken", "org_voice_tools"):
         latest.append(db.execute(f"SELECT count(*) FROM {table}").fetchone()[0] if table in tables else 0)
+    if "org_people_channels" in tables:
+        # Membership edits create no chat event. Protect changes made after
+        # a clean-start approval without including any address in the stamp.
+        latest.append([tuple(r) for r in db.execute("""SELECT c.group_id,c.person,g.revision
+            FROM org_people_channels c JOIN org_chat_groups g ON g.id=c.group_id
+            ORDER BY c.group_id,c.person""")])
     return sha256(store.compact(latest).encode()).hexdigest()
 
 
@@ -240,6 +249,8 @@ def build(old, now):
         carry = _schema(old, db, tables)
         _identifiers(old, db, tables)
         _roster(old, db, now)
+        from . import org_team_plan
+        org_team_plan.replace(db, org_team_plan.planned(old), initial=True)
         for table in sorted(carry):
             _copy(old, db, table, now)
         if "org_session_policy" in carry:

@@ -1,0 +1,414 @@
+"""Private setup across two Studio instances. No Live provider, hosts or media."""
+import asyncio
+from base64 import urlsafe_b64encode
+from contextlib import asynccontextmanager, contextmanager
+from dataclasses import replace
+from importlib.util import find_spec
+import os
+from secrets import token_bytes
+import sqlite3
+from threading import Lock
+import time
+from types import SimpleNamespace as Item
+from unittest import IsolatedAsyncioTestCase, skipUnless
+from unittest.mock import AsyncMock, patch
+
+from studio import agent_arrival as wire, cloud_operator_live as live, cloud_ring as ring
+from studio import cloud_updates, cloud_voice, org_arrivals, org_store
+
+
+TICKET = "call_" + 24*"a"
+OFFER = "v=0\r\nm=audio 9\r\na=private-offer"
+ANSWER = "v=0\r\nm=audio 8\r\na=private-answer"
+SOURCES = {"17":"b"*64}
+
+
+def result():
+    return Item(session=Item(id="opaque-session"),transport=Item(type="webrtc",sdp=ANSWER),
+                owner_sources=SOURCES)
+
+
+def setup(test, one, two):
+    from tests import test_agent_hiring
+    f = test_agent_hiring.Hiring()
+    test.addCleanup(f.doCleanups)
+    f.setUp()
+    test.enterContext(patch.dict(os.environ, STUDIO_SHARED_VOICE="1"))
+    test.assertTrue(wire.voice(f.agent,f.send,enabled=True,worker=True)["enabled"])
+    path = Item(record_namespace="private-workspace",org_database=lambda write=False:
+                org_store.database(f.path,write=write))
+    key = urlsafe_b64encode(token_bytes(32)).decode()
+    def service(pool):
+        return Item(swarm=Item(db_path=path,org_deployment="test-build",model_provider=None,
+                            org_index=Item(query=lambda text:None)),pool=pool,
+                    config=Item(encryption=key,deployment="test-build",model=""),
+                    vault=Item(metadata=lambda:dict(configured=False,revision=0)))
+    test.caller, test.host = service(one), service(two)
+    test.profile,_ = cloud_voice.reserve(test.caller,"coordinator",TICKET)
+    test.identity = cloud_voice.preflight(test.caller,TICKET,admitted=True)
+    with f.db() as db:
+        row = db.execute("""SELECT id,reference,identity,member,public_key FROM org_arrivals
+                        WHERE state='placed'""").fetchone()
+        test.link = dict(row,workspace=wire._public(org_arrivals._signer(db)),capabilities=["voice"])
+    test.assertEqual(test.identity.route,"worker-stream")
+    return f
+
+
+class Memory:
+    """Execute real checks and updates with just the PostgreSQL dialect adapted."""
+    def __init__(self):
+        self.lock = Lock()
+        self.db = sqlite3.connect(":memory:",check_same_thread=False)
+        self.db.create_function("clock_timestamp",0,time.time)
+        self.db.create_function("to_timestamp",1,lambda v:v)
+        self.observers, self.hints = {}, []
+        self.loop = asyncio.get_running_loop()
+        self.queued = asyncio.Event()
+        self.drop = False
+
+    @contextmanager
+    def connection(self):
+        with self.lock:
+            self.outgoing = []
+            with self.db:
+                self.db.execute("BEGIN IMMEDIATE")
+                yield self
+            for address in self.outgoing:
+                self.loop.call_soon_threadsafe(self._emit,address)
+
+    def execute(self, sql, args=()):
+        if sql.startswith(("SET LOCAL","SELECT pg_advisory")):
+            return
+        if sql.startswith("SELECT to_regclass"):
+            return self.db.execute("SELECT max(name) FROM sqlite_master WHERE name='studio_live_ring'")
+        sql = (sql.replace("%s","?").replace("least(","min(").replace("*interval '1 second'","")
+               .replace("extract(epoch FROM deadline-clock_timestamp())","deadline-clock_timestamp()")
+               .replace("FOR UPDATE SKIP LOCKED","").replace("FOR UPDATE",""))
+        return self.db.execute(sql,args)
+
+    def row(self):
+        with self.lock:
+            return self.db.execute("SELECT ticket,target,attempt,state,deadline,packet FROM studio_live_ring").fetchone()
+
+    @asynccontextmanager
+    async def listen(self,service,member):
+        inbox = asyncio.Queue()
+        self.observers.setdefault(member,set()).add(inbox)
+        try:
+            yield inbox
+        finally:
+            self.observers[member].remove(inbox)
+
+    def publish(self, pg, namespace, owner, members):
+        self.hints.append((namespace,owner,members))
+        self.outgoing.extend(members)
+
+    def _emit(self, address):
+        self.queued.set()
+        if not self.drop:
+            for q in self.observers.get(address,()):
+                q.put_nowait("all")
+
+
+@skipUnless(find_spec("psycopg") and find_spec("cryptography"), "Install the cloud dependencies.")
+class Handoff(IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.pool = pool = Memory()
+        self.addCleanup(pool.db.close)
+        self.enterContext(patch.object(cloud_updates,"listen",pool.listen))
+        self.enterContext(patch.object(cloud_updates,"publish",pool.publish))
+        self.enterContext(patch.object(ring,"_WAIT",.6))
+        self.enterContext(patch.object(ring,"_CALL",2))
+        self.f = setup(self,pool,pool)
+        self.server = AsyncMock(return_value=result())
+        self.tasks = []
+        self.addAsyncCleanup(self.stop)
+
+    async def stop(self):
+        for task in self.tasks:
+            task.cancel()
+        await asyncio.gather(*self.tasks,return_exceptions=True)
+
+    def launch(self, coro):
+        task = asyncio.create_task(coro)
+        self.tasks.append(task)
+        return task
+
+    def listen(self, **changes):
+        return self.launch(ring.listen(self.host,dict(self.link,**changes),self.server))
+
+    def call(self):
+        return self.launch(ring.request(self.identity,self.profile,OFFER))
+
+    async def ready(self):
+        task = self.call()
+        await asyncio.wait_for(self.pool.queued.wait(),2)
+        return task
+
+    def retired(self):
+        self.assertEqual(self.pool.row()[1:],(None,None,"closed",None,None))
+
+    async def ambiguous(self, task):
+        with self.assertRaises(RuntimeError) as caught:
+            await asyncio.wait_for(task,4)
+        self.assertNotIsInstance(caught.exception,live.Refused)
+        self.assertEqual(str(caught.exception),ring._UNAVAILABLE)
+
+    async def test_signed_dispatch_after_handoff(self):
+        from contextlib import nullcontext
+        from unittest.mock import Mock
+        from studio import agent_call, agent_cloud, agent_inference, agent_live_sdk, client_live
+        from studio import client_ring as codec, client_stream, cloud_worker_stream
+        from tests import test_agent_hiring as hire, test_agent_model_pool as pool
+        terms = dict(hire.PAID,provider_managed=True)
+        del terms["budget_micros"]
+        f = self.f
+        cfg = f.load(voice=True,live_route=pool.MODEL,voice_socket=True,grants=[terms])
+        with f.agent.store(write=True) as db:
+            agent_inference.grant(db,f.agent.actor,private=True,**cfg.grants[0])
+        self.enterContext(patch.object(agent_cloud,"deployment",return_value=nullcontext(f.fleet)))
+        self.enterContext(patch.object(agent_live_sdk,"_personalize",new_callable=AsyncMock))
+        sdk = Mock()
+        sdk.create.return_value=result()
+        sdk.create.return_value.session.model=client_live.MODEL
+        self.enterContext(patch.object(client_live,"sdk",return_value=nullcontext(sdk)))
+        receive = agent_call.receiver(None,pool.MODEL)
+        snapshot = client_stream.snapshot(f.agent)
+        async def respond(read,write):
+            await receive(hire.PARENT,snapshot,read,write)
+        async def outbound(frame):
+            worker.message(codec.decode(codec.encode(frame)))
+        async def inbound(frame):
+            server.message(codec.decode(codec.encode(frame),limit=client_stream.REQUEST_FRAME))
+        async with codec.Router(outbound) as server, codec.Router(inbound, respond) as worker:
+            listener = self.launch(cloud_worker_stream._voice(self.host,self.link,server))
+            reply = await self.call()
+            self.assertEqual(reply.transport.sdp,ANSWER)
+            sdk.create.assert_called_once()
+            cloud_voice.mark_live(self.caller,TICKET,reply.session.id)
+            self.retired()
+            listener.cancel()
+            await asyncio.gather(listener, return_exceptions=True)
+
+    async def test_encrypted_pending_then_two_sockets_and_duplicate_request(self):
+        task = await self.ready()
+        self.assertEqual(self.pool.row()[3],"waiting")
+        for secret in (TICKET,OFFER,"coordinator",self.link["public_key"],"gpt-live"):
+            self.assertNotIn(secret,repr((self.pool.row(),self.pool.hints)))
+        self.listen()
+        self.listen()
+        reply = await task
+        self.assertEqual((reply.session.id,reply.transport.sdp,reply.owner_sources),
+                         ("opaque-session",ANSWER,SOURCES))
+        bound,profile,sdp = self.server.await_args.args
+        self.assertIs(bound.service,self.host)
+        self.assertEqual((bound,profile,sdp),(self.identity,self.profile,OFFER))
+        self.retired()
+        await self.ambiguous(self.call())
+        self.server.assert_awaited_once()
+
+    async def test_claim_exclusivity_and_no_database_connection_held_during_setup(self):
+        started, release = asyncio.Event(), asyncio.Event()
+        async def pause(*args):
+            started.set()
+            await release.wait()
+            return result()
+        self.server.side_effect = pause
+        self.listen()
+        task = self.call()
+        await asyncio.wait_for(started.wait(),2)
+        row = await asyncio.wait_for(asyncio.to_thread(self.pool.row),1)
+        self.assertEqual(row[3::2],("claimed",None))
+        self.listen()
+        await self.ambiguous(self.call())
+        release.set()
+        self.assertEqual((await task).transport.sdp,ANSWER)
+        self.server.assert_awaited_once()
+        self.retired()
+
+    async def test_offline_timeout_and_other_signers_cannot_claim(self):
+        for field in ("member","workspace","public_key","reference","identity","id"):
+            self.listen(**{field:42 if field=="id" else "another"})
+        with self.assertRaises(live.Refused):
+            await self.call()
+        self.listen()
+        await self.ambiguous(self.call())
+        self.server.assert_not_called()
+        self.retired()
+
+    async def test_changed_deployment_cannot_claim(self):
+        self.host.config.deployment = "changed"
+        self.listen()
+        with self.assertRaises(live.Refused):
+            await self.call()
+        self.server.assert_not_called()
+        self.retired()
+
+    async def test_withdrawal_after_submission_and_before_callback(self):
+        task = await self.ready()
+        wire.voice(self.f.agent,self.f.send,enabled=False,worker=True)
+        self.listen()
+        with self.assertRaises(live.Refused):
+            await task
+        self.server.assert_not_called()
+        self.retired()
+
+    async def test_withdrawal_after_possible_creation_is_not_a_refusal(self):
+        async def close(*args):
+            cloud_voice.end(self.caller,TICKET)
+            return result()
+        self.server.side_effect = close
+        self.listen()
+        await self.ambiguous(self.call())
+        self.server.assert_awaited_once()
+        self.retired()
+
+    async def test_operator_refusal_is_distinct_from_a_lost_response(self):
+        self.server.side_effect = live.Refused("no dispatch")
+        self.listen()
+        with self.assertRaises(live.Refused):
+            await self.call()
+        self.server.assert_awaited_once()
+        self.retired()
+
+    async def test_lost_response_remains_unknown_even_after_reconnect(self):
+        self.server.side_effect = TimeoutError("private details")
+        self.listen()
+        await self.ambiguous(self.call())
+        self.listen()
+        await self.ambiguous(self.call())
+        self.server.assert_awaited_once()
+        self.retired()
+
+    async def test_ciphertext_change_prevents_offer_exposure(self):
+        task = await self.ready()
+        with self.pool.connection() as pg:
+            pg.execute("UPDATE studio_live_ring SET packet=?", (b"invalid",))
+        self.listen()
+        with self.assertRaises(live.Refused):
+            await task
+        self.server.assert_not_called()
+        self.retired()
+
+    async def test_lost_notifications_still_read_the_single_bound_result(self):
+        self.pool.drop = True
+        task = await self.ready()
+        self.listen()  # Initial read after subscribing, no queued hint.
+        for _ in range(100):
+            if self.pool.row()[3]=="answered":
+                break
+            await asyncio.sleep(.003)
+        self.assertEqual(self.pool.row()[3],"answered")
+        for secret in (ANSWER,"opaque-session",SOURCES["17"]):
+            self.assertNotIn(secret,repr((self.pool.row(),self.pool.hints)))
+        self.assertEqual((await task).transport.sdp,ANSWER)
+        self.server.assert_awaited_once()
+        self.retired()
+
+    async def test_caller_cancel_before_claim_removes_offer(self):
+        task = await self.ready()
+        task.cancel()
+        with self.assertRaises(asyncio.CancelledError):
+            await task
+        self.listen()
+        await self.ambiguous(self.call())
+        self.server.assert_not_called()
+        self.retired()
+
+    async def test_caller_cancel_during_dispatch_stops_waiting_peer(self):
+        started, stopped = asyncio.Event(), asyncio.Event()
+        async def wait(*args):
+            started.set()
+            try:
+                await asyncio.Event().wait()
+            finally:
+                stopped.set()
+        self.server.side_effect = wait
+        self.listen()
+        task = self.call()
+        await asyncio.wait_for(started.wait(),2)
+        task.cancel()
+        with self.assertRaises(asyncio.CancelledError):
+            await task
+        await asyncio.wait_for(stopped.wait(),2)
+        self.server.assert_awaited_once()
+        self.retired()
+
+    async def test_lost_insert_ack_cannot_leave_an_unclaimed_packet(self):
+        submit = ring._submit
+        def lost(*args):
+            submit(*args)
+            raise TimeoutError("ambiguous commit")
+        with patch.object(ring,"_submit",side_effect=lost):
+            await self.ambiguous(self.call())
+        self.listen()
+        await self.ambiguous(self.call())
+        self.server.assert_not_called()
+        self.retired()
+
+    async def test_listener_cancel_after_claim_never_reassigns_it(self):
+        started = asyncio.Event()
+        async def pause(*args):
+            started.set()
+            await asyncio.Event().wait()
+        self.server.side_effect = pause
+        listener = self.listen()
+        task = self.call()
+        await asyncio.wait_for(started.wait(),2)
+        self.listen()
+        listener.cancel()
+        await self.ambiguous(task)
+        self.server.assert_awaited_once()
+        self.retired()
+
+    async def test_claim_expiry_does_not_rearm_the_ticket(self):
+        async def pause(*args):
+            await asyncio.Event().wait()
+        self.server.side_effect = pause
+        with patch.object(ring,"_CALL",.2):
+            self.listen()
+            await self.ambiguous(self.call())
+        self.listen()
+        await self.ambiguous(self.call())
+        self.server.assert_awaited_once()
+        self.retired()
+
+    async def test_invalid_reply_and_unapproved_routes(self):
+        with self.assertRaises(ValueError):
+            await self.listen(capabilities=[])
+        for change in (dict(route="ssh"),dict(pin=(1,101)),dict(channel="Meet")):
+            with self.assertRaises(live.Refused):
+                await ring.request(replace(self.identity,**change),self.profile,OFFER)
+        self.server.return_value.session.id = " "
+        self.listen()
+        await self.ambiguous(self.call())
+        self.server.assert_awaited_once()
+        self.retired()
+
+
+@skipUnless(os.getenv("STUDIO_TEST_PG_URL"), "Needs the disposable PostgreSQL fixture.")
+class Postgres(IsolatedAsyncioTestCase):
+    async def test_private_ring_cross_instance_one_claim_and_wipe(self):
+        from tests.pg_fixture import pg_pool
+        from studio.pg_store import Pool
+        with pg_pool() as one:
+            with one.connection() as pg:
+                schema = pg.execute("SELECT current_schema()").fetchone()[0]
+            two = Pool(os.environ["STUDIO_TEST_PG_URL"],schema=schema)
+            try:
+                setup(self,one,two)
+                serve = AsyncMock(return_value=result())
+                workers = [asyncio.create_task(ring.listen(self.host,self.link,serve)) for _ in range(2)]
+                try:
+                    reply = await asyncio.wait_for(ring.request(self.identity,self.profile,OFFER),10)
+                    self.assertEqual((reply.session.id,reply.transport.sdp),("opaque-session",ANSWER))
+                    serve.assert_awaited_once()
+                    with one.connection() as pg:
+                        self.assertEqual(pg.execute("""SELECT target,attempt,deadline,packet,state
+                            FROM studio_live_ring""").fetchall(),[(None,None,None,None,"closed")])
+                finally:
+                    for task in workers:
+                        task.cancel()
+                    await asyncio.gather(*workers,return_exceptions=True)
+            finally:
+                two.close()

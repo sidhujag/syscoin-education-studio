@@ -3,7 +3,7 @@
 The model can request work, reuse a receipt, or reprioritize its subtree. Only
 the dispatcher sees hosts and billing. All transitions use the workspace writer.
 """
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal
 from hashlib import sha256
 from typing import NamedTuple
 import json
@@ -11,6 +11,7 @@ import os
 import re
 
 from . import cloud_tensor, org_benchmark, org_rpc_benchmark, org_store as store
+from .client_peer_numeric import _result_number
 
 
 def installed(db):
@@ -478,18 +479,6 @@ def expire(db,now):
 def pending(db,device):
     return db.execute("""SELECT * FROM org_compute WHERE state='queued' AND device=?
         ORDER BY priority DESC, id LIMIT 1""",(device,)).fetchone()
-
-
-def _result_number(token):
-    """Keep ordinary float receipts stable without rounding a finer reported decimal."""
-    try:
-        exact=Decimal(token)
-    except InvalidOperation:
-        raise ValueError("Invalid decimal result.") from None
-    if not exact.is_finite() or exact.copy_abs()>10**24:
-        raise ValueError("Expected finite numeric results.")
-    value=float(exact)
-    return value if Decimal(str(value))==exact else exact
 
 
 def exchange(db,now,worker,device,data,*,accept=True,image=""):

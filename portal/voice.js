@@ -23,7 +23,7 @@ function canShare(){
 // WebRTC carries the sound and, on request, a display track. Only completed text and local tool calls
 // cross the Studio API. A pending microphone permission may outlive this dialog.
 export function voicePanel(api,speaker=()=>{},sessionEnd=()=>Infinity,messageSaved=()=>{}) {
-  let member, active, inMeet=false;
+  let member, active, inMeet=false,latest=0;
   const finishing=new Map();
   const caller=$("call"), status=value=>text("call-status",value);
   const share=$("share-screen");
@@ -198,6 +198,42 @@ export function voicePanel(api,speaker=()=>{},sessionEnd=()=>Infinity,messageSav
   async function end(c,confirmed=false){
     await api("voice",{action:"end",ticket:c.ticket,confirmed});
   }
+  // A DM is only a wake-up. Studio decides what this ticket may receive,
+  // including any quotes, held sources and messages from another tab.
+  function observed(id,event){
+    if(member?.id!==id||!Number.isSafeInteger(event)||event<=latest)return;
+    latest=event;
+    const c=active;
+    if(c?.started&&c.member.id===id){
+      c.wanted=event;
+      if(c.ready&&!c.mail?.sending&&event>(c.through||0))flush(c,[],true);
+    }
+  }
+  async function beforeMessage(id){
+    const c=active||finishing.get(id);
+    if(!c?.started||c.member.id!==id||member?.id!==id)return;
+    // Drain speech already received, including deltas that arrive behind
+    // a pending save. A slow call must not indefinitely block the DM.
+    let timer,slow=false;
+    const limit=new Promise(resolve=>{timer=setTimeout(()=>{slow=true;resolve();},1500);});
+    do{
+      if(c.words.length)flush(c);
+      if(!c.speech||slow)break;
+      await Promise.race([c.speech,limit]);
+    }while(member?.id===id&&(c===active||finishing.get(id)===c));
+    clearTimeout(timer);
+    return event=>{
+      if(c!==active)return;
+      observed(id,event);
+      if(slow&&c.speech){
+        const warning="Message saved. Recent speech may still be syncing.";
+        status(warning);
+        c.speech.then(()=>{
+          if(c===active&&$("call-status").textContent===warning)status("On the call · "+c.member.name);
+        });
+      }
+    };
+  }
   // A successful data-channel send only queues the command. Live acknowledges
   // context once it reaches the session timeline. Keep the batch in order.
   function nextMessage(c){
@@ -207,8 +243,11 @@ export function voicePanel(api,speaker=()=>{},sessionEnd=()=>Infinity,messageSav
       // No transcript batch spans a DM acknowledgement. Earlier speech
       // keeps the previous position even if its save waits in the queue.
       if(c.words.length)flush(c);
+      const prior=c.through||0;
       c.through=batch.through;
       c.mail=null;
+      // A newer DM arrived while the prior append was awaiting its receipt.
+      if(c.wanted>c.through&&c.through>prior)flush(c,[],true);
       return;
     }
     batch.sending=crypto.randomUUID();
@@ -257,6 +296,10 @@ export function voicePanel(api,speaker=()=>{},sessionEnd=()=>Infinity,messageSav
       if(active===c)close("Connection lost. Some recent speech may be missing from memory.");
       else if(!active&&member===c.member)status("Call ended. The last words may not have saved.");
     });
+    if(lines.length){
+      const saved=c.speech=c.queue;
+      saved.then(()=>{if(c.speech===saved)c.speech=null;});
+    }
   }
   function message(c, raw){
     if(c.finished||c!==active&&!c.ending)return;
@@ -266,6 +309,7 @@ export function voicePanel(api,speaker=()=>{},sessionEnd=()=>Infinity,messageSav
     if(e.type==="session.started"){
       c.ready=true;clearTimeout(c.timeout);view(c);
       status("On the call · "+c.member.name);
+      if(c.wanted)flush(c,[],true);
     }else if(e.type==="session.resumed"&&c.sharedBefore){
       screenNotice(c,c.capture?.attached&&!c.capture.track.muted);
     }else if(e.type==="session.usage.updated"||e.type==="session.closed"){
@@ -422,6 +466,7 @@ export function voicePanel(api,speaker=()=>{},sessionEnd=()=>Infinity,messageSav
         e.status===428?"Your Studio session is ending.":
         e.status===401?"Session expired. Sign in to call again.":
         e.status===409?"That member is already on a call or the settings changed.":
+        c.member.independent?"Couldn’t connect. Check this agent’s voice service.":
         "Couldn’t connect. Check your API key and Live model access.");
     }
   }
@@ -458,11 +503,9 @@ export function voicePanel(api,speaker=()=>{},sessionEnd=()=>Infinity,messageSav
       inMeet=["loading","connected","connecting","leaving","return"].includes(state);
       view(active);
     },
-    sent(id){
-      if(active?.ready&&active.member.id===id)flush(active,[],true);
-    },
+    beforeMessage,observed,
     select(person){
-      if(member?.id!==person?.id){inMeet=false;close();clearSources();status("");$("call-renew").hidden=true;}
+      if(member?.id!==person?.id){latest=0;inMeet=false;close();clearSources();status("");$("call-renew").hidden=true;}
       member=person;
       view(active);
       $("call-bar").hidden=!person;

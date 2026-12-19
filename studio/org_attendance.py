@@ -7,9 +7,9 @@ from dataclasses import replace
 from hashlib import sha256
 
 from . import org_spoken, org_store as store
+from .client_live import RECEIPT_GRACE
 
 FRESH = 60
-RECEIPT_GRACE = 8
 MAX_RECOVERIES = 2
 MAX_RETURNS = 5
 GUIDE = """

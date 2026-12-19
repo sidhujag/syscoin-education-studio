@@ -1,0 +1,41 @@
+"""Retire structured mail drafts only after Studio confirms the exact delivery."""
+import json
+
+from .agent_store import digest, encode
+
+
+def compact(db, reference, event, reply, source, checksum):
+    """Run in the transaction which pins a signed answer to its original outbox entry."""
+    if (type(event) is not int or type(reply) is not int or not 0 < event < reply < 2**63
+            or not reference or not source or not checksum
+            or db.execute("""SELECT count(*) FROM sqlite_master WHERE type='table'
+                AND name IN ('arrival_reads','arrival_incoming','arrival_outgoing')""").fetchone()[0] != 3):
+        return False
+    turn = db.execute("""SELECT r.stamp,p.actor FROM arrival_reads r
+        JOIN arrival_incoming i USING(reference,event)
+        JOIN arrival_outgoing o USING(reference,event), person p
+        WHERE o.reference=? AND o.event=? AND o.reply=? AND o.source=?
+          AND o.source=i.started AND o.checksum=?""", (reference, event, reply, source, checksum)).fetchone()
+    if not turn:
+        return False
+    stamp, actor = turn
+    # A delayed poll cannot reuse a cleared answer as a new decision. Keep the
+    # source and evidence digests, including for older workers reading this DB.
+    db.execute("UPDATE arrival_reads SET blocked=1 WHERE reference=? AND event=? AND NOT blocked",
+               (reference, event))
+    answer, action = "mail-answer:" + stamp, "mail-tool:" + stamp
+    requests = ("mail-choose:" + stamp, answer, action,
+                "mail-result-" + digest(answer), "mail-result-" + digest(action))
+    rows = db.execute("""SELECT request_id,proposed FROM agent_model_runs
+        WHERE actor=? AND request_id IN (?,?,?,?,?) AND scope='private'
+          AND state='completed' AND ended IS NOT NULL AND text!=''""", (actor, *requests)).fetchall()
+    for request, proposed in rows:
+        proposal = json.loads(proposed) if proposed else None
+        receipt = None
+        if proposal and proposal.get("action") == "use":
+            # Mirror agent_resource_turn.advance. The job can still be inspected
+            # using this operation, without keeping its arguments or purpose.
+            receipt = encode(dict(operation="action-" + digest([request, proposal])))
+        db.execute("UPDATE agent_model_runs SET text='',proposed=? WHERE actor=? AND request_id=?",
+                   (receipt, actor, request))
+    return True

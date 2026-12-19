@@ -2,6 +2,7 @@
 import re
 import unicodedata
 
+from .client_feed import _PERSONAL, _PHONE, _STOP, _sensitive
 from . import org_cases as cases, org_store as store, org_support_references as references
 
 
@@ -32,24 +33,6 @@ _CARDS = {
         "BLAKE2s-256. A match shows integrity. Retrieval still needs an available copy.")
 }
 
-_STOP = re.compile(
-    r"\b(?:unsubscribe|opt[ -]?out|stop|baja|deja de|"
-    r"(?:do not|don['’]?t|never|no need to) (?:contact|answer|reply|respond|message|"
-    r"send (?:me )?(?:an? |any )?(?:reply|response|answer|message))|"
-    r"no (?:more |further )?(?:repl(?:y|ies)|responses?|answers?|messages?)|"
-    r"no (?:(?:quiero|queremos|deseo|deseamos) que )?(?:me |nos )?"
-    r"(?:respond(?:a[ns]?|[aá]is)|(?:contest|contact)[eé](?:[ns]|is)?|escrib(?:a[ns]?|[aá]is))|"
-    r"sin respuestas?|no (?:m[aá]s|(?:quiero|queremos|deseo|deseamos)"
-    r"(?: recibir| seguir recibiendo)?(?: m[aá]s)?) "
-    r"(?:(?:una|ninguna|sus|tus) )?(?:respuestas?|contestaci[oó]n(?:es)?|mensajes?))\b"
-    # An infinitive can also describe a node failing to respond. Match a request.
-    r"|(?:^|[.!?:;,¡¿(\[{«“\"‘'…—–]\s*|\b(?:por )?favor(?: de)? )no (?:volver a )?"
-    r"(?:responder|contestar|contactar|escribir)(?:me|nos)?\b",re.I)
-_PERSONAL = re.compile(r"@|://|\b(?:www\.|[ur]/|[\w.-]+\.[a-z]{2,}\b|0x[0-9a-f]{6,}|[a-z0-9]{24,}|"
-                       r"seed|private|recovery|passphrase|password|address|refund|lost|missing|stolen|"
-                       r"dm|contact|email|phone|funds|saldo|clave|dirección|dinero|semilla|contraseña|"
-                       r"recuper\w*|mnem[oó]nic\w*)\b",re.I)
-_PHONE = re.compile(r"(?:\d[\s().+-]*){7}")
 # A name can include a hyphen (Keccak-256). Keep a quantity's sign,
 # leading decimal separator and exponent together with its digits.
 _VALUE = re.compile(r"(?:(?:[+±∓−]|(?<!\w)[‐‑‒–—―-])\s*)?[.,]?\d+(?:[.,]\d+)*(?:[eE][+−-]?\d+)?")
@@ -66,15 +49,6 @@ def _numbers(value,language="en"):
             n=n.replace(",",".")
         result.add(n)
     return result
-
-
-def _sensitive(text,allowed=()):
-    if _PERSONAL.search(text) or references.sensitive(text):
-        return True
-    # Only a complete quantity already in the chosen reference can look like
-    # a long phone number. Do not exempt split numbers or incoming text.
-    screened=re.sub(r"(?<![\w+])\d{7,}(?!\w)",lambda m:"#" if m[0] in allowed else m[0],text)
-    return bool(_PHONE.search(screened))
 
 
 def _private_spans(context,other):

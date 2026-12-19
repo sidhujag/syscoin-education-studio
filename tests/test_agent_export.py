@@ -1,0 +1,167 @@
+"""Exercise the worker template outside the checkout. No Docker daemon or model."""
+import ast
+import json
+from pathlib import Path
+import re
+from subprocess import run
+import sys
+from tempfile import TemporaryDirectory
+from textwrap import dedent
+from unittest import TestCase
+
+
+ROOT = Path(__file__).resolve().parents[1]
+EXPORT = ROOT / "ops/agent/export.py"
+
+
+class Export(TestCase):
+    def setUp(self):
+        self.home = Path(self.enterContext(TemporaryDirectory())).resolve()
+        self.worker = self.home / "agent"
+        self.worker.mkdir()
+        self.env = {"HOME": str(self.home), "PATH": "/bin:/usr/bin", "AGENT_KEY": "synthetic"}
+        self.command(sys.executable, "-ISB", EXPORT, self.worker, cwd=self.home)
+
+    def command(self, *args, cwd=None, result=0, data=""):
+        proc = run(args, cwd=cwd or self.worker, env=self.env, text=True, capture_output=True,
+                   timeout=30, input=data)
+        self.assertEqual(proc.returncode, result, proc.stdout + proc.stderr)
+        return proc.stdout
+
+    def test_production_manifest_covers_imports(self):
+        manifest = (self.worker / "ops/agent/Dockerfile.dockerignore").read_text().splitlines()
+        self.assertEqual(manifest[:3], ["**", "!pyproject.toml", "!ops/agent/worker_host.py"])
+        modules = sorted((self.worker / "studio").glob("*.py"))
+        self.assertEqual(manifest[3:], ["!studio/" + path.name for path in modules])
+        names = {path.stem for path in modules}
+        self.assertFalse(names & {"agent_migration", "agent_connector", "agent_hosted", "agent_review",
+                                  "agent_volunteer", "agent_mission", "agent_cooperation", "organization"})
+        self.assertTrue({"agent", "agent_worker", "agent_account_file", "agent_arrival", "agent_live_command",
+                         "agent_actions", "agent_social", "agent_memory", "agent_managed"} <= names)
+        legacy = {("agent", "agent_migration"), ("agent_cli", "agent_migration"), ("agent_tools", "org_skills")}
+        for path in modules:
+            self.assertEqual(path.read_bytes(), (ROOT / "studio" / path.name).read_bytes())
+            self.assertFalse(path.stem.startswith(("org_", "cloud_")), path)
+            for node in ast.walk(ast.parse(path.read_bytes())):
+                if isinstance(node, ast.ImportFrom) and node.level:
+                    imports = [node.module] if node.module else [a.name for a in node.names]
+                    for name in imports:
+                        if (path.stem, name) not in legacy:
+                            self.assertIn(name, names, path)
+
+    def test_clean_reexport_and_no_overwrite(self):
+        again = self.home / "copy"
+        script = self.worker / "ops/agent/export.py"
+        original = {p.relative_to(self.worker): p.read_bytes() for p in self.worker.rglob("*") if p.is_file()}
+        for name in ("studio/agent_local_debug.py", "studio/client_extra.py", "ops/agent/worker.env",
+                     "ops/agent/login.json", ".env", ".git/config", "notes.db", "operator/agent.key"):
+            path = self.worker / name
+            path.parent.mkdir(exist_ok=True)
+            path.write_bytes(b"private state")
+        self.command(sys.executable, "-ISB", script, again)
+        self.assertEqual(original, {p.relative_to(again): p.read_bytes() for p in again.rglob("*") if p.is_file()})
+        self.command(sys.executable, "-ISB", script, self.worker, result=2)
+        self.assertEqual((self.worker / "notes.db").read_bytes(), b"private state")
+        path = self.worker / "studio/agent.py"
+        path.unlink()
+        path.symlink_to(self.worker / "notes.db")
+        self.command(sys.executable, "-ISB", script, self.home / "unsafe", result=2)
+        self.assertFalse((self.home / "unsafe").exists())
+
+    def test_invalid_manifest_cannot_widen_export(self):
+        manifest = self.worker / "ops/agent/Dockerfile.dockerignore"
+        for text in ("!studio/agent.py\n", "**\n!studio/*.py\n", "**\n!ops/agent/worker.env\n"):
+            with self.subTest(text=text):
+                manifest.write_text(text)
+                self.command(sys.executable, "-ISB", self.worker / "ops/agent/export.py",
+                             self.home / "unsafe", result=2)
+                self.assertFalse((self.home / "unsafe").exists())
+
+    def test_local_agent_without_extras(self):
+        agent = (sys.executable, "-SB", "-m", "studio.agent", "--db", str(self.home / "one.db"))
+        self.assertNotIn("migrate", self.command(*agent, "--help"))
+        who = json.loads(self.command(*agent, "init", "Tala Fen"))
+        self.assertEqual(who["name"], "Tala Fen")
+        self.command(*agent, "remember", "Test the build on a clean system.")
+        self.assertIn("clean system", self.command(*agent, "recall", "build"))
+        self.command(*agent, "goal", "Which step failed?", "--text", "Compile passed. Linking failed.")
+        answer = json.loads(self.command(*agent, "run"))
+        self.assertEqual((answer["state"], answer["text"], answer["receipt"]["cost_micros"]),
+                         ("completed", "Linking failed.", 0))
+
+    def test_import_all_and_poll_in_isolation(self):
+        # Preserve installed extras such as cryptography while keeping this checkout off sys.path.
+        deps = [p for p in sys.path if p and not (Path(p) / "studio").exists()]
+        status = self.command(sys.executable, "-IB", "-c", dedent("""
+            from contextlib import nullcontext
+            import importlib, runpy, sys
+            from pathlib import Path
+            from unittest.mock import Mock, patch
+            sys.path.insert(0, str(Path.cwd()))
+            sys.path.extend(sys.argv[1:])
+            for path in Path('studio').glob('*.py'):
+                module = importlib.import_module('studio.' + path.stem)
+                assert Path(module.__file__).samefile(path)
+            from studio import agent_cloud, agent_arrival
+            from studio.agent import Agent
+            fleet = agent_cloud.Fleet(None, None)
+            fleet.slot = lambda name: Path(name + '.db')
+            path = fleet.slot('one')
+            agent = Agent.create(path, 'Tala Fen')
+            public = agent_arrival.public_key(agent)
+            agent.goal('Which step failed?', text='Compile passed. Linking failed.')
+            host = runpy.run_path('ops/agent/worker_host.py')
+            with patch.object(agent_cloud, 'deployment', return_value=nullcontext(fleet)):
+                with patch.object(Path, 'write_text') as heartbeat:
+                    stop = Mock()
+                    stop.is_set.side_effect = (False, True)
+                    assert host['serve'](['--decide', 'one'], 60, stop) == 0
+                    heartbeat.assert_called_once()
+                    stop.wait.assert_called_once_with(60)
+            assert agent_arrival.public_key(Agent(path), create=False) == public
+            assert Agent(path).inspect()['goals'][0]['state'] == 'completed'
+        """), *deps)
+        self.assertEqual(json.loads(status), {"states": ["completed"]})
+
+    def test_documentation(self):
+        for doc in self.worker.rglob("*.md"):
+            for link in re.findall(r"\]\(([.\w/-]+)(?=[#)])", doc.read_text()):
+                self.assertTrue((doc.parent / link).is_file(), (doc, link))
+        refs = (self.worker / "docs/reference-guides.md").read_text()
+        self.assertIn("https://github.com/sidhujag/syscoin-education-studio/blob/main/docs/skills.md", refs)
+        for script in (self.worker / "ops/agent").glob("*.sh"):
+            self.command("sh", "-n", script)
+
+    def test_host_installer_and_example_with_stubbed_docker(self):
+        # No Docker, real key or system command lookup outside this stub directory.
+        bin_dir = self.home / "bin"
+        bin_dir.mkdir()
+        for cmd in ("cat", "chmod", "cp", "mkdir", "dirname"):
+            path = Path("/bin", cmd)
+            (bin_dir / cmd).symlink_to(path if path.is_file() else Path("/usr/bin", cmd))
+        (bin_dir / "openssl").write_text("#!/bin/sh\necho synthetic\n")
+        (bin_dir / "docker").write_text(dedent("""\
+            #!/bin/sh
+            set -eu
+            echo "$*" >> "$HOME/log"
+            case "$*" in
+                *grant-model*)
+                    test -z "${project_key+x}"
+                    read -r credential
+                    test "$credential" = "fake-project-data" ;;
+            esac
+        """))
+        for name in ("docker", "openssl"):
+            (bin_dir / name).chmod(0o700)
+        self.env["PATH"] = str(bin_dir)
+        self.command("/bin/sh", "ops/agent/create-host.sh", "build-1", "Tala Fen")
+        host = self.home / ".local/share/studio-operator"
+        self.assertIn("AGENT_COMMAND=serve --decide build-1", (host / ".env").read_text())
+        guide = (self.worker / "ops/agent/OPENAI.md").read_text()
+        script = guide.split("```bash\n", 1)[1].split("```", 1)[0]
+        self.command("/bin/bash", "-c", script, data="sample\n1000\n2000\nfake-project-data\n", cwd=host)
+        log = (self.home / "log").read_text()
+        self.assertIn("worker agent --cloud build-1 init -- Tala Fen", log)
+        self.assertIn("grant-model openai:sample --stdin --label personal --private --calls 20", log)
+        self.assertIn("prefer openai:sample", log)
+        self.assertNotIn("fake-project-data", log)

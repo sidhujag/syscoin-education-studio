@@ -4,16 +4,13 @@ Keep large binary chunks out of the hot workspace blocks. Linking files and reco
 the message share a Postgres transaction, including on a lost-receipt retry.
 """
 from base64 import b64decode, b64encode
-from dataclasses import dataclass
 from uuid import UUID
 import time
 
 from . import org_chat, org_store
+from .client_media import MAX_FILES, MAX_MESSAGE, MAX_PREVIEW, Preview, _valid
 
 CHUNK = 256 * 1024
-MAX_PREVIEW = 48 * 1024
-MAX_MESSAGE = 24 * 1024 * 1024
-MAX_FILES = 4
 MAX_PREVIEWS = 12
 STORAGE = 192 * 1024 * 1024
 
@@ -48,28 +45,6 @@ def _key(value):
     if not isinstance(value,str) or str(UUID(value))!=value:
         raise ValueError("Invalid file.")
     return UUID(value)
-
-
-def _valid(mime, raw):
-    if mime=="image/jpeg":
-        return raw.startswith(b"\xff\xd8\xff")
-    if mime=="image/png":
-        return raw.startswith(b"\x89PNG\r\n\x1a\n")
-    if mime=="image/gif":
-        return raw.startswith((b"GIF87a",b"GIF89a"))
-    if mime=="image/webp":
-        return raw[:4]==b"RIFF" and raw[8:12]==b"WEBP"
-    if mime=="audio/wav":
-        return raw[:4]==b"RIFF" and raw[8:12]==b"WAVE"
-    if mime=="audio/mpeg":
-        return raw.startswith(b"ID3") or len(raw)>1 and raw[0]==255 and raw[1]&224==224
-    if mime=="audio/ogg":
-        return raw.startswith(b"OggS")
-    if mime=="audio/mp4":
-        return raw[4:8]==b"ftyp"
-    if mime in ("video/webm","audio/webm"):
-        return raw.startswith(b"\x1aE\xdf\xa3")
-    return mime in ("video/mp4","video/quicktime") and raw[4:8]==b"ftyp"
 
 
 def _upload(pg, key, part, data):
@@ -182,26 +157,6 @@ def describe(pool, messages, *, db=None):
             cloud_understand.describe(db,items,int(time.time()))
 
 
-@dataclass(frozen=True)
-class Preview:
-    event: int
-    slot: int
-    mime: str
-    jpeg: bytes
-    withheld: bool = False
-
-    def content(self):
-        if self.withheld:
-            return [dict(type="input_text",text=f"Original recording on message {self.event} unavailable. "
-                         "No preview was substituted. Say that you could not inspect it.")]
-        if self.mime.startswith("audio/"):
-            return [dict(type="input_text",text=f"Audio attachment on message {self.event}. "
-                         "You can hear it only if an input_audio part is supplied.")]
-        kind = "Video stills (no audio)" if self.mime.startswith("video/") else "Image preview"
-        return [{"type":"input_text","text":f"{kind} from message {self.event}, attachment {self.slot+1}"},
-                {"type":"input_image","image_url":"data:image/jpeg;base64,"+b64encode(self.jpeg).decode("ascii")}]
-
-
 def window(path,db=None,actor=None):
     """Fit whole messages before advancing any delivery cursor. Direct and
     group messages on this turn share a preview allowance."""
@@ -231,13 +186,34 @@ def window(path,db=None,actor=None):
     return take
 
 
-def previews(path, context):
+def _addressed(db, context, ids, now):
+    """An unread post in a hosted turn is not necessarily addressed to this agent."""
+    from . import org_channel_media
+    shared = org_channel_media.marked(db, ids)
+    if not shared:
+        return ids
+    from . import org_arrival_media
+    actor = context.get("you", {}).get("id")
+    permitted = org_arrival_media.addressed(db, now, actor, shared)
+    return [key for key in ids if key not in shared or key in permitted]
+
+
+def previews(path, context, db=None, now=None):
     # Only new, delivered messages. Earlier threads and unrelated people never
     # add images to a request. The normal membership checks run again at send.
     if not hasattr(path,"pool"):
         return []
     posts = [*context["messages"],*(m for g in context.get("group_chats",[]) for m in g["posts"])]
     ids = [m["id"] for m in posts if m.get("body") and not m.get("held_event")]
+    if not ids:
+        return []
+    if now is None:
+        now = int(time.time())
+    if db is None:
+        with org_store.database(path) as view:
+            ids = _addressed(view, context, ids, now)
+    else:
+        ids = _addressed(db, context, ids, now)
     if not ids:
         return []
     with path.pool.connection() as pg:

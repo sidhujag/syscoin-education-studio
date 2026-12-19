@@ -60,10 +60,31 @@ async function sample(entry){
   }
 }
 
-export function mediaDraft({api,hint,locked,changed,model}) {
-  let entries=[];
-  const input=$("files"),strip=$("attachments");
+export function mediaDraft({api,hint,feedback,locked,changed,model,remember}) {
+  let entries=[],mode="hosted",revision=0;
+  // An in-flight draft can finish uploading while the next one is typed.
+  // Only its own restore action can put those files back in the composer.
+  const parked=new Set();
+  const kept=f=>entries.includes(f)||parked.has(f);
+  const input=$("files"),strip=$("attachments"),attach=$("attach");
+  const types=input.accept,title=attach.title,label=attach.ariaLabel;
+  const available=()=>mode!=="none";
+  function setMode(next){
+    if(mode===next)return;
+    mode=next;revision++;
+    const limited=mode!=="hosted";
+    input.accept=limited?types.split(",").filter(t=>!t.startsWith("audio/")).join(","):types;
+    input.disabled=!available();
+    attach.title=limited?"Add photos or videos · Previews only":title;
+    attach.ariaLabel=limited?"Attach photos or videos for preview":label;
+    if(entries.length)draw();
+  }
   function draw(){
+    const restore=remember?.();
+    paint();
+    restore?.();
+  }
+  function paint(){
     strip.replaceChildren();strip.hidden=!entries.length;
     changed?.();
     for(const entry of entries){
@@ -79,6 +100,16 @@ export function mediaDraft({api,hint,locked,changed,model}) {
       strip.append(frame);
     }
     if(!entries.length)return;
+    if(mode==="channel"){
+      strip.append(node("small","","People in this channel and tagged agents with preview access can see images or silent video stills. Originals stay in Studio."));
+      return;
+    }
+    if(mode!=="hosted"){
+      strip.append(node("small","",available()?
+        "This agent can receive image previews and silent video stills only. Originals stay in Studio.":
+        "Previews unavailable. Remove the attachments to send text."));
+      return;
+    }
     const entry=entries[0],recording=entries.some(e=>!e.mime.startsWith("image/"));
     if(!recording){strip.append(node("small","","Members get image previews."));return;}
     if(entries.length!==1||entry.file.size>8*1024*1024||!/^gpt-6\.3-astra(?:-\d{4}-\d{2}-\d{2})?$/.test(model?.()||"")){
@@ -107,38 +138,50 @@ export function mediaDraft({api,hint,locked,changed,model}) {
       "Unchecked, audio stays in Studio. Up to 20 minutes for analysis.":
       "Unchecked, members get silent video stills only."));
   }
+  function park(files){
+    for(const f of files)if(entries.includes(f))parked.add(f);
+    entries=entries.filter(f=>!parked.has(f));draw();
+  }
+  function restore(files){
+    for(const f of files)if(parked.delete(f))entries.push(f);
+    draw();
+  }
   function discard(files){
     for(const f of files){
+      parked.delete(f);
       URL.revokeObjectURL(f.url);
       if(f.poster)URL.revokeObjectURL(f.poster);
     }
     entries=entries.filter(f=>!files.includes(f));draw();
   }
   function add(list){
-    if(locked())return;
+    if(locked()||!available())return;
     const files=Array.from(list);
-    if(files.some(f=>!formats.has(normalize(f.type))||!f.size))return hint("Choose a photo, MP4, MOV, WebM, WAV, MP3, M4A or Ogg.");
+    if(files.some(f=>!formats.has(normalize(f.type))||!f.size||mode!=="hosted"&&f.type.startsWith("audio/")))
+      return feedback(mode==="channel"?"Choose a photo or video. Channels share visual previews only.":
+        mode==="previews"?"Choose a photo or video. This agent receives visual previews only.":
+        "Choose a photo, MP4, MOV, WebM, WAV, MP3, M4A or Ogg.");
     if(entries.length+files.length>4||[...entries.map(f=>f.file),...files].reduce((n,f)=>n+f.size,0)>maxBytes)
-      return hint("Use up to four attachments, 24 MiB total.");
-    hint("");
+      return feedback("Use up to four attachments, 24 MiB total.");
+    feedback();
     for(const entry of entries)entry.analyze="";
     for(const file of files){
       const f={id:crypto.randomUUID(),file,mime:normalize(file.type),url:URL.createObjectURL(file),next:0};
       entries.push(f);
       if(f.mime.startsWith("audio/")){f.prepared=Promise.resolve("");continue;}
       f.prepared=sample(f).then(async blob=>{
-        if(!entries.includes(f))return;
+        if(!kept(f))return;
         f.poster=URL.createObjectURL(blob);
         draw();
         return encode(blob);
       }).catch(error=>{
-        if(!entries.includes(f))return;
-        discard([f]);hint(error.message);
+        if(!kept(f))return;
+        discard([f]);feedback(error.message);
       });
     }
     draw();$("draft").focus();
   }
-  $("attach").onclick=()=>input.click();
+  attach.onclick=()=>{if(!locked()&&available())input.click();};
   input.onchange=()=>{add(input.files);input.value="";};
   $("draft").onpaste=e=>{
     if(e.clipboardData?.files.length){e.preventDefault();add(e.clipboardData.files);}
@@ -148,6 +191,7 @@ export function mediaDraft({api,hint,locked,changed,model}) {
     if(e.dataTransfer?.files.length){e.preventDefault();if(!$("send").hidden)add(e.dataTransfer.files);}
   };
   async function upload(files,valid){
+    const current=revision;
     const total=files.reduce((n,x)=>n+x.file.size,0);
     let done=0;
     for(const f of files){
@@ -155,21 +199,22 @@ export function mediaDraft({api,hint,locked,changed,model}) {
       if(preview==null)throw Error("Choose a supported photo or recording.");
       for(;f.next*chunk<f.file.size;f.next++){
         const offset=f.next*chunk,data=await encode(f.file.slice(offset,offset+chunk));
-        if(!valid()||!entries.includes(f))return false;
+        if(!valid()||!available()||revision!==current||!kept(f))return false;
         hint("Uploading · "+Math.floor(100*(done+offset)/total)+"%");
         await api("upload",{id:f.id,part:f.next,data,...(f.next?{}:{preview,mime:f.mime,size:f.file.size})});
       }
       done+=f.file.size;
     }
-    return valid()&&files.every(f=>entries.includes(f));
+    return valid()&&available()&&revision===current&&files.every(kept);
   }
   function resetAnalysis(){
-    if(!entries.some(f=>f.analyze))return false;
-    for(const entry of entries)entry.analyze="";
+    const all=[...entries,...parked];
+    if(!all.some(f=>f.analyze))return false;
+    for(const entry of all)entry.analyze="";
     draw();
     return true;
   }
-  return {list:()=>entries.slice(),reset:()=>discard(entries),upload,discard,resetAnalysis};
+  return {list:()=>entries.slice(),reset:()=>discard([...entries,...parked]),upload,park,restore,discard,resetAnalysis,setMode,available};
 }
 
 function evidence(rows,name){

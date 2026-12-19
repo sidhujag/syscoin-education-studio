@@ -7,6 +7,7 @@ check a different example and explicitly promote the exact version.
 from math import isclose
 import json
 import re
+import time
 from statistics import median
 
 from . import org_skill_ops as ops, org_store as store
@@ -63,6 +64,25 @@ def install(db):
     # Do not start a transaction or implicitly commit the caller's turn.
     for sql in _SCHEMA:
         db.execute(sql)
+
+
+def portable_supported(db, row, now):
+    """Recheck the transferred tool and its original authority before hosted use."""
+    item = {"id": row["id"], "revision": row["version"]}
+    if (origins.hidden(db, "wasm", item)
+            or row["evidence"] and origins.hidden(db, "wasm-check", item)):
+        return False
+    if row["origin"] != "transfer":
+        return True
+    if not db.execute("SELECT 1 FROM sqlite_master WHERE name='org_portable_operations'").fetchone():
+        return False
+    return bool(db.execute("""SELECT 1 FROM org_portable_operations o JOIN org_portable_access a
+        ON a.actor=o.actor AND a.identity=o.identity AND a.revision=o.revision
+        WHERE o.actor=? AND o.kind='tool' AND o.state='shared' AND a.expires>?
+          AND 'tool' IN (SELECT value FROM json_each(a.kinds))
+          AND json_extract(o.receipt,'$.id')=? AND json_extract(o.receipt,'$.version')=?
+          AND json_extract(o.receipt,'$.digest')=?""",
+        (row["author"], int(time.time()) if now is None else now, row["id"], row["version"], row["digest"])).fetchone())
 
 
 def _member(db, actor):

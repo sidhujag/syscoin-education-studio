@@ -7,7 +7,7 @@ from collections import defaultdict
 import re
 
 from . import org_chat as chat, org_chat_cleanup, org_continuity, org_coordination
-from . import org_group_sources, org_lineage, org_peer_dialogue, org_review_links, org_store as store
+from . import org_group_sources, org_lineage, org_peer_dialogue, org_people, org_review_links, org_store as store
 
 
 PAGE = 20
@@ -51,6 +51,10 @@ def _messages(db, now, actor, ids, *, writing=False, history=None):
         AND e.created_at BETWEEN 1 AND ? AND length(e.body)>0"""+extra,(store.compact(list(ids)),now)))
     held = chat._held(db,now,[r["id"] for r in rows])
     names = dict(db.execute("SELECT id,name FROM org_members"))
+    # People are channel authors only. Never treat their IDs as team seats,
+    # DM targets, pair participants or authority to read a task.
+    people = org_people.names(db, {r["member_id"] for r in rows if r["kind"]=="group"}
+                              - names.keys() - {"owner"})
     closed = org_chat_cleanup.rooms(db)
     rooms = {r["thread"]:None for r in rows if r["thread"].startswith("group:")}
     if rooms:
@@ -60,8 +64,9 @@ def _messages(db, now, actor, ids, *, writing=False, history=None):
             if r["id"] not in closed}
         org_group_sources.mask(db,rooms)
     visible = {}
+    human_branches = defaultdict(list)
     for event,sender,peer,kind,subject,body,created,thread in rows:
-        if event in held or (sender!="owner" and sender not in names):
+        if event in held or (sender!="owner" and sender not in names and sender not in people):
             continue
         if kind=="group" and peer is None and re.fullmatch("group:[1-9][0-9]{0,18}",thread):
             room = rooms.get(int(thread[6:]))
@@ -69,6 +74,10 @@ def _messages(db, now, actor, ids, *, writing=False, history=None):
                 continue
             if not (owner or oversight or room["joined_after"] is not None and room["joined_after"]<event):
                 continue
+            if sender in people and not owner:
+                # An agent can join after a thread begins. A more recent
+                # reply cannot reopen its old or withdrawn parent for them.
+                human_branches[room["id"], 0 if oversight else room["joined_after"]].append(event)
             title = room["title"]
             if subject==room["original"]:
                 subject = ""
@@ -95,9 +104,16 @@ def _messages(db, now, actor, ids, *, writing=False, history=None):
         else:
             continue
         if not owner and not all(safe(s) for s in
-                (title,body,subject,names.get(sender,"Owner")) if s):
+                (title,body,subject,names.get(sender,people.get(sender,"Owner"))) if s):
             continue
         visible[event] = dict(id=event,thread=thread,title=title,member_id=sender,created_at=created,body=body)
+    if human_branches:
+        from . import org_replies
+        branches = org_replies.visible_branches(db,now,human_branches)
+        for scope, events in human_branches.items():
+            for event in events:
+                if event not in branches[scope]:
+                    visible.pop(event,None)
     return visible
 
 

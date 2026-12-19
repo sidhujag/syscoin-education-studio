@@ -1,7 +1,7 @@
 FROM python:3.14-slim-bookworm@sha256:b295aff0442bf828c71e01c8e6f4eab2076635fd84acc31099132efda6baffb7
 WORKDIR /app
 COPY pyproject.toml ./
-RUN python -c 'import tomllib; p=tomllib.load(open("pyproject.toml","rb"))["project"]["optional-dependencies"]; print(*p["cloud"],*p["tools"],*p["bridge"],sep="\n")' > /tmp/agent-requirements.txt \
+RUN python -c 'import tomllib; p=tomllib.load(open("pyproject.toml","rb"))["project"]["optional-dependencies"]; print(*p["cloud"],*p["tools"],*p["bridge"],*p["managed"],sep="\n")' > /tmp/agent-requirements.txt \
     && python -m pip install --disable-pip-version-check --no-cache-dir --only-binary=:all: -r /tmp/agent-requirements.txt \
     && python -m pip check
 COPY studio/*.py ./studio/

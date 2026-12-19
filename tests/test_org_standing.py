@@ -1,0 +1,183 @@
+"""Current organizational evidence, read-only on one owner's profile."""
+from dataclasses import replace
+from unittest import TestCase
+from unittest.mock import patch
+
+from studio import org_knowledge, org_standing, org_store as store, org_worklog
+from tests import test_cloud_portal_requests as web, test_org_economy as economy
+from tests import test_org_repairs as repairs, test_org_reviews as reviews, test_peer_tasks as tasks
+from tests import test_peer_records as records
+
+
+class Standing(TestCase):
+    def fixture(self, cls):
+        case = cls()
+        self.addCleanup(case.doCleanups)
+        case.setUp()
+        return case
+
+    def read(self, case, member):
+        with store.database(case.p.path) as db:
+            db.execute("PRAGMA query_only=ON")
+            result = org_standing.view(db, member, case.p.now)
+            if latest := (result["work"] or {}).get("latest"):
+                card = org_worklog.View(db, case.p.now, "owner").card(latest["key"])
+                self.assertEqual(latest["title"], card["title"])
+            return result
+
+    def test_signed_reviews_follow_the_exact_submission_and_latest_same_second_judgment(self):
+        c = self.fixture(tasks.Tasks)
+        actor = c.dan.sync()["actor"]
+        self.assertIsNone(self.read(c, actor)["work"])
+        c.act(c.dan, "volunteer")
+        c.act(c.dan, "submit", body="Private output")
+        self.assertEqual(self.read(c, actor)["work"]["awaiting"], 1)
+        c.act(c.cam, "changes", c.dan, "Private criticism")
+        work = self.read(c, actor)["work"]
+        self.assertEqual((work["changes"], work["latest"]["outcome"]), (1, "changes"))
+        self.assertNotIn("Private", str(work))
+        c.act(c.dan, "submit")
+        self.assertIsNone(self.read(c, actor)["work"]["latest"])
+        c.act(c.ada, "approve", c.dan)
+        first = c.key
+        c.key = c.post(c.bob, dict(tasks.need(), title="Check documentation"))
+        c.act(c.dan, "volunteer")
+        c.act(c.dan, "submit")
+        c.act(c.cam, "changes", c.dan)
+        work = self.read(c, actor)["work"]
+        self.assertEqual((work["approved"], work["changes"], work["awaiting"]), (1, 1, 0))
+        self.assertEqual(work["latest"], dict(key=f"peer:{c.key}", title="Check documentation",
+                                              at=c.p.now, reviewer=c.cam.sync()["actor"], outcome="changes"))
+        c.act(c.aster, "duplicate")
+        self.assertEqual(self.read(c, actor)["work"]["latest"]["key"], f"peer:{first}")
+        with c.p.db() as db:
+            db.execute("UPDATE org_members SET role='New role' WHERE id=?", (actor,))
+        self.assertIsNone(self.read(c, actor)["work"]["latest"])
+
+    def test_peer_use_and_contested_output_are_separate_from_workflow_credit(self):
+        c = self.fixture(tasks.Tasks)
+        actor = c.dan.sync()["actor"]
+        output = c.post(c.dan, tasks.recipe(c.key))
+        c.act(c.ada, "approve", c.dan)
+        check = tasks.evidence(output, "pass", "first")
+        c.post(c.bob, check)
+        c.post(c.bob, tasks.evidence(output, "used", "second", validation=check["receipt"]))
+        view = self.read(c, actor)
+        work = view["work"]
+        self.assertEqual((work["contributions"], work["approved"], work["contested"]), (1, 1, 0))
+        # These standalone stores have no operator attribution.
+        self.assertEqual((work["checked"], work["used"]), (0, 0))
+        self.assertEqual((view["reputation"], view["credits"]), (0, 0))
+        c.post(c.bob, tasks.evidence(output, "fail", "third"))
+        work = self.read(c, actor)["work"]
+        self.assertEqual((work["approved"], work["checked"], work["used"], work["contested"]), (0, 0, 0, 1))
+        c.dan.withdraw(output, grant=c.dan.sync()["grant"], operation="remove")
+        self.assertIsNone(self.read(c, actor)["work"])
+
+    def test_different_operator_check_then_fresh_use_then_withdrawal(self):
+        c = self.fixture(records.SignedRecords)
+        c.start(postgres=False)
+        actor = c.b.sync()["actor"]
+        output = c.b.publish(tasks.recipe(c.offer()), grant=c.grant_b, operation="publish")["id"]
+        check = tasks.evidence(output, "pass", "first")
+        c.a.publish(check, grant=c.grant_a, operation="check")
+        use = tasks.evidence(output, "used", "second", validation=check["receipt"])
+
+        def counts():
+            with c.w.db() as db:
+                work = org_standing.view(db, actor, c.w.now)["work"]
+                return work["checked"], work["used"]
+
+        self.assertEqual(counts(), (1, 0))
+        key = c.a.publish(use, grant=c.grant_a, operation="use")["id"]
+        self.assertEqual(counts(), (1, 1))
+        c.a.withdraw(key, grant=c.grant_a, operation="remove")
+        self.assertEqual(counts(), (1, 0))
+
+    def test_owner_task_link_loads_only_the_requested_branch_and_matches_full_history(self):
+        c = self.fixture(tasks.Tasks)
+        first = c.post(c.dan, tasks.recipe(c.key))
+        c.act(c.ada, "approve", c.dan)
+        output = c.post(c.dan, dict(tasks.recipe(c.key, replaces=first), body="Updated build command."))
+        c.act(c.ada, "approve", c.dan)
+        extra = c.post(c.bob, dict(tasks.need(audience="team"), title="Team check"))
+        other = c.post(c.cam, dict(tasks.need(audience="team"), title="Different team"))
+        key, second = f"peer:{c.key}", f"peer:{extra}"
+        ids = {17:[key, second], 18:[key]}
+
+        def compare():
+            with store.database(c.p.path) as db:
+                db.execute("PRAGMA query_only=ON")
+                full = org_worklog.View(db, c.p.now, "owner")
+                self.assertIn(other, full.board.records)
+                owner = org_worklog.View(db, c.p.now, "owner")
+                with patch.object(tasks.org_peers, "Board", wraps=tasks.org_peers.Board) as boards:
+                    read = owner.detail(key)
+                    boards.assert_called_once_with(owner._scope, opportunities=[c.key])
+                    self.assertEqual(read, full.detail(key))
+                    self.assertEqual(owner._labels(ids), full._labels(ids))
+                    self.assertEqual(boards.call_count, 2)
+                    self.assertEqual(boards.call_args.kwargs["opportunities"], [c.key, extra])
+                    self.assertEqual(owner.card(second), full.card(second))
+                    self.assertIn(other, owner.board.records)
+                return read
+
+        self.assertEqual(compare()["commitments"][0]["state"], "approved")
+        c.post(c.bob, tasks.evidence(output, "fail", "third"))
+        self.assertTrue(compare()["outputs"][0]["contested"])
+        c.dan.withdraw(output, grant=c.dan.sync()["grant"], operation="remove")
+        self.assertFalse(compare()["outputs"])
+
+    def test_workflow_adoption_and_withdrawal_follow_the_current_ledger(self):
+        c = self.fixture(economy.Economy)
+        with store.database(c.path, write=True) as db:
+            use = economy.adopt(db, c.old)
+            for expected in (1, 0):
+                stats = economy.eco.summary(db, "auxpow", economy.NOW)
+                view = org_standing.view(db, "auxpow", economy.NOW)
+                self.assertEqual((view["reputation"], view["credits"]), (expected, expected))
+                self.assertEqual(view["withdrawn_uses"], 1-expected)
+                self.assertEqual((view["reputation"], view["credits"]), (stats["reputation"], stats["earned"]))
+                self.assertNotIn("available", view)
+                if expected:
+                    economy.eco.withdraw(db, "rpc", economy.NOW, use["id"], "Replaced")
+
+    def test_manager_review_withdrawn_proof_requires_reassessment(self):
+        c = self.fixture(repairs.Repairs)
+        actor, manager, now = repairs.ACTOR, repairs.MANAGER, repairs.NOW
+        with store.database(c.path, write=True) as db:
+            original = repairs.save(db, ok=False)
+            source, handoff = c.reviewed_handoff(db)
+            repairs.save(db, original, repairs.FIXED, repairs.ONE, context=handoff, title=repairs.FACT)
+            context = reviews.packet(db, manager, now)
+            item = next(r for r in context["review_cycle"]["reports"] if r["id"] == actor)
+            reviews.submit(db, manager, now, context, [reviews.assess(item, "advance")])
+            view = org_standing.view(db, actor, now)
+            self.assertEqual(view["assessment"], dict(manager=manager, at=now, outcome="advance"))
+            self.assertEqual((view["advances"], view["reassessment"]), (1, 0))
+            self.assertTrue(org_knowledge.withdraw(db, source, now=now+5))
+        with store.database(c.path) as db:
+            view = org_standing.view(db, actor, now+10)
+            self.assertEqual((view["advances"], view["reassessment"]), (0, 1))
+            self.assertNotIn(repairs.FACT, str(view))
+
+    def test_profile_is_an_owner_only_read_with_no_simulated_or_retired_members(self):
+        c = self.fixture(web.PortalRequests)
+        url = web.API+"member-standing&member="
+        self.assertTrue(c.client.get(web.API+"session").json()["standing"])
+        before = c.state()
+        self.assertEqual(c.client.get(url+"rpc").json()["member"], "rpc")
+        self.assertEqual(c.state(), before)
+        for query in ("", "rpc&member=rpc", "rpc&page=1", "group:1"):
+            self.assertEqual(c.client.get(url+query).status_code, 400)
+        with store.database(c.service.swarm.db_path, write=True) as db:
+            db.execute("INSERT INTO org_reading VALUES('rpc',NULL)")
+            store.retire(db, reviews.NOW, store.member(db, "auxpow"), "Replaced", True, owner=True)
+        for member in ("rpc", "auxpow"):
+            self.assertEqual(c.client.get(url+member).status_code, 409)
+        with patch.object(org_standing, "view", side_effect=AssertionError("No viewer read")):
+            c.service.identity.validate.return_value = replace(c.owner, role="viewer")
+            self.assertNotIn("standing", c.client.get(web.API+"session").json())
+            self.assertEqual(c.client.get(url+"engineering").status_code, 403)
+        c.service.identity.validate.side_effect = [c.owner, None]
+        self.assertEqual(c.client.get(url+"engineering").status_code, 401)

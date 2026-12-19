@@ -9,12 +9,12 @@ import re
 import threading
 import time
 
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, Request, WebSocket
 from fastapi.responses import JSONResponse
 from starlette.concurrency import run_in_threadpool
 
 from . import cloud_identity, cloud_media, cloud_provider, cloud_vault, cloud_view
-from . import org_capacity, org_chat, org_routes, org_runtime, org_store, organization
+from . import org_capacity, org_chat, org_replies, org_routes, org_runtime, org_store, organization
 from .pg_store import Pool
 from .pg_workspace import Workspace
 from .catalog import _load_catalog
@@ -23,9 +23,10 @@ LOG = logging.getLogger(__name__)
 SESSION = "__Host-studio"
 NONCE = "__Host-nonce"
 ROOT = Path(__file__).resolve().parents[1]
-READS = {"meet-host","personal-profiles","session", "snapshot", "settings", "messages", "engineering", "resources", "briefing", "conversation",
-         "inbox","cleanup","community","learning","member-inspection","assembly","peers","worklog","thread_files"}
-WRITES = {"set-meet-host","prepare-profiles","storyboard", "nonce", "login", "logout", "save-key", "reveal-key", "control", "message", "reply", "decision", "assignment", "seen", "cleanup",
+READS = {"meet-host","personal-profiles","session", "snapshot", "settings", "messages", "engineering", "resources", "briefing", "conversation", "conversations",
+         "channel-list","channel-read",
+         "inbox","cleanup","community","learning","member-inspection","member-standing","assembly","peers","knowledge","worklog","thread_files"}
+WRITES = {"channel-people","channel-post","channel-preview","set-meet-host","prepare-profiles","storyboard", "nonce", "login", "logout", "save-key", "reveal-key", "control", "message", "reply", "decision", "assignment", "seen", "cleanup",
           "resource", "heartbeat", "compute", "batch", "group", "group-message", "upload", "media", "remove-media", "sessions", "voice", "steer", "maintenance", "browser", "contribute", "learning_action","public",
           "member-preferences", "research-scope","assembly","task-link"}
 
@@ -102,6 +103,8 @@ class Service:
         self.swarm.org_setup_status=self.setup_status
         self.swarm.org_deployment_source=lambda repo,folder:cloud_snapshot.unpack(self,repo,folder)
         self.swarm.org_route_revision=lambda:self.vault.metadata()["revision"]
+        from . import cloud_people
+        self.identity.participant = cloud_people.resolve(self.swarm.db_path)
         if not org_runtime.api_model(self.swarm):
             # The persisted roster determines whether Studio must run a model.
             # A later environment edit cannot convert an existing hosted team.
@@ -199,6 +202,10 @@ class Service:
                 if op=="task-link":
                     return response(view.change(data))
                 return response(view.read(dict(data,member=member) if member else data))
+        if op=="knowledge":
+            from . import org_library_view
+            with org_store.database(self.swarm.db_path) as db:
+                return response(org_library_view.page(db,int(time.time()),**data))
         if op=="peers":
             from . import org_peers
             with org_store.database(self.swarm.db_path) as db:
@@ -209,7 +216,7 @@ class Service:
                     row=cloud_assembly.current(db)
                     return response(dict(batch=row["batch"] if row and row["state"]=="active" else "",
                         **org_peer_resources.overview(db,None,now,before=before)))
-                page=org_peers.owner(db,now,before=before)
+                page=org_peers.owner(db,now,before=before,attention=data.get("resource")=="attention")
                 return response(dict(available=True,**page) if page else dict(available=False,records=[]))
         if op=="public":
             from . import cloud_public
@@ -243,6 +250,11 @@ class Service:
         if op=="voice":
             from . import cloud_voice
             return response(cloud_voice.route(self,data,session_end=session_end))
+        if op == "conversations":
+            from . import org_conversations
+            with org_store.database(self.swarm.db_path) as db:
+                return response(org_conversations.page(db, before=data.get("before"),
+                                                       search=data.get("search","")))
         if op in ("briefing","conversation"):
             from . import cloud_briefing
             if op=="briefing":
@@ -253,7 +265,8 @@ class Service:
                 return response(cloud_briefing.read(self.swarm,kind=data.get("kind",""),
                     page=organization._cursor(data,"page") or 1,
                     project_page=organization._cursor(data,"project_page")))
-            return response(cloud_briefing.conversation(self.swarm,member,organization._cursor(data,"before")))
+            return response(cloud_briefing.conversation(self.swarm,member,organization._cursor(data,"before"),
+                                                        root=organization._cursor(data,"root")))
         if op == "settings":
             return response(self.settings())
         if op == "engineering":
@@ -293,10 +306,11 @@ class Service:
                 org_worklog.annotate(db,now,"dm:"+member,history["items"])
                 meet=org_attendance.view(db,member,now)
                 direct = cloud_direct.latest(db,member,now) if not before else None
-                from . import cloud_calendar
+                from . import cloud_calendar, cloud_calendar_tags
                 address = cloud_calendar.contacts(db).get(member)
+                tag = cloud_calendar_tags.tag(db,getattr(self,"config",None),member)
                 read=getattr(self.swarm,"org_calendar",None)
-                calendar=read(db,member,now) if read and address and not before else None
+                calendar=read(db,member,now) if read and not before else None
                 from . import org_perspective, org_steering
                 learning = org_perspective.changes(db, member, now)
                 task = org_steering.active(db,now,member)
@@ -311,19 +325,26 @@ class Service:
                     if report["id"] in held:
                         report["title"] = "Source on hold"
                 cloud_media.describe(self.pool,history["items"],db=db)
-                from . import org_checkins, org_pods, org_arrival_mail
+                from . import org_checkins, org_pods, org_arrival_mail, org_arrival_media, org_voice_access
                 # The owner can edit the profile from any page. A fresh read
                 # recovers a lost save receipt or a conflict in another tab.
                 prefs=None if member in org_arrival_mail.external(db) else org_pods.preferences(db,member)
                 schedule=org_checkins.schedule(db,member,now) if prefs else None
+                shared_voice=org_voice_access.funding(db,member,self) if not prefs else ""
+                previews=not prefs and org_arrival_media.available(db,member)
+            # Vault metadata uses a separate connection. Do not hold the
+            # workspace lock while checking actual funding availability.
+            available=shared_voice=="operator" or shared_voice=="studio" and self.vault.metadata()["configured"]
             keys = ("id","member_id","body","created_at","unread","held","kind","reply","answers","media","simulated",
-                    "work","work_unavailable","meet_delivery","tasks")
+                    "work","work_unavailable","meet_delivery","tasks","subject")
             return response({"member":member, **({"email":address} if address else {}), "items":[{k:item[k] for k in keys if k in item}
                                                        for item in history["items"]],
                              "before":history["before"], "reports":reports,**history["owner"],
-                             **({"preferences":prefs.view(),"schedule":schedule} if prefs else {}),
+                             **({"preferences":prefs.view(),"schedule":schedule} if prefs else {"voice":available}),
+                             **({"media_previews":True} if previews else {}),
                              **({"direct":direct} if direct else {}),
                              **({"calendar":calendar} if calendar else {}),
+                             **({"calendar_tag":tag} if tag else {}),
                              **({"meet":meet} if meet else {}),
                              **({"task":task} if task else {}),**({"directions":steering} if steering else {}),
                              **({"learning":learning} if learning else {})})
@@ -376,6 +397,8 @@ class Service:
             if op in ("media","upload"):
                 return response(cloud_media.transfer(self,pg,data,upload=op=="upload"))
             fields = {"version","request_id"}
+            if op in ("message","group-message","steer") and "citations" in data:
+                fields.add("citations")
             if op in ("message","group-message"):
                 fields.update(k for k in ("reply_to","media","analyze") if k in data)
             if op=="message":
@@ -397,6 +420,8 @@ class Service:
                     return error(400, "Select a group action.")
             elif op=="group-message":
                 fields |= {"group_id","revision","body"}
+                if "share_previews" in data:
+                    fields.add("share_previews")
             elif op == "control":
                 fields.add("action")
                 if data.get("action") == "start":
@@ -440,7 +465,11 @@ class Service:
                 data.update(reserve=0, testnet=False)
             # Receipt and file ownership commit together, including when a retry
             # finds the previous event through organization.act.
-            result = organization.act(self.swarm, data)
+            if op in ("message","group-message") and "media" in data:
+                from . import org_arrival_media
+                result = organization.act(self.swarm,data,validate_previews=lambda ids: org_arrival_media.validate(pg,ids))
+            else:
+                result = organization.act(self.swarm, data)
             if op in ("message","group-message") and "media" in data:
                 cloud_media.bind(pg,data["media"],result["event_id"],analyze="analyze" in data)
             return response(result)
@@ -471,8 +500,28 @@ class Service:
         user = auth.validate(session)
         if not user:
             return error(401, "Sign in to Studio.")
+        if op in ("channel-list","channel-read","channel-post","channel-preview"):
+            from . import cloud_people
+            try:
+                return response(cloud_people.route(self,user,op,data,member))
+            except PermissionError:
+                return error(403, "This account needs a current channel invitation.")
+        if op == "channel-people":
+            if user.role != "owner":
+                return error(403, "Only the owner can manage channel access.")
+            if auth.validate(session, fresh=True) != user:
+                return error(428, "Confirm your Google sign-in to change channel access.")
+            from . import org_people
+            with org_store.database(self.swarm.db_path, write=True) as db:
+                return response(org_people.change(db,int(time.time()),data,owner=user.email))
         if op == "session":
             info = asdict(user)
+            if user.role != "owner":
+                from . import cloud_people
+                if cloud_people.actor(user,self):
+                    info.update(channels=True, realtime=True)
+                if user.role == "participant":
+                    return response(info)
             # An owner can still remove old invitations after the final viewer is dropped.
             if user.role=="owner" or getattr(self.config, "viewers", ()):
                 info["community"] = True
@@ -480,9 +529,15 @@ class Service:
                 from . import cloud_engineering
                 info["engineering_enabled"] = cloud_engineering.enabled()
                 info["briefing"] = True
+                info["conversations"] = True
+                info["channel_previews"] = True
+                info["standing"] = True
                 info["voice"] = True
+                info["realtime"] = True
                 info["direct_model"] = self.config.model
             return response(info)
+        if user.role == "participant":
+            return error(403, "Open an invited channel.")
         if op == "snapshot":
             return response(cloud_view.snapshot(self.swarm,owner=user.role=="owner"))
         if op in ("community","contribute"):
@@ -523,10 +578,14 @@ class Service:
                 return response(handler.change(self, data, authorize=authorize))
             except PermissionError:
                 return error(428, "Confirm with Google and review the current selection.")
-        if op=="member-inspection":
-            from . import cloud_inspection
+        if op in ("member-inspection","member-standing"):
             with org_store.database(self.swarm.db_path) as db:
-                details=cloud_inspection.view(db,self.swarm,member,int(time.time()))
+                if op=="member-standing":
+                    from . import org_standing
+                    details=org_standing.view(db,member,int(time.time()))
+                else:
+                    from . import cloud_inspection
+                    details=cloud_inspection.view(db,self.swarm,member,int(time.time()))
                 if auth.validate(session)!=user:
                     return error(401, "Sign in to Studio.")
                 return response(details)
@@ -601,7 +660,11 @@ def _valid_body(op, data):
         return isinstance(value,list) and all(isinstance(i,str) for i in value)
 
     for key,value in data.items():
-        if op=="sessions" and key=="team_caps":
+        if op in ("message","group-message","steer") and key=="citations":
+            from . import org_library_view
+            if not org_library_view.valid_citations(value):
+                return False
+        elif op=="sessions" and key=="team_caps":
             if not isinstance(value,dict) or any(type(n) is not int for n in value.values()):
                 return False
         elif op=="control" and data.get("action")=="start" and key=="inference_routes":
@@ -638,6 +701,18 @@ def routes(service=None):
                 service = configured_service()
             return service
 
+    @app.websocket("/api/studio")
+    async def stream(socket: WebSocket):
+        query = socket.query_params.multi_items()
+        if query == [("op", "stream")]:
+            from . import cloud_portal_stream
+            await cloud_portal_stream.serve(socket, get_service, handle)
+        elif query == [("op", "agent-stream")]:
+            from . import cloud_worker_stream
+            await cloud_worker_stream.serve(socket, get_service)
+        else:
+            await socket.close(code=1008)
+
     @app.api_route("/api/studio", methods=["GET","POST"])
     async def handle(request: Request):
         if request.query_params.get("op")=="arrival":
@@ -656,9 +731,13 @@ def routes(service=None):
             return error(404, "Unknown operation.")
         allowed = ({"op","member","before","category"} if op=="thread_files" else
                    {"op","member","before","item","thread","events","linked_before","outputs_before"} if op=="worklog" else
-                   {"op","member","before"} if op in ("messages","conversation") else
+                   {"op","member","before","root"} if op in ("conversation","channel-read") else
+                   {"op","member","before"} if op=="messages" else
+                   {"op","search","kind","before","item"} if op=="knowledge" else
                    {"op","before","resource"} if op=="peers" else
-                   {"op","member"} if op=="member-inspection" else
+                   {"op","before"} if op=="channel-list" else
+                   {"op","before","search"} if op=="conversations" else
+                   {"op","member"} if op in ("member-inspection","member-standing") else
                    {"op","job","before"} if op=="engineering" else
                    {"op","page"} if op=="cleanup" and not write else
                    {"op","kind","page","project_page","item"} if op=="briefing" else {"op"})
@@ -700,7 +779,7 @@ def routes(service=None):
                 return error(413, "Request too large.")
             if not _valid_body(op,data) or (op=="cleanup" and "page" in data) or (op=="assembly" and not data):
                 return error(400, "Invalid request.")
-        elif op in ("worklog","thread_files"):
+        elif op in ("worklog","thread_files","conversation","channel-read","conversations","knowledge"):
             data = {k:v for k,v in query.items() if k not in ("member","op")}
         elif op=="cleanup" and "page" in query:
             if not re.fullmatch("[1-9][0-9]{0,7}",query["page"]):
@@ -712,13 +791,13 @@ def routes(service=None):
             data = {k:query[k] for k in ("job","before") if k in query}
             if len(data)>1:
                 return error(400, "Choose a job or a page.")
-        elif op in ("messages","conversation","peers") and "before" in request.query_params:
+        elif op in ("messages","peers","channel-list") and "before" in request.query_params:
             cursors = request.query_params.getlist("before")
             data["before"] = cursors[0] if len(cursors) == 1 else ""
         if op=="peers" and "resource" in query:
-            if query["resource"]!="uses":
+            if query["resource"] not in ("uses","attention"):
                 return error(400,"Choose the shared activity view.")
-            data["resource"]="uses"
+            data["resource"]=query["resource"]
         try:
             if op in ("heartbeat","batch"):
                 from . import cloud_resources
@@ -743,6 +822,10 @@ def routes(service=None):
             return response({"error":"The temporary upload expired. Send again to restart it.","code":"expired"},400)
         except cloud_media.StorageFull:
             return error(400,"Chat storage is full. Remove an earlier attachment or wait up to a day for unfinished uploads to expire.")
+        except org_replies.ThreadUnavailable:
+            return response({"error":org_replies.ThreadUnavailable.message,"code":"thread_unavailable"},409)
+        except organization.CitationChanged:
+            return response({"error":organization.CitationChanged.message,"code":"citation_changed"},409)
         except (org_store.Conflict, cloud_vault.Conflict):
             return error(409, "The workspace changed. Refresh before trying again.")
         except (ValueError, TypeError, KeyError):

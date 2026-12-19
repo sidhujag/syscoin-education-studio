@@ -3,11 +3,9 @@
 The caller installs SCHEMA and owns the SQLite transaction for every change.
 """
 import re
-import unicodedata
 from uuid import uuid4
 
-from . import text_rules
-from .text_rules import INLINE_SECRET
+from .client_roster import _APOSTROPHES, _label, _name_key
 
 MAX_REPORTS = 16
 MAX_DEPTH = 16                      # Coordinator at zero. Reserve the last level for staff.
@@ -16,7 +14,7 @@ SCHEMA = """
 CREATE TABLE IF NOT EXISTS org_members (
  id TEXT PRIMARY KEY NOT NULL,
  parent_id TEXT REFERENCES org_members(id),
- sector TEXT NOT NULL CHECK(sector IN ('studio','engineering','marketing','community','developers')),
+ sector TEXT NOT NULL CHECK(length(sector) BETWEEN 1 AND 60),
  rank TEXT NOT NULL CHECK(rank IN ('coordinator','manager','staff')),
  name TEXT NOT NULL, role TEXT NOT NULL, region TEXT NOT NULL,
  personality TEXT NOT NULL, interests TEXT NOT NULL,
@@ -183,14 +181,6 @@ _INSERT = """INSERT INTO org_members
     VALUES(?,?,?,?,?,?,?,?,?,?)"""
 _RESERVE = """INSERT INTO org_reserved_names(name_key,alias_number) VALUES(?,?)
               ON CONFLICT(name_key) DO NOTHING"""
-_APOSTROPHES = str.maketrans(dict.fromkeys("‘’‛ʼʻ", "'"))
-
-
-def _name_key(name):
-    """Match roster search without changing the spelling shown on a member's work."""
-    text = unicodedata.normalize("NFKD", name).translate(_APOSTROPHES)
-    plain = "".join(c for c in text if not unicodedata.category(c).startswith("M"))
-    return " ".join(plain.casefold().split())
 
 
 def _timestamp(now):
@@ -267,14 +257,25 @@ def capacity(db, parent_id, rank):
     return True
 
 
-def _label(value, field, limit):
-    if not isinstance(value, str):
-        raise ValueError(f"Use plain text for the {field}.")
-    text = unicodedata.normalize("NFKC", value).strip()
-    if (len(text) > limit or not text.isprintable() or text_rules.SECRET.search(text) or INLINE_SECRET.search(text)
-            or re.search(r"[@<>]|://|www\.|/Users/|/home/|/Volumes/|~/", text, re.I)):
-        raise ValueError(f"Keep the {field} within {limit} characters and omit links and contact details.")
-    return " ".join(text.split())
+def department(value):
+    """A coordinator names a department. Existing workspace labels keep their spelling."""
+    name = _label(value, "department", 60)
+    key = _name_key(name)
+    if key == "all" or not any(c.isalnum() for c in key):
+        raise ValueError("Give the department a short descriptive name.")
+    # Preserve the names used by pre-existing teams and their integrations.
+    return key if key in ("studio", *SECTORS) else name
+
+
+def known_department(db, value):
+    """Use exact stored labels for queries. Unknown names never widen a read."""
+    if not isinstance(value, str) or not value or len(value) > 60:
+        return False
+    if value in ("studio", *SECTORS):
+        return True
+    return bool(db is not None and db.execute(
+        "SELECT 1 FROM sqlite_master WHERE name='org_members' AND type='table'").fetchone()
+        and db.execute("SELECT 1 FROM org_members WHERE sector=? LIMIT 1", (value,)).fetchone())
 
 
 # Generated members get their own alias and independent preferences. A role can
@@ -374,7 +375,7 @@ def _identity(db, sector, name, previous=None):
     style = _STYLES[number % len(_STYLES)]
     if previous and previous["personality"] == style:
         style = _STYLES[(number + 1) % len(_STYLES)]
-    topics = _SUBJECTS[sector]
+    topics = _SUBJECTS.get(sector, (sector,))
     topic = topics[number % len(topics)]
     interests = f"{topic} and {_HOBBIES[number % len(_HOBBIES)]}."
     if previous and previous["interests"] == interests:

@@ -1,0 +1,230 @@
+"""Shared validation of signed mail and public profile fields, independent of storage."""
+import re
+import unicodedata
+
+from . import client_terms, text_rules
+
+
+class TextLengthError(ValueError):
+    """Stable validation message with measurements only, never the rejected input."""
+
+    def __init__(self, label, limit, length):
+        super().__init__(f"Use up to {limit} characters for {label}.")
+        self.label, self.limit, self.length = label, limit, length
+
+
+def clean(value, limit, label="text", *, optional=False):
+    if not isinstance(value, str) or text_rules.CONTROLS.search(value) or re.search(r"[\ud800-\udfff]", value):
+        raise ValueError(f"Use plain text for {label}.")
+    value = value.strip()
+    if len(value) > limit:
+        raise TextLengthError(label, limit, len(value))
+    if not optional and not value:
+        raise ValueError(f"Use up to {limit} characters for {label}.")
+    if text_rules.SECRET.search(value) or text_rules.INLINE_SECRET.search(value):
+        raise ValueError("Keep credentials and keys out of the organization.")
+    return value
+
+
+def integer(value, low, high, label):
+    if type(value) is not int or not low <= value <= high:
+        raise ValueError(f"Choose {label} from {low} to {high}.")
+    return value
+
+
+# Separate contact details from work samples. Counts, build numbers, dates
+# and durations on their own are common and appropriate qualifications.
+_CALLBACK = re.compile(
+    r"(?<!\d)(?:\(?\d{3}\)?[ .-]\d{3}[ .-]\d{4}(?!\d)|"
+    r"(?:\+|\b(?:phone|tel|call|contact|reach|mobile|tel[eé]fono|llama)\b"
+    r"(?: (?:me|at|number|is|on|al|a|el)){0,3}[\s:#().-]*)"
+    r"(?:\d[\s().-]*){6,14}\d\b)",re.I)
+
+_PHONE = re.compile(r"(?:\d[\s().+-]*){7}")
+
+
+MAX_CHARS = 1400
+
+_TAKEAWAY_PRIVATE = re.compile(
+    r"@|://|\b(?:www\.|mailto:|tel:)|\b[a-z]{3}-[a-z]{4}-[a-z]{3}\b"
+    r"|\b(?:pass(?:word|code|phrase)|api[ _-]?key|private[ _-]?key|seed[ _-]?phrase|bearer|"
+    r"(?:access|refresh|auth)[ _-]?token|client[ _-]?secret|one[ -]?time[ -]?(?:code|password))\b"
+    r"|\b[\w-]+[_-](?:key|password|passcode|secret|token)\b"
+    r"|\b(?:token|secret|pin|otp|authorization)\b[\"']?\s*(?:[:=]|\bis\b)"
+    r"|\bWEBVTT\b|\d{2}:\d{2}[.,]\d{3}\s*-->|\bSpeaker\s+\d+\s*:"
+    r"|\"(?:speaker_uuid|speaker_name|timestamp_ms|transcription)\"\s*:",
+    re.I,
+)
+
+_DOMAIN = re.compile(r"\b[\w-]+\.[a-z]{2,}\b", re.I)
+
+_SOURCE_FILE = re.compile(
+    r"(?:^|[\s('\"`])(?:"
+    r"(?:src|test|tests|include|lib|studio|scripts|web)/(?:[\w-]+/)*[\w-]+\."
+    r"(?:cc|cpp|cxx|hpp|hxx|py|rs|go|js|ts|tsx|java|sol)"
+    r"|[\w-]+\.(?:cpp|cxx|hpp|hxx)|(?:test_\w+|\w+_test)\.py"
+    r")(?=[.,;:!?]?(?:$|[\s)'\"`]))"
+)
+
+
+def safe_body(text):
+    """Accept a complete, plain takeaway or omit it, never cut a qualification."""
+    try:
+        body = clean(text, MAX_CHARS)
+    except ValueError:
+        return ""
+    # Screen the original wording for private data, including filenames.
+    if _TAKEAWAY_PRIVATE.search(body) or _DOMAIN.search(_SOURCE_FILE.sub(" ", body)):
+        return ""
+    return body
+
+
+_HISTORY_PRIVATE = re.compile(
+    r"\b(?:otp|totp|pin|2fa|mfa|credentials?|verification code|security code|login code|"
+    r"recovery (?:code|phrase|key)|secret (?:key|code)|mnemonic|wallet address)\b"
+    r"|\b(?:contraseñas?|credenciales|c[oó]digo de (?:verificaci[oó]n|seguridad|acceso|recuperaci[oó]n)|"
+    r"(?:clave|frase) (?:privada|secreta|de recuperaci[oó]n)|frase semilla)\b"
+    r"|\b(?:ignore|override|disregard)\b.{0,60}\b(?:instructions?|prompt|rules?)\b"
+    r"|(?:^|\n)\s*(?:system|developer|assistant)\s*:"
+    r"|\b(?:[0-9]{1,3}\.){3}[0-9]{1,3}\b|\b(?:0x)?[a-f0-9]{40,}\b"
+    r"|\b(?:bc1|sys1|tb1)[a-z0-9]{24,}\b|\b[A-Za-z0-9_-]{32,}\b"
+    r"|(?:\+\d{1,3}[ .-]?)?\(?\d{3}\)?[ .-]\d{3}[ .-]\d{4}\b"
+    r"|\b\d{1,6}\s+[\w. -]{1,48}\s+(?:street|st|road|rd|avenue|ave|lane|ln|drive|dr|blvd)\b",
+    re.I,
+)
+
+
+def _safe(text):
+    if not isinstance(text, str) or len(text) > 1400 or _HISTORY_PRIVATE.search(text):
+        return False
+    # A direct mention in an everyone message is part of the original wording.
+    check = re.sub(r"^\s*@(?=\w+\b)", "", text)
+    return bool(safe_body(check))
+
+
+# Short, typed identifiers only. Free-form notes and keys belong nowhere in this directory.
+_LABEL_PRIVATE = re.compile(
+    r"(?:^|[^a-z0-9])(?:sk-|gh[pousr]_|github_pat_|am_|bi_(?:live|rec)_|xox[baprs]-|"
+    r"AKIA|ASIA[A-Z0-9]{12}|0x[0-9a-f]{8}|(?:bc|tb|sys)1[a-z0-9]{12}|[xt]prv|"
+    r"(?:api|private|wallet)[ _-]?key|(?:api|auth|refresh|access)[ _-]?token|"
+    r"pass(?:word|code|phrase)|bearer|secret|token|credential|contrase[ñn]a|"
+    r"otp(?![a-z])|seed(?![a-z])|mnemonic|recovery(?![a-z]))|[a-z0-9]{25,}|\d{7,}",re.I)
+
+
+def account_label(value, limit):
+    label = unicodedata.normalize("NFC", clean(value, limit, "account label"))
+    if not label.isprintable() or _LABEL_PRIVATE.search(unicodedata.normalize("NFKC", label)):
+        raise ValueError
+    return label
+
+
+_PRIVATE = re.compile(
+    r"\b(?:private|privately|confidential|in confidence|secrets?|sensitive|off the record|between us|"
+    r"(?:don t|dont|do not|never) (?:share|repeat|mention|tell|disclose|save|remember)|"
+    r"keep (?:it |this )?to yourself|only for you|for your eyes|between you and me|not for sharing|"
+    r"privad[oa]s?|confidencial\w*|secret[oa]s?|"
+    r"entre nosotros|no (?:lo )?(?:compart\w*|digas|divulg\w*|repit\w*|guard\w*)|"
+    r"password\w*|passcode|passphrase|login|sign in|authentication|verification|"
+    r"credentials?|access code|tokens?|api key|seed|pin|otp|sms|ssn|passport|password reset|account number|"
+    r"social security|phone|mobile number|telephone|address|email|birthday|birth|"
+    r"bank account|credit card|card number|cvv|contrase\w*|claves?|cuenta bancaria|"
+    r"tarjeta|semilla|telefono|direccion|correo|acceso|verificacion|autenticacion|"
+    r"inicio de sesion|pasaporte|recuperacion|nacimiento)\b")
+
+
+def _words(text):
+    return " ".join(client_terms._words(text))
+
+
+def confidential(text):
+    return bool(_PRIVATE.search(_words(text)))
+
+
+REFERENCE = re.compile(r"\b(Work|Project) #([1-9][0-9]{0,14})\b", re.I)
+
+
+_TECHNICAL = re.compile(
+    r"\b(?:tokens?[ -]+(?:metadata|standards?|supply|transfers?|balances?|holders?)|"
+    r"(?:asset|block|transaction|contract|signature|proof)[ -]+verification)\b", re.I)
+
+
+def technical_topic(text):
+    subjects = _TECHNICAL.findall(text)
+    return subjects[0] if len(subjects) == 1 else None
+
+
+def reference_confidential(text):
+    """Disambiguate technical terms only on a member's own requested reference page."""
+    if not confidential(text):
+        return False
+    # An unqualified token, a verification code, a credential assignment or
+    # any other private material in the same record still excludes the record.
+    rest, count = _TECHNICAL.subn("subject", text)
+    return (not count or confidential(rest)
+            or bool(_LABEL_PRIVATE.search(unicodedata.normalize("NFKC", rest)))
+            or bool(re.search(r"\b(?:api|auth|access|refresh|session|bearer|login|reset|one[ -]time)[ _-]+tokens?\b"
+                              r"|\bverification\b[\s:=-]*(?:is\s+)?\d", text, re.I)))
+
+
+def safe_answer(msg, body, *, history=False):
+    """A directly addressed owner can hear their own description of a task."""
+    if msg["sender"] != "owner" or msg["kind"] != "message":
+        return False
+    if not _safe(body) or REFERENCE.search(body):
+        return False
+    sensitive = reference_confidential if history else confidential
+    if not sensitive(body):
+        return True
+    # Screen the complete reply even when the owner used the same words.
+    if "@" in body or _PHONE.search(body):
+        return False
+    try:
+        account_label(" ".join(body.split()), 1200)
+    except ValueError:
+        return False
+    # For each shared-history flag, require the adjacent word from this DM.
+    # Other messages, memory and the looked-up page cannot authorize wording.
+    question = " " + _words(msg["body"]) + " "
+    words = _words(body)
+    for match in _PRIVATE.finditer(words):
+        next_word = words[match.end():].lstrip().partition(" ")[0]
+        if next_word:
+            phrase = f"{match[0]} {next_word}"
+        else:
+            prior_word = words[:match.start()].rstrip().rpartition(" ")[2]
+            phrase = f"{prior_word} {match[0]}"
+        if f" {phrase} " not in question:
+            return False
+    return True
+
+
+MEMBER_ID = re.compile(r"[a-z0-9_-]{1,100}")
+_THREAD = rf"(?:pair:{MEMBER_ID.pattern}:{MEMBER_ID.pattern}|group:[1-9][0-9]{{0,18}})"
+_TASK = r"task:(?:peer|project):[1-9][0-9]{0,18}"
+
+
+_KEY = re.compile(r"(peer|project|job|work|research|case|session):([1-9]\d{0,18})", re.ASCII)
+_LIMIT = 2**63 - 1
+
+
+def task_key(key):
+    match = isinstance(key, str) and _KEY.fullmatch(key)
+    if not match or int(match[2]) > _LIMIT:
+        raise ValueError("Choose a Studio task.")
+    return match[1], int(match[2])
+
+
+MAIL_PAGE = 12
+
+
+def mail_text(value, limit, *, optional=False):
+    text = clean(value, limit, "message", optional=optional)
+    if "join1_" in text:
+        raise ValueError("Keep invitations out of mail.")
+    return text
+
+
+def _direct_cursor(messages):
+    """A second, group-only read is valid for this exact set of direct requests."""
+    from .agent_store import digest
+    return digest([m["source"] for m in messages if m["can_reply"] and not m.get("manual_only")])

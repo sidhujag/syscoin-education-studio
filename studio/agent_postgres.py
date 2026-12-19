@@ -89,6 +89,8 @@ def _memory(image, write):
                 db.deserialize(image)
             db.row_factory = sqlite3.Row
             db.execute("PRAGMA foreign_keys=ON")
+            # A released draft can occupy overflow pages before its delivery receipt.
+            db.execute("PRAGMA secure_delete=ON")
             db.execute("PRAGMA temp_store=MEMORY")
             db.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, _MAX)
             db.setlimit(sqlite3.SQLITE_LIMIT_ATTACHED, 0)

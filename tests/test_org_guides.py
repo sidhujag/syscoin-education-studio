@@ -180,7 +180,8 @@ class Guides(TestCase):
     def test_studio_reference_is_optional_scoped_to_the_card_and_retractable(self):
         guide_sources.OFFICIAL=PUBLISHED
         with store.database(self.f.path,write=True) as db:
-            self.assertEqual(len(list(org_guides._official(self.f.now))),9)
+            self.assertEqual(len(list(org_guides._official(self.f.now))),len(PUBLISHED))
+            self.assertGreaterEqual(len(PUBLISHED),29)
             for phrase,example in (("persistence","clock"),("subagent","subagents"),
                                    ("outcome","set_outcome"),("openapi","operationId"),
                                    ("claude","messages.create")):

@@ -11,14 +11,16 @@ from email.parser import BytesHeaderParser
 from email.utils import format_datetime, parsedate_to_datetime
 import imaplib
 import os
+import quopri
 import re
 import ssl
 from types import SimpleNamespace
 
-from . import agent_arrival, cloud_email_invites, cloud_identity, org_email_invites
+from . import agent_arrival, client_invites as invites
 
 
-_SUBJECTS = {"Your invitation to Studio":"invitation","Confirm your Studio agent identity":"proof"}
+_SUBJECTS = {subject:stage for stage,subject in invites.SUBJECTS.items()}
+_TOKEN = re.compile(rb"join1_[A-Za-z0-9_-]{107}")
 _LIMIT = 16384
 _PER_STAGE = 128
 _CONFIG = "Configure one dedicated invitation inbox and its operator credential names."
@@ -35,13 +37,13 @@ def validate(config):
         raise ValueError(_CONFIG)
     host = config["host"].lower()
     if (not config["host"].isascii() or len(host)>253 or host.endswith("-")
-            or not cloud_identity._DOMAIN.fullmatch(host)
+            or not invites._DOMAIN.fullmatch(host)
             or config["user_env"]==config["password_env"]
             or not all(re.fullmatch("AGENT_INVITE_[A-Z0-9_]{1,64}",config[k])
                        for k in ("user_env","password_env"))):
         raise ValueError(_CONFIG)
-    return dict(config,host=host,address=org_email_invites.normalize(config["address"]),
-                sender=org_email_invites.normalize(config["sender"]))
+    return dict(config,host=host,address=invites.normalize(config["address"]),
+                sender=invites.normalize(config["sender"]))
 
 
 def _origin(origin):
@@ -51,12 +53,16 @@ def _origin(origin):
         raise ValueError(_CONFIG) from None
 
 
-def _content(body, *, stage, address, sender, origin, now, observed, sequence):
+def _content(body, *, stage, address, sender, origin, now, observed, sequence, encoding=None):
     """Check the exact Studio body, using the adapter's actual time observation."""
-    if (len(body)>_LIMIT or type(sequence) is not int or not 0<sequence<2**32
-            or len(re.findall(rb"join1_[A-Za-z0-9_-]{107}",body))!=1):
+    if len(body)>_LIMIT or type(sequence) is not int or not 0<sequence<2**32:
         return
-    parts = body.decode("ascii").split("\n\n")
+    # A quoted-printable soft line break can fall inside the one code.
+    decoded = quopri.decodestring(body) if encoding=="quoted-printable" else body
+    if len(_TOKEN.findall(decoded))!=1:
+        return
+    text = decoded.decode("utf-8")
+    parts = text.split("\n\n")
     approved = _origin(origin)
     workspace = parts[0].removeprefix("Workspace: ")
     if workspace!=approved and workspace.removesuffix(":443")!=approved:
@@ -66,25 +72,40 @@ def _content(body, *, stage, address, sender, origin, now, observed, sequence):
     mark = parts[-3].removeprefix("Agent fingerprint: ") if stage=="proof" else ""
     date = parts[-1].partition(".")[0]
     expires = int(datetime.strptime(date,"Expires %Y-%m-%d %H:%M UTC").replace(tzinfo=timezone.utc).timestamp())
-    lifetime = org_email_invites.PROOF_TTL if stage=="proof" else org_email_invites.TTL
+    lifetime = invites.PROOF_TTL if stage=="proof" else invites.TTL
     if (not observed<expires<=observed+lifetime or not now<expires<=now+lifetime):
         return
-    # Compare only the body. A REST receipt time is not a sender Date header.
-    delivery = org_email_invites.Delivery("","",stage,address,token,mark,expires)
-    canonical = cloud_email_invites._message(SimpleNamespace(address=sender),workspace,delivery,now)
-    if body!=canonical.replace(b"\r\n",b"\n").split(b"\n\n",1)[1]:
+    # The untrusted note is only used to reproduce the original plain text.
+    # Neither its words nor the guide become part of the worker's record.
+    note = next((part.removeprefix(invites.NOTE_PREFIX) for part in parts
+                 if part.startswith(invites.NOTE_PREFIX)), "")
+    delivery = invites.Delivery("","",stage,address,token,mark,expires,invites.orientation_note(note))
+    # Messages already in flight may contain the prior invitation wording.
+    # Accept those exact bytes only. Never use an emailed hint as approval.
+    for starter in (None, True, False):
+        if text==invites._body(workspace,delivery,starter=starter):
+            break
+    else:
         return
+    # IMAP supplies the original bytes. BotsInbox supplies decoded plain text.
+    if encoding is not None:
+        if encoding!=invites._encoding(delivery,starter):
+            return
+        if encoding=="quoted-printable":
+            canonical = invites._message(SimpleNamespace(address=sender),workspace,delivery,now,starter=starter)
+            if body!=canonical.replace(b"\r\n",b"\n").split(b"\n\n",1)[1]:
+                return
     return dict(stage=stage,token=token,fingerprint=mark,expires=expires,sequence=sequence)
 
 
 def parse(raw, *, address, sender, origin, now, sequence):
     """Return one private code or None. Preserve local-part case and plus labels."""
     try:
-        if (type(raw) is not bytes or len(raw)>_LIMIT or len(re.findall(rb"join1_[A-Za-z0-9_-]{107}",raw))!=1
-                or type(sequence) is not int or not 0<sequence<2**32):
+        if type(raw) is not bytes or len(raw)>_LIMIT:
             return
         raw = raw.replace(b"\r\n",b"\n")
-        if b"\r" in raw or b"\0" in raw:
+        head, separator, body = raw.partition(b"\n\n")
+        if not separator or _TOKEN.search(head) or b"\r" in raw or b"\0" in raw:
             return
         message = BytesHeaderParser(policy=policy.strict).parsebytes(raw)
         headers = {}
@@ -93,21 +114,24 @@ def parse(raw, *, address, sender, origin, now, sequence):
             if name.startswith("resent-") or name in ("cc","bcc","sender","reply-to","content-disposition"):
                 return
             if name in ("from","to","date","subject","message-id","auto-submitted",
-                        "mime-version","content-type","content-transfer-encoding"):
+                        "mime-version","content-type","content-transfer-encoding","list-help"):
                 if name in headers:
                     return
                 headers[name] = value.strip()
-        if (headers["from"]!=org_email_invites.normalize(sender)
-                or headers["to"]!=org_email_invites.normalize(address)
+        stage = _SUBJECTS[headers["subject"]]
+        if "list-help" in headers and (stage!="invitation" or headers["list-help"]!=f"<{invites.GUIDE}>"):
+            return
+        if (headers["from"]!=invites.normalize(sender)
+                or headers["to"]!=invites.normalize(address)
                 or headers["auto-submitted"]!="auto-generated" or headers["mime-version"]!="1.0"
                 or headers["content-type"].lower()!='text/plain; charset="utf-8"'
-                or headers["content-transfer-encoding"].lower()!="7bit"
+                or headers["content-transfer-encoding"].lower() not in ("7bit","quoted-printable")
                 or not re.fullmatch(r"<[^<>\s@]+@[^<>\s@]+>",headers["message-id"])):
             return
         sent = parsedate_to_datetime(headers["date"])
         if not sent.tzinfo or headers["date"]!=format_datetime(sent) or sent.timestamp()>now+60:
             return
-        return _content(raw.split(b"\n\n",1)[1],stage=_SUBJECTS[headers["subject"]],address=address,
+        return _content(body,stage=stage,encoding=headers["content-transfer-encoding"].lower(),address=address,
                         sender=sender,origin=origin,now=now,observed=sent.timestamp(),sequence=sequence)
     except Exception:
         # Parsing diagnostics can contain private headers and body text.

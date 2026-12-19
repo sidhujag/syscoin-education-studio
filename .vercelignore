@@ -20,7 +20,13 @@
 /portal/*
 !/portal/index.html
 !/portal/app.js
+!/portal/participants.js
+!/portal/participants.css
 !/portal/chat.js
+!/portal/chat-nav.js
+!/portal/chat-size.js
+!/portal/knowledge.js
+!/portal/knowledge.css
 !/portal/oversight.js
 !/portal/peers.js
 !/portal/peer-compute.js

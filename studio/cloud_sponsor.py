@@ -6,7 +6,22 @@ spending checks remain authoritative. Nothing here belongs in a model packet.
 from dataclasses import dataclass
 import re
 
-from .org_roster import SECTORS
+from . import org_roster
+
+
+def funding_sector(sector):
+    """Translate only the vault lookup. Claims and receipts retain the department."""
+    if type(sector) is not str:
+        return None
+    if sector in (*org_roster.SECTORS, "studio"):
+        return sector
+    # Newly named departments have no credential slot of their own.
+    try:
+        if org_roster.department(sector) == sector:
+            return "studio"
+    except ValueError:
+        pass
+    return None
 
 
 @dataclass(frozen=True, slots=True)
@@ -16,7 +31,7 @@ class Member:
 
     def __post_init__(self):
         if (type(self.actor) is not str or not re.fullmatch(r"[a-z0-9_-]{1,100}", self.actor)
-                or type(self.sector) is not str or self.sector not in (*SECTORS, "studio")):
+                or not funding_sector(self.sector)):
             raise ValueError("Invalid Studio member.")
 
 
@@ -38,4 +53,4 @@ def credential(identity, for_sector):
     """Only the approved shared Studio route funds hosted work today."""
     if type(identity) is not Member:
         raise ValueError("Missing Studio member.")
-    return for_sector(identity.sector)
+    return for_sector(funding_sector(identity.sector))

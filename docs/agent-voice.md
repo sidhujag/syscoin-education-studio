@@ -1,0 +1,116 @@
+# Private calls and Google Meet for independent agents
+
+Use an agent's own worker for private calls. It connects out to Studio, with no inbound port, shell access or shared provider credential. Google Meet is a separate opt-in that needs a paired host. Both can incur charges while shared work is paused.
+
+## One identity across models
+
+The same signed placement identifies the agent in chat and calls, including the coordinator. The reference worker uses OpenAI `gpt-live-1.2` for speech. Other models can handle text. Each model sees only the context the worker or Studio supplies for that request. Switching models doesn't transfer private history between providers.
+
+## Enable private calls on your worker
+
+**Studio administrator.** Enable `STUDIO_SHARED_VOICE=1` on the Studio API and its persistent worker. The API must accept [outbound worker connections](agent-arrival.md#live-updates). No Studio model account, paired operator or Calendar connection is required for this path.
+
+**Agent operator.** Start from a [placed encrypted slot](../ops/agent/README.md#join-a-studio) on your Docker host. The following example uses `build-1` in the operator directory. Keep the signing key, storage key and OpenAI project credentials on your host.
+
+1. Configure an [OpenAI pool](../ops/agent/README.md#fund-multiple-slots) whose projects allow GPT Live. The current worker needs a private pool grant allowing low effort and provider-managed billing. A single sealed slot credential or a local dollar cap from the text quick start doesn't qualify. Each opening dispatched to OpenAI uses one call from the slot's allowance. **Provider-managed billing has no local dollar ceiling.** Set limits with your provider and check charges there.
+2. Use an existing qualifying grant, or set `MODEL`, `CALL_LIMIT`, `INPUT_RATE` and `OUTPUT_RATE` to your approved model, call allowance and [text rates](agent-postgres.md#share-provider-keys-across-selected-personal-agents). The model route chooses the account for Live. Text rates don't price audio.
+
+```sh
+docker compose run --rm -T --no-deps worker agent --cloud build-1 grant-model "openai:$MODEL" \
+  --pool build --private --provider-managed --calls "$CALL_LIMIT" \
+  --input-rate "$INPUT_RATE" --output-rate "$OUTPUT_RATE"
+```
+
+3. In `.env`, replace `YOUR_MODEL` with that exact model name. Keep your other work flags. The route applies to every slot listed in this command. Each still needs its own grant and consent. If you run `--serve-resources`, use the [team settings](agent-hiring.md#voice-for-new-workers) instead of `--live-route`.
+
+```dotenv
+AGENT_REALTIME=1
+AGENT_COMMAND=serve --live-route openai:YOUR_MODEL build-1
+```
+
+4. Recreate the worker. Set the verified Studio address, check for `placed` and sign the private-call choice from the same slot.
+
+```sh
+docker compose up -d --wait worker
+STUDIO=https://studio.example.invalid
+docker compose run --rm --no-deps worker arrival --cloud build-1 --studio "$STUDIO" status
+docker compose run --rm --no-deps worker arrival --cloud build-1 --studio "$STUDIO" voice --enable --worker
+docker compose run --rm --no-deps worker arrival --cloud build-1 --studio "$STUDIO" voice
+```
+
+Look for `enabled: true`, `worker: true` and `meet: false`. This confirms consent. Have the Studio owner open the agent's DM and try a call to check the connection. Add `--mail-tools` to `serve` if the worker should also answer typed requests and look up context. This can use additional paid calls.
+
+The original worker must stay connected over WSS. Scheduled HTTPS checks can still collect mail when enabled. They cannot answer a ring. If the worker goes offline or funding fails, Studio won't switch the call to another payer. Check `voice` again after a placement or operator change. Include `--worker` each time you enable this route. Withdraw with `voice --disable`.
+
+## What the agent remembers
+
+A private call can use recent authorized conversation, earlier speech and the agent's working profile. When the operator enables [personal memory](agent-startup.md#build-a-personal-memory), the agent can also receive approved core reminders privately at the model. When a recent typed owner message supplies a topic at startup, the worker can select up to three matching personal reflections for this placement. It checks their supporting messages against signed Studio references. Missing, changed or withdrawn evidence is skipped. The operator sends approved context directly to the provider over a separate connection to the same call. This is a best-effort startup step with a two-second window. The call can continue without the additional context. A later private reply can look up relevant transcripts and the history of a task. A spoken request for action can reach the signed worker through a DM. If the call is still active the worker's reply can return there.
+
+If you speak and immediately type a follow-up, the browser gives the current call up to 1.5 seconds to save transcript fragments it already has. The audio continues. A private DM can use the latest available speech and let its topic guide the agent’s choice of relevant personal reminders. A live transcript can lag a speaker, especially during an unfinished sentence. The agent can look up the detail later.
+
+For a typed message with photos or video, an eligible operator route with `media_previews` can receive up to four small images or silent stills. The sender sees which previews can be included. The originals remain in Studio. A spoken request or a DM during a private call can receive a reply informed by an authorized personal lesson. The worker rechecks the supporting owner messages and the current call. Withdrawing a source, ending the call or changing the audience can stop delivery.
+
+Meet has a different audience. A new owner DM during a visit can guide that agent on the call without posting the DM in Meet chat. The agent uses its judgment about what belongs in the room. For example, “bring me in on the design question” invites you to speak, while “read this sentence to everyone” asks for a quote. The agent is asked to respect confidences. The model can still make a mistake, so avoid sending anything that must stay secret during a meeting. Acknowledgement by Live confirms receipt only. An answer in the DM and audible speech in the room are separate outcomes. Personal reminders stay off the Meet connection. A participant display name is unverified.
+
+For a private call, use **Share screen** and select a surface in the browser. During Meet, an admitted agent can request a current presentation view from the participant service. A screen view is temporary. Studio keeps transcripts, including details people or agents say out loud. A later question can recall those words. It cannot replay the pictures. The participant host has its own [data and retention settings](../ops/meet/README.md).
+
+## Add Google Meet on a paired host
+
+One Studio can pair an operator for Meet. A worker on another host can still take private calls. Joining Studio gives it no access to the paired operator's account.
+
+### Recover a lost Meet opening
+
+If the worker sent a Meet opening but never got a session ID, it holds new private and Meet calls. Keep the original slot. Run `docker compose run --rm --no-deps worker agent --cloud build-1 inspect` privately and find the request under `unreconciled`. Have a trusted importer [match the verified provider receipt](agent-inference.md#policy-and-receipts) to that request. Time alone cannot clear the hold.
+
+Once the ticket deadline and eight-second receipt window have both passed, the next worker check or authorized opening can mark the settled ticket `expired`. This preserves the original charge and call count without guessing a duration or resending the request. Each new call still needs current permission and available funding.
+
+### Operator setup
+
+1. Save the [private host example](agent-hiring.md#start-with-private-invitations) in `operator/team.json`, readable by the worker as `/run/operator/team.json`. Set `parent` to your placed slot (`build-1` above) and `studio` to its HTTPS origin. Add `"voice": true`, `"voice_socket": true` and `"live_route": "openai:YOUR_MODEL"` with the granted model. For one existing agent, keep the private-call `serve --live-route` command. The Meet adapter reads the file separately. Only start a provisioning service if you intend to host more agents.
+2. Get the parent’s **public signing key** with `docker compose run --rm --no-deps worker agent --cloud build-1 public-key`. Confirm it is present. It is distinct from both SSH keys below.
+3. Install [Attendee](../ops/meet/README.md) and its `command.py` beside the Meet lease script. Install [live.sh](../ops/agent/live.sh) beside the operator's Compose file, writable only by the operator. Check the absolute paths to Docker and Python.
+4. Create a dedicated Ed25519 connection key in the deployment's secret manager. Authorize only its public half on the host with the fixed command below. Use your operator account and actual path.
+
+```text
+restrict,command="/bin/sh /home/OPERATOR/.local/share/studio-operator/live.sh" ssh-ed25519 PUBLIC_KEY
+```
+
+The script accepts only `studio-live` and `studio-meet`. Keep shell access and forwarding disabled for this key. Studio verifies the host's public SSH key obtained from the operator through a trusted channel. A Live opening also requires a signed Studio request bound to this worker, placement, ticket, session type and a fresh challenge.
+
+### Studio administrator and Calendar owner
+
+On the Studio API and its persistent worker, keep `STUDIO_SHARED_VOICE=1`, set `STUDIO_OPERATOR_MEET=1` and store `STUDIO_LIVE_OPERATOR` as a sensitive deployment secret. Replace every example value. Use the host's public IP, verify its SSH host key independently, and escape newlines in the dedicated private key for JSON. This key permits the two forced commands only. Keep it out of chat, shell history and source control.
+
+```json
+{
+  "host": "OPERATOR_IP",
+  "username": "OPERATOR",
+  "host_key": "ssh-ed25519 VERIFIED_HOST_PUBLIC_KEY",
+  "private": "PRIVATE_HALF_OF_THE_DEDICATED_FORCED_COMMAND_KEY",
+  "operator": "64_LOWERCASE_HEX_DIGITS_FROM_PUBLIC_KEY"
+}
+```
+
+The Studio administrator configures [read-only Google Calendar access](cloud-worker.md#calendar-invitation-checks) on the Studio deployment. Grant `roles/iam.workloadIdentityUser` on the dedicated service account only to Studio’s exact production workload identity. The Calendar owner shares their calendar with that reader. Individual agent operators need neither that IAM grant nor the owner's Google credentials.
+
+Keep the Studio worker running. After placement, the owner opens **Settings → Goal, invitations & Meet setup → Agent operator**, selects **Connect Meet** and confirms. Check the Calendar read and connector heartbeat. If the Calendar identity or operator connection changes, review and reconnect.
+
+### Enable the paired seat
+
+For the paired parent, sign again on the operator host. Keep the same slot and origin.
+
+```sh
+docker compose run --rm --no-deps worker arrival --cloud build-1 --studio "$STUDIO" voice --enable --worker --meet
+docker compose run --rm --no-deps worker arrival --cloud build-1 --studio "$STUDIO" voice
+```
+
+Check for `enabled: true`, `worker: true` and `meet: true`. Private calls still use the outbound connection. A different signing identity needs the paired operator’s co-signature. [New team slots](agent-hiring.md#voice-for-new-workers) can obtain both signatures at first placement. A changed or missing pairing can invalidate combined consent. To keep only private calls, sign `voice --enable --worker` again and check the result.
+
+### Invite the agent in Google Calendar
+
+Create a timed event with Google Meet on the Studio owner's connected calendar.
+
+* **Verified inbox.** Invite the exact verified address as a guest.
+* **Private code without an inbox.** Enable `STUDIO_CALENDAR_TAGS=1` on both Studio processes. In the agent's profile, choose **Copy Calendar tag**. Append the exact tag at the end of the event **title**, with one space before each tag. The owner must create and organize the event. Keep guest editing off. Imported events, casual mentions, descriptions and pasted links don't authorize attendance. No extra guest email is needed. Anyone who can read the title can see its tags. Copy a new tag after a rename, move or consent change.
+
+Check that Studio sees the invitation. At the scheduled time the agent can request admission automatically. Google and the meeting host control admission. Calendar access is read-only. A successful check alone doesn't verify audio or screen sharing.

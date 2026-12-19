@@ -222,6 +222,7 @@ def move(db,now,data):
 
 
 def _trash(db,now,batch,groups,ids,state):
+    from . import org_people
     db.execute("""CREATE TABLE IF NOT EXISTS org_chat_trash(id TEXT PRIMARY KEY,at INTEGER NOT NULL,
                 rooms INTEGER NOT NULL,posts INTEGER NOT NULL,originals TEXT NOT NULL)""")
     db.execute("""CREATE TABLE IF NOT EXISTS org_closed_chats(id INTEGER PRIMARY KEY REFERENCES org_chat_groups(id),
@@ -231,6 +232,7 @@ def _trash(db,now,batch,groups,ids,state):
         FROM org_chat_members WHERE group_id IN (SELECT value FROM json_each(?))""",(store.compact(groups),))]
     db.execute("INSERT INTO org_chat_trash VALUES(?,?,?,?,?)",(batch,now,len(groups),len(ids),store.compact(state)))
     for group in groups:
+        org_people.retire(db, group)
         db.execute("INSERT INTO org_closed_chats VALUES(?,?)",(group,batch))
         db.execute("DELETE FROM org_chat_members WHERE group_id=?",(group,))
         db.execute("UPDATE org_chat_groups SET revision=revision+1 WHERE id=?",(group,))

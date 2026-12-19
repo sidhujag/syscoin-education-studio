@@ -1,8 +1,8 @@
 """Pack private mail for a turn. Advance large reviews only on a committed reply."""
 
 import json
-import re
 
+from .client_dialogue import REFERENCE
 from .org_store import compact
 
 
@@ -10,7 +10,6 @@ from .org_store import compact
 # Count bytes after JSON encoding, including multibyte languages and escapes.
 ATTACHMENT_BYTES = 72_000
 MAX_PROJECTS = 6
-REFERENCE = re.compile(r"\b(Work|Project) #([1-9][0-9]{0,14})\b", re.I)
 
 
 def _item(db, actor, key):

@@ -436,52 +436,6 @@ def reconcile_failures(db, now, *, case_id=None):
     return count
 
 
-def marketing_payload(db,job):
-    """Use only PR facts bound to the exact GitHub and local verification receipts."""
-    receipt = eng.summary(db,job["case_id"])
-    row = eng._latest(db,job["case_id"])
-    url,head = job["pr_url"],job["head"]
-    match = re.fullmatch(r"https://github\.com/"+re.escape(job["repo"])+r"/pull/([1-9][0-9]{0,17})",url)
-    if (not match or not job["submit_pr"] or job["status"] not in ("opened","accepted")
-            or _latest(db,job["case_id"])["id"]!=job["id"] or not applicable(db,job)
-            or not receipt or not receipt["current"] or receipt["phase"]!="tested"
-            or receipt["id"]!=job["receipt_id"] or receipt["head"]!=head or receipt["base"]!=job["base"]
-            or receipt["draft_pr"]!="open" or not all(receipt[k]=="passed" for k in eng._LOCAL)):
-        raise Conflict("Review the latest confirmed pull request and its local checks first.")
-    number = int(match[1])
-    proof = json.loads(row["evidence"])
-    if (not proof.get("automated") or
-            proof["draft_pr"]["record_sha256"]!=pr_proof(url,number,head)):
-        raise Conflict("The pull request no longer matches the engineering receipt.")
-    # Never pass the original issue, patch, private review, local drafts or test logs.
-    title = f"Announcement brief · {job['repo'].split('/')[-1][:65]} #{number} · {head[:10]}"
-    intro = (f"Engineering submitted {url} for review. Tested commit {head}. "
-             "The regression failed on the base and passed with the patch. Only the configured local checks are verified. "
-             "Describe it as proposed. Do not imply a merge, release or deployment. "
-             "Marketing, choose the angle and channels that fit the audience. One channel is enough. "
-             "If this is a routine fix with no announcement value, explain why to Aster instead. "
-             "Otherwise, label each draft by channel in one deliverable. Explain the user benefit in plain language and link the PR. "
-             "Send drafts to Aster for private review. Only the owner can approve publication. No posting.\nEngineering summary\n")
-    summary = " ".join(job["summary"].split())
-    room = 1200-len(intro)
-    if len(summary)>room:
-        summary = summary[:room-1].rsplit(" ",1)[0]+"…"
-    return dict(track="marketing",title=title,body=store.clean(intro+summary,1200,"marketing brief"))
-
-
-def brief_marketing(db,now,job):
-    from . import org_coordination
-    payload = marketing_payload(db,job)
-    if job["marketing_project"]:
-        return job["marketing_project"]
-    key = org_coordination.create(db,now,payload,True)["project_id"]
-    db.execute("""UPDATE org_coding SET marketing_requested=1,marketing_project=?,updated_at=?,
-                  detail=CASE WHEN status='opened' THEN 'GitHub confirmed the tested commit. Awaiting your review.'
-                              ELSE detail END
-                  WHERE id=?""",(key,now,job["id"]))
-    return key
-
-
 def reschedule(db,previous,case):
     """Carry the existing test result across bookkeeping edits, never a change in scope."""
     metadata = {"updated_at","revision","due_at","call_budget","remaining_calls","evidence"}

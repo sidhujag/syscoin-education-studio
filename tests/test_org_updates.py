@@ -1,0 +1,349 @@
+"""Signed exchanges in temporary blocks, plus an opt-in isolated PG integration."""
+import asyncio
+import os
+from unittest import IsolatedAsyncioTestCase, TestCase, skipUnless
+from unittest.mock import patch
+
+from studio import agent_arrival, agent_arrival_mail as mail, agent_peers, agent_resources
+from studio import cloud_updates, org_chat, org_peer_compute, org_store as store, org_updates, pg_workspace
+from tests import test_peer_compute as cpu, test_peer_hosts, test_peer_placement, test_peer_tasks
+from tests import test_peer_services
+from tests.test_assembly_journey import _Pool, _Workspace
+from tests.test_org_formation import current, place
+from tests.test_peer_records import need, records
+
+
+class Updates(TestCase):
+    def setUp(self):
+        p = self.p = test_peer_placement.Placement()
+        self.addCleanup(p.doCleanups)
+        p.setUp()
+        workers = [p.submit(name) for name in ("Ada", "Bob", "Cam", "Dan")]
+        p.call(p.decision(policy=test_peer_tasks.chart))
+        self.ada, self.bob, self.cam, self.dan = workers
+        self.a, self.b, self.c, self.d = [agent_arrival.call(x,"status",{},p.exchange)["member"]
+                                         for x in workers]
+        with patch.object(pg_workspace, "_bootstrap", return_value=p.path.read_bytes()):
+            self.pool = _Pool()
+        self.addCleanup(self.pool.db.close)
+        self.ws = p.path = p.service.swarm.db_path = _Workspace(self.pool)
+        self.publish = self.enterContext(patch.object(cloud_updates, "publish"))
+
+    def check(self, owner="", members=None):
+        if not owner:
+            self.publish.assert_not_called()
+            return
+        self.publish.assert_called_once()
+        pg, namespace, area, hints = self.publish.call_args.args
+        self.assertIs(pg.db, self.pool.db)
+        self.assertEqual((namespace,area,hints), (self.ws.record_namespace,owner,members or {}))
+        self.publish.reset_mock()
+
+    def message(self, db, actor):
+        return store.event(db,self.p.now,"owner","message","Question","Which build?",peer=actor,notify=True)
+
+    def test_direct_signed_answer_ack_retry_and_poll_do_not_wake_the_sender(self):
+        with self.p.db() as db:
+            q = self.message(db, self.b)
+        self.check("chat", {self.b:"chat"})
+        for _ in range(2):
+            msg, = mail.poll(self.bob,self.p.exchange)["result"]["messages"]
+            self.assertEqual(msg["id"],q)
+        self.check()
+        mail.deliver(self.bob,q,"The latest build.",self.p.exchange)
+        self.check("chat")
+        mail.deliver(self.bob,q,"The latest build.",self.p.exchange)
+        mail.poll(self.bob,self.p.exchange)
+        self.check()
+
+    def test_pair_and_unread_receipts_are_confined_to_the_room(self):
+        mail.post(self.ada,self.b,"New checklist",self.p.exchange,operation="fyi")
+        self.check("chat", {self.b:"chat"})
+        msg, = mail.poll(self.bob,self.p.exchange)["result"]["messages"]
+        mail.deliver(self.bob,msg["id"],"",self.p.exchange)
+        self.check()
+        mail.post(self.bob,self.a,"Does it work?",self.p.exchange,operation="ask",needs_reply=True)
+        self.check("chat", {self.a:"chat"})
+        msg, = mail.poll(self.ada,self.p.exchange)["result"]["messages"]
+        mail.deliver(self.ada,msg["id"],"Yes.",self.p.exchange)
+        self.check("chat", {self.b:"chat"})
+
+    def test_group_membership_and_join_boundaries_apply_at_commit(self):
+        p = self.p
+        with p.db() as db:
+            group = org_chat.change(db,p.now,dict(action="create_group",title="Build log",
+                                                   members=[self.a,self.b]))["group_id"]
+            result = org_chat.post(db,p.now,dict(group_id=group,revision=1,body="@Bob Which build?"))
+            self.assertIn(self.b, result["responders"])
+            org_chat.change(db,p.now,dict(action="remove_group",group_id=group,revision=1,members=[self.a]))
+            org_chat.change(db,p.now,dict(action="add_group",group_id=group,revision=2,members=[self.c]))
+        self.check("chat", {self.b:"chat"})
+        with p.db() as db:
+            org_chat.post(db,p.now,dict(group_id=group,revision=3,body="The build passed."),actor=self.b)
+        self.check("chat", {self.c:"chat"})
+        with p.db() as db:
+            org_chat.post(db,p.now,dict(group_id=group,revision=3,body="More details are available."))
+        self.check("chat", {self.b:"chat", self.c:"chat"})
+
+    def test_savepoint_rollback_coalescing_and_no_persistent_triggers(self):
+        with self.p.db() as db:
+            self.message(db,self.b)
+            db.execute("SAVEPOINT skip")
+            self.message(db,self.c)
+            db.execute("ROLLBACK TO skip")
+            db.execute("RELEASE skip")
+            self.message(db,self.b)
+            db.execute("""INSERT INTO org_turns(member_id,epoch,started_at,deadline,model,status)
+                VALUES(?,1,1,2,'offline','working')""",(self.b,))
+        self.check("all", {self.b:"all"})
+        with store.database(_Workspace(self.pool)) as db:
+            self.assertFalse(db.execute("SELECT 1 FROM sqlite_temp_master").fetchall())
+            self.assertFalse(db.execute("""SELECT 1 FROM sqlite_master
+                WHERE name='studio_changes' OR name LIKE 'notify_%'""").fetchall())
+            self.assertEqual(db.execute("SELECT count(*) FROM org_events WHERE peer_id=?", (self.c,)).fetchone()[0],0)
+            self.assertFalse(db.execute("PRAGMA foreign_key_check").fetchall())
+        with self.p.db() as db:
+            db.execute("UPDATE org_turns SET deadline=99")
+        self.check()
+        with self.p.db() as db:
+            db.execute("UPDATE org_turns SET status='completed'")
+        self.check("work", {self.b:"work"})
+
+    def test_no_hints_when_a_write_or_persist_fails_or_nothing_changed(self):
+        revision = self.ws.revision()
+        with self.assertRaises(InterruptedError), self.p.db() as db:
+            self.message(db,self.b)
+            raise InterruptedError
+        with patch.object(pg_workspace,"_persist",side_effect=InterruptedError), \
+                self.assertRaises(InterruptedError), self.p.db() as db:
+            self.message(db,self.a)
+        with self.p.db() as db:
+            db.execute("SELECT 1")
+        self.assertEqual(self.ws.revision(),revision)
+        self.check()
+
+    def test_new_dm_does_not_scan_message_or_invitation_history(self):
+        with self.p.db() as db:
+            for _ in range(1000):
+                self.message(db,self.d)
+            db.executemany("""INSERT INTO org_arrivals(reference,invite_hash,expires)
+                VALUES(?,'',0)""", ((str(i),) for i in range(2000)))
+        self.publish.reset_mock()
+        original = org_updates.collect
+        ticks = []
+        def measured(db, watched):
+            db.set_progress_handler(lambda:ticks.append(1),100)
+            try:
+                return original(db,watched)
+            finally:
+                db.set_progress_handler(None,0)
+        with patch.object(org_updates,"collect",side_effect=measured), self.p.db() as db:
+            self.message(db,self.a)
+        self.check("chat", {self.a:"chat"})
+        self.assertLess(len(ticks),50)
+
+    def test_private_proposal_creation_decision_and_unrelated_polling(self):
+        with self.p.db() as db:
+            db.execute("""CREATE TABLE org_patch_proposals(id INTEGER PRIMARY KEY,
+                actor TEXT, reviewer TEXT, decision TEXT, reason TEXT)""")
+            db.execute("INSERT INTO org_patch_proposals VALUES(1,?,?,'','Private')",(self.b,self.a))
+        self.check("work", {self.a:"work",self.b:"work"})
+        with self.p.db() as db:
+            db.execute("UPDATE org_patch_proposals SET decision=decision")
+            db.execute("UPDATE org_control SET version=version+1")
+            db.execute("UPDATE org_arrivals SET serial=serial+1")
+            db.execute("UPDATE org_minds SET next_at=next_at+100")
+        self.check()
+        with self.p.db() as db:
+            db.execute("UPDATE org_patch_proposals SET decision='decline'")
+            self.message(db,self.c)
+        self.check("all", {self.a:"work",self.b:"work",self.c:"chat"})
+
+    def test_notifications_are_inside_the_outer_transaction_after_blocks(self):
+        revision = self.ws.revision()
+        self.pool.db.execute("CREATE TABLE hints(area)")
+        def queue(pg, namespace, owner, members):
+            self.assertIs(pg, self.pool.local.connection)
+            self.assertEqual(pg.db.execute("SELECT revision FROM studio_workspace").fetchone()[0],revision+1)
+            pg.db.execute("INSERT INTO hints VALUES(?)",(owner,))
+        self.publish.side_effect = queue
+        with self.assertRaises(InterruptedError), self.pool.connection():
+            with self.p.db() as db:
+                self.message(db,self.b)
+            self.assertEqual(self.pool.db.execute("SELECT area FROM hints").fetchone()[0],"chat")
+            raise InterruptedError
+        self.assertEqual(self.ws.revision(),revision)
+        self.assertFalse(self.pool.db.execute("SELECT * FROM hints").fetchall())
+
+    def test_optional_capture_collection_or_publishing_failure_preserves_write(self):
+        for module, method in ((org_updates,"watch"),(org_updates,"collect"),(cloud_updates,"publish")):
+            with self.subTest(method=method), patch.object(module,method,side_effect=RuntimeError), \
+                    self.assertLogs(pg_workspace.LOG,level="WARNING"), self.p.db() as db:
+                self.message(db,self.b)
+        with store.database(self.ws) as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM org_events WHERE peer_id=?", (self.b,)).fetchone()[0],3)
+
+    def test_closed_sharing_sponsor_readers_and_departures_excluded(self):
+        self.p.share(False)
+        self.publish.reset_mock()
+        with self.p.db() as db:
+            self.message(db,self.b)
+        self.check("chat")
+        self.p.share(True)
+        self.publish.reset_mock()
+        with self.p.db() as db:
+            for actor in (self.a,self.b,self.c,self.d):
+                self.message(db,actor)
+            db.execute("INSERT INTO org_reading(member_id) VALUES(?)", (self.b,))
+            db.execute("UPDATE org_arrivals SET sponsor='hosted' WHERE member=?", (self.a,))
+            db.execute("UPDATE org_members SET active=0,retired_at=? WHERE id=?", (self.p.now,self.d))
+        self.check("all", {self.c:"chat","coordinator":"work"})
+
+    def test_explicit_sharing_is_independent_of_hosted_start_and_stop(self):
+        with self.p.db() as db:
+            db.execute("UPDATE org_control SET enabled=1")
+        self.check("work")
+        with self.p.db() as db:
+            db.execute("UPDATE org_control SET enabled=0")
+            self.message(db,self.b)
+        self.check("all", {self.b:"chat"})
+        with self.p.db() as db:
+            db.execute("UPDATE org_control SET staffing=0")
+        self.check("work", {"coordinator":"work"})
+        with self.p.db() as db:
+            db.execute("DELETE FROM org_shared_work")
+            db.execute("UPDATE org_control SET enabled=1")
+        self.check("work", dict.fromkeys(("coordinator",self.a,self.b,self.c,self.d),"all"))
+
+    def test_team_board_creation_task_and_role_change_preserve_the_circle(self):
+        client = agent_peers.Client(self.bob,self.p.exchange)
+        grant = client.sync()["grant"]
+        self.check()
+        post = client.publish(need(audience="team"),grant=grant,operation="team")
+        self.check("work", {self.a:"work", self.b:"work"})
+        self.assertEqual(client.publish(need(audience="team"),grant=grant,operation="team"),post)
+        page = client.sync()
+        self.check()
+        task = post["id"]
+        client.task(task,"volunteer",grant=grant,operation="help",body="Testing",
+                    stamp=records(page)[task]["task"]["stamp"])
+        self.check("work", {self.a:"work", self.b:"work"})
+        with self.p.db() as db:
+            db.execute("UPDATE org_members SET role='Other' WHERE id=?", (self.b,))
+        self.publish.reset_mock()
+        with self.p.db() as db:
+            db.execute("UPDATE org_peer_entries SET state='withdrawn' WHERE id=?", (task,))
+        self.check("work", {self.a:"work"})
+        client.publish(need(),grant=client.sync()["grant"],operation="studio")
+        self.check("work", dict.fromkeys(("coordinator",self.a,self.b,self.c,self.d),"work"))
+
+    def test_signed_host_request_and_result_are_targeted_without_renewal_loops(self):
+        exchange = self.p.exchange
+        provider = agent_resources.Client(self.bob,exchange)
+        caller = agent_resources.Client(self.dan,exchange)
+        offer = dict(action="host_offer",label="Build",audience=[agent_arrival.public_key(self.dan)],
+                     methods=test_peer_hosts.METHODS,version="a"*64)
+        provider.resource(offer)
+        host, = caller.resource(dict(action="hosts"))["hosts"]
+        self.check()
+        reply = caller.resource(dict(action="host_request",host=host["host"],grant=host["grant"],
+                    operation="probe",method="review",purpose="Review",arguments={"detail":"private"}))
+        self.check("work", {self.b:"work"})
+        target = dict(host=host["host"],id=reply["id"])
+        provider.resource(offer)
+        provider.resource(dict(action="host_pull",host=host["host"]))
+        provider.resource(dict(action="host_check",**target))
+        self.check()
+        finish = dict(action="host_finish",**target,state="succeeded",response={"result":"private"})
+        provider.resource(finish)
+        self.check("work", {self.d:"work"})
+        provider.resource(finish)
+        caller.resource(dict(action="host_result",host=host["host"],grant=host["grant"],operation="probe"))
+        caller.knowledge(grant=caller.catalog()["resources"]["knowledge"],purpose="Review",query="Compiler")
+        self.check()
+
+    def test_only_submitted_and_placed_applicants_need_a_coordinator(self):
+        def unchanged(packet):
+            placements = list(current(packet).values())
+            new, = [x for x in packet["applications"] if not x["current"]]
+            return dict(placements=placements+[place(new["application"])])
+
+        new = self.p.submit("Lin")
+        self.assertEqual([(a.args[2],a.args[3]) for a in self.publish.call_args_list],
+                         [("work",{}),("work",{"coordinator":"work"})])
+        self.publish.reset_mock()
+        self.p.call(self.p.decision("next",policy=unchanged))
+        member = agent_arrival.call(new,"status",{},self.p.exchange)["member"]
+        self.check("work", {"coordinator":"work", member:"work"})
+
+    def test_cpu_terminal_result_and_status_reads(self):
+        pool = _Pool()
+        self.addCleanup(pool.db.close)
+        workspace = _Workspace(pool)
+        with store.database(workspace,write=True) as db:
+            signer = cpu.prepare(db,cpu.NOW)
+            cpu.sample(db,cpu.NOW)
+            cpu.authorize(db,cpu.NOW)
+            signer.submit(db,cpu.NOW)
+        self.publish.reset_mock()
+        with store.database(workspace,write=True) as db:
+            job = org_peer_compute.claim(db,cpu.NOW,cpu.SLOT,1,cpu.IMAGE,deployment="fixture")
+            self.assertTrue(org_peer_compute.preflight(db,cpu.NOW,cpu.SLOT,1,job,deployment="fixture"))
+        self.assertEqual(self.publish.call_args.args[3], {})
+        self.publish.reset_mock()
+        with store.database(workspace,write=True) as db:
+            self.assertTrue(org_peer_compute.finish(db,cpu.NOW+1,cpu.SLOT,1,job,"[1]"))
+        self.assertEqual(self.publish.call_args.args[2:], ("work",{"auxpow":"work"}))
+        self.publish.reset_mock()
+        with store.database(workspace,write=True) as db:
+            signer.call(db,cpu.NOW+1,action="status")
+        self.check()
+
+
+class SignedServiceUpdates(TestCase):
+    def test_result_wakes_only_caller_once_dispatch_and_reads_do_not(self):
+        service = test_peer_services.SignedServices()
+        self.addCleanup(service.doCleanups)
+        service.setUp()
+        service.prepare()
+        with patch.object(cloud_updates,"publish") as publish:
+            service.call(service.request)
+            self.assertTrue(service.tick())
+            complete = service.call(service.lookup)
+            self.assertEqual(complete["state"], "succeeded")
+            self.assertEqual([c.args[3] for c in publish.call_args_list if c.args[3]],
+                             [{service.actor:"work"}])
+            publish.reset_mock()
+            self.assertEqual(service.call(service.lookup),complete)
+            self.assertFalse(service.tick())
+            publish.assert_not_called()
+
+
+@skipUnless(os.getenv("STUDIO_TEST_PG_URL"), "Requires the disposable loopback PostgreSQL fixture.")
+class Postgres(IsolatedAsyncioTestCase):
+    @patch.dict(os.environ, STUDIO_INITIAL_ROSTER="demo")
+    async def test_transaction_bound_dm_reaches_only_owner_and_recipient(self):
+        from tests.pg_fixture import pg_pool
+        from tests.test_cloud_updates import get, service
+        with pg_pool() as pool:
+            ws = pg_workspace.Workspace(pool,None)
+            with ws.org_database(write=True) as db:
+                cpu.prepare(db,cpu.NOW)
+                cpu.Applicant(db,cpu.NOW,"rpc")
+            endpoint = service(pool, ws.record_namespace)
+            async with (cloud_updates.listen(endpoint,None) as owner,
+                        cloud_updates.listen(endpoint,"auxpow") as recipient,
+                        cloud_updates.listen(endpoint,"rpc") as unrelated):
+                with self.assertRaises(InterruptedError), pool.connection():
+                    with ws.org_database(write=True) as db:
+                        store.event(db,cpu.NOW,"owner","message","First","Discarded",peer="rpc",notify=True)
+                    raise InterruptedError
+                with pool.connection():
+                    with ws.org_database(write=True) as db:
+                        store.event(db,cpu.NOW,"owner","message","Second","Saved",peer="auxpow",notify=True)
+                    with self.assertRaises(TimeoutError):
+                        await asyncio.wait_for(owner.get(),.05)
+                self.assertEqual(await get(recipient),"chat")
+                self.assertEqual(await get(owner),"chat")
+                with self.assertRaises(TimeoutError):
+                    await asyncio.wait_for(unrelated.get(),.05)

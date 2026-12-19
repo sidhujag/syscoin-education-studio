@@ -1,0 +1,272 @@
+"""Cold encrypted slots, private reminders and scripted provider receipts only."""
+from contextlib import nullcontext, redirect_stdout
+from io import StringIO
+import json
+from unittest import TestCase
+from unittest.mock import patch
+
+from studio import agent_cloud, agent_inference as ai, agent_local, agent_memory, agent_models, agent_parallel
+from studio import agent_worker
+from studio.agent import Agent
+from tests import test_agent_operator_accounts as accounts, test_agent_personal_reflections as memory
+from tests.test_agent_model_pool import MODEL, OTHER, PROMPT
+from tests.test_cloud_provider import reply, response
+
+
+BRIEF = "Linking failed."
+NOTE = "Compare both staging archives before the production review."
+
+
+def answer():
+    value = dict(text="Linking", reflection=memory.lesson("Archive", "Check the linker first."))
+    return reply(response(value,usage=accounts.USAGE))
+
+
+class ParallelMemory(TestCase):
+    def setUp(self):
+        f = self.f = accounts.Accounts()
+        self.addCleanup(f.doCleanups)
+        f.setUp()
+        self.a, self.client, self.pool = f.a, f.client, f.f
+        note = self.a.remember(NOTE)
+        self.a.memory(enabled=True, profile=memory.PROFILE, core=[note])
+
+    def grant(self, *, budget=25, payer="builds"):
+        self.pool.grant(self.a,MODEL,private=True,input_rate=20,budget_micros=budget)
+        self.pool.grant(self.a,OTHER,private=True,payer=payer,budget_micros=budget)
+        self.a.prefer(MODEL)
+
+    def offer(self, **options):
+        self.goal = self.a.goal(PROMPT,text=BRIEF,**options)
+        with self.a.store() as db:
+            row = db.execute("SELECT * FROM goals WHERE id=?",(self.goal,)).fetchone()
+            original = agent_local._prompt(db,row)
+            size = len(ai._json([original,"",None]).encode()) + 512
+            plain = ai.choose(db,self.a.actor,context=row["context"],input_bound=size)
+            self.assertEqual(plain["route"],MODEL)
+            changes = db.total_changes
+            with patch.object(agent_memory,"compact",side_effect=AssertionError("Preview must be read only.")):
+                choice = agent_parallel._offer(db,self.a,row)
+            self.assertEqual(db.total_changes,changes)
+        self.client.request.assert_not_called()
+        return choice
+
+    def runs(self):
+        with self.a.store() as db:
+            return [dict(row) for row in db.execute("SELECT * FROM agent_model_runs")]
+
+    def verify(self, option, route, dispatches):
+        records = self.client.request.call_args_list
+        self.assertEqual(len(records),dispatches)
+        packet = json.loads(records[0].kwargs["body"])
+        self.assertEqual(packet["model"],route.partition(":")[2])
+        self.assertEqual(len({r.kwargs["body"] for r in records}),1)
+        self.assertIn(memory.PROFILE,packet["input"])
+        self.assertIn(NOTE,packet["input"])
+        fields = packet["text"]["format"]["schema"]
+        self.assertIn("reflection",fields["properties"])
+        size = len(ai._json([packet["input"],packet["instructions"],fields]).encode())+512
+        run, = self.runs()
+        self.assertEqual((run["route"],run["payer"],run["cost"],run["dispatches"]),
+                         (route,"builds",7,dispatches))
+        with self.a.store() as db:
+            rates = db.execute("SELECT * FROM agent_model_grants WHERE route=?",(route,)).fetchone()
+            reserve = ai._price(rates,size,packet["max_output_tokens"])
+            self.assertEqual(tuple(ai._window(db,"builds",agent_local.now())),(dispatches,7,0))
+        self.assertEqual((option["reserve_micros"],run["reserve"]),(reserve,reserve))
+        self.assertEqual(self.f.auth(),["Bearer "+key for key in accounts.KEYS[:dispatches]])
+        cold = Agent(self.a.path)
+        self.assertEqual(cold.run(goal=self.goal)["text"],"Linking")
+        self.assertEqual(len(cold.reflections()),1)
+        self.assertEqual(self.client.request.call_count,dispatches)
+
+    def test_reflection_price_selects_the_cheaper_route_before_the_lease(self):
+        self.grant()
+        offered,option = self.offer()
+        self.assertEqual(option["route"],OTHER)
+        self.a.goal("Separate question",text=BRIEF)
+        self.assertEqual(agent_parallel.choose(self.a,2),[offered])
+        self.client.getresponse.return_value = answer()
+        self.assertEqual(offered.run(),"completed")
+        self.verify(option,OTHER,1)
+
+    def test_affordable_preference_kept_with_actual_augmented_reserve(self):
+        self.grant(budget=500)
+        offered,option = self.offer()
+        self.assertEqual(option["route"],MODEL)
+        self.client.getresponse.return_value = answer()
+        self.assertEqual(offered.run(),"completed")
+        self.verify(option,MODEL,1)
+
+    def test_exact_augmented_ceiling_fits_and_one_micro_less_replans(self):
+        self.grant(budget=500)
+        _,option = self.offer()
+        price = option["reserve_micros"]
+        for cap,expected in ((price,MODEL),(price-1,OTHER)):
+            self.pool.grant(self.a,MODEL,private=True,input_rate=20,budget_micros=cap)
+            with self.a.store() as db:
+                row = db.execute("SELECT * FROM goals WHERE id=?",(self.goal,)).fetchone()
+                offered,option = agent_parallel._offer(db,self.a,row)
+                self.assertEqual(option["route"],expected)
+        self.client.getresponse.return_value = answer()
+        self.assertEqual(offered.run(),"completed")
+        self.verify(option,OTHER,1)
+
+    def test_expired_lesson_does_not_strand_a_goal_on_the_first_cold_wake(self):
+        self.grant(budget=500)
+        self.a.goal("Archive",text=BRIEF)
+        self.client.getresponse.side_effect = [answer(),answer()]
+        self.assertEqual(self.a.run()["state"],"completed")
+        lesson, = self.a.reflections()
+        self.pool.grant(self.a,MODEL,private=True,input_rate=20,budget_micros=self.runs()[0]["reserve"])
+        self.a.goal("Archive",text=BRIEF)
+        earlier, = agent_parallel.choose(self.a,2)
+        future = lesson["last_used"] + 70 * agent_memory.DAY
+        output = StringIO()
+        with patch.object(agent_local,"now",return_value=future), patch.object(
+                agent_cloud,"deployment",return_value=nullcontext(self.pool.fleet)), redirect_stdout(output):
+            self.assertEqual(earlier.run(),"ready")
+            self.assertEqual(agent_parallel.choose(self.a,2),[])
+            self.assertEqual(self.a.reflections(),[lesson])
+            self.assertEqual(agent_worker.main(["alpha","--parallel","2"]),0)
+        self.assertEqual(json.loads(output.getvalue())["states"],["completed"])
+        first,second = self.runs()
+        self.assertEqual((second["route"],second["reserve"]),(MODEL,first["reserve"]))
+        self.assertEqual(self.client.request.call_count,2)
+        self.assertNotIn("Check the linker first.",json.loads(self.client.request.call_args.kwargs["body"])["input"])
+
+    def test_next_account_uses_the_same_model_prompt_and_reservation(self):
+        self.grant()
+        offered,option = self.offer()
+        chosen, = agent_parallel.choose(self.a,2)
+        self.assertEqual(chosen,offered)
+        self.client.getresponse.side_effect = [reply(accounts.BUSY,503),answer()]
+        self.assertEqual(chosen.run(),"completed")
+        self.verify(option,OTHER,2)
+
+    def test_another_payer_cannot_fund_an_unaffordable_reflection(self):
+        self.grant(payer="separate")
+        self.assertIsNone(self.offer())
+        self.assertEqual(agent_parallel.choose(self.a,2),[])
+        self.assertEqual(self.a.run(goal=self.goal)["state"],"held")
+        self.client.request.assert_not_called()
+        self.assertFalse(self.runs())
+
+    def test_minimal_context_does_not_pay_for_a_reflection(self):
+        self.check_plain("minimal")
+
+    def test_disabled_memory_keeps_the_original_private_prompt_and_price(self):
+        self.a.memory(enabled=False)
+        self.check_plain("private")
+
+    def check_plain(self, context):
+        self.grant()
+        offered,option = self.offer(context=context)
+        self.assertEqual(option["route"],MODEL)
+        self.client.getresponse.return_value = accounts.success()
+        self.assertEqual(offered.run(),"completed")
+        packet = json.loads(self.client.request.call_args.kwargs["body"])
+        self.assertEqual(packet["input"],PROMPT+"\n"+BRIEF)
+        self.assertNotIn("text",packet)
+        self.assertEqual(option["reserve_micros"],self.runs()[0]["reserve"])
+
+    def test_grant_turnover_or_pause_before_lease_never_inherits_an_offer(self):
+        self.grant()
+        self.a.goal(PROMPT,text=BRIEF)
+        for route in (OTHER,MODEL):
+            old, = agent_parallel.choose(self.a,2)
+            self.pool.grant(self.a,route,private=True,input_rate=20 if route==MODEL else 2,budget_micros=25)
+            self.assertEqual(old.run(),"ready")
+        old, = agent_parallel.choose(self.a,2)
+        self.a.pause()
+        self.assertEqual(old.run(),"paused")
+        self.a.resume()
+        self.assertEqual(old.run(),"ready")
+        self.client.request.assert_not_called()
+        self.assertFalse(self.runs())
+
+    def test_changed_memory_at_dispatch_cannot_quietly_switch_models(self):
+        self.grant()
+        self.goal = self.a.goal(PROMPT,text=BRIEF)
+        old, = agent_parallel.choose(self.a,2)
+        infer = ai.infer
+
+        def withdraw(*args,**kwargs):
+            self.a.memory(enabled=False)
+            return infer(*args,**kwargs)
+
+        with patch.object(ai,"infer",side_effect=withdraw):
+            self.assertEqual(old.run(),"held")
+        self.client.request.assert_not_called()
+        self.assertFalse(self.runs())
+
+    def cancelled_retry(self, change):
+        self.grant()
+        self.a.goal(PROMPT,text=BRIEF)
+        selected, = agent_parallel.choose(self.a,2)
+
+        def turnover():
+            change()
+            return reply(accounts.BUSY,503)
+
+        self.client.getresponse.side_effect = turnover
+        self.assertEqual(selected.run(),"failed")
+        self.client.request.assert_called_once()
+        run, = self.runs()
+        self.assertEqual((run["route"],run["cost"],run["dispatches"]),(OTHER,0,1))
+
+    def test_replacing_the_expensive_anchor_still_cancels_an_alternate(self):
+        self.cancelled_retry(lambda: self.pool.grant(self.a,MODEL,private=True,budget_micros=25,input_rate=20))
+
+    def test_withdrawing_memory_stops_an_alternate(self):
+        self.cancelled_retry(lambda: self.a.memory(enabled=False))
+
+    def test_pause_and_resume_stop_an_alternate(self):
+        def change():
+            self.a.pause()
+            self.a.resume()
+        self.cancelled_retry(change)
+
+    def test_uncertain_alternate_route_is_never_sent_again(self):
+        self.grant()
+        self.goal = self.a.goal(PROMPT,text=BRIEF)
+        self.client.getresponse.side_effect = TimeoutError()
+        selected, = agent_parallel.choose(self.a,2)
+        self.assertEqual(selected.run(),"unknown")
+        self.assertEqual(Agent(self.a.path).run(goal=self.goal)["state"],"unknown")
+        self.client.request.assert_called_once()
+        run, = self.runs()
+        self.assertEqual((run["route"],run["cost"],run["dispatches"]),(OTHER,None,1))
+        with self.a.store() as db:
+            self.assertEqual(tuple(ai._window(db,"builds",agent_local.now())),(1,run["reserve"],1))
+
+    def test_local_model_gets_only_the_original_evidence(self):
+        self.a.goal(PROMPT,text=BRIEF)
+        selected, = agent_parallel.choose(self.a,2)
+        with patch.object(agent_models,"_rank",wraps=agent_models._rank) as rank:
+            self.assertEqual(selected.run(),"completed")
+        self.assertEqual(rank.call_args.args[1],PROMPT+"\n"+BRIEF)
+        self.assertFalse(self.a.reflections())
+        self.client.request.assert_not_called()
+
+    def test_local_winner_after_pricing_gets_no_private_envelope(self):
+        self.grant(budget=500)
+        local = agent_models.LOCAL[1]
+        with self.a.store(write=True) as db:
+            ai.grant(db,self.a.actor,route=local,payer="builds",private=True)
+        self.a.prefer(MODEL,policy="economy")
+        self.a.goal(PROMPT,text=BRIEF)
+
+        def pick(db,actor,objective,candidates,anchor,policy,task,now):
+            # Force just the policy result. Actual grants, pricing and local
+            # selection still run through the ordinary dispatch path.
+            self.assertIn(local,candidates)
+            return (local if "reserve_micros" in candidates[anchor] else anchor),"Test policy."
+
+        with patch.object(ai,"_pick",side_effect=pick), patch.object(
+                agent_models,"_rank",wraps=agent_models._rank) as rank:
+            selected, = agent_parallel.choose(self.a,2)
+            self.assertEqual(selected.run(),"completed")
+        rank.assert_called_once_with(local,PROMPT+"\n"+BRIEF,"low")
+        self.client.request.assert_not_called()
+        self.assertFalse(self.a.reflections())

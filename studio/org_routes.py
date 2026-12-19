@@ -59,8 +59,19 @@ class Route:
     def id(self):
         return self.provider+":"+self.model
 
+    def accepts_department(self, sector):
+        # Named sector grants keep their legacy audience. An actor-specific
+        # grant follows the approved ID, with its actual department pinned
+        # by the catalog and rechecked before each dispatch.
+        if self.sectors:
+            return sector in self.sectors
+        try:
+            return bool(self.actors) and org_roster.department(sector)==sector
+        except ValueError:
+            return False
+
     def includes(self,who):
-        return (who["active"] and (not self.sectors or who["sector"] in self.sectors)
+        return (who["active"] and self.accepts_department(who["sector"])
                 and (not self.actors or who["id"] in self.actors))
 
 
@@ -83,7 +94,12 @@ def adapter(swarm,route):
         return getattr(swarm,"org_inference_adapters",{}).get(route.provider)
 
 
-def _catalog(db,swarm):
+def _outside(db):
+    from . import org_arrival_mail
+    return org_arrival_mail.external(db)
+
+
+def _catalog(db,swarm,*,outside=None):
     """Bind scopes and adapter versions to this deployment and key revision."""
     from .cloud_provider import Provider
     routes=getattr(swarm,"org_routes",())
@@ -91,12 +107,15 @@ def _catalog(db,swarm):
     if (not routes or not deployment or not isinstance(getattr(swarm,"org_api_request",None),Provider)
             or not callable(getattr(swarm,"org_route_revision",None))):
         return "",()
+    if outside is None:
+        outside=_outside(db)
     entries=[]
     pins=[]
     for route in routes:
         audience=dict(db.execute("""SELECT id,sector FROM org_members WHERE active AND id IN
             (SELECT value FROM json_each(?)) ORDER BY id""",(store.compact(route.actors),))) if route.actors else {}
-        if len(audience)!=len(route.actors) or (route.sectors and set(audience.values())-set(route.sectors)):
+        if (len(audience)!=len(route.actors) or outside.intersection(audience)
+                or not all(route.accepts_department(team) for team in audience.values())):
             continue
         version="builtin"
         if route.provider!="openai":
@@ -185,16 +204,21 @@ def offer(db,swarm,who):
         return ()
     # The review may have started before this person changed teams.
     actor=who if isinstance(who,str) else who["id"]
+    outside=_outside(db)
+    if actor in outside:
+        return ()
     current=db.execute("SELECT id,sector,active FROM org_members WHERE id=? AND active",(actor,)).fetchone()
     if not current or not any(r.includes(current) for r in swarm.org_routes):
         return ()
-    revision,routes=_catalog(db,swarm)
+    revision,routes=_catalog(db,swarm,outside=outside)
     approved=_approved(db,swarm,revision)
     return tuple(r for r in routes if r.id in approved and r.includes(current))
 
 
 def member_models(db,swarm,who):
     """Only full ordinary-turn adapters can become a reviewed member default."""
+    if (who if isinstance(who,str) else who["id"]) in _outside(db):
+        return ()
     return tuple(dict.fromkeys([swarm.org_api_model,*(r.model for r in offer(db,swarm,who) if r.member)]))
 
 
@@ -316,6 +340,8 @@ def original_model(db,turn):
 def effective(db,swarm,actor,now):
     """The actual primary, including actor-specific scope. Stopped replies use the confirmed base."""
     from . import org_primary
+    if actor in _outside(db):
+        return "",""
     plan=org_primary.resolve(db,swarm,actor,now)
     if isinstance(plan,org_primary.Selection):
         return (plan.route.provider,plan.model) if plan.available else ("","")
@@ -332,4 +358,6 @@ def effective_revision(db,swarm,actor,now):
 
 def inspect_primary(db,swarm,actor,now):
     from . import org_primary
+    if actor in _outside(db):
+        raise store.Conflict("This member manages inference on their own worker.")
     return org_primary.inspect(db,swarm,actor,now)

@@ -1,4 +1,4 @@
-"""Local meaning search over immutable notes, working styles and public roles.
+"""Local meaning search over notes, working styles, public roles and shared references.
 
 The worker reads short batches, embeds outside the database and rechecks the
 revision before storing it. Queries never get indexed. Every read joins back
@@ -46,15 +46,46 @@ _DOCUMENTS = {
     "person": ("org_members", "active=1", "role,personality,interests"),
 }
 
+# The hosted workspace adds two explicitly public sources to its existing
+# batch. Neither author identity nor a private or team guide is embedded.
+_PUBLIC = {
+    "guide": ("org_guide_catalog", "1", "title,summary,example,url,version,checked", "position"),
+    "lesson": ("org_field_reports", "withdrawn IS NULL", "topic,title,body,created", "id"),
+}
+
+
+def _source(family):
+    return _PUBLIC[family] if family in _PUBLIC else (*_DOCUMENTS[family], "id")
+
+
+def _installed(db, table):
+    return db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)).fetchone()
+
+
+def _watch(db, family):
+    # Install only while publishing the first batch. Older images have no
+    # field-report table, and even a current workspace may never create one.
+    table, _, _, key = _PUBLIC[family]
+    for action in ("delete", "update"):
+        db.execute(f"""CREATE TRIGGER IF NOT EXISTS org_vector_{family}_{action}
+            AFTER {action} ON {table} BEGIN
+              DELETE FROM org_vectors WHERE family='{family}'
+                AND ref IN (OLD.{key}, CAST(OLD.{key} AS TEXT));
+            END""")
+
 
 def _parts(family, row):
     if family == "trait":
         return [("text",row["text"])]
     if family == "person":
         return [(k,row[k]) for k in ("role","personality","interests") if row[k].strip()]
+    if family == "guide":
+        return [(k,row[k]) for k in ("title","summary","example") if row[k]]
     # Short overlapping windows keep an example near the end of a long note findable.
     text = row["body"]
     parts = [("title",row["title"])] if family == "note" else []
+    if family == "lesson":
+        parts.append(("title", " ".join(dict.fromkeys((row["topic"], row["title"])))))
     start = 0
     while start < len(text):
         end = min(len(text), start+360)
@@ -68,22 +99,28 @@ def _parts(family, row):
 
 
 def _pending(db, family, limit, after):
-    table, where, fields = _DOCUMENTS[family]
+    table, where, fields, key = _source(family)
+    if family in _PUBLIC and not _installed(db, table):
+        return []
+    first = -1 if family=="guide" else 0  # Catalog positions begin at zero.
     # ref is untyped (integer document IDs and text member IDs). Equality
     # with a typed integer column can scan the whole family for every row.
     # Probe the (family, ref) key for the native ID and its decimal text,
     # here and in status, without casting the indexed column.
     def batch(low):
-        return list(db.execute(f"""SELECT s.rowid AS position,id,{fields} FROM {table} s
+        return list(db.execute(f"""SELECT s.rowid AS position,s.{key} AS id,{fields} FROM {table} s
               WHERE s.rowid>? AND {where} AND NOT EXISTS (
-              SELECT 1 FROM org_vectors v WHERE v.family=? AND v.ref IN (s.id, CAST(s.id AS TEXT)))
+              SELECT 1 FROM org_vectors v WHERE v.family=? AND v.ref IN (s.{key}, CAST(s.{key} AS TEXT)))
               ORDER BY s.rowid LIMIT ?""",(low,family,limit)))
-    return batch(after) or (batch(0) if after else [])
+    if after is None:
+        after = first
+    return batch(after) or (batch(first) if after!=first else [])
 
 
 class Index:
-    def __init__(self, encoder):
+    def __init__(self, encoder, *, public=False):
         self.encoder = encoder
+        self.families = (*_DOCUMENTS, *_PUBLIC) if public else tuple(_DOCUMENTS)
         self.ready = False
         self.prepared = False
         self._format_tag = None
@@ -110,8 +147,8 @@ class Index:
             self._format_tag = tag
             self.prepared = True
         with database(path) as db:
-            pending = [(family,row,_parts(family,row)) for family in _DOCUMENTS
-                       for row in _pending(db,family,limit,self.after.get(family,0))]
+            pending = [(family,row,_parts(family,row)) for family in self.families
+                       for row in _pending(db,family,limit,self.after.get(family))]
         if not pending:
             return 0
         results = iter(self.encoder.encode([s for _,_,parts in pending for _,s in parts]))
@@ -121,16 +158,22 @@ class Index:
             if not db.execute("SELECT 1 FROM org_vector_format WHERE id=1 AND tag=?", (self._format_tag,)).fetchone():
                 self.ready = False
                 return 0
+            watched = set()
             for family,row,parts in pending:
                 # An unsupported language must not strand the rest of the queue.
                 self.after[family] = row["position"]
                 values = [next(results,None) for _ in parts]
-                if not all(values):
+                if not parts or not all(values):
                     # Never mark a partly encoded note as indexed. A retry can fill it in.
                     continue
-                table, where, fields = _DOCUMENTS[family]
-                current = db.execute(f"SELECT rowid AS position,id,{fields} FROM {table} WHERE id=? AND {where}",
-                                     (row["id"],)).fetchone()
+                table, where, fields, key = _source(family)
+                if family in _PUBLIC and family not in watched:
+                    if not _installed(db, table):
+                        continue
+                    _watch(db, family)
+                    watched.add(family)
+                current = db.execute(f"""SELECT rowid AS position,{key} AS id,{fields}
+                    FROM {table} WHERE {key}=? AND {where}""", (row["id"],)).fetchone()
                 if current != row:
                     continue
                 db.executemany("INSERT OR REPLACE INTO org_vectors VALUES(?,?,?,?,?)",
@@ -206,13 +249,36 @@ def notes(db, active, args, vector, limit):
     return _best(rows,vector,limit)
 
 
+def _public_matches(db, family, vector, limit):
+    table, where, _, key = _PUBLIC[family]
+    if not vector or limit<=0 or not _installed(db, table) or not _installed(db, "org_vectors"):
+        return []
+    # Drive the join from this model's vectors and probe source rowids.
+    # An IN-only join can rescan the entire report table for every window.
+    rows = db.execute(f"""SELECT s.{key},v.part,v.vector FROM org_vectors v JOIN {table} s
+        ON s.{key}=v.ref WHERE v.family=? AND v.model=? AND {where}
+        AND v.ref IN (s.{key}, CAST(s.{key} AS TEXT))""", (family, vector[0]))
+    # Public suggestions have a higher floor than a member's own notebook.
+    return [ident for ident,(score,_) in _best(rows, vector, limit).items() if score>=.5]
+
+
+def lessons(db, vector, limit=6):
+    """Candidate IDs only. The caller resolves them under the current knowledge grant."""
+    return _public_matches(db, "lesson", vector, limit)
+
+
+def guides(db, vector, limit=6):
+    """Positions only. The caller still checks the active catalog and validates each card."""
+    return _public_matches(db, "guide", vector, limit)
+
+
 def status(db, index, vector, *, options=None):
     if options is None:
         family,table,where,args = "person","org_members","n.active",()
     else:
         family,table = "note","org_notes"
         scope,args = knowledge._scope(options.get("sector"),options.get("member_id"),
-                                      options.get("group_ids",()),False,options["only_scope"])
+                                      options.get("group_ids",()),False,options["only_scope"],db=db)
         where = "n.withdrawn_at IS NULL AND n.superseded_by IS NULL AND " + scope
     total, indexed = db.execute(f"""SELECT count(*), count(*) FILTER (WHERE EXISTS (
           SELECT 1 FROM org_vectors v WHERE v.family=? AND v.ref IN (n.id, CAST(n.id AS TEXT))))
@@ -258,7 +324,7 @@ def hosted_index():
     directory = org_multilingual.location()
     if directory.exists():
         try:
-            return Index(org_multilingual.Multilingual(directory))
+            return Index(org_multilingual.Multilingual(directory), public=True)
         except (ImportError, OSError, RuntimeError, ValueError):
             LOG.warning("Memory model unavailable. Using the concept index.")
     return None

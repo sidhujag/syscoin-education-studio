@@ -10,7 +10,7 @@ import os
 import re
 import time
 
-from . import org_capacity, org_runtime, org_sessions, org_store as store
+from . import cloud_sponsor, org_capacity, org_runtime, org_sessions, org_store as store
 
 SESSION = "session"
 RESPONSE = "response"
@@ -42,10 +42,12 @@ def _secrets():
 
 
 def _slot(routes, sector):
-    if sector!="studio" and sector not in routes:
+    sector=cloud_sponsor.funding_sector(sector)
+    if not sector or (sector!="studio" and sector not in routes):
         return
-    slot=sector if routes.get(sector,{}).get("configured") else "openai"
-    return slot if routes[slot]["configured"] else None
+    if sector!="studio" and routes[sector].get("configured"):
+        return sector
+    return "openai" if routes.get("openai",{}).get("configured") else None
 
 
 def route(vault, sector):

@@ -1,16 +1,15 @@
 """Member-owned spoken history. One chronological window across voice and text.
 
-A transcript is an observation, never an owner command, verified work or a chat
-message. Only finalized text enters the member's personal search index.
+A transcript alone is an observation. A private worker follow-up explicitly
+links a chat request to the owner's original, finalized words.
 """
 from hashlib import sha256
 import json
-import re
 import time
 
 from . import org_chat, org_lineage, org_readers, org_store as store
+from .client_live import KEY
 
-KEY = re.compile(r"[A-Za-z0-9_-]{1,180}")
 # A private reply takes a snapshot of participant speech and the member's
 # own voice. New words from the owner on a private call can still correct it.
 REPLY_WINDOW = "(? IS NULL OR n.id<=? OR (c.channel='Studio call' AND s.speaker='user'))"
@@ -101,7 +100,7 @@ def usage(db, call, now, payload):
             (call["id"],r["id"],*data))
 
 
-def _with_quotes(db, actor, now, items, *, replaced_events=()):
+def _with_quotes(db, actor, now, items, *, replaced_events=(), live_results=()):
     """Resolve explicit private replies in their actual thread, as in the chat UI."""
     who=store.member(db,actor)
     quoted=org_chat._quotes(db,now,"dm:"+actor,{i["reply_to"] for i in items
@@ -111,7 +110,9 @@ def _with_quotes(db, actor, now, items, *, replaced_events=()):
         ids=list(quoted)+[item["id"] for item in items]
         allowed={r[0] for r in db.execute(f"""SELECT e.id FROM org_events e
             WHERE e.id IN (SELECT value FROM json_each(?)) {exclude}""",(store.compact(ids),))}
-        items=[item for item in items if item["id"] in allowed]
+        # Only this private call may hear the original worker's verified
+        # resource or reminder-backed answer. No isolated quotes are forwarded.
+        items=[item for item in items if item["id"] in allowed or item["id"] in live_results]
         quoted={key:value for key,value in quoted.items() if key in allowed}
     for item in items:
         text=item["body"]
@@ -172,7 +173,9 @@ def incoming(db, call, now, acknowledged=None):
     sent={r[0] for r in db.execute("""SELECT json_extract(result,'$.message_id')
         FROM org_voice_tools WHERE call=? AND json_extract(result,'$.sent')=1""",(call["id"],))}
     updates=[]
-    for item,text in _with_quotes(db,call["actor"],now,items):
+    from . import org_voice_followup
+    live=org_voice_followup.live_results(db,call,who,now,items)
+    for item,text in _with_quotes(db,call["actor"],now,items,live_results=live):
         if item["id"] in sent:
             continue
         if item["id"] in held or not item["body"].strip() or not org_readers.visible(who,item["title"],item["body"]):
@@ -414,7 +417,7 @@ def attach(db, who, now, context, trace, *, include_history=True):
             trace.append(("note",item["note"],"gist",item["text"],"Recently discussed aloud."))
 
 
-def write(db, call, who, payload, now, *, accepted=None):
+def write(db, call, who, payload, now, *, accepted=None, cursors=None):
     """Ingest a batch of completed transcript fragments exactly once, even out of order."""
     if not isinstance(payload,list) or len(payload)>24:
         raise ValueError("Invalid spoken history.")
@@ -443,10 +446,11 @@ def write(db, call, who, payload, now, *, accepted=None):
         key=store.remember(db,min(now,call["start"]+start//1000),who["id"],"personal",who,
                            "note",f"{speaker[:70]} · {call['channel']}",text,
                            f"{call['channel']} · {call['id']} · {role} · {event}")
-        # Use the last DM already seen by this call as the tie-break for
-        # same-second text, independent of when transcription finishes.
+        # A relayed Meet line may have waited behind a later acknowledgement,
+        # or reached storage before an earlier acknowledgement's write.
+        after=(cursors or {}).get(position,call["dm_cursor"])
         db.execute("INSERT INTO org_spoken VALUES(?,?,?,?,?,?,?,?)",
-                   (call["id"],event,role,start,end,key,digest,call["dm_cursor"]))
+                   (call["id"],event,role,start,end,key,digest,after))
         if role=="user" and call["channel"]=="Studio call":
             from . import org_continuity
             org_continuity.observe(db,who["id"],"note",key,now)

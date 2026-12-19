@@ -1,0 +1,79 @@
+"""Pin automatic deliveries without keeping a parallel transcript."""
+from . import agent_arrival as wire, agent_local, agent_store
+
+
+def _has(db, table):
+    return db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)).fetchone()
+
+
+def stage(db, reference, payload):
+    """The model result stays recoverable until an exact signed acknowledgement."""
+    db.execute("""CREATE TABLE IF NOT EXISTS arrival_outgoing(
+        reference TEXT, event INTEGER, source TEXT NOT NULL, checksum TEXT NOT NULL,
+        reply INTEGER, retry INTEGER DEFAULT 0, misses INTEGER DEFAULT 0,
+        PRIMARY KEY(reference,event))""")
+    db.execute("""CREATE INDEX IF NOT EXISTS arrival_outgoing_pending
+        ON arrival_outgoing(reference,retry) WHERE reply IS NULL""")
+    key = (reference, payload["event"], payload["source"], agent_store.digest(payload))
+    db.execute("""INSERT OR IGNORE INTO arrival_outgoing(reference,event,source,checksum)
+        VALUES(?,?,?,?)""", key)
+    if not db.execute("""SELECT 1 FROM arrival_outgoing JOIN arrival_incoming USING(reference,event,source)
+            WHERE reference=? AND event=? AND source=? AND checksum=? AND reply IS NULL
+            AND started=source""", key).fetchone():
+        raise ValueError("Check the original Studio delivery.")
+
+
+def confirm(db, reference, action, data, result):
+    """Called only after verifying the signature, request, placement and serial."""
+    if not isinstance(result, dict) or type(result.get("event")) is not int:
+        return
+    if action == "deliver" and result.get("state") == "delivered":
+        event, checksum = data.get("event"), agent_store.digest(data)
+    elif action == "poll" and set(result) == {"event"} and "checksum" in data:
+        event, checksum = data.get("receipt", data.get("delivered")), data["checksum"]
+    else:
+        return
+    reply = result["event"]
+    if type(event) is not int or not 0 < event < reply < 2**63 or not _has(db, "arrival_outgoing"):
+        return
+    row = db.execute("""UPDATE arrival_outgoing SET reply=?
+        WHERE reference=? AND event=? AND checksum=? AND reply IS NULL RETURNING source""",
+        (reply,reference,event,checksum)).fetchone()
+    if not row:
+        return
+    from . import agent_mail_log, agent_mail_archive
+    args = db, reference, event, reply, row[0], checksum
+    if not agent_mail_archive.compact(*args):
+        agent_mail_log.compact(*args)
+
+
+def pending(db, now):
+    if not _has(db, "arrival_outgoing"):
+        return
+    # An unresolved private lesson already requests an exact signed receipt.
+    # Its successful response also confirms delivery in the same transaction.
+    skip = ("""AND NOT EXISTS (SELECT 1 FROM agent_pending_insights i
+            WHERE i.event=o.event AND i.checksum=o.checksum)"""
+            if _has(db,"agent_pending_insights") else "")
+    return db.execute(f"""SELECT o.reference,o.event,o.checksum,o.misses,o.retry,l.workspace
+        FROM arrival_outgoing o JOIN arrival_link l USING(reference)
+        WHERE l.state='placed' AND o.reply IS NULL AND o.retry<=? {skip}
+        ORDER BY o.retry,o.event LIMIT 1""", (now,)).fetchone()
+
+
+def reconcile(agent, transport, row):
+    """Lost reply only. A missing, old or inaccessible item never proves delivery."""
+    from . import agent_arrival_mail as mail
+    try:
+        result = wire.call(agent, "poll", dict(delivered=row["event"],checksum=row["checksum"]),
+                           mail._bound(transport, row))["result"]
+    except (ValueError, OSError):
+        result = None
+    if isinstance(result, dict) and type(result.get("event")) is int and result["event"] > row["event"]:
+        return
+    misses = min(8, row["misses"] + 1)
+    with agent.store(write=True) as db:
+        db.execute("""UPDATE arrival_outgoing SET misses=?,retry=?
+            WHERE reference=? AND event=? AND checksum=? AND reply IS NULL AND retry=?""",
+            (misses,agent_local.now()+min(3600,15*2**misses),row["reference"],row["event"],
+             row["checksum"],row["retry"]))

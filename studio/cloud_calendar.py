@@ -5,7 +5,7 @@ from hashlib import sha256
 import re
 from urllib.parse import quote
 
-from . import org_store
+from . import cloud_calendar_tags as tags, org_store
 
 
 @dataclass(frozen=True)
@@ -46,14 +46,19 @@ def _time(value):
 
 def invitations(events, owner, accounts, now, *, replies=None):
     """Admit confirmed occurrences only. Two simultaneous invitations require a choice."""
+    if not accounts:
+        return {}
+    resolve=getattr(accounts,"match",str.casefold)
+    # Tags may only match authenticated owner titles, never a guest field.
+    expected={address.casefold() for address in accounts.values() if not address.startswith("tag:")}
     found={}
-    eligible=[]
+    eligible,pending=[],[]
     seen,duplicate=set(),set()
     for event in events:
         if not isinstance(event,dict):
             continue
         ident=event.get("id")
-        if replies is not None and isinstance(ident,str):
+        if isinstance(ident,str):
             if ident in seen:
                 duplicate.add(ident)
             seen.add(ident)
@@ -73,21 +78,33 @@ def invitations(events, owner, accounts, now, *, replies=None):
         if (not isinstance(ident,str) or not ident or end<=max(start,now)
                 or (start>now and (replies is None or start>=now+org_store.DAY))):
             continue
-        attendees=event.get("attendees")
+        attendees=event.get("attendees",[])
         if not isinstance(attendees,(list,tuple)):
             continue
+        guests={}
+        for attendee in attendees:
+            if isinstance(attendee,dict) and isinstance(attendee.get("email"),str):
+                address=resolve(attendee["email"])
+                if address in expected:
+                    guests.setdefault(address,[]).append(attendee)
         room=sha256((owner.casefold()+"\n"+ident).encode()).hexdigest()
+        aliases=tags.recipients(event,owner,accounts) if start<=now else ()
         for actor,email in accounts.items():
-            matches=[a for a in attendees if isinstance(a,dict) and isinstance(a.get("email"),str)
-                     and a["email"].casefold()==email.casefold()]
-            if len(matches)==1 and matches[0].get("responseStatus") in ("accepted","needsAction","tentative"):
+            matches=guests.get(email.casefold(),())
+            if email in aliases or len(matches)==1 and matches[0].get("responseStatus") in ("accepted","needsAction","tentative"):
                 label=organizer.get("displayName")
                 invite=Invitation(actor,room,link,start,end,email.casefold(),
                                   organizer=label if isinstance(label,str) else "")
                 if start<=now:
-                    found.setdefault(actor,set()).add(invite)
-                if replies is not None and matches[0]["email"].isascii():
+                    pending.append((ident,invite))
+                # A signed guest proof is a Calendar identity, never a mailbox.
+                if replies is not None and "@" in email and matches[0]["email"].isascii():
                     eligible.append((invite,event))
+    # A later row may cancel or replace this very occurrence. Resolve a
+    # complete snapshot before admitting either verified guests or tagged ones.
+    for ident,invite in pending:
+        if ident not in duplicate:
+            found.setdefault(invite.actor,set()).add(invite)
     current={a:next(iter(rows)) for a,rows in found.items() if len(rows)==1}
     if replies is not None:
         from . import org_invited
@@ -98,8 +115,7 @@ def invitations(events, owner, accounts, now, *, replies=None):
     return current
 
 
-def contacts(db):
-    """Use current verified addresses, including new hires, at every poll."""
+def _owners(db):
     owners={}
     for actor,email in db.execute("""SELECT a.member_id,a.handle FROM org_accounts a
             JOIN org_members m ON a.member_id=m.id
@@ -108,18 +124,30 @@ def contacts(db):
             continue
         key=email.casefold()
         owners[key]=None if key in owners else actor
-    return {actor:email for email,actor in owners.items() if actor}
+    return owners
 
 
-def verify(db, actor, address):
-    if not address or contacts(db).get(actor)!=address:
+def contacts(db, *, config=None):
+    """Only a Calendar read may add opaque inbox proofs to verified mailboxes."""
+    owners=_owners(db)
+    accounts={actor:email for email,actor in owners.items() if actor}
+    if config is not None:
+        from . import cloud_calendar_guests
+        accounts=cloud_calendar_guests.include(db,config,accounts,owners=owners)
+        return tags.include(db,config,accounts)
+    return accounts
+
+
+def verify(db, actor, address, *, config=None):
+    if not address or contacts(db,config=config).get(actor)!=address:
         raise org_store.Conflict("The invited address is no longer verified for this member.")
 
 
 class Calendar:
     _hosted=False
 
-    def __init__(self,owner,workspace,keyfile=None,*,reader=None):
+    def __init__(self,owner,workspace,keyfile=None,*,reader=None,config=None):
+        self.config=config
         if reader is not None:
             # Do not share the invitation worker's mutable HTTP session. Use
             # the same rotating identity and read-only scope for this watch.
@@ -139,9 +167,13 @@ class Calendar:
         def stamp(t):
             return datetime.fromtimestamp(t,timezone.utc).isoformat()
         url="https://www.googleapis.com/calendar/v3/calendars/"+quote(self.owner,safe="")+"/events"
-        detail="summary,recurringEventId,originalStartTime/dateTime," if replies is not None else ""
+        aliases=tags.enabled(getattr(self,"config",None))
+        detail="summary,recurringEventId,originalStartTime/dateTime," if replies is not None or aliases else ""
+        organizer="email,displayName,self" if aliases else "email,displayName"
+        if aliases:
+            detail+=tags.FIELDS
         params=dict(singleEvents="true",timeMin=stamp(now-1800),timeMax=stamp(now+1),
-                    maxResults=100,fields=f"nextPageToken,items({detail}id,status,organizer(email,displayName),start/dateTime,"
+                    maxResults=100,fields=f"nextPageToken,items({detail}id,status,organizer({organizer}),start/dateTime,"
                     "end/dateTime,hangoutLink,attendeesOmitted,attendees(email,responseStatus))")
         if self._hosted:
             params["fields"]="kind,accessRole,"+params["fields"]
@@ -165,7 +197,7 @@ class Calendar:
             if page.get("nextPageToken"):
                 replies=None
         with org_store.database(self.workspace) as db:
-            accounts=contacts(db)
+            accounts=contacts(db,config=getattr(self,"config",None))
         return invitations(items,self.owner,accounts,now,replies=replies)
 
 

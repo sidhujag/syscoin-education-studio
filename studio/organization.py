@@ -14,6 +14,10 @@ from .org_store import (Conflict, clean, compact, database, event, integer,
                         interrupt, member, settings)
 
 
+class CitationChanged(Conflict):
+    message = "A knowledge reference changed. Review it, then remove it or cite it again."
+
+
 def _id(value):
     if type(value) is not str or not re.fullmatch(r"[a-z0-9_-]{1,100}",value):
         raise ValueError("Choose a member.")
@@ -78,7 +82,8 @@ def _configure(db, ctl, action, data, provider, now, *, hosted_model=None):
     return {"enabled":start}
 
 
-def _modify(db, ctl, data, provider, now, *, hosted_model=None, cloud_engineering=False):
+def _modify(db, ctl, data, provider, now, *, hosted_model=None, cloud_engineering=False,
+            validate_previews=None, directory_text=None):
     action = data.get("action")
     from . import org_founder
     if action != "stop" and org_founder.independent(db):
@@ -102,7 +107,15 @@ def _modify(db, ctl, data, provider, now, *, hosted_model=None, cloud_engineerin
     if action in ("create_group","add_group","remove_group"):
         return org_chat.change(db,now,data)
     if action=="group_message":
-        return org_chat.post(db,now,data)
+        if "share_previews" not in data:
+            return org_chat.post(db,now,data,directory_text=directory_text)
+        if data["share_previews"] is not True or "analyze" in data or not validate_previews:
+            raise ValueError("Only image previews and silent video stills can be shared in channels.")
+        from . import org_channel_media
+        validate_previews(data.get("media"))
+        post = org_chat.post(db,now,data,directory_text=directory_text)
+        org_channel_media.share(db,post["event_id"])
+        return post
     from . import org_coding
     if action=="close_improvement":
         from . import org_improve
@@ -124,17 +137,33 @@ def _modify(db, ctl, data, provider, now, *, hosted_model=None, cloud_engineerin
         if type(direct) is not bool:
             raise ValueError("Choose a delivery mode.")
         from . import org_arrival_mail, org_delivery
-        if recipient in org_arrival_mail.external(db):
-            if direct or any(k in data for k in ("analyze","media","meet_reference")):
-                raise Conflict("Send plain text. This member’s own worker can reply while shared work is open.")
+        independent = recipient in org_arrival_mail.external(db)
+        if independent:
+            if direct:
+                raise Conflict("Send a normal message. This member’s own worker checks it when shared work is open.")
+            if "analyze" in data:
+                raise Conflict("This member’s worker can see supported previews only. Remove the original file request.")
+            if "media" in data:
+                from . import org_arrival_media
+                if ("meet_reference" in data or not validate_previews
+                        or not org_arrival_media.available(db,recipient)):
+                    raise Conflict("Check preview support or send a private text message.")
+                validate_previews(data["media"])
+            if "meet_reference" in data:
+                from . import org_meet_chat, org_voice_access
+                call=org_meet_chat._visit(db,recipient,now,data["meet_reference"])
+                if not call or not org_voice_access.current(db,call,call["deployment"]):
+                    raise Conflict("Check this member's current Meet visit or send plain text.")
             org_arrival_mail._text(body,1200)
             if org_delivery._references(dict(sender="owner",body=body)):
-                raise Conflict("This worker receives text only. Describe the item without a Studio reference.")
+                raise Conflict("Describe the item without a Studio reference.")
         if direct and (not hosted_model or ctl["enabled"]):
             raise Conflict("Check the team status before sending.")
         title = "Owner direction"
         ident = event(db,now,"owner",action,title,body,peer=recipient,notify=not direct,
                       reply_to=org_chat.reply_target(db,now,"dm:"+recipient,data))
+        if independent and "media" in data:
+            org_arrival_media.mark(db,ident)
         if "meet_reference" in data and not ("media" in data or "analyze" in data):
             from . import org_meet_chat
             org_meet_chat.queue(db,now,recipient,ident,data["meet_reference"])
@@ -150,7 +179,7 @@ def _modify(db, ctl, data, provider, now, *, hosted_model=None, cloud_engineerin
     raise ValueError("Unknown owner action.")
 
 
-def act(swarm, data, *, now=None):
+def act(swarm, data, *, now=None, validate_previews=None):
     now = int(time.time() if now is None else now)
     request = data.get("request_id")
     if not isinstance(request,str) or not re.fullmatch(r"[a-zA-Z0-9_.:-]{1,128}",request):
@@ -162,6 +191,15 @@ def act(swarm, data, *, now=None):
             if existing["digest"]!=digest:
                 raise Conflict("Use a new request ID for a different action.")
             return json.loads(existing["response"])
+        directory_text = None
+        if "citations" in data:
+            from . import org_library_view
+            if data.get("action") not in ("message","group_message","steer"):
+                raise ValueError("Citations belong to messages.")
+            try:
+                directory_text = org_library_view.check_citations(db, now, data.get("body"), data["citations"])
+            except Conflict:
+                raise CitationChanged(CitationChanged.message) from None
         ctl = settings(db)
         if type(data.get("version")) is not int or (
                 ctl["version"] != data["version"] and data.get("action") not in ("cancel_coding",)):
@@ -189,7 +227,8 @@ def act(swarm, data, *, now=None):
                                       actor=_id(data.get("member_id")))
         else:
             result = _modify(db,ctl,data,swarm.model_provider,now,hosted_model=hosted_model,
-                             cloud_engineering=cloud_engineering)
+                             cloud_engineering=cloud_engineering, validate_previews=validate_previews,
+                             directory_text=directory_text)
             if hosted_model and data.get("action")=="start":
                 from . import org_routes
                 org_routes.approve(db,swarm,data.get("inference_routes"))

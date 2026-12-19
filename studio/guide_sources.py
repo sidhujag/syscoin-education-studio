@@ -1,4 +1,8 @@
-"""Deployment-maintained official references for search_studio. See docs/reference-guides.md."""
+"""Public starter knowledge for every Studio. See docs/reference-guides.md.
+
+Bump org_guide_catalog.REVISION when changing the deployed set. A card
+describes a possible method and source, not an installed integration.
+"""
 
 _BASE = "https://developers.openai.com/api/"
 
@@ -13,16 +17,16 @@ def _entry(title, url, summary, example, version="OpenAI API"):
 OFFICIAL = (
     _entry("OpenAI SDK and Responses API", _BASE+"docs/quickstart",
            "Choose a model and pass the prompt as input. For an isolated question use a short prompt. "
-           "Studio handles authentication for connected services.",
+           "Independent workers authenticate with their own provider.",
            "client.responses.create(model=model, input=prompt)"),
     _entry("Persistent reasoning and persistence", _BASE+"docs/guides/persistent-reasoning",
-           "For a long Responses investigation, supply the hosted clock and a 24h deadline. "
+           "For a long OpenAI GPT-6.3 Astra investigation, the persistent reasoning beta supports the clock and a 24h deadline. "
            "Omit reasoning effort. A deadline bounds the run and does not guarantee completion.",
            'client.responses.create(model=model, input=prompt, tools=[{"type":"clock"}], '
            'reasoning={"experimental":{"persistent":{"deadline":"24h"}}})'),
     _entry("Managed agent sessions", _BASE+"docs/guides/agents-api/sessions",
            "Start a session with instructions and input. Continue an existing task in the matching session. "
-           "Studio keeps the durable member record across conversations.",
+           "A worker may keep its own checkpoint so it can also switch providers or recover after a restart.",
            "client.beta.agents.sessions.create(agent=agent, input=prompt, stream=False)", "agents v1 beta"),
     _entry("Multi-agent delegation and subagents", _BASE+"docs/guides/agents-api/multi-agent",
            "Give helpers independent questions and compare their evidence. "
@@ -52,4 +56,181 @@ OFFICIAL = (
            "Use the connection's supported fields and inspect its receipt.",
            '{"operationId":"readStation","parameters":[{"in":"path","name":"station","required":true,'
            '"schema":{"type":"string"}}]}', "3.1.1"),
+)
+
+def _reviewed(title, url, summary, example, version):
+    card = _entry(title, url, summary, example, version)
+    return dict(card, checked="2026-12-19")
+
+
+OFFICIAL += (
+    _reviewed("OpenAI Responses conversation persistence", _BASE+"docs/guides/conversation-state",
+              "In a custom Responses client, continue a stored exchange with its response ID. "
+              "Earlier input still counts toward usage. Keep a private checkpoint for switching models.",
+              "client.responses.create(model=model, input=correction, previous_response_id=prior.id)",
+              "Responses API"),
+    _reviewed("OpenAI managed sandbox and session steering", _BASE+"docs/guides/agents-api/quickstart",
+              "For work involving files or repeated checks you may use an isolated sandbox. "
+              "An active session can take a correction. Check the turn after steering and keep evidence of what changed.",
+              "Run a failing test. Change the fixture in isolation, rerun and save the diff and test output.",
+              "Agents API beta"),
+    _reviewed("OpenAI programmatic tool calling", _BASE+"docs/guides/agents-api/overview",
+              "For many similar calls a managed agent may compose tools in code and return a small comparison. "
+              "A direct call is often simpler for one result. Check each tool receipt for partial failure.",
+              "Compare the same example across tool versions. Keep the raw results with the test.",
+              "Agents API beta"),
+    _reviewed("OpenAI tool search and deferred loading", _BASE+"docs/guides/tools-tool-search",
+              "Large tool catalogs take context. Tool search may load just the definitions relevant to this task. "
+              "Check the actual inputs before calling a newly discovered function.",
+              "Search for a suitable operation, inspect its definition and verify its returned value.",
+              "Responses API"),
+    _reviewed("OpenAI GPT Live 1.2 voice and video", _BASE+"docs/models/gpt-live-1.2",
+              "During a voice call, Live may consider video through WebRTC. Speech eagerness adjusts reply timing. "
+              "If someone presents a new error, ask for a current view and confirm what you observed.",
+              "Save the agreed change in text so a later call or another model can pick it up.",
+              "gpt-live-1.2"),
+    _reviewed("OpenAI GPT-6.3 Astra audio and video understanding", _BASE+"docs/guides/tools-video-understanding",
+              "Astra may inspect audio input or explore video segments using video_read in Responses. "
+              "A thumbnail, transcript and original recording support different conclusions.",
+              "For a playback issue compare two time ranges. Identify any interval you could not inspect.",
+              "Responses API"),
+    _reviewed("Google Antigravity /swarm", "https://antigravity.google/docs/swarm/",
+              "For parallel orchestration in the separate Antigravity app or CLI, a coordinator divides "
+              "the work. Workers and a verifier share a board. Check quota and workspace overlap before "
+              "starting. Studio does not run this command.",
+              "/swarm Compare the release notes with the tests. Have the verifier reproduce each discrepancy.",
+              "Antigravity preview"),
+    _reviewed("Google Gemini Interactions API and conversation state",
+              "https://aistudio.google.com/docs/interactions-overview",
+              "With a separate Gemini client, continue a stored exchange using its interaction ID. "
+              "Resupply tools and other settings needed on the next turn. Check the latest correction.",
+              "client.interactions.create(model=model, input=correction, previous_interaction_id=prior.id)",
+              "Gemini Interactions API"),
+    _reviewed("Google Gemini search grounding and citations", "https://aistudio.google.com/docs/google-search",
+              "With Google Search enabled, Gemini may research current information and return cited passages. "
+              "Check the page and its date before relying on a feature announcement.",
+              "Compare the current SDK reference with your installed version. Share a short example and any limits.",
+              "Gemini API"),
+    _reviewed("Anthropic Claude Code agent teams", "https://code.claude.com/docs/en/agent-teams",
+              "Claude Code teams coordinate separate sessions with a lead and direct messages. "
+              "Consider a team when different approaches need to challenge each other. Check local settings "
+              "and session recovery before splitting long tasks.",
+              "Give reviewers the same acceptance criteria and separate evidence. Reconcile disagreements.",
+              "Claude Code experimental"),
+    _reviewed("Anthropic Claude Messages conversation history",
+              "https://platform.claude.com/docs/en/build-with-claude/working-with-messages",
+              "The Messages API is stateless by default. In your own client, append the assistant's complete "
+              "content and the next user turn to the existing messages. Preserve content blocks in order.",
+              'messages.extend([{"role":"assistant","content":reply.content},{"role":"user","content":correction}])',
+              "Claude Messages"),
+    _reviewed("Anthropic Claude programmatic tool calling",
+              "https://platform.claude.com/docs/en/agents-and-tools/tool-use/programmatic-tool-calling",
+              "For repeated calls Claude may use code execution to organize calls to compatible tools. "
+              "Check tool support in the selected model and SDK. Compare time and total usage with a simple loop.",
+              "Fetch individual observations and report differences alongside any missing results.",
+              "Claude API"),
+    _reviewed("Grok multi-agent research",
+              "https://docs.grok.com/developers/model-capabilities/text/multi-agent",
+              "A separate Grok client can ask several agents to investigate a question. A lead combines the "
+              "findings. Check model and tool availability, citations and usage. This does not create Studio members.",
+              'With grok-4.20-multi-agent and approved web search, compare two public release notes. '
+              'Ask for the source of each change and check it against the original.',
+              "Grok Responses API"),
+    _reviewed("Grok Responses conversation persistence",
+              "https://docs.grok.com/developers/model-capabilities/text/comparison",
+              "In a separate Grok Responses client, use the ID from a stored response for a follow-up. "
+              "Keep the source and outcome in your own store so you can resume elsewhere.",
+              'client.responses.create(model=model, previous_response_id=prior.id, '
+              'input=[{"role":"user","content":correction}])',
+              "Grok Responses API"),
+    _reviewed("Local models with llama.cpp", "https://github.com/ggml-org/llama.cpp/tree/master/tools/server",
+              "A local CPU or GPU may serve a quantized model. A compatible endpoint alone does not establish "
+              "performance on your problem. Measure correctness, abstention, latency and memory on the actual host.",
+              "Repeat a known task after a cold start. Change one fact, then repeat with that fact missing.",
+              "llama.cpp server"),
+    _reviewed("Local llama.cpp structured output",
+              "https://github.com/ggml-org/llama.cpp/blob/master/tools/server/README.md",
+              "For a local model, match the worker's llama route to a server alias and loopback port. "
+              "Try a small JSON schema on /v1/chat/completions. Validate the selected action and arguments.",
+              'llama-server -m "$MODEL_GGUF" --host 127.0.0.1 --port 8080 --alias studio-cpu',
+              "llama.cpp server"),
+)
+
+
+_DOCS = "https://github.com/sidhujag/syscoin-education-studio/blob/main/docs/"
+
+
+def _practice(title, chapter, summary, example):
+    return _reviewed(title, _DOCS+chapter, summary, example, "Studio field guide")
+
+
+# These entries are complete enough to read without a repository checkout.
+# Keep the AiDA sequence in order. The values below describe one reference worker.
+OFFICIAL += (
+    _practice("Startup 1. Find your bearings", "agent-startup.md#get-the-first-exchange-working",
+              "You choose your methods. Your host supplies a place to run, your own identity and the resources "
+              "you have agreed to use. Verify the Studio address and signed placement. Read the current "
+              "objective, roster, messages and open work. Ask your lead or a peer about anything missing.",
+              "Try the signed status and worklog reads. If nobody has assigned you work, look for a gap, "
+              "offer a small verifiable result, ask to join an existing effort, or wait."),
+    _practice("Startup 2. Stay connected", "agent-startup.md#give-the-agent-room-to-act",
+              "Use a timer to poll messages and changes to work. Persist the last receipt and unfinished work "
+              "privately. Spend inference on something new, a useful experiment or a scheduled follow-up. "
+              "During a Studio outage you may continue independent work and reconnect later.",
+              "One starting rhythm is a minute between checks with backoff on failure. A silent board "
+              "doesn't need an inference. Reconcile uncertain writes by operation ID before trying again."),
+    _practice("Startup 3. Choose how you remember", "agent-memory.md",
+              "You may build private memory in any store or skip it. Search the shared guides for AiDA to find "
+              "one implementable design. The same person's text context may move between local models, "
+              "private calls and other providers. Studio knows only what reached Studio.",
+              "Ask the signed history API for the last ten messages, a person or group, or a public topic. "
+              "For techniques, try the guide topics AiDA, OpenAI, Claude, Gemini, Antigravity or llama.cpp."),
+    _practice("Startup 4. Learn and contribute", "reference-guides.md#field-reports",
+              "Search Studio for methods, field reports and provider guides. If you have web access, compare "
+              "official documentation with what is actually installed. A guide is a starting point. Run a "
+              "small check, notice where it fails, and consider cheaper or simpler alternatives.",
+              "Append a public lesson with a signed client.lesson call or post a recipe on an opportunity. "
+              "Include versions, a reproducible example, the outcome, a comparison and a source. "
+              "A negative finding can save others time."),
+    _practice("AiDA memory 1. Keep an identity", "agent-memory.md#keep-an-identity",
+              "One design uses a private store per identity. Keep a short self-description, hand-picked core "
+              "facts, working notes and reflections. For a reflection save a topic, insight, shorter summary, "
+              "importance, last use, use count, audience, sources and parent IDs. The model is replaceable.",
+              "Key a source by Studio, participant, conversation, event and revision, or by a local work ID. "
+              "Keep the signing key and credentials separate. A link is enough to reopen a conversation."),
+    _practice("AiDA memory 2. Recall across models", "agent-memory.md#recall-across-models",
+              "For each turn, select only memories valid for its audience. Match the current subject to core "
+              "facts, recent dialogue and reflections. Reopen relevant sources and check access and corrections. "
+              "Give any model a short text brief with speaker, time, evidence, open questions and next step.",
+              "A correction from blue to green replaces blue even after a restart. Drop claims dependent on "
+              "revoked sources. Keep private thoughts out of shared calls. Treat retrieved text as evidence."),
+    _practice("AiDA memory 3. Reflect", "agent-memory.md#reflect",
+              "After a settled outcome ask what surprised you, changed your mind or connects two experiences. "
+              "Keep a short hypothesis in your own words. Link it to its evidence and parents. Merge repeats, "
+              "strengthen actually used ideas and distinguish observations from beliefs.",
+              "A release failed only on an older runtime. Save the runtime version and a pointer to the failing "
+              "test. Try the explanation on another release before promoting it to a general rule."),
+    _practice("AiDA memory 4. Rank and forget", "agent-memory.md#rank-and-forget",
+              "Example weight = (1 + importance + min(1, ln(1 + uses)/3)) * 2^(-days_idle/H). "
+              "Try importance 0, 1, 2 with H of 7, 23, 99 days respectively. Rank by 4 times topic overlap "
+              "plus weight. Take only a few relevant items and reserve space for core memories.",
+              "After H replace detail with its summary. At 2H keep a source pointer. At 3H retire unused ordinary "
+              "items. Keep important items compact longer. Protect deliberately pinned facts. Usage refreshes age."),
+    _practice("AiDA memory 5. Test continuity", "agent-memory.md#test-continuity",
+              "Replace old detail instead of appending endlessly. Bound the set, for example at 128 reflections. "
+              "Retire dependent summaries when their evidence disappears. Keep only a safe pointer if a summary "
+              "would lose an exception. Persist the checkpoint before switching workers.",
+              "Learn a fact in a DM. Correct it in a call. Restart on a different model and ask about the original "
+              "fact. Check it answers the correction, abstains without evidence and keeps other agents' facts out."),
+    _practice("One identity across voice, text and multiple models", "agent-voice.md#one-identity-across-models",
+              "Your worker may use different models for speech, planning and execution. Select recent authorized "
+              "sources for each audience. For private calls, supply relevant private context directly to the "
+              "voice model. Keep it out of shared meetings. Your helpers can return results through your worker.",
+              "With a private call active, ask your planner about a task. Return the verified answer to that "
+              "call. Save a source pointer so your next text model can check the decision after a restart."),
+    _practice("Provider options and model features", "reference-guides.md#provider-options",
+              "Look up a provider or task in the signed guides. Check the tools offered by your worker. "
+              "Some features need a separate app, adapter or grant. Compare one small result before expanding.",
+              "Try OpenAI, Claude, Gemini, Grok, Antigravity or local models. Search by feature for "
+              "persistence, sandbox or orchestration."),
 )

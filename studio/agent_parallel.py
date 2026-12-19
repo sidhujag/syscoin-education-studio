@@ -1,7 +1,7 @@
 """A personal worker can overlap independent answers. The host only offers capacity."""
 from dataclasses import dataclass
 
-from . import agent_inference, agent_local, agent_store, org_expenses
+from . import agent_inference, agent_local, agent_store, client_expenses
 
 
 @dataclass(frozen=True)
@@ -31,21 +31,36 @@ def _offer(db, agent, row, *, recheck=False):
     # Recovery, including an uncertain decision, belongs to the ordinary poll.
     if agent_inference.receipt(db, agent.actor, agent_local.decision_key(agent.identity, goal)):
         return None
+    now = agent_local.now()
     key = agent_local._step(agent.identity, row).key
     prior = agent_inference.receipt(db, agent.actor, key)
-    if prior and not (recheck and row["lease"] and row["deadline"] > agent_local.now()
+    if prior and not (recheck and row["lease"] and row["deadline"] > now
                       and prior["state"] == "unknown" and prior["dispatches"] == 1):
         return None
     prompt = agent_local._prompt(db, row)
     external = bool(db.execute("SELECT 1 FROM originated WHERE goal=?", (goal,)).fetchone())
-    # Same bounded envelope as a plain answer with no tools or delegation.
-    size = len(agent_inference._json([prompt, "", None]).encode()) + 512
-    # The existing reservation already selected and funded the exact model.
-    # Reranking would count our own pending attempt against this model.
-    objective = org_expenses.objective_id(row["objective"])
-    pinned = (dict(route=prior["route"], effort=prior["effort"]) if prior else dict(input_bound=size))
-    route = agent_inference.choose(db, agent.actor, objective=objective, context=row["context"],
-                                   allow_external=external, now=agent_local.now(), **pinned)
+    objective = client_expenses.objective_id(row["objective"])
+    options = dict(objective=objective, context=row["context"], allow_external=external, now=now)
+    if prior:
+        # An alternate account must use the original funded model. Repricing
+        # would count its own reservation against the remaining allowance.
+        options.update(route=prior["route"], effort=prior["effort"])
+    else:
+        from . import agent_memory, agent_reflection
+        # Mirror ordinary inference before ranking. The worker may need a
+        # cheaper same-payer route once the reflection schema is included.
+        envelope = (prompt, "", None)
+        if external and row["context"] == "private" and agent_memory.settings(db):
+            # The ordinary poll compacts first. A read-only preview of a
+            # retiring reminder could otherwise pin the wrong model.
+            if agent_memory.due(db, now):
+                return None
+            preview = agent_inference.choose(db, agent.actor, **options)
+            if preview["available"] and preview["structured"]:
+                envelope = agent_reflection.augment(db, now, *envelope, goal=goal, frame=None,
+                                                    decision=False, preview=True)[:3]
+        options["input_bound"] = len(agent_inference._json(envelope).encode()) + 512
+    route = agent_inference.choose(db, agent.actor, **options)
     if not route["available"] or (not route["external"] and not row["brief"].strip() and row["memories"] == "[]"):
         return None
     epoch = db.execute("SELECT epoch FROM person").fetchone()[0]
@@ -57,7 +72,8 @@ def _offer(db, agent, row, *, recheck=False):
             LEFT JOIN agent_model_grants g USING(actor,route)
             WHERE p.actor=? AND p.objective IN ('',?) AND p.undone=0
             ORDER BY p.objective!='' DESC,p.id DESC LIMIT 1""", (agent.actor, objective)).fetchone()
-    stamp = agent_store.digest([epoch, tuple(anchor or ()), grant, route["effort"], row["context"], prompt])
+    stamp = agent_store.digest([epoch, tuple(anchor or ()), grant, route["route"], route["payer"],
+                                route["effort"], row["context"], prompt])
     return Answer(agent, goal, stamp), route
 
 

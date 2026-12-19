@@ -3,6 +3,7 @@ import json
 
 from . import model, org_brain, org_capacity, org_fleet, org_peer_access, org_roster, org_store as store
 from .agent_store import digest, encode, identifier
+from .peer_participation import REVIEW_REASONS as _REASONS
 
 
 _GUIDE = """
@@ -12,7 +13,6 @@ and guide drift with normal messages. Never publish private details. Use peer_re
 after a lookup or absent a concrete concern. Select event:<id> for that member's shared
 resource or grant:<id> to revoke that shared CPU grant. Choose the matching reason. This cannot
 grant access, change roles, or control a personal worker. Do not claim success before a receipt."""
-_REASONS = ("Outside the shared objective", "Excessive use", "Repeated failed checks", "Capacity pressure")
 
 
 def _fields(row, fields):

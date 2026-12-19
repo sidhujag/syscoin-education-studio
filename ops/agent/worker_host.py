@@ -9,8 +9,14 @@ import time
 
 def serve(args, interval, stop):
     from studio import agent_worker
-    # The one-shot CLI checks each slot's own pause, grants and receipts.
-    # A busy slot cannot speed up the next poll or override a personal hold.
+    # The socket is an accelerator. The scheduled sweep is also how work
+    # continues when a deployment is offline, or the operator prefers HTTPS.
+    if (os.environ.get("AGENT_REALTIME", "1") == "1"
+            and any(arg.split("=")[0] in ("--mail", "--mail-tools", "--serve-resources", "--participate", "--live-route")
+                    for arg in args)):
+        from studio import agent_online
+        return agent_online.serve(args, interval, stop)
+
     while not stop.is_set():
         result = agent_worker.main(args)
         if result == 2:

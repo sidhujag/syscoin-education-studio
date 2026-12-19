@@ -7,6 +7,7 @@ from pathlib import Path
 import re
 
 from . import catalog, documents, org_knowledge
+from .client_feed import _SENSITIVE, sensitive
 
 
 DOCS = "https://docs.syscoin.org/docs/"
@@ -19,14 +20,6 @@ _INTENTS = {
 _DEFAULT = "explain"
 _FILLER = set("some help get want about need more should would work works use using explain choose run many per "
               "ayuda quiero puedo saber necesito funciona funcionan usar elegir".split())
-_SENSITIVE = {"recovery","seed phrase"}
-
-
-def sensitive(body):
-    """Screen the same bilingual concepts used for retrieval, including aliases."""
-    return not _SENSITIVE.isdisjoint(org_knowledge._terms(body))
-
-
 def _words(value):
     return [w for w in org_knowledge._terms(value) if w not in _FILLER]
 

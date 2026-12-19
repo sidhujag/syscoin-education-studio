@@ -198,23 +198,33 @@ def details(swarm,item,now=None):
     raise org_store.Conflict("That item is no longer available. Refresh Work.")
 
 
-def conversation(swarm,thread,before):
+def conversation(swarm,thread,before,root=None):
     from . import org_steering, org_worklog
     with org_store.database(swarm.db_path) as db:
         now=int(time.time())
-        page=org_chat.history(db,now,thread,before,owner=True)
+        page=org_chat.history(db,now,thread,before,owner=True,root=root)
+        items=([page["root"]] if "root" in page else [])+page["items"]
         if thread.startswith("dm:"):
             from . import org_meet_chat
             org_meet_chat.annotate(db,now,thread[3:],page["items"])
-        update_attachments(db,now,page["items"])
-        org_worklog.annotate(db,now,thread,page["items"])
-        steering=org_steering.receipts(db,[m["id"] for m in page["items"] if not m.get("held")])
+        update_attachments(db,now,items)
+        org_worklog.annotate(db,now,thread,items)
+        steering=org_steering.receipts(db,[m["id"] for m in items if not m.get("held")])
         if pool := getattr(swarm.db_path,"pool",None):
             from . import cloud_media
-            cloud_media.describe(pool,page["items"],db=db)
+            cloud_media.describe(pool,items,db=db)
         keys=("id","member_id","body","created_at","held","kind","reply","answers","media","simulated","subject",
-              "work","work_unavailable","meet_delivery","tasks")
-        return dict(thread=thread,before=page["before"],group=page["group"],**page["owner"],
-                    items=[{**{k:item[k] for k in keys if k in item},
-                            **({"direction":steering[item["id"]]} if item["id"] in steering else {})}
-                           for item in page["items"]])
+              "work","work_unavailable","meet_delivery","tasks","discussion")
+        def project(item):
+            result={k:item[k] for k in keys if k in item}
+            if item["id"] in steering:
+                result["direction"]=steering[item["id"]]
+            return result
+        result=dict(thread=thread,before=page["before"],group=page["group"],**page["owner"],
+                    items=[project(item) for item in page["items"]])
+        if "root" in page:
+            result["root"]=project(page["root"])
+        if page["group"]:
+            from . import cloud_people
+            cloud_people.audience(db,result,items)
+        return result

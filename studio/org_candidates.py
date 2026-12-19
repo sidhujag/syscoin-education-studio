@@ -6,6 +6,7 @@ turns can consider one. No history, credentials or model routing travel here.
 import re
 
 from . import org_capacity, org_dispatch, org_roster as roster, org_store as store
+from .client_dialogue import _CALLBACK
 
 
 _TABLE = """CREATE TABLE IF NOT EXISTS org_candidates(
@@ -15,13 +16,6 @@ _TABLE = """CREATE TABLE IF NOT EXISTS org_candidates(
     referral TEXT NOT NULL DEFAULT '', assessment TEXT NOT NULL DEFAULT '', decided INTEGER,
     member_id TEXT UNIQUE REFERENCES org_members(id))"""
 _STALE = "This application is no longer offered to this reviewer."
-# Separate contact details from work samples. Counts, build numbers, dates
-# and durations on their own are common and appropriate qualifications.
-_CALLBACK = re.compile(
-    r"(?<!\d)(?:\(?\d{3}\)?[ .-]\d{3}[ .-]\d{4}(?!\d)|"
-    r"(?:\+|\b(?:phone|tel|call|contact|reach|mobile|tel[eé]fono|llama)\b"
-    r"(?: (?:me|at|number|is|on|al|a|el)){0,3}[\s:#().-]*)"
-    r"(?:\d[\s().-]*){6,14}\d\b)",re.I)
 
 
 def _installed(db):

@@ -1,0 +1,221 @@
+"""Transaction-local invalidations. Never copy chat, work, or grant contents.
+
+TEMP triggers participate in the caller's savepoints but never in the serialized
+workspace. A hint only asks an existing client to check its normal signed reads.
+"""
+from collections import defaultdict
+import json
+import sqlite3
+
+from . import org_expenses, org_peer_access, org_shared_work
+
+
+# Capture inserts and only meaningful changes. In particular, seen markers,
+# serials, polling and search receipts, grant usage, host renewals and worker
+# heartbeats must not turn a refresh into another refresh.
+# Table suffix -> (source key, changed columns).
+_WATCH = {
+    "chat_log": ("event_id", ""),
+    "chat_groups": ("id", "revision"),
+    "people_channels": ("person", ""),
+    "turns": ("member_id", "status"),
+    "work": ("id", ""),
+    "cases": ("id", "status"),
+    "decision_queue": ("event_id", "action"),
+    "patch_proposals": ("id", "decision"),
+    "invite_proposals": ("id", "resolved"),
+    "email_invites": ("ref", "state"),
+    "assembly": ("batch", "state"),
+    "arrivals": ("id", "state member"),
+    "members": ("id", "active parent_id sector role rank"),
+    "control": ("id", "enabled goal staffing"),
+    "shared_work": ("id", "enabled"),
+    "peer_entries": ("id", "state"),
+    "peer_task_events": ("target", ""),
+    "peer_claims": ("entry", ""),
+    "peer_limits": ("actor", "blocked"),
+    "peer_host_jobs": ("id", "state"),
+    "peer_cpu_jobs": ("id", "state"),
+    "service_requests": ("id", "state"),
+}
+_CHAT = {"chat_log", "chat_groups", "people_channels"}
+
+
+def _tables(db):
+    return {name[4:] for name, in db.execute("""SELECT name FROM sqlite_master
+        WHERE type='table' AND name IN (SELECT value FROM json_each(?))""",
+        (json.dumps(["org_"+name for name in _WATCH]),))}
+
+
+def watch(db):
+    """Install before the caller's writes. No changes to main, even on upgrades."""
+    tables = _tables(db)
+    db.execute("CREATE TEMP TABLE studio_changes(source TEXT, ref)")
+    for name in tables:
+        key, fields = _WATCH[name]
+        changes = fields.split()
+        # Skip incompatible older table layouts before installing a trigger
+        # which could otherwise interfere with a legitimate write.
+        try:
+            db.execute(f"SELECT {','.join([key,*changes])} FROM main.org_{name} LIMIT 0")
+        except sqlite3.OperationalError:
+            continue
+        actions = [("INSERT", "NEW", "")]
+        if changes:
+            when = " OR ".join(f"OLD.{c} IS NOT NEW.{c}" for c in changes)
+            actions.append(("UPDATE OF "+",".join(changes), "NEW", "WHEN "+when))
+        if name in ("peer_claims", "people_channels"):
+            actions.append(("DELETE", "OLD", ""))
+        for op, row, clause in actions:
+            ref = f"{row}.{key}"
+            if name == "control" and clause:
+                # The hosted Start switch does not govern explicit sharing.
+                ref = "CASE WHEN OLD.staffing IS NOT NEW.staffing THEN 'staffing' END"
+            db.execute(f"""CREATE TEMP TRIGGER notify_{name}_{op.split()[0]}
+                AFTER {op} ON main.org_{name} {clause} BEGIN
+                INSERT INTO studio_changes VALUES('{name}',{ref});
+            END""")
+    return tables, db.execute("PRAGMA main.schema_version").fetchone()[0]
+
+
+def _changed(db, watched):
+    tables, version = watched
+    result = defaultdict(set)
+    for name, key in db.execute("SELECT source,ref FROM temp.studio_changes"):
+        result[name].add(key)
+    if db.execute("PRAGMA main.schema_version").fetchone()[0] != version:
+        # Optional tables are created by the first operation using them.
+        # Only *new* tables can contain unobserved rows, all from this edit.
+        for name in _tables(db)-tables:
+            for key, in db.execute(f"SELECT {_WATCH[name][0]} FROM org_{name}"):
+                result[name].add(key)
+    return result
+
+
+def _placed(db):
+    from . import cloud_assembly
+    team = cloud_assembly.current(db)
+    if not team or team["state"] != "active" or not org_peer_access.installed(db,"org_arrivals"):
+        return {}
+    # The partial index covers live applicants, not the invitation archive.
+    return dict(db.execute("""SELECT a.member,a.id FROM org_arrivals a
+        JOIN org_members m ON m.id=a.member AND m.active
+        WHERE a.batch=? AND a.identity!='' AND a.state IN ('submitted','placed')
+        AND a.state='placed' AND a.sponsor=''
+        AND NOT EXISTS (SELECT 1 FROM org_reading WHERE member_id=a.member)""", (team["batch"],)))
+
+
+def _chat(db, key):
+    from . import org_chat
+    row = db.execute("""SELECT l.thread,e.member_id,e.peer_id,e.kind
+        FROM org_chat_log l JOIN org_events e ON e.id=l.event_id
+        WHERE l.event_id=? AND NOT l.inferred AND e.work_id IS NULL
+        AND NOT EXISTS(SELECT 1 FROM org_simulated_events WHERE id=e.id)""", (key,)).fetchone()
+    if not row:
+        return
+    thread, sender, peer, kind = row
+    if sender=="owner" and peer and kind=="message" and thread=="dm:"+peer:
+        yield peer
+    elif peer and kind=="handoff" and thread==org_chat.pair(sender,peer):
+        yield peer
+    elif kind=="group" and thread.startswith("group:"):
+        for member, in db.execute("""SELECT member_id FROM org_chat_members
+            WHERE group_id=? AND joined_after<? AND member_id!=?""", (thread[6:],key,sender)):
+            yield member
+
+
+def _board(db, keys, placed):
+    # Reuse the board's seat/ancestry stamps, but do not project (or read)
+    # the entire task history for each member just to resolve an audience.
+    scope = None
+    goal = org_expenses.current(db)
+    for key in keys:
+        row = db.execute("""SELECT audience,circle FROM org_peer_entries
+            WHERE id=? AND goal=?""", (key,goal)).fetchone()
+        if row and row["audience"]=="studio":
+            yield from placed
+            return
+        if row and row["audience"]=="team":
+            if not scope:
+                scope = org_peer_access.Scope(db, 0, None, owner=True)
+            for actor, seat in json.loads(row["circle"]).items():
+                if actor in placed and scope.current(actor, seat):
+                    yield actor
+
+
+def collect(db, watched):
+    """Resolve recipient IDs from the final image, after per-action rollback."""
+    changes = _changed(db, watched)
+    if not changes:
+        return "", {}
+    owner = ("chat" if changes.keys() <= _CHAT else
+             "all" if changes.keys() & _CHAT else "work")
+    # Human listeners get refresh hints exclusively for their own channels.
+    # These stay live even while autonomous work is stopped.
+    members = {}
+    if org_peer_access.installed(db, "org_people_channels"):
+        for person in changes["people_channels"]:
+            members[person] = "chat"
+        rooms = set(changes["chat_groups"])
+        for key in changes["chat_log"]:
+            row = db.execute("SELECT thread FROM org_chat_log WHERE event_id=?", (key,)).fetchone()
+            if row and row[0].startswith("group:"):
+                rooms.add(int(row[0][6:]))
+        for group in rooms:
+            for person, in db.execute("SELECT person FROM org_people_channels WHERE group_id=?", (group,)):
+                members[person] = "chat"
+    placed = _placed(db)
+    sharing = org_shared_work.access(db)
+    if not placed or not sharing["enabled"]:
+        return owner, members
+
+    def add(actor, area="work"):
+        if actor in placed:
+            members[actor] = area if members.get(actor, area)==area else "all"
+
+    if "shared_work" in changes or ("control" in changes and not sharing["explicit"]):
+        return owner, {**members, **dict.fromkeys(placed, "all")}
+    if "staffing" in changes["control"]:
+        add("coordinator")
+    for key in changes["chat_log"]:
+        for actor in _chat(db, key):
+            add(actor, "chat")
+    for key in changes["arrivals"]:
+        row = db.execute("SELECT state,member FROM org_arrivals WHERE id=?", (key,)).fetchone()
+        if row and row["state"] in ("submitted", "placed", "left", "declined"):
+            add("coordinator")
+            add(row["member"])
+    for actor in changes["members"]:
+        add("coordinator")
+        add(actor)
+    for actor in changes["turns"] | changes["peer_limits"]:
+        add(actor)
+    for key in changes["patch_proposals"]:
+        for author, reviewer in db.execute("SELECT actor,reviewer FROM org_patch_proposals WHERE id=?", (key,)):
+            add(author)
+            add(reviewer)
+    for key in changes["peer_host_jobs"]:
+        for provider, applicant, actor, state in db.execute("""SELECT provider,applicant,actor,state
+            FROM org_peer_host_jobs WHERE id=?""", (key,)):
+            if state=="queued":
+                for member, arrival in placed.items():
+                    if arrival==provider:
+                        add(member)
+            elif placed.get(actor)==applicant:
+                add(actor)
+    for key in changes["peer_cpu_jobs"]:
+        for actor, in db.execute("""SELECT g.actor FROM org_peer_cpu_jobs j
+            JOIN org_peer_cpu_grants g ON g.id=j.grant_id
+            WHERE j.id=? AND j.state NOT IN ('queued','claimed','running')""",(key,)):
+            add(actor)
+    if changes["service_requests"] and org_peer_access.installed(db, "org_peer_service_jobs"):
+        for key in changes["service_requests"]:
+            for actor, in db.execute("""SELECT r.actor FROM org_service_requests r
+                JOIN org_peer_service_jobs j ON j.id=r.id WHERE r.id=?
+                AND r.state NOT IN ('queued','dispatch')""",(key,)):
+                add(actor)
+    entries = changes["peer_entries"] | changes["peer_task_events"] | changes["peer_claims"]
+    if entries:
+        for actor in _board(db, entries, placed):
+            add(actor)
+    return owner, members

@@ -1,11 +1,12 @@
 """Send only the new text of a DM to the same member's current Meet session.
 
-The chat is the only copy. No earlier messages, quote targets or attachments
-are looked up. Each send and acknowledgement belongs to exactly one visit.
+The chat is the only copy. Source checks never append earlier messages, quote
+targets or attachments. Each send and acknowledgement belongs to one visit.
 """
 import re
 
-from . import org_attendance, org_chat, org_spoken, org_store as store
+from . import org_attendance, org_chat, org_peer_access, org_spoken, org_store as store
+from .agent_store import digest
 
 
 LIFETIME = 45
@@ -37,9 +38,27 @@ def _connected(db,actor,now,reference,*,saving=False):
         return call
 
 
+def _private_media(db,message):
+    """Follow only recorded quotes, answer inputs and worker references, never file contents."""
+    if not org_peer_access.installed(db,"org_private_media"):
+        return False
+    refs=""
+    if org_peer_access.installed(db,"org_arrival_references"):
+        refs="UNION SELECT r.message FROM sources s JOIN org_arrival_references r ON r.report=s.id"
+    return bool(db.execute(f"""WITH RECURSIVE sources(id) AS (
+        VALUES (?)
+        UNION SELECT e.reply_to FROM sources s JOIN org_events e ON e.id=s.id WHERE e.reply_to IS NOT NULL
+        UNION SELECT a.message FROM sources s JOIN org_chat_answers a ON a.report=s.id
+        {refs})
+        SELECT 1 FROM sources s JOIN org_private_media m ON m.event=s.id LIMIT 1""",
+        (message,)).fetchone())
+
+
 def queue(db,now,actor,message,reference):
     if not isinstance(reference,str) or not re.fullmatch(r"[0-9a-f]{20}",reference):
         raise ValueError("Choose the current Meet visit.")
+    if _private_media(db,message):
+        return
     # A displayed visit may be up to ten seconds old. A momentarily late
     # heartbeat can delay delivery but must not eat the owner's follow-up.
     # Both claim and send require a fresh heartbeat.
@@ -94,6 +113,48 @@ def offer(db,actor,now,sources,info):
                                if "meet_delivery" in m]
 
 
+def _stamp(db, row, now, anchor):
+    grant=org_peer_access.Scope(db,now,row["member_id"]).grant
+    return digest([row["call"],row["reference"],row["body"],grant,anchor])
+
+
+def spoken_reply(db,report,anchor):
+    """Keep a receipt only for a direct answer based on this visit's own words."""
+    lines=anchor["speech"]
+    if not _installed(db) or any(s["via"]!="Meet" for s in lines):
+        return
+    row=db.execute("""SELECT c.call,c.reference,e.member_id,e.body,e.created_at FROM org_meet_chat c
+        JOIN org_events e ON e.id=c.message WHERE c.message=? AND e.reply_to=?
+        """+org_chat.replay_filter(db),(report,anchor["id"])).fetchone()
+    if not row:
+        return
+    refs=store.compact([s["ref"] for s in lines])
+    if db.execute("""SELECT count(*) FROM org_spoken WHERE call=?
+            AND 'meet:'||note IN (SELECT value FROM json_each(?))""",(row["call"],refs)).fetchone()[0]!=len(lines):
+        return
+    db.execute("""CREATE TABLE IF NOT EXISTS org_meet_speech_replies(
+        report INTEGER PRIMARY KEY REFERENCES org_meet_chat(message) ON DELETE CASCADE,
+        source INTEGER NOT NULL REFERENCES org_events(id), stamp TEXT NOT NULL)""")
+    db.execute("INSERT INTO org_meet_speech_replies VALUES(?,?,?)",
+               (report,anchor["id"],_stamp(db,row,row["created_at"],anchor)))
+
+
+def _spoken_current(db,row,message,now):
+    """Recheck the exact participant evidence only while sending this isolated answer."""
+    if not org_peer_access.installed(db,"org_meet_speech_replies"):
+        return False
+    saved=db.execute("SELECT source,stamp FROM org_meet_speech_replies WHERE report=?",(message,)).fetchone()
+    if not saved:
+        return False
+    from . import org_agent_history
+    source,stamp=saved
+    try:
+        items=org_agent_history.anchors(db,now,row["member_id"],source,[source])
+        return len(items)==1 and _stamp(db,row,now,items[0])==stamp
+    except ValueError:
+        return False
+
+
 def annotate(db,now,actor,items):
     """Only a correlated provider acknowledgement means the Live model received the message."""
     selected={m["id"]:m for m in items if m.get("member_id")=="owner" and not m.get("held")}
@@ -123,7 +184,7 @@ def pending(db,ticket,now):
         WHERE v.ticket=? AND c.sent IS NULL AND c.deadline>? LIMIT 1""",(ticket,now)).fetchone())
 
 
-def claim(db,now,invite,bot,deployment,revision):
+def claim(db,now,invite,bot,deployment,revision,*,config=None):
     """Commit the original send before touching the socket. Never infer delivery from a write."""
     if not _installed(db):
         return
@@ -143,7 +204,7 @@ def claim(db,now,invite,bot,deployment,revision):
     if not call or call["id"]!=row["call"]:
         return
     from . import cloud_calendar
-    cloud_calendar.verify(db,invite.actor,invite.address)
+    cloud_calendar.verify(db,invite.actor,invite.address,config=config)
     if not db.execute("UPDATE org_meet_chat SET sent=? WHERE message=? AND sent IS NULL",
                       (now,row["message"])).rowcount:
         return
@@ -152,15 +213,32 @@ def claim(db,now,invite,bot,deployment,revision):
 
 def current(db,invite,message,now):
     """Read the DM only after the committed claim and a fresh attendance check."""
-    row=db.execute("""SELECT c.call,c.reference,e.member_id,e.body FROM org_meet_chat c
+    row=db.execute("""SELECT c.call,c.reference,e.member_id,e.body,(1 """+org_chat.replay_filter(db)+""") AS visible
+        FROM org_meet_chat c
         JOIN org_calls v ON v.id=c.call JOIN org_events e ON e.id=c.message
         JOIN org_chat_log l ON l.event_id=e.id AND l.thread=?
         WHERE c.message=? AND v.ticket=? AND c.sent IS NOT NULL AND c.received IS NULL
         AND c.deadline>? AND ((e.kind='message' AND e.member_id='owner' AND e.peer_id=?)
-          OR (e.member_id=? """+org_chat.replay_filter(db)+"))",
+          OR e.member_id=?)""",
         ("dm:"+invite.actor,message,invite.ticket,now,invite.actor,invite.actor)).fetchone()
     if (row and (call:=_visit(db,invite.actor,now,row["reference"]))
             and call["id"]==row["call"] and message not in org_chat._held(db,now,[message])):
+        # An answer's private sources can be recorded after the queue entry.
+        if _private_media(db,message):
+            return
+        # A signed worker binds earlier sources after queuing its reply.
+        # The owner can still get that answer privately. It is context for
+        # this call only if its recorded sources belong to this visit too.
+        if (row["member_id"]!="owner" and not row["visible"]
+                and not _spoken_current(db,row,message,now)):
+            return
+        if (row["member_id"]!="owner" and org_peer_access.installed(db,"org_arrival_references")
+                and db.execute("""SELECT 1 FROM org_arrival_references r WHERE r.report=?
+                    AND NOT EXISTS (SELECT 1 FROM org_meet_chat src JOIN org_events e ON e.id=src.message
+                        WHERE src.message=r.message AND src.call=? AND src.reference=?
+                        """+org_chat.replay_filter(db)+""") LIMIT 1""",
+                    (message,row["call"],row["reference"])).fetchone()):
+            return
         if not _fresh(call,now):
             raise AwaitingHeartbeat
         return row["member_id"],row["body"]
@@ -174,5 +252,11 @@ def unsent(db,ticket,message,*,retry=False):
 
 
 def received(db,ticket,message,now):
-    db.execute("""UPDATE org_meet_chat SET received=? WHERE message=? AND sent IS NOT NULL
+    saved=db.execute("""UPDATE org_meet_chat SET received=? WHERE message=? AND sent IS NOT NULL
         AND received IS NULL AND call=(SELECT id FROM org_calls WHERE ticket=?)""",(now,message,ticket))
+    # This exact visit acknowledged every frame. Subsequent transcript
+    # segments can now distinguish speech and DMs in the same second.
+    if saved.rowcount:
+        db.execute("""UPDATE org_calls SET dm_cursor=max(dm_cursor,?)
+            WHERE ticket=? AND channel='Meet' AND room!='' AND status='live' AND expires>?""",
+            (message,ticket,now))

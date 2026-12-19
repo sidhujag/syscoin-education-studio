@@ -18,26 +18,16 @@ import signal
 import time
 
 from . import (cloud_calendar, cloud_live_chat, cloud_live_screen, cloud_presentation, cloud_voice,
-               org_attendance, org_invited, org_meet_chat, org_store as store)
+               org_attendance, org_invited, org_meet_chat, org_store as store, org_voice_access)
 from .attendee import Attendee
+from .client_live import meeting_sdk as sdk
 
 LOG=logging.getLogger(__name__)
 _JOINED=("joined_recording","joined_not_recording")
 _GONE=("post_processing","ended","data_deleted")
 _DONE=("leaving",*_GONE)
 _DEPART=object()
-
-
-@asynccontextmanager
-async def sdk(key):
-    from openai import AsyncOpenAI, DefaultAsyncHttpxClient
-    async with AsyncOpenAI(api_key=key,base_url="https://api.openai.com/v1",timeout=10,max_retries=0,
-                          http_client=DefaultAsyncHttpxClient(follow_redirects=False,trust_env=False)) as client:
-        # The SDK can reconnect the same session. Never create a second participant
-        # or replay a delegated task to recover missing audio.
-        async with client.live.connect(max_retries=2,initial_delay=.25,max_delay=1,
-                websocket_connection_options={"proxy":None,"open_timeout":7,"close_timeout":2}) as live:
-            yield live
+_SENTENCE_END=re.compile(r"(?<!\d)[.!?。？！]\s*$")
 
 
 class Lobby:
@@ -268,6 +258,7 @@ async def relay(socket,live,bot,actor,floor,record,*,confirmed=None,name=None,ca
     draining=False
     clean_close=False
     leaving=asyncio.Event()
+    sentence=asyncio.Event()
     last_output=None
     last_input=None
     announced=False
@@ -312,7 +303,7 @@ async def relay(socket,live,bot,actor,floor,record,*,confirmed=None,name=None,ca
         tail=None
         if (lines and lines[-1]["role"]=="user" and not draining and not force and not tools
                 and not usage.get("terminal") and time.monotonic()-last_input<2.25
-                and not re.search(r"(?<!\d)[.!?。？！]\s*$",lines[-1]["text"])):
+                and not _SENTENCE_END.search(lines[-1]["text"])):
             tail=lines.pop()
         batch=[r for r in lines if r["text"].strip()]
         lines.clear()
@@ -331,6 +322,18 @@ async def relay(socket,live,bot,actor,floor,record,*,confirmed=None,name=None,ca
             if draining:
                 return
             await live.send(dict(type="session.thinking.append",delegation_id=None,content=content))
+
+    async def checkpoint():
+        # Let a concurrent DM see finished speech before the next heartbeat.
+        # Coalesce nearby endings. Leave partial words, unplayed audio and
+        # backlogged writes to the usual heartbeat and final receipt drain.
+        while True:
+            await sentence.wait()
+            await asyncio.sleep(.2)
+            sentence.clear()
+            if (not draining and lines and queue.empty() and _SENTENCE_END.search(lines[-1]["text"])
+                    and all(row["role"]=="user" or row["to"]<=played_end for row in lines)):
+                submit()
 
     async def heartbeat():
         pulse=time.monotonic()+12
@@ -399,7 +402,8 @@ async def relay(socket,live,bot,actor,floor,record,*,confirmed=None,name=None,ca
                                 or re.search(r"\d,$",part["text"]) and event.delta[0].isdigit()))):
                     if len(lines)>=12:
                         submit(force=True)
-                    part={"id":event.event_id,"role":role,"text":"","from":event.start_ms,"to":event.end_ms}
+                    part=cloud_live_chat.Segment({"id":event.event_id,"role":role,"text":"",
+                                                  "from":event.start_ms,"to":event.end_ms})
                     lines.append(part)
                 elif role=="user" and boundary:
                     # Two Live deltas can share a timestamp. Retain the real offset,
@@ -407,6 +411,9 @@ async def relay(socket,live,bot,actor,floor,record,*,confirmed=None,name=None,ca
                     boundary(part["id"],len(part["text"].lstrip()),event.start_ms)
                 part["text"]+=event.delta
                 part["to"]=max(part["to"],event.end_ms)
+                part.observed(bot,actor)
+                if _SENTENCE_END.search(part["text"]):
+                    sentence.set()
             elif event.type=="response.event" and event.event.get("type")=="response.output_item.done":
                 item=event.event["item"]
                 if not draining and item["type"]=="function_call" and item["call_id"] not in seen:
@@ -532,7 +539,7 @@ async def relay(socket,live,bot,actor,floor,record,*,confirmed=None,name=None,ca
 
     recorder=asyncio.create_task(persist())
     reader=asyncio.create_task(output_audio())
-    sources=[asyncio.create_task(fn()) for fn in (input_audio,heartbeat,leaving.wait)]
+    sources=[asyncio.create_task(fn()) for fn in (input_audio,heartbeat,checkpoint,leaving.wait)]
     if captions:
         sources.append(asyncio.create_task(identify()))
     if guidance:
@@ -580,7 +587,8 @@ async def _status(api,path,joined):
 def _bot(service,ticket,bot):
     with store.database(service.swarm.db_path,write=True) as db:
         db.execute("UPDATE org_attendance SET bot=? WHERE ticket=?",(bot,ticket))
-        active=org_attendance.allowed(db,ticket,int(time.time()))
+        deployment=getattr(getattr(service,"config",None),"deployment","")
+        active=org_attendance.allowed(db,ticket,int(time.time())) and org_voice_access.connected(db,ticket,deployment)
     if not active:
         raise store.Conflict("Meet attendance changed.")
 
@@ -601,7 +609,8 @@ async def _control(service,ticket,ready=None):
     def active():
         with store.database(service.swarm.db_path) as db:
             now=int(time.time())
-            return (org_attendance.allowed(db,ticket,now),
+            deployment=getattr(getattr(service,"config",None),"deployment","")
+            return (org_attendance.allowed(db,ticket,now) and org_voice_access.connected(db,ticket,deployment),
                     ready is not None and org_meet_chat.pending(db,ticket,now))
     while True:
         allowed,pending=await asyncio.to_thread(active)
@@ -644,7 +653,7 @@ def _can_view(service,api,invite,bot,authorize):
     with store.database(service.swarm.db_path) as db:
         now=int(time.time())
         call,_=cloud_voice.current(db,service,invite.ticket,now,revision=revision)
-        cloud_calendar.verify(db,invite.actor,invite.address)
+        cloud_calendar.verify(db,invite.actor,invite.address,config=service.config)
         allowed=(call["channel"]=="Meet" and call["actor"]==invite.actor and call["room"]==invite.room
             and org_attendance.allowed(db,invite.ticket,now)
             and db.execute("""SELECT 1 FROM org_attendance WHERE ticket=? AND bot=? AND binding=?
@@ -744,12 +753,21 @@ async def visit(service, api, lobby, invite, floor, *, connect=sdk, authorize=No
                 key=await asyncio.to_thread(cloud_voice.credential,service,invite.ticket,address=invite.address)
                 if authorize:
                     await asyncio.to_thread(authorize)
-                await asyncio.to_thread(cloud_voice.preflight,service,invite.ticket,address=invite.address)
-                async with connect(key) as live:
+                identity=await asyncio.to_thread(cloud_voice.preflight,service,invite.ticket,address=invite.address)
+                operator=cloud_voice.operator_binding(key)
+                if operator:
+                    from . import cloud_operator_live
+                    if key!=identity:
+                        raise store.Conflict("The operator binding changed.")
+                    session=cloud_operator_live.meeting(key,authorize=authorize)
+                else:
+                    session=connect(key)
+                async with session as live:
                     if authorize:
                         await asyncio.to_thread(authorize)
                     profile=await asyncio.to_thread(cloud_voice.preflight,service,invite.ticket,
-                                                    address=invite.address,admitted=True)
+                                                    address=invite.address,admitted=True,
+                                                    **({"expected":key} if operator else {}))
                     if incoming:
                         cloud_live_screen.offer(profile)
                     remote=None
@@ -760,12 +778,17 @@ async def visit(service, api, lobby, invite, floor, *, connect=sdk, authorize=No
                             opened=True
                             await live.send(dict(type="session.start",session=profile))
                             first=await live.recv()
+                        if operator and first.type=="error" and getattr(first,"status",None)=="refused":
+                            raise cloud_operator_live.Refused("The operator declined this session.")
                         if first.type!="session.started":
                             raise RuntimeError("Missing Live acknowledgement.")
                         remote=first.session.id
                         await asyncio.to_thread(cloud_voice.mark_live,service,invite.ticket,remote)
-                    except (Exception,asyncio.CancelledError):
-                        await _finish(_close_start(live,service,invite.ticket,remote))
+                    except (Exception,asyncio.CancelledError) as error:
+                        if operator and isinstance(error,cloud_operator_live.Refused):
+                            await _finish(asyncio.to_thread(cloud_voice.refused_start,service,invite.ticket,"Meet"))
+                        else:
+                            await _finish(_close_start(live,service,invite.ticket,remote))
                         raise
                     revisions=0
                     def record(batch):
@@ -858,7 +881,7 @@ async def visit(service, api, lobby, invite, floor, *, connect=sdk, authorize=No
 
 def _name(service,invite):
     with store.database(service.swarm.db_path,write=True) as db:
-        cloud_calendar.verify(db,invite.actor,invite.address)
+        cloud_calendar.verify(db,invite.actor,invite.address,config=service.config)
         now=int(time.time())
         cloud_voice.current(db,service,invite.ticket,now,status="opening")
         org_attendance.check(db,invite.ticket,now)
@@ -964,6 +987,14 @@ def _poll(service,calendar,api,now,running):
             return retained
         # A slow Calendar response must not backdate a departure into the
         # receipt grace period. Explicit owner holds still have their own cutoff.
+        if events:
+            from . import org_arrival_mail
+            external=org_arrival_mail.external(db).intersection(events)
+            if external:
+                config=getattr(service,"config",None)
+                current=cloud_calendar.contacts(db,config=config)
+                events={actor:i for actor,i in events.items() if actor not in external or
+                        (current.get(actor)==i.address and org_voice_access.funding(db,actor,service,meeting=True))}
         choices=org_attendance.sync(db,events,stamp)
         org_invited.sync(db,getattr(getattr(service,"config",None),"owner",None),
                          generation,now,stamp,() if error else replies)
@@ -1095,7 +1126,7 @@ async def main():
         from .cloud_daemon import _memory_index
         service.swarm.org_index=_memory_index()
         calendar=cloud_calendar.Calendar(service.config.owner,service.swarm.db_path,
-                                         os.environ["CLOUD_CALENDAR_KEYFILE"])
+                                         os.environ["CLOUD_CALENDAR_KEYFILE"],config=service.config)
         api=Attendee(int(os.getenv("STUDIO_ATTENDEE_PORT","8000")),os.environ["STUDIO_ATTENDEE_KEY"])
         port=int(os.getenv("CLOUD_MEET_PORT","8164"))
         lobby=Lobby(os.getenv("CLOUD_MEET_SOCKET_ORIGIN",f"ws://127.0.0.1:{port}"))

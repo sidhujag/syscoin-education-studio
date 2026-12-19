@@ -1,21 +1,7 @@
 """Compact provider receipts. No prompts, intermediate answers or API keys."""
 
 from . import org_store as store
-
-
-class Usage(tuple):
-    """Keep the two-token-count interface shared with the desktop runner."""
-    def __new__(cls, counts, details, *, cost_micros=None):
-        value = super().__new__(cls, counts)
-        def read(key):
-            number = details.get(key)
-            return number if type(number) is int and 0<=number<=counts[0] else None
-        # An adapter can report a final USD amount. Tokens alone are
-        # insufficient to infer pricing, including on a local route.
-        value.cost_micros = cost_micros if type(cost_micros) is int and 0<=cost_micros<=2**53-1 else None
-        value.cached = read("cached_tokens")
-        value.written = read("cache_write_tokens")
-        return value
+from .client_provider import Usage
 
 
 def record(db, key, usage, *, now=0, late=False):

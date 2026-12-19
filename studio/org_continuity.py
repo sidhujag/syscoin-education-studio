@@ -9,6 +9,7 @@ import re
 import time
 from typing import NamedTuple
 
+from .client_terms import _sentences
 from . import (org_chat, org_conversation as conversation, org_coordination, org_decisions, org_dialogue_index,
                org_delivery, org_dialogue, org_episodes, org_meet_history, org_pods, org_spoken, org_store as store)
 
@@ -41,6 +42,8 @@ _DAY = re.compile(r"(?:(?:on|el) )?(?:monday|tuesday|wednesday|thursday|friday|s
 _PREFERENCE = re.compile(r"\b(?:favou?rite|preferred|preferid[oa]|favorit[ao]|colou?r|name|nombre)\b")
 _MEASURE = re.compile(r"(?<!\w)\d+(?:[.:,]\d+)*(?:\s*[^\W\d_]+)?(?!\w)")
 _QUALIFIER = re.compile(r"\b(?:for|by|in|with|about|of|per|until|after|para|por|en|de|con)\b")
+_REPLACES = re.compile(r"^(\w+(?: \w+){0,2}) (?:will replace|has replaced|replaces) (\w+)(?: (?:on|for) (.+))?$")
+_TICKET = re.compile(r"(?<!\w)(?:#\d+|[^\W\d_]{2,}[-_]?\d+)(?!\w)")
 _SKIP = re.compile(r"^(?:please |could you |can you |por favor )?(?:read|write|check|review|tidy|"
                    r"find|send|publish|search|tell|show|run|look up|open|haz|busca|envia|revisa)\b")
 _STOP = set("actually instead correction corrected now please use change new planned friday monday tuesday "
@@ -283,6 +286,7 @@ class _Claim(NamedTuple):
     subject: set
     heading: str
     slot: tuple | str | None
+    assignment: tuple[set,set] | None
 
 
 def _restates(previous,subject,slot,text):
@@ -307,6 +311,25 @@ def _short_value(text):
     return ""
 
 
+def _reassignment(original,text,current):
+    # Carry the ticket through relative replies, but only the new assignee
+    # can be replaced on the next handoff. Earlier names remain search terms.
+    words=conversation._words(text)
+    change=_REPLACES.match(words)
+    if not change or re.search(r"\b(?:no|not|never|nobody)\b",words):
+        return
+    incoming,outgoing,scope=change.groups()
+    people,tickets=current or (_anchors(original),set(_TICKET.findall(original.casefold())))
+    if outgoing not in people:
+        return
+    refs=set(_TICKET.findall(text.casefold()))
+    if refs and refs!=tickets:
+        return
+    if not refs and scope and scope.split()[0] not in ("this","that","it"):
+        return
+    return _anchors(incoming),tickets
+
+
 def _relations(rows):
     """Ordered corrections, with an explicit quote taking precedence over lexical clues."""
     heads={}
@@ -327,6 +350,7 @@ def _relations(rows):
         words=conversation._words(text)
         changed=bool(_CHANGE.search(words))
         prior=None
+        assignment=None
         if row.parent:
             target=("dm",row.parent)
             if target in rows:
@@ -338,7 +362,10 @@ def _relations(rows):
                 # still counts when it restates that same field and unit.
                 claim=heads.get(candidate)
                 mismatch=claim and _conflicts(claim.heading,_details(_label(text)))
+                if not mismatch:
+                    assignment=_reassignment(rows[candidate].text,text,claim and claim.assignment)
                 if row.kind=="decision" or (not mismatch and (changed or org_episodes._correction(text)
+                        or assignment
                         or (claim and _restates(claim,subject,slot,text)))):
                     prior=candidate
         else:
@@ -373,7 +400,7 @@ def _relations(rows):
                     # compare later statements with this value, not the old one.
                     subject,heading=previous.subject,previous.heading
                     slot=_value_slot(heading,_short_value(text))
-        heads[key]=_Claim(topics,subject,heading,slot)
+        heads[key]=_Claim(topics,subject,heading,slot,assignment)
     return links
 
 
@@ -415,28 +442,6 @@ def _requested_history(rows,links,parents,query,search):
                 return
             pair=(key,first if original else previous)
     return pair
-
-
-_JOIN = re.compile(r"\b(?:correction[.!]|correcci[oó]n[.!]|(?:mr|mrs|ms|dr|prof|sr|sra|dra|e\.g|i\.e)\.)$",re.I)
-_DATE_UNIT = re.compile(r"\b(?:jan|ene|feb|mar|apr|abr|may|jun|jul|aug|ago|sep|sept|oct|nov|dec|dic|"
-                        r"approx|aprox|no|n[uú]m)\.$",re.I)
-_MERIDIEM = re.compile(r"\b[ap]\.\s*m\.$",re.I)
-
-
-def _sentences(text):
-    """Yield original spans, keeping abbreviations with their values or zones."""
-    start=0
-    for split in re.finditer(r"(?<=[.!?])\s+",text):
-        span=text[start:split.start()]
-        tail=text[split.end():]
-        if (_JOIN.search(span)
-                or (_DATE_UNIT.search(span) and re.match(r"(?:de\b|[+−-]?\d)",tail,re.I))
-                or (re.search(r"\b[ap]\.$",span,re.I) and re.match(r"m\.",tail,re.I))
-                or (_MERIDIEM.search(span) and re.match(r"(?:[A-Z]{2,5}\b|[a-z])",tail))):
-            continue
-        yield span
-        start=split.end()
-    yield text[start:]
 
 
 def _excerpt(text,terms):
@@ -636,6 +641,10 @@ def _resolve(db,actor,now,query,before,own_notes,direct,search,*,prior=None,ques
             origin=_origin(rows,parents,key)
             if origin[0]=="dm" and (topic:=technical_topic(rows[origin].text)):
                 item["topic"]=topic
+            elif origin[0]=="dm" and _REPLACES.match(conversation._words(item["text"])):
+                tickets=_TICKET.findall(rows[origin].text)
+                if len(tickets)==1:
+                    item["topic"]=tickets[0]
         if not exact and len(store.compact([*out,item]).encode())>_BUDGET:
             if not full:
                 continue

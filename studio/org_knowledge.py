@@ -11,10 +11,11 @@ from hashlib import sha256
 import json
 import math
 import re
-import unicodedata
+
+from . import org_roster
+from .client_terms import _CONCEPTS, _RELATED, _terms, _words
 
 
-SECTORS = ("studio", "engineering", "developers", "marketing", "community")
 KINDS = ("note", "lesson", "core")
 MAX_TITLE, MAX_BODY, MAX_SOURCE = 125, 2500, 300
 MAX_QUERY, MAX_TERMS, MAX_RESULTS, MAX_GROUPS = 2000, 32, 100, 128
@@ -22,7 +23,7 @@ MAX_QUERY, MAX_TERMS, MAX_RESULTS, MAX_GROUPS = 2000, 32, 100, 128
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS org_notes (
  id INTEGER PRIMARY KEY,
- sector TEXT NOT NULL CHECK (sector IN ('studio','engineering','developers','marketing','community')),
+ sector TEXT NOT NULL CHECK(length(sector) BETWEEN 1 AND 60),
  member_id TEXT NOT NULL DEFAULT '',
  group_id TEXT NOT NULL DEFAULT '',
  kind TEXT NOT NULL CHECK (kind IN ('core','lesson','note')),
@@ -41,6 +42,8 @@ CREATE UNIQUE INDEX IF NOT EXISTS org_notes_successor ON org_notes(superseded_by
  WHERE superseded_by IS NOT NULL;
 CREATE INDEX IF NOT EXISTS org_notes_recent ON org_notes(created_at DESC,id DESC)
  WHERE withdrawn_at IS NULL AND superseded_by IS NULL;
+CREATE INDEX IF NOT EXISTS org_notes_shared_title ON org_notes(title COLLATE NOCASE,created_at DESC,id DESC)
+ WHERE shared=1 AND withdrawn_at IS NULL AND superseded_by IS NULL;
 CREATE INDEX IF NOT EXISTS org_notes_scope ON org_notes(sector,member_id,group_id,created_at DESC,id DESC)
  WHERE withdrawn_at IS NULL AND superseded_by IS NULL;
 CREATE TABLE IF NOT EXISTS org_note_terms (
@@ -70,116 +73,6 @@ CREATE TABLE IF NOT EXISTS org_inherited_groups (
  PRIMARY KEY (sector,holder_id,group_id)
 ) WITHOUT ROWID;
 """
-
-
-# Match multiword aliases before individual words in the same position.
-_CONCEPTS = {
-    "Syscoin": ("sys", "sys coin"),
-    "Syscoin Core": ("syscoind",),
-    "Bitcoin": ("btc",),
-    "Ethereum": ("eth",),
-    "merge mining": ("auxpow", "aux pow", "merged mining", "merge mined", "merged mined",
-                     "auxiliary proof of work", "mineria combinada", "mineria fusionada",
-                     "minado combinado", "mineria conjunta", "prueba de trabajo auxiliar"),
-    "mining": ("miner", "miners", "mineria", "minado", "mineros", "minero"),
-    "proof of work": ("pow", "prueba de trabajo"),
-    "ChainLocks": ("chainlock", "chain locks", "chain lock", "bloqueos de cadena", "bloqueo de cadena"),
-    "finality": ("finalization", "finalidad", "finalizacion", "irreversibilidad"),
-    "masternode": ("masternodes", "master node", "nodo maestro", "nodos maestros"),
-    "quorum": ("quorums", "llmq", "llmqs", "long living masternode quorum"),
-    "data availability": ("poda", "da", "proof of data availability", "disponibilidad de datos",
-                          "prueba de disponibilidad de datos"),
-    "zkSYS": ("zk sys",),
-    "NEVM": ("network enhanced virtual machine",),
-    "EVM": ("ethereum virtual machine", "maquina virtual de ethereum"),
-    "rollup": ("rollups", "roll up"),
-    "zero knowledge": ("zk", "zkp", "conocimiento cero"),
-    "settlement": ("settle", "liquidacion"),
-    "consensus": ("consenso",),
-    "protocol": ("protocols", "protocolo", "protocolos"),
-    "smart contract": ("smart contracts", "contrato inteligente", "contratos inteligentes"),
-    "UTXO": ("utxos", "unspent transaction output", "salida de transaccion no gastada"),
-    "sequencer": ("sequencing", "secuenciador", "secuenciadores"),
-    "bridge": ("bridges", "bridging", "puente", "puentes"),
-    "withdrawal": ("withdraw", "withdrawals", "retirar", "retiro", "retiros"),
-    "deposit": ("deposits", "depositar", "deposito", "depositos"),
-    "Pali": ("paliwallet",),
-    "wallet": ("wallets", "monedero", "monederos", "cartera", "carteras", "billetera", "billeteras"),
-    "recovery": ("recover", "restore", "restauracion", "recuperacion", "recuperar"),
-    "seed phrase": ("recovery phrase", "mnemonic", "frase semilla", "frase de recuperacion"),
-    "Blockbook": ("block book",),
-    "Tanenbaum": (),
-    "testnet": ("test net", "test network", "red de pruebas"),
-    "mainnet": ("main net", "red principal"),
-    "transaction": ("transactions", "tx", "txs", "transaccion", "transacciones"),
-    "fee": ("fees", "comision", "comisiones", "tarifa", "tarifas"),
-    "block": ("blocks", "bloque", "bloques"),
-    "node": ("nodes", "nodo", "nodos"),
-    "RPC": ("json rpc", "remote procedure call", "remote procedure calls", "llamada a procedimiento remoto"),
-    "security": ("seguridad",),
-    "documentation": ("docs", "documentacion"),
-    "release": ("releases", "lanzamiento", "lanzamientos", "versiones"),
-    "upgrade": ("upgrades", "update", "updates", "actualizacion", "actualizaciones"),
-    "developer": ("developers", "desarrollador", "desarrolladores"),
-    "engineering": ("ingenieria",),
-    "marketing": ("mercadotecnia", "mercadeo"),
-    "social media": ("social networks", "redes sociales"),
-    "audience": ("audiences", "audiencia", "audiencias"),
-    "community": ("comunidad", "comunidades", "communities"),
-    "campaign": ("campaigns", "campana", "campanas"),
-    "tutorial": ("tutorials", "guide", "guides", "guia", "guias", "tutoriales"),
-    "roadmap": ("hoja de ruta",),
-    "governance": ("gobernanza",),
-}
-_RELATED = {
-    "merge mining": ("proof of work", "mining"), "ChainLocks": ("finality",),
-    "Pali": ("wallet",), "Tanenbaum": ("testnet",), "zkSYS": ("rollup",),
-    "seed phrase": ("recovery",), "NEVM": ("EVM",),
-}
-_STOP = set("""
-    a an and are as at be by can could do does for from has have how i in is it me of on or our
-    please show tell that the their this to us was we what when where which who why will with you
-    al como con cual cuales cuando de del donde el en es esta estas esto la las lo los me o para
-    por que se sobre son su sus un una y http https www com org
-""".split())
-
-
-def _words(text):
-    normalized = unicodedata.normalize("NFKD", text.casefold())
-    return re.findall(r"[^\W_]+", "".join(c for c in normalized if not unicodedata.combining(c)))
-
-
-_ALIASES = {tuple(_words(alias)): concept for concept, aliases in _CONCEPTS.items()
-            for alias in (concept, *aliases)}
-_LONGEST = max(map(len, _ALIASES))
-
-
-def _terms(text, *, index=False, subphrases=False):
-    words = _words(text)
-    i = 0
-    while i < len(words):
-        for length in range(min(_LONGEST, len(words)-i), 0, -1):
-            phrase = tuple(words[i:i+length])
-            if phrase in _ALIASES:
-                yield _ALIASES[phrase]
-                if index and length > 1:
-                    for word in phrase:
-                        if word not in _STOP:
-                            yield _ALIASES.get((word,), word)
-                    # Personal recall also indexes shorter concepts occurring
-                    # contiguously in this alias, in any supported language.
-                    if subphrases:
-                        for size in range(2, length):
-                            for start in range(length-size+1):
-                                if term := _ALIASES.get(phrase[start:start+size]):
-                                    yield term
-                i += length
-                break
-        else:
-            word = words[i]
-            if word not in _STOP and len(word) <= 64:
-                yield word
-            i += 1
 
 
 _LOCATION = {12:"title", 8:"body", 4:"source", 2:"related concept"}
@@ -218,8 +111,8 @@ def _field(value, label, maximum, *, optional=False):
     return value.strip()
 
 
-def _content(sector, member_id, group_id, kind, title, body, source, shared):
-    if sector not in SECTORS or kind not in KINDS:
+def _content(sector, member_id, group_id, kind, title, body, source, shared, *, db=None):
+    if not org_roster.known_department(db, sector) or kind not in KINDS:
         raise ValueError("Choose an existing sector and memory kind.")
     member_id, group_id = _identity(member_id), _identity(group_id)
     if type(shared) is not bool or bool(member_id) + bool(group_id) + shared > 1:
@@ -263,7 +156,7 @@ def _insert(db, content, now):
 def remember(db, *, sector, member_id="", group_id="", kind, title, body, source, now, shared=False):
     """Return a stable integer ID. A retry cannot reactivate retired material."""
     now = _time(now)
-    content = _content(sector, member_id, group_id, kind, title, body, source, shared)
+    content = _content(sector, member_id, group_id, kind, title, body, source, shared, db=db)
     with _write(db):
         return _insert(db, content, now)
 
@@ -324,7 +217,7 @@ def supersede_batch(db, changes, *, now):
     with _write(db):
         for note_id,(title,body,source) in changes.items():
             sector, member, group, kind, shared, created, withdrawn, successor, old = _existing(db, note_id)
-            content = _content(sector, member, group, kind, title, body, source, bool(shared))
+            content = _content(sector, member, group, kind, title, body, source, bool(shared), db=db)
             if successor and _existing(db, successor)[-1] == content[-1]:
                 replaced[note_id] = successor
                 continue
@@ -360,7 +253,7 @@ def withdraw(db, note_id, *, now):
         return True
 
 
-def _scope(sector, member_id, group_ids, member_only, only_scope):
+def _scope(sector, member_id, group_ids, member_only, only_scope, *, db=None):
     member = _identity(member_id)
     if not isinstance(group_ids, (list, tuple, set, frozenset)) or len(group_ids)>MAX_GROUPS:
         raise ValueError("Supply a bounded list of manager IDs.")
@@ -375,9 +268,10 @@ def _scope(sector, member_id, group_ids, member_only, only_scope):
         only_scope = "personal"
     if sector is None and not (member or groups or only_scope):
         return "1", ()
-    if only_scope == "shared" and (sector is None or sector in SECTORS):
+    known = org_roster.known_department(db, sector)
+    if only_scope == "shared" and (sector is None or known):
         return "n.shared=1", ()
-    if sector not in SECTORS:
+    if not known:
         raise ValueError("Specify the member's sector.")
     if only_scope in ("lessons", "conversation"):
         # A member can draw on their own lessons. Raw transcripts and work logs
@@ -433,7 +327,7 @@ def visible(db, keys, *, sector, member_id, group_ids):
     """Recheck saved references against the current reporting line and current versions."""
     if not keys:
         return True
-    scope, args = _scope(sector, member_id, group_ids, False, "")
+    scope, args = _scope(sector, member_id, group_ids, False, "", db=db)
     found = db.execute(f"""SELECT count(*) FROM org_notes n WHERE {scope}
         AND n.withdrawn_at IS NULL AND n.superseded_by IS NULL
         AND n.id IN (SELECT value FROM json_each(?))""", (*args,json.dumps(sorted(keys)))).fetchone()[0]
@@ -441,15 +335,16 @@ def visible(db, keys, *, sector, member_id, group_ids):
 
 
 def search(db, query, *, sector=None, member_id=None, group_ids=(), member_only=False,
-           only_scope="", kind=None, limit=12, vector=None, ids=None, own_notes=None):
+           only_scope="", kind=None, limit=12, vector=None, ids=None, own_notes=None, rank_titles=False):
     """Search only the supplied audience. An entirely unscoped search is owner-only.
 
     Empty searches return newest first. Otherwise sum title/body/source/related
     weights (12/8/4/2) once per concept, add 2 for core or 1 for a lesson, and
     break ties by newest revision. Blend the strongest visible semantic matches
     with the broad lexical shortlist before applying the caller's limit.
+    Signed title searches give the best exact title first place in that blend.
     """
-    scope, args = _scope(sector, member_id, group_ids, member_only, only_scope)
+    scope, args = _scope(sector, member_id, group_ids, member_only, only_scope, db=db)
     if kind is not None:
         if kind not in KINDS:
             raise ValueError("Choose a memory kind.")
@@ -480,6 +375,7 @@ def search(db, query, *, sector=None, member_id=None, group_ids=(), member_only=
     if not limit:
         return []
     similar = {}
+    wanted = ""
     if not sample.strip() and len(query)<=MAX_QUERY:
         rows = db.execute(f"""SELECT {_SELECT}, 0, '' FROM org_notes n WHERE {active}
                               ORDER BY n.created_at DESC,n.id DESC LIMIT ?""", (*args, limit))
@@ -495,16 +391,23 @@ def search(db, query, *, sector=None, member_id=None, group_ids=(), member_only=
         if len(terms)>1 and "Syscoin" in terms:
             terms.remove("Syscoin")
         marks = ",".join("?" for _ in terms) or "NULL"
+        # Signed reference searches rank whole titles before cutting the
+        # lexical shortlist. No score or matching reason changes.
+        priority, extra = "0", ()
+        if rank_titles and terms:
+            from .org_agent_library import title_key, title_query
+            wanted = title_query(db, sample)
+            priority, extra = "studio_title_key(n.title)=?", (wanted,)
         rows = list(db.execute(f"""
             WITH ranked AS (
               SELECT t.note_id, sum(t.weight) + CASE n.kind WHEN 'core' THEN 2 WHEN 'lesson' THEN 1 ELSE 0 END AS score,
-                     group_concat(t.term || ':' || t.weight, '|') AS hits, n.created_at
+                     group_concat(t.term || ':' || t.weight, '|') AS hits, n.created_at, {priority} AS exact
               FROM org_note_terms t CROSS JOIN org_notes n ON n.id=t.note_id
               WHERE t.term IN ({marks}) AND {active}
-              GROUP BY t.note_id ORDER BY score DESC,n.created_at DESC,t.note_id DESC LIMIT ?
+              GROUP BY t.note_id ORDER BY exact DESC,score DESC,n.created_at DESC,t.note_id DESC LIMIT ?
             )
             SELECT {_SELECT},r.score,r.hits FROM ranked r JOIN org_notes n ON n.id=r.note_id
-            ORDER BY r.score DESC,r.created_at DESC,r.note_id DESC""", (*terms, *args, breadth)))
+            ORDER BY r.exact DESC,r.score DESC,r.created_at DESC,r.note_id DESC""", (*extra,*terms,*args,breadth)))
         extras = set(similar).difference(row[0] for row in rows)
         if extras:
             marks = ",".join("?" for _ in extras)
@@ -536,4 +439,11 @@ def search(db, query, *, sector=None, member_id=None, group_ids=(), member_only=
         results.append({**result, "score":score, "reason":reason})
     if similar:
         results.sort(key=lambda r:(r["score"],r["created_at"],r["id"]),reverse=True)
+        if wanted:
+            # A one- or two-word title can score below every paraphrase.
+            # Surface its best match and preserve the remaining hybrid order.
+            for i, item in enumerate(results):
+                if title_key(item["title"]) == wanted:
+                    results.insert(0, results.pop(i))
+                    break
     return results[:limit]

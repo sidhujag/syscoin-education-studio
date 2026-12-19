@@ -1,0 +1,774 @@
+import {avatarHue,avatarInitials,node} from "./ui.js";
+import {rememberPosition} from "./chat.js";
+
+const paths={
+  picture:"M4 4h16v16H4zM4 17l5-5 4 4 3-3 4 4M16 9a1.5 1.5 0 1 1-3 0 1.5 1.5 0 1 1 3 0",
+  still:"M4 4h16v16H4zM4 8h16M4 16h16M9 4v4m6-4v4M9 16v4m6-4v4",
+  menu:"M3 5h18M3 12h18M3 19h18",back:"M19 12H5m6-6-6 6 6 6",
+  search:"M16 16l5 5M18 10.5a7.5 7.5 0 1 1-15 0 7.5 7.5 0 0 1 15 0",
+  tasks:"M9 11l3 3 8-9M12 4H5a1 1 0 0 0-1 1v14a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-7",
+  send:"M12 20V4m-7 7 7-7 7 7",reply:"M8 5l-5 5 5 5M3 10h9a8 8 0 0 1 8 8",
+  people:"M15 20v-2a6 5 0 0 0-12 0v2M12.5 7a3.5 3.5 0 1 1-7 0 3.5 3.5 0 0 1 7 0M16 4a3 3 0 0 1 0 6m1 4q4 0 4 6"
+};
+function icon(name){
+  const svg=document.createElementNS("http://www.w3.org/2000/svg","svg");
+  const line=document.createElementNS(svg.namespaceURI,"path");
+  svg.setAttribute("viewBox","0 0 24 24");svg.setAttribute("aria-hidden","true");
+  line.setAttribute("d",paths[name]);svg.append(line);
+  return svg;
+}
+function button(cls,label,click,glyph){
+  const el=node("button",cls,label);el.type="button";el.onclick=click;
+  if(glyph)el.prepend(icon(glyph));
+  return el;
+}
+function control(label,click,glyph){
+  const el=button("ph-control","",click,glyph);
+  el.setAttribute("aria-label",label);el.title=label;
+  return el;
+}
+function face(name,id){
+  const el=node("span","post-face ph-face",avatarInitials(name));
+  el.dataset.hue=avatarHue(id);el.ariaHidden="true";
+  return el;
+}
+function status(){
+  const el=node("div","ph-notice");el.setAttribute("role","status");
+  return el;
+}
+function count(n,unit){return n+" "+unit+(n===1?"":"s");}
+function normalize(text){return text.normalize("NFKD").replace(/\p{M}/gu,"").toLowerCase();}
+function time(seconds){
+  const date=new Date(seconds*1000),el=node("time");
+  el.dateTime=date.toISOString();el.title=date.toLocaleString();
+  el.textContent=date.toLocaleTimeString([], {hour:"numeric",minute:"2-digit"});
+  return el;
+}
+function warning(event){event.preventDefault();event.returnValue="";}
+const dayLabel=new Intl.DateTimeFormat([], {weekday:"short",month:"short",day:"numeric"});
+const visual=/^(?:image\/(?:jpeg|gif|png|webp)|video\/(?:mp4|quicktime|webm))$/;
+function previews(post){
+  if(post?.member_id!=="owner"||!Array.isArray(post.previews)||post.previews.length>4)return [];
+  return post.previews.filter(v=>v&&Number.isInteger(v.slot)&&v.slot>=0&&v.slot<4&&
+    visual.test(v.mime)&&/^[a-f0-9]{64}$/.test(v.preview));
+}
+async function jpeg(data,expected){
+  if(typeof data!=="string"||data.length>65536)throw Error();
+  const bytes=Uint8Array.from(atob(data),c=>c.charCodeAt(0));
+  if(bytes.length>48*1024||bytes[0]!==255||bytes[1]!==216||bytes[2]!==255||
+    bytes.at(-2)!==255||bytes.at(-1)!==217)throw Error();
+  const hash=await crypto.subtle.digest("SHA-256",bytes);
+  if(Array.from(new Uint8Array(hash),n=>n.toString(16).padStart(2,"0")).join("")!==expected)throw Error();
+  return new Blob([bytes],{type:"image/jpeg"});
+}
+
+// Keep untouched articles in the document. Removing and re-attaching
+// every loaded page disrupts reading, keyboard focus and text selection.
+function updateRows(feed,rows){
+  const keep=new Set(rows);
+  for(const old of Array.from(feed.children))if(!keep.has(old))old.remove();
+  let next=feed.firstChild;
+  for(const row of rows){
+    if(row===next)next=next.nextSibling;
+    else feed.insertBefore(row,next);
+  }
+}
+
+// Recent activity can send a channel to the top. Follow the rows that
+// stayed together, even when the moving channel was itself visible.
+function replaceDirectory(list,rows){
+  const scroll=list.scrollTop,bounds=list.getBoundingClientRect(),anchors=new Map();
+  const focus=list.contains(document.activeElement)&&document.activeElement.dataset.anchor;
+  if(scroll&&bounds.height){
+    for(const row of list.children){
+      const box=row.getBoundingClientRect();
+      if(box.top>=bounds.bottom)break;
+      if(box.bottom>bounds.top&&row.dataset.anchor)anchors.set(row.dataset.anchor,box.top);
+    }
+  }
+  list.replaceChildren(...rows);list.scrollTop=scroll;
+  const moves=[];
+  for(const row of rows){
+    const key=row.dataset.anchor;
+    if(focus&&key===focus)row.focus({preventScroll:true});
+    if(anchors.has(key))moves.push(row.getBoundingClientRect().top-anchors.get(key));
+  }
+  if(moves.length)list.scrollTop+=moves.sort((a,b)=>a-b)[Math.floor(moves.length/2)];
+}
+
+// One signed-in participant. Drafts and unresolved receipts stay in this tab.
+// Only the overview, visible channels and the selected thread are ever read.
+export function participantHome({root,api,session}){
+  const compact=matchMedia("(max-width: 750px)");
+  const fit=()=>{
+    if(root.getClientRects().length)
+      root.style.setProperty("--ph-top",Math.ceil(root.getBoundingClientRect().top+scrollY)+"px");
+  };
+  const mast=new ResizeObserver(fit);
+  const sidebar=node("aside","ph-sidebar"),identity=node("div","ph-identity");
+  const notice=status(),filter=node("label","ph-search"),input=node("input");
+  const list=node("div","ph-list"),base=node("div","ph-main"),side=node("div","ph-side");
+  const space=node("div","ph-space");
+  base.tabIndex=-1;base.setAttribute("role","region");base.setAttribute("aria-labelledby","ph-current");
+  input.type="search";input.placeholder="Search workspace";
+  input.setAttribute("aria-label","Search channels, members and tasks");
+  filter.append(icon("search"),input);
+  sidebar.setAttribute("aria-label","Workspace");sidebar.append(identity,filter,list);
+  space.append(sidebar,base,side);
+  const drafts=new Map();
+  let checkingDrafts=false;
+  let pages=[],wanted=[];
+  let overview,main,detail,readNumber=0,epoch=0,menu=false,stack=[],directoryVersion;
+  const owner={id:"owner",name:"Owner"};
+  const channel=id=>overview?.channels.find(g=>g.id===id);
+  const member=id=>overview?.members.find(m=>m.id===id);
+  const task=key=>overview?.tasks?.find(t=>t.key===key);
+  const isCurrent=visit=>visit===epoch&&!!session();
+  let open;
+  // One requested JPEG across both panes. It lives only in this view,
+  // never in the draft, message cache or storage.
+  function closePreview(message=""){
+    if(!open)return;
+    const view=open;open=null;
+    const restore=view.box.getClientRects().length?rememberPosition(view.feed):null;
+    clearTimeout(view.timer);view.controller.abort();
+    if(view.url){
+      view.frame.querySelector("img")?.removeAttribute("src");URL.revokeObjectURL(view.url);
+    }
+    view.toggle.setAttribute("aria-expanded","false");
+    view.frame.replaceChildren();view.frame.hidden=true;
+    view.note.textContent=message;
+    restore?.();
+  }
+  function checkPreview(){
+    if(!open)return;
+    const left=session()?.expires_at*1000-Date.now();
+    if(!(left>0)||document.hidden||!open.box.getClientRects().length||
+       open.revision!==channel(open.id)?.revision)return closePreview();
+    clearTimeout(open.timer);open.timer=setTimeout(checkPreview,Math.min(left,2147483647));
+    return true;
+  }
+  async function showPreview(view){
+    const hide=open?.toggle===view.toggle;
+    closePreview();
+    if(hide)return;
+    open=view;
+    if(!checkPreview())return;
+    const {id,event,slot,preview,frame,controller,toggle,note,alt}=view;
+    const restore=rememberPosition(view.feed);
+    note.textContent="";toggle.setAttribute("aria-expanded","true");
+    frame.textContent="Loading preview…";frame.hidden=false;restore();
+    try{
+      const reply=await api("channel-preview",{group_id:id,event,slot,preview},"",false,controller.signal);
+      if(open!==view||!checkPreview())return;
+      const blob=await jpeg(reply.data,preview);
+      if(open!==view||!checkPreview())return;
+      const image=node("img");image.alt=alt;image.draggable=false;
+      image.src=view.url=URL.createObjectURL(blob);
+      await image.decode();
+      if(open===view&&checkPreview())frame.replaceChildren(image);
+    }catch(error){
+      if(open!==view)return;
+      const gone=[403,404,409].includes(error.status);
+      closePreview(gone?"This preview is no longer available.":"Couldn’t load this preview. Try again.");
+      if(gone)toggle.remove();
+    }
+  }
+  function visuals(panel,feed,item,files){
+    const metadata=JSON.stringify(files);
+    if(open?.panel===panel&&open.event===item.id&&open.metadata===metadata)return open.box;
+    const box=node("div","ph-visuals"),strip=node("div","ph-strip"),frame=node("div","ph-frame"),note=node("small");
+    note.setAttribute("role","status");frame.setAttribute("aria-live","polite");frame.hidden=true;
+    files.forEach(({slot,preview,mime},i)=>{
+      const video=mime.startsWith("video/");
+      const alt=(video?"Video still":"Image preview")+(files.length>1?" "+(i+1)+" of "+files.length:"");
+      const caption=files.length>1?(video?"Video still ":"Image ")+(i+1):alt;
+      const toggle=button("ph-preview",caption,()=>showPreview({
+        panel,feed,id:panel.id,revision:panel.room.revision,event:item.id,slot,preview,mime,
+        box,frame,note,alt,toggle,metadata,controller:new AbortController()
+      }),video?"still":"picture");
+      toggle.setAttribute("aria-label",alt);toggle.setAttribute("aria-expanded","false");strip.append(toggle);
+    });
+    box.append(strip,frame,note);return box;
+  }
+  async function verifyPreview(view){
+    // Removals need not advance the message cursor. Recheck the open
+    // event's metadata, even if it has rolled off the newest page.
+    if(open!==view||view.verified===readNumber||!checkPreview())return;
+    if(view.checking){view.again=true;return;}
+    view.checking=true;
+    const {id,event,preview,slot,mime,revision}=view;
+    try{
+      const result=await api("channel-read",null,"&member=group:"+id+"&before="+(event+1));
+      if(open!==view)return;
+      const files=previews(result.items.find(m=>m.id===event));
+      if(result.group?.id!==id||result.group.revision!==revision||
+         !files.some(f=>f.slot===slot&&f.preview===preview&&f.mime===mime)){
+        closePreview("This preview is no longer available.");view.toggle.remove();
+      }
+    }catch{
+      if(open===view)closePreview("Couldn’t verify access. Reopen the preview to try again.");
+    }finally{
+      view.checking=false;
+      if(open===view&&view.again){view.again=false;verifyPreview(view);}
+    }
+  }
+  function clear(){
+    ++epoch;++readNumber;
+    closePreview();document.removeEventListener("visibilitychange",checkPreview);
+    main=detail=overview=directoryVersion=null;stack=[];menu=false;pages=[];wanted=[];
+    drafts.clear();checkingDrafts=false;input.value="";
+    for(const el of [root,base,side,identity,list,notice])el.replaceChildren();
+    window.removeEventListener("beforeunload",warning);
+    compact.removeEventListener("change",layout);
+    mast.disconnect();
+  }
+  function showMenu(open){
+    menu=open;layout();
+    (open?identity:base).querySelector("button")?.focus({preventScroll:true});
+  }
+  function heading(title,sub="",inset=false){
+    const h=node("div","ph-head"),copy=node("div","ph-heading");
+    const arrow=inset?control("Back",back,"back"):control("Workspace",()=>showMenu(true),"menu");
+    if(!inset)arrow.classList.add("ph-mobile");
+    copy.append(node("h2","",title));
+    if(!inset)copy.firstChild.id="ph-current";
+    if(sub)copy.append(node("small","",sub));
+    h.append(arrow,copy);
+    return h;
+  }
+  function choose(next,event){
+    menu=false;stack=[];detail=null;
+    main=next;directoryVersion=null;layout();
+    // Keyboard activation should skip the rest of a long directory. Pointer
+    // selection and passive updates leave the reader's focus alone.
+    if(event?.detail===0)base.focus({preventScroll:true});
+  }
+  function inspect(next){
+    if(detail&&detail.type===next.type&&detail.id===next.id&&detail.key===next.key&&detail.thread===next.thread)return;
+    if(detail)stack.push(detail);
+    detail=next;menu=false;layout();
+    side.querySelector("button")?.focus({preventScroll:true});
+  }
+  function back(){
+    detail=stack.pop()||null;layout();
+    (detail?side:base).querySelector("button:not(.ph-mobile)")?.focus({preventScroll:true});
+  }
+  function layout(){
+    if(!overview)return;
+    const feed=base.querySelector(".ph-feed");
+    const restore=feed?.getClientRects().length&&side.hidden===!!detail?rememberPosition(feed):null;
+    if(!compact.matches)menu=false;
+    sidebar.hidden=compact.matches&&!menu;
+    base.hidden=compact.matches&&(menu||!!detail);
+    side.hidden=!detail||menu;
+    if(main.el!==base.firstChild)base.replaceChildren(main.el);
+    if((detail?.el||null)!==side.firstChild){
+      side.replaceChildren(...(detail?[detail.el]:[]));detail?.sync?.();
+    }
+    if(feed?.getClientRects().length)restore?.();
+    checkPreview();
+    directory();
+    return Promise.all([main.update(),detail?.update()]);
+  }
+  function memberButton(person){
+    const b=button("ph-member","",()=>inspect(info("person",person.id)));
+    b.dataset.anchor="member:"+person.id;
+    const copy=node("span","ph-text");
+    copy.append(node("strong","",person.name),node("small","",person.role||"Agent"));
+    b.append(face(person.name,person.id),copy);
+    return b;
+  }
+  function taskButton(item){
+    const b=button("ph-task","",()=>inspect({...info("task"),key:item.key}));
+    b.dataset.anchor="task:"+item.key;
+    const names=item.workers.map(id=>member(id)?.name).filter(Boolean);
+    b.append(node("span","ph-label",item.state.replaceAll("_"," ")),node("strong","",item.title),
+      node("small","",names.join(", ")||(item.workers.length?"":"Unassigned")));
+    return b;
+  }
+  function taskPager(){
+    const row=node("div","ph-pages");
+    const turn=path=>{wanted=path;return refresh("work");};
+    if(pages.length){
+      row.append(button("ph-inline","Newer tasks",()=>turn(pages.slice(0,-1))));
+      if(pages.length>1)row.append(button("ph-inline","Latest",()=>turn([])));
+    }
+    if(overview.before)row.append(button("ph-inline","Older tasks",()=>turn([...pages,overview.before])));
+    return row;
+  }
+  function directory(){
+    const q=normalize(input.value.trim()),match=(...texts)=>normalize(texts.join(" ")).includes(q);
+    const current=JSON.stringify([overview.name,overview.channels.map(g=>[g.id,g.title]),overview.members,
+      q?overview.tasks:overview.tasks?.length,pages,overview.before,q,main.id,main.type]);
+    if(current===directoryVersion)return;
+    directoryVersion=current;
+    const me=node("div","ph-text");
+    me.append(node("strong","",overview.name),node("small","",session()?.role==="viewer"?"Workspace viewer":"Channel guest"));
+    const close=control("Back to workspace",()=>showMenu(false),"back");close.classList.add("ph-mobile");
+    identity.replaceChildren(face(overview.name,overview.id),me,close);
+    const rows=[];
+    if(!q&&overview.tasks){
+      const tasks=button("ph-nav","Tasks",e=>choose(info("tasks"),e),"tasks");
+      tasks.dataset.anchor="tasks";
+      tasks.append(node("small","ph-count",pages.length?"Page "+(pages.length+1):overview.tasks.length+(overview.before?"+":"")));
+      if(main.type==="tasks")tasks.setAttribute("aria-current","page");
+      rows.push(tasks);
+    }
+    const section=(heading,entries)=>{
+      if(entries.length)rows.push(node("h3","ph-label",heading),...entries);
+    };
+    section("Channels",overview.channels.filter(g=>match(g.title)).map(g=>{
+      const b=button("ph-nav","",e=>choose(g.id===main.id?main:chat(g.id),e));
+      b.dataset.anchor="channel:"+g.id;
+      b.prepend(node("span","ph-hash","#"),node("span","",g.title));
+      if(main.id===g.id)b.setAttribute("aria-current","page");
+      return b;
+    }));
+    section("Members",overview.members.filter(p=>match(p.name,p.role)).map(memberButton));
+    if(q)section("Tasks",(overview.tasks||[]).filter(t=>match(t.title,t.state)).map(taskButton));
+    if(!rows.length)rows.push(node("p","ph-empty",q?"No matches":"No channels or members to show."));
+    if(q&&(pages.length||overview.before))rows.push(taskPager());
+    replaceDirectory(list,rows);
+  }
+  input.oninput=()=>{list.scrollTop=0;directory();};
+  input.onkeydown=e=>{if(e.key==="Escape"&&!input.value)showMenu(false);};
+
+  function info(type,id){
+    return {type,id,el:node("section","ph-panel"),update:renderInfo};
+  }
+  function renderInfo(){
+    const {el,type,id,key}=this;
+    const person=member(id),item=task(key),group=type==="people"&&main?.room;
+    const visible=(overview.tasks||[]).filter(t=>type==="tasks"||t.workers.includes(id));
+    const signature=JSON.stringify([person,item,group,visible,overview.members,pages,overview.before,
+      type==="task"&&overview.channels.map(g=>[g.id,g.title])]);
+    if(this.version===signature)return;
+    this.version=signature;
+    const content=node("div","ph-content"),append=(rows,empty)=>{
+      if(rows.length)content.append(...rows);
+      else content.append(node("p","ph-empty",empty));
+    };
+    let head;
+    const paged=(type==="person"||type==="tasks")&&(pages.length||overview.before);
+    if(type==="empty"){
+      head=heading("Channels");
+      content.append(node("p","ph-empty","No channels are available."));
+    }else if(type==="tasks"){
+      head=heading("Tasks",paged?"Public tasks · Page "+(pages.length+1):count(visible.length,"public task"));
+      append(visible.map(taskButton),paged?"No tasks on this page.":"No public tasks to show yet.");
+    }else if(type==="person"&&person){
+      head=heading(person.name,["Agent",person.role].filter(Boolean).join(" · "),true);
+      head.lastChild.before(face(person.name,person.id));
+      content.append(node("h3","ph-label","Public tasks"));
+      append(visible.map(taskButton),paged?"No tasks for "+person.name+" on this page.":"No public tasks for "+person.name+".");
+    }else if(type==="task"&&item){
+      head=heading("Task",item.state.replaceAll("_"," "),true);
+      content.append(node("h3","ph-title",item.title),node("h3","ph-label","Working on this"));
+      append(item.workers.map(member).filter(Boolean).map(memberButton),
+        item.workers.length?"No members to show.":"Unassigned");
+      for(const link of item.links||[]){
+        const room=overview.channels.find(g=>link.thread==="group:"+g.id);
+        if(room)content.append(button("ph-link","Discussion in #"+room.title,()=>inspect(chat(room.id,link.id)),"reply"));
+      }
+    }else if(group){
+      head=heading("People","#"+group.title,true);
+      for(const p of [owner,...group.people])content.append(humanRow(p));
+      for(const who of group.members)if(member(who))content.append(memberButton(member(who)));
+    }else{
+      head=heading("Details","",true);
+      content.append(node("p","ph-empty","This item is no longer available."));
+    }
+    const offset=this.page===pages.length?el.children[1]?.scrollTop:0;
+    this.page=pages.length;
+    el.replaceChildren(head,content);
+    if(paged)el.append(taskPager());
+    content.scrollTop=offset||0;
+  }
+  function humanRow(p){
+    const row=node("div","ph-member");
+    row.append(face(p.name,p.id),node("strong","",p.name),node("small","",p.id===overview.id?"You":"Human"));
+    return row;
+  }
+
+  function forget(key){
+    drafts.delete(key);
+    if(!drafts.size)window.removeEventListener("beforeunload",warning);
+  }
+  // A person can leave and rejoin between polls. The channel may still be
+  // listed even though their earlier thread is no longer readable. Check
+  // only outstanding replies, once per changed revision, one at a time.
+  async function checkDrafts(visit){
+    if(checkingDrafts)return;
+    checkingDrafts=true;
+    try{
+      for(const [key,item] of drafts){
+        if(!isCurrent(visit))return;
+        const [id,root]=key.split(":").map(Number),revision=channel(id)?.revision;
+        if(!root||!revision||revision===(item.checked??item.revision))continue;
+        if(detail?.id===id&&(detail.root||detail.thread)===root&&detail.el.getClientRects().length)continue;
+        item.checked=revision;
+        try{await api("channel-read",null,"&member=group:"+id+"&root="+root);}
+        catch(error){
+          if(error.status===409&&isCurrent(visit)&&channel(id)?.revision===revision&&drafts.get(key)===item)forget(key);
+        }
+      }
+    }finally{if(visit===epoch)checkingDrafts=false;}
+  }
+
+  function chat(id,thread=0){
+    const el=node("section","ph-panel"),feed=node("div","ph-feed"),note=status();
+    const entry={el,id,thread,type:"chat",update,sync};
+    const write=composer(entry);
+    let snapshot,serial=0,items=[],before,loading,people={},drawn=new Map();
+    feed.tabIndex=0;feed.setAttribute("aria-label",thread?"Thread messages":"Channel messages");
+    const title=(sub="")=>heading(thread?"Thread":"# "+channel(id).title,thread?"# "+channel(id).title:sub,!!thread);
+    el.append(title(),note,feed,write.el);
+    write.el.hidden=true;
+    function sync(){
+      if(entry.room)write.sync();
+    }
+    function name(who){
+      return who===overview.id?overview.name:member(who)?.name||people[who]||(who==="owner"?"Owner":"Past member");
+    }
+    function postRow(item,original=false){
+      const who=item.member_id,person=member(who),label=name(who);
+      const human=who==="owner"||who.startsWith("human-")||who===overview.id;
+      const row=node("article",original?"ph-post ph-original":"ph-post");
+      row.dataset.message=item.id;
+      const text=node("div","ph-message"),meta=node("div","ph-meta");
+      const author=person?button("ph-author",label,()=>inspect(info("person",who))):node("strong","ph-author",label);
+      const kind=who===overview.id?"You":human?"Human":"Agent";
+      meta.append(author,time(item.created_at),node("small","ph-kind",kind));
+      text.append(meta);
+      const target=item.discussion?.root||item.id;
+      const open=()=>inspect(chat(id,target));
+      if(item.reply&&!original&&item.reply.id!==entry.root){
+        const quote=name(item.reply.member_id)+" · "+item.reply.body;
+        text.append(thread?node("span","ph-quote",quote):button("ph-quote",quote,open));
+      }
+      const copy=node("p","ph-body",item.body);
+      copy.dir="auto";text.append(copy);
+      const files=previews(item);
+      if(files.length)text.append(visuals(entry,feed,item,files));
+      if(!thread){
+        const n=item.discussion?.count||0;
+        const caption=target!==item.id?"View thread":n?(n===1?"1 reply":n+" replies"):"";
+        const action=button("ph-reply",caption,open,"reply");
+        action.title=n?"View thread · "+caption:"Reply to "+label;
+        action.setAttribute("aria-label",action.title);
+        (caption?text:meta).append(action);
+      }
+      row.append(face(label,who),text);
+      return row;
+    }
+    function render(page,older,version){
+      const save=rememberPosition(feed);
+      entry.room=page.group;entry.root=page.root?.id;people={...people,...page.names};
+      const total=1+entry.room.members.length+entry.room.people.length;
+      const header=title(count(total,"member")+" · Studio channel");
+      if(!thread){
+        const b=button("ph-people","People",()=>inspect(info("people")),"people");
+        b.setAttribute("aria-label",count(total,"channel member"));header.append(b);
+      }
+      el.firstChild.replaceWith(header);
+      if(older){
+        items=page.items.concat(items);before=page.before;
+      }else if(page.items.length&&items.some(m=>m.id===page.items[0].id)){
+        const kept=items.filter(m=>m.id<page.items[0].id);
+        if(!kept.length)before=page.before;
+        items=kept.concat(page.items);
+      }else{
+        items=page.items;before=page.before;
+      }
+      const rows=[],next=new Map();
+      function keep(key,version,create){
+        const prior=drawn.get(key);
+        const cell=prior?.version===version?prior:{version,row:create()};
+        rows.push(cell.row);next.set(key,cell);
+      }
+      function display(post,original=false){
+        // Recheck names and current author eligibility as well as message
+        // content. The server can revise a quote or discussion count in place.
+        const version=JSON.stringify([post,original,name(post.member_id),!!member(post.member_id),
+          post.reply&&name(post.reply.member_id)]);
+        keep(post.id,version,()=>postRow(post,original));
+      }
+      if(thread&&page.root)display(page.root,true);
+      if(before)keep("older",true,()=>button("ph-older","Earlier messages",()=>read(before)));
+      let day;
+      for(const post of items){
+        if(post.id===page.root?.id)continue;
+        const date=dayLabel.format(post.created_at*1000);
+        if(day!==date)keep("day:"+post.id,day=date,()=>node("div","ph-day",date));
+        display(post);
+      }
+      if(!items.length&&!thread)rows.push(node("p","ph-empty","No messages yet. Start the conversation."));
+      updateRows(feed,rows);drawn=next;
+      if(open?.panel===entry&&checkPreview()&&
+         (page.root?.id===open.event||page.items.some(item=>item.id===open.event)))open.verified=version;
+      write.el.hidden=false;write.sync();save();
+      if(detail?.type==="people")detail.update();
+    }
+    function reset(){
+      if(open?.panel===entry)closePreview();
+      ++serial;loading=snapshot=entry.room=null;items=[];before=null;people={};
+      drawn.clear();feed.replaceChildren();note.replaceChildren();write.reset();
+      el.firstChild.replaceWith(title());
+    }
+    function update(){
+      const current=channel(id);
+      if((loading&&loading.revision!==current.revision)||
+         (entry.room&&(entry.room.revision!==current.revision||entry.room.members.some(m=>!member(m)))))reset();
+      if(!el.getClientRects().length)return;
+      const stamp=JSON.stringify([current.title,current.latest,current.updated_at,current.revision,
+        overview.members.map(m=>[m.id,m.name])]);
+      if(stamp!==snapshot)return read(0,stamp);
+    }
+    async function read(cursor=0,stamp=snapshot){
+      // A push and a click for history can cross in either order. Finish the
+      // current page first, then use the live cursor and latest overview.
+      if(loading){
+        if(cursor&&!loading.cursor)loading.earlier=true;
+        if(!cursor&&stamp!==loading.stamp)loading.refresh=true;
+        return;
+      }
+      const visit=epoch,ticket=++serial,version=readNumber;
+      const root=entry.root||thread;
+      const pending=loading={cursor,stamp,revision:channel(id).revision};
+      note.textContent=entry.room?"":"Loading messages…";
+      const current=()=>isCurrent(visit)&&serial===ticket&&el.isConnected&&channel(id);
+      try{
+        const page=await api("channel-read",null,"&member=group:"+id+(cursor?"&before="+cursor:"")+(root?"&root="+root:""));
+        if(!current())return;
+        if(page.group?.id!==id||page.group.revision!==channel(id).revision||thread&&!page.root){
+          reset();note.append("This channel changed. ",button("ph-inline","Refresh",()=>refresh()));return;
+        }
+        note.replaceChildren();render(page,!!cursor,version);snapshot=stamp;
+      }catch(error){
+        if(!current())return;
+        if([403,404,409].includes(error.status)){
+          if(root&&error.status===409)forget(id+":"+root);
+          reset();note.textContent="This conversation is no longer available.";
+        }else note.replaceChildren("Messages couldn’t load. ",button("ph-inline","Try again",()=>read(cursor,stamp)));
+      }finally{
+        if(serial===ticket){
+          loading=null;
+          if(current()&&el.getClientRects().length){
+            if(pending.earlier&&before)read(before);
+            if(pending.refresh)update();
+          }
+        }
+      }
+    }
+    return entry;
+  }
+
+  function composer(panel){
+    const el=node("div","ph-compose"),box=node("div","ph-box"),draft=node("textarea");
+    const note=status(),choices=node("div","ph-choices"),counter=node("small","ph-counter");
+    const send=control("Send message",()=>submit(),"send"),mention=button("ph-control","@",()=>offer(true));
+    mention.setAttribute("aria-label","Mention an agent");mention.title="Mention an agent";
+    choices.hidden=true;draft.rows=1;
+    el.append(choices,note,box,node("small","ph-visibility","Visible to channel members"));
+    box.append(mention,draft,counter,send);
+    let option=0,key;
+    const agents=()=>panel.room.members.map(member).filter(Boolean);
+    function resize(){
+      draft.style.height="auto";
+      if(draft.value)draft.style.height=Math.min(124,draft.scrollHeight)+"px";
+      else if(draft.scrollHeight>draft.clientHeight+1)draft.placeholder="Write a message";
+    }
+    function save(){
+      if(!draft.value)forget(key);
+      else{
+        const saved=drafts.get(key)||{revision:panel.room.revision};
+        drafts.set(key,{...saved,body:draft.value,error:"",standalone:false});
+        window.addEventListener("beforeunload",warning);
+      }
+      sync();
+    }
+    function dismiss(){choices.hidden=true;choices.replaceChildren();option=0;}
+    function reset(){
+      dismiss();draft.value="";counter.textContent="";note.replaceChildren();el.hidden=true;
+    }
+    function target(){
+      const end=draft.selectionStart;
+      if(draft.disabled||end!==draft.selectionEnd)return;
+      const match=draft.value.slice(0,end).match(/(?:^|[\s(,¿¡«“])@([\p{L}\p{N}\p{M}'’._-]*(?: [\p{L}\p{M}'’.-]+)?)$/u);
+      return {end,typed:match?.[1],query:normalize(match?.[1]||"")};
+    }
+    const matches=(name,query)=>name.startsWith(query)||name.split(" ").some(s=>s.startsWith(query));
+    function offer(explicit=false){
+      dismiss();
+      const offered=target();
+      if(!offered||(!explicit&&offered.typed===undefined))return;
+      for(const agent of agents()){
+        const name=normalize(agent.name);
+        if(!matches(name,offered.query))continue;
+        const pick=button("ph-pick","@"+agent.name,()=>{
+          // The caret can move without an input event while the picker is open.
+          const current=target();
+          if(!current||!matches(name,current.query)||!agents().some(a=>a.id===agent.id&&a.name===agent.name))return dismiss();
+          const {end,typed}=current,rest=draft.value.slice(end);
+          const start=typed===undefined?end:end-typed.length-1;
+          const prefix=start===end&&end&&!/\s/.test(draft.value[end-1])?" ":"";
+          const remaining=agent.name.length-(typed?.length||0);
+          const suffix=typed&&remaining>0&&normalize(typed+rest.slice(0,remaining))===name&&
+            !/^[\p{L}\p{M}\p{N}_'’-]/u.test(rest.slice(remaining))?remaining:0;
+          const space=/^[\s,.:;!?)]/u.test(rest.slice(suffix))?"":" ";
+          draft.setRangeText(prefix+"@"+agent.name+space,start,end+suffix,"end");
+          dismiss();save();draft.focus();
+        });
+        pick.onmousedown=e=>e.preventDefault();
+        choices.append(pick);
+      }
+      choices.hidden=!choices.childElementCount;
+      if(!choices.hidden)choices.firstChild.classList.add("ph-selected");
+    }
+    draft.oninput=()=>{save();offer();};
+    draft.onblur=e=>{if(!choices.contains(e.relatedTarget))dismiss();};
+    draft.onkeydown=e=>{
+      if(e.isComposing)return;
+      if(!choices.hidden){
+        if(e.key==="Escape"){dismiss();return;}
+        if(["ArrowUp","ArrowDown"].includes(e.key)){
+          e.preventDefault();
+          choices.children[option].classList.remove("ph-selected");
+          option=(option+(e.key==="ArrowUp"?-1:1)+choices.childElementCount)%choices.childElementCount;
+          const selected=choices.children[option];selected.classList.add("ph-selected");
+          selected.scrollIntoView({block:"nearest"});return;
+        }
+        const pick=choices.querySelector(".ph-selected");
+        const tab=e.key==="Tab"&&!e.altKey&&!e.ctrlKey&&!e.metaKey;
+        if(pick&&!e.shiftKey&&(e.key==="Enter"||tab)){e.preventDefault();pick.click();return;}
+      }
+      if(e.key==="Enter"&&!e.shiftKey&&(!compact.matches||e.metaKey||e.ctrlKey)){
+        e.preventDefault();if(!send.disabled)submit();
+      }
+    };
+    function sync(){
+      // A task can link to a reply. Share its draft and receipt with the
+      // normalized root returned by the server, however it was opened.
+      key=panel.id+":"+(panel.root||0);
+      const item=drafts.get(key),group=panel.room,body=item?.body||"";
+      if(item)item.checked=group.revision;
+      if(draft.value!==body){dismiss();draft.value=body;}
+      const size=[...body.trim()].length;
+      const pending=item?.request,changed=item&&(item.revision!==group.revision||item.review);
+      const label=panel.thread?"Reply in thread":"Message #"+group.title;
+      draft.placeholder=label;
+      draft.setAttribute("aria-label",label);
+      draft.disabled=!!pending;
+      mention.hidden=!agents().length;mention.disabled=!!pending;
+      send.disabled=!size||size>1200||!!pending||!!changed||!!item?.standalone;
+      counter.textContent=size>1100?String(1200-size):"";
+      note.replaceChildren();
+      if(pending){
+        dismiss();
+        if(item.sending)note.textContent="Sending…";
+        else{
+          note.append("Delivery unconfirmed. ",button("ph-inline","Retry same message",()=>submit(true)));
+          const discard=button("ph-inline","Dismiss",()=>{
+            note.replaceChildren("This message may already be visible. ",
+              button("ph-inline","Forget this draft",()=>{draft.value="";save();}),
+              button("ph-inline","Cancel",sync));
+          });
+          note.append(discard);
+        }
+      }else if(changed){
+        dismiss();
+        const names=[owner,...group.people,...agents()].map(p=>p.name);
+        note.append("Channel members changed. Review this draft for ",names.join(", "),". ",
+          button("ph-inline","Use current audience",()=>{
+            if(item!==drafts.get(key)||panel.room!==group)return;
+            item.review=false;item.revision=group.revision;sync();
+          }));
+      }else if(item?.standalone){
+        const target=panel.id+":0";
+        note.append(item.error+" ",button("ph-inline","Review as channel post",e=>{
+          if(item!==drafts.get(key)||panel.room!==group||!session()||channel(panel.id)?.revision!==group.revision)return;
+          if(drafts.has(target)){
+            note.textContent=item.error+" Finish your existing channel draft first.";
+            return;
+          }
+          drafts.set(target,{body:item.body,revision:item.revision});
+          forget(key);
+          choose(main.id===panel.id?main:chat(panel.id),e);
+          main.sync();
+        }));
+      }else if(size>1200)note.textContent="Shorten your message to 1,200 characters.";
+      else if(item?.error)note.textContent=item.error;
+      resize();
+    }
+    async function submit(retry=false){
+      const item=drafts.get(key);
+      if(!item||item.sending||!panel.room||(!retry&&send.disabled)||!session())return;
+      const visit=epoch;
+      const request=item.request??={group_id:panel.id,revision:item.revision,request_id:crypto.randomUUID(),
+        body:item.body.trim(),...(panel.thread?{reply_to:panel.root}:{})};
+      item.sending=true;sync();
+      try{
+        const receipt=await api("channel-post",request);
+        if(!receipt.event_id)throw Error("Missing receipt");
+        if(!isCurrent(visit)||item!==drafts.get(key))return;
+        forget(key);
+      }catch(error){
+        if(!isCurrent(visit)||item!==drafts.get(key))return;
+        item.sending=false;
+        if(!retry&&[400,403,404,409,422].includes(error.status)){
+          item.request=null;
+          item.standalone=!!panel.thread&&error.status===409&&error.code==="thread_unavailable";
+          item.review=error.status===409&&!item.standalone;
+          item.error=error.message||"Check your message and try again.";
+        }
+      }
+      main.sync?.();detail?.sync?.();
+      await refresh("chat");
+    }
+    return {el,sync,reset};
+  }
+
+  async function refresh(area="all"){
+    if(!session()){clear();return;}
+    const serial=++readNumber,visit=epoch;
+    if(!space.isConnected){
+      root.append(notice,space);
+      notice.textContent="Loading workspace…";space.hidden=true;
+      compact.addEventListener("change",layout);
+      document.addEventListener("visibilitychange",checkPreview);
+      for(const el of document.querySelectorAll("body > header,#alert"))mast.observe(el);
+      fit();
+    }
+    const path=wanted,cursor=path.at(-1);
+    let next;
+    try{
+      next=cursor?await api("channel-list",null,"&before="+encodeURIComponent(cursor)):await api("channel-list");
+    }catch(error){
+      if(serial!==readNumber||!isCurrent(visit))return;
+      closePreview();
+      if([401,403].includes(error.status)){
+        clear();root.append(notice);notice.textContent="This workspace is unavailable.";
+      }else notice.replaceChildren("Couldn’t update your workspace. ",button("ph-inline","Try again",()=>refresh()));
+      return;
+    }
+    if(serial!==readNumber||!isCurrent(visit))return;
+    if(overview&&next.id!==overview.id){clear();return refresh();}
+    notice.replaceChildren();space.hidden=false;
+    overview=next;pages=path;
+    // If a channel disappears, no stale posts, queued sends or thread previews survive.
+    for(const key of drafts.keys())if(!channel(Number(key.split(":")[0])))forget(key);
+    if(!main||main.id&&!channel(main.id)||main.type==="tasks"&&!overview.tasks||
+       main.type==="empty"&&(overview.channels.length||overview.tasks)){
+      detail=null;stack=[];
+      main=overview.channels.length?chat(overview.channels[0].id):info(overview.tasks?"tasks":"empty");
+    }
+    if([detail,...stack].some(d=>d?.type==="chat"&&!channel(d.id))){detail=null;stack=[];}
+    if(detail?.type==="people"&&main.room?.revision!==channel(main.id)?.revision)detail=null;
+    const view=open;
+    await layout();
+    if(view&&serial===readNumber&&isCurrent(visit))await verifyPreview(view);
+    if(drafts.size&&serial===readNumber&&isCurrent(visit))await checkDrafts(visit);
+  }
+  return {refresh,clear,hasDraft:()=>drafts.size>0};
+}

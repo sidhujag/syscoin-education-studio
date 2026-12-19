@@ -17,7 +17,13 @@ from tempfile import NamedTemporaryFile
 from urllib.parse import urlencode
 from uuid import uuid4
 
-from . import org_public_support as support, org_social, org_store as store
+from . import client_feed as support
+from .client_dialogue import integer
+
+
+def _compact(value):
+    return json.dumps(value, separators=(",", ":"), ensure_ascii=False, allow_nan=False)
+
 
 PERSONAL = "Personal automated account"
 DESCRIPTION_MISMATCH = "media_description_mismatch"
@@ -64,15 +70,15 @@ class Identity:
         _id(self.uid)
         if not re.fullmatch("[A-Za-z0-9_]{1,30}",self.handle):
             raise ValueError("Use a project account name.")
-        store.integer(self.revision,1,2**53-1,"connection revision")
+        integer(self.revision,1,2**53-1,"connection revision")
 
     @property
     def account(self):
-        return _digest(store.compact([self.provider,self.origin,self.uid]).encode())
+        return _digest(_compact([self.provider,self.origin,self.uid]).encode())
 
     @property
     def binding(self):
-        return _digest(store.compact([self.account,self.handle,self.revision]).encode())
+        return _digest(_compact([self.account,self.handle,self.revision]).encode())
 
 
 def _question(identity,key,author,body,edited):
@@ -82,7 +88,7 @@ def _question(identity,key,author,body,edited):
     if (_id(author)==identity.uid or "?" not in text or support._STOP.search(text)
             or not address or support._sensitive(text[address.end():]) or len(text)>1000):
         raise ValueError("Recheck the original discussion with the custodian.")
-    return _digest(store.compact([identity.account,key,author,text,edited]).encode())
+    return _digest(_compact([identity.account,key,author,text,edited]).encode())
 
 
 def _put(path,content):
@@ -121,7 +127,7 @@ class Folder:
                                                    self.handle,self.revision))
 
     def _account(self):
-        return store.compact(dict(project="Syscoin",operator="automated",id=self.uid,handle=self.handle)).encode()
+        return _compact(dict(project="Syscoin",operator="automated",id=self.uid,handle=self.handle)).encode()
 
     def session(self):
         return self
@@ -157,7 +163,7 @@ class Folder:
         if media and description:
             item["description"]=description
         guard()
-        _put(self.directory/("post-"+key+".json"),store.compact(item).encode())
+        _put(self.directory/("post-"+key+".json"),_compact(item).encode())
         return key
 
     def read(self,key,guard):
@@ -300,7 +306,7 @@ class Mastodon:
                 if type(row.get(k)) is int and row[k]>=0}
         attachment=_id(media[0]["id"]) if media else ""
         result=dict(text=source["text"],parent=row["in_reply_to_id"] or "",media=attachment,counters=counts,
-                    created=org_social._epoch(row.get("created_at")),edited=row.get("edited_at"))
+                    created=support._epoch(row.get("created_at")),edited=row.get("edited_at"))
         if media and "description" in media[0]:
             result["description"]=media[0]["description"]
         return result

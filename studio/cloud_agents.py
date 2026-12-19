@@ -1,64 +1,10 @@
-"""OpenAI Agents transport. No workspace, roster, scheduling or credential storage.
-
-Each session gets one self-contained assignment, never the parent conversation.
-Only the coordinating turn's final message can become the result.
-"""
-
+"""Studio managed task planning, supervisory checks and tool handling."""
 from contextlib import contextmanager
-from dataclasses import dataclass, replace
 from hashlib import sha256
 import json
-import re
-from . import cloud_session_api, cloud_session_outcomes as outcomes, cloud_session_services
 
-_ID = re.compile(r"[A-Za-z0-9_-]{1,180}")
-
-
-@dataclass(frozen=True)
-class Observation:
-    state: str
-    session: str = ""
-    text: str = ""
-    spent: int | None = None
-    inputs: int | None = None
-    outputs: int | None = None
-    cached: int | None = None
-    helpers: int = 0
-    turns: int = 0
-    searches: int = 0
-    commands: int = 0
-    memory: str = ""
-    history: str = ""
-    messages: tuple = ()
-    checks: tuple = ()
-    browser: tuple = ()
-    assessment: dict | None = None
-    evidence: dict | None = None
-
-
-def _number(value):
-    return value if type(value) is int and 0 <= value < 2**63 else None
-
-
-def _identity(remote, job):
-    if (not isinstance(remote.id, str) or not _ID.fullmatch(remote.id)
-            or remote.metadata.get("studio_request") != job["nonce"]
-            or job["session"] and remote.id != job["session"]):
-        raise ValueError("Unexpected assignment identity.")
-    return remote.id
-
-
-def _stores(remote, job):
-    """A new member's first session creates stores. Reuse only the exact same pair."""
-    offered = getattr(getattr(remote,"agent",None),"tools",None) or ()
-    tools = {t.type:t for t in offered if getattr(t,"type",None) in ("memory","history")}
-    ids = {}
-    for name in ("memory","history"):
-        value = getattr(tools.get(name),"store_id",None)
-        if not isinstance(value,str) or not _ID.fullmatch(value) or job[name] and job[name]!=value:
-            return {}
-        ids[name] = value
-    return ids
+from . import client_agents, cloud_session_api, cloud_session_outcomes as outcomes, cloud_session_services
+from .client_agents import Observation, _ID, _capped, _identity, _stores, _usage, cancel, client_for, pages
 
 
 def plan(job):
@@ -174,16 +120,6 @@ def plan(job):
 
 
 @contextmanager
-def client_for(key,timeout=12,*,observe_headers=None):
-    """The hosted worker alone imports the SDK. Never auto-retry an ambiguous creation."""
-    from openai import OpenAI, DefaultHttpxClient
-    options={"event_hooks":{"response":[observe_headers]}} if observe_headers else {}
-    with OpenAI(api_key=key, base_url="https://api.openai.com/v1", timeout=timeout, max_retries=0,
-                http_client=DefaultHttpxClient(follow_redirects=False, trust_env=False,**options)) as client:
-        yield client
-
-
-@contextmanager
 def connection(key,observe_headers=None):
     with client_for(key,observe_headers=observe_headers) as client:
         yield client.beta.agents
@@ -201,138 +137,11 @@ def create(api, job):
     return Observation(state,session,assessment=receipt,**_stores(remote,job),**_usage(remote))
 
 
-def cancel(api,job,pending):
-    try:
-        if job.get("outcome"):
-            # Cancelling the writer alone does not clear a pending independent check.
-            api.events.create(pending.session,events=[{"type":"agent.session.input.clear_outcome"}],
-                              idempotency_key="clear-"+job["nonce"])
-    finally:
-        api.events.create(pending.session, events=[{"type":"agent.session.input.cancel"}],
-                          idempotency_key="stop-"+job["nonce"])
-    return replace(pending,state="stopping")
-
-
-def _capped(remote,job):
-    return _number(getattr(getattr(remote,"spend_control",None),"limit",None))==job["cents"]
-
-
-def _usage(remote):
-    usage=getattr(remote,"usage",None)
-    tokens=getattr(usage,"input_tokens_details",None)
-    return dict(spent=_number(getattr(getattr(remote,"spend_control",None),"consumed",None)),
-                cached=_number(getattr(tokens,"cached_tokens",None)),
-                inputs=_number(getattr(usage,"input_tokens",None)),
-                outputs=_number(getattr(usage,"output_tokens",None)))
-
-
-def pages(resource, key, **kwargs):
-    """Keep API ordering and bound work per worker lease. Never follow a looping cursor."""
-    values,seen=[],set()
-    for _ in range(20):
-        page=resource.list(key,limit=100,**kwargs)
-        values.extend(page.data)
-        if page.has_more is False:
-            return values,True
-        after=page.data[-1].id if page.data else None
-        if not after or after in seen:
-            break
-        seen.add(after)
-        kwargs["after"]=after
-    return values,False
-
-
 def _result(api, remote, directions=0, helpers=0, *, expected=(), brief="", targets=(), web=False, assessment=None):
-    session = remote.id
-    turns,complete=pages(api.turns,session,order="desc")
-    if not complete:
-        return {"state":"failed"}
-    mine = [t for t in turns if t.session_id==session and t.subagent_id is None]
-    unfinished = ("queued","waiting","in_progress")
-    if not mine or any(t.status in unfinished for t in turns):
-        return {}
-    # Additional roots need a matching direction or a verified revision below.
-    revisions=int(bool(assessment and any(e["verdict"]=="needs_revision"
-                                          for e in assessment["evaluations"][:-1])))
-    if len(mine)>directions+1+revisions or any(t.status!="completed" for t in mine):
-        return {"state":"failed"}
-    items,complete=pages(api.items,session,order="desc")
-    if not complete:
-        return {"state":"failed"}
-    roots={turn.id for turn in mine}
-    messages = [item for item in items if item.type=="message" and item.turn_id in roots
-                and item.role=="assistant" and item.status=="completed" and item.phase!="commentary"]
-    if not messages:
-        return {}
-    # Newer root items resolve turns with identical creation timestamps.
-    latest=max(getattr(t,"created_at",None) or 0 for t in mine)
-    recent={t.id for t in mine if (getattr(t,"created_at",None) or 0)==latest}
-    final=next((m for m in messages if m.turn_id in recent),None)
-    if not final:
-        return {}
-    requests=[m for m in items if m.type=="message" and m.role=="user" and m.turn_id in roots]
-    messages_in=[(m,c.text) for m in requests for c in m.content if c.type=="input_text"]
-    received=tuple(text for _,text in messages_in)
-    if assessment:
-        # Newest-first terminal messages also disambiguate equal turn timestamps.
-        ordered=list(reversed(dict.fromkeys(m.turn_id for m in messages)))
-        evaluated=[r["turn_id"] for r in assessment["evaluations"]]
-        if len(ordered)<len(evaluated) and roots.issubset(evaluated) and ordered==evaluated[:len(ordered)]:
-            # The receipt for a revision can become visible before the new final.
-            # Keep the reservation and poll again. Do not return its predecessor.
-            return {}
-        updates=[(msg,text) for msg,text in messages_in if text!=brief or msg.turn_id!=ordered[0]]
-        positions={id(m):i for i,m in enumerate(items)}
-        finals={m.turn_id:positions[id(m)] for m in reversed(messages)}
-        if (len(ordered)!=len(mine) or len(messages_in)-len(updates)>1
-                or any(len(m.content)!=1 or m.content[0].type!="input_text" for m in requests)
-                or not outcomes.linked(assessment,ordered,final,updates,expected)
-                or any(positions[id(msg)]<finals[msg.turn_id] for msg,_ in messages_in)):
-            return dict(state="failed",messages=received)
-    elif expected:
-        # A transport acknowledgement doesn't identify which input a final
-        # answers. The list is newest-first, including ties within one second.
-        updates=[(msg,text) for msg,text in messages_in if text!=brief]
-        if (tuple(text for _,text in updates)!=expected or updates[0][0].turn_id!=final.turn_id
-                or any(items.index(msg)<items.index(final) for msg,_ in updates)):
-            return dict(state="failed",messages=received)
-    children={t.subagent_id for t in turns if t.subagent_id}
-    if helpers:
-        agents,complete=pages(api.subagents,session,order="desc")
-        if not complete:
-            return {"state":"failed"}
-        for agent in agents:
-            if agent.session_id!=session or not _ID.fullmatch(agent.id):
-                raise ValueError("Unexpected helper identity.")
-            children.add(agent.id)
-            for collection,dest in ((api.subagents.turns,turns),(api.subagents.items,items)):
-                extra,complete=pages(collection,agent.id,session_id=session,order="desc")
-                if not complete:
-                    return {"state":"failed"}
-                # A parent can go idle before its helpers. Their newest
-                # turns may only be visible on the helper-specific endpoint.
-                if dest is turns and any(t.status in unfinished for t in extra):
-                    return {}
-                dest.extend(extra)
-    # A provisioned helper is not evidence of a second opinion. Count a
-    # helper only for a completed turn with an actual returned answer.
-    answered={m.turn_id for m in items if m.type=="message" and m.role=="assistant"
-              and m.status=="completed" and m.phase!="commentary" and m.output_text.strip()}
-    used={t.subagent_id for t in turns if t.subagent_id in children
-          and t.status=="completed" and t.id in answered}
-    # Keep bounded factual outcomes. Command text, stdout and the helpers'
-    # conversation are not part of the supervisor's review packet.
-    codes={i.id:(i.exit_code if getattr(i,"status",None)=="completed" and
-                 type(getattr(i,"exit_code",None)) is int else None)
-           for i in items if i.type=="command_execution"}
     from . import org_evidence
-    evidence=org_evidence.observed(session,turns,items,final,targets,web=web) if targets else None
-    return dict(state="completed",text=final.output_text,messages=received,evidence=evidence,
-                helpers=len(used),turns=len({t.id for t in turns}),
-                searches=len({i.id for i in items if i.type=="web_search_call"
-                              and getattr(i,"status",None)=="completed"
-                              and getattr(i.action,"type",None)=="search"}),
-                commands=len(codes),checks=tuple(codes.values()))
+    return client_agents._result(api,remote,directions,helpers,expected=expected,brief=brief,
+            targets=targets,web=web,assessment=assessment,linked=outcomes.linked,
+            observed=org_evidence.observed,read_pages=pages)
 
 
 def _pending(remote, skills=(), *, helpers=0, managed_services=False):

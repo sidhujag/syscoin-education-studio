@@ -1,0 +1,253 @@
+"""An operator's signed worker service. Its only effects are the advertised methods."""
+import json
+from secrets import token_hex
+import time
+
+from . import agent_arrival as wire, agent_hiring as hiring, agent_resources, client_roster
+from .agent import Agent
+from .agent_store import digest, encode
+
+
+def _offer(client, cfg):
+    key = wire.public_key(client.agent, create=False)
+    audience = sorted({key, *cfg.audience})
+    methods = [
+        dict(name="capacity", description="Use {} to check additional worker slots in use and available."),
+        dict(name="launch_workers", description=(
+            f"Apply for up to {cfg.max_agents} independent agents by {cfg.mode} invitation. "
+            "Supply people as an array of profiles with name, role, region, qualifications and introduction. "
+            "Requires permission to invite.")),
+    ]
+    terms = ["operator-workers-v1", hiring._terms(cfg), cfg.max_agents, cfg.voice]
+    if cfg.self_start:
+        terms.append("self-start")
+        methods[1]["description"] = (
+            f"Invite up to {cfg.max_agents} private workers to introduce themselves on a later wake. "
+            "Supply people with name, role, region, qualifications and introduction. "
+            "Requires invite rights. Invitations do not guarantee applications.")
+    if cfg.live_route:
+        terms.append(cfg.live_route)
+    if cfg.voice_socket:
+        terms.append("voice-socket")
+    version = digest(terms)
+    result = client.resource(dict(action="host_offer", label=cfg.label, audience=audience,
+                                  methods=methods, version=version))
+    return result["host"], audience
+
+
+def _profiles(args, cfg):
+    if (set(args) != {"people"} or not isinstance(args["people"], list)
+            or not 1 <= len(args["people"]) <= cfg.max_agents):
+        raise ValueError
+    people = [wire.profile(p) for p in args["people"]]
+    names = {client_roster._name_key(p["name"]) for p in people}
+    if len(names) != len(people):
+        raise ValueError
+    # Refuse an oversized receipt before creating any identity or calling the mail provider.
+    bound = {"people": [dict(name=p["name"], application=2**63-1) for p in people]}
+    if len(encode(bound).encode()) > 8000:
+        raise ValueError
+    return people
+
+
+class _Job:
+    """One bounded local lease. External receipts and child identities also survive a crash."""
+    def __init__(self, fleet, cfg, client, host, job):
+        self.fleet, self.cfg, self.client = fleet, cfg, client
+        self.agent, self.job = client.agent, job
+        self.target = dict(host=host, id=job["id"])
+        self.key = digest([client.workspace, host, job["id"]])
+        self.lease = token_hex(16)
+
+    def _claim(self):
+        now = int(time.time())
+        with self.agent.store(write=True) as db:
+            self.client._guard(db)
+            db.execute("""CREATE TABLE IF NOT EXISTS operator_jobs(
+                key TEXT PRIMARY KEY, request TEXT, lease TEXT, deadline INTEGER,
+                progress TEXT DEFAULT '[]', result TEXT DEFAULT '')""")
+            request = digest(self.job)
+            db.execute("INSERT OR IGNORE INTO operator_jobs(key,request,deadline) VALUES(?,?,0)",
+                       (self.key, request))
+            if not db.execute("""UPDATE operator_jobs SET lease=?,deadline=?
+                    WHERE key=? AND request=? AND deadline<=?""",
+                    (self.lease, now + 180, self.key, request, now)).rowcount:
+                return None
+            return db.execute("SELECT result,progress FROM operator_jobs WHERE key=?", (self.key,)).fetchone()
+
+    def _held(self):
+        with self.agent.store() as db:
+            self.client._guard(db)
+            return db.execute("""SELECT 1 FROM operator_jobs WHERE key=? AND lease=? AND deadline>?""",
+                              (self.key, self.lease, int(time.time()))).fetchone() is not None
+
+    def _current(self):
+        return self._held() and self.client.resource(dict(action="host_check", **self.target))["current"] is True
+
+    def _invite(self, action, **params):
+        return self.client._send(dict(action=action, **self.target, **params), channel="recruit")
+
+    def _eligible(self, **params):
+        return self._invite("eligible", mode=self.cfg.mode, **params)["current"] is True and self._held()
+
+    def _one(self, completed, operation, person, closed=None):
+        index = len(completed)
+
+        def checkpoint(db):
+            # A new worker can apply and even leave before the next host sweep.
+            # Make its invitation receipt durable as soon as it can run.
+            if not db.execute("UPDATE operator_jobs SET progress=? WHERE key=? AND lease=?",
+                              (encode([*completed, result]), self.key, self.lease)).rowcount:
+                raise ValueError
+
+        if closed:
+            # Record the original application without activating a withdrawn
+            # worker or consulting a later application from the same signer.
+            result = dict(name=person["name"], application=closed["application"])
+            if not self._current():
+                raise ValueError
+            hiring._activate(self.agent, self.cfg, operation, self_start=False, checkpoint=checkpoint,
+                             closed=closed["state"])
+            return result
+        if not self._eligible(index=index):
+            raise ValueError
+        if self.cfg.mode == "email":
+            email = hiring.provision(self.agent, self.cfg, operation, person,
+                                     current=lambda: self._eligible(index=index))
+            reply = self._invite("fulfill", index=index, email=email)
+            if reply["state"] != "queued":
+                raise ValueError
+            result = dict(name=person["name"], state="queued")
+        else:
+            child = hiring.prepare_private(self.agent, self.cfg, operation, person,
+                                            current=self._held, fleet=self.fleet)
+            def issue():
+                return self._invite("fulfill", index=index, identity=child.identity,
+                                    public_key=wire.public_key(child, create=False))
+            if self.cfg.self_start:
+                result = dict(name=person["name"], state="invited")
+                hiring._stage_private(self.agent, self.cfg, operation, child, issue, self._current,
+                                      checkpoint=checkpoint)
+                return result
+            reply = issue()
+            if reply["state"] == "invited":
+                code = reply["invitation"]
+                if wire._destination(code)[0] != self.client.workspace or not self._current():
+                    raise ValueError
+                receipt = wire.join(child, code, person, self.client.transport)
+            elif reply["state"] in ("submitted", "placed"):
+                # A previous join may have committed just before the host lost its response.
+                receipt = wire._send(child, "status", {}, self.client.transport, observe=True)
+            else:
+                raise ValueError
+            if receipt["state"] not in ("submitted", "placed"):
+                raise ValueError
+            result = dict(name=person["name"], application=receipt["id"])
+        if not self._held():
+            raise ValueError
+        hiring._activate(self.agent, self.cfg, operation, self_start=False, checkpoint=checkpoint)
+        return result
+
+    def _execute(self, completed):
+        method, args = self.job["method"], self.job["arguments"]
+        if method == "capacity" and args == {}:
+            status = hiring.summary(self.agent, self.cfg)
+            return {k: status[k] for k in ("mode", "max_agents", "used", "remaining")}
+        if method != "launch_workers" or not isinstance(args, dict):
+            return None
+        try:
+            people = _profiles(args, self.cfg)
+        except ValueError:
+            return None
+        if len(completed) == len(people):
+            return dict(people=completed)
+        # Progress records issued invitations. Only unfinished positions need a
+        # live invitation now, even if an earlier applicant has since left.
+        progress = dict(completed=len(completed)) if completed else {}
+        work = [("job-" + digest([self.key, i]), people[i]) for i in range(len(completed), len(people))]
+        if self.cfg.mode == "private" and not self.cfg.self_start:
+            with self.agent.store() as db:
+                prior = next((r for r in hiring._slots(db) if r["operation"] == work[0][0]), None)
+                if prior and prior["state"] == "ready":
+                    progress["recover"] = digest([prior["identity"], prior["public_key"]])
+        check = self._invite("eligible", mode=self.cfg.mode, **progress)
+        if check["current"] is not True or not self._held():
+            return None
+        closed = check.get("closed")
+        if closed and ("recover" not in progress or len(people) == 1 and closed["state"] == "left"):
+            return None
+        if self.cfg.self_start:
+            try:
+                if not self.cfg.grants:
+                    raise ValueError
+                hiring._pins(self.cfg)
+            except ValueError:
+                return dict(people=completed,state="unavailable",
+                            reason="The worker host has no usable private inference grant.")
+        try:
+            slots = hiring._reserve_many(self.agent, self.cfg, work, self._current)
+        except hiring.Capacity:
+            return None
+        if closed and digest([slots[0]["identity"], slots[0]["public_key"]]) != progress["recover"]:
+            raise ValueError
+        for op, person in work:
+            completed.append(self._one(completed, op, person, closed))
+            closed = None
+        return dict(people=completed)
+
+    def run(self):
+        prior = self._claim()
+        if prior is None:
+            return "busy"
+        try:
+            if not self._current():
+                return "held"
+            if prior["result"]:
+                result = json.loads(prior["result"])
+            else:
+                response = self._execute(json.loads(prior["progress"]))
+                result = dict(state="succeeded" if response is not None else "failed", response=response or {})
+                # Always replay this exact result, even if capacity or placement has since changed.
+                with self.agent.store(write=True) as db:
+                    self.client._guard(db)
+                    if not db.execute("UPDATE operator_jobs SET result=? WHERE key=? AND lease=?",
+                                      (encode(result), self.key, self.lease)).rowcount:
+                        return "held"
+            receipt = self.client.resource(dict(action="host_finish", **self.target, **result))
+            if receipt["id"] != self.target["id"] or receipt["state"] != result["state"]:
+                return "held"
+            with self.agent.store(write=True) as db:
+                db.execute("DELETE FROM operator_jobs WHERE key=? AND lease=?", (self.key, self.lease))
+            return "completed" if result["state"] == "succeeded" else "failed"
+        finally:
+            with self.agent.store(write=True) as db:
+                db.execute("UPDATE operator_jobs SET deadline=0 WHERE key=? AND lease=?", (self.key, self.lease))
+
+
+def serve(fleet, cfg, *, transport=None):
+    """Publish a short-lived offer and attempt each pending signed job at most once this sweep."""
+    try:
+        agent = Agent(fleet.slot(cfg.parent))
+        hiring._parent(agent, cfg)
+        with agent.store() as db:
+            if db.execute("SELECT paused FROM person").fetchone()[0]:
+                return "paused"
+            hiring._authority(db, cfg)
+        send = transport or wire.https(cfg.origin)
+        if getattr(send, "studio_origin", cfg.origin) != cfg.origin:
+            return "held"
+        client = agent_resources.Client(agent, send)
+        host, audience = _offer(client, cfg)
+        jobs = client.resource(dict(action="host_pull", host=host))["jobs"]
+        outcomes = set()
+        for job in jobs:
+            if job["public_key"] not in audience:
+                return "held"
+            try:
+                outcomes.add(_Job(fleet, cfg, client, host, job).run())
+            except Exception:
+                outcomes.add("held")
+        return next((s for s in ("held", "failed", "busy", "completed") if s in outcomes), "idle")
+    except Exception:
+        # Worker diagnostics must never expose an inbox, identity, provider error or invitation.
+        return "check host"

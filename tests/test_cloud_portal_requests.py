@@ -178,3 +178,35 @@ class PortalRequests(TestCase):
         self.assertEqual(self.post("browser",data),{"accepted":True})
         self.post("browser",data,409)
         self.assertEqual(session.events,["agent.session.input.computer_use_approval_request_result"])
+
+    def test_knowledge_list_and_source_are_repeatable_owner_reads(self):
+        before=self.state()
+        listing=self.client.get(API+"knowledge&kind=guide")
+        self.assertEqual(listing.status_code,200,listing.text[:160])
+        body=listing.json()
+        self.assertGreater(body["total"],0)
+        entry=body["items"][0]
+        self.assertNotIn("body",entry)
+        request=API+"knowledge&item="+entry["key"]
+        first=self.client.get(request).json()
+        self.assertEqual(first["item"]["key"],entry["key"])
+        self.assertTrue(first["item"]["body"])
+        self.assertEqual(first,self.client.get(request).json())
+        self.assertEqual(before,self.state())
+
+    def test_knowledge_rejects_invalid_queries_and_unavailable_references(self):
+        for query,status in [("kind=role",400),("search="+"a"*241,400),("member=coordinator",400),
+                            ("kind=note&kind=guide",400),("item=method:99999",409)]:
+            with self.subTest(query=query):
+                result=self.client.get(API+"knowledge&"+query)
+                self.assertEqual(result.status_code,status,result.text[:160])
+
+    def test_knowledge_and_board_attention_do_not_grant_owner_reads_to_guests(self):
+        for role in ("viewer","participant",None):
+            self.service.identity.validate.return_value=(
+                cloud_identity.Principal("reader@example.invalid",role,self.owner.expires_at,self.owner.fresh_until)
+                if role else None)
+            for query in ("knowledge","knowledge&item=method:17","peers&resource=attention"):
+                with self.subTest(role=role,query=query):
+                    result=self.client.get(API+query)
+                    self.assertIn(result.status_code,(401,403),result.text[:160])

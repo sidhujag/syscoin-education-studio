@@ -32,8 +32,15 @@ def _advance(fleet, slot, args, answer=None):
         options = dict(steps=args.steps, decide=args.decide)
         if (args.mail or args.mail_tools) and slot not in args.pending:
             options["mail"] = True
+            if getattr(args, "mail_policy", None) is not None:
+                options["mail_policy"] = args.mail_policy
             if args.mail_tools:
                 options["mail_tools"] = True
+        if args.participate and slot not in args.pending:
+            options.update(participate=args.participate,allow_paid_participation=args.allow_paid_participation,
+                           oversee_participation=args.oversee_participation)
+        if slot not in args.pending and args.resources:
+            options["owner_resources" if args.resources=="owner" else "resources"] = True
         state = answer.run() if answer else fleet.tick([slot], **options)[slot]
         if state in _OK or state in _ATTENTION:
             return state
@@ -68,7 +75,7 @@ def _parallel(fleet, slots, args):
     return [min((job.result() for job in group), key=priority.index, default="check slot") for group in groups]
 
 
-def main(argv=None):
+def configuration(argv):
     parser = _Parser(prog="studio-agent-worker", allow_abbrev=False, description=__doc__)
     parser.add_argument("slots", metavar="SLOT", nargs="+", type=identifier,
                         help="One to 100 distinct slots under one operator")
@@ -84,19 +91,55 @@ def main(argv=None):
     parser.add_argument("--mail-tools", action="store_true",
                         help="Enable --mail and let a private model check one scoped Studio page for an "
                              "owner DM. A lookup can cost a second model call on a later poll.")
+    parser.add_argument("--participate", type=int, choices=range(1,5001), metavar="N",
+                        help="Approve up to N voluntary board decisions per new slot on its first shared "
+                             "goal, including agent-chosen follow-ups. Restarting does not renew the limit.")
+    parser.add_argument("--allow-paid-participation", action="store_true",
+                        help="Permit --participate to spend an existing private provider grant.")
+    parser.add_argument("--oversee-participation", action="store_true",
+                        help="Allow eligible managers to use the same --participate limit for private "
+                             "reviews and restrictions of shared resources.")
+    parser.add_argument("--resources", choices=("owner","all"),
+                        help="Offer granted resources while answering the owner with --mail-tools. "
+                             "Use all to offer them on voluntary decisions too. Selection and a private "
+                             "report can each require a further model call.")
+    parser.add_argument("--serve-resources", type=Path, metavar="PATH",
+                        help="Serve shared operations approved by this server's operator.")
+    parser.add_argument("--live-route", default="", metavar="ROUTE",
+                        help="In serve mode, answer authorized private calls through this granted OpenAI route.")
     parser.add_argument("--parallel", type=int, default=1, choices=range(1, 17), metavar="N",
                         help="Offer 1 to 16 lanes across slots (default 1). Extra answers can incur charges.")
-    try:
-        args = parser.parse_intermixed_args(argv)
-        slots = list(dict.fromkeys(args.slots))
-        if len(slots) > 100:
+    args = parser.parse_intermixed_args(argv)
+    slots = list(dict.fromkeys(args.slots))
+    if len(slots) > 100 or (args.allow_paid_participation or args.oversee_participation) and not args.participate:
+        raise ValueError
+    if args.live_route:
+        from . import agent_inference, agent_models
+        if args.serve_resources or agent_models.capabilities(args.live_route)["provider"] != "openai":
+            raise ValueError("Choose one voice configuration and a funded Live route.")
+        agent_inference._id(args.live_route.partition(":")[2])
+    plan, host, args.pending = None, None, set()
+    if args.serve_resources:
+        from . import agent_hiring, agent_host
+        host = agent_hiring.config(args.serve_resources)
+        if host.parent not in slots:
             raise ValueError
-        plan, args.pending = None, set()
-        if args.onboard:
+    if args.onboard:
+        from . import agent_onboarding
+        if len(args.onboard) != 1:
+            raise ValueError
+        plan = agent_onboarding.load(args.onboard[0])
+    return args, slots, plan, host
+
+
+def main(argv=None, *, online=None, mail_policy=None):
+    try:
+        args, slots, plan, host = configuration(argv)
+        args.mail_policy = mail_policy
+        if host:
+            from . import agent_hiring, agent_host
+        if plan:
             from . import agent_onboarding
-            if len(args.onboard) != 1:
-                raise ValueError
-            plan = agent_onboarding.load(args.onboard[0])
     except (ValueError, OSError, RecursionError):
         print(json.dumps({"error": "invalid arguments"}))
         return 2
@@ -121,11 +164,28 @@ def main(argv=None):
                                     args.pending.remove(slot)
                         except Exception:
                             pass
+                if online is not None:
+                    online.sync(fleet, args, slots, host)
+                if host and host.parent not in args.pending:
+                    try:
+                        result["host"] = agent_host.serve(fleet, host)
+                    except Exception:
+                        result["host"] = "check host"
                 if args.parallel > 1:
                     states = _parallel(fleet, slots, args)
                 else:
                     for slot in slots:
                         states.append(_advance(fleet, slot, args))
+                if host:
+                    # Existing children have independent grants and personal work,
+                    # including while the server cannot reach Studio.
+                    try:
+                        options = {"parallel": args.parallel} if args.parallel > 1 else {}
+                        if len(slots) > 1:
+                            options["exclude"] = slots
+                        result["workers"] = agent_hiring.run_team(fleet, host, **options)
+                    except Exception:
+                        result["workers"] = ["check slot"]
                 # An unavailable mailbox must not postpone another slot's ordinary work.
                 if plan:
                     result["onboarding"] = [
@@ -136,7 +196,8 @@ def main(argv=None):
         return 2
     print(json.dumps(dict(states=states, **result)))
     needs_help = plan and any(state not in agent_onboarding.OK for state in result["onboarding"])
-    return int(any(state not in _OK for state in states) or bool(needs_help))
+    return int(any(state not in _OK for state in states) or bool(needs_help)
+               or result.get("host") == "check host" or "check slot" in result.get("workers", []))
 
 
 if __name__ == "__main__":

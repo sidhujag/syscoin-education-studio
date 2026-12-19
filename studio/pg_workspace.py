@@ -12,14 +12,16 @@ from pathlib import Path
 from secrets import token_hex
 from tempfile import TemporaryDirectory
 from threading import Lock
+import logging
 import os
 import sqlite3
 import zlib
 
-from . import org_store
+from . import org_departments, org_guide_catalog, org_store, org_updates
 
 BLOCK = 16384
 FORMAT = 3
+LOG = logging.getLogger(__name__)
 
 
 def _initial_image(sources):
@@ -47,9 +49,9 @@ def _bootstrap(sources, *, founder_only=False, pending_founder=False):
 
 
 def _persist(pg, prior, image, revision, *, prior_digest=None):
+    if prior_digest is not None and image == prior:
+        return None
     digest = sha256(image).digest()
-    if digest == prior_digest:
-        return
     count = (len(image)+BLOCK-1)//BLOCK
     if pg.execute("""UPDATE studio_workspace SET revision=%s,nblocks=%s,digest=%s
             WHERE id=1 AND revision=%s""",
@@ -70,9 +72,12 @@ def _persist(pg, prior, image, revision, *, prior_digest=None):
             SELECT * FROM unnest(%s::int[],%s::bigint[],%s::bytea[])
             ON CONFLICT (ordinal) DO UPDATE SET revision=excluded.revision,
               payload=excluded.payload""", (indexes,versions,payload))
+    return digest
 
 
 class Workspace:
+    _written = None
+
     def __init__(self, pool, sources):
         self.pool = pool
         self._cache = None
@@ -165,6 +170,16 @@ class Workspace:
 
     def _snapshot(self, pg, row, publish):
         _, revision, count, digest = row
+        # Writes may belong to an outer transaction or a savepoint. Reuse
+        # those bytes only on an exact PostgreSQL header match. Only a fresh
+        # transaction can promote them to a base for later block deltas.
+        written = self._written
+        if publish:
+            self._written = None
+        if written and written[:2] == (revision, digest):
+            if publish:
+                self._cache = written
+            return written
         cached = self._cache
         if cached and cached[:2] == (revision,digest):
             return cached
@@ -198,12 +213,42 @@ class Workspace:
             revision, digest, image = self._load(pg, write, publish)
             db.deserialize(image)
             db.row_factory = sqlite3.Row
-            db.execute("PRAGMA foreign_keys=ON")
             db.execute("PRAGMA temp_store=MEMORY")
+            if write:
+                # Upgrade the private copy under the workspace lock. A failed
+                # caller discards both its edit and the entire schema change.
+                db.execute("PRAGMA foreign_keys=OFF")
+                org_departments.upgrade(db)
+            db.execute("PRAGMA foreign_keys=ON")
             if not write:
                 db.execute("PRAGMA query_only=ON")
             db.execute("BEGIN")
+            if write:
+                org_guide_catalog.upgrade(db)
+                from . import org_discussions
+                org_discussions.upgrade(db)
+                try:
+                    watched = org_updates.watch(db)
+                except Exception:
+                    watched = None
+                    LOG.warning("Workspace hints unavailable. Clients can still refresh.")
             yield db
             db.commit()
-            if write:
-                _persist(pg, image, db.serialize(), revision+1, prior_digest=digest)
+            if not write:
+                return
+            updated = db.serialize()
+            checksum = _persist(pg, image, updated, revision+1, prior_digest=digest)
+            if not checksum:
+                return
+            with self._loading:
+                self._written = (revision+1, checksum, updated)
+            if watched:
+                try:
+                    owner, members = org_updates.collect(db, watched)
+                    if owner or members:
+                        # The notifier uses a PG savepoint. Delivery belongs to
+                        # this transaction, including an enclosing owner action.
+                        from . import cloud_updates
+                        cloud_updates.publish(pg, self.record_namespace, owner, members)
+                except Exception:
+                    LOG.warning("Workspace hint skipped. Clients can still refresh.")

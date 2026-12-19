@@ -2,6 +2,7 @@
 from heapq import nlargest
 from itertools import islice, zip_longest
 import re
+import unicodedata
 
 from . import org_agent_history, org_arrivals, org_delivery, org_guides
 from . import org_knowledge as knowledge, org_meet_history, org_meet_memory
@@ -15,6 +16,44 @@ _LINK = re.compile(r"""https?://[^\s<>"'`]+""", re.I)
 _NOTE = ("id", "kind", "title", "body", "source", "created_at")
 _CONTRIBUTION = ("id", "actor", "name", "target", "format", "title", "body", "source", "created",
                  "version", "checks", "uses", "local_checks", "local_uses", "recommended", "contested")
+_QUOTES = {'"': '"', "'": "'", "“": "”", "‘": "’", "«": "»"}
+KEY = re.compile(r"(?:method|tool|note|report|knowledge):[1-9][0-9]{0,18}|"
+                 r"guide:[1-9][0-9]{0,18}:[1-9][0-9]{0,9}|starter:[a-f0-9]{24}")
+
+
+def title_key(text):
+    """Compare whole titles without removing meaningful punctuation in technical names."""
+    text = text.strip()
+    if len(text) >= 2 and _QUOTES.get(text[0]) == text[-1]:
+        text = text[1:-1]
+    return unicodedata.normalize("NFC", " ".join(text.casefold().split()))
+
+
+def citation(query):
+    """A key can select a public record. The copied label does not authorize it."""
+    key = title_key(query).partition(" · ")[0]
+    return key if KEY.fullmatch(key) else ""
+
+
+def public_notes(db, *, actor=None):
+    """Only published notes can be addressed directly by their Studio key."""
+    from . import org_peer_access
+    sector = store.member(db, actor)["sector"] if actor else None
+    where, args = knowledge._scope(sector, actor, (), False, "shared", db=db)
+    for table, predicate in (("org_meet_parts", "note=n.id"), ("org_spoken", "note=n.id"),
+                             ("org_brief_links", "family='note' AND ref=n.id")):
+        if org_peer_access.installed(db, table):
+            where += f" AND NOT EXISTS(SELECT 1 FROM {table} WHERE {predicate})"
+    return where, args
+
+
+def title_query(db, text):
+    """Compare titles before SQL cuts a lexical shortlist. Do not store the query."""
+    # A later batch may run while the calling query still has a live cursor.
+    # SQLite cannot replace a function while a statement is active.
+    if not db.execute("SELECT 1 FROM pragma_function_list WHERE name='studio_title_key'").fetchone():
+        db.create_function("studio_title_key", 1, title_key, deterministic=True)
+    return title_key(text)
 
 
 def _access(db, now, actor):
@@ -70,45 +109,78 @@ def _item(row, fields):
     return item
 
 
+def public_guide(scope, row):
+    """A qualified call in a public example is code. Still screen its arguments."""
+    if row.get("audience") != "Studio" or row["source_note"]:
+        return None
+    author = scope._members.get(row["author"])
+    item = dict(title=row["title"], body=row["summary"], source=row["url"],
+                name=author["name"] if author else "Studio")
+    check = re.sub(r"\b[A-Za-z_]\w*(?:\.\w+)+(?=\s*\()", lambda m: m[0].replace(".", " "), row["example"])
+    return _item(item, tuple(item)) if not check or _safe(check) else None
+
+
 def _notes(db, actor, query, vector, limit):
     sector = store.member(db, actor)["sector"]
 
     def search(ids=None):
         return knowledge.search(db, query, only_scope="shared", member_id=actor, sector=sector,
-                                limit=knowledge.MAX_RESULTS, vector=vector, ids=ids)
+                                limit=knowledge.MAX_RESULTS, vector=vector, ids=ids, rank_titles=True)
 
+    # A complete technical title (for example HTTPS) can consist entirely
+    # of words ignored by the keyword index. Match the title itself without
+    # making every URL in the corpus a candidate.
+    exact = set()
+    if query and not next(knowledge._terms(query), None) and (wanted := title_key(query)):
+        where, args = public_notes(db, actor=actor)
+        for row in db.execute(f"""SELECT n.* FROM org_notes n WHERE n.title=? COLLATE NOCASE
+                AND n.withdrawn_at IS NULL AND n.superseded_by IS NULL AND {where}
+                ORDER BY n.created_at DESC,n.id DESC""", (wanted, *args)):
+            if item := _item(row, _NOTE):
+                exact.add(row["id"])
+                yield item
+        if not vector:
+            return
     rows = search()
     for row in rows:
-        if item := _item(row, _NOTE):
+        if row["id"] not in exact and (item := _item(row, _NOTE)):
             yield item
     if len(rows) < knowledge.MAX_RESULTS:
         return
     # The first shortlist can consist entirely of ineligible text. Only on
     # exhausting it, rank the remaining shared IDs under the same search rules.
-    seen = {r["id"] for r in rows}
+    seen = exact | {r["id"] for r in rows}
     remaining = (key for key, in db.execute("""SELECT id FROM org_notes WHERE shared=1
         AND withdrawn_at IS NULL AND superseded_by IS NULL""") if key not in seen)
+    topic = title_key(query)
 
     def extra():
         while batch := list(islice(remaining, knowledge.MAX_RESULTS)):
             for row in search(batch):
                 if item := _item(row, _NOTE):
-                    yield row["score"], row["created_at"], row["id"], item
+                    yield bool(topic and title_key(item["title"]) == topic), row["score"], row["created_at"], row["id"], item
     for entry in nlargest(limit + 1, extra()):
         yield entry[-1]
 
 
-def _board(scope, grants, query):
+def _board(scope, grants, query, *, reference=None):
     terms = set(islice(dict.fromkeys(knowledge._terms(query)), knowledge.MAX_TERMS))
+    topic = title_key(query)
     found = {"tools": [], "contributions": []}
     if not any(grants.values()):
         return found
-    # Board already projects every page against today's audience, parent,
-    # author, version and validation history. fetch() would read the artifact.
-    for row in org_peers.Board(scope).records.values():
+    # Project today's audience, parent, author, version and validation history.
+    # fetch() would read the executable artifact.
+    board = org_peers.Board(scope, references=True, reference=reference)
+    for row in board.records.values():
         if (row["kind"] != "contribution" or row["state"] != "active"
                 or row["audience"] != "studio" or row.get("oversight")):
             continue
+        if reference is not None:
+            parent = board.records.get(row["target"])
+            if (not parent or parent["kind"] != "opportunity" or parent["state"] not in ("open", "claimed", "closed")
+                    or parent["audience"] != "studio" or board.circles[parent["id"]] or board.circles[row["id"]]):
+                continue
         if row["format"] == "tool" and grants["tools"]:
             category, fields = "tools", (*_CONTRIBUTION, "fingerprint")
         elif row["format"] in ("note", "recipe") and grants["knowledge"]:
@@ -119,9 +191,43 @@ def _board(scope, grants, query):
         if item:
             text = " ".join(item[k] for k in ("title", "body", "source", "name"))
             score = len(terms.intersection(knowledge._terms(text, index=True, subphrases=True)))
-            if score or not query:
-                found[category].append((score, item["recommended"], item["id"], item))
+            exact = bool(topic and title_key(item["title"]) == topic)
+            if exact or score or not query:
+                found[category].append((exact, exact and not item["contested"], score,
+                                        item["recommended"], item["id"], item))
     return {key: [r[-1] for r in sorted(rows, reverse=True)] for key, rows in found.items()}
+
+
+def cited_note(db, actor, key):
+    if not key.startswith("knowledge:") or (ref := int(key.split(":")[1])) >= 2**63:
+        return []
+    where, args = public_notes(db, actor=actor)
+    row = db.execute(f"""SELECT n.* FROM org_notes n WHERE n.id=? AND n.withdrawn_at IS NULL
+                     AND n.superseded_by IS NULL AND {where}""", (ref, *args)).fetchone()
+    return [item] if row and (item := _item(row, _NOTE)) else []
+
+
+def cited(db, now, actor, scope, grants, key):
+    """Open one current public card. A missing citation never becomes a topic search."""
+    family, value, *_ = key.split(":")
+    ref = None if family == "starter" else int(value)
+    if ref is not None and (ref >= 2**63 or not grants["tools" if family == "tool" else "knowledge"]):
+        return {}
+    if family in ("starter", "guide"):
+        rows = org_guides.references(db, now, actor, key, shared=bool(grants["knowledge"]), citation=key)
+        if family == "guide":
+            rows = [dict(row, url=text["source"]) for row in rows if (text := public_guide(scope, row))]
+        return {"guides": rows} if rows else {}
+    if family == "knowledge":
+        return {"notes": cited_note(db, actor, key)}
+    if family == "report":
+        from . import org_field_reports
+        rows = org_field_reports.matches(scope, "", reference=ref)
+        return {"lessons": rows} if rows else {}
+    group = "tools" if family == "tool" else "contributions"
+    rows = _board(scope, grants, "", reference=ref)[group]
+    expected = "recipe" if family == "method" else family
+    return {group: [row for row in rows if row["id"] == ref and row["format"] == expected]}
 
 
 def page(db, now, actor, query, *, limit=6, vector=None):
@@ -129,9 +235,25 @@ def page(db, now, actor, query, *, limit=6, vector=None):
     scope, grants = _access(db, now, actor)
     limit = store.integer(limit, 1, 20, "reference count")
     query = store.clean(query, knowledge.MAX_QUERY, "search", optional=True)
-    notes = _notes(db, actor, query, vector, limit) if grants["knowledge"] else ()
-    candidates = dict(notes=notes, **_board(scope, grants, query))
+    topic = query.removeprefix("@guides:").strip()
     result = dict(notes=[], contributions=[], tools=[], truncated=False)
+    if key := citation(topic):
+        exact = dict(result, **cited(db, now, actor, scope, grants, key))
+        return exact if len(encode(exact).encode()) <= _LIMIT else dict(result, truncated=True)
+    notes = _notes(db, actor, topic, vector, limit) if grants["knowledge"] else ()
+    candidates = dict(notes=notes, **_board(scope, grants, topic))
+    if grants["knowledge"]:
+        from . import org_field_reports
+        reports = org_field_reports.matches(scope, query, limit+1, vector=vector)
+        if reports:
+            candidates["lessons"] = reports
+            result["lessons"] = []
+    guides = org_guides.references(db, now, actor, query, limit=limit, shared=bool(grants["knowledge"]),
+                                   vector=vector)
+    if guides:
+        # Keep complete cards, balanced with field reports from actual members.
+        candidates = dict(guides=guides, **candidates)
+        result["guides"] = []
     for group in zip_longest(*(islice(rows, limit + 1) for rows in candidates.values())):
         for key, item in zip(candidates, group):
             if item is not None:
@@ -159,6 +281,10 @@ def record(db, now, actor, signed, page, *, purpose):
     groups = {"knowledge": dict(notes=page["notes"], contributions=page["contributions"]),
               "tools": page["tools"]}
     counts = dict(knowledge=len(page["notes"]) + len(page["contributions"]), tools=len(page["tools"]))
+    for category in ("guides","lessons"):
+        if grants["knowledge"] and page.get(category):
+            groups["knowledge"][category] = page[category]
+            counts["knowledge"] += len(page[category])
     if any(counts[key] and not grants[key] for key in groups):
         raise store.Conflict(resources._CHANGED)
     events = {}

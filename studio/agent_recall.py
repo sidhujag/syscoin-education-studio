@@ -3,7 +3,7 @@ import heapq
 import json
 import re
 
-from . import agent_store, org_knowledge
+from . import agent_store, client_terms
 
 
 _BUDGET = 9000
@@ -104,7 +104,7 @@ def _sources(db):
 
 
 def _terms(text):
-    return set(org_knowledge._terms(text, index=True, subphrases=True))
+    return set(client_terms._terms(text, index=True, subphrases=True))
 
 
 def _snippet(text, terms):
@@ -112,8 +112,7 @@ def _snippet(text, terms):
         return text
     # Keep qualifications, abbreviations, signs and quantities intact. Include
     # adjacent sentences, especially short amendments following a matched fact.
-    from .org_continuity import _sentences
-    parts = [s.strip() for line in text.splitlines() for s in _sentences(line) if s.strip()]
+    parts = [s.strip() for line in text.splitlines() for s in client_terms._sentences(line) if s.strip()]
     if not parts:
         return ""
     i = max(range(len(parts)), key=lambda n: (len(_terms(parts[n]) & terms), n))
@@ -139,7 +138,7 @@ def page(db, query, *, limit=None, exclude=""):
     if type(limit) is not int or limit < 1 or not isinstance(query, str):
         raise ValueError("Use a text query and a positive result limit.")
     query = query.strip()
-    terms = set(org_knowledge._terms(query))
+    terms = set(client_terms._terms(query))
     result = dict(items=[], truncated=False)
     if query and not terms:
         return result

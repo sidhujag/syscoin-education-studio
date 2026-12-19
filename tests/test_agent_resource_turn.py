@@ -1,0 +1,246 @@
+"""An owner message to a cold independent worker, a real server offer and signed results."""
+import json
+from unittest import TestCase
+from unittest.mock import patch
+
+from studio import agent_cloud, agent_hiring, agent_inference, agent_models, agent_placement, cloud_provider
+from studio import org_store, org_team_plan
+from tests import test_agent_host as hosts, test_agent_hiring as team
+from tests.test_org_formation import place
+
+
+class Resources(TestCase):
+    def setUp(self):
+        h = self.h = hosts.Host()
+        self.addCleanup(h.doCleanups)
+        h.setUp()
+        self.f = f = h.f
+        with f.agent.store(write=True) as db:
+            agent_inference.grant(db,f.agent.actor,route="llama:personal",calls=40,private=True)
+        f.agent.prefer("llama:personal")
+        self.model = self.enterContext(patch.object(agent_models,"complete",side_effect=self.model_answer))
+        self.method = "capacity"
+        self.args = {}
+        self.result = "I checked the result."
+        self.requests = []
+        self.calls = []
+        self.placement = None
+        self.read = ""
+        self.selector = ""
+
+    def model_answer(self, route, prompt, *args, **kw):
+        body = json.loads(prompt)
+        self.calls.append(body)
+        cloud_provider._strict(kw["schema"])
+        if "applications" in body:
+            response = dict(placements=self.placement(body["applications"]))
+        elif "resources" in body:
+            method = next(row for row in body["resources"] if row["method"]==self.method)
+            response = dict(action=method["key"],text="Coordinate the release.",arguments=self.args or "{}")
+        elif "receipt" in body:
+            response = dict(text=self.result)
+        else:
+            if self.read and "lookup" not in body:
+                response = dict(action=self.read, text="")
+            else:
+                response = dict(action="resources", text=self.selector)
+        return json.dumps(response), (60,35)
+
+    def ask(self, text):
+        with self.f.db() as db:
+            return org_store.event(db,team.NOW,"owner","message","Studio question",text,
+                                   peer="coordinator",notify=True)
+
+    def wake(self, *, send=None, allow=True):
+        fleet = agent_cloud.Fleet(self.f.personal,self.f.key)
+        return fleet.tick([team.PARENT],peers={team.PARENT:send or self.h.send},mail_tools=True,
+                          owner_resources=allow)[team.PARENT]
+
+    def answers(self):
+        with self.f.db() as db:
+            return [r[0] for r in db.execute("SELECT body FROM org_events WHERE member_id='coordinator' "
+                                             "AND kind='progress' AND reply_to IS NOT NULL ORDER BY id")]
+
+    def test_current_capacity_reply_across_cold_starts(self):
+        self.assertEqual(self.h.sweep(),"idle")
+        self.ask("Can we take on a few more people?")
+        self.assertEqual(self.wake(),"ready")
+        self.assertEqual(self.wake(),"waiting")
+        self.assertEqual(self.wake(),"waiting")
+        self.assertEqual(len(self.calls),2)
+        self.assertEqual(self.h.sweep(),"completed")
+        self.assertEqual(self.wake(),"completed")
+        self.assertEqual(self.calls[-1]["receipt"]["response"]["remaining"],2)
+        self.assertEqual(self.wake(),"idle")
+        self.assertEqual(len(self.calls),3)
+        self.assertEqual(self.answers(),[self.result])
+        with self.f.db() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM org_peer_host_jobs").fetchone()[0],1)
+
+    def test_read_then_discover_then_act_keeps_private_input_out_of_the_request(self):
+        self.h.sweep()
+        secret = "Use Cedar shorthand for the private summary."
+        self.f.agent.memory(enabled=True,profile="Be precise.",core=[self.f.agent.remember(secret)])
+        self.read = "worklog"
+        self.ask("Check our work and the worker capacity we can use.")
+        self.assertEqual(self.wake(),"ready")
+        self.assertIn(secret, str(self.calls[0]))
+        self.assertEqual(self.wake(),"ready")
+        self.assertIn(secret, str(self.calls[1]))
+        self.assertEqual(self.calls[1]["lookup"],{"action":"worklog"})
+        self.assertEqual(self.wake(),"waiting")
+        self.assertEqual(len(self.calls),3)
+        self.assertNotIn("lookup",self.calls[2])
+        self.assertNotIn(secret,str(self.calls[2]))
+        self.assertEqual(self.h.sweep(),"completed")
+        self.assertEqual(self.wake(),"completed")
+        self.assertEqual(self.calls[3]["receipt"]["response"]["remaining"],2)
+        self.assertIn(secret,str(self.calls[3]))
+        self.assertNotIn(secret,str(self.f.sent))
+        self.assertEqual(self.answers(),[self.result])
+        self.assertEqual(self.wake(),"idle")
+        self.assertEqual(len(self.calls),4)
+
+    def test_unnecessary_selector_for_a_resource_list_is_never_used(self):
+        self.h.sweep()
+        self.selector=dict(query="test selector", person="a member", direction="both",group="",limit=10,before=0)
+        self.ask("What capacity do we have?")
+        self.assertEqual(self.wake(),"ready")
+        self.assertEqual(self.wake(),"waiting")
+        self.assertNotIn("test selector",str(self.calls[-1]))
+        self.assertNotIn("test selector",str(self.f.sent))
+        self.assertEqual(self.h.sweep(),"completed")
+        self.assertEqual(self.wake(),"completed")
+        self.assertEqual(self.answers(),[self.result])
+
+    def drop_submit(self, *, after):
+        def drop(packet):
+            if packet["data"].get("action") == "host_request":
+                if after:
+                    self.h.send(packet)
+                raise TimeoutError()
+            return self.h.send(packet)
+        drop.studio_origin=self.h.cfg.origin
+        return drop
+
+    def test_lost_request_and_committed_but_lost_response_recover_the_exact_operation(self):
+        self.h.sweep()
+        self.ask("Can we add people?")
+        self.assertEqual(self.wake(),"ready")
+        self.assertEqual(self.wake(send=self.drop_submit(after=False)),"waiting")
+        self.assertEqual(self.h.sweep(),"idle")
+        self.assertEqual(self.wake(send=self.drop_submit(after=True)),"waiting")
+        self.assertEqual(self.h.sweep(),"completed")
+        self.assertEqual(self.wake(),"completed")
+        self.assertEqual(self.answers(),[self.result])
+        submitted = [r["data"] for r in self.f.sent if r["data"].get("action")=="host_request"]
+        self.assertEqual(len(submitted),2)
+        self.assertEqual(submitted[0],submitted[1])
+        with self.f.db() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM org_peer_host_jobs").fetchone()[0],1)
+        self.assertEqual(self.wake(),"idle")
+        self.assertEqual(len(self.calls),3)
+
+    def test_permanent_loss_stops_without_claiming_delivery(self):
+        self.h.sweep()
+        self.ask("Can we add people?")
+        self.assertEqual(self.wake(),"ready")
+        for expected in ("waiting","waiting","unknown"):
+            self.assertEqual(self.wake(send=self.drop_submit(after=True)),expected)
+        self.assertEqual(self.answers(),[])
+        self.assertEqual(len(self.calls),2)
+        with self.f.db() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM org_peer_host_jobs").fetchone()[0],1)
+
+    def test_excess_arguments_report_failure_without_a_server_request(self):
+        self.h.sweep()
+        self.method = "launch_workers"
+        self.args = {"people":[dict(name="Lou", role="Builder",region="Local",
+                                    qualifications="New", introduction="x"*1190)]*19}
+        self.ask("Set up the team.")
+        self.assertEqual(self.wake(),"ready")
+        self.assertEqual(self.wake(),"completed")
+        self.assertIn("22,000",self.answers()[0])
+        self.assertFalse([r for r in self.f.sent if r["data"].get("action")=="host_request"])
+
+    def test_role_planning_without_starting_anyone(self):
+        self.ask("I am thinking of adding a lab, put that in the plan for later.")
+        self.method = "plan_departments"
+        self.args = dict(departments=[dict(name="Applied ecology",purpose="Compare soil samples")])
+        self.assertEqual(self.wake(),"ready")
+        self.assertEqual(self.wake(),"ready")
+        self.assertEqual(len(self.calls),2)
+        self.assertEqual(self.wake(),"completed")
+        with self.f.db() as db:
+            self.assertEqual(org_team_plan.planned(db),self.args["departments"])
+        self.assertEqual(self.answers(),[self.result])
+        self.assertEqual(self.wake(),"idle")
+
+    def test_operator_removes_access_during_choice(self):
+        self.h.sweep()
+        self.ask("Check worker capacity.")
+        self.assertEqual(self.wake(),"ready")
+        self.assertEqual(self.wake(allow=False),"held")
+        self.assertEqual(len(self.calls),1)
+        self.assertFalse([r for r in self.f.sent if r["data"].get("action")=="host_request"])
+
+    def form(self, departments, counts):
+        h,f = self.h,self.f
+        h.cfg = f.load(max_agents=25)
+        h.sweep()
+        agent_placement.approve(f.agent,operation="onboarding",objective="Verify the build",
+                                calls=10,transport=h.send,review=True)
+        self.assertEqual(self.wake(),"idle")
+        people = []
+        teams = {}
+        for i,(department,staff) in enumerate(zip(departments,counts)):
+            for j in range(staff+int(bool(department))):
+                name = f"Person {i+1} of group {j+1}"
+                entry = dict(name=name,role="Lead" if j==0 and department else "Contributor",
+                             region="Remote",qualifications="Review evidence",
+                             introduction="Interested in " + (department or "the shared objective"))
+                people.append(entry)
+                teams[name] = (department,entry["role"])
+        def chart(rows):
+            self.assertEqual(len(rows),len(people))
+            leaders = {teams[p["name"]][0]:p["application"] for p in rows if p["role"]=="Lead"}
+            return [place(p["application"],
+                          "founder" if p["role"]=="Lead" or not (d:=teams[p["name"]][0]) else leaders[d],
+                          teams[p["name"]][0] or "studio","manager" if p["role"]=="Lead" else "staff",
+                          p["role"]) for p in rows]
+        self.placement = chart
+        self.ask("Bring people in using our agent template. Choose the names and how they fit.")
+        self.method = "launch_workers"
+        self.args = dict(people=people)
+        self.assertEqual(self.wake(),"ready")
+        self.assertEqual(self.wake(),"waiting")
+        self.assertIn("personal insight",self.calls[-1]["agent_template"])
+        self.assertEqual(h.sweep(),"completed")
+        self.assertEqual(self.wake(),"completed")
+        self.assertEqual(len(self.calls[-1]["receipt"]["response"]["people"]),len(people))
+        self.assertEqual(self.wake(),"ready")
+        self.assertEqual(self.wake(),"idle")
+        self.assertEqual(h.sweep(),"idle")
+        self.assertEqual(agent_hiring.run_team(h.fleet,h.cfg,transport=h.send),["placed"]*len(people))
+        self.assertEqual(len(self.calls),4)
+        self.assertEqual(self.answers(),[self.result])
+        with f.db() as db:
+            data = list(db.execute("SELECT * FROM org_members WHERE active AND id!='coordinator'"))
+            self.assertEqual(len(data),len(people))
+            for row in data:
+                sector,role = teams[row["name"]]
+                self.assertEqual(row["sector"],sector or "studio")
+                if role=="Lead" or not sector:
+                    self.assertEqual(row["parent_id"],"coordinator")
+                else:
+                    self.assertTrue(any(m["id"]==row["parent_id"] and m["sector"]==sector and
+                                        m["rank"]=="manager" for m in data))
+
+    def test_four_teams_three_reports_per_lead(self):
+        self.form(["Movement","Stories","Repair","Testing"],[3,3,3,3])
+
+    def test_flat_team(self):
+        self.form([""],[2])
+
+    def test_different_sizes(self):
+        self.form(["Regional services","Mobile"],[1,4])

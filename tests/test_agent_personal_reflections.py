@@ -1,0 +1,241 @@
+"""Real private goals and receipts, synthetic OpenAI and llama responses, no network."""
+import json
+import os
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest import TestCase
+from unittest.mock import patch
+
+from studio import agent_decisions, agent_inference, agent_local, agent_memory, agent_models, client_provider
+from studio.agent import Agent
+from tests import test_cloud_provider as http
+
+
+NOW = 1800000000
+DAY = 86400
+OPENAI, LLAMA = "openai:test-chat", "llama:local-test"
+PROFILE = "I check both archives before starting a rerun."
+ANSWER = "The release archive failed."
+
+
+def lesson(topic, insight, **changes):
+    return dict(topic=topic, insight=insight, summary="", importance="normal", used=[], parents=[]) | changes
+
+
+class Reflections(TestCase):
+    def setUp(self):
+        for method in ("socket.socket.connect", "socket.getaddrinfo"):
+            self.enterContext(patch(method, side_effect=AssertionError("Stay offline.")))
+        self.enterContext(patch.dict(os.environ, {"MEMORY_MODEL": "synthetic-private-key-12345"}))
+        self.local = self.enterContext(patch.object(agent_models, "HTTPConnection")).return_value
+        self.remote = self.enterContext(patch.object(client_provider, "HTTPSConnection")).return_value
+        self.clock = self.enterContext(patch.object(agent_local, "now"))
+        self.review_clock = self.enterContext(patch.object(agent_memory, "time")).time
+        self.at(0)
+        self.root = Path(self.enterContext(TemporaryDirectory()))
+        self.worker = self.slot("Rowan")
+
+    def at(self, seconds):
+        self.clock.return_value = self.review_clock.return_value = NOW + seconds
+
+    def slot(self, name):
+        person = Agent.create(self.root/name, name)
+        with person.store(write=True) as db:
+            agent_inference.grant(db, person.actor, route=LLAMA, private=True)
+            agent_inference.grant(db, person.actor, route=OPENAI, private=True, key_env="MEMORY_MODEL",
+                                  budget_micros=100000, input_rate=10, output_rate=5, efforts=["low"])
+        person.memory(enabled=True)
+        return person
+
+    def turn(self, subject, draft=None, *, person=None, decision=False, minimal=False):
+        """Reopen for every call. Exercise both the decision and ordinary answer paths."""
+        fresh = Agent((person or self.worker).path)
+        goal = fresh.goal(subject, text="Inspect the logs.", context="minimal" if minimal else "private")
+        reply = dict(text=ANSWER, reflection=draft or lesson("", ""))
+        if decision:
+            model, route = self.remote, OPENAI
+            model.getresponse.return_value = http.reply(http.response(dict(reply, action="answer", next="keep")))
+        else:
+            model, route = self.local, LLAMA
+            content = ANSWER if minimal else json.dumps(reply)
+            model.getresponse.return_value = http.reply(dict(model="local-test", choices=[
+                dict(finish_reason="stop", message=dict(role="assistant", content=content))],
+                usage=dict(prompt_tokens=19, completion_tokens=9)))
+        before = model.request.call_count
+        response = fresh.run(goal=goal, route=route, decide=decision)
+        self.assertEqual((response["state"], response.get("text")), ("completed", ANSWER))
+        self.assertEqual(model.request.call_count, before+1)
+        self.assertNotIn("reflection", str(response))
+        packet = json.loads(model.request.call_args.kwargs["body"])
+        if minimal:
+            self.assertNotIn("your_memory", str(packet))
+            self.assertNotIn("reflection", str(packet))
+        else:
+            prompt = packet["input"] if decision else packet["messages"][-1]["content"]
+            self.projection = json.loads(prompt)["your_memory"]
+        return goal
+
+    def test_model_switch_memories_are_private_to_the_slot_and_scope(self):
+        note = self.worker.remember("Keep the staging tag visible.")
+        self.worker.memory(profile=PROFILE, core=[note])
+        insight = "Recheck the independent verifier."
+        first = self.turn("Juniper", lesson("Juniper", insight), decision=True)
+        self.assertEqual([r["thought"] for r in self.projection["reminders"]], ["Keep the staging tag visible."])
+        self.turn("Juniper")
+        self.assertIn(PROFILE, self.projection["profile"])
+        self.assertIn(insight, [r["thought"] for r in self.projection["reminders"]])
+        self.assertEqual(self.worker.reflections()[0]["work"], [first])
+        self.turn("Juniper", minimal=True)
+        other = self.slot("Eli")
+        self.turn("Juniper", person=other)
+        for hidden in (PROFILE, "Keep the staging tag visible.", insight):
+            for request in self.local.request.call_args_list[-2:]:
+                self.assertNotIn(hidden, str(request))
+        self.assertEqual(other.reflections(), [])
+        self.assertNotIn(insight, str(self.worker.inspect()))
+
+    def test_reopen_concrete_evidence_for_an_abstract_lesson_without_matching_boilerplate(self):
+        original = "For the Riverton office use the yellow trolley. Answer with its name only."
+        self.turn(original,lesson("Moving stock", "Remember to check delivery equipment."))
+        self.turn("Identify the brightest star in Orion. Answer with its name only.")
+        self.assertNotIn("yellow trolley",str(self.projection))
+        self.turn("What should I use for the Riverton office?", decision=True)
+        card, = self.projection["reminders"]
+        self.assertEqual(card["earlier_request"], original)
+        self.assertNotIn("yellow trolley", str(self.worker.reflections()))
+        self.assertEqual(card["source"], ANSWER)
+        self.assertIn("check delivery equipment", card["thought"])
+        self.turn("What about Riverton?", minimal=True)
+
+    def test_first_turn_cannot_invent_a_reference_in_the_decoding_schema(self):
+        self.turn("First note",lesson("Dawn","Use daylight for the photograph."))
+        packet = json.loads(self.local.request.call_args.kwargs["body"])
+        schema = packet["response_format"]["schema"]["properties"]["reflection"]
+        self.assertNotIn("used",schema["properties"])
+        self.assertNotIn("parents",schema["properties"])
+        self.turn("Dawn")
+        packet = json.loads(self.local.request.call_args.kwargs["body"])
+        fields = packet["response_format"]["schema"]["properties"]["reflection"]["properties"]
+        self.assertEqual(fields["used"]["items"]["enum"],[1])
+        self.assertNotIn("parents",fields)
+
+    def test_two_distinct_cores_are_required_and_removing_one_retires_descendants(self):
+        notes = [self.worker.remember(t) for t in ("Inspect the retail build.", "Check the nightly build.")]
+        self.worker.memory(core=notes)
+        for parents in ([1], [1, 1], [1, 3], [1, True]):
+            self.turn("Compare", lesson("Compare", "Invalid link.", parents=parents))
+            self.assertEqual(self.worker.reflections(), [])
+        goal = self.turn("Compare", lesson("Compare", "Inspect both branches.", parents=[1, 2]))
+        self.assertEqual([(r["number"], r["kind"]) for r in self.projection["reminders"]],
+                         [(1, "core"), (2, "core")])
+        row, = self.worker.reflections()
+        self.assertEqual((row["insight"], row["work"]), ("Inspect both branches.", [goal]))
+        follow = self.turn("Compare", lesson("Compare", "Collect logs next."), decision=True)
+        child, = [r for r in self.worker.reflections() if follow in r["work"]]
+        self.assertEqual(child["parents"], [row["id"]])
+        self.assertEqual(set(child["work"]), {goal, follow})
+        self.worker.memory(core=notes[:1])
+        self.assertEqual(Agent(self.worker.path).reflections(), [])
+        self.assertEqual(len(self.worker.inspect()["memories"]), 2)
+
+    def test_only_a_confirmed_use_refreshes_a_lesson_once(self):
+        first = self.turn("Canary", lesson("Canary", "Check the manifest."), decision=True)
+        self.at(3*DAY)
+        self.assertEqual(Agent(self.worker.path).run()["state"], "idle")
+        self.assertEqual(self.worker.run(goal=first)["text"], ANSWER)
+        self.turn("Canary")  # shown but not used
+        self.assertTrue(self.projection["reminders"])
+        row, = self.worker.reflections()
+        self.assertEqual((row["uses"], row["last_used"]), (0, NOW))
+        self.at(4*DAY)
+        used = self.turn("Canary", lesson("", "", used=[1]))
+        self.at(5*DAY)
+        self.assertEqual(Agent(self.worker.path).run(goal=used)["text"], ANSWER)
+        row, = self.worker.reflections()
+        self.assertEqual((row["uses"], row["last_used"]), (1, NOW+4*DAY))
+        self.remote.request.assert_called_once()
+        self.assertEqual(self.local.request.call_count, 2)
+
+    def test_paid_draft_only_becomes_a_lesson_after_the_recovered_action(self):
+        goal = self.worker.goal("Willow", text="Inspect the logs.")
+        insight = "Inspect the package checksum first."
+        self.remote.getresponse.return_value = http.reply(http.response(dict(
+            action="answer", text=ANSWER, next="keep", reflection=lesson("Willow", insight))))
+        with patch.object(agent_decisions, "_save", side_effect=OSError("Interrupted before commit")):
+            with self.assertRaises(OSError):
+                self.worker.run(goal=goal, route=OPENAI, decide=True)
+        self.assertEqual(self.worker.reflections(), [])
+        self.assertNotIn(insight, str(self.worker.inspect()))
+        with self.worker.store() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM agent_pending_insights").fetchone()[0], 1)
+        for _ in range(2):
+            fresh = Agent(self.worker.path)
+            self.assertEqual(fresh.run(goal=goal, decide=True)["text"], ANSWER)
+            row, = fresh.reflections()
+            self.assertEqual(row["insight"], insight)
+            with fresh.store() as db:
+                self.assertEqual(db.execute("SELECT count(*) FROM agent_pending_insights").fetchone()[0], 0)
+                self.assertEqual("\n".join(db.iterdump()).count(insight), 1)
+        self.assertEqual(self.worker.forget_reflection(row["id"]), 1)
+        self.assertEqual(Agent(self.worker.path).run(goal=goal, decide=True)["text"], ANSWER)
+        self.assertEqual(self.worker.reflections(), [])
+        self.remote.request.assert_called_once()
+
+    def test_unrelated_high_priority_insights_are_retained_without_inheriting_their_sources(self):
+        self.turn("Juniper", lesson("Juniper", "Deliver the garden plans.", importance="high"))
+        follow = self.turn("Copper", lesson("Copper", "Inspect the wiring.", importance="high"), decision=True)
+        self.assertEqual(self.projection["reminders"], [])
+        saved, = self.worker.reflections("Copper")
+        self.assertEqual((saved["work"], saved["parents"]), ([follow], []))
+        self.turn("Juniper")
+        self.assertEqual([r["topic"] for r in self.projection["reminders"]], ["Juniper"])
+        self.assertEqual(len(self.worker.reflections()), 2)
+
+    def test_a_topic_specifically_named_in_the_brief_is_still_available(self):
+        self.turn("Iridium", lesson("Logs", "Find the missing timestamp.", importance="high"))
+        # The ordinary fixture puts "Inspect the logs." only in the brief.
+        self.turn("Review", decision=True)
+        self.assertEqual([r["topic"] for r in self.projection["reminders"]], ["Logs"])
+
+    def test_rolling_capacity_prefers_cores_to_routine_lessons(self):
+        self.turn("Iris", lesson("Iris", "Use integrated verification.", importance="high"))
+        for i in range(128):
+            self.turn("Check", lesson(f"Routine {i}", "Revisit the package.", importance="low"))
+        rows = Agent(self.worker.path).reflections(limit=128)
+        self.assertEqual(len(rows), 128)
+        self.assertIn("Iris", {r["topic"] for r in rows})
+        self.assertEqual(self.local.request.call_count, 129)
+
+    def test_rollup_replaces_stored_detail_and_retains_a_reopenable_source(self):
+        detail = "Amber manifest exception. " * 10
+        summary = "Verify the exception before issuing a warning."
+        for level, days in (("low", 7), ("normal", 23), ("high", 99)):
+            with self.subTest(importance=level):
+                self.at(0)
+                person = self.slot(level)
+                original = self.turn("Marigold", lesson("Marigold", detail, summary=summary, importance=level),
+                                     person=person, decision=True)
+                for age, stage, stored in ((days*DAY-1, 0, detail.strip()), (days*DAY, 1, summary),
+                                           (days*DAY*2, 2, summary if level=="high" else "")):
+                    self.at(age)
+                    self.turn("Marigold", person=person)
+                    row, = Agent(person.path).reflections()
+                    self.assertEqual((row["stage"], row["insight"], row["work"]), (stage, stored, [original]))
+                    with person.store() as db:
+                        self.assertEqual(db.execute("SELECT count(*) FROM agent_pending_insights").fetchone()[0], 0)
+                        # Count the actual logical contents of every table, not just the review projection.
+                        dump = "\n".join(db.iterdump())
+                    self.assertEqual(dump.count("Amber manifest exception."), 10 if stage==0 else 0)
+                    self.assertEqual(dump.count(summary), int(stage<2 or level=="high"))
+                    if stage==2 and level!="high":
+                        self.assertEqual(self.projection["reminders"][0]["source"], ANSWER)
+
+    def test_cold_worker_can_skip_straight_to_the_high_summary(self):
+        original = self.turn("Azalea", lesson("Azalea", "Check the production branch. "*8,
+                                             summary="Review the branch.", importance="high"))
+        self.at(200*DAY)
+        self.turn("Azalea", decision=True)
+        reminder, = self.projection["reminders"]
+        row, = self.worker.reflections()
+        self.assertEqual((row["stage"], row["work"]), (2, [original]))
+        self.assertEqual(reminder["thought"], "Review the branch.")

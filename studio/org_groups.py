@@ -49,15 +49,22 @@ def _state(g, now, enabled, paused):
     """Keep the oldest request visible through later posts and history paging."""
     pending = g["pending"]
     seats = set(g["members"])
-    voters = seats | ({"owner"} if g["owner"] else set())
+    people = g.get("has_people", False)
+    inviting = (not seats and not people and g["creator"] == "owner" and g["revision"] == 1
+                and not g["count"] and not g["archived"])
+    # Participants have no administrative vote. Only an explicit owner
+    # archive can close a room that would revoke an active invitation.
+    voters = set() if people else seats | ({"owner"} if g["owner"] else set())
     agreed = 0 if g["last_held"] else len(voters & g["votes"])
     blocked = bool(g["held"] or g["last_held"] or pending)
-    concluded = not seats or (g["closed"] and not blocked)
+    concluded = not (people or inviting) and (not seats or (g["closed"] and not blocked))
     since = min((p["at"] for p in pending.values()), default=g["created_at"])
-    lone = g["count"] == 1
+    lone = g["count"] == 1 and not people
     stale = bool(not concluded and (pending or lone) and now - since >= STALE_AFTER)
     waiting = sorted(pending)
-    if not seats:
+    if inviting:
+        reason = "Ready to invite people or add agents."
+    elif not seats and not people:
         reason = "Everyone left. Add a member to reopen the discussion."
     elif g["held"] or g["last_held"]:
         reason = "A source is on hold for review."
@@ -86,27 +93,43 @@ def _state(g, now, enabled, paused):
     return dict(archived=g["archived"], stale=stale, concluded=concluded,
                 checkpoint=checkpoint, reason=reason, waiting=waiting, since=since,
                 agreed=agreed, total=len(voters), can_archive=not g["held"],
-                can_agree=bool(g["owner"] and "owner" not in g["votes"] and g["last"]
+                can_agree=bool("owner" in voters and "owner" not in g["votes"] and g["last"]
                                and not blocked and not concluded))
 
 
 def groups(db, now, ids=None, *, owner_chat=False):
     """Read current facts in batches. No background sweep or extra model call."""
+    from . import org_discussions, org_people
     hidden = org_chat_cleanup.rooms(db)
-    keys = None if ids is None else store.compact(list(ids))
+    if ids is not None:
+        ids = list(ids)
+    keys = None if ids is None else store.compact(ids)
     where = "" if ids is None else " WHERE g.id IN (SELECT value FROM json_each(:keys))"
     args = {"keys": keys}
-    rooms = {r["id"]: dict(r, members={}, votes=set(), pending={}, checks={}, serial=0,
-                            closed=False, archived=False, restored=False, held=False)
-             for r in db.execute("""SELECT g.id,g.creator,g.revision,g.title,
+    thread = "group:"+str(ids[0]) if ids and len(ids)==1 else None
+    if org_discussions.indexed(db, thread):
+        totals = """SELECT g.id,g.creator,g.revision,g.title,
+               coalesce(d.n,0) AS count, coalesce(d.last,0) AS last,
+               coalesce(d.stamp,g.created_at) AS created_at, coalesce(d.owner,0) AS owner
+             FROM org_chat_groups g LEFT JOIN org_discussion_rooms d ON d.thread='group:'||g.id""" + where
+    else:
+        totals = """SELECT g.id,g.creator,g.revision,g.title,
                count(l.event_id) AS count, coalesce(max(l.event_id),0) AS last,
                coalesce(max(e.created_at),g.created_at) AS created_at,
                coalesce(max(e.member_id='owner'),0) AS owner
              FROM org_chat_groups g LEFT JOIN org_chat_log l ON l.thread='group:'||g.id
-             LEFT JOIN org_events e ON e.id=l.event_id""" + where + " GROUP BY g.id", args)
+             LEFT JOIN org_events e ON e.id=l.event_id""" + where + " GROUP BY g.id"
+    rooms = {r["id"]: dict(r, members={}, votes=set(), pending={}, checks={}, serial=0,
+                            closed=False, archived=False, restored=False, held=False)
+             for r in db.execute(totals, args)
              if r["id"] not in hidden}
     if not rooms:
         return rooms
+    if org_people._installed(db):
+        for key, in db.execute("""SELECT DISTINCT g.id FROM org_chat_groups g
+                JOIN org_people_channels p ON p.group_id=g.id""" + where, args):
+            if key in rooms:
+                rooms[key]["has_people"] = True
     org_group_sources.mask(db,rooms)
     for room, member, parent in db.execute("""SELECT g.id,m.id,m.parent_id FROM org_chat_groups g
             JOIN org_chat_members c ON c.group_id=g.id
@@ -157,9 +180,10 @@ def groups(db, now, ids=None, *, owner_chat=False):
     # A held post, even off the current history page, cannot be approved.
     from . import org_coordination
     if org_coordination.integrated(db):
-        linked = list(db.execute("""SELECT g.id,l.event_id FROM org_chat_groups g
-            JOIN org_chat_log l ON l.thread='group:'||g.id
-            JOIN org_brief_links b ON b.family='event' AND b.ref=l.event_id""" + where, args))
+        linked = list(db.execute("""SELECT g.id,l.event_id FROM org_brief_links b
+            CROSS JOIN org_chat_log l ON l.event_id=b.ref AND b.family='event'
+            CROSS JOIN org_chat_groups g ON g.id=cast(substr(l.thread,7) AS INTEGER)
+              AND l.thread='group:'||g.id""" + where, args))
         held = org_chat._held(db, now, [r[1] for r in linked])
         for key, event in linked:
             if key in rooms and event in held:
@@ -182,7 +206,7 @@ def quiet(db, now, *, current=None):
         current = groups(db, now)
     for g in current.values():
         s = g["status"]
-        if (g["count"] != 1 or g["creator"] == "owner" or g["owner"] or g["held"]
+        if (g["count"] != 1 or g["creator"] == "owner" or g["owner"] or g["held"] or g.get("has_people")
                 or g["last_held"]
                 or g["archived"] or g["restored"] or g["votes"] or g["checks"] or g["pending"]
                 or now - g["created_at"] < STALE_AFTER):
@@ -231,9 +255,15 @@ def _change(db, now, g, actor, action):
     if action == "archive_group":
         if g["archived"] or actor != "owner" and (not s["concluded"] or g["restored"]):
             raise store.Conflict("Only the owner can put an open or restored discussion away.")
+        from . import org_people
+        if removed := org_people.retire(db, g["id"]):
+            db.execute("UPDATE org_chat_groups SET revision=revision+1 WHERE id=?", (g["id"],))
+            g = dict(g, revision=g["revision"] + 1)
+            org_chat.membership(db, now, g["id"], actor, "removed", removed)
         _record(db, now, g, actor, "archived")
         return {"group_id": g["id"], "archived": True}
-    if (action != "conclude_group" or s["concluded"] or not g["last"] or g["last_held"] or g["pending"]
+    if (action != "conclude_group" or g.get("has_people") or s["concluded"]
+            or not g["last"] or g["last_held"] or g["pending"]
             or actor in g["votes"] or actor == "owner" and not s["can_agree"]):
         raise store.Conflict("Finish any outstanding replies and check the latest agreement.")
     _record(db, now, g, actor, "agreed")
@@ -303,6 +333,8 @@ def attach(db, now, who, context):
         g = rooms.get(chat["id"])
         if g and "title" in chat:
             chat["title"]=g["title"]
+            if g.get("has_people"):
+                chat["human_participants"] = True
         if not g or g["held"]:
             continue
         s = g["status"]
@@ -320,7 +352,7 @@ def attach(db, now, who, context):
             status["concluded"] = True
             if not g["archived"] and not g["restored"]:
                 status["can_archive"] = s["checkpoint"]
-        elif g["last"] and not g["last_held"] and not g["pending"]:
+        elif not g.get("has_people") and g["last"] and not g["last_held"] and not g["pending"]:
             if s["agreed"]:
                 status.update(agreed=s["agreed"], total=s["total"])
             if (actor not in g["votes"] and not chat.get("out_of_order")

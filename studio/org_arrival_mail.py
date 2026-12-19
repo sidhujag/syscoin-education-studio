@@ -6,13 +6,27 @@ decision, a task result or a request for the workspace to pay for inference.
 from . import org_brain, org_chat, org_continuity, org_delivery, org_replies, org_review_links
 from . import org_store as store
 from .agent_store import digest, identifier
+from .client_dialogue import MAIL_PAGE as _PAGE, _direct_cursor, mail_text as _text
 
 
-_PAGE = 12
+_REPLY = {"event", "body", "source"}
+_LOOKUP = {"lookup", "check"}
+_RECALL = {"recall", "recall_check"}
 
 
 def _installed(db, name):
     return db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (name,)).fetchone()
+
+
+def _private_text(db, now, actor, messages):
+    """A typed DM routed to a call also has a voice audience."""
+    if _installed(db, "org_calls") and db.execute("""SELECT 1 FROM org_calls WHERE actor=?
+            AND status IN ('opening','live') AND expires>?""", (actor, now)).fetchone():
+        return []
+    tables = [t for t in ("org_meet_chat", "org_voice_followups") if _installed(db, t)]
+    return [m["id"] for m in messages if m["sender"] == "owner" and m["kind"] == "message"
+            and not any(db.execute(f"SELECT 1 FROM {t} WHERE message=?", (m["id"],)).fetchone()
+                        for t in tables)]
 
 
 def external(db):
@@ -45,13 +59,6 @@ def _contacts(db, who):
             for key, row in contacts.items() if key not in readers}
 
 
-def _text(value, limit, *, optional=False):
-    text = store.clean(value, limit, "message", optional=optional)
-    if "join1_" in text:
-        raise ValueError("Keep invitations out of mail.")
-    return text
-
-
 def _current(db, now, event, *related):
     ids = [i for i in (event, *related) if i]
     # A colleague may have asked on behalf of the owner. Check that original
@@ -68,15 +75,19 @@ def _current(db, now, event, *related):
             _, stamp = org_continuity.lookup(db, recipient, now, f"@dialogue:dm:{key}", direct=True)
             if key in stamp.replaced_events:
                 return False
-        if sender != "owner" and not db.execute(
+        if sender.startswith("human-"):
+            from . import org_people_chat
+            if not org_people_chat.current(db, sender, key):
+                return False
+        elif sender != "owner" and not db.execute(
                 "SELECT 1 FROM org_members WHERE id=? AND active", (sender,)).fetchone():
             return False
     return True
 
 
-def _group(db, actor, event, answer=None):
+def _group(db, now, actor, event, answer=None):
     """Access starts at this stay in the room, even on receipt replay."""
-    return db.execute("""SELECT g.id,g.revision,e.reply_to FROM org_chat_routes r
+    group = db.execute("""SELECT g.id,g.revision,c.joined_after,e.reply_to FROM org_chat_routes r
         JOIN org_chat_groups g ON g.id=r.room
         JOIN org_chat_members c ON c.group_id=g.id AND c.member_id=r.member
         JOIN org_events e ON e.id=r.event AND e.kind='group'
@@ -84,21 +95,52 @@ def _group(db, actor, event, answer=None):
         WHERE r.event=? AND r.member=? AND r.answer IS ? AND c.joined_after<r.event
         AND e.work_id IS NULL AND e.id NOT IN (SELECT id FROM org_simulated_events)""",
         (event, actor, answer)).fetchone()
+    # Pending questions check their branches together in org_replies.pending.
+    # Receipt replays need the same check after the question has been answered.
+    if answer and group and group["reply_to"] and not org_replies.visible_parent(
+            db, now, group["id"], group["reply_to"], group["joined_after"]):
+        return None
+    return group
 
 
-def _direct_cursor(messages):
-    """A second, group-only read is valid for this exact set of direct requests."""
-    return digest([m["source"] for m in messages if m["can_reply"] and not m.get("manual_only")])
-
-
-def _question(db, now, who, applicant, ctl, event, data):
-    msg = next(_incoming(db, now, who, applicant, ctl, event), None)
+def _question(db, now, who, applicant, ctl, event, data, *, media=None):
+    msg = next(_incoming(db, now, who, applicant, ctl, event, media=media), None)
     if not msg or msg["source"] != data["source"]:
         raise store.Conflict("Check the current messages before replying.")
     return msg
 
 
-def _incoming(db, now, who, applicant, ctl, event=None, *, groups_after=None):
+def _receipt(db, now, applicant, data):
+    """Confirm only an existing owner answer. This read cannot resend or acknowledge mail."""
+    from . import org_agent_history
+    event = store.integer(data["receipt"], 1, 2**63-1, "a message")
+    checksum = data["checksum"]
+    if (not isinstance(checksum, str) or len(checksum) != 64
+            or not _installed(db, "org_arrival_mail")):
+        return 0
+    actor = applicant["member"]
+    try:
+        placed = org_agent_history._placement(db, now, actor)
+    except store.Conflict:
+        return 0
+    # A private lookup intentionally prevents model replay. Require the actual
+    # owner-visible question and reply in this seat's DM, without returning text.
+    row = db.execute("""SELECT r.id FROM org_arrival_mail m
+        JOIN org_chat_answers a ON a.report=m.event AND a.message=:event
+        JOIN org_events q ON q.id=a.message JOIN org_events r ON r.id=a.report
+        JOIN org_chat_log l ON l.event_id=q.id AND l.thread=:thread AND NOT l.inferred
+        JOIN org_chat_log h ON h.event_id=r.id AND h.thread=l.thread AND NOT h.inferred
+        WHERE m.applicant=:applicant AND m.operation=:operation AND m.checksum=:checksum
+          AND q.member_id='owner' AND q.peer_id=:actor AND q.kind='message'
+          AND r.member_id=:actor AND r.kind='progress' AND r.peer_id IS NULL AND r.reply_to=q.id
+          AND q.created_at BETWEEN :placed AND :now AND r.created_at BETWEEN :placed AND :now
+          AND NOT EXISTS(SELECT 1 FROM org_simulated_events WHERE id IN (q.id,r.id))""",
+        dict(event=event, actor=actor, thread="dm:"+actor, applicant=applicant["id"],
+             operation="reply:"+str(event), checksum=checksum, placed=placed, now=now)).fetchone()
+    return row[0] if row and _current(db, now, event, row[0]) else 0
+
+
+def _incoming(db, now, who, applicant, ctl, event=None, *, groups_after=None, media=None):
     actor = who["id"]
     # Explicit sharing follows the current seat, including changes to managers.
     # Preserve existing Start-bound receipts for teams using implicit sharing.
@@ -153,10 +195,20 @@ def _incoming(db, now, who, applicant, ctl, event=None, *, groups_after=None):
         item["can_reply"] = owner or bool(not row["reply_to"] and (needs_reply or not signed))
         if not owner and not needs_reply and item["can_reply"]:
             item["manual_only"] = True
-        item["source"] = digest([applicant["reference"], actor, epoch, item])
         direct.append(item)
         if len(direct) == _PAGE:
             break
+    if private:
+        if media:
+            media.bind(db, applicant, direct)
+        else:
+            # A text-only adapter cannot answer an attachment it cannot recheck.
+            from . import org_arrival_media
+            hidden = org_arrival_media._marked(db, [m["id"] for m in direct])
+            direct = [m for m in direct if m["id"] not in hidden]
+            private = any(m["sender"] == "owner" for m in direct)
+    for item in direct:
+        item["source"] = digest([applicant["reference"], actor, epoch, item])
 
     # As on a hosted turn, give private owner questions their own response.
     # A group assignment conveys only this post, never the preceding thread
@@ -172,12 +224,13 @@ def _incoming(db, now, who, applicant, ctl, event=None, *, groups_after=None):
         yield from direct
         return
     groups = []
+    participants = _installed(db, "org_people_channels")
     for route in org_replies.pending(db, now, actor=actor):
         key = route["event"]
         if not route["room"] or route["answer"] or route["asked_at"] > now or (event and key != event):
             continue
-        group = _group(db, actor, key)
-        if not group or not _current(db, now, key, group["reply_to"]):
+        group = _group(db, now, actor, key)
+        if not group or not _current(db, now, key):
             continue
         try:
             body = _text(route["body"], 1200)
@@ -185,10 +238,19 @@ def _incoming(db, now, who, applicant, ctl, event=None, *, groups_after=None):
             continue
         item = dict(id=key, sender=route["sender"], kind="group", group_id=group["id"],
                     revision=group["revision"], subject=f"Group #{group['id']}", body=body, can_reply=True)
-        item["source"] = digest([applicant["reference"], actor, epoch, item])
+        if participants and db.execute("SELECT 1 FROM org_people_channels WHERE group_id=? LIMIT 1",
+                                       (group["id"],)).fetchone():
+            item["human_participants"] = True
+        if route["sender"].startswith("human-"):
+            from . import org_people_chat
+            item["subject"] = org_people_chat.subject(db, route["sender"])
         groups.append(item)
         if len(groups) + reserved == _PAGE:
             break
+    if media and groups:
+        media.bind_channel(db, now, applicant, groups)
+    for item in groups:
+        item["source"] = digest([applicant["reference"], actor, epoch, item])
 
     # Reserve room for addressed questions before limiting the private
     # backlog. Keep the usual direct-then-group order for manual polling.
@@ -236,7 +298,7 @@ def _deliver(db, now, actor, msg, body):
     return sent
 
 
-def handle(db, now, applicant, action, data, *, intent=None, vector=None):
+def handle(db, now, applicant, action, data, *, intent=None, vector=None, media=None):
     """Recheck the seat and exact input in the same transaction as the reply."""
     if action == "leave":
         return _leave(db, now, applicant)
@@ -254,22 +316,64 @@ def handle(db, now, applicant, action, data, *, intent=None, vector=None):
             raise store.Conflict("Check this independent placement and shared work.")
         return org_arrival_context.history(db, now, actor, data, intent=intent, vector=vector)
     if action == "poll":
-        if set(data) == {"event", "source", "lookup"}:
+        if set(data) == {"delivered", "checksum"}:
+            # Settle a lost automatic delivery without re-sending the body.
+            # A private memory still requires the stricter owner receipt below.
+            event = store.integer(data["delivered"], 1, 2**63-1, "a message")
+            checksum = data["checksum"]
+            if (not ctl["enabled"] or busy or not isinstance(checksum, str) or len(checksum) != 64
+                    or not _installed(db,"org_arrival_mail")):
+                return {"event": 0}
+            ack = db.execute("""SELECT e.id,e.kind FROM org_arrival_mail m JOIN org_events e ON e.id=m.event
+                WHERE m.applicant=? AND m.operation=? AND m.checksum=? AND e.member_id=? AND e.id>?""",
+                (applicant["id"], "reply:"+str(event), checksum, actor, event)).fetchone()
+            if (not ack or not _current(db, now, event, ack[0])
+                    or ack[1]=="group" and not _group(db, now, actor, event, ack[0])):
+                return {"event": 0}
+            return {"event":ack[0]}
+        if set(data) == {"receipt", "checksum"}:
+            allowed = ctl["enabled"] and not busy and not applicant["sponsor"]
+            return {"event": _receipt(db, now, applicant, data) if allowed else 0}
+        if set(data) in ({"event", "source", "lookup"}, {"event", "source", "recall"},
+                         {"event", "source", "preview"}, {"event", "source", "preview_check"}):
             from . import org_arrival_context
             if not ctl["enabled"] or busy:
                 raise store.Conflict("Wait for shared work to open and the member to be free.")
             event = store.integer(data["event"], 1, 2**63-1, "a message")
-            msg = _question(db, now, who, applicant, ctl, event, data)
+            msg = _question(db, now, who, applicant, ctl, event, data, media=media)
+            if "preview_check" in data:
+                # A separate owner DM can hide the group page. Confirm only
+                # this exact pending source, without returning another file.
+                if data["preview_check"] is not True or msg["kind"] != "group" or not msg.get("media"):
+                    raise store.Conflict("Check the current channel preview.")
+                return {"event": event, "source": msg["source"]}
+            if "preview" in data:
+                if not media:
+                    raise store.Conflict("Previews are unavailable.")
+                return media.read(msg, data["preview"])
+            if "recall" in data:
+                return org_arrival_context.recall(db, now, who, applicant, msg, data["recall"], media=media)
             return org_arrival_context.read(db, now, who, applicant, msg, data["lookup"],
                                             intent=intent, vector=vector)
+        if set(data) == {"media_previews"}:
+            from . import org_arrival_media
+            if type(data["media_previews"]) is not bool:
+                raise ValueError("Choose whether this worker can receive previews.")
+            if not applicant["sponsor"] and (media or not data["media_previews"]):
+                org_arrival_media.advertise(db, applicant, data["media_previews"])
+            data = {}
         cursor = data.get("groups_after")
         if data and (set(data) != {"groups_after"} or not isinstance(cursor, str) or len(cursor) != 64):
             raise ValueError("Check current messages before requesting group posts.")
         inbox = ()
         if ctl["enabled"] and not busy:
-            inbox = _incoming(db, now, who, applicant, ctl, groups_after=cursor)
-        return dict(enabled=bool(ctl["enabled"]), busy=bool(busy), messages=list(inbox),
+            inbox = _incoming(db, now, who, applicant, ctl, groups_after=cursor, media=media)
+        view = dict(enabled=bool(ctl["enabled"]), busy=bool(busy), messages=list(inbox),
                     contacts=[] if data else list(_contacts(db, who).values()))
+        if (view["messages"] and not applicant["sponsor"] and
+                (private := _private_text(db, now, actor, view["messages"]))):
+            view["private_text"] = private
+        return view
     event = None
     if action == "post" and set(data) == {"to", "subject", "body", "needs_reply", "operation"}:
         key = "post:" + identifier(data["operation"])
@@ -277,8 +381,8 @@ def handle(db, now, applicant, action, data, *, intent=None, vector=None):
         subject = _text(data["subject"], 125, optional=True) or "Team message"
         if recipient not in _contacts(db, who) or type(data["needs_reply"]) is not bool:
             raise ValueError("Choose a current contact and whether to request a reply.")
-    elif action == "deliver" and set(data) in ({"event", "body", "source"},
-                                               {"event", "body", "source", "lookup", "check"}):
+    elif action == "deliver" and set(data) in (_REPLY, _REPLY | _LOOKUP, _REPLY | _RECALL,
+                                               _REPLY | _LOOKUP | _RECALL):
         event = store.integer(data["event"], 1, 2**63-1, "a message")
         key = "reply:" + str(event)
     else:
@@ -294,23 +398,31 @@ def handle(db, now, applicant, action, data, *, intent=None, vector=None):
         sent = prior["event"]
         group = db.execute("SELECT 1 FROM org_events WHERE id=? AND kind='group'", (sent,)).fetchone()
         if (prior["checksum"] != checksum or not _current(db, now, event or sent, sent)
-                or group and not _group(db, actor, event, sent)):
+                or group and not _group(db, now, actor, event, sent)):
             raise store.Conflict("The original message changed or is unavailable.")
     else:
         if not ctl["enabled"] or busy:
             raise store.Conflict("Wait for shared work to open and the member to be free.")
         if event:
-            msg = _question(db, now, who, applicant, ctl, event, data)
+            from . import org_arrival_context
+            msg = _question(db, now, who, applicant, ctl, event, data, media=media)
+            anchors = (org_arrival_context.check_recall(db, now, who, applicant, msg, data, body, media=media)
+                       if "recall" in data else ())
+            page = {}
             if "lookup" in data:
-                from . import org_arrival_context
                 view = org_arrival_context.read(db, now, who, applicant, msg, data["lookup"],
                                                 vector=vector, checking=True)
                 if data["check"] != view["check"] or not org_arrival_context.safe_answer(
                         msg, body, history=data["lookup"].get("action") == "history"):
                     raise store.Conflict("Review the current evidence before answering privately.")
+                page = view["page"]
             sent = _deliver(db, now, actor, msg, body)
-            if "lookup" in data:
-                org_arrival_context.isolate(db, who, msg, data["lookup"], view["page"], sent)
+            if "lookup" in data or anchors:
+                org_arrival_context.isolate(db, who, msg, data.get("lookup", {}), page, sent, prior=anchors, now=now)
+            if msg["kind"] == "message" and msg.get("media"):
+                from . import org_arrival_media, org_personal
+                org_arrival_media.mark(db, sent)
+                org_personal.isolate(db, sent, {})
         else:
             sent = _handoff(db, now, actor, recipient, subject, body)
             if data["needs_reply"]:

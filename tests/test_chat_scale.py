@@ -1,0 +1,162 @@
+"""Owner conversations seek one head per thread and count only its unread tail."""
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest import TestCase, mock
+
+from studio import org_chat as chat, org_groups, org_store as store
+
+
+class ChatScale(TestCase):
+    now = 1800000000
+
+    def setUp(self):
+        folder = TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.path = Path(folder.name) / "workspace.sqlite"
+        store.init(self.path, self.now)
+
+    def test_read_prefix_does_not_increase_query_work_after_reopen(self):
+        with store.database(self.path, write=True) as db:
+            db.executemany("""INSERT INTO org_events(member_id,kind,title,body,created_at)
+                     VALUES('coordinator','owner','Update',?,?)""",
+                     ((str(i), self.now) for i in range(10000)))
+            db.execute("""INSERT INTO org_chat_log(event_id,thread)
+                SELECT id,'dm:coordinator' FROM org_events WHERE kind='owner'""")
+            through = db.execute("SELECT max(event_id) FROM org_chat_log").fetchone()[0]
+            chat.seen(db, dict(thread="dm:coordinator", through=through))
+            newest = store.event(db, self.now, "coordinator", "owner", "Update", "Ready")
+        with store.database(self.path) as db:
+            # Count VM work, independent of CPU speed or a concurrent test run.
+            steps = []
+            db.set_progress_handler(lambda: steps.append(1), 100)
+            try:
+                self.assertEqual(chat.unseen(db), 1)
+                self.assertEqual(chat.inbox(db, self.now)["unread"], 1)
+                item, = chat.index(db, self.now)["items"]
+                self.assertEqual((item["last"], item["unread"]), (newest, 1))
+            finally:
+                db.set_progress_handler(None, 0)
+            self.assertLess(len(steps), 200)
+
+    def test_independent_cursors_held_sources_and_legacy_rows(self):
+        with store.database(self.path, write=True) as db:
+            self.assertFalse(chat.index(db, self.now)["items"])
+            self.assertFalse(chat.inbox(db, self.now)["latest"])
+            self.assertEqual(chat.unseen(db), 0)
+            old = store.event(db, self.now, "engineering", "owner", "", "Read")
+            first = store.event(db, self.now, "marketing", "owner", "", "Private")
+            latest = store.event(db, self.now, "engineering", "owner", "", "Held")
+            chat.seen(db, dict(thread="dm:engineering", through=old))
+            inferred = store.event(db, self.now, "marketing", "progress", "", "Earlier work")
+            db.execute("INSERT INTO org_chat_log VALUES(?, 'dm:marketing', 1)", (inferred,))
+            pair = store.event(db, self.now, "marketing", "handoff", "", "Plan", peer="engineering")
+            with mock.patch.object(chat, "_held", side_effect=lambda db, now, ids: {latest}.intersection(ids)):
+                self.assertEqual(chat.unseen(db), 3)
+                inbox = chat.inbox(db, self.now)
+                self.assertEqual([r["id"] for r in inbox["latest"]], [first])
+                items = chat.index(db, self.now)["items"]
+                self.assertEqual([(r["last"], r["unread"]) for r in items],
+                                 [(pair, 1), (inferred, 2), (latest, 0)])
+                self.assertEqual(items[-1]["preview"], "Source on hold")
+            self.assertEqual([r["id"] for r in chat.inbox(db, self.now)["latest"]], [latest, first])
+
+    def test_archived_mentions_replies_and_trash(self):
+        with store.database(self.path, write=True) as db:
+            room = chat.change(db, self.now, dict(action="create_group", title="Review",
+                               members=["engineering", "marketing"]))["group_id"]
+            data = dict(group_id=room, revision=1)
+            opening = chat.post(db, self.now, dict(data, body="First."))["event_id"]
+            for text in ("mail@owner.example", "@owner-visible", "@owner, ready."):
+                chat.post(db, self.now, dict(data, body=text), actor="engineering", answer=True)
+            reply = chat.post(db, self.now, dict(data, body="Reviewed.", reply_to=opening),
+                              actor="marketing", answer=True)["event_id"]
+            trash = store.event(db, self.now, "marketing", "group", "", "@owner")
+            db.execute("INSERT INTO org_chat_log VALUES(?, 'trash:1', 0)", (trash,))
+            checkpoint = org_groups.groups(db, self.now, [room])[room]["status"]["checkpoint"]
+            org_groups.owner(db, self.now, dict(action="archive_group", group_id=room, checkpoint=checkpoint))
+        with store.database(self.path) as db:
+            self.assertEqual(chat.index(db, self.now)["items"], [])
+            archived, = chat.index(db, self.now, kind="archived")["items"]
+            self.assertEqual((archived["last"], archived["unread"]), (reply, 4))
+            activity, = chat.inbox(db, self.now)["latest"]
+            self.assertEqual(activity["title"], "Review")
+            self.assertEqual((activity["id"], activity["kind"], activity["count"]), (reply, "reply", 2))
+            self.assertEqual(chat.unseen(db), 4)
+
+    def test_inbox_and_thread_pages_keep_order_when_clocks_tie(self):
+        with store.database(self.path, write=True) as db:
+            for i in range(130):
+                actor = "sender-"+str(i)
+                store.event(db, self.now, actor, "owner", "Report", str(i))
+        with store.database(self.path) as db:
+            page = chat.index(db, self.now, page=1)
+            last = chat.index(db, self.now, page=2)
+            self.assertTrue(page["more"])
+            self.assertFalse(last["more"])
+            self.assertEqual([r["preview"] for r in page["items"]+last["items"]],
+                             list(map(str, reversed(range(130)))))
+            inbox = chat.inbox(db, self.now)
+            self.assertEqual(inbox["unread"], 130)
+            self.assertEqual([r["id"] for r in inbox["latest"]], [r["last"] for r in page["items"][:64]])
+        with store.database(self.path, write=True) as db:
+            # Reading a pair changes the SQL access path, never owner attention.
+            pair = store.event(db, self.now, "engineering", "handoff", "", "Done", peer="marketing")
+            chat.seen(db, dict(thread=chat.pair("engineering", "marketing"), through=pair))
+            self.assertEqual(chat.inbox(db, self.now), inbox)
+            self.assertEqual(chat.unseen(db), 130)
+
+    def test_inbox_counts_all_replies_without_loading_bodies_or_older_room_titles(self):
+        heads = []
+        with store.database(self.path, write=True) as db:
+            for i in range(70):
+                title = f"Review {i}"
+                room = chat.change(db, self.now, dict(action="create_group", title=title,
+                                   members=["engineering", "marketing"]))["group_id"]
+                group = dict(group_id=room, revision=1)
+                root = chat.post(db, self.now, dict(group, body="Check this."), answer=True)["event_id"]
+                for actor in ("marketing", "engineering"):
+                    answer = chat.post(db, self.now, dict(group, body="Lengthy answer " + "x"*1000,
+                                       reply_to=root), actor=actor, answer=True)
+                heads.append((answer["event_id"], title))
+        with store.database(self.path) as db:
+            # Count only strings SQLite actually sends to the client. The
+            # engine can still check the body for possible owner mentions.
+            projected = []
+            def text(raw):
+                value = raw.decode()
+                projected.append(value)
+                return value
+            db.text_factory = text
+            inbox = chat.inbox(db, self.now)
+            self.assertEqual(inbox["unread"], 140)
+            self.assertEqual([(r["id"], r["title"]) for r in inbox["latest"]], heads[::-1][:64])
+            self.assertTrue(all(r["count"] == 2 and r["sender"] == "engineering" for r in inbox["latest"]))
+            self.assertFalse(any(t.startswith("Lengthy answer") for t in projected))
+            self.assertEqual(sum(t.startswith("Review ") for t in projected), 64)
+
+    def test_owner_parent_in_another_room_is_not_a_reply(self):
+        from studio import org_people, org_people_chat
+        with store.database(self.path, write=True) as db:
+            first, second = [chat.change(db, self.now, dict(action="create_group", title=title,
+                                          members=["rpc"]))["group_id"] for title in ("First", "Second")]
+            guest = org_people.change(db, self.now, dict(action="add", group_id=first, revision=1,
+                                      email="sam@example.org", name="Sam Dale"), owner="owner@example.org")
+            group = dict(group_id=first, revision=guest["revision"])
+            root = chat.post(db, self.now, dict(group, body="Check."), answer=True)["event_id"]
+            reply = org_people_chat.post(db, self.now, guest["id"], dict(group, reply_to=root,
+                                         request_id="reply", body="@Owner, checked."))["event_id"]
+            # Old log links can point outside the room. Only a genuine tag
+            # in the visible message can attract attention in that case.
+            for body in ("@Owner, checked.", "No mention.", "mail@owner.example"):
+                event = store.event(db, self.now, "rpc", "group", "", body, reply_to=root)
+                db.execute("INSERT INTO org_chat_log VALUES(?,?,0)", (event, f"group:{second}"))
+                if body.startswith("@Owner"):
+                    mention = event
+            store.retire(db, self.now, store.member(db, "rpc"), "Finished.", False, owner=True)
+        with store.database(self.path, write=True) as db:
+            inbox = chat.inbox(db, self.now)
+            self.assertEqual(inbox["unread"], 2)
+            self.assertEqual([(r["id"], r["sender"], r["kind"]) for r in inbox["latest"]],
+                             [(mention, "rpc", "mention"), (reply, guest["id"], "reply")])
+            chat.seen(db, dict(thread=f"group:{second}", through=mention))
+            self.assertEqual(chat.inbox(db, self.now), dict(unread=1, latest=inbox["latest"][1:]))

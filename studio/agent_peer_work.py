@@ -8,7 +8,7 @@ import time
 
 from . import agent_arrival, agent_discovery, agent_inference, agent_local
 from . import agent_peer_tools as methods, agent_peers, agent_practice, agent_store
-from . import agent_tools, org_expenses
+from . import agent_tools, client_expenses
 from .agent_store import digest, encode, identifier, text
 
 
@@ -84,7 +84,7 @@ def approve(agent, *, operation, objective, topic, cases, calls, batches,
         epoch,paused = db.execute("SELECT epoch,paused FROM person").fetchone()
         if paused:
             raise ValueError("This worker is paused.")
-    binding = dict(goal=org_expenses.objective_id(objective))
+    binding = dict(goal=client_expenses.objective_id(objective))
     if share:
         client = _worker(agent,transport)
         page = client.sync()

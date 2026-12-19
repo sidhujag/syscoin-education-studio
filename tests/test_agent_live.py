@@ -1,0 +1,536 @@
+"""Worker-only Live accounts and real signed local placements. No HTTP or provider calls."""
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
+import os
+from secrets import token_hex
+from types import SimpleNamespace
+from unittest import TestCase
+from unittest.mock import patch
+
+from studio import agent_arrival as wire, agent_cloud, agent_hiring as hiring, agent_host as host
+from studio import agent_inference as ai, agent_live as live, agent_model_pool as pools, agent_resources
+from studio import cloud_operator_live as gateway, cloud_voice, org_arrivals, org_spoken, org_voice_access
+from studio.agent import Agent
+from studio.agent_store import digest
+from tests import test_agent_hiring as fixture, test_agent_operator_accounts as accounts
+
+
+ROUTE = accounts.MODEL
+TERMS = dict(fixture.PAID, provider_managed=True)
+del TERMS["budget_micros"]
+
+
+class Live(TestCase):
+    def setUp(self):
+        self.f = f = fixture.Hiring()
+        self.addCleanup(f.doCleanups)
+        f.setUp()
+        self.agent = f.agent
+        self.now = fixture.NOW
+        self.enterContext(patch.object(live, "time", SimpleNamespace(time=lambda: self.now)))
+        self.enterContext(patch.object(gateway, "time", SimpleNamespace(time=lambda: self.now)))
+        self.enterContext(patch.dict(os.environ, dict(zip(accounts.NAMES, accounts.KEYS)),
+            STUDIO_SHARED_VOICE="1", STUDIO_LIVE_OPERATOR="test",
+            AGENT_MODEL_POOLS=accounts.config(accounts=accounts.NAMES)))
+        self.enterContext(patch.object(gateway, "route", return_value=digest("synthetic")))
+        self.enterContext(patch.object(gateway, "operator", return_value=wire.public_key(f.agent)))
+        self.cfg = f.load(voice=True, live_route=ROUTE, grants=[TERMS])
+        self.grant()
+        self.assertTrue(wire.voice(self.agent, f.send, enabled=True)["enabled"])
+
+    def grant(self, agent=None, **updates):
+        data = dict(TERMS, private=True)
+        data.update(updates)
+        agent_cloud.grant_pool(agent or self.agent, data.pop("pool"), **data)
+
+    def record(self, agent=None, **options):
+        agent = agent or self.agent
+        with agent.store() as db:
+            link = wire._link(db)
+            record = dict(workspace=link["workspace"], reference=link["reference"], identity=agent.identity,
+                          public_key=wire.seed(db), member=link["member"], ticket=token_hex(18),
+                          channel="Studio call", expires=self.now+1800, nonce=token_hex(32), content=digest({}))
+        record.update(options)
+        with self.f.db() as db:
+            signed = wire._signed(org_arrivals._signer(db), gateway.LABEL, record)
+        return wire._verify(record["workspace"], gateway.LABEL, signed)
+
+    def reserve(self, channel="Studio call", *, agent=None, cfg=None, **changes):
+        return live.reserve(self.f.fleet, cfg or self.cfg, self.record(agent, channel=channel, **changes))
+
+    def rows(self, name="agent_live_calls", agent=None):
+        with (agent or self.agent).store() as db:
+            return [dict(r) for r in db.execute("SELECT * FROM " + name)]
+
+    def open(self, channel="Studio call", *, agent=None):
+        call = self.reserve(channel, agent=agent)
+        call.dispatch()
+        call.settle({"session_id": token_hex(20)}, final=False)
+        return call
+
+    def outside(self, ticket, *, state="ended", seconds=25, remote="session_confirmed", agent=None):
+        agent = agent or self.agent
+        member = wire.receipt(agent)["member"]
+        with self.f.db() as db:
+            org_spoken.install(db)
+            pin = org_voice_access.require(db, member, "test-build")
+            row = db.execute("""INSERT INTO org_calls(ticket,actor,channel,sector,start,expires,status,revision,
+                                 remote,deployment,live_seconds) VALUES(?,?,'Studio call','ops',?,?,?,1,?,'test-build',?)""",
+                             (ticket, member, self.now, self.now+1800, state, remote, seconds))
+            org_voice_access.bind(db, row.lastrowid, pin, operator=True)
+
+    def test_fleet_signed_terminal_after_reopen(self):
+        call = self.open()
+        self.outside(call.ticket)
+        fleet = agent_cloud.Fleet(self.f.personal, self.f.key)
+        for _ in range(2):
+            fleet.tick([fixture.PARENT], peers={fixture.PARENT: self.f.send})
+        sent = [m for m in self.f.sent if "ticket" in m["data"]]
+        self.assertEqual([(m["action"], m["data"]) for m in sent], [("voice", {"ticket": call.ticket})])
+        [receipt], [run] = self.rows(), self.rows("agent_model_runs")
+        self.assertEqual((receipt["state"], receipt["seconds"], receipt["final"]), ("ended", 25, 1))
+        self.assertEqual((run["state"], run["cost"], run["dispatches"]), ("completed", None, 1))
+        self.assertFalse(call.current())
+        self.assertTrue(self.reserve().current())
+
+    def test_child_signed_initial_consent_and_own_account(self):
+        child = self.f.invite(self.cfg)
+        with self.assertRaises(ValueError):
+            self.reserve(agent=child)
+        self.f.place()
+        self.f.sweep(self.cfg)
+        self.assertTrue(wire.voice(child, self.f.send)["enabled"])
+        proof = [m["data"] for m in self.f.sent if "approval" in m["data"]]
+        self.assertEqual(len(proof), 1)
+        self.assertEqual(proof[0]["approval"]["identity"], child.identity)
+        parent = self.open("Meet")
+        employee = self.open(agent=child)
+        self.assertTrue(parent.current())
+        self.assertTrue(employee.current())
+        self.assertEqual([r["ticket"] for r in self.rows()], [parent.ticket])
+        self.assertEqual([r["ticket"] for r in self.rows(agent=child)], [employee.ticket])
+        self.outside(employee.ticket, agent=child)
+        self.f.sweep(self.cfg)
+        self.assertFalse(employee.current())
+        self.assertTrue(parent.current())
+
+    def test_live_changes_offer_but_not_approved_text_profile(self):
+        previous = self.f.load(voice=True, grants=[TERMS])
+        self.assertEqual(hiring._terms(self.cfg), hiring._terms(previous))
+        client = agent_resources.Client(self.agent, self.f.send)
+        old, _ = host._offer(client, previous)
+        current, _ = host._offer(client, self.cfg)
+        self.assertNotEqual(old, current)
+        self.assertEqual(host._offer(client, self.cfg)[0], current)
+        child = self.f.invite(previous)
+        self.f.place()
+        self.assertEqual(self.f.sweep(self.cfg), ["idle"])
+        with self.assertRaises(ValueError):
+            self.reserve(agent=child)
+        with child.store() as db:
+            self.assertTrue(ai.discover(db, child.actor))
+
+    def test_explicit_configuration_and_worker_authority(self):
+        for flags in (dict(live_route=ROUTE), dict(voice=True, live_route=None),
+                      dict(voice=True, live_route="llama:local"), dict(voice=True, live_route="openai:")):
+            with self.subTest(flags=flags), self.assertRaises(ValueError):
+                self.f.load(**flags)
+        for cfg in (self.f.load(), self.f.load(voice=True), replace(self.cfg, voice=False),
+                    replace(self.cfg, live_route=accounts.OTHER), replace(self.cfg, origin="https://wrong:443")):
+            with self.assertRaises(ValueError):
+                self.reserve(cfg=cfg)
+        self.assertEqual(self.rows("agent_model_runs"), [])
+
+    def test_binding_and_deadline_required(self):
+        record = self.record()
+        for key, value in dict(workspace=token_hex(32), identity=token_hex(16), reference=token_hex(16),
+                               public_key=token_hex(32), member="wrong", channel="private", ticket="short",
+                               expires=True, content="bad", nonce="", extra="unexpected").items():
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                live.reserve(self.f.fleet, self.cfg, dict(record, **{key:value}))
+        for expires in (self.now, self.now+1801):
+            with self.assertRaises(ValueError):
+                self.reserve(expires=expires)
+        call = live.reserve(self.f.fleet, self.cfg, record)
+        self.now += 1800
+        self.assertFalse(call.current())
+        with self.assertRaises(ValueError):
+            call.dispatch()
+        self.assertEqual(self.rows("agent_model_runs"), [])
+
+    def test_only_private_provider_managed_named_pool_with_low_effort(self):
+        for changes in (dict(private=False), dict(provider_managed=False, budget_micros=5000),
+                        dict(efforts=["high"])):
+            self.grant(**changes)
+            with self.assertRaises(ValueError):
+                self.reserve()
+        with self.agent.store(write=True) as db:
+            ai.grant(db, self.agent.actor, route=ROUTE, key_env=accounts.NAMES[0], private=True,
+                     input_rate=3, output_rate=8, provider_managed=True)
+        with self.assertRaises(ValueError):
+            self.reserve()
+        self.grant()
+        for setting in ("OPENAI_CUSTOM_HEADERS", "OPENAI_PROJECT_ID", "OPENAI_ORG_ID"):
+            with patch.dict(os.environ, {setting: "unapproved"}), self.assertRaises(ValueError):
+                self.reserve()
+        with patch.dict(os.environ, {accounts.NAMES[-1]: "synthetic-changed-operator-value"}):
+            with self.assertRaises(ValueError):
+                self.reserve()
+        self.assertTrue(self.reserve().current())
+
+    def test_renewal_authorizes_only_a_fresh_call(self):
+        call = self.reserve()
+        self.grant()
+        self.assertFalse(call.current())
+        with self.assertRaises(ValueError):
+            call.dispatch()
+        self.assertEqual(self.rows("agent_model_runs"), [])
+        renewal = self.open()
+        agent_cloud.forget_pool(self.agent, TERMS["pool"])
+        self.assertFalse(renewal.current())
+        renewal.settle(dict(seconds=7), final=True)
+        self.assertEqual(self.rows()[-1]["seconds"], 7)
+        with self.assertRaises(ValueError):
+            self.reserve()
+
+    def test_child_with_different_local_grant_or_no_approval_cannot_use_parent(self):
+        child = self.f.invite(self.cfg)
+        self.f.place()
+        self.f.sweep(self.cfg)
+        with child.store(write=True) as db:
+            ai.revoke(db, child.actor, ROUTE)
+        with self.assertRaises(ValueError):
+            self.reserve(agent=child)
+        self.grant(child)
+        call = self.reserve(agent=child)
+        with self.agent.store(write=True) as db:
+            db.execute("UPDATE operator_hires SET state='left'")
+        self.assertFalse(call.current())
+        with self.assertRaises(ValueError):
+            call.dispatch()
+        self.assertEqual(self.rows("agent_model_runs", child), [])
+        self.assertTrue(self.reserve().current())
+
+    def test_payer_limit_survives_renewal_and_blocks_normal_model(self):
+        self.grant(calls=1)
+        call = self.open()
+        call.settle({"seconds":4}, final=True)
+        self.grant(calls=1)
+        with self.assertRaises(ValueError):
+            self.reserve()
+        with patch.object(fixture.agent_models, "complete") as complete:
+            result = ai.infer(self.agent.path, self.agent.actor, "Which build?", request_id="after",
+                              route=ROUTE, objective="build", now=self.now)
+        self.assertEqual(result["state"], "held")
+        complete.assert_not_called()
+        self.now += 86401
+        self.assertTrue(self.reserve().current())
+
+    def test_paid_model_consumes_last_call_between_reserve_and_dispatch(self):
+        self.grant(calls=1)
+        call = self.reserve()
+        with patch.object(fixture.agent_models, "complete", return_value=("Build", fixture.pool.USAGE)):
+            result = ai.infer(self.agent.path, self.agent.actor, "Which build?", request_id="before",
+                              route=ROUTE, objective="build", now=self.now)
+        self.assertEqual(result["state"], "completed")
+        with self.assertRaises(ValueError):
+            call.dispatch()
+        self.assertEqual(len(self.rows("agent_model_runs")), 1)
+
+    def test_lost_provider_receipt_holds_only_live_not_unrelated_text(self):
+        call = self.reserve()
+        call.dispatch()
+        self.outside(call.ticket, state="interrupted", remote="pending", seconds=None)
+        self.assertEqual(live.reconcile(Agent(self.agent.path), self.f.send), 0)
+        with patch.object(fixture.agent_models, "complete", return_value=("Build", fixture.pool.USAGE)):
+            result = ai.infer(self.agent.path, self.agent.actor, "Which build?", request_id="before",
+                              route=ROUTE, objective="build", now=self.now)
+        self.assertEqual(result["state"], "completed")
+        self.now += 86401
+        with self.assertRaises(ValueError):
+            self.reserve()
+        self.assertEqual(self.rows()[0]["state"], "unknown")
+
+    def test_cooldown_and_no_account_retry(self):
+        with patch.object(pools.secrets, "choice", side_effect=accounts.KEYS) as choose:
+            call = self.reserve()
+            self.assertEqual(call.api_key, accounts.KEYS[0])
+            call.dispatch()
+            call.cooldown(55)
+            call.settle(dict(refused=True), final=True)
+            self.now += 5
+            with self.assertRaises(ValueError):
+                self.reserve()
+            self.assertEqual(choose.call_count, 1)
+            self.now += 60
+            self.assertEqual(self.reserve().api_key, accounts.KEYS[1])
+        [run], [entry] = self.rows("agent_model_runs"), self.rows("agent_account_sends")
+        self.assertEqual((run["state"], run["dispatches"], run["cost"]), ("failed", 1, 0))
+        self.assertEqual((entry["first"], entry["second"]), (0, None))
+
+    def test_single_explicit_account_can_use_and_rate_limit(self):
+        name = accounts.NAMES[0]
+        with patch.dict(os.environ, AGENT_MODEL_POOLS=accounts.config(keys=[name])):
+            self.grant()
+            call = self.reserve()
+            self.assertEqual(call.api_key, accounts.KEYS[0])
+            call.cooldown(12)
+            call.settle(dict(refused=True), final=True)
+            self.assertEqual(self.rows("agent_model_runs"), [])
+            with self.assertRaises(ValueError):
+                self.reserve()
+            self.now += 14
+            self.assertTrue(self.open().current())
+
+    def test_personal_context_never_prepared_for_meet_and_excludes_unselected_notes(self):
+        note = self.agent.remember("I prefer the lavender trace.")
+        self.agent.memory(enabled=True, profile="Careful about ambiguous errors.", core=[note])
+        private = self.reserve()
+        self.assertIn("lavender", private.instructions)
+        self.assertIn("ambiguous errors", private.instructions)
+        self.assertNotIn("personal observation", private.instructions)
+        self.assertEqual(private.model, ROUTE.partition(":")[2])
+        self.assertEqual(private.context, "private")
+        self.agent.memory(core=[])
+        self.assertFalse(private.current())
+        with self.assertRaises(ValueError):
+            private.dispatch()
+        self.agent.memory(core=[note])
+        with patch.object(live.agent_memory, "settings", side_effect=AssertionError("private read")):
+            meet = self.open("Meet")
+            self.assertTrue(meet.current())
+        self.assertEqual((meet.context, meet.instructions), ("meet", ""))
+        stored = str(self.rows()) + str(self.f.sent) + repr(private) + str(self.rows("agent_model_runs"))
+        for item in ["lavender", "ambiguous errors", *accounts.KEYS, *accounts.NAMES]:
+            self.assertNotIn(item, stored)
+
+    def test_child_memory_uses_own_initial_profile_only(self):
+        cfg = self.f.load(voice=True, live_route=ROUTE, grants=[TERMS], memory=True)
+        first = self.f.invite(cfg)
+        other = self.f.invite(cfg, "second", dict(fixture.OTHER, role="Local illustrator"))
+        other.memory(profile="Existing bespoke instructions")
+        self.f.place()
+        self.f.sweep(cfg)
+        public = first.memory()["profile"]
+        self.assertIn(fixture.PROFILE["introduction"], public)
+        self.assertIn(fixture.PROFILE["role"], public)
+        self.assertIn(fixture.PROFILE["region"], public)
+        self.assertNotIn("Local illustrator", public)
+        self.assertNotIn("personal observation", public)
+        self.assertEqual(other.memory()["profile"], "Existing bespoke instructions")
+        self.assertNotIn("bespoke", self.reserve(agent=first, cfg=cfg).instructions)
+        self.assertEqual(self.agent.memory()["profile"], "")
+
+    def test_pause_and_resume_fences_issued_admission_while_allowing_original_meter(self):
+        call = self.open("Meet")
+        self.agent.pause()
+        self.assertFalse(call.current())
+        self.agent.resume()
+        self.assertFalse(call.current())
+        call.settle(dict(seconds=10), final=True)
+        self.assertEqual(self.rows()[0]["seconds"], 10)
+        self.assertTrue(self.reserve().current())
+
+    def test_usage_records_deduplicate_and_resist_conflicting_replays(self):
+        call = self.open("Meet")
+        first = dict(id="response_1", inputs=15, cached=1, outputs=None)
+        for row in (first, dict(first, outputs=7), first):
+            call.settle(dict(responses=[row]), final=False)
+        with self.assertRaises(ValueError):
+            call.settle(dict(responses=[dict(first, inputs=14)]), final=False)
+        [row] = self.rows("agent_live_responses")
+        self.assertEqual((row["inputs"], row["outputs"], row["cached"]), (15, 7, 1))
+        call.settle(dict(seconds=11), final=False)
+        call.settle(dict(seconds=5), final=False)
+        self.assertEqual(self.rows()[0]["seconds"], 11)
+        for _ in range(2):
+            call.settle(dict(seconds=12), final=True)
+        with self.assertRaises(ValueError):
+            call.settle(dict(seconds=15), final=True)
+        self.assertEqual(self.rows()[0]["seconds"], 12)
+        self.assertEqual(len(self.rows("agent_model_runs")), 1)
+
+    def test_conflicting_or_late_provider_ack_never_authorizes_new_output(self):
+        first = self.reserve("Meet")
+        first.dispatch()
+        sid = dict(session_id="opaque_session")
+        first.settle(sid, final=False)
+        first.settle(sid, final=False)
+        for data in (dict(session_id="changed"), dict(session_id=""), dict(seconds=True),
+                     dict(refused=True), dict(seconds=100000)):
+            with self.assertRaises(ValueError):
+                first.settle(data, final="refused" in data)
+        self.now += 1800+live._GRACE
+        first.settle(dict(seconds=60), final=True)
+        second = self.reserve("Meet")
+        second.dispatch()
+        with self.assertRaises(ValueError):
+            second.settle(sid, final=False)
+        self.now += 1
+        with self.assertRaises(ValueError):
+            first.settle(dict(seconds=61), final=False)
+        self.assertFalse(first.current())
+
+    def test_closed_without_seconds_is_unpriced_and_never_replayed(self):
+        first = self.open("Meet")
+        first.settle(dict(closed=True), final=True)
+        [receipt] = self.rows()
+        self.assertEqual((receipt["state"], receipt["seconds"], receipt["final"]), ("ended", None, 0))
+        self.assertIsNone(self.rows("agent_model_runs")[0]["cost"])
+        with self.assertRaises(ValueError):
+            self.reserve(ticket=first.ticket)
+        self.assertTrue(self.reserve().current())
+
+    def test_concurrent_admissions_and_dispatches(self):
+        record = self.record()
+
+        def start(_):
+            try:
+                return live.reserve(self.f.fleet, self.cfg, record)
+            except ValueError:
+                return None
+
+        with ThreadPoolExecutor(max_workers=4) as executor:
+            [grant] = [g for g in executor.map(start, range(4)) if g]
+
+        def run(_):
+            try:
+                grant.dispatch()
+                return True
+            except ValueError:
+                return False
+
+        with ThreadPoolExecutor(max_workers=4) as executor:
+            self.assertEqual(sum(executor.map(run, range(4))), 1)
+        grant.unstarted()
+        self.assertEqual(self.rows()[0]["state"], "unknown")
+        self.assertEqual(len(self.rows("agent_model_runs")), 1)
+        self.assertEqual(len(self.rows("agent_account_sends")), 1)
+
+    def test_before_dispatch_cancel_does_not_consume_the_allowance(self):
+        call = self.reserve()
+        call.unstarted()
+        call.unstarted()
+        self.assertFalse(call.current())
+        self.assertEqual(self.rows("agent_model_runs"), [])
+        self.assertTrue(self.reserve().current())
+
+    def _interrupt(self, *, before_write=False, after_commit=False):
+        child = self.f.invite(self.cfg)
+        self.f.place()
+        before = []
+
+        def offline(packet):
+            if packet["action"] == "voice" and (packet["data"] or not before_write):
+                before.append(packet)
+                if after_commit:
+                    self.f.send(packet)
+                raise OSError("synthetic loss")
+            return self.f.send(packet)
+
+        offline.studio_origin = self.cfg.origin
+        self.assertEqual(self.f.sweep(self.cfg, send=offline), ["idle"])
+        self.assertEqual(len(before), 1)
+        return child
+
+    def test_retry_initial_consent_after_lost_read_without_resetting_grant(self):
+        child = self._interrupt()
+        original = self.rows("agent_model_grants", child)
+        self.assertFalse(wire.voice(child, self.f.send)["enabled"])
+        self.assertEqual(self.f.sweep(self.cfg), ["idle"])
+        self.assertTrue(wire.voice(child, self.f.send)["enabled"])
+        self.assertEqual(self.rows("agent_model_grants", child), original)
+
+    def test_retry_initial_consent_after_write_was_not_received(self):
+        child = self._interrupt(before_write=True)
+        self.assertFalse(wire.voice(child, self.f.send)["enabled"])
+        self.assertEqual(self.f.sweep(self.cfg), ["idle"])
+        self.assertTrue(wire.voice(child, self.f.send)["enabled"])
+        self.assertEqual(len([p for p in self.f.sent if "approval" in p["data"]]), 1)
+
+    def test_lost_write_then_revocation_is_not_repeated(self):
+        child = self._interrupt(before_write=True, after_commit=True)
+        self.assertTrue(wire.voice(child, self.f.send)["enabled"])
+        withdrawn = wire.voice(child, self.f.send, enabled=False)
+        for _ in range(2):
+            self.assertEqual(self.f.sweep(self.cfg), ["idle"])
+        self.assertEqual(wire.voice(child, self.f.send), withdrawn)
+        self.assertEqual(len([p for p in self.f.sent if "approval" in p["data"]]), 1)
+
+    def test_old_initial_scope_does_not_follow_new_voice_connection(self):
+        child = self._interrupt(before_write=True)
+        gateway.route.return_value = digest("new connection")
+        self.assertEqual(self.f.sweep(self.cfg), ["idle"])
+        self.assertFalse(wire.voice(child, self.f.send)["enabled"])
+
+    def test_old_initial_consent_fenced_after_regrant(self):
+        child = self._interrupt(before_write=True)
+        self.grant(child)
+        self.assertEqual(self.f.sweep(self.cfg), ["idle"])
+        self.assertFalse(wire.voice(child, self.f.send)["enabled"])
+
+    def test_signed_end_without_sdk_ack_and_with_unreported_seconds(self):
+        call = self.reserve()
+        call.dispatch()
+        self.outside(call.ticket, state="interrupted", seconds=None)
+        self.assertEqual(live.reconcile(self.agent, self.f.send), 1)
+        self.assertEqual(live.reconcile(Agent(self.agent.path), self.f.send), 0)
+        [receipt] = self.rows()
+        self.assertEqual((receipt["state"],receipt["seconds"],receipt["final"]), ("ended",None,0))
+        [run] = self.rows("agent_model_runs")
+        self.assertEqual((run["state"],run["cost"]), ("completed",None))
+
+    def test_private_poll_near_expiry_then_cold_terminal_settlement(self):
+        call = self.open()
+        self.outside(call.ticket, state="live", seconds=37)
+        self.now += 1799
+        self.assertEqual(live.reconcile(self.agent, self.f.send), 0)
+        self.assertEqual(self.rows()[0]["seconds"], 37)
+        with self.f.db() as db:
+            db.execute("UPDATE org_calls SET status='ended',live_seconds=38")
+        self.now += 60
+        self.assertEqual(live.reconcile(Agent(self.agent.path), self.f.send), 1)
+        self.assertEqual(self.rows()[0]["seconds"], 38)
+
+    def test_lost_private_observation_does_not_incur_another_admission(self):
+        call = self.open()
+        self.outside(call.ticket)
+        sent = []
+
+        def drop(packet):
+            sent.append(packet)
+            self.f.send(packet)
+            raise OSError("lost signed acknowledgment")
+
+        drop.studio_origin = self.cfg.origin
+        with self.assertRaises(OSError):
+            live.reconcile(self.agent, drop)
+        for _ in range(4):
+            self.assertEqual(live.reconcile(Agent(self.agent.path), drop), 0)
+        self.assertEqual(len(sent), 1)
+        self.now += 31
+        self.assertEqual(live.reconcile(self.agent, self.f.send), 1)
+        self.assertEqual(len(self.rows("agent_model_runs")), 1)
+
+    def test_private_poll_checks_current_signer_and_matching_application(self):
+        call = self.open()
+        self.outside(call.ticket)
+        sent = len(self.f.sent)
+        with self.agent.store(write=True) as db:
+            db.execute("UPDATE arrival_link SET member='new-member'")
+        self.assertEqual(live.reconcile(Agent(self.agent.path), self.f.send), 0)
+        self.assertEqual(len(self.f.sent), sent)
+
+    def test_unpriced_aggregate_survives_private_backup_without_grant_or_ticket(self):
+        call = self.open("Meet")
+        call.settle(dict(seconds=12), final=True)
+        archive = self.f.root / "portable"
+        self.agent.export(archive)
+        image = str(archive.read_bytes())
+        for name in (call.ticket, *accounts.KEYS, *accounts.NAMES):
+            self.assertNotIn(name, image)
+        restored = Agent.restore(self.f.fleet.slot("copy"), archive)
+        with restored.store() as db:
+            self.assertNotIn(ROUTE, [r["route"] for r in ai.discover(db, restored.actor)])
+            self.assertEqual(ai._window(db, "self", self.now)[0], 1)
+            self.assertIsNone(db.execute("SELECT 1 FROM sqlite_master WHERE name='agent_live_calls'").fetchone())

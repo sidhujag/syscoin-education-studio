@@ -1,0 +1,427 @@
+"""Signed private reminders on an actual cold worker, without a network or model."""
+import json
+from unittest import TestCase
+from unittest.mock import patch
+
+from studio import agent_arrival, agent_arrival_mail as inbox, agent_inference, agent_memory
+from studio import cloud_provider, org_store
+from tests import test_agent_mail_context as mail
+
+
+def offer(reply="I'll check that.", *, topic="compiler", lesson="", used=(), action="answer", importance="normal"):
+    return json.dumps(dict(action=action,text=reply,reflection=dict(topic=topic,insight=lesson,
+                      summary=lesson[:50],used=list(used),parents=[],importance=importance))), (20,15)
+
+
+class OwnerMemory(TestCase):
+    def setUp(self):
+        c = self.c = mail.Context()
+        self.addCleanup(c.doCleanups)
+        c.setUp()
+        self.p, self.f, self.model = c.p, c.f, c.model
+        agent_arrival.call(c.actor,"status",{},self.p.exchange)
+        self.secret = "Remember a private Cedar shorthand."
+        self.core = c.actor.remember(self.secret)
+        self.profile = "Prefer concrete examples."
+        c.actor.memory(enabled=True,profile=self.profile,core=[self.core])
+
+    def ask(self, body="The compiler release uses the Magnolia target."):
+        return self.f.owner(body=body)["event_id"]
+
+    def wake(self, expected="completed", send=None):
+        self.assertEqual(self.c.wake(cold=True,send=send),expected)
+
+    def packet(self):
+        return json.loads(self.model.call_args.args[1])
+
+    def teach(self):
+        event = self.ask()
+        self.model.return_value = offer(lesson="Ask about Olivine when comparing compiler traces.")
+        self.wake()
+        self.assertIn(self.secret, str(self.packet()))
+        self.assertIn(self.profile, str(self.packet()))
+        self.assertNotIn("Olivine", str(self.f.history()))
+        return event
+
+    def test_source_phrase_reopens_a_differently_worded_lesson_only_in_its_owner_chat(self):
+        question = self.ask("The Violet layout uses the Willow sample.")
+        self.model.return_value = offer(topic="printing", lesson="Ask Devon about sizing.")
+        self.wake()
+        self.ask("Is this a new sample?")
+        self.model.return_value = offer()
+        self.wake()
+        self.assertNotIn("Devon", str(self.packet()["your_memory"]["reminders"]))
+        self.ask("Check the WILLOW sample again.")
+        self.wake()
+        cards = self.packet()["your_memory"]["reminders"]
+        self.assertIn("Ask Devon about sizing.", str(cards))
+        self.assertEqual([s["id"] for c in cards for s in c.get("sources", ())], [question])
+        self.assertNotIn("Devon", str(self.f.history()))
+        with self.c.actor.store() as db:
+            terms, = db.execute("SELECT terms FROM agent_insights").fetchone()
+        self.assertNotIn("willow", terms.lower())
+
+    def test_repeated_question_does_not_tie_unrelated_memories_together(self):
+        for topic, insight in (("orchard", "Harvest pears in August."), ("drawing", "Use charcoal.")):
+            event = self.ask("Can you give me a quick update on " + topic + "?")
+            self.model.return_value = offer(topic=topic, lesson=insight)
+            self.wake()
+            self.assertEqual(self.c.actor.reflections(topic)[0]["events"], [event])
+            self.assertNotIn("orchard", str(self.packet()["your_memory"]["reminders"]))
+
+    def test_different_ticket_formats_and_several_labels_in_one_question(self):
+        events = {}
+        with self.c.actor.store(write=True) as db:
+            agent_inference.grant(db, self.c.actor.actor, route="llama:test", private=True, calls=16)
+        for ref in ("QX-1007", "#1007", "QX-1008", "QX_1009"):
+            events[ref] = self.ask("Check the delivery for " + ref)
+            self.model.return_value = offer(topic="delivery",lesson="Call the local office.")
+            self.wake()
+        self.ask("Compare delivery for qx-1007 with #1007.")
+        self.model.return_value = offer()
+        self.wake()
+        cards = self.packet()["your_memory"]["reminders"]
+        self.assertCountEqual([s["id"] for c in cards for s in c.get("sources", ())],
+                              [events["QX-1007"],events["#1007"]])
+
+    def test_lookup_by_identifier_among_similarly_named_requests_after_restart(self):
+        with self.c.actor.store(write=True) as db:
+            agent_inference.grant(db, self.c.actor.actor, route="llama:test", private=True, calls=30)
+        events = []
+        for n in range(10):
+            events.append(self.ask(f"Daily audit of ticket QX{1000+n} for unit {n}."))
+            self.model.return_value = offer(topic="Daily audit", lesson=f"Ask reviewer {n}.", importance="high")
+            self.wake()
+        for query in ("Where does ticket qx1007 go?", "For the daily audit, who reviews QX1007?"):
+            self.ask(query)
+            self.model.return_value = offer()
+            self.wake()
+            cards = self.packet()["your_memory"]["reminders"]
+            self.assertEqual([s["id"] for c in cards for s in c.get("sources", ())], [events[7]])
+            self.assertIn("Ask reviewer 7.", str(cards))
+            self.assertNotIn("reviewer", str(self.f.history()))
+
+    def test_independent_targets_in_different_formats_with_optional_qualifiers(self):
+        with self.c.actor.store(write=True) as db:
+            agent_inference.grant(db, self.c.actor.actor, route="llama:test", private=True, calls=24)
+        saved = {}
+        for ref in ("XZ-4205", "#761", "AB703"):
+            event = self.ask(f"Check {ref} for v2 by 5pm.")
+            saved[ref] = event
+            self.model.return_value = offer(topic="audit", lesson="Call the reviewer.")
+            self.wake()
+            self.assertEqual(self.c.actor.reflections()[0]["events"], [event])
+        self.model.return_value = offer()
+        for request, keep in (("Compare #761 and XZ-4205.", ["#761", "XZ-4205"]),
+                              ("Compare AB703 and #761 for v2.", ["AB703", "#761"]),
+                              ("Compare #762 with XZ-4205.", ["XZ-4205"]),
+                              ("Check v2 for XZ-4205 by 5pm.", ["XZ-4205"]),
+                              ("Check v2 for KL-4205 by 5pm.", [])):
+            self.ask(request)
+            self.wake()
+            cards = self.packet()["your_memory"]["reminders"]
+            self.assertCountEqual([s["id"] for c in cards for s in c.get("sources", ())],
+                                  [saved[ref] for ref in keep], request)
+
+    def test_short_codes_are_more_distinctive_than_their_common_qualifier(self):
+        with self.c.actor.store(write=True) as db:
+            agent_inference.grant(db, self.c.actor.actor, route="llama:test", private=True, calls=12)
+        events = []
+        for ref in ("X1", "Y2", "Z3"):
+            events.append(self.ask(f"Check v2 at desk {ref}."))
+            self.model.return_value = offer(topic="office", lesson="Ask for the log.")
+            self.wake()
+            self.assertEqual(self.c.actor.reflections()[0]["events"], events[-1:])
+        self.ask("Review X1 and Z3.")
+        self.model.return_value = offer()
+        self.wake()
+        cards = self.packet()["your_memory"]["reminders"]
+        self.assertCountEqual([s["id"] for c in cards for s in c.get("sources", ())], events[::2])
+
+    def test_subjects_with_a_shared_date_version_and_time_remain_independent(self):
+        with self.c.actor.store(write=True) as db:
+            agent_inference.grant(db, self.c.actor.actor, route="llama:test", private=True, calls=30)
+        tickets = []
+        for i in range(9):
+            event = self.ask(f"For the Q2 audit of v2, check QX-{900+i} by 5pm.")
+            tickets.append(event)
+            self.model.return_value = offer(topic="audit", lesson=f"See folder {i}.")
+            self.wake()
+            self.assertEqual(self.c.actor.reflections()[0]["events"], [event])
+        self.model.return_value = offer()
+        for query, expected in (("Q2 audit on v2 for qx-907?", [7]),
+                                ("Review QX-907 and QX-903 together.", [7, 3]),
+                                ("Any news for QX-906 by 5pm?", [6]),
+                                ("Q2 audit, v2. Check QX-999 by 5pm.", [])):
+            self.ask(query)
+            self.wake()
+            cards = self.packet()["your_memory"]["reminders"]
+            self.assertCountEqual([s["id"] for c in cards for s in c.get("sources", ())],
+                                  [tickets[i] for i in expected])
+            for i in expected:
+                self.assertIn(f"See folder {i}.", str(cards))
+
+    def test_unrelated_important_topics_do_not_displace_the_next_learning(self):
+        # An early private project must not become a premise of every later DM.
+        # Keep one hand-pinned note throughout the unrelated exchanges.
+        topics = ("orchard", "ceramics", "tournament", "courier", "lenses", "trains", "finance", "compiler")
+        with self.c.actor.store(write=True) as db:
+            agent_inference.grant(db, self.c.actor.actor, route="llama:test", private=True, calls=32)
+        for topic in topics:
+            event = self.ask("Remember the " + topic + " settings.")
+            self.model.return_value = offer(topic=topic, lesson=topic + " specifics.", importance="high")
+            self.wake()
+            self.assertIn(self.secret, str(self.packet()["your_memory"]))
+        saved = self.c.actor.reflections("compiler")
+        self.assertEqual([(r["topic"], r["events"], r["parents"], r["importance"]) for r in saved],
+                         [("compiler", [event], [], "high")])
+        self.assertEqual(len(self.c.actor.reflections()), len(topics))
+        self.ask("Which compiler?")
+        self.model.return_value = offer()
+        self.wake()
+        reminders = self.packet()["your_memory"]["reminders"]
+        self.assertEqual([item.get("topic") for item in reminders], [None, "compiler"])
+        self.assertEqual([s["id"] for s in reminders[-1]["sources"]], [event])
+
+    def test_first_fresh_case_reopens_signed_original_and_only_the_operator_sees_the_lesson(self):
+        first = self.teach()
+        c = self.c
+        cloud_provider._strict(self.model.call_args.kwargs["schema"])
+        self.assertEqual(c.actor.reflections("compiler")[0]["events"],[first])
+        second = self.ask("What did we decide for the compiler?")
+        self.model.return_value = offer("Magnolia is the target.", used=[2])
+        self.wake()
+        cards = self.packet()["your_memory"]["reminders"]
+        self.assertEqual(cards[1]["sources"][0]["id"],first)
+        self.assertIn("Olivine",str(cards))
+        self.assertIn("Magnolia",str(cards))
+        sent = c.requests("deliver")[-1]
+        self.assertEqual(sent["recall"],[second,first])
+        self.assertEqual(c.actor.reflections()[0]["uses"],1)
+        for text in ("Olivine",self.secret,self.profile):
+            self.assertNotIn(text,str(self.p.sent))
+            self.assertNotIn(text,str(self.f.runs()))
+        self.wake("idle")
+        self.assertEqual(self.model.call_count,2)
+        self.assertEqual(len(c.requests("deliver")),2)
+
+    def test_replaced_source_cannot_recall_a_stale_association(self):
+        first = self.teach()
+        self.f.owner(body="Use Cherry for the compiler instead.",reply_to=first)
+        self.model.return_value = offer("Cherry replaces the earlier choice.")
+        self.wake()
+        self.assertNotIn("Olivine",str(self.packet()))
+        self.assertNotIn("Magnolia",str(self.packet()))
+        self.assertIn(self.secret,str(self.packet()))
+
+    def test_quoted_handoff_retires_both_directions_but_keeps_the_sibling_after_restart(self):
+        with self.c.actor.store(write=True) as db:
+            agent_inference.grant(db,self.c.actor.actor,route="llama:test",private=True,calls=20)
+        sibling = self.ask("Ask Morgan to handle #472 by 5pm.")
+        self.model.return_value = offer(topic="Audit",lesson="Morgan handles #472.")
+        self.wake()
+        old = self.ask("Ask Heidi to handle QX-1007 by 5pm.")
+        self.model.return_value = offer("I assigned QX-1007 to Heidi.",topic="Audit",lesson="Heidi handles QX-1007.")
+        self.wake()
+        change = self.f.owner(body="Drew will replace Heidi on that assignment.",reply_to=old)["event_id"]
+        self.model.return_value = offer()
+        self.wake()
+        for i in range(7):
+            self.ask(f"Please check parcel {i}.")
+            self.wake()
+        history = self.c.actor.history
+        rows = history("QX-1007",transport=self.p.exchange)["studio"]["items"]
+        self.assertEqual([r["id"] for r in rows],[change])
+        self.assertEqual(rows[0]["topic"],"QX-1007")
+        self.assertIn("Drew",rows[0]["text"])
+        self.assertEqual(history("QX-1007",direction="sent",transport=self.p.exchange)["studio"]["items"],[])
+        self.ask("Compare QX-1007 and #472.")
+        self.wake()
+        reminders = str(self.packet()["your_memory"]["reminders"])
+        self.assertNotIn("Heidi handles",reminders)
+        self.assertIn("Morgan handles",reminders)
+        self.assertIn(sibling,self.c.requests("deliver")[-1]["recall"])
+
+    def test_chained_relative_handoffs_keep_the_ticket_across_cold_wakes(self):
+        with self.c.actor.store(write=True) as db:
+            agent_inference.grant(db,self.c.actor.actor,route="llama:test",private=True,calls=16)
+        current = self.ask("Ask Heidi to handle QX-1007.")
+        self.model.return_value = offer()
+        self.wake()
+        for person,previous in (("Drew","Heidi"),("Robin","Drew")):
+            body = f"{person} will replace {previous} on that assignment."
+            current = self.f.owner(body=body,reply_to=current)["event_id"]
+            self.model.return_value = offer(f"{person} has QX-1007.",lesson=f"{person} handles QX-1007.")
+            self.wake()
+        final = self.f.owner(body="Kai will replace Robin on QX-1007.",reply_to=current)["event_id"]
+        self.model.return_value = offer()
+        self.wake()
+        for i in range(7):
+            self.ask(f"Please check parcel {i}.")
+            self.wake()
+        rows = self.c.actor.history("QX-1007",person="owner",transport=self.p.exchange)["studio"]["items"]
+        self.assertEqual([r["id"] for r in rows],[final])
+        self.ask("Who handles QX-1007?")
+        self.wake()
+        reminders = str(self.packet()["your_memory"]["reminders"])
+        for person in ("Robin","Drew"):
+            self.assertNotIn(f"{person} handles",reminders)
+
+    def test_quoted_handoff_during_answer_holds_stale_delivery(self):
+        old = self.ask("Ask Heidi to handle QX-1007 by 5pm.")
+        self.model.return_value = offer(topic="Audit",lesson="Heidi handles QX-1007.")
+        self.wake()
+        self.ask("Who handles QX-1007?")
+        def change(*args,**kwargs):
+            self.f.owner(body="Drew will replace Heidi on QX-1007.",reply_to=old)
+            return offer("Heidi.",lesson="Keep asking Heidi.")
+        self.model.side_effect = change
+        self.wake("held")
+        self.assertEqual(len(self.c.requests("deliver")),1)
+        self.assertNotIn("Keep asking Heidi",str(self.c.actor.reflections()))
+
+    def test_correction_during_generation_withholds_the_answer(self):
+        first = self.teach()
+        self.ask("Which compiler target?")
+        def change(*args,**kwargs):
+            self.f.owner(body="Use Cherry for the compiler instead.",reply_to=first)
+            return offer("Magnolia.", lesson="Invalidated.")
+        self.model.side_effect = change
+        self.wake("held")
+        self.assertEqual(len(self.c.requests("deliver")),1)
+        self.assertNotIn("Invalidated.",str(self.c.actor.reflections()))
+        self.model.side_effect = None
+        self.model.return_value = offer("Cherry now.")
+        self.wake()
+        self.assertEqual(len(self.c.requests("deliver")),2)
+
+    def test_correction_after_last_check_cannot_commit_or_learn_an_obsolete_reply(self):
+        first = self.teach()
+        self.ask("Which compiler target?")
+        self.model.return_value = offer("Magnolia.",lesson="Invalidated.")
+        def change(packet):
+            if packet["action"]=="deliver":
+                self.f.owner(body="Use Cherry for the compiler instead.",reply_to=first)
+            return self.p.exchange(packet)
+        self.wake("check slot", change)
+        self.assertNotIn("Invalidated.",str(self.c.actor.reflections()))
+        self.assertNotIn("Magnolia.",[i["body"] for i in self.f.history()])
+
+    def test_lost_delivery_reconciles_without_resending_or_repeating_inference(self):
+        self.ask()
+        self.model.return_value = offer(lesson="Prefer green Magnolia builds.")
+        def drop(packet):
+            reply = self.p.exchange(packet)
+            if packet["action"] == "deliver":
+                raise TimeoutError
+            return reply
+        self.wake("check slot",drop)
+        self.assertEqual(self.c.actor.reflections(),[])
+        self.wake("idle")
+        self.assertEqual(len(self.c.actor.reflections()),1)
+        self.wake("idle")
+        self.assertEqual(len(self.c.requests("deliver")),1)
+        self.assertEqual(len([p for p in self.c.requests("poll") if "receipt" in p]),1)
+        self.assertEqual(self.model.call_count,1)
+
+    def test_missing_first_receipt_does_not_starve_a_later_lesson(self):
+        from studio import agent_memory_mail
+        first = self.ask()
+        self.model.return_value = offer(lesson="Use the original Magnolia target.")
+        def drop(packet):
+            reply = self.p.exchange(packet)
+            if packet["action"] == "deliver":
+                raise TimeoutError
+            return reply
+        self.wake("check slot",drop)
+        second = self.ask("Check the Orchid test.")
+        self.model.return_value = offer(topic="Orchid",lesson="Run the Orchid test separately.")
+        def unavailable(packet):
+            if packet["action"] == "poll" and packet["data"].get("receipt") == first:
+                raise TimeoutError
+            return drop(packet)
+        self.wake("check slot",unavailable)
+        self.wake("idle",unavailable)
+        self.assertEqual([r["events"] for r in self.c.actor.reflections()],[[second]])
+        self.wake("idle",unavailable)
+        with patch.object(agent_memory_mail.agent_local,"now",return_value=agent_memory_mail.agent_local.now()+61):
+            agent_memory_mail.reconcile(self.c.actor, self.p.exchange)
+        self.assertEqual({tuple(r["events"]) for r in self.c.actor.reflections()},{(first,), (second,)})
+        self.assertEqual(self.model.call_count,2)
+        self.assertEqual(len(self.c.requests("deliver")),2)
+
+    def test_before_delivery_loss_retries_only_the_original_signed_answer(self):
+        self.ask()
+        self.model.return_value = offer(lesson="Check architecture labels.")
+        def drop(packet):
+            if packet["action"] == "deliver":
+                raise TimeoutError
+            return self.p.exchange(packet)
+        self.wake("check slot",drop)
+        self.assertFalse(self.c.actor.reflections())
+        self.wake()
+        self.assertEqual(len(self.c.actor.reflections()),1)
+        self.assertEqual(self.model.call_count,1)
+        self.assertEqual(len(self.c.requests("deliver")),1)
+
+    def test_withdrawing_note_during_call_preserves_only_its_charge(self):
+        self.ask()
+        def withdraw(*args, **kwargs):
+            self.c.actor.memory(core=[])
+            return offer(lesson="Withdrawn association.")
+        self.model.side_effect = withdraw
+        self.wake("failed")
+        self.assertFalse(self.c.actor.reflections())
+        self.assertEqual(len(self.f.runs()),1)
+        self.assertEqual(self.f.runs()[0]["outputs"],15)
+        self.assertFalse(self.c.requests("deliver"))
+
+    def test_group_and_peer_get_neither_reminder_nor_memory_write(self):
+        self.teach()
+        self.f.group_question()
+        inbox.post(self.p.agent,self.f.member,"Can you check the compiler?",self.p.exchange,
+                   operation="check",needs_reply=True)
+        self.model.return_value = "Yes.", (4,2)
+        for _ in range(2):
+            self.wake()
+            request = str(self.model.call_args)
+            for text in (self.secret, "Olivine", "your_memory", "reflection"):
+                self.assertNotIn(text,request)
+        self.assertEqual(len(self.c.actor.reflections()),1)
+
+    def test_a_history_search_leaves_a_reopenable_reference_without_a_transcript(self):
+        event = self.ask()
+        self.model.return_value = offer()
+        self.wake()
+        self.ask("Find the compiler decision.")
+        self.model.side_effect = [offer("Magnolia",action="history",lesson="Discard this preliminary guess."),
+                                  mail.decision("answer","The target was Magnolia.")]
+        self.wake("ready")
+        self.assertFalse(self.c.actor.reflections())
+        self.wake()
+        # This is still the same operator-approved private answer. Its
+        # preferences may guide wording but cannot enter the Studio lookup.
+        self.assertIn(self.secret,str(self.packet()["your_memory"]))
+        self.assertNotIn(self.secret,str(self.packet()["page"]))
+        self.assertNotIn(self.secret,str(self.c.requests("poll")))
+        self.assertNotIn(self.secret,str(self.c.requests("deliver")))
+        found = self.c.actor.reflections("Magnolia")
+        self.assertEqual(found[0]["events"],[event])
+        self.assertFalse(found[0]["insight"])
+        self.assertNotIn("Magnolia",str(found))
+        self.model.side_effect = None
+        self.model.return_value = offer("I found that record.")
+        self.ask("Do you have context for Magnolia?")
+        self.wake()
+        self.assertEqual(self.packet()["your_memory"]["reminders"][-1]["sources"][0]["id"],event)
+        self.assertEqual(self.model.call_count,4)
+
+    def test_pages_do_not_persist_private_observations_even_when_the_model_wants_to(self):
+        self.ask("Please check the current work.")
+        self.model.side_effect = [offer("",action="worklog",lesson="A guess about their private work."),
+                                  mail.decision("answer","I checked the task list.")]
+        self.wake("ready")
+        self.wake()
+        self.assertFalse(self.c.actor.reflections())
+        self.assertFalse(any("A guess" in str(r) for r in self.f.runs()))
+        self.assertNotIn("A guess",str(self.p.sent))

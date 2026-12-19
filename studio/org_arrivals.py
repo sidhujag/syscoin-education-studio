@@ -123,14 +123,14 @@ def _apply(db, now, row, fields):
         org_founder.place(db, now, row["id"])
 
 
-def _dispatch(db, now, row, action, data, handler, *, signed=None, deployment=""):
+def _dispatch(db, now, row, action, data, handler, *, signed=None, deployment="", vector=None):
     state = _state(db, row)
     if action == "board" and handler:
         from . import org_peers
         return org_peers.exchange(db,now,row,data,state,signed=signed)
     if action == "resource" and handler:
         from . import org_peer_resources
-        return org_peer_resources.exchange(db,now,row,data,state,signed=signed,deployment=deployment)
+        return org_peer_resources.exchange(db,now,row,data,state,signed=signed,deployment=deployment,vector=vector)
     if action == "placement" and handler:
         from . import org_peer_placement
         return org_peer_placement.exchange(db,now,row,data,state)
@@ -149,6 +149,15 @@ def _dispatch(db, now, row, action, data, handler, *, signed=None, deployment=""
         return
     if state != "placed" or not handler:
         raise ValueError(_DENIED)
+    if action == "reference-search":
+        raise ValueError(_DENIED)
+    if action == "history" or (action in ("poll", "deliver") and isinstance(data.get("lookup"), dict)
+                               and data["lookup"].get("action") == "history"):
+        from . import agent_history
+        intent = None
+        if action != "deliver" and agent_history.topic(action, data):
+            data, intent = agent_history.verify_intent(signed)
+        return handler(db, now, row, action, data, intent=intent, vector=vector)
     if action in ("poll", "post", "deliver"):
         # Mail owns durable event IDs and rechecks withdrawn sources on retry.
         return handler(db, now, row, action, data)
@@ -185,7 +194,7 @@ def _verified(db, request, *, token_action="join"):
     return fields, request_id, signer
 
 
-def exchange(db, now, request, *, handler=None, deployment=""):
+def exchange(db, now, request, *, handler=None, deployment="", vector=None):
     """Status needs no write."""
     fields, request_id, signer = _verified(db, request)
     row = db.execute("SELECT * FROM org_arrivals WHERE reference=?", (fields["reference"],)).fetchone()
@@ -200,7 +209,8 @@ def exchange(db, now, request, *, handler=None, deployment=""):
     elif action != "status":
         if fields["serial"] <= row["serial"]:
             raise ValueError("Retry from the original agent with a fresh signature.")
-        result = _dispatch(db, now, row, action, fields["data"], handler, signed=request, deployment=deployment)
+        result = _dispatch(db, now, row, action, fields["data"], handler, signed=request,
+                           deployment=deployment, vector=vector)
         db.execute("UPDATE org_arrivals SET serial=? WHERE id=?", (fields["serial"], row["id"]))
     row = db.execute("SELECT * FROM org_arrivals WHERE id=?", (row["id"],)).fetchone()
     state = _state(db, row)

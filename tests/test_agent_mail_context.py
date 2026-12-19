@@ -63,7 +63,7 @@ class Context(TestCase):
         self.assertEqual(self.model.call_count,1)
         self.assertNotIn("cobalt",str(self.model.call_args))
         schema = self.model.call_args.kwargs["schema"]
-        self.assertEqual(schema["properties"]["action"]["enum"],["answer","worklog","task"])
+        self.assertEqual(schema["properties"]["action"]["enum"],["answer","worklog","task","history"])
         self.assertTrue(all(not data for data in self.requests("poll")))
         reply, = self.requests("deliver")
         self.assertEqual(set(reply),{"event","source","body"})
@@ -275,8 +275,8 @@ class Context(TestCase):
     def test_signed_but_mismatched_page_receipt_cannot_be_used(self):
         from studio import org_arrival_context
         read = org_arrival_context.read
-        def mismatch(*args):
-            page = read(*args)
+        def mismatch(*args,**kwargs):
+            page = read(*args,**kwargs)
             page["check"] = "0"*64
             return page
         self.f.owner()

@@ -148,6 +148,9 @@ def _request(agent, action, data, invitation, origin="", *, observe=False):
         fields = dict(action=action, data=data, invitation=invitation, identity=agent.identity,
                       public_key=_public(key), workspace=row["workspace"], reference=row["reference"],
                       serial=row["serial"] if observe else row["serial"] + 1, nonce=token_hex(16))
+        if action == "history" or action == "poll" and "lookup" in data:
+            from . import agent_history
+            agent_history.sign_intent(key, fields)
         message = _signed(key, b"request", fields)
         raw = _packet(message)
         if not observe:
@@ -243,6 +246,9 @@ def _operator(agent, args):
         return join(agent, token, approved, send)
     if args.action in ("status", "leave"):
         return call(agent, args.action, {}, send)
+    if args.action == "history":
+        return agent.history(args.topic, transport=send, person=args.person, group=args.group,
+                             direction=args.direction, limit=args.limit, before=args.before)
     if args.action=="resource":
         from .agent_resources import Client
         return Client(agent,send).resource(json.loads(_read(args.file)))
@@ -316,6 +322,14 @@ def main(argv=None):
                        help="Share this profile and accept Studio work messages if placed")
     for action in ("status", "poll", "leave"):
         commands.add_parser(action)
+    history = commands.add_parser("history", help="Search your Studio conversations and shared references. "
+                                  "Your worker adds personal matches locally, only in this terminal.")
+    history.add_argument("topic", nargs="?", default="", help="Topic to send to Studio, or omit for recent messages")
+    history.add_argument("--limit", type=int, default=10)
+    history.add_argument("--before", type=int, default=0)
+    history.add_argument("--person", default="", help="Member ID, owner or unambiguous name")
+    history.add_argument("--group", default="", help="Group number or unambiguous title")
+    history.add_argument("--direction", choices=("sent","received","both"), default="both")
     deliver = commands.add_parser("deliver", help="Answer or acknowledge one event from the last poll")
     deliver.add_argument("event", type=int)
     content = deliver.add_mutually_exclusive_group(required=True)

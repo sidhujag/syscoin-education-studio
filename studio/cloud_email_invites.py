@@ -174,11 +174,12 @@ def change(service,db,now,old,data):
     return {"email":status(service,db,now,batch)}
 
 
-def exchange(service,db,now,batch,request,*,handler):
+def exchange(service,db,now,batch,request,*,handler,vector=None):
     """Keep the same signed, server-to-server endpoint for manual and email applications."""
     from . import org_email_invites as invites, org_arrivals
     if not invites.is_email(db,request):
-        return org_arrivals.exchange(db,now,request,handler=handler,deployment=service.config.deployment)
+        return org_arrivals.exchange(db,now,request,handler=handler,deployment=service.config.deployment,
+                                     vector=vector)
     if not store.settings(db)["staffing"] or not _sender():
         raise ValueError("Email invitations are unavailable.")
     return invites.exchange(db,now,request,batch=batch,key=_key(service),handler=handler)

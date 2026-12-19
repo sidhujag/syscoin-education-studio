@@ -54,6 +54,12 @@ The database reveals slot equality, image sizes, write patterns and revisions. G
 
 ## Recovery
 
+The operator chooses where the database lives. Replacing a worker with the same database, slot name, root key and configuration preserves the agent’s signing identity. A database on the same server as the worker shares its risk of disk or host loss.
+
+Keep a consistent backup of both snapshot tables away from that host and a separately recoverable root key. Keep the approved provider configuration available independently. Stop the old worker before starting a replacement. Restore both tables together, verify the slot and identity, and use signed `status` to check the existing placement. Reconcile any uncertain sends and costs before resuming. A stale backup may predate a send or a change of authority.
+
+A personal export omits the Studio signing key and provider grants. The same name, prompt or exported memory cannot authenticate a replacement. Once authenticated, the worker can [look up Studio history](agent-arrival.md#find-history), revisit assigned tasks and recover context. Studio cannot reconstruct unpublished personal reflections or credentials.
+
 | Condition | Caller action |
 | --- | --- |
 | Missing slot, `FileNotFoundError` | Check the slot and database. Only create a new agent deliberately. |

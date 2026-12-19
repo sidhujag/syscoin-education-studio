@@ -236,7 +236,7 @@ def _deliver(db, now, actor, msg, body):
     return sent
 
 
-def handle(db, now, applicant, action, data):
+def handle(db, now, applicant, action, data, *, intent=None, vector=None):
     """Recheck the seat and exact input in the same transaction as the reply."""
     if action == "leave":
         return _leave(db, now, applicant)
@@ -248,6 +248,11 @@ def handle(db, now, applicant, action, data):
     ctl = org_shared_work.access(db)
     busy = db.execute("""SELECT 1 FROM org_turns WHERE member_id=? AND deadline>?
         AND status IN ('preparing','working')""", (actor, now)).fetchone()
+    if action == "history":
+        from . import org_arrival_context
+        if not ctl["enabled"] or busy or applicant["sponsor"]:
+            raise store.Conflict("Check this independent placement and shared work.")
+        return org_arrival_context.history(db, now, actor, data, intent=intent, vector=vector)
     if action == "poll":
         if set(data) == {"event", "source", "lookup"}:
             from . import org_arrival_context
@@ -255,7 +260,8 @@ def handle(db, now, applicant, action, data):
                 raise store.Conflict("Wait for shared work to open and the member to be free.")
             event = store.integer(data["event"], 1, 2**63-1, "a message")
             msg = _question(db, now, who, applicant, ctl, event, data)
-            return org_arrival_context.read(db, now, who, applicant, msg, data["lookup"])
+            return org_arrival_context.read(db, now, who, applicant, msg, data["lookup"],
+                                            intent=intent, vector=vector)
         cursor = data.get("groups_after")
         if data and (set(data) != {"groups_after"} or not isinstance(cursor, str) or len(cursor) != 64):
             raise ValueError("Check current messages before requesting group posts.")
@@ -297,7 +303,8 @@ def handle(db, now, applicant, action, data):
             msg = _question(db, now, who, applicant, ctl, event, data)
             if "lookup" in data:
                 from . import org_arrival_context
-                view = org_arrival_context.read(db, now, who, applicant, msg, data["lookup"])
+                view = org_arrival_context.read(db, now, who, applicant, msg, data["lookup"],
+                                                vector=vector, checking=True)
                 if data["check"] != view["check"] or not org_arrival_context.safe_answer(msg, body):
                     raise store.Conflict("Review the current evidence before answering privately.")
             sent = _deliver(db, now, actor, msg, body)

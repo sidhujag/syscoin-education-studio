@@ -37,6 +37,9 @@ def _parser():
     remember = commands.add_parser("remember", help="Add a private memory")
     remember.add_argument("text")
     commands.add_parser("recall", help="Search local notes without sending them").add_argument("query")
+    history = commands.add_parser("history", help="Search your private notes, reflections and finished work offline")
+    history.add_argument("query", nargs="?", default="")
+    history.add_argument("--limit", type=int, default=10)
     goal = commands.add_parser("goal", help="Add an objective with optional local tool")
     goal.add_argument("objective")
     source = goal.add_mutually_exclusive_group()
@@ -146,6 +149,8 @@ def _dispatch(factory, a):
         return {"memory": agent.remember(a.text)}
     if command == "recall":
         return {"memories": agent.recall(a.query)}
+    if command == "history":
+        return agent.history(a.query, limit=a.limit)
     if command == "goal":
         return {"goal": agent.goal(a.objective, text=_read(a.input) if a.input else a.text,
                                    tool=a.tool, args=a.args, memories=a.memory, context=a.context,

@@ -56,7 +56,25 @@ def _fit(page):
     return page
 
 
-def read(db, now, who, applicant, msg, lookup):
+def history(db, now, actor, lookup, *, exclude=0, intent=None, vector=None, checking=False):
+    """Read a signed participant's actual conversations, never a global oversight search."""
+    from . import agent_history, org_agent_history, org_agent_library
+    args = agent_history.filters(lookup)
+    page = org_agent_history.page(db, now, actor, exclude=exclude, **args)
+    if args["query"] and not agent_history.focused(args):
+        if not checking and not intent:
+            raise store.Conflict("Sign the shared reference request.")
+        library = org_agent_library.page(db, now, actor, args["query"], limit=min(6, args["limit"]),
+                                         vector=vector)
+        page.update(library=library, binding=org_agent_library.binding(db, now, actor))
+        if not checking:
+            org_agent_library.record(db, now, actor, intent, library, purpose=agent_history.PURPOSE)
+    if exclude:
+        page["question_at"] = db.execute("SELECT created_at FROM org_events WHERE id=?", (exclude,)).fetchone()[0]
+    return _fit(page)
+
+
+def read(db, now, who, applicant, msg, lookup, *, intent=None, vector=None, checking=False):
     """The signed seat and owner message supply all authority, never the selector."""
     actor = who["id"]
     context = dict(you={"id":actor}, messages=[msg])
@@ -72,6 +90,8 @@ def read(db, now, who, applicant, msg, lookup):
     elif action == "conversations" and (set(lookup) == {"action","query"}
             or set(lookup) == {"action","thread"} and lookup["thread"]):
         page = dialogue.read(db, actor, now, lookup)
+    elif action == "history":
+        page = history(db, now, actor, lookup, exclude=msg["id"], intent=intent, vector=vector, checking=checking)
     else:
         raise ValueError("Choose one task or conversation lookup.")
     page = _fit(page)
@@ -81,7 +101,7 @@ def read(db, now, who, applicant, msg, lookup):
 def isolate(db, who, msg, lookup, page, sent):
     """Apply the same private-history exclusions and evidence holds as hosted reads."""
     context = dict(you={"id":who["id"]}, messages=[msg])
-    conversations = page if lookup["action"] == "conversations" else page.get("links", {"items":[]})
+    conversations = page if lookup["action"] in ("conversations","history") else page.get("links", {"items":[]})
     dialogue.View(who, context, "owner", lookup, conversations).isolate(db, sent, context)
     if lookup["action"] != "worklog" or not org_project_sources._installed(db):
         return

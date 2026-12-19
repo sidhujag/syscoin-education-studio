@@ -1,4 +1,4 @@
-import {avatarHue,avatarInitials,node} from "./ui.js";
+import {avatarHue,avatarInitials,node,showProgress} from "./ui.js";
 import {rememberPosition} from "./chat.js";
 
 const paths={
@@ -536,7 +536,8 @@ export function participantHome({root,api,session}){
       const visit=epoch,ticket=++serial,version=readNumber;
       const root=entry.root||thread;
       const pending=loading={cursor,stamp,revision:channel(id).revision};
-      note.textContent=entry.room?"":"Loading messages…";
+      if(entry.room)note.replaceChildren();
+      else showProgress(note,"Loading messages…","Still loading messages…");
       const current=()=>isCurrent(visit)&&serial===ticket&&el.isConnected&&channel(id);
       try{
         const page=await api("channel-read",null,"&member=group:"+id+(cursor?"&before="+cursor:"")+(root?"&root="+root:""));
@@ -734,7 +735,7 @@ export function participantHome({root,api,session}){
     const serial=++readNumber,visit=epoch;
     if(!space.isConnected){
       root.append(notice,space);
-      notice.textContent="Loading workspace…";space.hidden=true;
+      showProgress(notice,"Loading workspace…","Still loading workspace…");space.hidden=true;
       compact.addEventListener("change",layout);
       document.addEventListener("visibilitychange",checkPreview);
       for(const el of document.querySelectorAll("body > header,#alert"))mast.observe(el);

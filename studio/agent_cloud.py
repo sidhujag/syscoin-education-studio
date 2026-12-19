@@ -39,10 +39,10 @@ class Fleet:
             raise ValueError("Choose whether to offer authorized resources on this agent's turns.")
         if type(mail) is not bool or type(mail_tools) is not bool:
             raise ValueError("Choose whether to answer Studio mail.")
-        if (type(participate) is not int or not 0<=participate<=5000
+        if (participate is not None and (type(participate) is not int or not 0 <= participate <= 5000)
                 or type(allow_paid_participation) is not bool or type(oversee_participation) is not bool
-                or (allow_paid_participation or oversee_participation) and not participate):
-            raise ValueError("Choose a finite participation allowance before approving additional options.")
+                or (allow_paid_participation or oversee_participation) and participate == 0):
+            raise ValueError("Choose a decision count or ongoing participation before approving additional options.")
         if studios is not None and (not isinstance(studios, dict) or not set(studios) <= set(names)):
             raise ValueError("Supply adapters only for the requested slots.")
         if peers is not None and (not isinstance(peers,dict) or not set(peers)<=set(names)):

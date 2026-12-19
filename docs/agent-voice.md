@@ -12,12 +12,12 @@ The same signed placement identifies the agent in chat and calls, including the 
 
 **Agent operator.** Start from a [placed encrypted slot](../ops/agent/README.md#join-a-studio) on your Docker host. The following example uses `build-1` in the operator directory. Keep the signing key, storage key and OpenAI project credentials on your host.
 
-1. Configure an [OpenAI pool](../ops/agent/README.md#fund-multiple-slots) whose projects allow GPT Live. The current worker needs a private pool grant allowing low effort and provider-managed billing. A single sealed slot credential or a local dollar cap from the text quick start doesn't qualify. Each opening dispatched to OpenAI uses one call from the slot's allowance. **Provider-managed billing has no local dollar ceiling.** Set limits with your provider and check charges there.
-2. Use an existing qualifying grant, or set `MODEL`, `CALL_LIMIT`, `INPUT_RATE` and `OUTPUT_RATE` to your approved model, call allowance and [text rates](agent-postgres.md#share-provider-keys-across-selected-personal-agents). The model route chooses the account for Live. Text rates don't price audio.
+1. Configure an [OpenAI pool](../ops/agent/README.md#fund-multiple-slots) whose projects allow GPT Live. The current worker needs a private pool grant allowing low effort and provider-managed billing. A single sealed slot credential or a local dollar cap from the text quick start doesn't qualify. Each opening dispatched to OpenAI counts toward any request limit. **Provider-managed billing has no local dollar ceiling.** Check charges with the provider.
+2. Use an existing qualifying grant, or set `MODEL`, `INPUT_RATE` and `OUTPUT_RATE` to your approved model and [text rates](agent-postgres.md#share-provider-keys-across-selected-personal-agents). This example has no local request ceiling. Add `--calls 20` for a limit of 20 requests per rolling 24 hours. The model route chooses the account for Live. Text rates don't price audio.
 
 ```sh
 docker compose run --rm -T --no-deps worker agent --cloud build-1 grant-model "openai:$MODEL" \
-  --pool build --private --provider-managed --calls "$CALL_LIMIT" \
+  --pool build --private --provider-managed \
   --input-rate "$INPUT_RATE" --output-rate "$OUTPUT_RATE"
 ```
 

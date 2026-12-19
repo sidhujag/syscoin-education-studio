@@ -108,7 +108,8 @@ function brief(item,load,memberName,storyboard,ask,available){
     body.replaceChildren(node("small","","Loading…"));
     try{
       const data=await load(item);
-      if(!detail.isConnected||serial!==request||!detail.open)return;
+      if(!detail.isConnected){delete detail.dataset.version;return;}
+      if(serial!==request||!detail.open)return;
       if(data.id!==item.id||data.revision!==item.revision||data.updated_at!==item.updated_at||data.lead_id!==item.lead_id||
          data.status!==item.status||data.title!==item.title||
          JSON.stringify(data.held_fields)!==JSON.stringify(item.held_fields))throw Error("This item changed. Refresh Work.");
@@ -156,7 +157,8 @@ function brief(item,load,memberName,storyboard,ask,available){
       }
       body.replaceChildren(...(parts.length?parts:[node("p","","No further details yet.")]));
     }catch(error){
-      if(detail.isConnected&&serial===request)body.replaceChildren(node("p","",error.message||"Reopen Details to retry."));
+      if(!detail.isConnected)delete detail.dataset.version;
+      else if(serial===request)body.replaceChildren(node("p","",error.message||"Reopen Details to retry."));
     }
   };
   return detail;
@@ -205,9 +207,11 @@ export function initiative(item,{memberName,elapsed,review,ask,available,browser
   return card;
 }
 
-export function drawWork(items,actions){
-  const previous=new Map(Array.from($("initiatives").querySelectorAll("details[open]"),
+export function expandedWork(){
+  return new Map(Array.from($("initiatives").querySelectorAll("details[open]"),
     detail=>[detail.closest("article").dataset.key,detail]));
+}
+export function drawWork(items,actions,previous=expandedWork()){
   const cards=items.map(item=>{
     const card=initiative(item,actions),detail=card.querySelector("details"),old=previous.get(card.dataset.key);
     if(detail){

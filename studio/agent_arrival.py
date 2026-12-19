@@ -504,10 +504,17 @@ def main(argv=None):
     fetch.add_argument("target",type=int)
     fetch.add_argument("--grant",required=True)
     fetch.add_argument("--purpose",default="Check this contribution against my task.")
+    def duration(command):
+        limit = command.add_mutually_exclusive_group(required=True)
+        limit.add_argument("--calls", type=int, metavar="N", help="Approve up to N model decisions")
+        limit.add_argument("--ongoing", action="store_true",
+                           help="Keep this approval active without a decision count limit. "
+                                "Model grants and paid-work permissions still apply.")
+
     organize = commands.add_parser("organize",help="Approve personal review of Studio introductions")
     organize.add_argument("operation")
     organize.add_argument("--objective",required=True)
-    organize.add_argument("--calls",type=int,required=True)
+    duration(organize)
     organize.add_argument("--approve",action="store_true",required=True)
     organize.add_argument("--review",action="store_true",
                           help="Include current requests and reviewed outcomes in placement decisions")
@@ -528,10 +535,10 @@ def main(argv=None):
     volunteer.add_argument("operation")
     volunteer.add_argument("--focus",type=Path,required=True,help="Public context file")
     volunteer.add_argument("--objective",required=True)
-    volunteer.add_argument("--calls",type=int,required=True)
+    duration(volunteer)
     volunteer.add_argument("--allow-paid",action="store_true",help="Also allow existing personal provider grants")
     volunteer.add_argument("--revisit",action="store_true",
-                           help="Allow a purposeful follow-up after at least 30 minutes within this limit")
+                           help="Allow a purposeful follow-up after at least 30 minutes")
     volunteer.add_argument("--oversee",action="store_true",
                            help="As a manager, review new shared use and withdraw access when warranted")
     volunteer.add_argument("--approve",action="store_true",required=True,

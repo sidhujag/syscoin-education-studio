@@ -14,7 +14,7 @@ from .agent import Agent
 def _members(fleet, args, slots, host):
     """Derive the audience from this operator's current configuration, never an incoming frame."""
     eligible = {name: None for name in slots if name not in args.pending and
-                (args.mail or args.mail_tools or args.participate or getattr(args, "live_route", None) or
+                (args.mail or args.mail_tools or args.participate != 0 or getattr(args, "live_route", None) or
                  host and name == host.parent)}
     if host:
         from . import agent_hiring as team
@@ -82,7 +82,7 @@ def _answer(fleet, name, row, area, args, host, *, links=None):
             return outcome
         cfg = host if row is not None else args
         return agent_initiative.idle(agent, transport=transport,
-                                     participate=cfg.participate or 0,
+                                     participate=cfg.participate,
                                      allow_paid_participation=cfg.allow_paid_participation,
                                      oversee_participation=cfg.oversee_participation,
                                      resources=host.resources if row is not None else args.resources == "all")

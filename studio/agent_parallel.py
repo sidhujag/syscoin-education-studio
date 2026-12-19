@@ -101,7 +101,8 @@ def choose(agent, capacity):
             # until the receipt is known. Local routes can share a call limit.
             payer = route["payer"]
             used, cap = planned.get(payer, (0, capacity))
-            cap = min(cap, route["remaining_calls"], 1 if route["reserve_micros"] else capacity)
+            cap = agent_inference.call_ceiling(cap, route["remaining_calls"],
+                                               1 if route["reserve_micros"] else capacity)
             if used >= cap:
                 continue
             chosen.append(answer)

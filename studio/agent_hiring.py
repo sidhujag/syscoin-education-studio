@@ -36,7 +36,7 @@ class Settings:
     live_route: str = ""
     resources: bool = False
     owner_resources: bool = False
-    participate: int = 0
+    participate: int | None = 0
     allow_paid_participation: bool = False
     oversee_participation: bool = False
     self_start: bool = False
@@ -49,7 +49,9 @@ def _grant(item):
         raise ValueError(_HELD)
     cap = capabilities(item.get("route"))
     models._id(cap["model"])
-    fields = {"route", "calls"}
+    fields = {"route"}
+    if item.get("provider_managed") is not True or "calls" in item:
+        fields.add("calls")
     if cap["provider"] == "llama":
         if "port" in item:
             fields.add("port")
@@ -74,6 +76,7 @@ def _grant(item):
     for key in fields & {"calls", "input_rate", "output_rate", "budget_micros"}:
         models._positive(item[key])
     result = {k:v for k,v in item.items() if k not in models.OPTIONAL_TOOLS}
+    result.setdefault("calls", None)
     if tools:
         result["tools"] = tools
     if "pool" in result:
@@ -82,7 +85,7 @@ def _grant(item):
 
 
 def config(path):
-    """Read only bounded operator instructions. Secret values come from host adapters."""
+    """Read operator approvals. Secret values come from host adapters."""
     from .agent_cli import _read
     from .client_provider import _unique
     data = json.loads(_read(Path(path)), object_pairs_hook=_unique)
@@ -116,6 +119,12 @@ def config(path):
     if type(grants) is not list or len(grants) > 100:
         raise ValueError(_HELD)
     data["grants"] = tuple(_grant(item) for item in grants)
+    # Only the explicit word grants ongoing work. Absent is off and JSON null is invalid.
+    participation = data.get("participate", 0)
+    if participation == "ongoing":
+        data["participate"] = None
+    elif type(participation) is not int or not 0 <= participation <= 5000:
+        raise ValueError(_HELD)
     cfg = Settings(**data)
     if cfg.live_route != "":
         from .agent_models import capabilities
@@ -124,14 +133,13 @@ def config(path):
         models._id(cfg.live_route.partition(":")[2])
     if (len({g["route"] for g in cfg.grants}) != len(cfg.grants)
             or type(cfg.max_agents) is not int or not 1 <= cfg.max_agents <= 99
-            or type(cfg.participate) is not int or not 0 <= cfg.participate <= 5000
             or not all(type(v) is bool for v in (cfg.memory, cfg.voice, cfg.resources, cfg.owner_resources, cfg.self_start,
                                                  cfg.oversee_participation, cfg.allow_paid_participation, cfg.voice_socket))
             or cfg.voice_socket and not cfg.live_route
             or cfg.self_start and (cfg.mode != "private" or not cfg.grants)
             or cfg.resources and cfg.owner_resources
-            or (cfg.resources or cfg.owner_resources or cfg.participate) and not cfg.grants
-            or not cfg.participate and (cfg.oversee_participation or cfg.allow_paid_participation)):
+            or (cfg.resources or cfg.owner_resources or cfg.participate != 0) and not cfg.grants
+            or cfg.participate == 0 and (cfg.oversee_participation or cfg.allow_paid_participation)):
         raise ValueError(_HELD)
     return cfg
 

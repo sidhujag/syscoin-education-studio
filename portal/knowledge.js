@@ -1,4 +1,4 @@
-import { $, node, text, citation } from "./ui.js";
+import { $, node, text, citation, showProgress } from "./ui.js";
 
 const kinds=[["","All"],["method","Methods"],["tool","Tools"],["note","Notes"],["guide","Guides"]];
 const kindName={method:"Method",tool:"Tool",note:"Note",guide:"Guide"};
@@ -315,7 +315,7 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
     const initial=append?before:saved?.path?.[0];
     if(initial)params.before=initial;
     const oldKey=key,active=document.activeElement;
-    more.hidden=true;status.textContent="Searching…";
+    more.hidden=true;showProgress(status,"Searching…","Still searching…");
     try{
       const known=new Set([...list.querySelectorAll("[data-item]")].map(b=>b.dataset.item)),rows=[];
       let data;

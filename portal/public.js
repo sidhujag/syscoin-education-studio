@@ -225,7 +225,8 @@ export function projectAccounts({api,members,fresh,visible,saving,saved}){
       }else if(delivery==="accepted")block.append(node("p","","Awaiting an independent read of the exact copy."));
       else if(delivery==="processing")block.append(node("p","","Check processing using the existing attachment ID."));
       else if(delivery==="requested")block.append(node("p","","The custodian must check the project identity and platform policy."));
-      else if(delivery==="allowed")block.append(node("p","","Grant access in Learning and verify the project identity."));
+      else if(delivery==="allowed")block.append(node("p","",setup.hidden?"Check the project identity with the custodian.":
+        "Grant access in Learning and verify the project identity."));
       else if(delivery==="held")block.append(node("p","","Check current permissions and evidence before drafting a revision."));
       list.append(block);
     }
@@ -253,7 +254,8 @@ export function projectAccounts({api,members,fresh,visible,saving,saved}){
         p.subreddit.toLowerCase()===account?.subreddit?.toLowerCase());
       const current=account?.account_id===p.account_id&&account?.state==="ready"&&sameCommunity;
       if(p.state==="unknown"){
-        block.append(node("p","",!sameCommunity&&p.subreddit?"Reconnect this account to r/"+p.subreddit+" to verify the original post. Do not repost.":
+        block.append(node("p","",setup.hidden?"Check the original post with the custodian. Do not repost.":
+          !sameCommunity&&p.subreddit?"Reconnect this account to r/"+p.subreddit+" to verify the original post. Do not repost.":
           p.candidate?"Waiting to verify the ID with read access. Do not post again.":
           current?"Check the platform before trying anything else. Do not repost.":"Reconnect this account to check the original post."));
       }
@@ -315,6 +317,14 @@ export function projectAccounts({api,members,fresh,visible,saving,saved}){
   }
   function draw(data,refreshed=false){
     if(!data){reset();return;}
+    const independent=$("settings").dataset.independent==="true";
+    setup.hidden=independent;
+    if(independent){
+      setup.open=false;clear();
+      const first=data.accounts.find(a=>a.state!=="disconnected")||data.accounts[0]||data.posts[0]||data.questions[0];
+      if(!first&&!data.channels?.length){reset();return;}
+      if(!state&&first)selector.value=first.provider;
+    }
     if(state!==data||refreshed)history=null;
     const before=selected();
     // An automatic server sample may still see the revision from before a timeout.
@@ -344,7 +354,8 @@ export function projectAccounts({api,members,fresh,visible,saving,saved}){
     $("project-permissions").hidden=!connected;
     text("project-current",a?[a.handle,a.state,a.provider+":"+a.account_id,a.subreddit&&"r/"+a.subreddit,
       "Operator "+name(a.member_id),"Custodian "+a.custodian].filter(Boolean).join(" · "):"No project account connected.");
-    text("project-next",!connected?"Connect an account first. Reads, posts and corrections each need separate permission.":
+    text("project-next",independent?"Connecting or using a project account requires a Studio-hosted team.":
+      !connected?"Connect an account first. Reads, posts and corrections each need separate permission.":
       !eligible(a.member_id)?"Choose an active operator and reconnect.":a.issue||
       (a.state==="pending"?"Verification needs Read social activity permission and a running team.":
        a.state==="ready"?a.writable?"Each post or correction needs permission and the operator’s manager must approve its text.":
@@ -378,7 +389,7 @@ export function projectAccounts({api,members,fresh,visible,saving,saved}){
   };
   form.onsubmit=e=>{
     e.preventDefault();
-    if(blocked()||!setup.open||!section.open)return;
+    if(blocked()||setup.hidden||!setup.open||!section.open)return;
     if(!eligible(operator.value)){
       clear();feedback("Refresh Resources to choose a current operator.");return;
     }

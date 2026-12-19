@@ -252,7 +252,7 @@ def _offers(db, actor, default, objective, material):
         if (not item["available"] or not item["private"] or item["payer"] != default["payer"]
                 or item["external"] and not default["external"]
                 or item["input_rate"] and not default["input_rate"]
-                or item["calls"] > default["calls"]
+                or agent_inference.call_ceiling(item["calls"], default["calls"]) != item["calls"]
                 or default["budget_micros"] is not None and (
                     item["budget_micros"] is None or item["budget_micros"] > default["budget_micros"])
                 or not material.strip() and not item["external"]

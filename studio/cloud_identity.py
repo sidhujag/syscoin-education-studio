@@ -122,8 +122,10 @@ class Identity:
     @contextmanager
     def _db(self, *, write=False):
         from psycopg import Error
+        from .pg_store import Pool
         try:
-            with self._pool.connection() as db:
+            open_db = self._pool.session_read if not write and isinstance(self._pool, Pool) else self._pool.connection
+            with open_db() as db:
                 if write:
                     # Serialize the small auth mutations, including concurrent cold
                     # starts and cap checks. Normal session reads need no lock.

@@ -1,4 +1,4 @@
-import { $, node, text } from "./ui.js";
+import { $, node, text, showProgress } from "./ui.js";
 import { threadFiles } from "./thread-files.js";
 import { rememberPosition, messageSize } from "./chat.js";
 import { mediaViewer } from "./media.js";
@@ -246,7 +246,7 @@ function browser({root,api,name,openChat,current,changed}){
     const previous=page;
     page=next;busy=true;
     if(!quiet){
-      root.replaceChildren(node("p","task-caption","Loading…"));
+      root.replaceChildren(showProgress(node("p","task-caption"),"Loading…","Still loading…"));
       signature="";
     }
     root.setAttribute("aria-busy","true");
@@ -590,7 +590,7 @@ export function conversationTools({api,name,thread,session,openChat,changed,post
     pendingReview?.abort();
     const cycle=pendingReview=new AbortController();
     const valid=()=>pendingReview===cycle&&active();
-    if(!background||standing.hidden)showStanding(node("small","","Checking…"));
+    if(!background||standing.hidden)showStanding(showProgress(node("small"),"Checking…","Still checking…"));
     standing.hidden=false;
     try{
       const data=await api("member-standing",null,query({member:actor}),false,cycle.signal);

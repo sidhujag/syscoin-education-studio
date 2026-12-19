@@ -57,17 +57,19 @@ class Ticket:
     request: str
     person: object
     first: int
-    remaining: int
-    calls: int
+    remaining: int | None
+    calls: int | None
     pool: str
 
     def permits(self, refusal, keys):
-        return (len(keys) > 1 and self.remaining > 1 and refusal.retryable and refusal.unspent
+        return (len(keys) > 1 and (self.remaining is None or self.remaining > 1)
+                and refusal.retryable and refusal.unspent
                 and not refusal.uncertain and not refusal.fatal and refusal.usage is None)
 
     def retry(self, db, keys, authorized, used, now):
         """Only the original in-flight dispatch can advance its own pending reservation."""
-        if used >= self.calls or not self.person or self.person != _person(db, self.actor):
+        if ((self.calls is not None and used >= self.calls)
+                or not self.person or self.person != _person(db, self.actor)):
             return None
         try:
             if not authorized(db) or self.person != _person(db, self.actor):

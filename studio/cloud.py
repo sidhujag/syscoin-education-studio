@@ -1,4 +1,5 @@
 """Same-origin Studio API. Background work runs only on the authorized daemon."""
+from contextlib import nullcontext
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from types import SimpleNamespace
@@ -23,6 +24,11 @@ LOG = logging.getLogger(__name__)
 SESSION = "__Host-studio"
 NONCE = "__Host-nonce"
 ROOT = Path(__file__).resolve().parents[1]
+# Only local projections. Never keep a workspace lock over a provider call
+# or fold a mixed read/write operation into session validation.
+_PROJECTIONS = {"snapshot","messages","conversation","conversations","inbox","thread_files",
+                "worklog","briefing","knowledge","peers","learning","member-inspection","member-standing",
+                "settings","engineering"}
 READS = {"meet-host","personal-profiles","session", "snapshot", "settings", "messages", "engineering", "resources", "briefing", "conversation", "conversations",
          "channel-list","channel-read",
          "inbox","cleanup","community","learning","member-inspection","member-standing","assembly","peers","knowledge","worklog","thread_files"}
@@ -175,8 +181,8 @@ class Service:
             calendar=pg.execute(f"""SELECT floor(extract(epoch FROM seen))::bigint,
                  {cloud_invitation_reader.MEET_STATE_SQL}
                  FROM studio_calendar_check WHERE id=1""",(self.config.deployment,)).fetchone()
-        last_seen, online = self.presence()
-        routes = self.vault.routes()
+            last_seen, online = self.presence()
+            routes = self.vault.routes()
         return dict(key=routes["openai"],routes=routes,media=media,capacity=capacity,enabled=running,authorized=authorized,
                     last_seen=last_seen,worker_online=online,sessions=sessions,usage=usage,mail=mail,readings=readings,
                     provider_events=notifications,
@@ -497,6 +503,12 @@ class Service:
             cookie(out, SESSION, "", 0)
             cookie(out, NONCE, "", 0)
             return out
+        pool = getattr(self, "pool", None)
+        with pool.portal_read() if op in _PROJECTIONS and isinstance(pool, Pool) else nullcontext():
+            return Service._authorized(self, op, data, session, member)
+
+    def _authorized(self, op, data, session, member):
+        auth = self.identity
         user = auth.validate(session)
         if not user:
             return error(401, "Sign in to Studio.")

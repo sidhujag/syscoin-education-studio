@@ -33,12 +33,58 @@ class Pool:
         if current is not None:
             yield current
             return
+        checkout = getattr(self.local, "portal_read", None)
+        if checkout is not None:
+            # Wait for the first SQL request. Missing or malformed sessions
+            # are rejected locally without waiting for the database.
+            self.local.connection = checkout.enter_context(self._connections.connection())
+            checkout.callback(delattr, self.local, "connection")
+            yield self.local.connection
+            return
         with self._connections.connection() as db:
             self.local.connection = db
             try:
                 yield db
             finally:
                 del self.local.connection
+
+    @contextmanager
+    def session_read(self):
+        """One session SELECT. Never change the mode of an enclosing transaction."""
+        if hasattr(self.local, "connection") or hasattr(self.local, "portal_read"):
+            with self.connection() as db:
+                yield db
+            return
+        # Keep the standard pool check. No other store can join this checkout.
+        with self._connections.connection() as db:
+            if getattr(db, "autocommit", None) is not False:
+                yield db
+                return
+            try:
+                db.autocommit = True
+                yield db
+            finally:
+                if not db.closed:
+                    try:
+                        db.autocommit = False
+                    except BaseException:
+                        # The next borrower must never inherit autocommit.
+                        db.close()
+                        raise
+
+    @contextmanager
+    def portal_read(self):
+        """A fresh checkout can serve both session validation and a read-only view."""
+        if hasattr(self.local, "connection") or hasattr(self.local, "portal_read"):
+            # An enclosing transaction may contain uncommitted workspace edits.
+            yield
+            return
+        # The first workspace read takes over this checkout so its row lock
+        # ends with the read. Denied requests release it here instead.
+        with ExitStack() as checkout:
+            self.local.portal_read = checkout
+            checkout.callback(delattr, self.local, "portal_read")
+            yield
 
     def listener(self):
         """A dedicated autocommit session on the existing TLS / SSH route."""

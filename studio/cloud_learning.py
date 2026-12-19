@@ -108,12 +108,14 @@ def _scope(db,now,*,deployment=""):
              if org_grants.installed(db) else [])
     # The display name alone does not identify a checkout, account revision or rollout plan.
     refs=[roster,offers,changes]
+    service_members=[]
     if deployment and any(t["action"] in org_grants.MANAGED_SERVICES and "operator" not in t for t,_ in offers):
         from . import org_peer_services
         if approval:=org_peer_services.approval(db,now,deployment):
             refs.append(approval)
+            service_members=[member for member,seat in approval[1] if seat]
     scope="v1:"+_digest(refs)
-    return dict(scope=scope,roster=roster,targets=[item for item,_ in offers])
+    return dict(scope=scope,roster=roster,targets=[item for item,_ in offers],service_members=service_members)
 
 
 def _permissions(db,now,targets):

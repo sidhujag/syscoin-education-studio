@@ -66,7 +66,7 @@
 #knowledge-results{padding:0 18px 20px}
 #knowledge-list{display:grid;gap:12px;grid-template-columns:repeat(2,minmax(0,1fr))}
 #knowledge .kb-entry{
-  display:flex;flex-direction:column;align-items:stretch;padding:14px 15px 8px;white-space:normal;
+  display:flex;flex-direction:column;align-items:stretch;padding:14px 15px 3px;white-space:normal;
   background:#192521;border:1px solid #31413b;border-radius:13px;overflow-wrap:anywhere
 }
 #knowledge .kb-entry:hover{border-color:#567266}
@@ -88,7 +88,7 @@
 .kb-summary{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;overflow:hidden;font-size:14px;line-height:1.48;color:#cfdfd7}
 #knowledge .kb-meta{display:block;font-size:12px;line-height:1.5;color:var(--sub)}
 #knowledge .kb-card .kb-meta{margin-top:auto;padding:12px 0 7px}
-#knowledge .kb-row{display:flex;gap:4px;flex-wrap:wrap;align-items:center;border-top:1px solid #31413b;padding-top:4px;margin-bottom:-5px}
+#knowledge .kb-row{display:flex;gap:4px;flex-wrap:wrap;align-items:center;border-top:1px solid #31413b;padding-top:4px}
 #knowledge .kb-row button{display:inline-flex;align-items:center;gap:5px;font:400 13px/1.3 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;padding:0 6px;color:#cdddd6;background:none;border:0;min-height:39px;white-space:nowrap;border-radius:8px}
 #knowledge .kb-row button:first-child{margin-left:-5px}
 #knowledge .kb-row .kb-cite{margin-left:auto;color:var(--accent)}

@@ -659,6 +659,13 @@ article p{white-space:pre-wrap;color:var(--fg)}
  #chat-body{flex-direction:column}
  #chat-side{order:0;flex:1 1 auto;border-bottom:1px solid var(--hair);border-left:0}
  #detail:not(.view-only)[data-side=profile] #chat-side{flex:0 1 auto;max-height:min(55%,360px)}
+ /* Let a tall draft shrink the stacked profile before it pushes Send offscreen. */
+ @container chat (height > 540px){
+  #detail[data-side=profile] #chat-main{flex:1 0 auto;max-height:calc(100% - 100px)}
+  #detail[data-side=profile] #messages{flex-basis:128px}
+  #detail[data-side=profile] #draft{max-height:min(16cqh,138px)}
+  #detail[data-side=profile] #attachments{max-height:16cqh;overflow:auto;padding-top:7px;margin-top:2px}
+ }
  #detail:is([data-side=work],[data-side=shared]) #chat-main{order:-1;flex:0 0 auto}
  #detail:is([data-side=work],[data-side=shared]) #chat{display:none}
  #detail #open-work span{display:none}

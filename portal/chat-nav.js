@@ -4,7 +4,7 @@ import { knowledge } from "./knowledge.js";
 
 // A navigation read carries titles and recent member IDs. Opening the list
 // never reads a conversation or advances a message receipt.
-export function chatNavigation({api,allowed,roster,thread,tools,addCitation,choose,create,close,history,seen,team}){
+export function chatNavigation({api,allowed,roster,thread,tools,addCitation,choose,create,close,history,seen,team,switchReason,createReason}){
   const modal=$("detail"),rail=$("chat-rail"),toggle=$("rail-toggle"),start=$("rail-start");
   const query=$("rail-search"),scroller=$("rail-scroll"),phone=matchMedia("(max-width: 859px)");
   let request,timer,deadline,loaded=0,limit=40,stack=[],page,signature="",counts=new Map();
@@ -33,8 +33,21 @@ export function chatNavigation({api,allowed,roster,thread,tools,addCitation,choo
   function visible(){
     return current()&&!rail.hidden;
   }
+  // Keep only the check that caused this warning. Settling a send or a
+  // call can update the reason, but must never repeat a navigation action.
+  let warning;
+  function blocked(check){
+    const reason=check?.()||"";
+    warning=reason?check:null;
+    if($("rail-notice").textContent!==reason)text("rail-notice",reason);
+    return !!reason;
+  }
+  function recheck(){
+    if(warning)blocked(warning);
+  }
   function layout(){
     const ready=current(),chat=!!thread(),narrow=phone.matches;
+    if(ready)recheck();
     const open=ready&&(narrow?showList:!chat||!hidden);
     rail.hidden=!open;
     toggle.hidden=!ready||!chat;
@@ -88,10 +101,8 @@ export function chatNavigation({api,allowed,roster,thread,tools,addCitation,choo
     if(unread)b.append(node("span","count",unread>99?"99+":unread));
     b.onclick=event=>{
       if(!current()||!b.isConnected)return;
-      text("rail-notice","");
-      if(thread()===row.thread){if(phone.matches)toggleList(false);return;}
-      const reason=choose(row,event.detail===0);
-      if(reason)text("rail-notice",reason);
+      if(thread()===row.thread){blocked(null);if(phone.matches)toggleList(false);return;}
+      if(!blocked(switchReason))choose(row,event.detail===0);
     };
     return b;
   }
@@ -177,14 +188,14 @@ export function chatNavigation({api,allowed,roster,thread,tools,addCitation,choo
   $("rail-newer").onclick=()=>load(stack.slice(0,-1));
   $("rail-contacts").onclick=()=>{limit+=40;draw();};
   $("rail-retry").onclick=()=>load();
-  $("rail-home").onclick=()=>{if(current())team();};
+  $("rail-home").onclick=()=>{if(current()&&!blocked(switchReason))team();};
   const shortcut=$("rail-shortcut"),key=/Mac|iPhone|iPad/.test(navigator.platform)?"⌘ K":"Ctrl K";
   shortcut.firstElementChild.textContent=key;
   shortcut.title="Search Knowledge ("+key+")";
   shortcut.onclick=()=>{if(current())library.find();};
   $("rail-inbox").onclick=()=>{if(current())$("open-inbox").click();};
-  $("rail-history").onclick=()=>{if(current())history();};
-  $("rail-new").onclick=()=>{if(current())text("rail-notice",create()||"");};
+  $("rail-history").onclick=()=>{if(current()&&!blocked(switchReason))history();};
+  $("rail-new").onclick=()=>{if(current()&&!blocked(createReason))create();};
   $("rail-tasks").onclick=()=>{
     if(!current())return;
     if(phone.matches)toggleList(false);
@@ -215,19 +226,19 @@ export function chatNavigation({api,allowed,roster,thread,tools,addCitation,choo
     restore=null;showList=hidden=false;
     query.value="";
     tools.clearBoard();
-    text("rail-channels","");text("rail-dms","");text("rail-notice","");
+    text("rail-channels","");text("rail-dms","");blocked(null);
     more.hidden=true;more.textContent="";
     modal.classList.remove("with-rail","rail-only","board-only");
     rail.hidden=start.hidden=toggle.hidden=true;
     modal.setAttribute("aria-labelledby","person");
   }
   return {
-    clear,reference:library.reference,
+    clear,recheck,reference:library.reference,
     begin(fresh=false){
       if(!allowed())return clear();
       library.chatChanged();
       showList=false;restore=null;
-      tools.clearBoard();text("rail-notice","");
+      tools.clearBoard();blocked(null);
       if(fresh||(!page&&!request))resetSearch();
       if(fresh)query.value="";
       layout();draw();

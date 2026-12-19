@@ -356,6 +356,10 @@ def _matches(cards,query,actor,limit,*,hosted=False):
     targeted=query.startswith("@guides:")
     topic=query.removeprefix("@guides:").strip()
     terms,names=_topics(topic)
+    wanted = ""
+    if not hosted and not browse and not topic.isdecimal():
+        from .org_agent_library import title_key
+        wanted = title_key(topic)
     symbols=[re.compile(r"(?<!\w)"+re.escape(key)+r"\b",re.I)
              for key in set(_SYMBOL.findall(topic.casefold()))]
     matches=[]
@@ -365,6 +369,9 @@ def _matches(cards,query,actor,limit,*,hosted=False):
         if targeted and topic.isdecimal():
             if str(card.get("id"))==topic:
                 matches.append((1,card))
+            continue
+        if wanted and title_key(card["title"]) == wanted:
+            matches.append((1,card))
             continue
         heading=org_skills._tokens(card["title"])
         if _other_topic(heading,names):
@@ -382,11 +389,8 @@ def _matches(cards,query,actor,limit,*,hosted=False):
         if browse or score:
             matches.append((score,card))
     matches.sort(key=lambda pair:-pair[0])
-    if not hosted and not browse and not topic.isdecimal():
-        from .org_agent_library import title_key
-        wanted = title_key(topic)
-        if wanted:
-            matches.sort(key=lambda pair: title_key(pair[1]["title"]) != wanted)
+    if wanted:
+        matches.sort(key=lambda pair: title_key(pair[1]["title"]) != wanted)
     selected=[card for _,card in matches[:limit]]
     if query=="@guides" and not any(c.get("author") for c in selected):
         latest=next((c for _,c in matches if c.get("author")),None)

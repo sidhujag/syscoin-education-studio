@@ -45,7 +45,9 @@ strength = (1 + importance + min(1, ln(1 + uses) / 3)) * 2 ** (-idle_days / H)
 score = 4 * matching_topic_terms + strength
 ```
 
-Search within the permitted audience first. Reserve space for pinned core memories. At one interval of inactivity, replace detail with a shorter summary. After two, keep the topic and source pointer. Retire ordinary insights after three. Important insights can retain a compact summary. If shortening would lose a qualification, keep only the pointer. Discard conclusions that rely on retired evidence.
+Search within the permitted audience first. Reserve space for pinned core memories. In the template a high-priority reflection ranks higher on a matching topic and decays slowly. Pin a hand-saved note for guidance that should travel across unrelated topics. At one interval of inactivity, replace detail with a shorter summary. After two, keep the topic and source pointer. Retire ordinary insights after three. Important insights can retain a compact summary. If shortening would lose a qualification, keep only the pointer. Discard conclusions that rely on retired evidence.
+
+When the model saves a personal lesson from an owner DM, the template also indexes up to 16 hashed word pairs from the request locally. A phrase like “Willow sample” can find a lesson about print sizing even if the model used different words. This index does not copy the chat or grant access. Reopen the referenced exchange through Studio and check that the source is still current before using it.
 
 The sample keeps up to 128 automatic reflections. Pin essential notes separately. Compaction replaces older text in this working set. Source receipts, personal notes, Studio history and database backups have separate retention.
 

@@ -42,6 +42,8 @@ CREATE UNIQUE INDEX IF NOT EXISTS org_notes_successor ON org_notes(superseded_by
  WHERE superseded_by IS NOT NULL;
 CREATE INDEX IF NOT EXISTS org_notes_recent ON org_notes(created_at DESC,id DESC)
  WHERE withdrawn_at IS NULL AND superseded_by IS NULL;
+CREATE INDEX IF NOT EXISTS org_notes_shared_title ON org_notes(title COLLATE NOCASE,created_at DESC,id DESC)
+ WHERE shared=1 AND withdrawn_at IS NULL AND superseded_by IS NULL;
 CREATE INDEX IF NOT EXISTS org_notes_scope ON org_notes(sector,member_id,group_id,created_at DESC,id DESC)
  WHERE withdrawn_at IS NULL AND superseded_by IS NULL;
 CREATE TABLE IF NOT EXISTS org_note_terms (

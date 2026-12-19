@@ -169,7 +169,7 @@ export function chatPanel({api,name,steering,busy,refresh,ready,references,names
   let people=new Map();
   const author=id=>id==="owner"?"You":people.get(id)||name(id);
   let target=null,signature="",active=null,speaking=null,draftVisit;
-  const unsent=new Set();
+  const unsent=new Map();
   // Remember only references explicitly picked for this draft. A pasted
   // snippet, copied line or ordinary mention remains normal message text.
   let cited=new Map();
@@ -379,9 +379,12 @@ export function chatPanel({api,name,steering,busy,refresh,ready,references,names
   // Keep submitted text visible until confirmation or the next keystroke.
   // The next message starts with a fresh visit binding, even if identical.
   function nextDraft(){
-    if(!sending)return;
+    if(!sending||sending.edited)return;
     if(input.value===sending.raw)input.value="";
-    sending.edited=true;sending=null;draftVisit=undefined;cited.clear();
+    if(sending.files.length)media.park(sending.files);
+    if(target&&target===sending.quote)reply(null,false);
+    else sending.quote=null;
+    sending.edited=true;draftVisit=undefined;cited.clear();
   }
   input.onbeforeinput=nextDraft;
   input.oninput=()=>{if(cited.size)activeReferences();resize();suggest();};
@@ -602,7 +605,7 @@ export function chatPanel({api,name,steering,busy,refresh,ready,references,names
       }
       entries.push(line);
     }
-    entries.push(...unsent);
+    entries.push(...unsent.keys());
     for(const old of Array.from(box.children))if(!entries.includes(old)){
       for(const file of old.querySelectorAll(".chat-file"))file.release();
       old.remove();
@@ -614,7 +617,11 @@ export function chatPanel({api,name,steering,busy,refresh,ready,references,names
     decorate(box,list.items);
     restore();
     signature=key;
-    if(target&&list.items.some(i=>i.id===target.id&&i.held)){
+    // A hold also withdraws the quote from a draft waiting for its
+    // receipt or parked for later restoration.
+    const held=item=>item&&list.items.some(i=>i.id===item.id&&i.held);
+    for(const draft of [sending,...unsent.values()])if(held(draft?.quote))draft.quote=null;
+    if(held(target)){
       reply(null);hint("The quoted message is on hold. Your draft is still here.");
     }
   }
@@ -630,7 +637,21 @@ export function chatPanel({api,name,steering,busy,refresh,ready,references,names
         files[0]?.file.type.startsWith("video/")?"Video":files.length?"Photo":"";
     if(!body||active?.group&&!validTags(body))return;
     const quote=target,proposal=offered,visit=draftVisit;
-    const citations=activeReferences(),submitted={raw,cited:new Map(cited)};
+    const citations=activeReferences(),submitted={raw,files,quote,cited:new Map(cited)};
+    let row;
+    function forget(){
+      if(!row)return;
+      unsent.delete(row);row.remove();row=null;
+    }
+    function restore(){
+      forget();
+      input.value=raw;cited=submitted.cited;draftVisit=visit;
+      if(submitted.edited){
+        if(files.length)media.restore(files);
+        if(submitted.quote)reply(submitted.quote,false);
+      }
+      submitted.edited=false;resize();
+    }
     return {
       visit:files.length?null:visit,
       fields:{body,...(citations.length?{citations}:{}),...(target?{reply_to:target.id}:{}),...(files.length?{media:files.map(f=>f.id)}:{}),
@@ -641,27 +662,39 @@ export function chatPanel({api,name,steering,busy,refresh,ready,references,names
       sending(){
         dismiss();sending=submitted;
       },
-      failed(uncertain){
+      failed(uncertain,resume){
+        if(!submitted.edited&&input.value!==raw)nextDraft();
         sending=null;
-        if(!input.value){
-          submitted.edited=false;input.value=raw;cited=submitted.cited;draftVisit=visit;resize();
-        }else if(raw&&input.value!==raw){
+        if(!submitted.edited)return;
+        if(!input.value&&!target&&!media.list().length)restore();
+        else{
           // Never overwrite the next draft or present an unconfirmed copy
           // as a saved post. These rows live only in this open chat.
-          const row=node("article","unsent"),head=node("div","message-head"),remove=node("button","icon","×");
+          row=node("article","unsent");
+          const head=node("div","message-head"),remove=node("button","icon","×");
           remove.type="button";remove.ariaLabel="Dismiss unsent copy";
-          remove.onclick=()=>{unsent.delete(row);row.remove();};
+          remove.onclick=()=>{forget();if(files.length)media.discard(files);};
           head.append(node("strong","",uncertain?"Delivery unconfirmed":"Not sent"),remove);
-          row.append(head,node("p","bubble",raw));
-          unsent.add(row);box.append(row);box.scrollTop=box.scrollHeight;
-          if(target&&target===quote)reply(null,false);
+          row.append(head,node("p","bubble",raw||body));
+          if(files.length){
+            const recover=node("button","quiet","Restore draft");
+            recover.type="button";
+            recover.onclick=()=>{
+              if(busy()||!active?.owner||input.readOnly||input.disabled||steering.selected())return;
+              if(input.value||target||media.list().length)return hint("Send or clear the current draft first.");
+              if(!resume())return hint("Check the previous delivery before restoring this draft.");
+              restore();input.focus();
+            };
+            row.append(recover);
+          }
+          unsent.set(row,submitted);box.append(row);box.scrollTop=box.scrollHeight;
         }
       },
       saved(){
-        sending=null;
+        sending=null;forget();
         if(proposal)used=proposal;
         if(!submitted.edited&&input.value===raw){dismiss();input.value="";cited.clear();resize();}
-        if(target&&target===quote)reply(null,false);
+        if(!submitted.edited&&target&&target===quote)reply(null,false);
         media.discard(files);
         box.scrollTop=box.scrollHeight;
       }

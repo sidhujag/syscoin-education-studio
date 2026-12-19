@@ -62,6 +62,10 @@ async function sample(entry){
 
 export function mediaDraft({api,hint,locked,changed,model,remember}) {
   let entries=[],mode="hosted",revision=0;
+  // An in-flight draft can finish uploading while the next one is typed.
+  // Only its own restore action can put those files back in the composer.
+  const parked=new Set();
+  const kept=f=>entries.includes(f)||parked.has(f);
   const input=$("files"),strip=$("attachments"),attach=$("attach");
   const types=input.accept,title=attach.title,label=attach.ariaLabel;
   const available=()=>mode!=="none";
@@ -134,8 +138,17 @@ export function mediaDraft({api,hint,locked,changed,model,remember}) {
       "Unchecked, audio stays in Studio. Up to 20 minutes for analysis.":
       "Unchecked, members get silent video stills only."));
   }
+  function park(files){
+    for(const f of files)if(entries.includes(f))parked.add(f);
+    entries=entries.filter(f=>!parked.has(f));draw();
+  }
+  function restore(files){
+    for(const f of files)if(parked.delete(f))entries.push(f);
+    draw();
+  }
   function discard(files){
     for(const f of files){
+      parked.delete(f);
       URL.revokeObjectURL(f.url);
       if(f.poster)URL.revokeObjectURL(f.poster);
     }
@@ -157,12 +170,12 @@ export function mediaDraft({api,hint,locked,changed,model,remember}) {
       entries.push(f);
       if(f.mime.startsWith("audio/")){f.prepared=Promise.resolve("");continue;}
       f.prepared=sample(f).then(async blob=>{
-        if(!entries.includes(f))return;
+        if(!kept(f))return;
         f.poster=URL.createObjectURL(blob);
         draw();
         return encode(blob);
       }).catch(error=>{
-        if(!entries.includes(f))return;
+        if(!kept(f))return;
         discard([f]);hint(error.message);
       });
     }
@@ -186,21 +199,22 @@ export function mediaDraft({api,hint,locked,changed,model,remember}) {
       if(preview==null)throw Error("Choose a supported photo or recording.");
       for(;f.next*chunk<f.file.size;f.next++){
         const offset=f.next*chunk,data=await encode(f.file.slice(offset,offset+chunk));
-        if(!valid()||!available()||revision!==current||!entries.includes(f))return false;
+        if(!valid()||!available()||revision!==current||!kept(f))return false;
         hint("Uploading · "+Math.floor(100*(done+offset)/total)+"%");
         await api("upload",{id:f.id,part:f.next,data,...(f.next?{}:{preview,mime:f.mime,size:f.file.size})});
       }
       done+=f.file.size;
     }
-    return valid()&&available()&&revision===current&&files.every(f=>entries.includes(f));
+    return valid()&&available()&&revision===current&&files.every(kept);
   }
   function resetAnalysis(){
-    if(!entries.some(f=>f.analyze))return false;
-    for(const entry of entries)entry.analyze="";
+    const all=[...entries,...parked];
+    if(!all.some(f=>f.analyze))return false;
+    for(const entry of all)entry.analyze="";
     draw();
     return true;
   }
-  return {list:()=>entries.slice(),reset:()=>discard(entries),upload,discard,resetAnalysis,setMode,available};
+  return {list:()=>entries.slice(),reset:()=>discard([...entries,...parked]),upload,park,restore,discard,resetAnalysis,setMode,available};
 }
 
 function evidence(rows,name){

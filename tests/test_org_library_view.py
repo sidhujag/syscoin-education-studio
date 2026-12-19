@@ -200,6 +200,43 @@ class Owner(TestCase):
         self.assertIn("Withdrew", share("withdraw",id=1,revision=2))
         self.assertRaises(store.Conflict, self.detail, newer["key"])
 
+    def test_a_single_word_guide_title_needs_no_provider_hint(self):
+        item = dict(guides.CARD, title="HTTPS", action="share_studio", id=0, revision=0, source_note=0)
+        with self.p.db() as db:
+            author = store.member(db,self.f.ada)
+            self.assertIn("Studio guide", org_guides.apply(db, author, {}, {"guide":item}, self.p.now))
+        self.assertEqual(self.f.page("“https”")["guides"][0]["title"], "HTTPS")
+        self.assertFalse(self.f.page("HTTP").get("guides"))
+
+    def test_whole_title_without_keywords_reaches_same_signed_sources(self):
+        # Protocol names are deliberately ignored in URL text. A method can
+        # still use the protocol itself as its entire title.
+        with self.p.db() as db:
+            note = self.f.note(db, "Check the transport.", title="HTTPS")
+            self.f.note(db, "HTTPS in the body only.", title="Build")
+            self.f.note(db, "Local only.", title="HTTPS", member_id=self.f.actor, shared=False)
+            grant = org_peer_resources.token(db, self.p.now, self.f.ada, "knowledge")
+        ref = self.t.post(self.t.ada, dict(recipe(self.t.key), title="HTTPS"))
+        self.f.tool(target=self.t.post(self.t.ada, need(audience="team")), title="HTTPS")
+        share = digest(["reference_guides",dict(kind="guides",grant=grant)])[:16]
+        report = dict(kind="lesson", title="HTTPS", body="Check redirect behavior.")
+        key = self.t.ada.publish(report, operation="transport", knowledge=share,
+                                 grant=self.t.ada.sync()["grant"])["id"]
+        for query in ("HTTPS", "  “https”  "):
+            self.assertEqual({r["key"] for r in self.page(search=query)["items"]},
+                             {f"method:{ref}", f"report:{key}", f"knowledge:{note}"})
+            signed = self.f.page(query)
+            for family, expected in (("notes",note), ("contributions",ref), ("lessons",key)):
+                self.assertEqual([r["id"] for r in signed.get(family,())], [expected])
+            self.assertFalse(signed["tools"])
+        self.t.ada.withdraw(key, grant=self.t.ada.sync()["grant"], operation="withdraw-transport")
+        with self.p.db() as db:
+            org_knowledge.withdraw(db, note, now=self.p.now)
+        remaining = self.f.page("HTTPS")
+        self.assertFalse(remaining["notes"])
+        self.assertFalse(remaining.get("lessons"))
+        self.assertEqual([r["id"] for r in remaining["contributions"]], [ref])
+
     def test_exact_title_paging_and_refresh(self):
         with self.p.db() as db:
             ref = self.f.note(db, "Earlier public result", title="Compiler")

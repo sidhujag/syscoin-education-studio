@@ -522,6 +522,7 @@ function standingReport(data,name,assigned,openTask){
     if(work.latest){
       const {key,title,outcome,reviewer,at}=work.latest;
       const review=button(null,()=>openTask(key));
+      review.dataset.key=key;
       if(key!==assigned)review.append(title,node("br"));
       review.title="Open task · "+title;
       review.append(label(outcome)+" by "+name(reviewer)+" · ",time(at,data.as_of));
@@ -558,27 +559,47 @@ export function conversationTools({api,name,thread,session,openChat,changed,post
   const current=()=>!!session()&&!document.hidden&&Date.now()<session().expires_at*1000;
   const inside=()=>current()&&identity===thread()&&modal.open;
   const standing=$("profile-standing");
-  let pendingReview;
+  let pendingReview,nextReview=0;
   function clearStanding(){
-    pendingReview?.abort();pendingReview=null;
+    pendingReview?.abort();pendingReview=null;nextReview=0;
     standing.hidden=true;standing.replaceChildren();
   }
-  async function loadStanding(actor){
-    clearStanding();
-    if(!actor||!inside()||session().standing!==true)return;
-    const cycle=pendingReview=new AbortController();
-    const valid=()=>pendingReview===cycle&&inside()&&session().standing===true&&panel==="profile"&&person===actor;
-    standing.hidden=false;
+  function showStanding(report){
     const title=node("h3","","Reviews and credit");
-    standing.replaceChildren(title,node("small","","Checking…"));
+    title.tabIndex=-1;
+    const next=document.createDocumentFragment();
+    next.append(title,report);
+    // An unchanged read must not disturb a selection or a focused task.
+    if(next.children.length===standing.children.length&&
+        [...next.children].every((el,i)=>el.isEqualNode(standing.children[i])))return;
+    const focus=standing.contains(document.activeElement)?document.activeElement:null;
+    const top=targets.profile.scrollTop;
+    standing.replaceChildren(next);
+    if(focus){
+      const action=standing.querySelector("button");
+      const same=focus.tagName==="BUTTON"&&action&&action.dataset.key===focus.dataset.key;
+      (same?action:title).focus({preventScroll:true});
+    }
+    targets.profile.scrollTop=top;
+  }
+  async function loadStanding(actor,background=false){
+    const active=()=>actor&&inside()&&session().standing===true&&panel==="profile"&&person===actor;
+    if(!active())return clearStanding();
+    pendingReview?.abort();
+    const cycle=pendingReview=new AbortController();
+    const valid=()=>pendingReview===cycle&&active();
+    if(!background||standing.hidden)showStanding(node("small","","Checking…"));
+    standing.hidden=false;
     try{
       const data=await api("member-standing",null,query({member:actor}),false,cycle.signal);
       if(!valid())return;
       if(data.member!==actor)throw Error();
-      standing.replaceChildren(title,standingReport(data,name,assignment?.(actor)?.key,
-        key=>{if(valid())setPanel("work",key);}));
+      showStanding(standingReport(data,name,assignment?.(actor)?.key,
+        key=>{if(active())setPanel("work",key);}));
     }catch{
-      if(valid())standing.replaceChildren(title,button("Retry reviews",()=>loadStanding(actor)));
+      if(valid())showStanding(button("Retry reviews",()=>loadStanding(actor)));
+    }finally{
+      if(pendingReview===cycle){pendingReview=null;nextReview=Date.now()+12000;}
     }
   }
   const service={api,name,openChat,changed};
@@ -631,7 +652,8 @@ export function conversationTools({api,name,thread,session,openChat,changed,post
     if(panel==="profile")loadStanding(person);
     if(panel==="work")work.show(member,item,message,back);
     if(panel==="shared"){gallery.open(identity);mediaRefresh=Date.now();}
-    if(!panel&&prior)(trigger||$("draft")).focus({preventScroll:true});
+    // Knowledge returns to its opener, or the composer after a citation.
+    if(!panel&&prior&&prior!=="knowledge")(trigger||$("draft")).focus({preventScroll:true});
   }
   const expand=$("expand-chat");
   function maximize(active){
@@ -754,11 +776,13 @@ export function conversationTools({api,name,thread,session,openChat,changed,post
       if(modal.classList.contains("maximized")){maximize(false);return true;}
       return false;
     },
-    update(visible){
+    update(visible,workChanged=false){
       if(!current())return hide();
       if(panel==="profile"&&person){
         if(session().standing!==true)clearStanding();
-        else if(!pendingReview&&inside())loadStanding(person);
+        // Reuse the regular overview poll. A coalesced work hint also
+        // supersedes a read begun before the change.
+        else if(inside()&&(workChanged||(!pendingReview&&Date.now()>=nextReview)))loadStanding(person,true);
       }
       clearTimeout(expires);
       expires=setTimeout(hide,Math.min(2147483647,session().expires_at*1000-Date.now()));

@@ -181,6 +181,22 @@ class Reflections(TestCase):
         self.assertEqual(self.worker.reflections(), [])
         self.remote.request.assert_called_once()
 
+    def test_unrelated_high_priority_insights_are_retained_without_inheriting_their_sources(self):
+        self.turn("Juniper", lesson("Juniper", "Deliver the garden plans.", importance="high"))
+        follow = self.turn("Copper", lesson("Copper", "Inspect the wiring.", importance="high"), decision=True)
+        self.assertEqual(self.projection["reminders"], [])
+        saved, = self.worker.reflections("Copper")
+        self.assertEqual((saved["work"], saved["parents"]), ([follow], []))
+        self.turn("Juniper")
+        self.assertEqual([r["topic"] for r in self.projection["reminders"]], ["Juniper"])
+        self.assertEqual(len(self.worker.reflections()), 2)
+
+    def test_a_topic_specifically_named_in_the_brief_is_still_available(self):
+        self.turn("Iridium", lesson("Logs", "Find the missing timestamp.", importance="high"))
+        # The ordinary fixture puts "Inspect the logs." only in the brief.
+        self.turn("Review", decision=True)
+        self.assertEqual([r["topic"] for r in self.projection["reminders"]], ["Logs"])
+
     def test_rolling_capacity_prefers_cores_to_routine_lessons(self):
         self.turn("Iris", lesson("Iris", "Use integrated verification.", importance="high"))
         for i in range(128):

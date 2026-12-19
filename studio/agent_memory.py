@@ -237,6 +237,15 @@ def _terms(value):
     return {digest(t)[:16] for t in agent_recall._terms(value)}
 
 
+def _phrases(value):
+    # A short label such as “Willow sample” can identify the request even
+    # when the lesson is phrased differently. A single incidental word in
+    # a question is too weak to bring back its whole private exchange.
+    words = client_terms._words(value)
+    return {digest([a,b])[:16] for a,b in zip(words,words[1:])
+            if a != b and a not in client_terms._STOP and b not in client_terms._STOP}
+
+
 def _valid(db, origins):
     for key, expected in origins.get("notes", {}).items():
         if digest(_seed(db, key)) != expected:
@@ -247,12 +256,25 @@ def _valid(db, origins):
     return True
 
 
-def _ranked(db, scope, query, now, *, explicit=False):
+def _ranked(db, scope, query, now, *, explicit=False, subject=""):
     terms = _terms(query)
+    if scope != "personal":
+        terms.update(_phrases(query))
+    focus = _terms(subject) if subject else set()
     candidates = []
     for row in db.execute("SELECT * FROM agent_insights WHERE scope=? ORDER BY rowid DESC", (scope,)):
-        overlap = len(terms.intersection(json.loads(row["terms"])))
-        if not overlap and (query if explicit else row["importance"] != 2):
+        matches = terms.intersection(json.loads(row["terms"]))
+        overlap = len(matches)
+        # Pinned notes travel with the worker. Importance makes a learned
+        # insight last longer and rank higher on its topic. Offering it on
+        # every turn would also make it a premise of every unrelated lesson,
+        # filling the signed source window even when the model never used it.
+        if not overlap and (query or not explicit):
+            continue
+        # An auxiliary brief may contain the actual topic, or just repeat
+        # the same instruction on every job. A single match there should
+        # identify a topic, not a stray word in another lesson's prose.
+        if focus and overlap == 1 and matches.isdisjoint(focus) and matches.isdisjoint(_terms(row["topic"])):
             continue
         score = overlap * 4 + _strength(row, now)
         candidates.append((score, row))
@@ -295,6 +317,7 @@ class Context:
     check: str = ""
     recent: tuple = ()
     local_progress: dict | None = None
+    source_terms: tuple = ()
 
     def current(self, db):
         cfg = settings(db)
@@ -383,6 +406,8 @@ class Context:
                 if not support.difference(distinct):
                     return draft
                 distinct.update(support)
+        if self.source_terms:
+            draft["terms"] = sorted(_terms(topic+" "+insight))[:36] + list(self.source_terms)
         return dict(draft, topic=topic, insight=insight, summary=summary, importance=importance,
                     parents=[c["key"] for c in self.cards if c.get("key")], origins=origins,
                     synthesis=bool(parents))
@@ -452,8 +477,9 @@ def personal(db, goal, now):
     query = row["objective"] + " " + row["brief"][:1000]
     cards = _seeds(db, cfg, "personal", query)
     terms = agent_recall._terms(query)
-    focus = agent_recall._terms(_subject(row["objective"]))
-    for previous in _ranked(db, "personal", query, now):
+    subject = _subject(row["objective"])
+    focus = agent_recall._terms(subject)
+    for previous in _ranked(db, "personal", query, now, subject=subject):
         if len(cards) >= 7:
             break
         card = _card(previous)
@@ -461,11 +487,11 @@ def personal(db, goal, now):
         if refs and (prior := _work(db, refs[0])):
             # A good abstract lesson can omit the fact being asked for. The
             # pointer reopens the old evidence, without storing another copy.
-            subject, brief, result = prior
+            original, brief, result = prior
             # Use the current subject for opening a source. A general
             # preference may help even when its original facts do not.
-            if focus.intersection(agent_recall._terms(subject+" "+brief)):
-                card["view"]["earlier_request"] = agent_recall._snippet(subject, terms)
+            if focus.intersection(agent_recall._terms(original+" "+brief)):
+                card["view"]["earlier_request"] = agent_recall._snippet(original, terms)
                 if brief and brief != result:
                     card["view"]["earlier_input"] = agent_recall._snippet(brief, terms)
                 card["view"]["source"] = agent_recall._snippet(result, terms)
@@ -576,7 +602,8 @@ def opened(plan, items, check):
     for _, view, document in sources.values():
         view.setdefault("sources", []).append(document)
     return Context(plan.revision, plan.scope, plan.profile, tuple(fresh),
-                   encode(dict(events={current:stamp(live[current])})), plan.event, plan.recall, check)
+                   encode(dict(events={current:stamp(live[current])})), plan.event, plan.recall, check,
+                   source_terms=tuple(sorted(_phrases(live[current].get("text", "")))[:16]))
 
 
 

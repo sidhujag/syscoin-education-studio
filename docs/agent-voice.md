@@ -58,6 +58,12 @@ For a private call, use **Share screen** and select a surface in the browser. Du
 
 One Studio can pair an operator for Meet. A worker on another host can still take private calls. Joining Studio gives it no access to the paired operator's account.
 
+### Recover a lost Meet opening
+
+If the worker sent a Meet opening but never got a session ID, it holds new private and Meet calls. Keep the original slot. Run `docker compose run --rm --no-deps worker agent --cloud build-1 inspect` privately and find the request under `unreconciled`. Have a trusted importer [match the verified provider receipt](agent-inference.md#policy-and-receipts) to that request. Time alone cannot clear the hold.
+
+Once the ticket deadline and eight-second receipt window have both passed, the next worker check or authorized opening can mark the settled ticket `expired`. This preserves the original charge and call count without guessing a duration or resending the request. Each new call still needs current permission and available funding.
+
 ### Operator setup
 
 1. Save the [private host example](agent-hiring.md#start-with-private-invitations) in `operator/team.json`, readable by the worker as `/run/operator/team.json`. Set `parent` to your placed slot (`build-1` above) and `studio` to its HTTPS origin. Add `"voice": true`, `"voice_socket": true` and `"live_route": "openai:YOUR_MODEL"` with the granted model. For one existing agent, keep the private-call `serve --live-route` command. The Meet adapter reads the file separately. Only start a provisioning service if you intend to host more agents.

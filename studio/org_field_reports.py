@@ -18,6 +18,8 @@ def install(db):
     db.execute("""CREATE TABLE IF NOT EXISTS org_field_terms(
         term TEXT, entry INTEGER REFERENCES org_field_reports(id), weight INTEGER NOT NULL,
         PRIMARY KEY(term,entry)) WITHOUT ROWID""")
+    db.execute("""CREATE INDEX IF NOT EXISTS org_report_title
+        ON org_field_reports(title COLLATE NOCASE,id DESC) WHERE withdrawn IS NULL""")
     db.execute("""CREATE UNIQUE INDEX IF NOT EXISTS org_report_once
         ON org_field_reports(identity,title,body) WHERE withdrawn IS NULL""")
 
@@ -111,6 +113,10 @@ def matches(scope, query, limit=6, *, vector=None, before=None, reference=None):
     elif not topic:
         ranked = [r[0] for r in db.execute("""SELECT id FROM org_field_reports
                   WHERE withdrawn IS NULL AND id<? ORDER BY id DESC LIMIT ?""",(end,limit))]
+    elif not terms:
+        ranked = [r[0] for r in db.execute("""SELECT id FROM org_field_reports
+            WHERE withdrawn IS NULL AND title=? COLLATE NOCASE AND id<? ORDER BY id DESC LIMIT ?""",
+            (org_agent_library.title_key(topic),end,limit))]
     else:
         order = "t.entry DESC"
         args = (end,encode(terms))
@@ -121,8 +127,8 @@ def matches(scope, query, limit=6, *, vector=None, before=None, reference=None):
             JOIN org_field_reports f ON f.id=t.entry WHERE f.withdrawn IS NULL AND t.entry<?
             AND t.term IN (SELECT value FROM json_each(?))
             GROUP BY t.entry ORDER BY {order} LIMIT ?""",(*args,limit))]
-        if before is None and vector and len(ranked)<limit and not query.casefold().startswith("@guides"):
-            ranked.extend(org_semantic.lessons(db,vector,limit))
+    if reference is None and topic and before is None and vector and len(ranked)<limit and not query.casefold().startswith("@guides"):
+        ranked.extend(org_semantic.lessons(db,vector,limit))
     found = {}
     if ranked:
         published = "AND e.kind='lesson' AND e.audience='studio' AND e.circle='{}'" if reference is not None else ""

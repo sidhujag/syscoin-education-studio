@@ -4,10 +4,12 @@ import {$,node} from "./ui.js";
 // pane reflows. Don't carry a saved position into a different conversation.
 function follow(box){
   const id=row=>row.dataset.message||row.dataset.threadRoot;
+  const atEnd=()=>box.scrollHeight-box.clientHeight-box.scrollTop<40;
   let width,height,top,end,anchor,offset;
   function save(){
     width=box.clientWidth;height=box.clientHeight;top=box.scrollTop;
-    end=box.scrollHeight-height-top<40&&!!box.querySelector("[data-message],[data-thread-root]");
+    end=atEnd()&&!!box.querySelector("[data-message],[data-thread-root]");
+    const previous=anchor;
     anchor=null;
     if(end)return;
     const edge=box.getBoundingClientRect().top;
@@ -15,25 +17,36 @@ function follow(box){
       if(!id(row))continue;
       const rect=row.getBoundingClientRect();
       if(rect.bottom>edge){
-        anchor=id(row);offset=rect.top-edge;
+        anchor=id(row);
+        // Keep the original position through fractional line heights. Rounding
+        // scrollTop on every resize otherwise moves the reader a little each time.
+        const next=rect.top-edge;
+        if(previous!==anchor||Math.abs(next-offset)>.5)offset=next;
         break;
       }
     }
   }
   box.addEventListener("scroll",()=>{
-    if(width===box.clientWidth&&height===box.clientHeight&&height)save();
+    // The browser can clamp a pinned log at an intermediate width before
+    // the final pane layout. Keep that new bottom distinct from a scroll up.
+    if(box.clientHeight&&((width===box.clientWidth&&height===box.clientHeight)||(end&&atEnd())))save();
   },{passive:true});
   new ResizeObserver(()=>{
     if(!box.clientHeight)return;
     // Don't undo a scroll that arrived in the same frame as a keyboard resize.
-    if(box.scrollTop===top||(end?box.scrollTop>top:width!==box.clientWidth)){
-      const row=anchor&&Array.from(box.children).find(n=>id(n)===anchor);
-      if(end)box.scrollTop=box.scrollHeight;
-      else if(row){
+    if(end){
+      // An incoming post can hide the intermediate scroll event. If the
+      // saved position no longer fits the new width the browser clamped it.
+      if(box.scrollTop>=top||(width!==box.clientWidth&&top>box.scrollHeight-box.clientHeight))
+        box.scrollTop=box.scrollHeight;
+    }else if(anchor&&(box.scrollTop===top||width!==box.clientWidth)){
+      const row=Array.from(box.children).find(n=>id(n)===anchor);
+      if(row){
         const r=row.getBoundingClientRect();
         // A wider column can make the current reply much shorter. Keep
         // its last line visible if the old offset would hide it completely.
-        box.scrollTop+=r.top-box.getBoundingClientRect().top-Math.max(offset,22-r.height);
+        const target=offset+r.height<=0?22-r.height:offset;
+        box.scrollTop+=r.top-box.getBoundingClientRect().top-target;
       }
     }
     save();

@@ -95,7 +95,7 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
   let cursors=[];
   const valid=()=>box.open&&allowed()&&session===thread();
   const isDocked=()=>box.parentElement===side;
-  let peek,activeRow,total=0,disputes=0;
+  let peek,activeRow,total=0,disputes=0,anchor;
   function summary(size,flagged){
     total=Math.max(0,size);
     disputes=Math.min(total,Math.max(0,flagged));
@@ -116,6 +116,18 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
     b.dataset.status=item.status;
     b.replaceChildren(badge(item),node("strong","",item.title),node("span","kb-summary",item.summary),facts(item));
   }
+  function resolved(b,item){
+    // Keep an open dispute filter honest when the underlying review changes
+    // between the list and the fresh read for an action.
+    if(kind!=="contested"||item.status==="contested")return false;
+    resetInline();
+    if(key)resetDetail();
+    present(b,null);target=null;
+    status.textContent=total?"This entry is no longer disputed.":"No disputed methods or tools.";
+    if(!b)load();
+    else issues.focus({preventScroll:true});
+    return true;
+  }
   function resetInline(){
     peek?.abort();
     activeRow?.control.removeAttribute("aria-expanded");
@@ -129,11 +141,19 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
   }
   function reset(){
     clearTimeout(timer);read?.abort();resetDetail();list.replaceChildren();
-    status.textContent="";more.hidden=first.hidden=counts.hidden=true;before="";target=null;cursors=[];
+    status.textContent="";more.hidden=first.hidden=counts.hidden=true;before="";target=null;anchor=undefined;cursors=[];
+  }
+  function closeBox(){
+    // Native close can return focus to a text field without restoring its
+    // editing selection. Capture it now, after any edits or citation insertion.
+    const field=returnFocus;
+    const range=field?.selectionStart!=null?[field.selectionStart,field.selectionEnd,field.selectionDirection]:null;
+    box.close();
+    if(range&&document.activeElement===field)field.setSelectionRange(...range);
   }
   function close(focus=true,replace=false){
     reset();search.value="";
-    if(box.open)box.close();
+    if(box.open)closeBox();
     if(isDocked()){
       home.append(box);
       if(!replace)dismiss();
@@ -146,19 +166,27 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
   function undock(){
     if(!isDocked())return;
     const focused=document.activeElement;
-    box.close();home.append(box);dismiss();box.showModal();
+    closeBox();home.append(box);dismiss();box.showModal();
     if(box.contains(focused))focused.focus({preventScroll:true});
+  }
+  function offsetOf(card){
+    if(card?.isConnected&&card.getClientRects().length)
+      return card.getBoundingClientRect().top-scroll.getBoundingClientRect().top;
   }
   function toResults(){
     resetDetail();
     (target?.isConnected?target:search).focus({preventScroll:true});
-    if(target?.isConnected)target.scrollIntoView({block:"nearest"});
+    const y=offsetOf(target);
+    if(y===undefined)return;
+    if(Number.isFinite(anchor)&&anchor<scroll.clientHeight&&anchor+target.offsetHeight>0)
+      scroll.scrollTop+=y-anchor;
+    else target.scrollIntoView({block:"nearest"});
   }
   function position(from=target){
     // Never replay a long pagination trail on Back. Keep just the page
     // containing the selected result and its immediate predecessor.
     const i=Number(from?.dataset.page||0),start=Math.max(0,i-1);
-    return {kind,term:search.value,key,offset:start?0:scroll.scrollTop,
+    return {kind,term:search.value,key,offset:start?0:scroll.scrollTop,anchor:offsetOf(from)??anchor,
       path:cursors.slice(start,i+1)};
   }
   const revision=item=>item.revision?"Revision "+item.revision:item.version;
@@ -207,8 +235,9 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
     if(item.status!=="reference")detail.append(evidence(item));
   }
   const get=(params,controller)=>api("knowledge",null,"&"+new URLSearchParams(params),false,controller.signal);
-  async function inspect(id,from){
+  async function inspect(id,from,top){
     if(!valid())return;
+    anchor=top??offsetOf(from);
     resetDetail();key=id;target=from;back.hidden=false;
     const request=pick=new AbortController();
     target?.setAttribute("aria-current","true");
@@ -218,6 +247,7 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
       const {item}=await get({item:id},request);
       if(!valid()||request!==pick||request.signal.aborted)return;
       if(!item||item.key!==id)throw Error();
+      if(resolved(from,item))return;
       present(from,item);draw(item);
     }catch(e){
       if(!valid()||request!==pick||request.signal.aborted)return;
@@ -248,6 +278,7 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
           const {item:current}=await get({item:item.key},request);
           if(!valid()||peek!==request||request.signal.aborted||!entry.isConnected)return;
           if(!current||current.key!==item.key)throw Error();
+          if(resolved(b,current))return;
           const changed=b.dataset.status!==current.status;
           inline.replaceChildren();present(b,current);
           if(mode==="cite"&&changed)inline.textContent="The evidence changed. Review it before citing.";
@@ -310,7 +341,7 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
          (document.activeElement===more||document.activeElement===document.body))cards[0].focus();
       if(saved){
         scroll.scrollTop=saved.offset;
-        if(saved.key)inspect(saved.key,cards.find(b=>b.dataset.item===saved.key));
+        if(saved.key)inspect(saved.key,cards.find(b=>b.dataset.item===saved.key),saved.anchor);
       }
     }catch(e){
       if(!valid()||request!==read||request.signal.aborted)return;
@@ -322,7 +353,7 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
     kind=value;
     for(const b of filters.children)b.setAttribute("aria-pressed",String(b.dataset.kind===kind));
   }
-  function show({kind:type="",term="",key:id="",offset=0,path=[]}={}){
+  function show({kind:type="",term="",key:id="",offset=0,path=[],anchor}={}){
     if(!allowed())return;
     session=thread();if(!box.open)returnFocus=document.activeElement;
     filter(type);search.value=term;
@@ -333,7 +364,7 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
     }
     top.setAttribute("aria-expanded","true");
     launch.classList.add("current");
-    load(false,id?{key:id,offset,path}:null);
+    load(false,id?{key:id,offset,path,anchor}:null);
     if(!id&&matchMedia("(pointer:fine)").matches)search.focus();
   }
   for(const [value,label] of kinds){

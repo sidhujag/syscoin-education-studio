@@ -296,6 +296,32 @@ class Grant:
             _settle(db, self._agent.actor, call, usage, final)
 
 
+def _settled_meet(db, actor, now):
+    """Only a trusted import and its matching charge can retire a lost opening."""
+    row = db.execute("""SELECT c.ticket FROM agent_live_calls c
+        WHERE c.channel='Meet' AND c.state='unknown' AND c.expires<?
+          AND c.session IS NULL AND c.seconds IS NULL AND NOT c.final AND c.ended IS NULL
+          AND EXISTS (SELECT 1 FROM agent_model_runs r
+              JOIN org_cost_usage u ON u.usage_ref=r.usage_ref AND u.state=r.state
+                   AND u.actor=r.actor AND u.kind=r.kind AND u.charge_ref=r.usage_ref
+              JOIN org_cost_receipts b ON b.charge_ref=u.charge_ref AND b.cost_micros=r.cost
+              WHERE r.actor=? AND r.request_id=c.request AND r.digest=c.binding AND r.kind='live'
+                AND r.reconciled!='' AND r.state IN ('completed','failed')
+                AND r.ended BETWEEN r.started AND ?)
+        LIMIT 1""", (now - _GRACE, actor, now)).fetchone()
+    return row[0] if row else None
+
+
+def _expire_meet(db, actor, now, *, expected=None):
+    # Check under the slot's write lock. Expiry says nothing about duration
+    # or a confirmed provider refusal. Keep the original ticket and charge.
+    ticket = _settled_meet(db, actor, now)
+    if not ticket or expected is not None and ticket != expected:
+        return 0
+    db.execute("UPDATE agent_live_calls SET state='expired' WHERE ticket=?", (ticket,))
+    return 1
+
+
 def reserve(fleet, cfg, record, *, packet=None, binding=None):
     """Bind a gateway-verified request to one active enrollment and one operator account."""
     _require(isinstance(record, dict) and set(record) == {*_SEAT, "channel", "ticket", "nonce", "content", "expires"}
@@ -330,6 +356,7 @@ def reserve(fleet, cfg, record, *, packet=None, binding=None):
         pools.install(db)
         _remaining(db, row, now)
         _install(db)
+        _expire_meet(db, agent.actor, now)
         _require(not db.execute("""SELECT 1 FROM agent_live_calls WHERE ticket=? OR state='unknown'
                     OR (state='ready' AND expires>?) OR (state='open' AND expires>=?)""",
                     (ticket, now, now - _GRACE)).fetchone())
@@ -428,11 +455,11 @@ def _settle(db, actor, call, usage, final):
 
 
 def reconcile(agent, transport=None):
-    """Poll only an existing private WebRTC dispatch. Never reopen a session.
+    """Return 1 for a newly closed ticket. Never reopen a session.
 
-    The opening command exits once the browser has its session. A cold worker
-    checks at most one due ticket per sweep. Allow one poll per 30 seconds
+    Only private WebRTC dispatches poll Studio. Allow one poll per 30 seconds
     for a full call plus four attempts for a delayed or interrupted close.
+    Otherwise a cold worker can retire a settled Meet opening locally.
     """
     with agent.store() as db:
         if (not db.execute("SELECT 1 FROM sqlite_master WHERE name='agent_live_calls'").fetchone()
@@ -443,11 +470,18 @@ def reconcile(agent, transport=None):
             return 0
         who = _seat(db, agent)
         seat = digest(who)
+        now = int(time.time())
         due = db.execute("""SELECT * FROM agent_live_calls WHERE channel='Studio call'
                     AND seat=? AND state IN ('unknown','open') AND poll<=? AND polls<?
-                    ORDER BY poll,rowid LIMIT 1""", (seat, int(time.time()), client_live.LENGTH // 30 + 4)).fetchone()
+                    ORDER BY poll,rowid LIMIT 1""", (seat, now, client_live.LENGTH // 30 + 4)).fetchone()
+        if not due:
+            expired = _settled_meet(db, agent.actor, now)
+            if not expired:
+                return 0
     if not due:
-        return 0
+        with agent.store(write=True) as db:
+            _require(_seat(db, agent) == who and not db.execute("SELECT paused FROM person").fetchone()[0])
+            return _expire_meet(db, agent.actor, int(time.time()), expected=expired)
     transport = transport or wire.https(who["origin"])
     _require(getattr(transport, "studio_origin", "") == who["origin"])
     ticket = due["ticket"]

@@ -12136,3 +12136,442 @@ test("Knowledge · Work attention toggles a focused peer read without mutating w
   await p.click("#peer-counts button");await p.waitForSelector("#peer-records:has-text('Try a smaller sample')");
   assert.deepEqual(queries,[null,"attention",null]);assert.deepEqual(posts,[]);
 });
+
+for(const width of [320,1180])test("Member standing · an open profile drops withdrawn credit and an overturned approval at "+width,async t=>{
+  const {p,user,handlers,start,reads,posts}=await chatDesk(t,width);
+  user.standing=true;
+  const messages=handlers.messages;
+  handlers.messages=member=>({...messages(member),reports:[{title:"Review the remaining cases. ".repeat(90),created_at:now}]});
+  const review={key:"peer:31",title:"Check the wallet upgrade",outcome:"approved",at:now-80,reviewer:"coordinator"};
+  let standing={work:{approved:1,latest:review},credits:1,reputation:1};
+  handlers["member-standing"]=member=>({member,as_of:now,...standing});
+  const readsOf=op=>reads.filter(x=>x===op).length;
+  const update=async()=>{
+    const done=p.waitForResponse(r=>r.url().includes("op=member-standing"));
+    await p.clock.fastForward(12500);await done;
+  };
+  await start();await p.click("#rail-dms [data-thread='dm:eng']");
+  await p.waitForSelector("#messages article");await p.fill("#draft","Keep my draft");
+  await p.click("#profile-toggle");
+  const panel=p.locator("#profile-standing"),task=panel.locator("button");
+  await task.focus();
+  assert.match(await panel.innerText(),/1 workflow credit/);
+  const position=await p.locator("#person-more").evaluate(el=>{el.scrollTop=20;return el.scrollTop;});
+  assert.ok(position>0);
+  const initial=readsOf("messages");
+  await update();
+  assert.equal(readsOf("member-standing"),2);
+  assert.equal(readsOf("messages"),initial+1);
+  assert.ok(await task.evaluate(el=>el===document.activeElement));
+  standing={work:standing.work,withdrawn_uses:1};
+  await update();await panel.getByText("1 workflow use withdrawn").waitFor();
+  assert.doesNotMatch(await panel.innerText(),/1 workflow credit/);
+  assert.ok(await task.evaluate(el=>el===document.activeElement));
+  assert.equal(await p.locator("#person-more").evaluate(el=>el.scrollTop),position);
+  standing={};
+  await update();await panel.getByText(/No current reviews/).waitFor();
+  assert.equal(await task.count(),0);
+  assert.ok(await panel.locator("h3").evaluate(el=>el===document.activeElement));
+  await p.click("#side-close");
+  const closed=p.waitForResponse(r=>r.url().includes("op=snapshot"));
+  await p.clock.fastForward(18000);await closed;await p.waitForTimeout(65);
+  assert.equal(readsOf("member-standing"),4);
+  assert.equal(await p.inputValue("#draft"),"Keep my draft");
+  assert.deepEqual(posts,[]);
+});
+
+test("Member standing · work hints supersede a slow reply without a chat read",async t=>{
+  const {p,user,handlers,open,ready,until,requests,reads,posts}=await streamPortal(t);
+  user.standing=true;
+  const old=Promise.withResolvers();
+  let count=0;
+  handlers["member-standing"]=member=>{
+    if(++count===2)return old.promise;
+    return {member,as_of:now,...(count===1?{credits:1}:{withdrawn_uses:1})};
+  };
+  await open();const link=await ready();await p.click("#branches button");
+  await p.waitForSelector("#messages article");await p.click("#profile-toggle");
+  const panel=p.locator("#profile-standing");
+  await panel.getByText(/1 workflow credit/).waitFor();
+  const chats=requests("messages").length;
+  for(let i=0;i<12;i++)link.changed("work");
+  await until(()=>count===2);
+  assert.match(await panel.innerText(),/1 workflow credit/);
+  link.changed("work");await panel.getByText(/1 workflow use withdrawn/).waitFor();
+  old.resolve({member:"eng",as_of:now,credits:900});
+  await p.waitForTimeout(80);
+  assert.equal(count,3);
+  assert.doesNotMatch(await panel.innerText(),/900|workflow credit/);
+  assert.equal(requests("messages").length,chats);
+  assert.equal(reads.filter(op=>op==="member-standing").length,3);
+  await p.click("#side-close");
+  const before=requests("snapshot").length;
+  link.changed("work");await until(()=>requests("snapshot").length>before);
+  await p.waitForTimeout(80);
+  assert.equal(count,3);
+  assert.deepEqual(posts,[]);
+});
+
+for(const width of [390,1180])test("Owner delivery · only confirmation clears the blocked switch at "+width,async t=>{
+  const {p,start,aster,rail,handlers,posts}=await chatDesk(t,width);
+  handlers.snapshot().members[0].independent=true;
+  const rows=[],sam="#rail-dms [data-thread='dm:eng']";
+  handlers.messages=member=>({member,items:member==="coordinator"?rows:[]});
+  handlers.message=body=>{
+    if(posts.length===1){
+      rows.push({id:94,member_id:"owner",body:body.body,created_at:now});
+      return "drop";
+    }
+    if(posts.length===2)return {status:400,error:"Check this retry."};
+    return {event_id:94};
+  };
+  await start();await p.click(aster);await p.fill("#draft","Please confirm the final total.");
+  await p.press("#draft","Enter");await p.waitForSelector("#receipt:has-text('No confirmation')");
+  await p.waitForSelector("#messages [data-message='94']");
+  await rail();await p.click(sam);
+  assert.match(await p.textContent("#rail-notice"),/Delivery is unconfirmed/);
+  if(width===390)await p.click("#rail-close");
+  await p.press("#draft","Enter");await p.waitForSelector("#receipt:has-text('Check this retry')");
+  await p.clock.fastForward(4100);
+  assert.match(await p.textContent("#rail-notice"),/Delivery is unconfirmed/);
+  await p.press("#draft","Enter");await p.waitForSelector("#receipt:has-text('Message saved.')");
+  assert.equal(await p.textContent("#rail-notice"),"");
+  await p.clock.fastForward(8200);await rail();
+  assert.equal(await p.textContent("#person"),"Aster");
+  assert.equal(await p.textContent("#rail-notice"),"");
+  assert.equal(await p.locator("#messages [data-message='94']").count(),1);
+  assert.equal(posts.length,3);assert.deepEqual(posts[0],posts[1]);assert.deepEqual(posts[1],posts[2]);
+  await p.click(sam);await p.waitForSelector("#person:has-text('Sam')");
+});
+
+test("Owner delivery · a new draft still blocks creating a channel after a save",async t=>{
+  const {p,start,aster,handlers,posts}=await chatDesk(t,1180);
+  const gate=Promise.withResolvers();
+  handlers.message=()=>gate.promise;
+  await start();await p.click(aster);await p.fill("#draft","First question");await p.click("#rail-new");
+  await p.waitForSelector("#rail-notice:has-text('draft')");
+  await p.click("#post");await p.waitForSelector("#receipt:has-text('Sending')");
+  await p.fill("#draft","Different question");gate.resolve({event_id:79});
+  await p.waitForSelector("#post:enabled");await p.clock.fastForward(4100);
+  assert.match(await p.textContent("#rail-notice"),/draft/);
+  assert.equal(await p.inputValue("#draft"),"Different question");
+  await p.fill("#draft","");await p.clock.fastForward(4100);
+  await p.waitForSelector("#rail-notice",{state:"hidden"});
+  assert.ok(await p.isHidden("#group-picker"));assert.equal(posts.length,1);
+});
+
+test("Owner delivery · hanging up clears the call warning without changing chats",async t=>{
+  const fixture=await chatDesk(t,1180),{p,rail,channel}=fixture;
+  await liveCall(t,1180,false,false,{},fixture);
+  await p.waitForSelector("#mute");await rail();await p.click(channel);
+  await p.waitForSelector("#rail-notice:has-text('call')");
+  await p.click("#hangup");await p.waitForFunction(()=>audioTrace.stops===1);
+  assert.equal(await p.textContent("#rail-notice"),"");
+  assert.equal(await p.textContent("#person"),"Aster");
+});
+
+async function profileDraft(t,width,quote=false){
+  const {p,start,aster,posts,handlers}=await chatDesk(t,width);
+  const items=Array.from({length:35},(_,i)=>({id:i+11,member_id:i%3?"coordinator":"owner",created_at:now-100+i,
+    body:"Question "+(i+1)+" — Can you confirm the milestone for the next wallet preview on Friday?"}));
+  handlers.messages=member=>({member,items});
+  const text="Please verify the attached item and review the token balance before the next sprint starts."+
+    (quote?"\nMonday 7:30?":"");
+  await p.setViewportSize({width,height:width<500?844:820});await start();await p.click(aster);
+  await p.waitForSelector("#messages [data-message='45']");
+  if(quote)await p.click("#messages [data-message='45'] .reply-action");
+  await p.click("#profile-toggle");await p.fill("#draft",text);
+  return {p,posts,handlers,items,text};
+}
+
+for(const width of [320,390])test("Owner chats · Send fits beside a quoted image with Profile open at "+width,async t=>{
+  const {p,posts,handlers,text}=await profileDraft(t,width,true);
+  handlers.upload=()=>({ok:true});handlers.message=()=>({event_id:46});
+  await pasteMedia(p);await p.waitForSelector("#attachments img[src]");
+  for(const height of width===320?[568]:[540,541]){
+    await p.setViewportSize({width,height});
+    await p.evaluate(()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done))));
+    // A click or focus call could scroll an obscured button back into view.
+    for(const selector of ["#post","#side-close","#quote button","#attachments .remove"]){
+      assert.ok(await p.locator(selector).evaluate(el=>{
+        const r=el.getBoundingClientRect(),x=r.left+r.width/2;
+        return r.bottom<=innerHeight&&[r.top+4,r.bottom-4].every(y=>el.contains(document.elementFromPoint(x,y)));
+      }),selector);
+    }
+    assert.ok(await p.locator("#messages").evaluate(el=>el.clientHeight>=80));
+  }
+  await p.click("#side-close");assert.equal(await p.inputValue("#draft"),text);
+  await p.press("#draft","Tab");await p.keyboard.press("Tab");await p.keyboard.press("Enter");
+  await p.waitForFunction(()=>!document.querySelector("#draft").value);
+  assert.deepEqual(posts.map(row=>row.op),["upload","message"]);
+  assert.equal(posts[1].body.body,text);assert.equal(posts[1].body.reply_to,45);
+  assert.deepEqual(posts[1].body.media,[posts[0].body.id]);
+});
+
+test("Owner chats · returning from landscape keeps the newest approval in view",async t=>{
+  const {p,items,text,posts}=await profileDraft(t,1320);
+  await p.setViewportSize({width:568,height:320});
+  const log=p.locator("#messages");
+  await p.waitForFunction(()=>document.querySelector("#messages").clientWidth<500);
+  await log.evaluate(el=>el.scrollTop=el.scrollHeight);
+  await p.waitForTimeout(80);
+  await p.setViewportSize({width:1320,height:820});
+  await p.waitForFunction(()=>document.querySelector("#messages").clientWidth>500);
+  items.push({id:46,member_id:"coordinator",body:"New approval arrived.",created_at:now});
+  await p.clock.fastForward(4200);
+  const latest=log.locator("[data-message='46']");
+  await latest.waitFor({state:"attached"});
+  assert.ok(await latest.evaluate(el=>el.getBoundingClientRect().bottom<=el.parentNode.getBoundingClientRect().bottom+1));
+  assert.equal(await p.inputValue("#draft"),text);assert.deepEqual(posts,[]);
+});
+
+test("Owner chats · adding a channel image preserves a partially visible first row",async t=>{
+  const {p,start,channel,user,handlers,posts}=await chatDesk(t,1180);
+  user.channel_previews=true;
+  const read=handlers.conversation;
+  handlers.conversation=thread=>({...read(thread),items:Array.from({length:40},(_,i)=>({
+    id:i+1,member_id:"eng",created_at:now-44+i,body:"Check package "+(i+1)+" on Android and iOS."
+  }))});
+  await start();await p.click(channel);
+  const middle=p.locator("#messages [data-message='18']");
+  await middle.evaluate(el=>el.scrollIntoView({block:"center"}));
+  const top=()=>middle.evaluate(el=>el.getBoundingClientRect().top-el.parentNode.getBoundingClientRect().top);
+  const y=await top();await pasteMedia(p);await p.waitForSelector(".thumb img[src]");
+  assert.ok(Math.abs(await top()-y)<2);
+  await p.click(".thumb .remove");assert.ok(Math.abs(await top()-y)<2);assert.deepEqual(posts,[]);
+});
+
+for(const [width,mode] of [[320,"Close"],[390,"Escape"],[880,"Resize"],[1220,"Close"],[1320,"Escape"]]){
+  test("Knowledge · physical edits after "+mode+" reach the outgoing DM at "+width,async t=>{
+    const {p,posts}=await libraryDesk(t,width);
+    await p.focus("#draft");
+    await p.keyboard.type("Do deploy.");
+    for(const key of ["Home","ArrowRight","ArrowRight","Meta+k"])await p.keyboard.press(key);
+    await p.waitForSelector("#knowledge-search:focus");
+    if(mode==="Resize"){
+      await p.setViewportSize({width:390,height:760});
+      await p.waitForSelector("#knowledge:modal");
+    }
+    if(mode==="Close")await p.click("#knowledge-close");
+    else await p.keyboard.press("Escape");
+    await p.waitForSelector("#knowledge",{state:"hidden"});
+    await p.clock.fastForward(4600);
+    const draft=p.locator("#draft");
+    assert.deepEqual(await draft.evaluate(el=>[document.activeElement===el,el.selectionStart,el.selectionEnd]),[true,2,2]);
+    // A focused textarea can still be missing its editing selection. Do not refocus it.
+    for(const key of ["Space","n","o","t"])await p.keyboard.press(key);
+    assert.equal(await draft.inputValue(),"Do not deploy.");
+    await p.keyboard.press("Enter");
+    await p.waitForFunction(()=>!document.querySelector("#draft").value);
+    assert.deepEqual(posts.map(x=>[x.op,x.body.body]),[["message","Do not deploy."]]);
+  });
+}
+for(const width of [390,1220])test("Knowledge · edit after a citation at "+width,async t=>{
+  const {p,posts,row,item}=await libraryDesk(t,width);
+  await p.fill("#draft","Check this.");
+  await p.keyboard.press("Home");
+  await p.keyboard.press("Control+k");
+  if(width===390){
+    await row.locator("[data-item]").click();
+    await p.locator("#knowledge-detail").getByRole("button",{name:"Cite in draft",exact:true}).click();
+  }else await row.getByRole("button",{name:"Cite",exact:true}).click();
+  await p.waitForSelector("#knowledge",{state:"hidden"});
+  const cited="Check this.\n"+item.citation;
+  assert.deepEqual(await p.locator("#draft").evaluate(el=>[el.selectionStart,el.selectionEnd]),[cited.length,cited.length]);
+  await p.keyboard.press("Shift+Enter");await p.keyboard.type("Hold.");
+  assert.equal(await p.inputValue("#draft"),cited+"\nHold.");
+  await p.keyboard.press("Enter");
+  await p.waitForFunction(()=>!document.querySelector("#draft").value);
+  assert.deepEqual(posts.map(x=>x.body.body),[cited+"\nHold."]);
+  assert.deepEqual(posts[0].body.citations,[{key:item.key,status:item.status}]);
+});
+
+for(const width of [320,1320]){
+  test("Knowledge · reviewing a resolved dispute removes the row and preserves the draft at "+width,async t=>{
+    const {p,item,row,terms,posts}=await libraryDesk(t,width);
+    item.status="contested";
+    await p.fill("#draft","Wait for confirmation.");await p.click("#top-knowledge");
+    await p.click("#knowledge-issues");await row.waitFor();
+    assert.equal(terms.at(-1).kind,"contested");
+    item.status="proven";
+    await row.getByRole("button",{name:"Evidence",exact:true}).click();
+    await p.waitForSelector("#knowledge-status:has-text('No disputed')");
+    assert.equal(await row.count(),0);
+    assert.match(await p.innerText("#knowledge-summary"),/^0 results/);
+    assert.equal(await p.evaluate(()=>document.activeElement.id),"knowledge-issues");
+    await p.click("#knowledge-issues");await row.waitFor();
+    await row.getByRole("button",{name:"Evidence",exact:true}).click();
+    await row.getByText("Restored the original balance.").waitFor();
+    const cite=row.locator(".kb-cite");
+    await cite.scrollIntoViewIfNeeded();
+    const r=await cite.boundingBox();
+    await p.mouse.click(r.x+r.width/2,r.y+r.height-3);
+    await p.waitForSelector("#knowledge",{state:"hidden"});
+    assert.equal(await p.inputValue("#draft"),"Wait for confirmation.\n"+item.citation);
+    assert.deepEqual(posts,[]);
+  });
+  test("Knowledge · fourth-page Source and Back retain position without replaying earlier pages at "+width,async t=>{
+    const {p,item,handlers,row,posts}=await libraryDesk(t,width),pages=[];
+    handlers.knowledge=(_member,before,_job,q)=>{
+      if(q.has("item"))return {item};
+      const page=Number(before||1);pages.push(page);
+      const items=Array.from({length:7},(_,i)=>page===4&&i===3?item:
+        {...item,key:"method:"+(10*page+i),title:"Related method "+page+"-"+i});
+      return {items,before:page<4?String(page+1):"",total:28,disputed:0};
+    };
+    await p.fill("#draft","Please test this method.");await p.click("#top-knowledge");
+    for(let i=2;i<=4;i++){
+      await p.click("#knowledge-more");
+      await p.waitForSelector('[data-item="method:'+10*i+'"]');
+    }
+    const card=row.locator(".kb-card");
+    await card.evaluate(b=>b.scrollIntoView({block:"center"}));
+    const y=(await card.boundingBox()).y;
+    await row.getByRole("button",{name:"Source",exact:true}).click();
+    await p.click(".task-back:visible:has-text('Knowledge')");
+    await p.waitForSelector("#knowledge-detail h3");
+    await p.click("#knowledge-back");await row.waitFor();
+    assert.deepEqual(pages,[1,2,3,4,3,4]);
+    assert.ok(Math.abs((await card.boundingBox()).y-y)<2);
+    assert.equal(await p.evaluate(()=>document.activeElement.dataset.item),item.key);
+    await p.click("#knowledge-close");
+    assert.equal(await p.inputValue("#draft"),"Please test this method.");
+    assert.deepEqual(posts,[]);
+  });
+}
+
+for(const mode of ["citation","rejected citation","photo only","plain caption","manual retry"]){
+  test("Owner composer · the earlier photo stays with its own draft · "+mode,async t=>{
+    const {p,handlers,posts,row,item}=await libraryDesk(t,mode==="manual retry"?1180:390);
+    const rejected=mode==="rejected citation",cited=mode.includes("citation"),retry=mode==="manual retry";
+    const cite=async()=>{
+      await p.click("#top-knowledge");await row.getByRole("button",{name:"Cite",exact:true}).click();
+      await p.waitForSelector("#knowledge",{state:"hidden"});
+    };
+    await p.click("#messages [data-message='78'] .reply-action");
+    if(mode!=="photo only")await p.fill("#draft","Here is the original.");
+    await pasteMedia(p);await p.waitForSelector("#attachments .thumb img[src]");
+    if(cited)await cite();
+    const text=await p.inputValue("#draft"),messages=()=>posts.filter(r=>r.op==="message").map(r=>r.body);
+    handlers.upload=()=>({ok:true});
+    if(retry){
+      handlers.message=()=>"drop";await p.press("#draft","Enter");
+      await p.waitForSelector("#receipt:has-text('No confirmation')");
+    }
+    const sent=Promise.withResolvers(),delivery=Promise.withResolvers();
+    handlers.message=()=>{sent.resolve();return delivery.promise;};
+    await p.press("#draft","Enter");await sent.promise;
+    const next="Separate topic, what time works?";
+    await p.keyboard.type(next);
+    assert.ok(await p.isHidden("#attachments")&&await p.isHidden("#quote"));
+    delivery.resolve(rejected?{status:409,code:"citation_changed",error:"Reference changed."}:"drop");
+    const restore="#messages .unsent button:text-is('Restore draft')";
+    await p.waitForSelector(restore);await p.click(restore);
+    assert.equal(await p.inputValue("#draft"),next);
+    assert.ok(await p.isHidden("#attachments"));
+    handlers.message=()=>({event_id:95});
+    await p.press("#draft","Enter");await p.waitForFunction(()=>!document.querySelector("#draft").value);
+    const first=messages()[0],later=messages().at(-1);
+    if(retry)assert.deepEqual(first,messages()[1]);
+    assert.equal(later.body,next);assert.notEqual(later.request_id,first.request_id);
+    for(const field of ["media","citations","reply_to","analyze"])assert.ok(!(field in later));
+    await p.click(restore);await p.waitForSelector("#attachments .thumb img[src]");
+    assert.equal(await p.inputValue("#draft"),text);
+    assert.ok(await p.isVisible("#quote")&&await p.isHidden(".unsent"));
+    if(rejected){item.status="contested";await cite();}
+    await p.press("#draft","Enter");await p.waitForSelector("#attachments",{state:"hidden"});
+    const final=messages().at(-1);
+    assert.equal(messages().length,retry?4:3);
+    assert.equal(final.reply_to,78);assert.equal(final.media.length,1);
+    assert.deepEqual(final.media,first.media);
+    if(rejected){
+      assert.notEqual(final.request_id,first.request_id);
+      assert.deepEqual(final.citations,[{key:item.key,status:"contested"}]);
+    }else assert.deepEqual(final,first);
+    assert.equal(posts.filter(r=>r.op==="upload").length,1);
+  });
+}
+
+test("Owner composer · typing during upload keeps preview withdrawal effective on the earlier photo",async t=>{
+  const {p,page,posts,handlers}=await previewDM(t);
+  const sent=Promise.withResolvers(),upload=Promise.withResolvers();
+  handlers.upload=body=>{sent.resolve(body);return upload.promise;};
+  handlers.message=()=>({event_id:9});
+  await p.fill("#draft","Review this");await pasteMedia(p);await p.waitForSelector(".thumb img[src]");
+  await p.press("#draft","Enter");const file=await sent.promise;
+  await p.keyboard.type("Review this");
+  page.media_previews=false;await p.clock.fastForward(4100);await p.waitForSelector("#attach",{state:"hidden"});
+  upload.resolve({ok:true});await p.waitForSelector("#messages .unsent");
+  await p.press("#draft","Enter");await p.waitForFunction(()=>!document.querySelector("#draft").value);
+  assert.equal("media" in posts[1].body,false);
+  await p.click("#messages .unsent button:text-is('Restore draft')");
+  await p.waitForSelector("#attachments:has-text('unavailable')");
+  assert.ok(await p.isDisabled("#post"));
+  page.media_previews=true;await p.clock.fastForward(4100);await p.waitForSelector("#post:enabled");
+  await p.click("#post");await p.waitForSelector("#attachments",{state:"hidden"});
+  assert.deepEqual(posts.map(r=>r.op),["upload","message","message"]);
+  assert.deepEqual(posts[2].body.media,[file.id]);
+});
+
+for(const saved of [false,true])test("Owner composer · check an earlier channel recording before "+
+    (saved?"clearing a delivered draft":"changing its recipients"),async t=>{
+  const {p,user,handlers,posts,start,channel}=await chatDesk(t,390);
+  user.direct_model="gpt-6.3-astra";
+  let revision=2;
+  handlers.conversation=thread=>({thread,group:{id:7,revision,members:revision===2?["eng"]:["eng","dev-1"]},items:[]});
+  const reached=Promise.withResolvers(),delivery=Promise.withResolvers();
+  handlers.upload=()=>({ok:true});
+  handlers["group-message"]=()=>{reached.resolve();return delivery.promise;};
+  const messages=()=>posts.filter(r=>r.op==="group-message").map(r=>r.body);
+  await start();await p.click(channel);await p.fill("#draft","Listen here.");
+  await p.setInputFiles("#files",silence());
+  p.once("dialog",d=>d.accept());await p.click(".analyze input");
+  await p.press("#draft","Enter");await reached.promise;
+  await p.keyboard.type("Another topic");delivery.resolve("drop");
+  const recover="#messages .unsent button:text-is('Restore draft')";
+  await p.waitForSelector(recover);
+  handlers["group-message"]=()=>({id:20});
+  await p.press("#draft","Enter");await p.waitForFunction(()=>!document.querySelector("#draft").value);
+  const [first,next]=messages();
+  assert.equal(first.analyze,user.direct_model);assert.equal(next.media,undefined);assert.equal(next.analyze,undefined);
+  revision=3;await p.clock.fastForward(4100);await p.waitForSelector("#audience");
+  p.once("dialog",d=>d.accept());await p.click("#audience");
+  await p.click(recover);await p.waitForSelector("#audience:has-text('Check delivery')");
+  assert.ok(await p.isDisabled("#post"));assert.equal(await p.isChecked(".analyze input"),false);
+  await p.press("#draft","Enter");assert.equal(messages().length,2);
+  handlers["group-message"]=()=>saved?{id:19}:{status:409,error:"Membership changed."};
+  await p.click("#audience");await p.waitForSelector("#post:enabled");
+  assert.deepEqual(messages()[2],first);
+  if(saved){
+    assert.equal(await p.inputValue("#draft"),"");assert.ok(await p.isHidden("#attachments"));
+  }else{
+    assert.equal(await p.inputValue("#draft"),"Listen here.");
+    handlers["group-message"]=()=>({id:21});
+    await p.click("#post");await p.waitForSelector("#attachments",{state:"hidden"});
+    const final=messages()[3];
+    assert.equal(final.revision,3);assert.notEqual(first.request_id,final.request_id);
+    assert.equal(final.analyze,undefined);assert.deepEqual(final.media,first.media);
+  }
+  assert.equal(posts.filter(r=>r.op==="upload").length,1);
+});
+
+test("Owner composer · parking a photo cannot restore a quote that is now on hold",async t=>{
+  const {p,handlers,posts}=await libraryDesk(t,390);
+  const sent=Promise.withResolvers(),delivery=Promise.withResolvers();
+  handlers.upload=()=>({ok:true});
+  handlers.message=()=>{sent.resolve();return delivery.promise;};
+  await p.click("#messages [data-message='78'] .reply-action");
+  await pasteMedia(p);await p.waitForSelector(".thumb img[src]");
+  await p.press("#draft","Enter");await sent.promise;
+  await p.keyboard.type("Separate topic");delivery.resolve({status:409,error:"Check recipients."});
+  await p.waitForSelector("#messages .unsent");
+  handlers.messages=member=>({member,items:[{member_id:member,id:78,body:"On hold",held:true,created_at:now}]});
+  handlers.message=()=>({event_id:89});
+  await p.press("#draft","Enter");await p.waitForSelector("#messages :text-is('On hold')");
+  await p.click("#messages .unsent button:text-is('Restore draft')");
+  await p.waitForSelector(".thumb img[src]");assert.ok(await p.isHidden("#quote"));
+  await p.click("#post");await p.waitForSelector("#attachments",{state:"hidden"});
+  const [original,,restored]=posts.filter(r=>r.op==="message").map(r=>r.body);
+  assert.equal(original.reply_to,78);assert.equal(restored.reply_to,undefined);
+  assert.deepEqual(restored.media,original.media);
+});

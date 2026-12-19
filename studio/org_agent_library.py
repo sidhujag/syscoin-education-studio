@@ -127,15 +127,29 @@ def _notes(db, actor, query, vector, limit):
         return knowledge.search(db, query, only_scope="shared", member_id=actor, sector=sector,
                                 limit=knowledge.MAX_RESULTS, vector=vector, ids=ids, rank_titles=True)
 
+    # A complete technical title (for example HTTPS) can consist entirely
+    # of words ignored by the keyword index. Match the title itself without
+    # making every URL in the corpus a candidate.
+    exact = set()
+    if query and not next(knowledge._terms(query), None) and (wanted := title_key(query)):
+        where, args = public_notes(db, actor=actor)
+        for row in db.execute(f"""SELECT n.* FROM org_notes n WHERE n.title=? COLLATE NOCASE
+                AND n.withdrawn_at IS NULL AND n.superseded_by IS NULL AND {where}
+                ORDER BY n.created_at DESC,n.id DESC""", (wanted, *args)):
+            if item := _item(row, _NOTE):
+                exact.add(row["id"])
+                yield item
+        if not vector:
+            return
     rows = search()
     for row in rows:
-        if item := _item(row, _NOTE):
+        if row["id"] not in exact and (item := _item(row, _NOTE)):
             yield item
     if len(rows) < knowledge.MAX_RESULTS:
         return
     # The first shortlist can consist entirely of ineligible text. Only on
     # exhausting it, rank the remaining shared IDs under the same search rules.
-    seen = {r["id"] for r in rows}
+    seen = exact | {r["id"] for r in rows}
     remaining = (key for key, in db.execute("""SELECT id FROM org_notes WHERE shared=1
         AND withdrawn_at IS NULL AND superseded_by IS NULL""") if key not in seen)
     topic = title_key(query)
@@ -177,8 +191,8 @@ def _board(scope, grants, query, *, reference=None):
         if item:
             text = " ".join(item[k] for k in ("title", "body", "source", "name"))
             score = len(terms.intersection(knowledge._terms(text, index=True, subphrases=True)))
-            if score or not query:
-                exact = bool(topic and title_key(item["title"]) == topic)
+            exact = bool(topic and title_key(item["title"]) == topic)
+            if exact or score or not query:
                 found[category].append((exact, exact and not item["contested"], score,
                                         item["recommended"], item["id"], item))
     return {key: [r[-1] for r in sorted(rows, reverse=True)] for key, rows in found.items()}

@@ -43,6 +43,46 @@ class OwnerMemory(TestCase):
         self.assertNotIn("Olivine", str(self.f.history()))
         return event
 
+    def test_source_phrase_reopens_a_differently_worded_lesson_only_in_its_owner_chat(self):
+        question = self.ask("The Violet layout uses the Willow sample.")
+        self.model.return_value = offer(topic="printing", lesson="Ask Devon about sizing.")
+        self.wake()
+        self.ask("Is this a new sample?")
+        self.model.return_value = offer()
+        self.wake()
+        self.assertNotIn("Devon", str(self.packet()["your_memory"]["reminders"]))
+        self.ask("Check the WILLOW sample again.")
+        self.wake()
+        cards = self.packet()["your_memory"]["reminders"]
+        self.assertIn("Ask Devon about sizing.", str(cards))
+        self.assertEqual([s["id"] for c in cards for s in c.get("sources", ())], [question])
+        self.assertNotIn("Devon", str(self.f.history()))
+        with self.c.actor.store() as db:
+            terms, = db.execute("SELECT terms FROM agent_insights").fetchone()
+        self.assertNotIn("willow", terms.lower())
+
+    def test_unrelated_important_topics_do_not_displace_the_next_learning(self):
+        # An early private project must not become a premise of every later DM.
+        # Keep one hand-pinned note throughout the unrelated exchanges.
+        topics = ("orchard", "ceramics", "tournament", "courier", "lenses", "trains", "finance", "compiler")
+        with self.c.actor.store(write=True) as db:
+            agent_inference.grant(db, self.c.actor.actor, route="llama:test", private=True, calls=32)
+        for topic in topics:
+            event = self.ask("Remember the " + topic + " settings.")
+            self.model.return_value = offer(topic=topic, lesson=topic + " specifics.", importance="high")
+            self.wake()
+            self.assertIn(self.secret, str(self.packet()["your_memory"]))
+        saved = self.c.actor.reflections("compiler")
+        self.assertEqual([(r["topic"], r["events"], r["parents"], r["importance"]) for r in saved],
+                         [("compiler", [event], [], "high")])
+        self.assertEqual(len(self.c.actor.reflections()), len(topics))
+        self.ask("Which compiler?")
+        self.model.return_value = offer()
+        self.wake()
+        reminders = self.packet()["your_memory"]["reminders"]
+        self.assertEqual([item.get("topic") for item in reminders], [None, "compiler"])
+        self.assertEqual([s["id"] for s in reminders[-1]["sources"]], [event])
+
     def test_first_fresh_case_reopens_signed_original_and_only_the_operator_sees_the_lesson(self):
         first = self.teach()
         c = self.c

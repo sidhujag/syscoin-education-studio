@@ -91,6 +91,7 @@ const voice=voicePanel(api,(id,ended)=>{
     member.working=!!member.live.length;
   }
   chat.speaker(id);
+  if(ended)rail.recheck();
   if(selected)chat.presence(roster,selected,thread);
 },()=>session?.expires_at,()=>{
   if(messageCursor)text("latest","New message · Back to latest");
@@ -130,28 +131,25 @@ function switchReason(){
 function hasRail(){
   return owner()&&!retired&&session.conversations===true&&state&&!state.founder_pending&&Date.now()<session.expires_at*1000;
 }
-const rail=chatNavigation({api,tools,allowed:hasRail,roster:()=>roster,thread:conversation,seen:()=>inbox.seen(),
+const rail=chatNavigation({api,tools,switchReason,allowed:hasRail,roster:()=>roster,thread:conversation,seen:()=>inbox.seen(),
   addCitation(item,line){
     if(pendingPost)return pendingPost.uncertain?"Check the previous delivery before adding a reference.":
       "Wait for the current message to send.";
     return chat.addCitation(item,line);
   },
   choose(row,keyboard){
-    const reason=switchReason();
-    if(reason||!canLeaveChat())return reason;
+    if(!canLeaveChat())return;
     showConversation(row);
     if(keyboard)chat.focusComposer();
   },
-  create(){
+  createReason(){
     const reason=switchReason();
     if(reason)return reason;
     if(chat.hasDraft()||tools.hasDraft()||preferences.editing())return "Save or clear your draft before creating a channel.";
-    picker.open(null);
   },
+  create:()=>picker.open(null),
   close:leaveChat,
   team(){
-    const reason=switchReason();
-    if(reason){text("rail-notice",reason);return;}
     leaveChat();
     if(!$("detail").open){
       location.hash="team";
@@ -160,7 +158,6 @@ const rail=chatNavigation({api,tools,allowed:hasRail,roster:()=>roster,thread:co
     }
   },
   history(){
-    if(switchReason()){text("rail-notice",switchReason());return;}
     leaveChat();
     if($("detail").open)return;
     if(view==="activity")$("conversations").scrollIntoView();
@@ -960,6 +957,9 @@ function groupStatus(group,paused){
   else if(s.can_archive!==false)option("archive_group","Archive channel");
   box.append(actions);
 }
+function checkingDelivery(group){
+  return pendingPost?.uncertain&&pendingPost.payload.revision!==group?.revision;
+}
 function drawAudience(list){
   if(!list.group?.id){
     text("description","");
@@ -988,7 +988,7 @@ function drawAudience(list){
   }
   waitingRoster=null;
   const changed=audience&&(audience.revision!==next.revision||audience.id!==next.id);
-  const review=changed&&!!(chat.hasDraft()||pendingPost);
+  const review=checkingDelivery(next)||changed&&!!(chat.hasDraft()||pendingPost);
   const recipients=next.members.map(memberName).concat((next.people||[]).map(p=>p.name));
   text("sector",recipients.length+(recipients.length===1?" member":" members"));
   groupStatus(next,list.reply_holds||[]);
@@ -1026,7 +1026,7 @@ function drawAudience(list){
         }catch(error){
           if(prior!==pendingPost)return;
           if(error.status!==409)throw error;
-          pendingPost=null;text("receipt","Review the new members before sending.");
+          prior.uncertain=false;pendingPost=null;text("receipt","Review the new members before sending.");
         }
       });
       return;
@@ -1719,7 +1719,7 @@ async function refresh(verified,overview=false){
     }
     learning.update(view);
     peers.update();
-    tools.update(view==="activity");
+    tools.update(view==="activity",overview);
     inbox.update(next.inbox);
     rail.update(user.expires_at*1000);
     decisions.check(next.inbox,brief?.items);
@@ -1805,7 +1805,7 @@ async function change(fn,chatOnly=false){
   finally{
     busy=false;steering.refresh();
     if(!retired){
-      if($("rail-notice").textContent===switchingBusy)text("rail-notice",switchReason()||"");
+      rail.recheck();
       drawDirect();
       if(chatOnly&&stream.live())stream.posted();else refresh();
     }
@@ -1914,7 +1914,7 @@ $("send").onsubmit=e=>{
   if(!selected||busy||!owner()||!steering.ready()||!thread&&!roster.has(selected))return;
   const member=selected,task=steering.selected(),draft=chat.capture();
   if(!draft||e.submitter!==$("post"))return;
-  if(thread&&(waitingRoster||!audience||!$("audience").hidden||(!audience.members.length&&!audience.people?.length)))return;
+  if(thread&&(waitingRoster||!audience||checkingDelivery(audience)||!$("audience").hidden||(!audience.members.length&&!audience.people?.length)))return;
   const op=thread?"group-message":task?"steer":"message";
   const recipients=thread?audience.members:[member];
   if(op==="message"&&(replying.has(member)||direct?.state==="pending"))return;
@@ -1926,10 +1926,21 @@ $("send").onsubmit=e=>{
     // Bind only once. Retrying an unconfirmed save must replay the exact
     // request, even if Meet has started, ended or rejoined in the meantime.
     if(op==="message"&&draft.visit&&draft.visit===liveVisit())fields.meet_reference=draft.visit;
-    pendingPost={signature,saved:draft.saved,model:session.direct_model,payload:{...fields,version:state.version,request_id:crypto.randomUUID()}};
+    pendingPost={signature,model:session.direct_model,payload:{...fields,version:state.version,request_id:crypto.randomUUID()}};
   }
   const request=pendingPost;
+  request.saved=draft.saved;
   const valid=()=>!retired&&selected===member&&request===pendingPost&&(thread||roster.has(member));
+  // A later draft may already have been delivered. Restore the earlier
+  // request ID only in its own chat, with the original recipient revision.
+  const failed=()=>draft.failed(request.uncertain,()=>{
+    if(retired||selected!==member||pendingPost&&pendingPost!==request)return false;
+    if(request.uncertain){
+      pendingPost=request;
+      if(thread&&checkingDelivery(audience)){$("post").disabled=true;refresh();}
+    }
+    return true;
+  });
   change(async()=>{
     let saved,notifyCall;
     draft.sending();
@@ -1938,7 +1949,7 @@ $("send").onsubmit=e=>{
         try{
           if(!await draft.upload(valid)||!valid()){
             if(valid()){
-              draft.failed(request.uncertain);
+              failed();
               if(!request.uncertain)pendingPost=null;
               text("receipt",roster.get(member)?.independent?
                 "Attachment or access changed. Review your draft.":"Attachment removed. Review your draft.");
@@ -1966,7 +1977,7 @@ $("send").onsubmit=e=>{
       // cannot be resolved by a subsequent request being refused.
       if(!request.uncertain&&e.status>=400&&e.status<500&&e.status!==408)pendingPost=null;
       else request.uncertain=true;
-      draft.failed(request.uncertain);
+      failed();
       if(e.status===409&&e.code==="thread_unavailable")$("draft").focus();
       if(!e.status&&draft.fields.media)text("receipt","Delivery unconfirmed. Retry to check.");
       throw e;

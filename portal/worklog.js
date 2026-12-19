@@ -41,7 +41,7 @@ function browser({root,api,name,openChat,current,changed}){
   function anchor(el){
     return {key:el.dataset.key,source:el.dataset.source,y:offset(el)};
   }
-  function position(box,at,keyboard){
+  function position(box,at,focusPage){
     if(!root.getClientRects().length)return;
     const row=at&&Array.from(box.querySelectorAll(".task-card,.task-conversation")).find(el=>
       at.key?el.dataset.key===at.key:at.source&&el.dataset.source===at.source);
@@ -55,7 +55,7 @@ function browser({root,api,name,openChat,current,changed}){
     if(embedded){
       if(offset(root)<0||offset(root)>innerHeight-100)root.scrollIntoView({block:"start",behavior:"instant"});
     }else root.scrollTop=0;
-    if(at||keyboard){
+    if(at||focusPage){
       const target=(!at&&box.querySelector(".task-title,.task-card"))||box.querySelector("button");
       if(target){
         if(target.tagName!=="BUTTON")target.tabIndex=-1;
@@ -240,7 +240,9 @@ function browser({root,api,name,openChat,current,changed}){
     const cycle=request=new AbortController();
     const valid=()=>cycle===request&&current();
     let origin=document.activeElement;
-    const keyboard=!!next.back||origin?.matches("button:focus-visible");
+    // A direct task can replace its opener (for example, a profile review).
+    // Move focus only if the user hasn't moved on during the request.
+    const focusPage=!!next.back||(!page&&!!next.item)||origin?.matches("button:focus-visible");
     const previous=page;
     page=next;busy=true;
     if(!quiet){
@@ -274,7 +276,7 @@ function browser({root,api,name,openChat,current,changed}){
       if(quiet&&!active){
         root.scrollTop=top;
         if(focus?.matches(".task-refresh")&&!focus.isConnected)box.querySelector(".task-refresh").focus({preventScroll:true});
-      }else if(quiet||focus===origin||focus===document.body)position(box,active||at,keyboard);
+      }else if(quiet||focus===origin||focus===document.body)position(box,active||at,focusPage);
       signature=mark;
     }catch(e){
       if(valid()){
@@ -282,7 +284,7 @@ function browser({root,api,name,openChat,current,changed}){
         root.replaceChildren(node("p","task-caption",e.status?e.message:"Couldn’t refresh this view."),
           button("Retry",()=>load(next,false,at)),
           next.parent?backButton(next):button("Tasks",()=>{selection=null;load(home());}));
-        if(!quiet&&(document.activeElement===origin||document.activeElement===document.body))position(root,null,keyboard);
+        if(!quiet&&(document.activeElement===origin||document.activeElement===document.body))position(root,null,focusPage);
       }
     }finally{
       if(valid()){busy=false;root.removeAttribute("aria-busy");}

@@ -8746,10 +8746,33 @@ for(const width of [320,1180])test("Member standing · independent review opens 
   assert.match(await panel.innerText(),/2 contributions · Other operators checked 2 and used 1/);
   assert.ok(await panel.evaluate(el=>el.scrollWidth<=el.clientWidth));
   assert.equal(reads.filter(x=>x==="member-standing").length,1);
-  await reviewed.click();
+  if(width===320)await reviewed.click();
+  else await reviewed.press("Enter");
   await p.waitForSelector("#side-work .task-title:has-text('Check the wallet upgrade')");
+  assert.ok(await p.isVisible("#side-work .task-title:focus"));
   assert.equal(await panel.textContent(),"");
   assert.equal(await p.inputValue("#draft"),"Save my place");
+  assert.deepEqual(posts,[]);
+});
+
+test("Member standing · typing while a reviewed task loads keeps the insertion point",async t=>{
+  const {p,user,handlers,start,posts}=await chatDesk(t,1180);
+  user.standing=true;
+  const review={title:"Check the wallet upgrade",key:"peer:31",outcome:"approved",at:now-245,reviewer:"coordinator"};
+  handlers["member-standing"]=member=>({member,as_of:now,work:{approved:1,latest:review}});
+  const work=handlers.worklog,arrival=Promise.withResolvers();
+  handlers.worklog=async(...args)=>{
+    if(args[3].get("item"))await arrival.promise;
+    return work(...args);
+  };
+  await start();await p.click("#rail-dms [data-thread='dm:eng']");
+  await p.fill("#draft","Use 15");await p.click("#profile-toggle");
+  await p.locator("#profile-standing button").press("Enter");
+  await p.waitForSelector("#side-work[aria-busy=true]");
+  await p.focus("#draft");await p.keyboard.press("End");await p.keyboard.type("0");
+  arrival.resolve();await p.waitForSelector("#side-work .task-title");
+  await p.keyboard.type("0.");
+  assert.equal(await p.inputValue("#draft"),"Use 1500.");
   assert.deepEqual(posts,[]);
 });
 
@@ -12031,6 +12054,26 @@ async function libraryDesk(t,width){
   const row=p.locator("#knowledge-list .kb-entry").filter({has:p.locator('[data-item="method:2"]')});
   return {...desk,row,item,terms,config};
 }
+test("Chat controls · touch Send stays clear and the Knowledge label fits the available header",async t=>{
+  const {p,posts}=await libraryDesk(t,390);
+  await p.fill("#draft","Keep this in the draft");
+  for(const [width,height] of [[390,760],[320,568],[568,320],[540,760],[1024,768]]){
+    await p.setViewportSize({width,height});
+    const button=await p.locator("#post").evaluate(el=>{
+      const r=el.getBoundingClientRect(),emoji=document.querySelector("#emoji").getBoundingClientRect();
+      const hit=(x,y)=>el.contains(document.elementFromPoint(x,y));
+      return {width:r.width,height:r.height,gap:r.left-emoji.right,
+        hits:[[2,22],[22,2],[42,22],[22,42]].every(([x,y])=>hit(r.left+x,r.top+y))};
+    });
+    assert.ok(button.width>=44&&button.height>=44&&button.gap>=0&&button.hits,width+" "+JSON.stringify(button));
+    assert.equal(await p.isVisible("#top-knowledge span"),width>=540);
+    assert.ok(await p.locator(".chat-head").evaluate(el=>el.scrollWidth<=el.clientWidth));
+    await deskActions(p,"#top-knowledge","#profile-toggle","#post");
+  }
+  assert.equal(await p.inputValue("#draft"),"Keep this in the draft");
+  assert.deepEqual(posts,[]);
+});
+
 for(const width of [320,390,880,1320]){
   test("Knowledge · evidence, disputed count, draft and exact send at "+width,async t=>{
     const {p,posts,row,item,terms}=await libraryDesk(t,width);

@@ -258,6 +258,18 @@ class PrivateContinuity(TestCase):
         self.assertFalse(dialogue.current(self.db,stamp,self.now))
         self.assertEqual(self.find(ref)[0][0]["ref"],f"dm:{new}")
 
+    def test_next_handoff_requires_the_current_assignee_and_inherited_ticket(self):
+        old=self.dm("Ask Heidi to handle QX-1007.")
+        current=self.dm("Drew will replace Heidi on that assignment.",reply=old)
+        _,stamp=self.find(f"dm:{current}")
+        for text in ("Robin will replace Heidi on that assignment.",
+                     "Robin will replace Heidi on QX-1007.",
+                     "Robin will replace Drew on QX-1008."):
+            self.dm(text,reply=current)
+            self.assertTrue(dialogue.current(self.db,stamp,self.now),text)
+        self.dm("Robin will replace Drew on QX-1007.",reply=current)
+        self.assertFalse(dialogue.current(self.db,stamp,self.now))
+
     def test_hypothetical_and_ambiguous_clauses_are_history_only(self):
         key=self.dm("The guide budget is 0.125 SYS.")
         _,stamp=self.find(f"dm:{key}")

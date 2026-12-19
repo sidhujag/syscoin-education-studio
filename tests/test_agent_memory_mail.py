@@ -242,6 +242,31 @@ class OwnerMemory(TestCase):
         self.assertIn("Morgan handles",reminders)
         self.assertIn(sibling,self.c.requests("deliver")[-1]["recall"])
 
+    def test_chained_relative_handoffs_keep_the_ticket_across_cold_wakes(self):
+        with self.c.actor.store(write=True) as db:
+            agent_inference.grant(db,self.c.actor.actor,route="llama:test",private=True,calls=16)
+        current = self.ask("Ask Heidi to handle QX-1007.")
+        self.model.return_value = offer()
+        self.wake()
+        for person,previous in (("Drew","Heidi"),("Robin","Drew")):
+            body = f"{person} will replace {previous} on that assignment."
+            current = self.f.owner(body=body,reply_to=current)["event_id"]
+            self.model.return_value = offer(f"{person} has QX-1007.",lesson=f"{person} handles QX-1007.")
+            self.wake()
+        final = self.f.owner(body="Kai will replace Robin on QX-1007.",reply_to=current)["event_id"]
+        self.model.return_value = offer()
+        self.wake()
+        for i in range(7):
+            self.ask(f"Please check parcel {i}.")
+            self.wake()
+        rows = self.c.actor.history("QX-1007",person="owner",transport=self.p.exchange)["studio"]["items"]
+        self.assertEqual([r["id"] for r in rows],[final])
+        self.ask("Who handles QX-1007?")
+        self.wake()
+        reminders = str(self.packet()["your_memory"]["reminders"])
+        for person in ("Robin","Drew"):
+            self.assertNotIn(f"{person} handles",reminders)
+
     def test_quoted_handoff_during_answer_holds_stale_delivery(self):
         old = self.ask("Ask Heidi to handle QX-1007 by 5pm.")
         self.model.return_value = offer(topic="Audit",lesson="Heidi handles QX-1007.")

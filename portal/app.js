@@ -257,22 +257,35 @@ function updateNotices(){
   $("alert").hidden=!$("workspace-notice").hasChildNodes()&&!$("alert").querySelector(".delivery-notice");
 }
 function notice(value=""){text("workspace-notice",value);updateNotices();}
-function revealDeliveryNotice(){
-  const button=document.activeElement,row=button?.closest(".delivery-notice");
-  if(!row)return;
+function revealNoticeFocus(){
+  const button=document.activeElement,panel=$("alert");
+  if(!button||!panel.querySelector(".delivery-notice"))return;
+  if(!panel.contains(button)){
+    // A sticky stack can cover the next keyboard target. Keep its outline
+    // clear of the stack even when rotating between portrait and landscape.
+    if(!$("workspace").contains(button)||!button.matches(":focus-visible")||button.closest("dialog"))return;
+    const target=button.getBoundingClientRect(),bounds=panel.getBoundingClientRect();
+    if(!target.height)return;
+    if(target.top<bounds.bottom+6)scrollBy(0,target.top-bounds.bottom-6);
+    else if(target.bottom>innerHeight-6)scrollBy(0,target.bottom-innerHeight+6);
+    return;
+  }
   // Keep the directory in place. Scroll only the warning panel, leaving
   // room for the focus ring even if the whole message is taller than it.
-  const panel=$("alert"),bounds=panel.getBoundingClientRect(),message=row.getBoundingClientRect();
+  const row=button.closest(".delivery-notice")||button;
+  const bounds=panel.getBoundingClientRect(),message=row.getBoundingClientRect();
   const target=message.height+12<=bounds.height?message:button.getBoundingClientRect();
   if(target.bottom>bounds.bottom-6)panel.scrollTop+=target.bottom-bounds.bottom+6;
   else if(target.top<bounds.top+6)panel.scrollTop+=target.top-bounds.top-6;
 }
 // A connection warning or its Retry button can move the focused message
 // inside an already full panel without changing the panel's height.
-const noticeSize=new ResizeObserver(revealDeliveryNotice);
+const noticeSize=new ResizeObserver(revealNoticeFocus);
 noticeSize.observe($("workspace-notice"));
 noticeSize.observe($("alert"));
-$("alert").addEventListener("focusin",revealDeliveryNotice);
+$("alert").addEventListener("focusin",revealNoticeFocus);
+$("workspace").addEventListener("focusin",revealNoticeFocus);
+window.addEventListener("resize",revealNoticeFocus);
 // A successful refresh only confirms connectivity. Keep each unresolved
 // delivery separate until the owner dismisses it, even behind another chat.
 function deliveryNotice(message){

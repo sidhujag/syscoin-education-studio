@@ -13980,6 +13980,18 @@ test("Delivery notices · keyboard dismissal reveals the next warning on a short
   await p.clock.fastForward(5200);
   await p.waitForSelector("#alert:not([data-offline]) .dismiss-notice");
   assert.match(await visible(),/Alexandria Konstantinopoulos/);
+  await p.keyboard.press("Tab");
+  for(const [width,height] of [[320,432],[390,560],[390,740],[740,390]]){
+    await p.setViewportSize({width,height});
+    await p.waitForFunction(()=>{
+      const b=document.activeElement,rect=b.getBoundingClientRect();
+      const panel=document.querySelector("#alert").getBoundingClientRect();
+      return b.id==="ask-aster"&&rect.top>=panel.bottom+5&&rect.bottom<=innerHeight-5
+        &&document.elementFromPoint(rect.left+rect.width/2,rect.top+2)===b;
+    },null,{timeout:1500});
+  }
+  await p.keyboard.press("Shift+Tab");
+  assert.match(await visible(),/Alexandria Konstantinopoulos/);
   await p.keyboard.press("Enter");
   assert.match(await visible(),/Alba Chen/);
   assert.deepEqual(posts.map(r=>r.body.member_id),["alba","sam","alexandria"]);

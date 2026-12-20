@@ -491,3 +491,33 @@ for(const close of [false,true])test("A detail vote interrupted after opening a 
   assert.equal(attempts.length,2);assert.deepEqual(attempts[0],attempts[1]);
   assert.deepEqual(writes,[]);
 });
+
+for(const role of ["owner","participant"])for(const removed of [false,true])
+test("Late app loading observes the first "+(removed?"withdrawal":"tally")+" in an open "+role+" card",async t=>{
+  let release;
+  const styleGate=new Promise(done=>{release=done;});
+  const {p,history,channel,card,requests,writes}=await mount(t,{role,styleGate});
+  if(role==="owner"){
+    const read=p.waitForResponse(r=>r.url().includes("op=messages"));
+    await p.locator('#people [data-member="eng"]').click();await read;
+  }
+  const main=p.locator(role==="owner"?"#messages":".ph-main"),detail=p.locator(".apps-host");
+  release();
+  await main.locator(".ap-open").click();
+  await detail.locator(".ap-card").waitFor();
+  assert.equal(requests.filter(r=>r.action==="shared").length,1);
+  if(removed)delete history.at(-1).app_card;
+  else card.counts=[3,2];
+  channel.app_revision++;
+  await p.clock.fastForward(6000);
+  if(removed){
+    await detail.getByText("This shared item is no longer available.").waitFor();
+    await main.locator(".ap-card").waitFor({state:"detached"});
+    assert.equal(await p.locator(".ap-choice").count(),0);
+  }else for(const panel of [main,detail]){
+    await panel.locator(".ap-choice strong").filter({hasText:/^3$/}).waitFor();
+    assert.deepEqual(await panel.locator(".ap-choice strong").allTextContents(),["3","2"]);
+  }
+  assert.equal(requests.filter(r=>r.action==="shared").length,2);
+  assert.deepEqual(writes,[]);
+});

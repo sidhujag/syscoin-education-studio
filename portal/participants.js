@@ -123,9 +123,13 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
   const member=id=>overview?.members.find(m=>m.id===id);
   const task=key=>overview?.tasks?.find(t=>t.key===key);
   const isCurrent=visit=>visit===epoch&&!!session();
+  const appStamp=()=>JSON.stringify([channel(main?.id)?.app_revision,channel(detail?.id)?.app_revision]);
   function bindApps(){
     if(!overview||!apps())return;
     apps().workspace({space,sidebar,side,list});
+    // The workspace can finish loading before the optional renderer.
+    // Baseline its current revision before a card can open in detail.
+    apps().changed(appStamp());
     appChanged();
   }
   function appChanged(){
@@ -803,7 +807,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     }
     if([detail,...stack].some(d=>d?.type==="chat"&&!channel(d.id))){detail=null;stack=[];}
     if(detail?.type==="people"&&main.room?.revision!==channel(main.id)?.revision)detail=null;
-    apps()?.changed(JSON.stringify([channel(main.id)?.app_revision,channel(detail?.id)?.app_revision]));
+    apps()?.changed(appStamp());
     const view=open;
     await layout();
     if(view&&serial===readNumber&&isCurrent(visit))await verifyPreview(view);

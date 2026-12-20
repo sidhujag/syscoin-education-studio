@@ -82,7 +82,10 @@ function syncApps(){
       }
     });
     if(channelsOnly())participant?.bindApps();
-    else if(owner()&&selected&&$("messages").querySelector("article"))requestHistory();
+    else if(owner()){
+      if(state)apps.changed(state.app_revision);
+      if(selected&&$("messages").querySelector("article"))requestHistory();
+    }
   }).catch(()=>{if(load===appLoad)appLoad=null;});
 }
 // Only a first page containing a card needs the optional renderer. Keep

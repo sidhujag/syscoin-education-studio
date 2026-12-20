@@ -1,0 +1,271 @@
+"""Exercise actual MCP transports. The HTTP peer has no network backend."""
+from importlib.util import find_spec
+import json
+import os
+from pathlib import Path
+import shutil
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from studio import app_mcp
+
+
+_SDK = unittest.skipUnless(find_spec("mcp") and find_spec("httpx2"), "Install the hosted MCP dependencies")
+_EXAMPLE = Path(__file__).resolve().parents[1] / "ops/apps/build-status/server.py"
+
+
+@_SDK
+class Example(unittest.TestCase):
+    def test_only_server_file_needed_across_restarts(self):
+        with tempfile.TemporaryDirectory() as folder:
+            script = shutil.copy(_EXAMPLE, folder)
+            stdio = {"command": [sys.executable, "-I", script]}
+            tool, = app_mcp.discovery(stdio)
+            self.assertEqual(tool["name"], "build_status")
+            self.assertEqual(tool["inputSchema"]["properties"]["days"]["enum"], [7, 30])
+            self.assertIn("release_windows", tool["outputSchema"]["properties"])
+            calls = []
+            for days, checks in ((7, 24), (30, 96)):
+                args = {"build": "735"}
+                if days != 7:
+                    args["days"] = days
+                value = app_mcp.invoke(stdio, tool["name"], tool["version"], args,
+                                       before_call=lambda: calls.append(days))
+                self.assertEqual(value["summary"], f"Build 735 passed all {checks} checks in the last {days} days.")
+                self.assertEqual(value["data"]["checks"], checks)
+                self.assertEqual(len(value["data"]["release_windows"]), 3)
+            self.assertEqual(calls, [7, 30])
+
+    def test_process_gets_no_app_secret_and_lost_result_is_not_retried(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "calls"
+            code = """
+import os, sys
+from mcp.server import MCPServer
+server = MCPServer("Local")
+@server.tool()
+def read() -> str:
+    with open(sys.argv[1], "a") as out:
+        out.write("extra" if "TEST_APP_ACCESS" in os.environ or "STUDIO_APPS_FILE" in os.environ else "one")
+    os._exit(3)
+server.run()
+"""
+            stdio = {"command": [sys.executable, "-I", "-c", code, str(path)]}
+            item, = app_mcp.discovery(stdio)
+            with patch.dict(os.environ, TEST_APP_ACCESS="example-only", STUDIO_APPS_FILE="example"):
+                with self.assertRaises(RuntimeError):
+                    app_mcp.invoke(stdio, "read", item["version"], {},
+                                   before_call=lambda: path.write_text("started:"))
+            self.assertEqual(path.read_text(), "started:one")
+
+
+def _tool(name, **fields):
+    return dict(name=name, inputSchema={"type": "object", "properties": {"id": {"type": "integer"}},
+                                        "required": ["id"], "additionalProperties": False}, **fields)
+
+
+@_SDK
+class Remote(unittest.TestCase):
+    """Use the SDK's Streamable HTTP, including negotiation, pagination and response parsing."""
+
+    def setUp(self):
+        import httpx2
+
+        self.peer = {"url": "https://builds.invalid/mcp", "token_env": "TEST_APP_ACCESS"}
+        self.enterContext(patch.dict(os.environ, TEST_APP_ACCESS="example-only"))
+        self.methods = []
+        self.calls = []
+        self.authorization = []
+        self.starts = []
+        self.pages = [[_tool("lookup")]]
+        self.message = {"result": {"content": [{"type": "text", "text": "OK"}]}}
+        self.legacy = False
+        client = httpx2.AsyncClient
+        self.enterContext(patch.object(httpx2, "AsyncClient", lambda **kw: client(
+            transport=httpx2.MockTransport(self._handle), **kw)))
+
+    def _handle(self, request):
+        import httpx2
+
+        if request.method != "POST":
+            return httpx2.Response(405)
+        data = json.loads(request.content)
+        self.authorization.append(request.headers.get("authorization"))
+        method = data["method"]
+        self.methods.append(method)
+        params = data.get("params", {})
+        caps = {"capabilities": {"tools": {}}}
+        if method == "server/discover":
+            if self.legacy:
+                reply = {"error": {"code": -32601, "message": "Unknown method"}}
+            else:
+                reply = {"result": {**caps, "supportedVersions": ["2026-07-28"]}}
+        elif method == "initialize":
+            reply = {"result": {**caps, "protocolVersion": "2025-11-25",
+                                "serverInfo": {"name": "Older example", "version": "1"}}}
+        elif method == "notifications/initialized":
+            return httpx2.Response(202)
+        elif method == "tools/list":
+            index = int(params.get("cursor", 0))
+            page = {"tools": self.pages[index]}
+            if index + 1 < len(self.pages):
+                page["nextCursor"] = str(index + 1)
+            reply = {"result": page}
+        elif method == "tools/call":
+            self.calls.append((params["name"], params["arguments"], len(self.starts)))
+            if callable(self.message):
+                return self.message(request)
+            reply = self.message
+        else:
+            raise AssertionError(method)
+        if not self.legacy and "result" in reply:
+            expiry = {"cacheScope": "private", "ttlMs": 0} if method != "tools/call" else {}
+            reply = {"result": {"resultType": "complete", **expiry, **reply["result"]}}
+        return httpx2.Response(200, json={"jsonrpc": "2.0", "id": data["id"], **reply})
+
+    def _version(self):
+        return app_mcp.discovery(self.peer)[-1]["version"]
+
+    def _invoke(self, version, args=None, hook=None):
+        return app_mcp.invoke(self.peer, "lookup", version, {"id": 3} if args is None else args,
+                              before_call=hook or (lambda: self.starts.append("reserved")))
+
+    def test_page_two_and_visibility_rechecked_before_dispatch(self):
+        self.pages = [[_tool("internal", _meta={"ui": {"visibility": ["app"]}}),
+                       _tool("reset", annotations={"destructiveHint": True}),
+                       _tool("write", annotations={"readOnlyHint": False})],
+                      [_tool("lookup", _meta={"ui": {"resourceUri": "ui://card", "visibility": ["model", "app"]}})]]
+        item, = app_mcp.discovery(self.peer)
+        self.assertEqual(set(item), {"name", "version", "title", "inputSchema", "description"})
+        self.assertEqual(self._invoke(item["version"]), {"summary": "OK", "data": None})
+        self.assertEqual(self.methods, ["server/discover", "tools/list", "tools/list"] * 2 + ["tools/call"])
+        self.assertEqual(set(self.authorization), {"Bearer example-only"})
+        self.pages[1][0]["_meta"]["ui"]["visibility"] = ["app"]
+        with self.assertRaises(app_mcp.Rejected):
+            self._invoke(item["version"])
+        self.assertEqual(self.calls, [("lookup", {"id": 3}, 1)])
+        self.assertEqual(len(self.starts), 1)
+
+    def test_handshake_and_unauthenticated_server(self):
+        self.legacy = True
+        self.peer.pop("token_env")
+        self.assertEqual(self._invoke(self._version())["summary"], "OK")
+        self.assertEqual(set(self.authorization), {None})
+        self.assertEqual(self.methods.count("initialize"), 2)
+        self.assertEqual(len(self.calls), 1)
+
+    def test_credentials_and_target_require_trusted_configuration(self):
+        os.environ.pop("TEST_APP_UNUSED", None)
+        for server in ({"url": "http://builds.invalid/mcp"}, {"url": self.peer["url"], "command": ["invalid"]},
+                       {"url": self.peer["url"], "token_env": "TEST_APP_UNUSED"}):
+            with self.subTest(server=server), self.assertRaises(app_mcp.Rejected):
+                app_mcp.discovery(server)
+        self.assertFalse(self.methods)
+
+    def test_duplicate_or_changed_contract(self):
+        version = self._version()
+        self.pages[0][0]["inputSchema"]["properties"]["id"]["minimum"] = 1
+        with self.assertRaises(app_mcp.Rejected):
+            self._invoke(version)
+        self.pages.append([_tool("lookup")])
+        with self.assertRaises(app_mcp.Rejected):
+            app_mcp.discovery(self.peer)
+        self.assertFalse(self.calls or self.starts)
+
+    def test_inputs_checked_locally_before_reservation(self):
+        version = self._version()
+        for args in ({}, {"id": "3"}, {"id": True}, {"id": 3, "chat": "private"}, {"id": float("nan")}):
+            with self.subTest(args=args), self.assertRaises(app_mcp.Rejected):
+                self._invoke(version, args)
+        schema = self.pages[0][0]["inputSchema"]
+        schema["properties"]["id"] = {"$ref": "https://outside.invalid/schema"}
+        with self.assertRaises(app_mcp.Rejected):
+            self._invoke(self._version())
+        self.assertFalse(self.calls or self.starts)
+        schema["properties"]["id"] = {"$ref": "#/$defs/key"}
+        schema["$defs"] = {"key": {"type": "integer"}}
+        self.assertEqual(self._invoke(self._version())["summary"], "OK")
+
+    def test_extensible_contract_preserves_optional_fields_without_auth_context(self):
+        del self.pages[0][0]["inputSchema"]["additionalProperties"]
+        args = {"id": 3, "flags": ["a", "b"], "optional": {"day": 1}}
+        self._invoke(self._version(), args)
+        self.assertEqual(self.calls, [("lookup", args, 1)])
+
+    def test_revoked_at_last_check_or_inputs_edited(self):
+        def revoke():
+            raise PermissionError("No longer authorized")
+
+        version = self._version()
+        with self.assertRaises(PermissionError):
+            self._invoke(version, hook=revoke)
+        self.assertFalse(self.calls)
+        args = {"id": 3}
+        self._invoke(version, args, hook=lambda: args.update(id=4))
+        self.assertEqual(self.calls, [("lookup", {"id": 3}, 0)])
+
+    def test_no_automatic_relist_resend_or_input_callbacks(self):
+        version = self._version()
+        for msg in ({"error": {"code": -32020, "message": "Header mismatch"}},
+                    {"result": {"content": [], "isError": True}},
+                    {"result": {"resultType": "input_required", "requestState": "ask"}}):
+            self.message = msg
+            with self.subTest(reply=msg), self.assertRaises(app_mcp.Rejected):
+                self._invoke(version)
+        self.assertEqual(len(self.calls), 3)
+        self.assertEqual(len(self.starts), 3)
+        self.assertEqual(self.methods.count("tools/list"), 4)
+
+    def test_unknown_delivery_and_redirect_do_not_reissue(self):
+        import httpx2
+
+        version = self._version()
+        for status in (202, 307):
+            self.message = lambda request: httpx2.Response(status, headers={"Location": "/elsewhere"})
+            with self.subTest(status=status), self.assertRaises(RuntimeError):
+                self._invoke(version)
+        self.assertEqual(len(self.starts), 2)
+        self.assertEqual(len(self.calls), 2)
+
+    def test_no_rendering_or_private_metadata_and_utf8_bound(self):
+        version = self._version()
+        self.message = {"result": {"content": [{"type": "image", "mimeType": "image/png", "data": "AQID"}],
+                                   "structuredContent": {"field": 1}, "_meta": {"private": "detail"}}}
+        self.assertEqual(self._invoke(version), {"summary": "This result has no text preview.", "data": {"field": 1}})
+        self.message = {"result": {"content": [{"type": "text", "text": "é" * 16384}]}}
+        with self.assertRaises(app_mcp.Rejected):
+            self._invoke(version)
+
+    def test_invalid_contract_and_malformed_structured_answer(self):
+        tool = self.pages[0][0]
+        tool["outputSchema"] = {"type": "wrong"}
+        with self.assertRaises(app_mcp.Rejected):
+            self._invoke(self._version())
+        self.assertFalse(self.starts)
+        tool["outputSchema"] = {"type": "object", "required": ["part"]}
+        version = self._version()
+        for reply in ({"content": []}, {"content": [], "structuredContent": {"other": "example-only"}}):
+            self.message = {"result": reply}
+            with self.subTest(reply=reply):
+                with self.assertRaises(app_mcp.Rejected) as refusal:
+                    self._invoke(version)
+                self.assertNotIn("example-only", str(refusal.exception))
+        self.assertEqual(len(self.calls), 2)
+
+    def test_http_denial_ambiguous_transport_and_credential_echo(self):
+        import httpx2
+
+        version = self._version()
+        self.message = lambda req: httpx2.Response(403)
+        with self.assertRaises(app_mcp.Rejected):
+            self._invoke(version)
+        self.message = {"error": {"code": -32603, "message": "example-only"}}
+        with self.assertRaises(RuntimeError) as exc:
+            self._invoke(version)
+        self.assertNotIn("example-only", str(exc.exception))
+        self.message = {"result": {"content": [{"type": "text", "text": "Bearer example-only"}]}}
+        with self.assertRaises(app_mcp.Rejected):
+            self._invoke(version)
+        self.assertEqual(len(self.calls), 3)

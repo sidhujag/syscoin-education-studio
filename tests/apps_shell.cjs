@@ -1,0 +1,464 @@
+// Run the shipped owner and participant portal against an intercepted session.
+// No network, providers, models or real messages.
+const {after,before,test}=require("node:test");
+const assert=require("node:assert/strict");
+const path=require("node:path");
+const {chromium}=require("playwright-core");
+const {headers}=require("../vercel.json");
+const origin="https://apps.example.invalid";
+let browser;
+before(async()=>{browser=await chromium.launch({executablePath:process.env.CHROME_PATH});});
+after(()=>browser?.close());
+
+const button=(page,name)=>page.getByRole("button",{name,exact:true});
+const shot=async(p,name)=>{
+  if(process.env.STUDIO_TEST_SHOTS)
+    await p.screenshot({path:path.join(process.env.STUDIO_TEST_SHOTS,name+".png")});
+};
+async function mount(t,{role="owner",width=1320,height=846,apps=true,independent=false,paged=false,styleGate,summary}={}){
+  const p=await browser.newPage({viewport:{width,height},hasTouch:width<600,offline:true,serviceWorkers:"block"});
+  p.setDefaultTimeout(3500);
+  const errors=[],assets=[],requests=[],writes=[],now=Math.floor(Date.now()/1000);
+  await p.clock.install({time:new Date(now*1000)});
+  p.on("pageerror",e=>errors.push(e.message));
+  p.on("console",m=>{if(m.text().includes("Content Security Policy"))errors.push(m.text());});
+  t.after(async()=>{await p.close();assert.deepEqual(errors,[]);});
+  const channel={id:8,title:"Infrastructure",latest:39,revision:7,updated_at:now,app_revision:1};
+  const human={id:"human-"+"7".repeat(32),name:"Janet Li"};
+  const user={role,apps,email:role+"@example.invalid",expires_at:now+3600,channels:role!=="owner",conversations:true};
+  const members=[{id:"coordinator",name:"Aster",role:"Coordinator",sector:"studio"},
+    {id:"eng",name:"Sam",role:"Engineer",sector:"engineering",manager_id:"coordinator",independent}];
+  const app={id:"lab",revision:"r1",name:"Build status",provider:"Test Lab",description:"Find a build and inspect checks.",
+    enabled:true,pinned:false,subscribed:false,permissions:{invoke:true,present:true,subscribe:true}};
+  const tool={name:"check",version:"v1",title:"Check a build",present:true,
+    inputSchema:{type:"object",required:["build"],properties:{build:{type:"string",title:"Build"}}}};
+  const destination={thread:role==="owner"?"owner:eng":"group:8",root:0};
+  const card={event:39,app:app.id,name:app.name,revision:app.revision,provider:app.provider,
+    tool:tool.name,destination,stamp:"s1",author:"Sam",audience:role==="owner"?"Private with Sam":"#Infrastructure · 3 people",
+    mode:"live",summary:summary||"When should we release?",choices:["Monday","Thursday"],counts:[0,1],choice:null,updated:now};
+  const history=Array.from({length:39},(_,i)=>({id:i+1,created_at:now-45+i,member_id:"eng",
+    body:"The current release notes and discussion of the shipping checklist for run "+(i+1)}));
+  history.at(-1).body="Shared an app result.";
+  if(apps)history.at(-1).app_card=card;
+  if(paged){
+    history[7].body="Shared an app result.";
+    history[7].app_card={...card,event:8,summary:"Earlier vote"};
+  }
+  const receipts=new Map(),state={};
+  async function application(body){
+    requests.push(body);
+    if(state.hook){const result=await state.hook(body);if(result)return result;}
+    switch(body.action){
+    case "catalog":return {items:[app],pins:app.pinned?[app]:[],next:null};
+    case "preferences":
+      if("pinned" in body)app.pinned=body.pinned;
+      return {item:app};
+    case "tools":return {items:[tool],next:null};
+    case "describe":return {item:tool};
+    case "call":{
+      const item={request_id:body.request_id,state:"succeeded",summary:"Build "+body.arguments.build+" passed.",
+        present:true,app:body.app,revision:body.revision,tool:body.tool,version:body.version,data:{days:7},updated:now};
+      receipts.set(body.request_id,item);return {item};
+    }
+    case "receipt":return {item:receipts.get(body.request_id)};
+    case "preview":return {title:receipts.get(body.source).summary,choices:[],stamp:"fresh",audience:"Visible to Sam"};
+    case "shared":return {items:history.filter(m=>m.app_card&&(!body.events||body.events.includes(m.id))).map(m=>m.app_card),next:null};
+    case "vote":card.choice=body.choice;card.counts=[1,1];channel.app_revision++;return {item:card};
+    default:throw Error("Unexpected app action "+body.action);
+    }
+  }
+  await p.route("**/*",async route=>{
+    try{
+      const req=route.request(),u=new URL(req.url());
+      assert.equal(u.origin,origin);
+      if(u.pathname!=="/api/studio"){
+        assert.match(u.pathname,/^\/(?:[\w-]+\.(js|css|svg))?$/);
+        assets.push(u.pathname);
+        if(styleGate&&u.pathname==="/apps-shell.css"){
+          if(styleGate==="blocked")return await route.abort();
+          await styleGate;
+        }
+        const rules=headers.filter(r=>new RegExp("^"+r.source+"$").test(u.pathname));
+        return await route.fulfill({path:path.join(__dirname,"../portal",u.pathname==="/"?"index.html":u.pathname),
+          headers:Object.fromEntries(rules.flatMap(r=>r.headers.map(h=>[h.key,h.value])))});
+      }
+      const op=u.searchParams.get("op"),member=u.searchParams.get("member"),root=Number(u.searchParams.get("root"));
+      assert.equal(req.headers()["x-studio-request"],"1");
+      if(req.method()==="POST"&&op!=="apps")writes.push(op);
+      let json;
+      switch(op){
+      case "session":json=user;break;
+      case "snapshot":json={now,members,version:1,usage:{calls:0,budget:1},enabled:false,projects:[],activity:[],cases:[],
+        app_revision:channel.app_revision};break;
+      case "conversations":json={channels:[channel]};break;
+      case "messages":json={member,items:history};break;
+      case "channel-list":json={...human,channels:[channel],members,tasks:[]};break;
+      case "channel-read":case "conversation":
+        json={thread:"group:8",group:{...channel,members:["eng"],people:[human]},names:{[human.id]:human.name},
+          ...(root?{root:history.find(m=>m.id===root),items:[]}:!paged?{items:history}:
+            u.searchParams.has("before")?{items:history.slice(0,15)}:{items:history.slice(15),before:16})};
+        break;
+      case "apps":
+        assert.equal(req.method(),"POST");assert.equal(req.headers().origin,origin);
+        assert.equal(req.headers()["content-type"],"application/json");
+        assert.equal(u.search,"?op=apps");
+        json=await application(req.postDataJSON());break;
+      default:throw Error("Unexpected portal request "+op);
+      }
+      await route.fulfill({json});
+    }catch(e){errors.push(e.message);await route.abort().catch(()=>{});}
+  });
+  await p.goto(origin+(role==="viewer"?"/#channels":"/"),{waitUntil:"domcontentloaded"});
+  await p.locator(role==="owner"?"#workspace":".ph-feed").waitFor();
+  if(apps&&!styleGate)await p.locator(".apps-nav").waitFor({state:"attached"});
+  const dm=async()=>{
+    await p.locator('#people [data-member="eng"]').click();
+    await p.locator("#messages [data-message='39']").waitFor();
+  };
+  const pick=async(selector="#send")=>{
+    await p.locator(selector+" .apps-add").click();
+    await p.locator(".apps-result").first().click();
+    await p.locator(".ap-form").waitFor();
+  };
+  const run=async()=>{
+    await p.locator(".ap-form input").first().fill("735");
+    await button(p,"Run privately").click();await p.getByText("Only you in Studio",{exact:true}).waitFor();
+  };
+  return {p,dm,pick,run,requests,writes,assets,app,card,state,channel,user,history,human};
+}
+function fits(p){
+  return p.evaluate(()=>[document.documentElement,...document.querySelectorAll(
+    ".apps-host[open],.ap-panel,.ap-scroll,.ph-space,.ph-feed,#messages,#chat-body,.apps-chooser[open]")].
+    filter(n=>n.clientWidth).map(n=>n.scrollWidth-n.clientWidth).every(n=>n<=1));
+}
+
+test("No Apps setting leaves chat, media and network alone",async t=>{
+  const {p,dm,requests,assets}=await mount(t,{apps:false});
+  await dm();assert.ok(await p.isVisible("#attach"));
+  assert.equal(await p.locator(".apps-nav,.apps-add,.apps-host").count(),0);
+  assert.equal(assets.some(path=>path.includes("apps")),false);assert.deepEqual(requests,[]);
+});
+
+test("Directory has no implied destination and only explicit pins add a shortcut",async t=>{
+  const {p,dm,run,writes,requests}=await mount(t);
+  await shot(p,"owner-directory-entry");
+  await button(p,"Apps").click();await p.locator(".ap-row").first().click();
+  await button(p,"Pin app").click();await p.locator("#nav .apps-pin").waitFor({state:"attached"});
+  await run();assert.equal(await button(p,"Share…").count(),0);
+  await button(p,"Close Apps").click();await dm();
+  assert.equal(await p.locator(".apps-nav").count(),1);
+  await p.locator("#chat-rail .apps-pin").click();await p.locator(".ap-form").waitFor();
+  await button(p,"Unpin app").click();await p.locator(".apps-pin").waitFor({state:"detached"});
+  assert.equal(requests.filter(r=>r.action==="call").length,1);
+  assert.deepEqual(writes,[]);
+});
+
+for(const width of [320,390,880,1320]){
+  test("Composer, quote, attachment and reading position survive private work at "+width,async t=>{
+    const {p,dm,run,writes,requests}=await mount(t,{width});await dm();
+    const draft=p.locator("#draft");
+    await p.locator('#messages [data-message="38"] .reply-action').click();
+    await p.locator("#send .apps-add").click();
+    const choose=p.waitForEvent("filechooser");
+    await p.locator(".apps-file").click();
+    await (await choose).setFiles({name:"secret.png",mimeType:"image/png",
+      buffer:Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==","base64")});
+    await p.locator(".thumb").first().waitFor();
+    await draft.fill("Do not deploy this build.");await draft.evaluate(d=>d.setSelectionRange(3,6,"backward"));
+    const saved=await p.locator("#messages").evaluate(el=>{
+      const row=el.querySelector('[data-message="20"]');
+      el.scrollTop+=row.getBoundingClientRect().top-el.getBoundingClientRect().top-8;
+      return row.getBoundingClientRect().top-el.getBoundingClientRect().top;
+    });
+    await p.locator("#send .apps-add").click();await p.locator(".apps-result").waitFor();
+    await shot(p,"owner-picker-"+width);await p.locator(".apps-result").click();await p.locator(".ap-form").waitFor();
+    assert.equal(await p.locator(".apps-host").evaluate(el=>el.matches(":modal")),width<1000);
+    await shot(p,"owner-docked-"+width);assert.ok(await fits(p));
+    await button(p,"Expand app").click();await p.keyboard.press("Escape");await run();
+    await button(p,"Share…").click();await button(p,"Share snapshot").waitFor();
+    assert.deepEqual(requests.find(r=>r.action==="preview").destination,{thread:"owner:eng",root:0});
+    assert.deepEqual(requests.find(r=>r.action==="call").arguments,{build:"735"});
+    assert.doesNotMatch(JSON.stringify(requests),/secret|deploy|checklist/);
+    await button(p,"Close Apps").click();
+    assert.deepEqual(await draft.evaluate(d=>[d.value,d.selectionStart,d.selectionEnd,d.selectionDirection]),
+      ["Do not deploy this build.",3,6,"backward"]);
+    assert.ok(await p.isVisible("#quote")&&await p.isVisible(".thumb"));
+    const y=await p.locator("#messages").evaluate(el=>
+      el.querySelector('[data-message="20"]').getBoundingClientRect().top-el.getBoundingClientRect().top);
+    assert.ok(Math.abs(y-saved)<2,[saved,y]);assert.deepEqual(writes,[]);
+  });
+}
+
+for(const [role,width] of [["participant",320],["participant",390],["viewer",880],["participant",1320]]){
+  test("Authorized "+role+" app card, vote, thread and private draft at "+width,async t=>{
+    const {p,pick,run,writes,requests}=await mount(t,{role,width});
+    const main=p.locator(".ph-main");
+    await main.locator(".ap-card").waitFor();await shot(p,"human-card-"+width);
+    assert.equal(await main.locator(".ph-heading small").innerText(),"3 members · Studio channel");
+    assert.equal(requests.filter(r=>r.action==="shared").length,0);
+    await main.locator(".ap-open").click();await p.locator(".apps-host .ap-card").waitFor();
+    await button(p,"Close Apps").click();await main.locator(".ap-choice").first().click();
+    await main.locator('.ap-choice[aria-pressed="true"]').waitFor();
+    assert.equal(requests.filter(r=>r.action==="vote").length,1);
+    await main.locator(".ph-compose textarea").fill("An unsent idea.");
+    await main.locator('[data-message="38"] .ph-reply').click();
+    const draft=p.locator(".ph-side textarea");await draft.fill("Thread draft");
+    await pick(".ph-side");await run();await button(p,"Share…").click();await button(p,"Share snapshot").waitFor();
+    assert.deepEqual(requests.find(r=>r.action==="preview").destination,{thread:"group:8",root:38});
+    await button(p,"Close Apps").click();assert.equal(await draft.inputValue(),"Thread draft");
+    await p.locator(".ph-side .ph-head button").first().click();
+    assert.equal(await main.locator("textarea").inputValue(),"An unsent idea.");
+    assert.deepEqual(writes,[]);assert.ok(await fits(p));
+  });
+}
+
+test("An independent text-only DM keeps Apps separate from media and owner controls",async t=>{
+  const {p,dm,writes,requests}=await mount(t,{independent:true});
+  await dm();await p.locator("#send .apps-add").click();
+  assert.equal(await p.locator(".apps-file").count(),0);
+  assert.equal(await p.getAttribute("#draft","readonly"),null);
+  await p.locator(".apps-shared").click();
+  await p.locator(".apps-host .ap-row").first().waitFor();
+  assert.deepEqual(requests.find(r=>r.action==="shared").destination,{thread:"owner:eng",root:0});
+  assert.deepEqual(writes,[]);
+});
+
+test("Owner thread has a separate Apps destination and returns to the original thread",async t=>{
+  const {p,dm,pick,run,requests,writes}=await mount(t);
+  await dm();await p.locator('#chat-rail [data-thread="group:8"]').click();
+  const row=p.locator('#messages [data-message="38"]');
+  await row.locator(".thread-open").click();
+  await p.locator(".discussion-list .discussion-root").waitFor();
+  await p.locator("#discussion-draft").fill("Keep this thread draft");
+  await pick(".discussion-compose");
+  assert.ok(await p.locator(".apps-host").evaluate(el=>el.matches(":modal")));
+  await run();await button(p,"Share…").click();await button(p,"Share snapshot").waitFor();
+  assert.deepEqual(requests.find(r=>r.action==="preview").destination,{thread:"group:8",root:38});
+  await button(p,"Close Apps").click();
+  assert.equal(await p.inputValue("#discussion-draft"),"Keep this thread draft");
+  assert.ok(await p.isVisible("#side-discussion"));assert.deepEqual(writes,[]);
+});
+
+test("A docked panel yields to newer typing, Escape leaves the quote and caret alone",async t=>{
+  const {p,dm,pick,writes,state}=await mount(t);
+  await dm();
+  await p.locator('#messages [data-message="38"] .reply-action').click();
+  const draft=p.locator("#draft");await draft.fill("Do deploy.");
+  await pick();await draft.focus();await draft.evaluate(el=>el.setSelectionRange(2,2));
+  await p.keyboard.press("Escape");await p.keyboard.type(" not");
+  assert.equal(await draft.inputValue(),"Do not deploy.");
+  assert.ok(await p.isHidden(".apps-host")&&await p.isVisible("#quote"));
+  let finish,started;
+  const inFlight=new Promise(r=>{started=r;});
+  state.hook=data=>data.action==="describe"&&new Promise(r=>{finish=r;started();});
+  await p.locator("#send .apps-add").click();await p.locator(".apps-result").click();
+  await inFlight;
+  await draft.focus();await draft.evaluate(el=>el.setSelectionRange(el.value.length,el.value.length));
+  await draft.pressSequentially(" Wait");
+  assert.ok(finish);finish(null);await p.locator(".ap-form").waitFor();
+  await p.keyboard.type(" for me.");
+  assert.equal(await draft.inputValue(),"Do not deploy. Wait for me.");assert.deepEqual(writes,[]);
+});
+
+for(const role of ["owner","participant"]){
+  test("Same app stamp needs no Apps requests, changes and withdrawal update "+role+" in place",async t=>{
+    const {p,dm,card,channel,history,requests}=await mount(t,{role});
+    if(role==="owner")await dm();
+    const row=p.locator((role==="owner"?"#messages":".ph-main .ph-feed")+' [data-message="39"]');
+    await row.locator(".ap-card").waitFor();
+    await row.evaluate(el=>{window.savedPost=el;});
+    const loaded=requests.length;
+    const poll=p.waitForResponse(r=>r.url().includes(role==="owner"?"op=snapshot":"op=channel-list"));
+    await p.clock.fastForward(6000);await poll;
+    assert.equal(requests.length,loaded);
+    card.counts=[4,3];channel.app_revision++;
+    await p.clock.fastForward(6000);
+    await row.locator(".ap-choice strong").filter({hasText:/^4$/}).waitFor();
+    assert.ok(await row.evaluate(el=>window.savedPost===el));
+    await row.locator(".ap-open").click();await p.locator(".apps-host .ap-card").waitFor();
+    delete history.at(-1).app_card;channel.app_revision++;
+    await p.clock.fastForward(6500);
+    await p.getByText("This shared item is no longer available.").waitFor();
+    await button(p,"Close Apps").click();
+    assert.equal(await row.locator(".ap-card").count(),0);
+    assert.match(await row.textContent(),/Shared an app result/);
+  });
+}
+
+test("Older participant cards are rechecked on a policy change, even outside the newest page",async t=>{
+  const {p,history,channel,requests}=await mount(t,{role:"participant",paged:true});
+  await button(p,"Earlier messages").click();
+  const row=p.locator('.ph-main [data-message="8"]');
+  await row.locator(".ap-card").waitFor();
+  assert.equal(requests.filter(r=>r.action==="shared").length,0);
+  delete history[7].app_card;channel.app_revision++;
+  await p.clock.fastForward(6000);
+  await row.getByText("Shared an app result.",{exact:true}).waitFor();
+  assert.deepEqual(requests.filter(r=>r.action==="shared").map(r=>r.events),[[8]]);
+});
+
+test("Withdrawn feature closes loaded work and leaves chat plus the original media control usable",async t=>{
+  const {p,dm,pick,user,history,writes}=await mount(t);
+  await dm();await p.locator("#draft").fill("Still here");
+  await pick();user.apps=false;delete history.at(-1).app_card;
+  await p.clock.fastForward(5000);
+  await p.locator(".apps-host").waitFor({state:"detached"});
+  assert.ok(await p.isVisible("#attach"));
+  assert.equal(await p.locator(".apps-nav,.apps-add,.ap-card").count(),0);
+  assert.equal(await p.inputValue("#draft"),"Still here");assert.deepEqual(writes,[]);
+});
+
+test("Landscape picker, visible choice, full-screen panel and chat return",async t=>{
+  const {p,dm,writes}=await mount(t,{width:568,height:320});
+  await dm();await p.locator("#send .apps-add").click();
+  await p.locator(".apps-result").waitFor();await shot(p,"landscape-picker");
+  await p.locator(".apps-result").click();await p.locator(".ap-form").waitFor();
+  await shot(p,"landscape-panel");assert.ok(await fits(p));
+  await p.keyboard.press("Escape");assert.ok(await p.isVisible("#draft"));
+  assert.deepEqual(writes,[]);
+});
+
+test("A current, archived and threaded room all count the owner and keep meaningful subjects",async t=>{
+  const {p,dm,history,channel,human,card,writes}=await mount(t);
+  await dm();card.destination={thread:"group:8",root:0};card.author=human.name;
+  card.audience="Infrastructure · 3 members";
+  Object.assign(history.at(-1),{member_id:human.id,subject:"Human participant: "+human.name});
+  Object.assign(history.at(-2),{member_id:human.id,subject:"Deployment plan"});
+  Object.assign(history.at(-3),{member_id:"eng",subject:"Human participant: Sam"});
+  channel.status={archived:true,stale:true};
+  await p.locator('#chat-rail [data-thread="group:8"]').click();
+  const row=p.locator('#messages [data-message="39"]');
+  await row.locator(".thread-open").waitFor();
+  assert.match(await p.innerText("#sector"),/^3 members · Stale · Archived$/);
+  assert.equal(await row.locator(".message-head small").innerText(),"Human");
+  assert.doesNotMatch(await row.innerText(),/Human participant:/);
+  assert.match(await p.innerText('#messages [data-message="38"]'),/Deployment plan/);
+  assert.match(await p.innerText('#messages [data-message="37"]'),/Human participant: Sam/);
+  await shot(p,"owner-room");
+  await row.locator(".thread-open").click();
+  const root=p.locator(".discussion-list .discussion-root");
+  assert.equal(await root.locator(".message-head small").innerText(),"Human");
+  assert.doesNotMatch(await root.innerText(),/Human participant:/);
+  assert.deepEqual(writes,[]);
+});
+
+test("The first projected card waits for its style and can be opened immediately",async t=>{
+  let release;
+  const styleGate=new Promise(resolve=>{release=resolve;});
+  const {p,writes,requests}=await mount(t,{styleGate});
+  const page=p.waitForResponse(r=>r.url().includes("op=messages"));
+  await p.locator('#people [data-member="eng"]').click();await page;
+  assert.equal(await p.locator("#messages .ap-card").count(),0);
+  assert.doesNotMatch(await p.innerText("#messages"),/Shared an app result/);
+  release();
+  await p.locator("#messages .ap-open").click();
+  await p.locator(".apps-host .ap-card").waitFor();
+  assert.equal(requests.filter(r=>r.action==="shared").length,1);
+  assert.deepEqual(writes,[]);
+});
+
+for(const role of ["owner","participant"]){
+  test("Missing optional assets leave only current, plain "+role+" summaries",async t=>{
+    const summary="Build passed. <button>Run</button> https://qa.example.invalid";
+    const {p,dm,channel,history,requests,writes}=await mount(t,{role,styleGate:"blocked",summary,paged:true});
+    const participant=role==="participant";
+    if(participant)await button(p,"Earlier messages").click();else await dm();
+    const list=participant?".ph-main":"#messages";
+    const last=p.locator(list+' [data-message="39"]');
+    await last.getByText(summary,{exact:true}).waitFor();
+    assert.equal(await last.locator(".apps-inline,.ap-card,a,p button").count(),0);
+    assert.equal(await p.locator(".apps-nav,.apps-add").count(),0);
+    const old=p.locator(list+' [data-message="8"]');
+    await old.getByText("Earlier vote",{exact:true}).waitFor();
+    delete history[7].app_card;delete history.at(-1).app_card;channel.app_revision++;
+    await p.clock.fastForward(6000);
+    await last.getByText("Shared an app result.",{exact:true}).waitFor();
+    await old.getByText("Shared an app result.",{exact:true}).waitFor();
+    assert.doesNotMatch(await p.innerText(list),/Build passed|Earlier vote/);
+    assert.deepEqual(requests,[]);assert.deepEqual(writes,[]);
+  });
+}
+
+test("A participant membership change retires a late form without sending the draft",async t=>{
+  const {p,state,channel,requests,writes}=await mount(t,{role:"participant",width:390});
+  let start,release;
+  const requested=new Promise(resolve=>{start=resolve;});
+  state.hook=data=>data.action==="describe"&&new Promise(r=>{start();release=r;});
+  const draft=p.locator(".ph-main textarea");await draft.fill("Please check with me first.");
+  await p.locator(".ph-main .apps-add").click();await p.locator(".apps-result").click();
+  await requested;channel.revision++;channel.app_revision++;await p.clock.fastForward(6000);
+  await button(p,"Use current audience").waitFor();
+  const answer=p.waitForResponse(r=>r.url().includes("op=apps")&&r.request().postDataJSON().action==="describe");
+  release(null);await answer;await p.clock.fastForward(250);
+  assert.equal(await draft.inputValue(),"Please check with me first.");
+  assert.ok(await p.isHidden(".apps-host")&&await button(p,"Send message").isDisabled());
+  assert.equal(requests.some(r=>r.action==="call"||r.action==="share"),false);assert.deepEqual(writes,[]);
+});
+
+test("A participant's mention menu dismisses before the docked app",async t=>{
+  const {p,pick,writes}=await mount(t,{role:"participant"});
+  await pick(".ph-main");
+  const draft=p.locator(".ph-main textarea");await draft.focus();await p.keyboard.type("@Sa");
+  await p.locator(".ph-choices .ph-selected").waitFor();
+  await p.keyboard.press("Escape");
+  assert.ok(await p.isHidden(".ph-choices")&&await p.isVisible(".apps-host"));
+  await p.keyboard.press("Escape");
+  assert.ok(await p.isHidden(".apps-host"));
+  assert.equal(await draft.inputValue(),"@Sa");assert.deepEqual(writes,[]);
+});
+
+test("A late chooser search cannot replace a newer result, even with long labels",async t=>{
+  const {p,dm,state,app,writes}=await mount(t,{width:320});
+  await dm();
+  let begin,release;
+  const started=new Promise(r=>{begin=r;});
+  state.hook=data=>{
+    if(data.action!=="catalog")return;
+    if(data.query==="previous")return new Promise(r=>{begin();release=r;});
+    return {items:[{...app,name:"A new result "+"B".repeat(95),provider:"Organization "+"M".repeat(150)}],next:null};
+  };
+  await p.locator("#send .apps-add").click();
+  const search=p.locator(".apps-chooser input[type=search]");
+  await search.fill("previous");await p.clock.fastForward(140);await started;
+  await search.fill("new");await p.clock.fastForward(140);
+  await p.locator(".apps-result").filter({hasText:"A new result"}).waitFor();
+  const response=p.waitForResponse(r=>r.url().includes("op=apps"));
+  release({items:[app],next:null});await response;
+  await p.clock.fastForward(200);
+  assert.match(await p.innerText(".apps-result"),/^A new result/m);assert.ok(await fits(p));
+  await shot(p,"chooser-long-320");
+  await search.press("ArrowDown");await p.keyboard.press("Enter");
+  await p.locator(".ap-form").waitFor();assert.deepEqual(writes,[]);
+});
+
+test("A phone keyboard and a return to desktop keep the app form and chat draft intact",async t=>{
+  const {p,dm,pick,writes}=await mount(t);
+  await dm();await p.locator("#draft").fill("Save as a draft");await pick();
+  const input=p.locator(".ap-form input").first();
+  await input.fill("7719");await input.evaluate(el=>el.setSelectionRange(1,3));
+  await p.setViewportSize({width:390,height:844});
+  await p.locator(".apps-host:modal").waitFor();
+  await p.evaluate(()=>{
+    Object.defineProperties(visualViewport,{height:{configurable:true,value:384},offsetTop:{configurable:true,value:36}});
+    visualViewport.dispatchEvent(new Event("resize"));
+  });
+  const run=await button(p,"Run privately").boundingBox();
+  assert.ok(run&&run.y>=36&&run.y+run.height<=420,JSON.stringify(run));
+  const visible=()=>input.evaluate(field=>{
+    const box=field.getBoundingClientRect(),area=field.closest(".ap-scroll").getBoundingClientRect();
+    return box.top>=area.top&&box.bottom<=area.bottom&&document.activeElement===field;
+  });
+  assert.ok(await visible());
+  await shot(p,"keyboard-height");
+  await p.evaluate(()=>{delete visualViewport.height;delete visualViewport.offsetTop;});
+  await p.setViewportSize({width:568,height:320});
+  await p.waitForFunction(()=>document.querySelector(".apps-host").clientHeight===320);
+  await p.clock.fastForward(100);
+  assert.ok(await visible());
+  await shot(p,"keyboard-landscape");
+  await p.setViewportSize({width:1320,height:846});await p.locator("#detail>.apps-host[open]").waitFor();
+  assert.deepEqual(await input.evaluate(el=>[el.value,el.selectionStart,el.selectionEnd]),["7719",1,3]);
+  await button(p,"Close Apps").click();
+  assert.equal(await p.inputValue("#draft"),"Save as a draft");
+  assert.deepEqual(writes,[]);
+});

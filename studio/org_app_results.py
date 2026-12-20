@@ -1,0 +1,183 @@
+"""Private operation receipts. Do not hold a workspace transaction across provider I/O."""
+from dataclasses import dataclass
+import json
+
+from . import app_discovery, app_mcp, org_peer_access as seats, org_store as store
+from .agent_store import digest, encode
+from .org_apps import CHANGED, fields, request_id, require
+
+
+def _install(db):
+    db.execute("""CREATE TABLE IF NOT EXISTS org_app_results(
+        id INTEGER PRIMARY KEY, actor TEXT NOT NULL, request TEXT NOT NULL, checksum TEXT NOT NULL,
+        app TEXT NOT NULL, revision TEXT NOT NULL, binding TEXT NOT NULL,
+        tool TEXT NOT NULL, version TEXT NOT NULL, state TEXT NOT NULL,
+        summary TEXT NOT NULL DEFAULT '', data TEXT NOT NULL DEFAULT 'null', updated INTEGER NOT NULL,
+        UNIQUE(actor,request))""")
+    db.execute("CREATE INDEX IF NOT EXISTS org_app_recent ON org_app_results(actor,app,binding,id)")
+
+
+def saved(db, actor, request):
+    if seats.installed(db, "org_app_results"):
+        return db.execute("SELECT * FROM org_app_results WHERE actor=? AND request=?", (actor, request)).fetchone()
+
+
+def _receipt(access, row):
+    require(row and row["app"] == access.install.profile["id"] and row["binding"] == access.binding)
+    result = dict(app=row["app"], revision=row["revision"], tool=row["tool"], version=row["version"],
+                  request_id=row["request"], state=row["state"], updated=row["updated"])
+    if row["state"] == "succeeded":
+        if not access.enabled or not access.permits("invoke", row["tool"]):
+            return dict(result, state="withheld")
+        result.update(summary=row["summary"], data=json.loads(row["data"]),
+                      present=access.permits("present", row["tool"]))
+    return result
+
+
+def _history(db, access, data):
+    query, cursor = data.get("query", ""), data.get("cursor", 0)
+    if not isinstance(query, str) or len(query) > 160 or type(cursor) is not int or not 0 <= cursor < 2**63:
+        raise ValueError("Use a short query and a previous result cursor.")
+    if not seats.installed(db, "org_app_results"):
+        return dict(items=[], next=None)
+    # Seek by receipt ID. Concurrent arrivals cannot move the next page.
+    rows = db.execute("""SELECT * FROM org_app_results
+        WHERE actor=? AND app=? AND binding=? AND id<?
+        AND (instr(lower(summary),lower(?)) OR instr(lower(tool),lower(?)))
+        ORDER BY id DESC LIMIT 7""", (access.actor, data["app"], access.binding, cursor or 2**63-1,
+                                      query, query)).fetchall()
+    return dict(items=[_receipt(access, r) for r in rows[:6]], next=rows[5]["id"] if len(rows) > 6 else None)
+
+
+def _duplicate(db, access, data):
+    row = saved(db, access.actor, request_id(data))
+    if row:
+        require(row["checksum"] == digest(data), "That request ID already names another operation.")
+        return dict(item=_receipt(access, row))
+
+
+def prepare(db, access, data):
+    action = data["action"]
+    if action == "receipt":
+        fields(data, "app revision request_id")
+        return dict(item=_receipt(access, saved(db, access.actor, request_id(data))))
+    require(access.enabled and access.permits("invoke"), "Enable an authorized app first.")
+    if action == "results":
+        fields(data, "app revision", "query cursor")
+        return _history(db, access, data)
+    if action == "tools":
+        fields(data, "app revision", "query cursor inputs")
+        app_discovery.search([], data.get("query", ""), data.get("cursor", 0))
+        names = data.get("inputs", [])
+        if (not isinstance(names, list) or len(names) > 32 or
+                any(not isinstance(v, str) or not v.strip() or len(v) > 96 or not v.isprintable()
+                    for v in names) or len(set(names)) != len(names)):
+            raise ValueError("Name up to 32 distinct input fields.")
+    elif action in ("describe", "call"):
+        fields(data, "app revision tool version" + (" arguments request_id" if action == "call" else ""))
+        require(isinstance(data["tool"], str) and access.permits("invoke", data["tool"])
+                and isinstance(data["version"], str) and 0 < len(data["version"]) <= 128)
+        if action == "call":
+            if not isinstance(data["arguments"], dict) or len(encode(data["arguments"]).encode()) > 24000:
+                raise ValueError("Use a small JSON object for the app inputs.")
+            if existing := _duplicate(db, access, data):
+                return existing
+    else:
+        raise ValueError("Choose a supported app action.")
+    return Remote(access, data)
+
+
+@dataclass(frozen=True)
+class Remote:
+    access: object
+    data: dict
+
+    def _current(self, hub, db, now):
+        item = hub.access(db, now, self.access.actor, self.data["app"])
+        return item and item.authority == self.access.authority and item.enabled
+
+    def resolve(self, session):
+        if self.data["action"] == "call":
+            return self._invoke(session)
+        try:
+            items = app_mcp.discovery(self.access.install.server)
+        except Exception:
+            raise store.Conflict("The app directory is unavailable. Retry when it reconnects.") from None
+        with session.transaction() as (db, now, hub):
+            require(self._current(hub, db, now))
+        allowed = [item for item in items if self.access.permits("invoke", item["name"])]
+        if self.data["action"] == "describe":
+            for item in allowed:
+                if item["name"] == self.data["tool"] and item["version"] == self.data["version"]:
+                    require(len(encode(item).encode()) <= 180000)
+                    return dict(item=dict(item, present=self.access.permits("present", item["name"])))
+            raise store.Conflict(CHANGED)
+        rows = [dict(name=item["name"], title=item["title"][:200], description=item["description"][:600],
+                     version=item["version"], present=self.access.permits("present", item["name"]),
+                     inputSchema=item["inputSchema"])
+                for item in allowed]
+        query = self.data.get("query", "")
+        scores = session.scores(rows, query)
+        if query.strip() and rows:
+            with session.transaction() as (db, now, hub):
+                require(self._current(hub, db, now))
+        return app_discovery.search(rows, query, self.data.get("cursor", 0),
+                                    semantic=scores, inputs=self.data.get("inputs"))
+
+    def _invoke(self, session):
+        data, access = self.data, self.access
+        key = (access.actor, data["request_id"])
+        duplicate = None
+        reserved = False
+
+        def reserve():
+            nonlocal duplicate, reserved
+            with session.transaction(write=True) as (db, now, hub):
+                require(self._current(hub, db, now))
+                _install(db)
+                duplicate = _duplicate(db, access, data)
+                if duplicate:
+                    return False
+                db.execute("""INSERT INTO org_app_results(
+                    actor,request,checksum,app,revision,binding,tool,version,state,updated)
+                    VALUES(?,?,?,?,?,?,?,?,'unconfirmed',?)""",
+                    (*key, digest(data), data["app"], data["revision"], access.binding,
+                     data["tool"], data["version"], now))
+            reserved = True
+            return True
+
+        payload = {}
+        try:
+            payload = app_mcp.invoke(access.install.server, data["tool"], data["version"],
+                                     data["arguments"], before_call=reserve)
+            state = "succeeded"
+        except app_mcp.Rejected:
+            state = "failed"
+        except (PermissionError, store.Conflict):
+            raise
+        except Exception:
+            # Loss after the durable boundary is ambiguous, even on restart.
+            state = "unconfirmed" if reserved else "failed"
+        if duplicate:
+            with session.transaction() as (db, now, hub):
+                require(self._current(hub, db, now))
+                return _duplicate(db, access, data)
+        if not reserved:
+            # A schema rejection or connection failure issued no operation.
+            require(state == "failed")
+            if not reserve():
+                return duplicate
+        with session.transaction(write=True, settlement=True) as (db, now, hub):
+            current = hub and self._current(hub, db, now)
+            if not current:
+                payload = {}
+                if state == "succeeded":
+                    state = "withheld"
+            changed = db.execute("""UPDATE org_app_results SET state=?,summary=?,data=?,updated=?
+                WHERE actor=? AND request=? AND binding=? AND checksum=? AND state='unconfirmed'""",
+                (state, payload.get("summary", ""), encode(payload.get("data")), now,
+                 *key, access.binding, digest(data)))
+            require(changed.rowcount == 1)
+            if current:
+                return dict(item=_receipt(access, saved(db, *key)))
+        raise store.Conflict(CHANGED)

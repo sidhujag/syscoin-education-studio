@@ -1,0 +1,353 @@
+import { $, node, rememberPosition } from "./ui.js";
+import { createApps } from "./apps.js";
+
+// Loaded only for an authenticated session with Apps. The generic panel
+// receives an audience, never a draft, attachment, quote or session token.
+await Promise.all(["/apps.css","/apps-shell.css"].map(href=>new Promise((resolve,reject)=>{
+  const style=node("link");
+  style.rel="stylesheet";style.href=href;
+  style.onload=resolve;style.onerror=reject;
+  document.head.append(style);
+})));
+
+function button(label,run,cls){
+  const b=node("button",cls,label);b.type="button";b.onclick=run;
+  return b;
+}
+function glyph(kind){
+  const svg=document.createElementNS("http://www.w3.org/2000/svg","svg");
+  const path=document.createElementNS(svg.namespaceURI,"path");
+  svg.setAttribute("viewBox","0 0 24 24");svg.setAttribute("aria-hidden","true");
+  path.setAttribute("d",{
+    pin:"M15 3l6 6-3 1-4 5-1 5-9-9 5-1 5-4zM8 16l-5 5",
+    file:"M20 11l-8.5 8.5a6 6 0 1 1-8.5-8.5l8-8a4 4 0 1 1 5.7 5.7l-8 8a2 2 0 0 1-2.9-2.8L13 7",
+    shared:"M3 5h18v12H10l-5 4v-4H3zM7 9h10M7 13h6"
+  }[kind]||"M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z");
+  svg.append(path);return svg;
+}
+
+export function appShell({owner,allowed,api,target,changed}){
+  const chat=$("detail"),root=node("dialog","apps-host"),menu=node("dialog","apps-chooser");
+  const nav=node("div","apps-nav"),sources=new WeakMap(),projections=new WeakMap();
+  let epoch=0,retired=false,returnTo,active,picker,guest,expanded=false,leaving=false;
+  let titleKey,revision,recent=[],reloadPins=false;
+  const alive=()=>!retired&&allowed();
+  const full=()=>root.matches(":modal");
+  root.ariaLabel="Apps";menu.ariaLabel="Add to chat";
+  document.body.append(menu,root);
+  function readContext(source){
+    if(!source)return {destination:null,label:""};
+    return source();
+  }
+  function origin(launcher){
+    if(root.contains(launcher)&&active)return active;
+    const source=sources.get(launcher?.closest(".apps-source"));
+    return {epoch,source,...readContext(source)};
+  }
+  function current(o){
+    if(!alive()||!o||o.epoch!==epoch)return false;
+    const now=readContext(o.source);
+    return !!now&&now.destination?.thread===o.destination?.thread&&now.destination?.root===o.destination?.root&&
+      now.revision===o.revision&&now.readOnly===o.readOnly;
+  }
+  const panel=createApps({root,origin,current,show,hide,pins,changed,
+    api:data=>alive()?api(data):Promise.reject(Error("Session ended."))});
+
+  // One directory and one shortcut per explicit pin. Move this same row
+  // between the workspace and the active conversation's navigation.
+  const directory=button("Apps",()=>panel.open(null,directory),"apps-directory");
+  directory.prepend(glyph());nav.append(directory);
+  function launch(app,launcher){
+    // Remember only the order, not metadata or grant decisions. The next
+    // picker always starts with a newly authorized catalog.
+    recent=[app.id,...recent.filter(id=>id!==app.id)].slice(0,5);
+    panel.open(app,launcher);
+  }
+  function pins(items){
+    if(!alive())return;
+    const key=JSON.stringify(items);
+    if(key===titleKey)return;
+    titleKey=key;
+    const seen=new Set(),shortcuts=[];
+    for(const app of items){
+      if(seen.has(app.id))continue;
+      seen.add(app.id);
+      const b=button("",()=>launch(app,b),"apps-pin");
+      b.append(glyph("pin"),node("span","",app.name));b.title=app.name+" · "+app.provider;
+      shortcuts.push(b);
+    }
+    for(const pin of nav.querySelectorAll(".apps-pin"))pin.remove();
+    nav.append(...shortcuts);
+  }
+  function placeNav(){
+    if(!alive())return;
+    const rail=owner&&chat.open&&!$("chat-rail").hidden;
+    const box=guest?guest.sidebar:rail?$("rail-scroll"):$("nav");
+    if(nav.parentNode===box)return;
+    if(guest)guest.list.before(nav);
+    else if(rail)box.prepend(nav);
+    else $("human-channels").before(nav);
+  }
+  function composer(box,source,attach=null){
+    const prior=box.querySelector(".apps-add");
+    if(prior&&sources.has(prior))return;
+    prior?.remove();
+    const plus=button("+",()=>choose(plus,attach),"apps-add apps-source");
+    plus.ariaLabel=plus.title="Use an app";
+    plus.setAttribute("aria-haspopup","dialog");plus.setAttribute("aria-expanded","false");
+    sources.set(plus,source);
+    box.prepend(plus);
+  }
+  function dismiss(){
+    if(!picker)return;
+    clearTimeout(picker.timer);picker.plus.setAttribute("aria-expanded","false");
+    picker=null;menu.close();menu.replaceChildren();
+  }
+  function choose(plus,attach){
+    const scope=origin(plus);
+    if(!current(scope)||!scope.destination)return;
+    dismiss();
+    const view=picker={scope,plus};
+    const action=(text,run,cls)=>button(text,()=>{
+      if(view!==picker||!current(scope))return dismiss();
+      dismiss();run();
+    },cls);
+    if(attach&&!attach.hidden&&!attach.disabled){
+      const file=action(attach.ariaLabel,()=>attach.click(),"apps-file");
+      file.prepend(glyph("file"));menu.append(file);
+    }
+    const search=node("input"),list=node("div","apps-found");
+    search.type="search";search.maxLength=160;search.autocomplete="off";
+    search.ariaLabel=search.placeholder="Find an app";
+    list.setAttribute("aria-live","polite");
+    const browse=action("Browse apps",()=>panel.open(null,plus),"apps-browse");
+    const shared=action("Shared in this chat",()=>panel.shared(plus),"apps-shared");
+    if(!menu.childElementCount&&matchMedia("(pointer:coarse)").matches)browse.autofocus=true;
+    browse.prepend(glyph());shared.prepend(glyph("shared"));
+    menu.append(search,list,browse,shared);
+    plus.setAttribute("aria-expanded","true");
+    menu.showModal();position();
+    async function find(){
+      const query=search.value.trim(),turn=++serial;
+      const valid=()=>view===picker&&turn===serial&&current(scope);
+      list.replaceChildren(node("small","","Looking for apps…"));
+      try{
+        const page=await panel.catalog({query});
+        if(!valid())return;
+        const seen=new Set(),items=[...(query?[]:page.pins||[]),...page.items];
+        if(!query&&recent.length){
+          const rank=app=>recent.includes(app.id)?recent.indexOf(app.id):recent.length;
+          items.sort((a,b)=>rank(a)-rank(b));
+        }
+        list.replaceChildren();
+        for(const app of items){
+          if(seen.has(app.id))continue;
+          seen.add(app.id);
+          const row=action("",()=>launch(app,plus),"apps-result");
+          const mark=node("span","apps-letter",Array.from(app.name)[0]?.toUpperCase());
+          mark.ariaHidden="true";
+          row.append(mark,node("strong","",app.name),node("small","",app.provider));
+          row.title=app.name+" · "+app.provider;
+          list.append(row);
+        }
+        if(!seen.size)list.append(node("small","",query?"No matching apps.":"No apps available."));
+      }catch{
+        if(valid())list.replaceChildren(action("Couldn’t load apps. Try again",()=>choose(plus,attach)));
+      }
+    }
+    let serial=0;
+    search.oninput=()=>{++serial;clearTimeout(view.timer);list.replaceChildren();view.timer=setTimeout(find,120);};
+    search.onkeydown=e=>{
+      if(e.key==="ArrowDown"&&list.firstElementChild?.matches("button"))list.firstChild.focus();
+    };
+    view.refresh=()=>{clearTimeout(view.timer);find();};
+    find();
+  }
+  function position(){
+    const vp=window.visualViewport;
+    // A software keyboard can shorten and pan the visible viewport while
+    // the layout viewport (and 100dvh) remain unchanged.
+    if(root.open&&full()&&vp&&vp.scale===1&&vp.height<innerHeight-1){
+      root.style.setProperty("--visible-height",vp.height+"px");
+      root.style.setProperty("--visible-top",vp.offsetTop+"px");
+    }else{
+      root.style.removeProperty("--visible-height");
+      root.style.removeProperty("--visible-top");
+    }
+    // Resizing doesn't fire focusin again. Bring just the active field
+    // back above the fixed actions without disturbing the underlying chat.
+    const field=document.activeElement;
+    if(root.open&&root.contains(field)&&field.matches("input,textarea,select")){
+      field.scrollIntoView({block:"nearest",inline:"nearest",behavior:"instant"});
+    }
+    if(!picker)return;
+    const box=picker.plus.getBoundingClientRect();
+    const bottom=Math.min(box.top-6,vp?vp.offsetTop+vp.height-8:innerHeight-8);
+    menu.style.left=Math.max(8,Math.min(innerWidth-menu.offsetWidth-8,box.left-6))+"px";
+    menu.style.bottom=(innerHeight-bottom)+"px";
+    menu.style.maxHeight=Math.max(120,bottom-(vp?.offsetTop||0)-8)+"px";
+  }
+  menu.oncancel=e=>{e.preventDefault();dismiss();};
+  menu.onclick=e=>{
+    const r=menu.getBoundingClientRect();
+    if(e.target===menu&&(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom))dismiss();
+  };
+
+  // Chat rows, composers and any existing side panel stay mounted. Dock
+  // only beside a free, roomy chat. Expand and shrink the same dialog.
+  function preserve(fn){
+    const logs=document.querySelectorAll("#messages,.discussion-list,.ph-feed");
+    const restore=Array.from(logs).filter(box=>box.clientHeight).map(rememberPosition);
+    fn();for(const reset of restore)reset();
+  }
+  function dock(){
+    if(!active?.destination||expanded)return null;
+    if(guest)return innerWidth>1030&&guest.side.hidden&&guest.space;
+    if(!chat.open||chat.dataset.side||chat.classList.contains("rail-only"))return null;
+    return innerWidth>=1000&&chat;
+  }
+  function layout(){
+    if(!active)return;
+    const host=dock(),modal=!host;
+    root.classList.toggle("apps-expanded",expanded);
+    if(root.open&&modal===full())return;
+    const focus=root.contains(document.activeElement)?document.activeElement:null;
+    preserve(()=>{
+      root.close();
+      (host||document.body).append(root);
+      if(modal)root.showModal();else root.show();
+      focus?.focus({preventScroll:true});
+      position();
+    });
+  }
+  function show(wide,launcher){
+    if(launcher){returnTo=launcher;active=origin(launcher);}
+    expanded=wide;layout();
+  }
+  function hide(){
+    const focus=returnTo;
+    const restore=full()||root.contains(document.activeElement)||document.activeElement===document.body;
+    returnTo=active=null;
+    preserve(()=>{root.close();document.body.append(root);});
+    if(restore&&!leaving&&alive()){
+      const fallback=guest?guest.space.querySelector(".apps-add"):chat.open?$("draft"):directory;
+      (focus?.getClientRects().length?focus:fallback)?.focus({preventScroll:true});
+    }
+  }
+  function leave(){
+    ++epoch;leaving=true;dismiss();panel.close();leaving=false;
+  }
+  function check(){
+    if(!alive())return;
+    if(owner){
+      const attach=$("attach"),plus=$("send").querySelector(".apps-add");
+      if(plus)plus.ariaLabel=plus.title=attach.hidden?"Use an app":"Attachments and apps";
+    }
+    if(picker&&!current(picker.scope))dismiss();
+    if(active&&!current(active))leave();
+    if(active&&!full()&&!dock())leave();
+    placeNav();
+  }
+  function resize(){layout();position();}
+  function escape(e){
+    if(e.key!=="Escape"||e.isComposing||e.defaultPrevented||!root.open||menu.open)return;
+    const modal=e.target.closest("dialog:modal");
+    if(modal&&modal!==root&&modal!==chat)return;
+    if(e.target===$("draft")&&(!$("mentions").hidden||!$("emoji-tray").hidden))return;
+    if(e.target.closest(".ph-compose")?.querySelector(".ph-choices:not([hidden])"))return;
+    if(panel.escape()){e.preventDefault();e.stopPropagation();}
+  }
+  root.oncancel=e=>{e.preventDefault();panel.escape();};
+  // Never treat a file dropped on a docked panel as an attachment to a DM.
+  root.ondrop=e=>{e.preventDefault();e.stopPropagation();};
+  document.addEventListener("keydown",escape,true);
+  window.addEventListener("resize",resize);
+  window.visualViewport?.addEventListener("resize",position);
+  window.visualViewport?.addEventListener("scroll",position);
+  const observer=new MutationObserver(check);
+  if(owner){
+    observer.observe(chat,{attributes:true,attributeFilter:["open","data-side"]});
+    observer.observe($("chat-rail"),{attributes:true,attributeFilter:["hidden"]});
+    observer.observe($("attach"),{attributes:true,attributeFilter:["hidden"]});
+    composer($("send").querySelector(".composer-bar"),()=>target(false),$("attach"));
+    composer(chat.querySelector(".discussion-compose"),()=>target(true));
+  }
+  function paint(slot,card){
+    if(!slot)return;
+    const key=JSON.stringify(card);
+    if(projections.get(slot)===key)return;
+    projections.set(slot,key);
+    const focus=slot.contains(document.activeElement)?[...slot.querySelectorAll("button")].indexOf(document.activeElement):-1;
+    panel.card(slot,card);
+    if(focus>=0)slot.querySelectorAll("button")[focus]?.focus({preventScroll:true});
+  }
+  // A participant can keep older pages above the live page. Recheck those
+  // projections in batches only after the host signals a change. No per-card
+  // polling and no cached private fields on an unavailable or denied read.
+  async function earlier(rows,valid){
+    const groups=new Map(),cards=new Map();
+    for(const row of rows){
+      if(!row.app_card)continue;
+      const dest=row.app_card.destination,key=JSON.stringify(dest);
+      if(!groups.has(key))groups.set(key,{destination:dest,ids:[]});
+      groups.get(key).ids.push(row.id);
+    }
+    for(const {destination,ids} of groups.values()){
+      while(ids.length&&alive()&&valid()){
+        const events=ids.splice(0,50);
+        let cursor=0;
+        try{
+          do{
+            const page=await api({action:"shared",destination,events,cursor});
+            for(const card of page.items)if(events.includes(card.event))cards.set(card.event,card);
+            if(!page.next||cursor&&page.next>=cursor)break;
+            cursor=page.next;
+          }while(alive()&&valid());
+        }catch{break;}
+      }
+    }
+    return rows.map(row=>row.app_card?{...row,app_card:cards.get(row.id)}:row);
+  }
+  check();panel.catalog().catch(()=>{});
+  return {
+    composer,leave,check,earlier,obscured:()=>full()||menu.open,
+    workspace(view){
+      if(guest?.space===view?.space)return;
+      leave();
+      if(guest){
+        panel.clear();recent=[];revision=undefined;pins([]);reloadPins=true;
+      }
+      guest=view;placeNav();
+      if(guest&&reloadPins){reloadPins=false;panel.catalog().catch(()=>{});}
+    },
+    changed(value){
+      const stale=revision!==undefined&&revision!==value;
+      revision=value;
+      check();
+      if(stale){
+        panel.refresh();
+        if(picker)picker.refresh();else panel.catalog().catch(()=>{});
+      }
+      return stale;
+    },
+    card(box,item,where){
+      const slot=node("div","apps-source apps-inline");
+      const source=typeof where==="function"?where:()=>target(where);
+      sources.set(slot,source);
+      slot.fallback=item.body;
+      box.append(slot);
+      paint(slot,item.app_card);
+    },
+    updateCard(row,card){paint(row.querySelector(".apps-inline"),card);},
+    clear(){
+      retired=true;observer.disconnect();leave();panel.clear();
+      window.removeEventListener("resize",resize);
+      window.visualViewport?.removeEventListener("resize",position);
+      window.visualViewport?.removeEventListener("scroll",position);
+      document.removeEventListener("keydown",escape,true);
+      nav.remove();root.remove();menu.remove();
+      for(const el of document.querySelectorAll(".apps-add"))el.remove();
+      for(const el of document.querySelectorAll(".apps-inline"))el.replaceWith(node("p","",el.fallback));
+    }
+  };
+}

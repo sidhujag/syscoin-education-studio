@@ -159,12 +159,13 @@ def incoming(db, call, now, acknowledged=None):
     """Offer the next private batch. A replay leaves the cursor unchanged."""
     if call["room"]:
         return [],None
+    from . import org_app_chat
     thread="dm:"+call["actor"]
     cursor=acknowledge_dm(db,call,acknowledged)["dm_cursor"]
     who=store.member(db,call["actor"])
-    items=list(db.execute("""SELECT e.id,e.member_id,e.title,e.body,e.reply_to,e.created_at FROM org_chat_log l
+    items=list(db.execute(f"""SELECT e.id,e.member_id,e.title,e.body,e.reply_to,e.created_at FROM org_chat_log l
         JOIN org_events e ON e.id=l.event_id WHERE l.thread=? AND l.event_id>?
-        ORDER BY l.event_id LIMIT 6""",(thread,cursor)))
+        {org_app_chat.request_filter(db)} ORDER BY l.event_id LIMIT 6""",(thread,cursor)))
     if not items:
         return [],None
     held=org_chat._held(db,now,[row["id"] for row in items])

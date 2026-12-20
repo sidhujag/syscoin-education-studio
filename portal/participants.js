@@ -97,7 +97,7 @@ function replaceDirectory(list,rows){
 
 // One signed-in participant. Drafts and unresolved receipts stay in this tab.
 // Only the overview, visible channels and the selected thread are ever read.
-export function participantHome({root,api,session}){
+export function participantHome({root,api,session,apps=()=>null,readyCards}){
   const compact=matchMedia("(max-width: 750px)");
   const fit=()=>{
     if(root.getClientRects().length)
@@ -123,6 +123,14 @@ export function participantHome({root,api,session}){
   const member=id=>overview?.members.find(m=>m.id===id);
   const task=key=>overview?.tasks?.find(t=>t.key===key);
   const isCurrent=visit=>visit===epoch&&!!session();
+  function bindApps(){
+    if(!overview||!apps())return;
+    apps().workspace({space,sidebar,side,list});
+    appChanged();
+  }
+  function appChanged(){
+    main?.appChanged?.();detail?.appChanged?.();
+  }
   let open;
   // One requested JPEG across both panes. It lives only in this view,
   // never in the draft, message cache or storage.
@@ -213,6 +221,7 @@ export function participantHome({root,api,session}){
     }
   }
   function clear(){
+    apps()?.workspace(null);
     ++epoch;++readNumber;
     closePreview();document.removeEventListener("visibilitychange",checkPreview);
     main=detail=overview=directoryVersion=null;stack=[];menu=false;pages=[];wanted=[];
@@ -237,6 +246,7 @@ export function participantHome({root,api,session}){
     return h;
   }
   function choose(next,event){
+    apps()?.leave();
     menu=false;stack=[];detail=null;
     main=next;directoryVersion=null;layout();
     // Keyboard activation should skip the rest of a long directory. Pointer
@@ -245,11 +255,13 @@ export function participantHome({root,api,session}){
   }
   function inspect(next){
     if(detail&&detail.type===next.type&&detail.id===next.id&&detail.key===next.key&&detail.thread===next.thread)return;
+    apps()?.leave();
     if(detail)stack.push(detail);
     detail=next;menu=false;layout();
     side.querySelector("button")?.focus({preventScroll:true});
   }
   function back(){
+    apps()?.leave();
     detail=stack.pop()||null;layout();
     (detail?side:base).querySelector("button:not(.ph-mobile)")?.focus({preventScroll:true});
   }
@@ -417,13 +429,18 @@ export function participantHome({root,api,session}){
 
   function chat(id,thread=0){
     const el=node("section","ph-panel"),feed=node("div","ph-feed"),note=status();
-    const entry={el,id,thread,type:"chat",update,sync};
+    const entry={el,id,thread,type:"chat",update,sync,appChanged(){snapshot=appRevision=null;update();}};
     const write=composer(entry);
-    let snapshot,serial=0,items=[],before,loading,people={},drawn=new Map();
+    let snapshot,appRevision,serial=0,items=[],before,loading,people={},drawn=new Map();
     feed.tabIndex=0;feed.setAttribute("aria-label",thread?"Thread messages":"Channel messages");
     const title=(sub="")=>heading(thread?"Thread":"# "+channel(id).title,thread?"# "+channel(id).title:sub,!!thread);
     el.append(title(),note,feed,write.el);
     write.el.hidden=true;
+    function appTarget(){
+      if((entry!==main&&entry!==detail)||!entry.room||channel(id)?.revision!==entry.room.revision)return null;
+      return {destination:{thread:"group:"+id,root:entry.root||0},revision:entry.room.revision,
+        label:(thread?"Thread in ":"")+"#"+entry.room.title};
+    }
     function sync(){
       if(entry.room)write.sync();
     }
@@ -446,8 +463,11 @@ export function participantHome({root,api,session}){
         const quote=name(item.reply.member_id)+" · "+item.reply.body;
         text.append(thread?node("span","ph-quote",quote):button("ph-quote",quote,open));
       }
-      const copy=node("p","ph-body",item.body);
-      copy.dir="auto";text.append(copy);
+      if(item.app_card&&!item.held&&apps())apps().card(text,item,appTarget);
+      else{
+        const copy=node("p","ph-body",!item.held&&item.app_card?.summary||item.body);
+        copy.dir="auto";text.append(copy);
+      }
       const files=previews(item);
       if(files.length)text.append(visuals(entry,feed,item,files));
       if(!thread){
@@ -489,9 +509,11 @@ export function participantHome({root,api,session}){
       function display(post,original=false){
         // Recheck names and current author eligibility as well as message
         // content. The server can revise a quote or discussion count in place.
-        const version=JSON.stringify([post,original,name(post.member_id),!!member(post.member_id),
+        const {app_card,...message}=post;
+        const version=JSON.stringify([message,apps()?!!app_card:app_card?.summary,original,name(post.member_id),!!member(post.member_id),
           post.reply&&name(post.reply.member_id)]);
         keep(post.id,version,()=>postRow(post,original));
+        if(app_card)apps()?.updateCard(next.get(post.id).row,app_card);
       }
       if(thread&&page.root)display(page.root,true);
       if(before)keep("older",true,()=>button("ph-older","Earlier messages",()=>read(before)));
@@ -517,10 +539,11 @@ export function participantHome({root,api,session}){
     }
     function update(){
       const current=channel(id);
+      apps()?.composer(write.box,appTarget);
       if((loading&&loading.revision!==current.revision)||
          (entry.room&&(entry.room.revision!==current.revision||entry.room.members.some(m=>!member(m)))))reset();
       if(!el.getClientRects().length)return;
-      const stamp=JSON.stringify([current.title,current.latest,current.updated_at,current.revision,
+      const stamp=JSON.stringify([current.title,current.latest,current.updated_at,current.revision,current.app_revision,
         overview.members.map(m=>[m.id,m.name])]);
       if(stamp!==snapshot)return read(0,stamp);
     }
@@ -534,16 +557,30 @@ export function participantHome({root,api,session}){
       }
       const visit=epoch,ticket=++serial,version=readNumber;
       const root=entry.root||thread;
-      const pending=loading={cursor,stamp,revision:channel(id).revision};
+      const pending=loading={cursor,stamp,revision:channel(id).revision,appRevision:channel(id).app_revision};
       if(entry.room)note.replaceChildren();
       else showProgress(note,"Loading messages…","Still loading messages…");
       const current=()=>isCurrent(visit)&&serial===ticket&&el.isConnected&&channel(id);
       try{
         const page=await api("channel-read",null,"&member=group:"+id+(cursor?"&before="+cursor:"")+(root?"&root="+root:""));
+        if(readyCards&&session()?.apps&&!apps())await readyCards(page);
         if(!current())return;
         if(page.group?.id!==id||page.group.revision!==channel(id).revision||thread&&!page.root){
           reset();note.append("This channel changed. ",button("ph-inline","Refresh",()=>refresh()));return;
         }
+        if(!cursor&&appRevision!==pending.appRevision&&page.items.length){
+          const first=page.items[0].id,index=items.findIndex(m=>m.id===first);
+          if(index>0){
+            // Without the optional renderer we can't recheck off-page cards.
+            // Drop their previous projections rather than reuse a stale summary.
+            const kept=items.slice(0,index);
+            const older=apps()?await apps().earlier(kept,current):kept.map(({app_card,...post})=>post);
+            if(!current())return;
+            items.splice(0,index,...older);
+          }
+        }
+        if(pending.appRevision!==channel(id).app_revision){pending.refresh=true;return;}
+        if(!cursor)appRevision=pending.appRevision;
         note.replaceChildren();render(page,!!cursor,version);snapshot=stamp;
       }catch(error){
         if(!current())return;
@@ -726,7 +763,7 @@ export function participantHome({root,api,session}){
       main.sync?.();detail?.sync?.();
       await refresh();
     }
-    return {el,sync,reset};
+    return {el,box,sync,reset};
   }
 
   async function refresh(){
@@ -756,6 +793,7 @@ export function participantHome({root,api,session}){
     if(overview&&next.id!==overview.id){clear();return refresh();}
     notice.replaceChildren();space.hidden=false;
     overview=next;pages=path;
+    apps()?.workspace({space,sidebar,side,list});
     // If a channel disappears, no stale posts, queued sends or thread previews survive.
     for(const key of drafts.keys())if(!channel(Number(key.split(":")[0])))forget(key);
     if(!main||main.id&&!channel(main.id)||main.type==="tasks"&&!overview.tasks||
@@ -765,10 +803,11 @@ export function participantHome({root,api,session}){
     }
     if([detail,...stack].some(d=>d?.type==="chat"&&!channel(d.id))){detail=null;stack=[];}
     if(detail?.type==="people"&&main.room?.revision!==channel(main.id)?.revision)detail=null;
+    apps()?.changed(JSON.stringify([channel(main.id)?.app_revision,channel(detail?.id)?.app_revision]));
     const view=open;
     await layout();
     if(view&&serial===readNumber&&isCurrent(visit))await verifyPreview(view);
     if(drafts.size&&serial===readNumber&&isCurrent(visit))await checkDrafts(visit);
   }
-  return {refresh,clear,hasDraft:()=>drafts.size>0};
+  return {refresh,clear,bindApps,appChanged,hasDraft:()=>drafts.size>0};
 }

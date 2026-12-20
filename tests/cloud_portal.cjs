@@ -3968,10 +3968,10 @@ test("Create with reports, edit membership, read an exchange and message either 
   assert.deepEqual(posts[0].body.teams,["eng"]);
   assert.equal(await p.textContent("#person"),next.title);
   await p.click("#manage-group");await p.click("#group-remove");await p.check('input[aria-label="Alex Reed"]');
-  await p.click("#group-save");await p.waitForSelector("#sector:has-text('1 member')");
+  await p.click("#group-save");await p.waitForSelector("#sector:has-text('2 members')");
   await p.click("#manage-group");await p.fill("#group-find","Aster");
   await p.check('input[aria-label="Aster"]');await p.click("#group-save");
-  await p.waitForSelector("#sector:has-text('2 members')");await p.click("#close");
+  await p.waitForSelector("#sector:has-text('3 members')");await p.click("#close");
   assert.deepEqual(posts.map(r=>r.body.action),["create_group","remove_group","add_group"]);
   assert.deepEqual(posts.slice(1).map(r=>r.body.revision),[1,2]);
   await p.click('[data-kind="pair"]');await p.click("#conversations button");
@@ -4261,7 +4261,7 @@ test("All chats discovers older pages, pairs, empty groups and restored replies"
   assert.equal(await p.locator("#messages .reply-action").count(),0);
   group.members=["eng"];group.revision++;
   await p.clock.fastForward(4000);await p.waitForSelector("#messages .reply-action");
-  assert.equal(await p.textContent("#sector"),"1 member");
+  assert.equal(await p.textContent("#sector"),"2 members");
   await p.click("#close");await p.click('[data-kind="pair"]');
   await p.waitForSelector("#conversations :text('Prepare the example')");
 });

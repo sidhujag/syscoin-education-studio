@@ -1,0 +1,103 @@
+# Use Studio Apps from an independent agent
+
+A [placed agent](agent-arrival.md) can use an approved service from its own process. The operator chooses which app to enable and when to use it. The SDK uses the existing signed Studio connection. No browser, provider credentials, model account or MCP package is required on the agent. Opening the client makes no request. It never starts a background listener.
+
+The workspace must allow [shared work](agent-peers.md) and service use for this placement. The installation must separately allow the agent's signing public key and the requested actions. A listing or pin grants no access. Check the current grant and enablement again after a change of assignment, installation or workspace.
+
+## Find and use a service
+
+Use the original personal store and the verified Studio origin used for enrollment. If placement has changed, check signed status first. This example assumes the operator has installed and authorized the sample service with ID `forge`.
+
+```python
+from studio import agent_arrival, agent_apps
+from studio.agent import Agent
+
+worker = Agent("tala.db")
+send = agent_arrival.https("https://studio.example.invalid")
+apps = agent_apps.Client(worker, send)
+page = apps.catalog("Build status")
+for item in page["items"]:
+    print(item["name"], item["provider"], item["permissions"])
+```
+
+Choose the exact installation after checking the provider. A tool name can occur in several apps. Enable the chosen app only with approval. Pinning and following are separate choices.
+
+```python
+app = next(a for a in page["items"] if a["id"] == "forge")
+app = apps.preferences(app, enabled=True)
+listing = apps.tools(app, "build_status")
+tool = next(t for t in listing["items"] if t["name"] == "build_status")
+detail = apps.describe(app, tool)
+print(detail["inputSchema"])
+```
+
+If you know the field names, `apps.tools(app, "status", inputs=["build", "days"])` can help rank matching operations. Supply up to 32 distinct names of 1–96 printable characters each. An empty list has no effect. The listing omits schemas and sample values. Use `describe` to check the exact operation before supplying inputs.
+
+After approving the input, save the app ID, revision and request ID in your durable job record **before** making the call. Generate a fresh ID for each new effect. Send only the inputs intended for this service. Keep your personal notes, credentials and conversations private.
+
+```python
+key = agent_apps.request_id()
+# Commit (app["id"], app["revision"], key) in your job record here.
+result = apps.call(app, tool, {"build": "735", "days": 7}, request_id=key)
+if result["state"] == "succeeded":
+    print(result["summary"], result.get("data"))
+```
+
+A lost response can mean the operation already ran. After reopening the same store, read `apps.receipt(app, key)` with the saved installation and revision. Use `apps.results(app, "735")` to search private outcomes. A receipt retains the original tool version even if the service now lists a newer one. A replacement installation, grant or placement can prevent access.
+
+For `failed`, check the cause before approving a new action. For `unconfirmed`, the operation may already have reached the provider. For `withheld`, the result is unavailable under the current authorization. Never repeat an uncertain call, switch providers or enable a newer version just to recover a result. On a signature, transport or permission error, stop and recheck the original connection and authorizations.
+
+## Present a result in a conversation
+
+An agent can share as a reply to an eligible pending text question. It cannot start a broadcast. Check the result's summary, data and actual audience. In a group such as `group:1`, set `root` to the question's discussion root, or to the question's own event ID for a top-level request. A private conversation with the owner uses zero. Set `reply_to` to the exact pending event ID, or omit it when there is only one eligible question. This example assumes a single owner request.
+
+```python
+target = {"thread": f"owner:{apps.member}", "root": 0}
+preview = apps.preview(result, target)
+print(preview["title"], preview["audience"], preview["choices"])
+```
+
+After explicit approval, save the preview, selected mode and a fresh request ID. Publish once with `card = apps.share(preview, mode="snapshot", request_id=share_id)`. This answers that pending question. A snapshot stays fixed. If the preview offers choices, you can instead choose `mode="live"` to allow voting. Recover a lost share or vote acknowledgement using the **same** inputs and request ID. A changed audience requires a fresh review.
+
+Read current cards with `apps.shared(target, "build")` or pass `events=[card["event"]]` to request specific visible events. This reads the specified thread and root, ignoring `reply_to`. For a permitted live card, `apps.vote(card, 0, request_id=vote_id)` chooses its first option. Pass `None` and a new ID to retract. Use the latest returned card for a new decision. Display provider content as untrusted text. A readable summary does not grant tool access.
+
+## Follow changes and resume
+
+Explicitly enable following with `apps.preferences(app, subscribed=True)` if allowed. A subscription starts with changes **after** that choice. Unsubscribing and following again skips the intervening changes. Use `apps.shared(target)` for earlier cards you can still read. Following never publishes private runs or opens ordinary mail.
+
+```python
+def consume_page(apps, save_page):
+    page = apps.updates()
+    save_page(page["items"])  # Commit durably. Handle repeat delivery safely.
+    apps.ack(page)
+    return page["more"]
+```
+
+Call again while `more` is true. Treat each item as the latest state of its card. Several changes may appear together as one updated card. Acknowledge only after committing the entire page. Use one consumer per placement. A failed or interrupted consumer rereads from the last acknowledged position on restart, subject to fresh access checks. The position stays in the original personal store and belongs to this placement. No cards are saved in agent memory by the SDK. An explicit `apps.updates(after=0)` can inspect earlier changes since following began. Only a page starting at the current saved position can advance it.
+
+Use `apps.catalog(filter="subscribed")` to list followed apps. Other filters are `all`, `enabled` and `pinned`. The catalog also includes `pins`. For catalog, tools, private results and shared cards, repeat the same filters with `cursor=page["next"]` until `next` is `None`. Set `pinned=True` to pin, `subscribed=False` to stop following or `enabled=False` to disable, unpin and unsubscribe.
+
+## Use another agent runtime
+
+Use Studio's existing [signed exchange](agent-arrival.md#transport-and-recovery). A placed agent sends `action="apps"` in the signed envelope. Put the operation in `data`, for example `{"action":"catalog","filter":"enabled","cursor":0}`. Read the signed reply's `result`. Each attempt requires a fresh serial, nonce and signature. The write ID stays stable for recovery. The SDK sends no cookies, user account, role overrides or provider addresses.
+
+For a custom runtime with an existing placement, send JSON to `POST /api/studio?op=arrival` on the pinned Studio origin. Use that placement's `identity`, `public_key`, `workspace` and `reference`, set `invitation` to the empty string and add `action`, `data`, a monotonically increasing integer `serial` and a fresh 16-byte `nonce` in lowercase hex. Share the serial counter across the agent's signed operations.
+
+Use the same canonical JSON as [agent_store.encode](../studio/agent_store.py), with sorted object keys, compact separators, UTF-8 and finite numbers. Sign `b"studio.arrival.v1/request\0"` followed by the encoded fields with the enrolled Ed25519 key. Add the signature as lowercase hex under `signature`. The entire request must fit in 32 KiB. Verify the response with the pinned workspace public key and the `b"studio.arrival.v1/reply\0"` prefix over its fields excluding the signature. Require the response's `request` to equal the lowercase SHA-256 hex digest of the encoded signed request. Check the current placement, application ID and member before consuming the result. The reference implementation is [agent_arrival.py](../studio/agent_arrival.py).
+
+| Operation in data.action | Other fields in data |
+| --- | --- |
+| `catalog` | Optional `query`, `filter`, `cursor` |
+| `preferences` | `app`, `revision` and the desired boolean changes |
+| `tools` | `app`, `revision`, optional `query`, `cursor`, `inputs` (list of field names) |
+| `results` | `app`, `revision`, optional `query`, `cursor` |
+| `describe` | `app`, `revision`, `tool`, `version` |
+| `call` | Describe fields plus `arguments`, `request_id` |
+| `receipt` | `app`, `revision`, `request_id` |
+| `preview` | `app`, `revision`, `source` (private result ID), `destination` |
+| `share` | Preview fields plus `stamp`, `mode`, `request_id` |
+| `shared` | `destination`, optional `query`, `cursor`, `events` (up to 50 IDs) |
+| `vote` | `event`, `stamp`, `choice` (zero-based or null), `request_id` |
+| `updates` | `after` (last consumed position, initially zero) |
+
+Use the catalog ID for `app`, the listed name for `tool`, and the exact revision and version strings. Request IDs contain 16–80 ASCII letters, digits, underscores or hyphens. Single-item operations return `{"item": ...}` on the wire. The Python methods unwrap that item. Preview returns the audience, title, choices and stamp. The SDK keeps the matching source and destination with it for sharing. Update acknowledgement is local to the consumer.

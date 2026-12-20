@@ -32,13 +32,14 @@ def _installed(db):
 
 def latest(db, actor, now):
     """Only a deliberately private, still-current DM can request a reply."""
-    from . import org_arrival_mail
+    from . import org_app_chat, org_arrival_mail
     if not _installed(db) or actor in org_arrival_mail.external(db):
         return None
-    row=db.execute("""SELECT d.message,t.sent_at,t.status,t.deadline FROM org_direct_replies d
+    row=db.execute(f"""SELECT d.message,t.sent_at,t.status,t.deadline FROM org_direct_replies d
         LEFT JOIN org_turns t ON t.id=d.turn_id
         WHERE d.message=(SELECT l.event_id FROM org_chat_log l JOIN org_events e ON e.id=l.event_id
-            WHERE l.thread=? AND e.member_id='owner' ORDER BY l.event_id DESC LIMIT 1)
+            WHERE l.thread=? AND e.member_id='owner' {org_app_chat.request_filter(db)}
+            ORDER BY l.event_id DESC LIMIT 1)
           AND NOT EXISTS(SELECT 1 FROM org_chat_answers WHERE message=d.message)""",
         ("dm:"+actor,)).fetchone()
     if not row or org_chat._held(db,now,[row["message"]]):

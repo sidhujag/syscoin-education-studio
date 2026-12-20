@@ -144,7 +144,7 @@ export function messageSize(value){
   return {over:left<0,hint:left<0?"Shorten your message to "+limit.toLocaleString("en")+" characters.":
     left<100?left+(left===1?" character left":" characters left"):""};
 }
-export function chatPanel({api,name,steering,busy,refresh,ready,references,names:directory,model,meetReference,sharedVoice,removed,openDiscussion,openQuote}){
+export function chatPanel({api,name,steering,busy,refresh,ready,references,names:directory,model,meetReference,sharedVoice,removed,openDiscussion,openQuote,apps}){
   const box=$("messages"),input=$("draft"),tray=$("emoji-tray");
   const hint=value=>text("receipt",value);
   // Independent prompts can clear themselves without clearing a delivery
@@ -452,6 +452,8 @@ export function chatPanel({api,name,steering,busy,refresh,ready,references,names
     const who=display(item.member_id);
     if(container===box)sender(article,item.member_id,who);
     head.append(node("strong","",who+(item.simulated?" · Reader exercise":"")),stamp);
+    const human=item.member_id?.startsWith("human-")&&item.subject==="Human participant: "+who;
+    if(human)head.append(node("small","","Human"));
     if(item.id&&!item.held&&allowReply){
       const choose=node("button","reply-action","↩");
       choose.type="button";choose.title="Reply";choose.ariaLabel="Reply to "+author(item.member_id);
@@ -460,7 +462,7 @@ export function chatPanel({api,name,steering,busy,refresh,ready,references,names
     }
     article.append(head);
     const bubble=node("div","bubble");
-    if(item.subject)bubble.append(node("strong","",item.subject),node("br"));
+    if(item.subject&&!human)bubble.append(node("strong","",item.subject),node("br"));
     if(item.reply&&(!list.root||item.reply.id!==list.root.id)){
       const back=node("button","quote");
       back.append(quote(item.reply,display));back.title="View quoted message";
@@ -481,10 +483,17 @@ export function chatPanel({api,name,steering,busy,refresh,ready,references,names
       }
       bubble.append(frames);
     }
-    const body=answerWithSources(item.body),link=linkPreview(body);
-    if(active?.owner&&!item.held&&!item.simulated)references?.(body);
-    bubble.append(body);
-    if(link)bubble.append(link);
+    if(item.app_card&&!item.held){
+      // A projected summary remains readable if the optional module fails.
+      // Treat it strictly as text, never as references or a link preview.
+      if(apps())apps().card(bubble,item,container!==box);
+      else bubble.append(node("p","",item.app_card.summary||item.body));
+    }else{
+      const body=answerWithSources(item.body),link=linkPreview(body);
+      if(active?.owner&&!item.held&&!item.simulated)references?.(body);
+      bubble.append(body);
+      if(link)bubble.append(link);
+    }
     if(!item.held){
       if(item.work)bubble.append(attachedWork(api,item));
       else if(item.work_unavailable)bubble.append(node("small","","Attachment no longer available."));
@@ -539,7 +548,8 @@ export function chatPanel({api,name,steering,busy,refresh,ready,references,names
     showQuestion();
     const changes=list.group?.changes||[];
     const names=new Set([...next,...list.items.map(i=>i.member_id),...changes.flatMap(c=>[c.actor,...c.members])]);
-    const key=JSON.stringify([list.items,list.directions,allowReply,changes,list.names,Array.from(names,author)]);
+    const shell=apps();
+    const key=JSON.stringify([list.items,list.directions,allowReply,changes,list.names,Array.from(names,author),!!shell]);
     if(key===signature)return;
     const restore=rememberPosition(box);
     // Fold only replies the server has associated with a real group root.
@@ -554,7 +564,7 @@ export function chatPanel({api,name,steering,busy,refresh,ready,references,names
     // A changing reply count should never interrupt playback on the root.
     const previous=new Map(Array.from(box.children,n=>[n.key,n]));
     const lines=rows.map((item,i)=>{
-      const {discussion,...content}=item;
+      const {discussion,app_card,...content}=item;
       if(group&&discussion&&discussion.root!==item.id){
         const excerpt=node("article","thread-origin"),head=node("div","message-head");
         excerpt.dataset.threadRoot=discussion.root;
@@ -564,9 +574,10 @@ export function chatPanel({api,name,steering,busy,refresh,ready,references,names
         threadLink(excerpt,discussion.root,discussion);
         return excerpt;
       }
-      const id=JSON.stringify([item.id||i,content,list.directions?.[item.id],author(item.member_id),
+      const id=JSON.stringify([item.id||i,content,shell?!!app_card:app_card?.summary,list.directions?.[item.id],author(item.member_id),
         item.reply&&author(item.reply.member_id),allowReply]);
       const article=previous.get(id)||renderPost(item,list,box,viewer,allowReply);
+      if(app_card&&previous.has(id))shell?.updateCard(article,app_card);
       article.key=id;
       if(group&&item.id&&!item.held&&!item.inferred&&!item.simulated&&(!item.kind||item.kind==="group"))
         threadLink(article,item.id,discussion);

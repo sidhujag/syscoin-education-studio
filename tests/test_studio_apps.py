@@ -1,0 +1,334 @@
+"""One operation on owner, invited human and independent signed transports."""
+from contextlib import closing
+import json
+from types import SimpleNamespace
+from unittest import TestCase
+from unittest.mock import patch
+
+from studio import agent_apps, agent_arrival, app_mcp, app_semantics, cloud, cloud_apps, cloud_assembly, cloud_briefing
+from studio import cloud_identity, cloud_people, cloud_view, org_apps, org_clean_start, org_store as store
+from tests import test_org_people_chat
+
+
+TOOL = dict(name="availability", title="Availability", version="abcd", description="Look up a seat.",
+            inputSchema={"type":"object", "properties":{"floor":{"type":"integer"}}})
+ANSWER = dict(summary="Room with three seats.", data={"seats":3, "times":["Monday","Tuesday"]})
+GRANT = dict(invoke=[TOOL["name"]], present=[TOOL["name"]], subscribe=True)
+REQ = "request_abcdefghijkl"
+CALL = dict(action="call", request_id=REQ, tool=TOOL["name"], version=TOOL["version"], arguments={"floor":2})
+
+
+class Apps(TestCase):
+    def setUp(self):
+        self.room = room = test_org_people_chat.HumanChat()
+        self.addCleanup(room.doCleanups)
+        room.setUp()
+        self.p, self.service, self.agent = room.p, room.p.service, room.t.a
+        # Write test messages after the fixture's placement, even on earlier wall clocks.
+        for module in (cloud_apps, cloud_people, cloud_briefing, cloud_view):
+            self.enterContext(patch.object(module, "time", SimpleNamespace(time=lambda: self.p.now)))
+        self.dest = dict(thread=room.thread, root=0)
+        agent_arrival.call(self.agent, "status", {}, self.p.exchange)
+        self.key = "agent:" + agent_arrival.public_key(self.agent)
+        self.config = self.p.root / "apps.json"
+        self.entry = dict(id="resources", name="Room finder", description="Search available meeting rooms.",
+                          provider="Building team", revision="1", server=dict(command=["/opt/room-service"]),
+                          access={"owner":GRANT, room.actor:GRANT, self.key:GRANT})
+        self.install()
+        self.service.apps = self.service.swarm.org_apps = org_apps.Hub(self.config)
+        self.owner = cloud_identity.Principal("test@example.org","owner",2**60,0)
+        self.guest = cloud_identity.Principal(room.actor,"participant",2**60,0)
+        self.show = {"owner": self.owner, "guest": self.guest}
+        self.service.config.model = ""
+        self.service.identity = SimpleNamespace(validate=self.show.get)
+        self.calls = []
+        self.discovery = self.enterContext(patch.object(app_mcp, "discovery",
+            return_value=[TOOL,dict(TOOL,name="hidden",description="Hidden tool details")]))
+        self.transport = self.enterContext(patch.object(app_mcp, "invoke", side_effect=self.invoke))
+        self.client = agent_apps.Client(self.agent, self.p.exchange)
+
+    def install(self, *others):
+        self.config.write_text(json.dumps(dict(installations=[self.entry,*others])))
+
+    def invoke(self, server, name, version, arguments, *, before_call):
+        if before_call() is False:
+            raise app_mcp.Rejected()
+        self.calls.append((server, name, version, arguments))
+        return ANSWER
+
+    def api(self, data, token="owner"):
+        result = cloud.Service.handle(self.service, "apps", data, token, "", "")
+        if result.status_code != 200:
+            raise PermissionError()
+        return json.loads(result.body)
+
+    def open(self, token="owner"):
+        item, = self.api(dict(action="catalog"), token)["items"]
+        target = dict(app=item["id"], revision=item["revision"])
+        self.api(dict(**target,action="preferences",enabled=True), token)
+        return target
+
+    def test_same_operation_and_separate_receipts(self):
+        owner = self.open()
+        guest = self.open("guest")
+        app, = self.client.catalog("Room finder")["items"]
+        self.assertFalse(app["enabled"])
+        self.assertEqual(app, self.client.catalog("Building team")["items"][0])
+        self.assertRaises(ValueError, self.client.tools, app)
+        self.client.preferences(app, enabled=True, pinned=True)
+        tool, = self.client.tools(app)["items"]
+        self.assertNotIn("inputSchema", tool)
+        self.assertEqual(self.client.describe(app, tool)["inputSchema"], TOOL["inputSchema"])
+        for data in (self.api(dict(action="tools",**owner)), self.client.catalog(filter="pinned")):
+            self.assertNotIn("Hidden tool", str(data))
+            self.assertNotIn("/opt/", str(data))
+        result = self.api(dict(CALL, **owner))["item"]
+        self.assertRaises(ValueError, self.client.receipt, app, REQ)
+        self.assertRaises(ValueError, self.api, dict(action="receipt", **guest, request_id=REQ), "guest")
+        signed = self.client.call(app, tool, CALL["arguments"], request_id=REQ)
+        other = self.api(dict(CALL,**guest), "guest")["item"]
+        self.assertEqual([r["data"] for r in (result,signed,other)], [ANSWER["data"]]*3)
+        self.assertEqual(len(self.calls), 3)
+        self.assertEqual(self.calls, [self.calls[0]]*3)
+        self.assertEqual(self.calls[0][-1], CALL["arguments"])
+        self.assertEqual(self.client.receipt(app,REQ), signed)
+        self.assertEqual(self.client.results(app, "three")["items"], [signed])
+        self.assertEqual(self.api(dict(action="results", **owner))["items"], [result])
+        self.assertEqual(self.api(dict(action="catalog",filter="pinned"))["items"], [])
+
+    def test_grants_do_not_start_a_listener_or_provider(self):
+        del self.entry["access"][self.key]
+        self.entry["access"]["owner"] = {}
+        self.install()
+        self.assertEqual(self.client.catalog(), dict(items=[],next=None,pins=[]))
+        item, = self.api(dict(action="catalog"))["items"]
+        self.assertFalse(any(item["permissions"].values()))
+        target = self.open()
+        self.assertRaises(ValueError, self.api, dict(action="preferences",subscribed=True,**target))
+        self.assertRaises(ValueError, self.api, dict(CALL,**target))
+        self.assertEqual(self.api(dict(action="updates"))["items"], [])
+        self.discovery.assert_not_called()
+        self.transport.assert_not_called()
+
+    def test_exact_operation_discovery_uses_only_authorized_names_without_io(self):
+        self.entry["access"]["owner"] = dict(invoke=["room_inventory"])
+        self.install()
+        request = dict(action="catalog",query="room_inventory")
+        self.assertEqual(self.api(request)["items"][0]["id"], "resources")
+        self.assertEqual(self.client.catalog("availability")["items"][0]["id"], "resources")
+        self.assertFalse(self.api(dict(request,query="availability"))["items"])
+        self.assertNotIn("room_inventory",str(self.api(request)))
+        self.discovery.assert_not_called()
+
+    def test_signed_request_is_bound_to_current_identity_and_scope(self):
+        app, = self.client.catalog()["items"]
+        last = self.p.sent[-1]
+        self.assertRaises(ValueError, cloud_assembly.exchange, self.service, last)
+        self.assertRaises(ValueError, cloud_assembly.exchange, self.service,
+                          dict(last,data={"action":"preferences","enabled":True}))
+        self.client.preferences(app, enabled=True)
+        self.p.share(False)
+        self.assertRaises((ValueError,PermissionError), self.client.catalog)
+        self.p.share(True)
+        new, = self.client.catalog()["items"]
+        self.assertFalse(new["enabled"])
+
+    def test_local_shortlist_outside_lock_no_schema_and_current_rights(self):
+        self.service.swarm.org_index = object()
+        query = "Somewhere quiet for two people"
+        revoke = False
+        def ranking(rows, term, index):
+            self.assertEqual(term, query)
+            self.assertIs(index, self.service.swarm.org_index)
+            row, = rows
+            self.assertTrue(row.keys() <= {"id","name","provider","title","description","revision","version"})
+            self.assertNotIn("Hidden tool", str(row))
+            if revoke:
+                # Interleave with a real workspace write while the local model is preparing.
+                self.p.share(False)
+            return {app_semantics.key(row,term): .96}
+
+        with patch.object(app_semantics,"prepare",side_effect=ranking) as prepare:
+            app, = self.client.catalog(query)["items"]
+            self.client.preferences(app,enabled=True)
+            self.assertEqual(self.client.tools(app,query)["items"][0]["name"],TOOL["name"])
+            self.assertEqual(self.client.catalog("Room finder")["items"][0]["name"],"Room finder")
+            self.assertEqual(self.client.tools(app,"availability")["items"][0]["name"],"availability")
+            self.assertEqual(prepare.call_count, 2)
+            revoke = True
+            self.assertRaises((ValueError,PermissionError), self.client.tools, app, query)
+            self.assertEqual(prepare.call_count, 3)
+        self.transport.assert_not_called()
+
+    def test_local_rank_uses_fresh_installations_only_and_can_fall_back_to_text(self):
+        self.service.swarm.org_index = object()
+        def replacement(rows, term, index):
+            row, = rows
+            self.entry["revision"] = "2"
+            self.install()
+            return {app_semantics.key(row,term): .96}
+        with patch.object(app_semantics,"prepare",side_effect=replacement):
+            self.assertFalse(self.api(dict(action="catalog",query="Somewhere quiet"))["items"])
+        with patch.object(app_semantics,"prepare",side_effect=RuntimeError):
+            self.assertEqual(self.client.catalog("meeting")["items"][0]["id"],"resources")
+        self.discovery.assert_not_called()
+
+    def test_configuration_is_optional_and_malformed_or_missing_fails_closed(self):
+        self.config.write_text('{"installations":[],"installations":[]}')
+        self.assertRaises(ValueError,self.api,dict(action="catalog"))
+        self.config.unlink()
+        self.assertRaises(ValueError,self.api,dict(action="catalog"))
+        del self.service.apps
+        self.assertRaises(PermissionError,self.api,dict(action="catalog"))
+        self.assertNotIn("apps", json.loads(cloud.Service.handle(
+            self.service,"session",{},"guest","","").body))
+
+    def test_reissued_connection_cannot_reopen_old_results(self):
+        target = self.open()
+        self.api(dict(CALL, **target))
+        self.entry["access"]["owner"] = dict(GRANT, revision="2")
+        self.install()
+        self.assertFalse(self.api(dict(action="catalog"))["items"][0]["enabled"])
+        target = self.open()
+        self.assertFalse(self.api(dict(action="results", **target))["items"])
+        self.assertRaises(ValueError, self.api, dict(action="receipt",request_id=REQ,**target))
+        self.assertRaises(ValueError, self.api, dict(CALL, **target))
+        self.assertEqual(len(self.calls), 1)
+
+    def test_clean_start_keeps_request_ids_and_no_old_answer_or_guest_prefs(self):
+        target = self.open()
+        self.open("guest")
+        self.api(dict(CALL, **target))
+        with self.p.db() as db:
+            image = org_clean_start.build(db, self.p.now)
+        with closing(store.connect(":memory:")) as db:
+            db.deserialize(image)
+            self.assertEqual([r[0] for r in db.execute("SELECT actor FROM org_app_preferences")], ["owner"])
+            self.assertEqual(tuple(db.execute("""SELECT actor,request,state,summary,data
+                FROM org_app_results""").fetchone()), ("owner",REQ,"withheld","","null"))
+            result = cloud_apps._action(db, self.p.now, self.service.apps.read(), "owner", dict(CALL, **target))
+            self.assertEqual(result["item"]["state"], "withheld")
+            self.assertFalse(db.execute("PRAGMA foreign_key_check").fetchall())
+        self.assertEqual(len(self.calls), 1)
+
+    def test_colliding_names_no_reroute_or_shared_authority(self):
+        first = self.open()
+        other = dict(self.entry,id="backup",server=dict(command=["/elsewhere"]))
+        self.install(other)
+        apps = self.api(dict(action="catalog",query="Room finder"))["items"]
+        self.assertEqual({a["id"] for a in apps}, {"resources","backup"})
+        backup = dict(app="backup",revision=apps[1]["revision"])
+        self.api(dict(action="preferences",enabled=True,**backup))
+        original = self.api(dict(CALL,**first))
+        self.assertEqual(self.api(dict(CALL,**first)),original)
+        self.assertRaises(ValueError,self.api,dict(CALL,**first,arguments={"floor":7}))
+        self.assertRaises(ValueError,self.api,dict(CALL,**backup))
+        self.entry["server"] = dict(command=["/different"])
+        self.install(other)
+        self.assertRaises(ValueError,self.api,dict(CALL,**first))
+        self.assertNotIn("three",str(self.api(dict(action="results",**backup))))
+        self.assertEqual(len(self.calls), 1)
+
+    def test_disable_during_setup_and_during_call(self):
+        target = self.open()
+        def paused(*args, before_call):
+            self.api(dict(action="preferences",enabled=False,**target))
+            self.api(dict(action="preferences",enabled=True,**target))
+            return self.invoke(*args,before_call=before_call)
+        self.transport.side_effect = paused
+        self.assertRaises(ValueError,self.api,dict(CALL,**target))
+        self.assertFalse(self.calls)
+        def late(*args, before_call):
+            result = self.invoke(*args,before_call=before_call)
+            self.api(dict(action="preferences",enabled=False,**target))
+            self.api(dict(action="preferences",enabled=True,**target))
+            return result
+        self.transport.side_effect = late
+        self.assertRaises(ValueError,self.api,dict(CALL,**target))
+        previous = self.api(dict(CALL,**target))["item"]
+        self.assertEqual(previous["state"],"withheld")
+        self.assertNotIn("summary",previous)
+        self.assertEqual(len(self.calls),1)
+
+    def test_unconfirmed_after_disconnect_never_replays(self):
+        target = self.open()
+        def lose(*args, before_call):
+            self.invoke(*args,before_call=before_call)
+            raise TimeoutError()
+        self.transport.side_effect = lose
+        result = self.api(dict(CALL,**target))
+        self.assertEqual(result["item"]["state"], "unconfirmed")
+        self.service.apps = org_apps.Hub(self.config)
+        self.assertEqual(self.api(dict(CALL,**target)),result)
+        self.assertEqual(self.api(dict(action="receipt",request_id=REQ,**target)),result)
+        self.assertEqual(len(self.calls), 1)
+        self.assertRaises(ValueError,self.api,dict(action="preview",source=REQ,destination=self.dest,**target))
+
+    def test_duplicate_during_service_send_observes_one_receipt(self):
+        target = self.open()
+        def overlap(*args,before_call):
+            result = self.invoke(*args,before_call=before_call)
+            self.assertEqual(self.api(dict(CALL,**target))["item"]["state"],"unconfirmed")
+            return result
+        self.transport.side_effect = overlap
+        self.assertEqual(self.api(dict(CALL,**target))["item"]["state"],"succeeded")
+        self.assertEqual(len(self.calls),1)
+
+    def test_refusal_before_send_and_logout_after_send(self):
+        target = self.open()
+        self.transport.side_effect = app_mcp.Rejected("raw exception")
+        refused = self.api(dict(CALL,**target))
+        self.assertEqual(refused["item"]["state"], "failed")
+        self.assertNotIn("raw exception",str(refused))
+        def logout(*args,before_call):
+            result = self.invoke(*args,before_call=before_call)
+            del self.show["owner"]
+            return result
+        self.transport.side_effect = logout
+        self.assertRaises(ValueError,self.api,dict(CALL,**target,request_id=REQ+"2"))
+        self.show["owner"] = self.owner
+        self.assertEqual(self.api(dict(CALL,**target,request_id=REQ+"2"))["item"]["state"],"withheld")
+        self.assertEqual(len(self.calls),1)
+
+    def test_inline_live_card_and_backfill_only_from_subscription(self):
+        target = self.open()
+        self.api(dict(CALL,**target))
+        agent, = self.client.catalog()["items"]
+        self.client.preferences(agent,enabled=True)
+        def share(request):
+            fields = dict(source=REQ,destination=self.dest,**target)
+            preview = self.api(dict(action="preview",**fields))
+            return self.api(dict(action="share",mode="live",request_id=request,
+                                 stamp=preview["stamp"],**fields))["item"]
+        old = share(REQ+"1")
+        self.client.preferences(agent,subscribed=True)
+        self.assertFalse(self.client.updates()["items"])
+        card = share(REQ+"2")
+        page = self.client.updates()
+        self.assertEqual([c["event"] for c in page["items"]],[card["event"]])
+        self.client.ack(page)
+        self.assertNotEqual(old["event"],card["event"])
+        self.assertEqual(len(self.client.shared(self.dest)["items"]),2)
+        first = cloud_people.route(self.service,self.guest,"channel-list",{},"")["channels"][0]
+        guest = cloud_people.route(self.service,self.guest,"channel-read",{},self.room.thread)
+        self.assertEqual(guest["items"][-1]["app_card"]["summary"], ANSWER["summary"])
+        self.assertNotIn("data", guest["items"][-1]["app_card"])
+        prior = cloud_view.snapshot(self.service.swarm,owner=True)["app_revision"]
+        with self.p.db() as db:
+            stamp = org_clean_start.activity(db)
+        self.client.vote(page["items"][0],1,request_id=REQ+"vote")
+        self.assertNotEqual(prior, cloud_view.snapshot(self.service.swarm,owner=True)["app_revision"])
+        with self.p.db() as db:
+            self.assertNotEqual(stamp, org_clean_start.activity(db))
+        second = cloud_people.route(self.service,self.guest,"channel-list",{},"")["channels"][0]
+        self.assertNotEqual(first["app_revision"],second["app_revision"])
+        owner = cloud_briefing.conversation(self.service.swarm,self.room.thread,None)
+        self.assertEqual(owner["items"][-1]["app_card"]["counts"],[0,1])
+        self.client.preferences(agent,enabled=False)
+        self.assertFalse(self.client.updates()["items"])
+        self.entry["access"]["owner"] = dict(GRANT,present=[])
+        self.install()
+        self.assertFalse(self.api(dict(action="shared",destination=self.dest))["items"])
+        guest = cloud_people.route(self.service,self.guest,"channel-read",{},self.room.thread)
+        self.assertNotIn("app_card", guest["items"][-1])
+        self.assertEqual(len(self.calls), 1)

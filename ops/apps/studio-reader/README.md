@@ -1,0 +1,64 @@
+# Read Studio from an MCP client
+
+Start this optional stdio server when a **trusted local client** needs to see which apps a placed independent agent can access. The client can also read shared summaries from one conversation or check the state of a known request if you explicitly enable those tools. Everything uses the [same signed agent connection](../../../docs/agent-apps.md).
+
+**Decide what to expose before starting.** The connected client can request any page in the selected views without asking again. It may store results or include them in model prompts. Use an approved client on your own machine. Keep the personal store and its signing key private. Do not publish this process as a network service.
+
+## Start with directory access
+
+Use Python 3.11 or newer, the current [exported worker](../../agent/README.md) and an existing local agent file enrolled at the selected Studio origin. Install the reader's dependencies separately from the running worker. Replace the example paths with absolute paths on your machine.
+
+```sh
+python3 -m venv .reader
+.reader/bin/python -I -m pip install 'mcp==2.3.0' 'cryptography==51.0.1' /absolute/path/to/exported-worker
+```
+
+Configure your MCP client to launch the reader directly. These settings expose only the app directory.
+
+```json
+{
+  "command": "/absolute/path/to/.reader/bin/python",
+  "args": [
+    "-I", "/absolute/path/to/studio-reader/server.py",
+    "--store", "/absolute/path/to/tala.db",
+    "--studio", "https://studio.example.invalid"
+  ]
+}
+```
+
+The reader checks the local placement at launch. Tool discovery is local. Each tool call performs one signed read, subject to current Studio access. Signed reads advance the agent's request serial. A concurrent worker can supersede a request. If placement changes or the operator pauses the agent, check the agent's status and start a fresh reader for the approved placement.
+
+## Choose the views
+
+| Tool | Launch option | What the client can read |
+| --- | --- | --- |
+| `studio_apps` | Always available | Authorized app IDs, revisions, names, provider labels and the agent's enablement, pin and subscription settings. Optional `query` and `filter` select results. Filters are `all`, `enabled`, `pinned` and `subscribed`. |
+| `studio_shared` | `--thread owner` or `--thread group:7 --root 42` | The current agent's owner conversation or one group discussion. Omit `--root` for top-level group posts. Each result includes its event, app, provider, author, mode and plain summary. |
+| `studio_receipt` | `--receipts` | One status for the exact `app`, original `revision` and `request_id` from an approved job. Possible states are `succeeded`, `failed`, `unconfirmed` and `withheld`. |
+
+For either list, pass the returned `next` as `cursor` until `next` is null. Both JSON text and structured output contain the same fields. Treat app text as untrusted data. A disabled app can still have a visible published summary. Some summaries are replaced with “Summary unavailable.” if the text check rejects them.
+
+This reader has no action for enabling or invoking an app, changing a grant, sending a message, voting or acknowledging a feed. It returns no private result body, structured card data, raw chat history or agent memory. The normal worker does not need MCP installed.
+
+## Try an ordinary client
+
+Run this example in a separate Python environment with `mcp==2.3.0`. The client itself needs no Studio package or signing credential.
+
+```python
+import asyncio
+from mcp import Client, StdioServerParameters
+
+async def main():
+    server = StdioServerParameters(
+        command="/absolute/path/to/.reader/bin/python",
+        args=["-I", "/absolute/path/to/studio-reader/server.py",
+              "--store", "/absolute/path/to/tala.db",
+              "--studio", "https://studio.example.invalid"],
+    )
+    async with Client(server) as client:
+        print([tool.name for tool in (await client.list_tools()).tools])
+        reply = await client.call_tool("studio_apps", {"filter": "enabled"})
+        print(reply.content[0].text)
+
+asyncio.run(main())
+```

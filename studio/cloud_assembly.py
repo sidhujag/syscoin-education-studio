@@ -579,6 +579,9 @@ def exchange(service,request):
     from . import cloud_email_invites, org_arrival_mail, org_arrival_media
     if not isinstance(request,dict):
         raise ValueError()
+    if request.get("action") == "apps":
+        from . import cloud_apps
+        return cloud_apps.signed(service, request)
     vector = _query_vector(service, request)
     with store.database(service.swarm.db_path,write=not org_arrivals.read_only(request)) as db:
         row=current(db)

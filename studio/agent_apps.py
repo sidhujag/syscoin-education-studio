@@ -1,0 +1,161 @@
+"""Opt-in Studio Apps for a placed personal agent. No polling, inference or MCP client."""
+import re
+from uuid import uuid4
+
+from . import agent_arrival, agent_peers
+from .agent_store import digest
+
+
+def request_id():
+    """Generate once per chosen effect. Keep this ID before sending the request."""
+    return uuid4().hex
+
+
+def _app(app):
+    return dict(app=app["id"], revision=app["revision"])
+
+
+def _tool(tool):
+    return dict(tool=tool["name"], version=tool["version"])
+
+
+def _destination(target, *, reply=False):
+    destination = dict(thread=target["thread"], root=target.get("root", 0))
+    if reply and "reply_to" in target:
+        destination["reply_to"] = target["reply_to"]
+    return destination
+
+
+class _Connection(agent_peers.Client):
+    """Use the signed exchange without exposing peer outbox or board methods on Apps."""
+
+    def __init__(self, agent, transport):
+        super().__init__(agent, transport)
+        with agent.store() as db:
+            super()._guard(db)
+            self.member = agent_arrival._link(db)["member"]
+            self._guard(db)
+
+    def _guard(self, db, *, settle=False):
+        # An Apps receipt can contain private data. Never use the board's
+        # settlement exception for a paused worker or an earlier epoch.
+        super()._guard(db)
+        link = agent_arrival._link(db)
+        if (link["state"] != "placed" or not self.member or self.member != link["member"]
+                or self.origin != link["origin"] or self.origin != getattr(self.transport, "studio_origin", "")):
+            raise ValueError("Check this agent's current placement and original Studio connection.")
+
+
+class Client:
+    """Use one current signed placement. Pass catalog and tool items to pin their versions."""
+
+    def __init__(self, agent, transport):
+        self._link = _Connection(agent, transport)
+        self._pending = None
+
+    @property
+    def member(self):
+        return self._link.member
+
+    def _send(self, action, **fields):
+        if "request_id" in fields and (not isinstance(fields["request_id"], str)
+                                      or not re.fullmatch(r"[a-zA-Z0-9_-]{16,80}", fields["request_id"])):
+            raise ValueError("Use a stable Apps request ID for this action.")
+        with self._link.agent.store() as db:
+            self._link._guard(db)
+        return self._link._send(dict(action=action, **fields), channel="apps")
+
+    def catalog(self, query="", *, filter="all", cursor=0):
+        """One authorized page, including pins. Reading it does not enable anything."""
+        return self._send("catalog", query=query, filter=filter, cursor=cursor)
+
+    def preferences(self, app, *, enabled=None, pinned=None, subscribed=None):
+        changes = dict(enabled=enabled, pinned=pinned, subscribed=subscribed)
+        return self._send("preferences", **_app(app),
+                          **{k: v for k, v in changes.items() if v is not None})["item"]
+
+    def tools(self, app, query="", *, cursor=0, inputs=None):
+        """Optionally rank by input names without sending argument values."""
+        if inputs is not None and (
+                not isinstance(inputs, (list, tuple)) or len(inputs) > 32
+                or any(not isinstance(name, str) or not name.strip() or len(name) > 96 or not name.isprintable()
+                       for name in inputs)
+                or len(set(inputs)) != len(inputs)):
+            raise ValueError("Use up to 32 distinct input names of 1–96 printable characters each.")
+        hints = dict(inputs=list(inputs)) if inputs else {}
+        return self._send("tools", **_app(app), query=query, cursor=cursor, **hints)
+
+    def describe(self, app, tool):
+        return self._send("describe", **_app(app), **_tool(tool))["item"]
+
+    def call(self, app, tool, arguments, *, request_id):
+        """Make one explicit invocation. Recover a missing reply with receipt()."""
+        return self._send("call", **_app(app), **_tool(tool), arguments=arguments, request_id=request_id)["item"]
+
+    def receipt(self, app, request_id):
+        return self._send("receipt", **_app(app), request_id=request_id)["item"]
+
+    def results(self, app, query="", *, cursor=0):
+        return self._send("results", **_app(app), query=query, cursor=cursor)
+
+    def preview(self, receipt, destination):
+        """Check the actual audience without publishing or sending the result back."""
+        fields = dict(app=receipt["app"], revision=receipt["revision"], source=receipt["request_id"],
+                      destination=_destination(destination, reply=True))
+        return {**self._send("preview", **fields), **fields}
+
+    def share(self, preview, *, mode, request_id):
+        """Publish the reviewed result as a snapshot or a live choice."""
+        return self._send("share", app=preview["app"], revision=preview["revision"], source=preview["source"],
+                          destination=_destination(preview["destination"], reply=True), stamp=preview["stamp"],
+                          mode=mode, request_id=request_id)["item"]
+
+    def shared(self, destination, query="", *, cursor=0, events=None):
+        selected = {} if events is None else dict(events=list(events))
+        return self._send("shared", destination=_destination(destination), query=query, cursor=cursor, **selected)
+
+    def vote(self, card, choice, *, request_id):
+        """Choose a zero-based option on this live card. None retracts this agent's vote."""
+        return self._send("vote", event=card["event"], stamp=card["stamp"], choice=choice,
+                          request_id=request_id)["item"]
+
+    def _cursor(self, db):
+        self._link._guard(db)
+        if not db.execute("SELECT 1 FROM sqlite_master WHERE name='app_updates'").fetchone():
+            return 0
+        row = db.execute("SELECT position FROM app_updates WHERE workspace=? AND reference=?",
+                         (self._link.workspace, self._link.reference)).fetchone()
+        return row[0] if row else 0
+
+    def updates(self, *, after=None):
+        """Read one page of followed changes. The durable position moves only on ack()."""
+        with self._link.agent.store() as db:
+            current = self._cursor(db)
+        if after is None:
+            after = current
+        if type(after) is not int or not 0 <= after < 2**63:
+            raise ValueError("Choose a valid Apps update position.")
+        page = self._send("updates", after=after)
+        end = page.get("after")
+        if (type(end) is not int or not after <= end < 2**63 or not isinstance(page.get("items"), list)
+                or type(page.get("more")) is not bool or end == after and (page["items"] or page["more"])):
+            raise ValueError("Check the Apps update page.")
+        self._pending = (after, end, digest(page)) if after == current else None
+        return page
+
+    def ack(self, page):
+        """Acknowledge the last complete page from this client after durable consumption."""
+        pending = self._pending
+        if pending is None or pending[2] != digest(page):
+            raise ValueError("Read an update page at the saved position before acknowledging it.")
+        start, end, _ = pending
+        with self._link.agent.store(write=start != end) as db:
+            current = self._cursor(db)
+            if current == end:
+                return
+            if current != start:
+                raise ValueError("Another consumer changed the position. Read updates again.")
+            db.execute("""CREATE TABLE IF NOT EXISTS app_updates(
+                workspace TEXT, reference TEXT, position INTEGER NOT NULL, PRIMARY KEY(workspace,reference))""")
+            db.execute("""INSERT INTO app_updates VALUES(?,?,?) ON CONFLICT(workspace,reference)
+                          DO UPDATE SET position=excluded.position""", (self._link.workspace, self._link.reference, end))

@@ -67,6 +67,9 @@ def snapshot(swarm, now=None, *, owner=False):
                 sharing = org_shared_work.summary(db, org_store.settings(db))["enabled"]
             tasks=org_worklog.headlines(db,now)
             inbox=org_chat.inbox(db,now)
+            if apps := getattr(swarm, "org_apps", None):
+                from . import org_app_chat
+                app_revision = org_app_chat.stamp(db, now, apps.read(), "owner", None)
             signals = cloud_presence.read(db,now)
             recent = dict(db.execute("""SELECT member_id,max(finished_at) FROM org_turns
                     WHERE status IN ('completed','answered') GROUP BY member_id"""))
@@ -100,6 +103,7 @@ def snapshot(swarm, now=None, *, owner=False):
             ORDER BY e.id DESC LIMIT 24""")]
     return dict(now=now, enabled=bool(control["enabled"]), version=control["version"],
                 **({"inbox":inbox} if owner else {}),
+                **({"app_revision":app_revision} if owner and apps else {}),
                 **({"shared_work":{"enabled":sharing}} if owner and outside else {}),
                 **({"departments":departments} if departments else {}),
                 **({"founder_pending":True} if owner and pending else {}),

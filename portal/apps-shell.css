@@ -1,0 +1,72 @@
+/* Personal Apps shortcuts live in the active navigation, including inside
+   a modal chat. Long names scroll within the rail or the top row. */
+.apps-nav svg,.apps-chooser svg{width:18px;height:18px;stroke:currentColor;stroke-width:1.7;fill:none;flex:none;stroke-linejoin:round;stroke-linecap:round}
+.apps-nav button,#participant-home .apps-nav button{
+ display:flex;align-items:center;justify-content:start;gap:9px;min-height:44px;max-width:100%;padding:7px 10px;
+ white-space:nowrap;border-color:transparent;background:transparent;color:#bdd0c6;text-align:left;font-weight:550}
+.apps-pin span{overflow:hidden;text-overflow:ellipsis}
+.apps-nav button:hover:enabled,#participant-home .apps-nav button:hover:enabled{color:#92eac0;background:#1c3029}
+.apps-nav button:focus-visible,#nav:has(.apps-nav) button:focus-visible{outline-offset:-2px}
+#nav:has(.apps-nav){overflow-x:auto;scrollbar-width:thin;scrollbar-color:#395249 transparent;gap:3px}
+#nav:has(.apps-nav) button{flex:none;white-space:nowrap}
+#nav .apps-nav{display:contents}
+#nav .apps-pin{max-width:156px}
+#rail-scroll .apps-nav,#participant-home .apps-nav{border-bottom:1px solid #293632;padding-block:4px 7px}
+#rail-scroll .apps-nav button,#participant-home .apps-nav button{width:100%}
+#participant-home .apps-nav{flex:none;max-height:28%;overflow:auto;margin:0 13px;scrollbar-width:thin}
+#participant-home .ph-box .apps-add,#detail .apps-add{
+ display:inline-grid;place-items:center;flex:none;width:44px;height:44px;margin-block:-2px;
+ border:0;background:transparent;padding:0;color:#a2b4ac;font:400 26px/1 system-ui}
+#participant-home .ph-box .apps-add:hover,#detail .apps-add:hover{background:#284137;color:#edf6f1}
+#detail .composer-bar:has(.apps-add) #attach,#detail #send.steering .apps-add{display:none}
+#detail .discussion-compose .apps-add{margin-block:0}
+#detail .discussion-list .bubble:has(.apps-inline){background:none;padding:0}
+.apps-chooser{width:min(332px,100vw - 16px);margin:0;padding:8px;max-width:none;top:auto;right:auto;
+ background:#16241f;box-shadow:0 12px 32px #0007;border:1px solid #3d564b;border-radius:14px;overflow:auto;overscroll-behavior:contain}
+.apps-chooser::backdrop{background:#06100c42;backdrop-filter:none}
+.apps-chooser button{width:100%;display:flex;align-items:center;gap:10px;text-align:left;min-height:44px;padding:8px 12px;
+ background:transparent;border-color:transparent;color:#dce8e2;font-weight:550}
+.apps-chooser button:hover:enabled{background:#233e32;border-color:#39584a}
+.apps-chooser :focus-visible{outline-offset:-2px}
+.apps-chooser input[type=search]{min-height:44px;margin-block:3px;background:#0e1915}
+.apps-chooser .apps-found{overflow:auto;max-height:min(232px,34dvh);scrollbar-width:thin;overscroll-behavior:contain}
+.apps-chooser .apps-found>small{display:block;padding:11px}
+.apps-chooser .apps-result{display:grid;grid-template-columns:auto minmax(0,1fr);gap:0 10px}
+.apps-chooser .apps-result .apps-letter{grid-row:span 2;display:grid;place-items:center;width:34px;height:34px;
+ background:#224b3b;color:#92eac0;border-radius:10px;font-size:16px;font-weight:650}
+.apps-chooser .apps-result>*{display:block;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.apps-chooser .apps-result strong{font-weight:580}
+.apps-chooser .apps-result small{font-size:12px;font-weight:400}
+.apps-chooser .apps-browse{border-top:1px solid #345044;border-radius:0;color:#92eac0;margin-top:3px}
+.apps-chooser .apps-shared{color:#92eac0}
+@media(max-height:380px){
+ .apps-chooser{padding-block:4px}
+ .apps-chooser .apps-result{padding-block:4px}
+ .apps-chooser input[type=search]{margin-block:1px}
+}
+.apps-host{padding:0;overflow:hidden;max-width:none;max-height:none;background:#101b17;border-color:#344b40}
+.apps-host :is(input,textarea,select){scroll-margin-block:7px}
+.apps-host:modal{width:min(880px,94vw);height:min(850px,92dvh)}
+.apps-host.apps-expanded:modal{width:100vw;height:100dvh;border:0;border-radius:0;margin:0;inset:0}
+.apps-host[open]:not(:modal){position:static;width:100%;height:100%;margin:0;
+ min-height:0;border:0;border-left:1px solid #293632;border-radius:0}
+#participant-home .ph-space>.apps-host[open]{flex:0 0 clamp(340px,33vw,480px)}
+#detail[open]:not(.view-only):has(>.apps-host[open]){
+ display:grid;grid-template-columns:minmax(0,1fr) clamp(340px,33vw,480px);
+ grid-template-areas:"head app" "body app";grid-template-rows:auto minmax(0,1fr);
+ position:fixed;inset:0;margin:0;width:100vw;height:100dvh;max-width:100vw;max-height:100dvh;border-radius:0;border:0}
+#detail[open].with-rail:not(.view-only):has(>.apps-host[open]){
+ grid-template-columns:var(--rail-width) minmax(0,1fr) clamp(340px,33vw,480px);
+ grid-template-areas:"rail head app" "rail body app"}
+#detail:has(>.apps-host[open])>.chat-head{grid-area:head}
+#detail:has(>.apps-host[open])>#chat-body{grid-area:body}
+#detail>.apps-host{grid-area:app}
+#detail[open]:not(.view-only):has(>.apps-host[open]) :is(.chat-size,#expand-chat){display:none}
+@media(max-width:999px),(max-height:520px){
+ .apps-host:modal{width:100vw;height:100dvh;border:0;border-radius:0;margin:0;inset:0}
+}
+.apps-host[open]:modal{max-height:var(--visible-height,100dvh);top:var(--visible-top,0)}
+@media(max-width:750px){
+ #nav:has(.apps-nav) button{min-height:44px}
+ #nav .apps-nav .apps-directory svg{display:none}
+}

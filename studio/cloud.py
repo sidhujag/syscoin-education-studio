@@ -34,7 +34,7 @@ READS = {"meet-host","personal-profiles","session", "snapshot", "settings", "mes
          "inbox","cleanup","community","learning","member-inspection","member-standing","assembly","peers","knowledge","worklog","thread_files"}
 WRITES = {"channel-people","channel-post","channel-preview","set-meet-host","prepare-profiles","storyboard", "nonce", "login", "logout", "save-key", "reveal-key", "control", "message", "reply", "decision", "assignment", "seen", "cleanup",
           "resource", "heartbeat", "compute", "batch", "group", "group-message", "upload", "media", "remove-media", "sessions", "voice", "steer", "maintenance", "browser", "contribute", "learning_action","public",
-          "member-preferences", "research-scope","assembly","task-link","calculation-check"}
+          "member-preferences", "research-scope","assembly","task-link","calculation-check","apps"}
 
 
 @dataclass(frozen=True)
@@ -49,6 +49,7 @@ class Config:
     deployment: str = ""
     alias: str = ""
     inference_routes: tuple = ()
+    apps_file: str = field(default="", repr=False)
 
     @classmethod
     def env(cls):
@@ -63,7 +64,8 @@ class Config:
                    env["CLOUD_OWNER_EMAIL"],tuple(s.strip() for s in env.get("CLOUD_VIEWERS","").split(",") if s.strip()),
                    env["CLOUD_VAULT_KEY"], env.get("CLOUD_API_MODEL", ""), int(env.get("CLOUD_WORKERS","8")),
                    deployment, alias=env.get("STUDIO_PORTAL_ALIAS", ""),
-                   inference_routes=org_routes.parse(env.get("CLOUD_INFERENCE_ROUTES","[]")))
+                   inference_routes=org_routes.parse(env.get("CLOUD_INFERENCE_ROUTES","[]")),
+                   apps_file=env.get("STUDIO_APPS_FILE",""))
 
     def check(self):
         for origin in (self.origin, self.alias or self.origin):
@@ -111,6 +113,9 @@ class Service:
         self.swarm.org_route_revision=lambda:self.vault.metadata()["revision"]
         from . import cloud_people
         self.identity.participant = cloud_people.resolve(self.swarm.db_path)
+        if getattr(config, "apps_file", ""):
+            from .org_apps import Hub
+            self.apps = self.swarm.org_apps = Hub(config.apps_file, owner=config.owner)
         if not org_runtime.api_model(self.swarm):
             # The persisted roster determines whether Studio must run a model.
             # A later environment edit cannot convert an existing hosted team.
@@ -318,6 +323,9 @@ class Service:
                 org_meet_chat.annotate(db,now,member,history["items"])
                 cloud_briefing.update_attachments(db,now,history["items"])
                 org_worklog.annotate(db,now,"dm:"+member,history["items"])
+                if apps := getattr(self, "apps", None):
+                    from . import org_app_chat
+                    org_app_chat.decorate(db, now, apps.read(), "owner", history["items"])
                 meet=org_attendance.view(db,member,now)
                 direct = cloud_direct.latest(db,member,now) if not before else None
                 from . import cloud_calendar, cloud_calendar_tags
@@ -350,7 +358,7 @@ class Service:
             # workspace lock while checking actual funding availability.
             available=shared_voice=="operator" or shared_voice=="studio" and self.vault.metadata()["configured"]
             keys = ("id","member_id","body","created_at","unread","held","kind","reply","answers","media","simulated",
-                    "work","work_unavailable","meet_delivery","tasks","subject")
+                    "work","work_unavailable","meet_delivery","tasks","subject","app_card")
             return response({"member":member, **({"email":address} if address else {}), "items":[{k:item[k] for k in keys if k in item}
                                                        for item in history["items"]],
                              "before":history["before"], "reports":reports,**history["owner"],
@@ -520,6 +528,12 @@ class Service:
         user = auth.validate(session)
         if not user:
             return error(401, "Sign in to Studio.")
+        if op == "apps":
+            from . import cloud_apps
+            try:
+                return response(cloud_apps.portal(self, session, user, data))
+            except PermissionError:
+                return error(403, "Check your membership and app access.")
         if op in ("channel-list","channel-read","channel-post","channel-preview"):
             from . import cloud_people
             try:
@@ -536,10 +550,14 @@ class Service:
                 return response(org_people.change(db,int(time.time()),data,owner=user.email))
         if op == "session":
             info = asdict(user)
+            if user.role == "owner" and getattr(self, "apps", None):
+                info["apps"] = True
             if user.role != "owner":
                 from . import cloud_people
                 if cloud_people.actor(user,self):
                     info.update(channels=True, realtime=True)
+                    if getattr(self, "apps", None):
+                        info["apps"] = True
                 if user.role == "participant":
                     return response(info)
             # An owner can still remove old invitations after the final viewer is dropped.
@@ -673,6 +691,9 @@ def _valid_body(op, data):
     """Allow only the portal's wire shapes. Handlers check scope, revisions and limits."""
     if not isinstance(data,dict):
         return False
+    if op == "apps":
+        # The same action validators handle nested arguments on both transports.
+        return isinstance(data.get("action"), str)
     lists = ({"members","teams","selected"} if op=="group" else {"media"} if op in ("message","group-message")
              else {"selected"} if op=="cleanup" else {"subjects"} if op=="research-scope" else set())
 
@@ -790,7 +811,7 @@ def routes(service=None):
             raw = bytearray()
             # Voice updates contain nested JSON. Account for escaped tool
             # arguments and a bounded batch of transcript fragments together.
-            limit={"upload":462000,"resource":24576,"voice":65536}.get(op,12288)
+            limit={"upload":462000,"resource":24576,"voice":65536,"apps":32768}.get(op,12288)
             async for chunk in request.stream():
                 if len(raw)+len(chunk)>limit:
                     return error(413, "Request too large.")

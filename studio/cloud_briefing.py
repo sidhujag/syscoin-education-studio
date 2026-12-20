@@ -209,12 +209,15 @@ def conversation(swarm,thread,before,root=None):
             org_meet_chat.annotate(db,now,thread[3:],page["items"])
         update_attachments(db,now,items)
         org_worklog.annotate(db,now,thread,items)
+        if apps := getattr(swarm, "org_apps", None):
+            from . import org_app_chat
+            org_app_chat.decorate(db, now, apps.read(), "owner", items)
         steering=org_steering.receipts(db,[m["id"] for m in items if not m.get("held")])
         if pool := getattr(swarm.db_path,"pool",None):
             from . import cloud_media
             cloud_media.describe(pool,items,db=db)
         keys=("id","member_id","body","created_at","held","kind","reply","answers","media","simulated","subject",
-              "work","work_unavailable","meet_delivery","tasks","discussion")
+              "work","work_unavailable","meet_delivery","tasks","discussion","app_card")
         def project(item):
             result={k:item[k] for k in keys if k in item}
             if item["id"] in steering:

@@ -10,7 +10,7 @@ from tempfile import TemporaryDirectory
 ROOT = Path(__file__).resolve().parents[2]
 HOST = ("Dockerfile", "Dockerfile.dockerignore", "compose.yaml", "create-host.sh", "init-store.sh",
         "live.sh", "README.md", "OPENAI.md", "export.py")
-GUIDES = ("agent-startup", "agent-arrival", "agent-inference", "agent-postgres", "agent-peers",
+GUIDES = ("agent-startup", "agent-arrival", "agent-apps", "agent-inference", "agent-postgres", "agent-peers",
           "agent-hiring", "agent-voice", "agent-memory", "reference-guides", "email-invites",
           "independent-placement", "independent-agent")
 
@@ -68,7 +68,7 @@ def export(destination):
         (worker / "README.md").write_text(
             "# Independent agent\n\n[Start with OpenAI](ops/agent/OPENAI.md) · "
             "[Host your own agent](ops/agent/README.md) · [Build a custom worker](docs/agent-startup.md) · "
-            "[Memory](docs/agent-memory.md) · [Reference guides](docs/reference-guides.md)\n")
+            "[Apps](docs/agent-apps.md) · [Memory](docs/agent-memory.md) · [Reference guides](docs/reference-guides.md)\n")
         worker.replace(target)
 
 

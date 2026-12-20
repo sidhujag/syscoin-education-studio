@@ -1475,13 +1475,7 @@ for(const clipped of [true,false])test("A full article keeps "+(clipped?"one cop
   const data={title:"The lens checklist",key:"article:224",source:"https://manual.example.invalid/224",
     summary:clipped?"Read the label…":"For optical equipment only.",
     body:"Read the label.\nInspect the case.",example:"<b>Check this end</b>",available:false,copies:0};
-  await p.evaluate(data=>{
-    fx.hook=d=>d.action==="call"?{item:{app:fx.app.id,revision:fx.app.revision,request_id:d.request_id,
-      native:true,present:false,effect:"read",tool:d.tool,version:fx.read.version,state:"succeeded",
-      updated:1800000000,summary:data.title,data}}:undefined;
-    fx.open();
-  },data);
-  await text(p,"Check availability").click();await click(p,"View privately");
+  await readReply(p,data);
   const panel=p.locator(".ap-article");
   await panel.waitFor();
   const preview=await panel.innerText();
@@ -1496,4 +1490,77 @@ for(const clipped of [true,false])test("A full article keeps "+(clipped?"one cop
   await text(p,"View JSON").click();await p.locator(".ap-json pre").waitFor();
   assert.deepEqual(JSON.parse(await p.innerText(".ap-json pre")),data);
   assert.equal((await calls(p,"call")).length,1);
+});
+
+async function readReply(p,data,actions=[]){
+  await p.evaluate(({data,actions})=>{
+    fx.hook=d=>d.action==="call"?{item:{app:fx.app.id,revision:fx.app.revision,request_id:d.request_id,
+      native:true,present:false,effect:"read",tool:d.tool,version:fx.read.version,state:"succeeded",
+      updated:1800000000,summary:data.title||"References",data,actions}}:undefined;
+    fx.open();
+  },{data,actions});
+  await text(p,"Check availability").click();await click(p,"View privately");
+  await p.locator(".ap-result").waitFor();
+}
+
+test("Duplicate titles have distinct Details names and unrelated results stay compact",async t=>{
+  const p=await mount(t,320,568);
+  const items=["Orchard schedule","New water line"," Orchard  schedule "].map((title,i)=>({
+    title,summary:"Plant the west field.",key:"reference:"+i,source:"Original plan",scope:"Studio",byline:"Studio",kind:"note"
+  }));
+  await readReply(p,{items});
+  const rows=p.locator(".ap-records>li");
+  for(const [i,item] of items.entries()){
+    const row=rows.nth(i),toggle=row.locator("summary"),label=await toggle.getAttribute("aria-label");
+    assert.equal((await row.innerText()).includes(item.key),i!==1);
+    assert.equal(label.includes(item.key),i!==1);
+    assert.match(label,/^Details/);
+    assert.doesNotMatch(await row.innerText(),/Studio · Studio/);
+    await toggle.focus();await p.keyboard.press("Enter");
+    assert.ok((await row.innerText()).includes(item.key));
+    assert.match(await row.innerText(),/Byline/);
+    await p.keyboard.press("Enter");
+  }
+  assert.equal((await calls(p,"call")).length,1);
+  await check(p,"distinct-keys");
+});
+
+for(const status of ["reference","untested","contested"])test("Article evidence stays visible for "+status,async t=>{
+  const p=await mount(t,390,690);
+  const data={title:"Orchard schedule",summary:"Plant the west field.",body:"Plant the west field.",
+    kind:"note",byline:"Studio",scope:"Studio",status,key:"knowledge:2",version:"",checked:"",
+    evidence:status==="contested"?[{body:"Check irrigation first."}]:[],
+    checks:0,uses:0,local_checks:0,local_uses:0,revision:0,stock:0,cleared:false};
+  await readReply(p,data);
+  const panel=p.locator(".ap-article"),content=await panel.innerText();
+  assert.doesNotMatch(content,/Studio · Studio|Empty text/);
+  assert.match(content,/Stock\s+0/);assert.match(content,/Cleared\s+No/);
+  if(status==="reference"){
+    assert.doesNotMatch(content,/Revision|Evidence|Local checks|Local uses/);
+  }else{
+    assert.ok(content.toLowerCase().includes(status));
+    assert.match(content,/Local checks\s+0/);
+    if(status==="contested")assert.match(content,/Check irrigation first/);
+  }
+  await check(p,"article-evidence-"+status);
+  await text(p,"View JSON").click();await p.locator(".ap-json pre").waitFor();
+  assert.deepEqual(JSON.parse(await p.innerText(".ap-json pre")),data);
+});
+
+test("Choices past the preview limit still identify their targets on touch",async t=>{
+  const p=await mount(t,320,568);
+  const items=Array.from({length:63},(_,i)=>({title:"Guide "+i,summary:"How to inspect.",key:"guide:"+i}));
+  const actions=items.map(({title,key},row)=>({label:"Open reference",target:title+" · "+key,
+    tool:{name:"availability",title:"Check availability",version:"1",effect:"read",fresh:false},
+    row,group:"items",arguments:{ref:key}}));
+  await readReply(p,{items},actions);
+  const rows=p.locator(".ap-records>li");
+  for(const i of [61,62]){
+    const row=rows.nth(i);
+    await row.scrollIntoViewIfNeeded();
+    assert.match(await row.innerText(),/See JSON for details/);
+    assert.ok((await row.locator("button").innerText()).includes(actions[i].target));
+  }
+  assert.equal((await calls(p,"call")).length,1);
+  await check(p,"limited-choices");
 });

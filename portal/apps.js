@@ -109,9 +109,12 @@ function resultBody(result,choose){
   function addChoices(parent,choices){
     if(!choices.length)return;
     const buttons=div("choices");
+    // A touch user needs the target even when the preview budget ran out.
+    const omitted=parent.firstElementChild?.classList.contains("ap-empty");
     for(const action of choices){
-      const b=button(action.label,()=>choose(action));
-      b.ariaLabel=line(action.label,action.target);
+      const description=line(action.label,action.target);
+      const b=button(omitted?description:action.label,()=>choose(action));
+      b.ariaLabel=description;
       b.title=action.target;
       b.dataset.returnKey="choice:"+actions.indexOf(action);
       buttons.append(b);
@@ -126,15 +129,15 @@ function resultBody(result,choose){
   const titled=item=>item&&typeof item.title==="string"&&item.title.trim()&&
     typeof item.summary==="string"&&item.summary.trim();
   const titleKey=item=>item.title.trim().replace(/\s+/g," ").toLowerCase();
-  function reading(row,item,depth,steps,unique=true){
+  function reading(row,item,depth,steps,duplicate=0){
     const {title,summary,...fields}=item;
     const note=[],details={},full=item===data;
     if(!full||result.summary!==title&&!result.summary?.startsWith(title+" · "))row.append(node("h4","",title));
     for(const key of ["status","kind","byline","scope"]){
       if(typeof fields[key]!=="string")continue;
       const text=fields[key];
-      const repeated=key==="kind"&&typeof item.scope==="string"&&
-        item.scope.toLowerCase().endsWith(" "+text.toLowerCase());
+      const repeated=key==="byline"&&text===item.scope||
+        key==="kind"&&typeof item.scope==="string"&&item.scope.toLowerCase().endsWith(" "+text.toLowerCase());
       if(repeated||key==="status"&&text==="reference")details[key]=text;
       else if(text)note.push(key==="kind"||key==="status"?label(text):text);
       delete fields[key];
@@ -151,10 +154,21 @@ function resultBody(result,choose){
         if(fields.example)row.append(node("strong","","Example"),node("p","",fields.example));
         delete fields.example;
       }
+      if(fields.version==="")delete fields.version;
+      if(fields.checked==="")delete fields.checked;
+      // Plain references can carry an empty review record. Keep every
+      // counter in view on methods and whenever any evidence is present.
+      const counts=["checks","uses","local_checks","local_uses"];
+      if(item.status==="reference"&&Array.isArray(fields.evidence)&&!fields.evidence.length&&
+         counts.every(key=>fields[key]===0)){
+        for(const key of counts){details[key]=0;delete fields[key];}
+        delete fields.evidence;
+        if(fields.revision===0){details.revision=0;delete fields.revision;}
+      }
     }else row.append(node("p","",summary));
     // Two entries can share a title. Leave their keys visible in that case.
     for(const key of ["key","source","task_key","citation"]){
-      if(typeof fields[key]!=="string"||key==="key"&&!unique)continue;
+      if(typeof fields[key]!=="string"||key==="key"&&duplicate)continue;
       if(fields[key])details[key]=fields[key];
       delete fields[key];
     }
@@ -167,7 +181,8 @@ function resultBody(result,choose){
     if(Object.keys(fields).length)row.append(render(fields,depth,true,null,steps));
     if(Object.keys(details).length){
       const extra=node("details","ap-info"),toggle=node("summary","","Details");
-      toggle.ariaLabel=line("Details",title);
+      const key=typeof item.key==="string"&&item.key.trim();
+      toggle.ariaLabel=line("Details",title,duplicate&&(key||"Result "+duplicate));
       extra.append(toggle,render(details,depth,true));row.append(extra);
     }
   }
@@ -184,12 +199,19 @@ function resultBody(result,choose){
       const ordered=!inArray&&value.length>=4&&value.length<=64&&entries.length===value.length&&value.every(Number.isFinite);
       const list=node(ordered?"ol":"ul",records?"ap-records":"ap-items");
       const articles=records&&depth<5&&value.every(titled);
-      const unique=articles&&new Set(value.map(titleKey)).size===value.length;
-      if(articles)list.classList.add("ap-articles");
+      const titles=new Map();
+      if(articles){
+        list.classList.add("ap-articles");
+        for(const item of value){
+          const key=titleKey(item);
+          titles.set(key,(titles.get(key)||0)+1);
+        }
+      }
       for(const [i,item] of value.entries()){
         const steps=group?actions.filter(a=>a.group===group&&a.row===i):[];
         const row=node("li");
-        if(articles&&Object.keys(item).length<=remaining)reading(row,item,depth+1,steps,unique);
+        if(articles&&Object.keys(item).length<=remaining)
+          reading(row,item,depth+1,steps,titles.get(titleKey(item))>1?i+1:0);
         else row.append(render(item,depth+1,true,null,steps));
         addChoices(row,steps);list.append(row);
       }

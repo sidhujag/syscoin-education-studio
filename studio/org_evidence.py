@@ -260,8 +260,14 @@ _OPTIONAL_EQUAL=re.compile(
 _OBSERVATION=re.compile(r"\b(?:whether|(?:report|note|check|identify|determine|see|record|describe|find out|even) if|"
                         r"(?:do(?:es)? not|don[’']t|doesn[’']t) require|without requiring|may be)\b")
 _QUESTION=re.compile(r"^\s*(?:are|is|was|were|did|does|do|has|have|had)\b(?!\s+(?:not|require)\b)")
+_SENTENCE=re.compile(r"(\.(?!\d)|[!?;\n])")
 _OBLIGATION=re.compile(r"\b(?:must|shall|should|require[ds]?|only if|need to|have to)\b")
-_COMPARISON_END=re.compile(r"\b(?:match(?:ed|es)?|agree[sd]?|differ(?:ed|s)?|equal|identical|same)$")
+_QUANTITY=rf"(?:{_OUTPUT}|each|both|all|every|scores?|metrics?|targets?|limits?|thresholds?|speedup|measurements?|runs?|executions?)"
+_SUBJECT=re.compile(rf"^(?:(?:the|measured|recorded) )*{_QUANTITY}\b")
+_INTRO=re.compile(r"(?:(?:the|a|an|each|every|both|all|same|two|their|current|measured|recorded)\b\s*)*")
+_LABELLED=re.compile(r"^[\w -]{1,64}:")
+_AGREEMENT=re.compile(r"\b(?:match(?:ed|es)?|agree[sd]?|differ(?:ed|s)?|equal|identical|same)(?: exactly)?$")
+_CONDITION=re.compile(r"\b(?:pass(?: condition)?|acceptance|requirement|success criterion)(?:\s*:| (?:only )?if)\s*")
 _BOUNDS={"gt":(">", "above", "greater than", "more than", "exceed", "exceeds", "exceeding", "exceeded",
                "over", "top", "tops", "topping", "topped"),
          "gte":(">=", "≥", "at least", "no less than", "greater than or equal to"),
@@ -271,8 +277,7 @@ _BOUNDS={"gt":(">", "above", "greater than", "more than", "exceed", "exceeds", "
 _BOUND_OP={word:op for op,words in _BOUNDS.items() for word in words}
 _BOUND=re.compile(r"("+"|".join((r"\b" if word[0].isalpha() else "")+re.escape(word)
                   for word in _BOUND_OP)+r")\s*([+-]?(?:\d+(?:\.\d+)?|\.\d+)(?:e[+-]?\d+)?)")
-_VALUE=re.compile(rf"\b(?:{_OUTPUT}|each|both|all|every|must|shall|should|only if|requires?|be|are|is|scores?|"
-                  r"metrics?|targets?|limits?|thresholds?|speedup|measurements?|runs?|executions?)"
+_VALUE=re.compile(rf"\b(?:{_QUANTITY}|must|shall|should|only if|requires?|be|are|is)"
                   r"(?:\s+of)?\s*(?:strictly\s*)?$")
 _UNPARSED_BOUND=re.compile(r"\b(?:threshold|(?:lower|upper) bound|(?:minimum|maximum) (?:value|result|output)|"
                            r"or (?:higher|lower|more|less|better))\b")
@@ -345,6 +350,35 @@ def _editorial(choice):
     return choice.get("kind")=="review" and _COPY.search(checks) and not _NOUN.search(checks)
 
 
+def _separate_comparison(previous,line):
+    # A yes/no question can wrap even after its value. Only the eventual
+    # question mark makes it optional. A bare comparison after an observation
+    # still starts a separate requirement.
+    tail=_SENTENCE.split(previous)[-1]
+    if _LABELLED.match(line) or _CONDITION.match(line):
+        return True
+    if _QUESTION.match(tail):
+        return False
+    if _BOUND.search(tail):
+        return True
+    # A fresh subject starts its own comparison regardless of how the
+    # previous observation ended ("matched exactly", "seemed stable", ...).
+    # Keep a subject that wraps just after "whether", "both", etc. together.
+    observed=_OBSERVATION.search(tail)
+    if not observed:
+        return False
+    content=tail[observed.end():].strip()
+    if _INTRO.fullmatch(content) or content.endswith((" a"," an"," the")):
+        return False
+    # A limit on its own line can be a continuation of "both outputs are".
+    # After a complete observation it is a new check.
+    if limit:=_BOUND.match(line):
+        if limit[1][0] in "<>=≥≤":
+            return not (_VALUE.search(content) or content.endswith((" was"," were")))
+        return limit[1]!="exactly" and bool(_AGREEMENT.search(content))
+    return bool(_SUBJECT.match(line))
+
+
 def _objective(*fields):
     """Keep lists, labels and independent requirements apart. Unwrap ordinary prose."""
     blocks=[]
@@ -360,13 +394,12 @@ def _objective(*fields):
             # An observation on a preceding line cannot excuse another
             # obligation. A sentence may itself wrap between any two words.
             if (start or heading or raw.lstrip().startswith("•") or label
-                    or (_COMPARISON_END.search(blocks[-1]) and line.partition(" ")[0]!="to")
+                    or _separate_comparison(blocks[-1],line)
                     or _OBLIGATION.search(_CLAUSE.split(line,1)[0])):
                 blocks.append(line)
             else:
                 blocks[-1]+=" "+line
-            # A numeric comparison can end a line without punctuation.
-            start=bool(label or line.endswith((".","!","?",";")) or _BOUND.search(line))
+            start=bool(label or line.endswith((".","!","?",";")))
     return "\n".join(blocks)
 
 
@@ -470,11 +503,17 @@ def _comparisons(terms):
     # Treat a direct yes/no question like "report whether". Ignore only its
     # comparison, keeping the run count and any separate requirements.
     terms=re.sub(r"[—–•]","\n",terms)
-    parts=re.split(r"(\.(?!\d)|[!?;\n])",_OPTIONAL_EQUAL.sub(" ",terms))
+    terms=_CONDITION.sub("\n",terms)
+    parts=_SENTENCE.split(_OPTIONAL_EQUAL.sub(" ",terms))
     for i in range(0,len(parts)-1,2):
         if parts[i+1]=="?" and _QUESTION.match(parts[i]) and not _OBLIGATION.search(parts[i]):
             parts[i]=" "
-    return " ".join(_OBSERVATION.split(clause,1)[0] for clause in _CLAUSE.split("".join(parts)))
+    def required(clause):
+        observation=_OBSERVATION.search(clause)
+        if observation and not _OBLIGATION.search(clause,observation.end()):
+            return clause[:observation.start()]
+        return clause
+    return " ".join(required(clause) for clause in _CLAUSE.split("".join(parts)))
 
 
 def _check_bounds(comparisons,mandatory,approved):

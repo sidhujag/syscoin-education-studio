@@ -172,8 +172,10 @@ class Objectives(TestCase):
 
     def test_an_observation_cannot_hide_the_next_requirement(self):
         for first in ("Report whether both results matched","Identify if the outputs agree",
+                      "Report whether both results matched exactly","Report whether the test succeeded",
                       "Report whether both outputs exceeded 0.4"):
-            for second in ("Both outputs above 0.5.","Each result >= 0.5."):
+            for second in ("Both outputs above 0.5.","Each result >= 0.5.","Pass condition: Each result >= 0.5.",
+                           ">= 0.5.", "Pass condition: ≥ 0.5.", "Pass only\nif >= 0.5."):
                 with self.subTest(first=first,second=second),self.assertRaises(org_evidence.TrialRuleError):
                     org_research._requirement("Measure",REPEAT,first+"\n"+second,trials.EQUAL)
         for first in ("Report whether both outputs match","Do both results match?"):
@@ -188,6 +190,11 @@ class Objectives(TestCase):
         self.assertEqual(org_research._requirement("Measure",brief,
             "Are both results greater than or equal\nto\n0.5?",trials.OBSERVE),trials.OBSERVE)
         for sentence in ("Are both outputs above 0.5?", "Did both outputs exceed 0.5?",
+                         "Did both outputs exceed 0.5 during replication? Accept either answer.",
+                         "Were both values ≥ 0.5 during replication?",
+                         "Report whether both results were >= 0.5.",
+                         "Report whether both outputs were no less than 0.5.",
+                         "Log results. Did both outputs match and exceed 0.5 in these runs?",
                          "Are both results greater than or equal to 0.5?",
                          "Report whether both outputs are greater than 0.5.", BOUND, "Both outputs must match."):
             words=sentence.split()

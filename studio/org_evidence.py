@@ -260,9 +260,10 @@ _OPTIONAL_EQUAL=re.compile(
 _OBSERVATION=re.compile(r"\b(?:whether|(?:report|note|check|identify|determine|see|record|describe|find out|even) if|"
                         r"(?:do(?:es)? not|don[’']t|doesn[’']t) require|without requiring|may be)\b")
 _QUESTION=re.compile(r"^\s*(?:are|is|was|were|did|does|do|has|have|had)\b(?!\s+(?:not|require)\b)")
-_OBLIGATION=re.compile(r"\b(?:must|shall|require[ds]?|only if|need to|have to)\b")
-_BOUNDS={"gt":(">", "above", "greater than", "more than", "exceed", "exceeds", "exceeding",
-               "over", "top", "tops", "topping"),
+_OBLIGATION=re.compile(r"\b(?:must|shall|should|require[ds]?|only if|need to|have to)\b")
+_COMPARISON_END=re.compile(r"\b(?:match(?:ed|es)?|agree[sd]?|differ(?:ed|s)?|equal|identical|same)$")
+_BOUNDS={"gt":(">", "above", "greater than", "more than", "exceed", "exceeds", "exceeding", "exceeded",
+               "over", "top", "tops", "topping", "topped"),
          "gte":(">=", "≥", "at least", "no less than", "greater than or equal to"),
          "lt":("<", "below", "less than", "under"),
          "lte":("<=", "≤", "at most", "no more than", "less than or equal to"),
@@ -345,10 +346,28 @@ def _editorial(choice):
 
 
 def _objective(*fields):
-    # Newlines separate requirements and labelled measurements. Folding them
-    # into spaces lets "report whether" consume the next mandatory check.
-    return "\n".join(key(line.lstrip(" \t•")) for field in fields
-                     for line in _ITEM.sub("",_presentation(field)).splitlines())
+    """Keep lists, labels and independent requirements apart. Unwrap ordinary prose."""
+    blocks=[]
+    for field in fields:
+        start=True
+        for raw in _presentation(field).splitlines():
+            heading=_ITEM.match(raw)
+            line=key(raw[heading.end():] if heading else raw.lstrip(" \t•"))
+            label=_FIELD.match(line) or _CODE.match(line)
+            if not line:
+                start=True
+                continue
+            # An observation on a preceding line cannot excuse another
+            # obligation. A sentence may itself wrap between any two words.
+            if (start or heading or raw.lstrip().startswith("•") or label
+                    or (_COMPARISON_END.search(blocks[-1]) and line.partition(" ")[0]!="to")
+                    or _OBLIGATION.search(_CLAUSE.split(line,1)[0])):
+                blocks.append(line)
+            else:
+                blocks[-1]+=" "+line
+            # A numeric comparison can end a line without punctuation.
+            start=bool(label or line.endswith((".","!","?",";")) or _BOUND.search(line))
+    return "\n".join(blocks)
 
 
 def _matching_fixtures(choice,runs):

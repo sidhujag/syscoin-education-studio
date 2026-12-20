@@ -171,12 +171,37 @@ class Objectives(TestCase):
                 org_research._requirement("Verify",brief,requirement,trials.OBSERVE)
 
     def test_an_observation_cannot_hide_the_next_requirement(self):
+        for first in ("Report whether both results matched","Identify if the outputs agree",
+                      "Report whether both outputs exceeded 0.4"):
+            for second in ("Both outputs above 0.5.","Each result >= 0.5."):
+                with self.subTest(first=first,second=second),self.assertRaises(org_evidence.TrialRuleError):
+                    org_research._requirement("Measure",REPEAT,first+"\n"+second,trials.EQUAL)
         for first in ("Report whether both outputs match","Do both results match?"):
             for sep in ("\n","\r\n","\u2028","; "):
                 for bullet in ("- ","• ",""):
                     criterion=bullet+first+sep+bullet+BOUND
                     with self.subTest(criterion=criterion),self.assertRaises(org_evidence.TrialRuleError):
                         org_research._requirement("Measure",REPEAT,criterion,trials.EQUAL)
+
+    def test_wrapping_an_observation_or_a_required_comparison_preserves_its_meaning(self):
+        brief="Use two distinct executions."
+        self.assertEqual(org_research._requirement("Measure",brief,
+            "Are both results greater than or equal\nto\n0.5?",trials.OBSERVE),trials.OBSERVE)
+        for sentence in ("Are both outputs above 0.5?", "Did both outputs exceed 0.5?",
+                         "Are both results greater than or equal to 0.5?",
+                         "Report whether both outputs are greater than 0.5.", BOUND, "Both outputs must match."):
+            words=sentence.split()
+            for offset in range(1,len(words)):
+                text=" ".join(words[:offset])+"\n"+" ".join(words[offset:])
+                with self.subTest(text=text):
+                    if "must" in sentence:
+                        with self.assertRaises(org_evidence.TrialRuleError):
+                            org_research._requirement("Measure",brief,text,trials.OBSERVE)
+                    else:
+                        self.assertEqual(org_research._requirement("Measure",brief,text+" Accept either answer.",
+                            trials.OBSERVE),trials.OBSERVE)
+                        with self.assertRaises(org_evidence.TrialRuleError):
+                            org_research._requirement("Measure",brief,text+"\n"+BOUND,trials.OBSERVE)
 
     def test_same_clause_limits_are_independent_and_reporting_is_optional(self):
         for criterion in ("Results must agree and exceed 0.5.","Matching outputs. Minimum value: 0.5.",

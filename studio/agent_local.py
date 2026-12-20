@@ -124,7 +124,17 @@ def _candidate(db, row, actor, agent=None):
 
 def _check_tool(db, row, agent, pin):
     if pin and pin.get("shared"):
-        connection = agent_discovery.current(db, agent, row, pin)
+        try:
+            connection = agent_discovery.current(db, agent, row, pin)
+        except WorkspaceOffline as exc:
+            # Only a coordinator can poll a reserved exact delivery. A fresh
+            # read there cannot call a model or run the tool a second time.
+            from . import agent_store
+            if (row["phase"] == "summarize" and agent_discovery.exact(db, row["id"])
+                    and agent_store._reservations(db) and db.execute(
+                        "SELECT 1 FROM reserved_goals WHERE goal=?", (row["id"],)).fetchone()):
+                raise _Wait("ready", str(exc)) from None
+            raise _Wait("held", str(exc), catalog_offline=True) from None
         if not connection:
             raise _Wait("help", "This Studio method is no longer current or connected. Reconnect or replan.")
         return connection
@@ -427,7 +437,12 @@ def run(agent, *, goal, route, effort, steps, selection=None):
         return turn.run(driver, limit=steps)
     except _Wait as wait:
         with agent.store(write=True) as db:
-            db.execute("UPDATE goals SET state=?,reason=? WHERE lease=?", (wait.state, wait.reason, lease))
+            # Do not silently replace an unspent explicit route after an outage.
+            state = wait.state
+            if (wait.details.pop("catalog_offline", False) and (driver.route or driver.effort)
+                    and not agent_discovery.exact(db, driver.goal)):
+                state = "route_check"
+            db.execute("UPDATE goals SET state=?,reason=? WHERE lease=?", (state, wait.reason, lease))
             if wait.state == "failed" and "tool_receipt" not in wait.details:
                 wait.details.update(route_notice(db, agent.actor, row["id"]))
             if wait.state in ("help", "failed") and (options := agent_discovery.questions(db, agent, row["id"])):

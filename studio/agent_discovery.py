@@ -5,6 +5,7 @@ import sqlite3
 
 from . import agent_relay, agent_synthesis, agent_tools, agent_wasm, client_terms
 from .agent_store import encode, identifier, text
+from .client_connector import WorkspaceOffline
 
 
 _QUESTION = "Can you suggest a reviewed tool I can use?"
@@ -120,7 +121,7 @@ def questions(db, agent, goal):
             if binding is agent._binding and peer in selected and selected[peer][0] == target}
 
 
-def _shared(db, agent, row, value):
+def _shared(db, agent, row, value, *, pinned=False):
     # Only an explicit argument or a line of the supplied brief may be used
     # in Studio. Planning over selected personal memories stays private.
     if not agent or row["phase"] == "learn" or (value is None and row["memories"] != "[]"):
@@ -133,8 +134,11 @@ def _shared(db, agent, row, value):
         methods = studio.methods(binding)
         if studio is agent._studio and binding is agent._binding:
             return methods, (studio, binding)
-    except _UNAVAILABLE:
-        pass
+    except _UNAVAILABLE as exc:
+        # Initial discovery can fall back to local methods. A pinned method
+        # must be checked again, never treated as withdrawn on a failed read.
+        if pinned and isinstance(exc, (WorkspaceOffline, OSError, sqlite3.OperationalError)):
+            raise WorkspaceOffline("Reconnect to Studio to recheck the selected method.") from exc
     return [], None
 
 
@@ -365,6 +369,6 @@ def pin(card):
 
 def current(db, agent, row, selected):
     """Pass the verified connection through to dispatch. A switch cannot redirect the call."""
-    methods, connection = _shared(db, agent, row, json.loads(row["arguments"]))
+    methods, connection = _shared(db, agent, row, json.loads(row["arguments"]), pinned=True)
     if any(pin(card) == selected for card in methods):
         return connection

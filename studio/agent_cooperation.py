@@ -8,7 +8,7 @@ from dataclasses import asdict, dataclass
 import json
 import sqlite3
 
-from . import agent_inference, agent_local, agent_practice, agent_review, agent_tools, org_expenses
+from . import agent_inference, agent_local, agent_outcomes, agent_practice, agent_review, agent_tools, org_expenses
 from .agent_connector import Unavailable
 from .agent_mission import Mission
 from .agent_store import digest, identifier, text
@@ -40,6 +40,11 @@ def _delivery(agent, goal):
     with agent.store() as db:
         state, answer = db.execute("SELECT state,result FROM goals WHERE id=?", (goal,)).fetchone()
         attempts = agent_inference.deliveries(db, agent.actor, goal)
+        # This immutable trace records a personal comparison, never the
+        # coordinator decision that will later be made from the trace.
+        for attempt in attempts:
+            attempt.pop("shared_award", None)
+            attempt.pop("eligible", None)
         calls = [dict(r) for r in db.execute("""SELECT r.route,r.effort,r.state,r.elapsed_ms,
                     r.usage_ref,r.inputs,r.outputs,r.cost FROM agent_model_runs r JOIN agent_model_steps s
                     USING(actor,usage_ref) WHERE r.actor=? AND s.goal=? ORDER BY r.rowid""",
@@ -227,7 +232,6 @@ class Challenge:
             proof = self.witness.verify(case, trace["answer"], operation=operation)
             trace["witness"] = dict(version=self.witness.version, proof=digest(proof))
             if proof.get("passed") is not True:
-                agent.withdraw_evaluation(operation)
                 return trace, "rejected", "Independent verification failed."
         return (trace, "verified", "Exact match on the unseen input.") if matched else (
                 trace, "rejected", "No independently verified answer.")
@@ -238,6 +242,22 @@ class Challenge:
         except (Unavailable, OSError, sqlite3.OperationalError):
             return dict(state="held", reason="Recheck the original connection and outstanding receipts.")
 
+    def _reconcile(self, job):
+        """A lost board acknowledgement must neither buy another call nor publish a provisional win."""
+        goal = job.get("trace", {}).get("goal")
+        if not goal or goal != job.get("goal"):
+            return
+        agent = self.people[job["member"]].agent
+        operation = job["operation"]
+        with agent.store() as db:
+            recorded, _ = agent_outcomes.award(db, agent.actor, goal, operation)
+        if recorded in (job["state"], "withdrawn"):
+            return
+        if job["state"] == "withdrawn":
+            agent.withdraw_evaluation(operation)
+        with agent.store(write=True) as db:
+            agent_outcomes.record_award(db, agent.actor, job)
+
     def _advance(self):
         plan = self.board.inspect()
         with self.board.coordinator.store() as db:
@@ -246,17 +266,10 @@ class Challenge:
         if (plan["objective"] != self.objective or plan["commitment"] != self.commitment
                 or self.commitment != _terms(self.people, self.problems, self.witness)):
             raise ValueError("The objective inputs, bindings or limits changed.")
-        # The board commits first. A restart between databases must still retire
-        # the check before the next route is chosen.
+        # The board commits first. Reconcile decisions missed between the
+        # two private stores before selecting another model or returning.
         for past in plan["jobs"]:
-            if past["state"] == "withdrawn" and past.get("trace", {}).get("goal"):
-                agent = self.people[past["member"]].agent
-                with agent.store() as db:
-                    pending = db.execute("""SELECT 1 FROM agent_model_checks
-                        WHERE actor=? AND check_id=? AND NOT withdrawn""",
-                        (agent.actor, past["operation"])).fetchone()
-                if pending:
-                    agent.withdraw_evaluation(past["operation"])
+            self._reconcile(past)
         if not plan["missing"]:
             return dict(state="completed")
         job = plan["active"]
@@ -288,10 +301,12 @@ class Challenge:
         complete = (known and not trace.get("tool") and not trace.get("learned")
                     and not any(a["missing_prices"] for a in trace.get("attempts", ())))
         cost = sum(c["cost"] for c in calls) if complete else None
-        return self.board.finish(job["operation"], reviewer=self.board.coordinator.actor,
-                                 outcome=outcome, evidence=digest(trace), trace=trace, note=note,
-                                 calls=len(calls), peak=len(calls), cost_micros=cost,
-                                 elapsed_ms=sum(c["elapsed_ms"] or 0 for c in calls))
+        finished = self.board.finish(job["operation"], reviewer=self.board.coordinator.actor,
+                                     outcome=outcome, evidence=digest(trace), trace=trace, note=note,
+                                     calls=len(calls), peak=len(calls), cost_micros=cost,
+                                     elapsed_ms=sum(c["elapsed_ms"] or 0 for c in calls))
+        self._reconcile(finished)
+        return finished
 
     def withdraw(self, operation, reason):
         """Revoke support from the board and the personal route evidence. Preserve every charge."""
@@ -300,6 +315,5 @@ class Challenge:
             raise ValueError("Choose a measured attempt.")
         affected = self.board.withdraw(operation, reason)
         for key in affected:
-            if jobs[key].get("trace", {}).get("goal"):
-                self.people[jobs[key]["member"]].agent.withdraw_evaluation(key)
+            self._reconcile(dict(jobs[key], state="withdrawn"))
         return affected

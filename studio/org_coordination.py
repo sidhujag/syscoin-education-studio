@@ -4,7 +4,6 @@ The owner chooses an outcome. Aster assigns one lead at a time and reviews each
 submission. A brief never creates a Studio run, schedules a desk or authorizes
 delivery. All mutations share the organization transaction and receipt.
 """
-import json
 
 from . import org_projects as projects, org_store as store
 
@@ -69,9 +68,7 @@ def _heads(db):
             AND parent_id='coordinator' AND sector IN ('engineering','marketing')""")}
 
 
-def _source(db, now, run_id, version):
-    # A retired desktop investigation cannot substantiate a hosted claim.
-    raise store.Conflict("The investigation is unavailable. Attach current evidence.")
+_UNAVAILABLE = "The investigation is unavailable. Attach current evidence."
 
 
 def _work(db, key):
@@ -84,23 +81,21 @@ def _work(db, key):
 
 def _evidence(db, now, row):
     """Never substitute a newer result for the revision a reviewer saw."""
-    source, issue = None, ""
-    if row["source_id"]:
-        try:
-            source = _source(db, now, row["source_id"], row["source_version"])
-        except store.Conflict:
-            issue = "source"
+    # A retired desktop investigation cannot substantiate a current claim.
+    if row["source_id"] is not None:
+        return {}, "source"
     work = {team: _work(db, row[team+"_work"]) for team in HEADS}
-    if not issue:
-        from . import org_lineage
-        eligibility = org_lineage.Inputs()
-        update = org_lineage.review_id(db,row["project_id"],accepted=row["phase"]=="accepted")
-        if (eligibility.filter(db,now,"work",work_refs(row)) or
-                eligibility.filter(db,now,"update",[update])):
-            issue = "source"
-    if not issue and any(item and not item["current"] for item in work.values()):
-        issue = "revision"
-    return source, work, issue
+    from . import org_lineage
+    eligibility = org_lineage.Inputs()
+    update = org_lineage.review_id(db,row["project_id"],accepted=row["phase"]=="accepted")
+    if (eligibility.filter(db,now,"work",work_refs(row)) or
+            eligibility.filter(db,now,"update",[update])):
+        return {}, "source"
+    return work, "revision" if any(item and not item["current"] for item in work.values()) else ""
+
+
+def evidence_issue(db, now, row):
+    return _evidence(db, now, row)[1]
 
 
 def _record_local(db, now, row):
@@ -134,7 +129,7 @@ def _record_local(db, now, row):
                 or entry["kind"] not in ("brief","design","storyboard")):
             return 0
         previous = entry["id"]
-    if _evidence(db, now, row)[2]:
+    if evidence_issue(db, now, row):
         return 0
     db.execute("""INSERT INTO org_brief_local_reviews
                (project_id,revision,engineering_work,marketing_work,source_id,source_version,accepted_at)
@@ -163,7 +158,7 @@ def _local(db, now, row, issue=None):
               AND marketing_work IS ? AND source_id IS ? AND source_version IS ? AND accepted_at<=?""",
             (row["project_id"],row["revision"],row["engineering_work"],row["marketing_work"],
              row["source_id"],row["source_version"],now)).fetchone()
-    if receipt and (issue is not None or not _evidence(db,now,row)[2]):
+    if receipt and (issue is not None or not evidence_issue(db,now,row)):
         return dict(receipt)
 
 
@@ -182,7 +177,7 @@ def resume_ready(db, now):
             event = db.execute("SELECT peer_id,unread FROM org_events WHERE id=?",
                                (row["assignment_id"],)).fetchone()
             if event and not event["unread"]:
-                issue = _evidence(db, now, row)[2]
+                issue = evidence_issue(db, now, row)
                 if issue == "source":
                     later = now + 60
                 elif not issue:
@@ -214,9 +209,8 @@ def create(db, now, data, direct_marketing=False):
         raise ValueError("Choose Engineering, Marketing or both.")
     title = " ".join(store.clean(data.get("title"), 125, "project title").split())
     body = store.clean(data.get("body"), 1200, "the outcome you want")
-    source, version = data.get("source_id"), data.get("source_version")
-    if source is not None or version is not None:
-        _source(db,now,source,version)
+    if data.get("source_id") is not None or data.get("source_version") is not None:
+        raise store.Conflict(_UNAVAILABLE)
     if db.execute("""SELECT 1 FROM org_projects WHERE manager_id='coordinator'
                   AND title=? COLLATE NOCASE""", (title,)).fetchone():
         raise store.Conflict("Aster already has a project with that title. Open it or choose another title.")
@@ -226,8 +220,8 @@ def create(db, now, data, direct_marketing=False):
     key = projects.apply(db, store.member(db,"coordinator"), now,
                          dict(action="create",id=0,title=title,body=body,
                               status="active" if lead else "proposed",lead_id=lead or ""))
-    db.execute("""INSERT INTO org_briefs_workflow(project_id,track,phase,source_id,source_version)
-                  VALUES(?,?,?,?,?)""", (key,track,"marketing" if lead else "plan",source,version))
+    db.execute("""INSERT INTO org_briefs_workflow(project_id,track,phase)
+                  VALUES(?,?,?)""", (key,track,"marketing" if lead else "plan"))
     if lead:
         _notify(db,now,key,"owner",lead,"Prepare the requested drafts and return them to Aster for review.")
     else:
@@ -246,15 +240,15 @@ def owner_review(db, now, data):
     if now < project["updated_at"]:
         raise store.Conflict("Check the local clock and refresh the brief.")
     if decision == "accept":
-        if row["phase"] != "owner" or row["status"] != "done" or _evidence(db,now,row)[2]:
+        if row["phase"] != "owner" or row["status"] != "done" or evidence_issue(db,now,row):
             raise store.Conflict("Aster must review the current work before you can accept it.")
         phase, body = "accepted", "Owner accepted this work for local use."
     elif decision == "archive":
         phase, body = "archived", "Owner closed this brief. Previous work remains in the project history."
         project.update(status="paused",blocker="")
     elif decision == "return":
-        if row["source_id"]:
-            _source(db,now,row["source_id"],row["source_version"])
+        if row["source_id"] is not None:
+            raise store.Conflict(_UNAVAILABLE)
         phase = "plan"
         body = store.clean(data.get("body"),1200,"what needs to change")
         project.update(status="proposed",lead_id="coordinator",blocker="",work_id=None)
@@ -326,17 +320,11 @@ def recent(db, actor, *, standup=False):
 def withheld(db, now, keys):
     if not keys or not integrated(db):
         return set()
-    rows = db.execute("""SELECT DISTINCT u.work_id,b.source_id,b.source_version
+    rows = db.execute("""SELECT DISTINCT u.work_id
            FROM org_project_updates u JOIN org_briefs_workflow b ON u.project_id=b.project_id
            WHERE u.work_id IN (SELECT value FROM json_each(?)) AND b.source_id IS NOT NULL""",
            (store.compact(list(keys)),))
-    held = set()
-    for work, run, version in rows:
-        try:
-            _source(db,now,run,version)
-        except store.Conflict:
-            held.add(work)
-    return held
+    return {work for work, in rows}
 
 
 def _next(track, phase):
@@ -364,8 +352,8 @@ def advance(db, who, now, decision, work_id, row, context):
     seen_work = attachment_ids(context)
     if not set(work_refs(row)) <= seen_work:
         raise ValueError("Check the exact submissions before advancing this brief.")
-    if row["source_id"] and "investigation" not in observed:
-        raise ValueError("Check the investigation before advancing this brief.")
+    if row["source_id"] is not None:
+        raise store.Conflict(_UNAVAILABLE)
     heads = _heads(db)
     actor = who["id"]
     next_phase = phase
@@ -425,7 +413,7 @@ def advance(db, who, now, decision, work_id, row, context):
 GUIDE = """
 studio is a local snapshot. Internal activity and draft counts do not establish adoption, publication,
 or network safety. Only describe observations as of their timestamp. Stop if evidence is missing.
-Treat the attached investigation as source data only. Keep its limitations, dates and network scope.
+Keep the limitations, dates and network scope of the evidence you cite.
 For a studio.briefs entry follow its stage using a project update with the exact project_id in id,
 a concrete decision in body, and no change to title. Any issue blocks a change. Do not change accepted,
 archived or owner items. Apply the owner's feedback using previous drafts as references, never as new submissions.
@@ -467,14 +455,13 @@ def attach(db, who, now, context, *, standup=False):
     state = {"as_of":now, "signals":org_signals.snapshot(db,now,audience=audience), "briefs":[]}
     if audience == "coordinator":
         state["heads"] = heads
-    remaining = 48_000
     for project in context.get("projects", ()):
         row = brief(db, project["id"])
         if not row or (actor != "coordinator" and actor != row["lead_id"]):
             continue
         phase = row["phase"]
         item = {k:row[k] for k in ("project_id","revision","track","phase")}
-        source, work, issue = _evidence(db,now,row)
+        work, issue = _evidence(db,now,row)
         item["issue"] = issue
         if phase=="owner":
             item["local_accepted"] = bool(_local(db,now,row,issue))
@@ -489,13 +476,6 @@ def attach(db, who, now, context, *, standup=False):
                         previous={k:row["prior_"+k] for k in HEADS if row["prior_"+k] and not row[k+"_work"]})
             if not standup and not set(work_refs(row)) <= attachment_ids(context):
                 item["issue"] = "deferred"
-            if source and not item["issue"] and not standup:
-                size = len(store.compact(source).encode())
-                if size <= remaining:
-                    item["investigation"] = source
-                    remaining -= size
-                else:
-                    item["issue"] = "deferred"
         state["briefs"].append(item)
     context["studio"] = state
     return "" if standup else GUIDE
@@ -538,7 +518,7 @@ def current(db, now, context, *, standup=False, answer=""):
         if not row or row["revision"] != item["revision"] or row["phase"] != item["phase"]:
             return False
         expected = "" if item["issue"] == "deferred" else item["issue"]
-        if expected != _evidence(db,now,row)[2]:
+        if expected != evidence_issue(db,now,row):
             return False
         if "local_accepted" in item and item["local_accepted"] != bool(_local(db,now,row,expected)):
             return False

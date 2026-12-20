@@ -1,8 +1,9 @@
-import { $, node, text, showProgress } from "./ui.js";
+import { $, node, text, showProgress, rememberPosition } from "./ui.js";
 import { threadFiles } from "./thread-files.js";
-import { rememberPosition, messageSize } from "./chat.js";
+import { messageSize } from "./chat.js";
 import { mediaViewer } from "./media.js";
 import { sizeChat } from "./chat-size.js";
+import { repairLabel, reviewRepair } from "./oversight.js";
 
 const types={peer:"Shared task",project:"Project",session:"Assignment",work:"Submission",job:"Engineering",case:"Support",research:"Research"};
 const labels={offered:"Invited",offer:"Invited",working:"Accepted",update:"Progress",volunteer:"Volunteered",submit:"Submitted",
@@ -522,7 +523,7 @@ function discussionPanel({pane,api,name,thread,current,ready,busy,version,change
   };
 }
 
-function standingReport(data,name,assigned,openTask){
+function standingReport(data,name,assigned,openTask,openRepair){
   const box=document.createDocumentFragment(),{work,assessment,reputation,credits,advances,reassessment}=data;
   const line=(...items)=>{
     const row=node("div"),detail=node("small");
@@ -555,6 +556,13 @@ function standingReport(data,name,assigned,openTask){
   if(reassessment)line(reassessment+" awaiting reassessment");
   if(reputation||credits)line(count(reputation,"verified adopter")+" · "+count(credits,"workflow credit"));
   if(data.withdrawn_uses)line(count(data.withdrawn_uses,"workflow use")+" withdrawn");
+  for(const item of data.calculation_repairs||[]){
+    const review=button(repairLabel(item),()=>openRepair(item),"task-action repair-link");
+    review.dataset.key="repair:"+item.work;
+    review.dataset.revision=item.revision;
+    review.dataset.version=data.version;
+    box.append(review);
+  }
   if(!box.childElementCount)line("No current reviews or verified reuse.");
   return box;
 }
@@ -573,9 +581,10 @@ export function conversationTools({api,name,thread,session,openChat,changed,post
   const current=()=>!!session()&&!document.hidden&&Date.now()<session().expires_at*1000;
   const inside=()=>current()&&identity===thread()&&modal.open;
   const standing=$("profile-standing");
-  let pendingReview,nextReview=0;
+  let pendingReview,repair,nextReview=0;
   function clearStanding(){
     pendingReview?.abort();pendingReview=null;nextReview=0;
+    repair?.close();repair=null;
     standing.hidden=true;standing.replaceChildren();
   }
   function showStanding(report){
@@ -590,9 +599,9 @@ export function conversationTools({api,name,thread,session,openChat,changed,post
     const top=targets.profile.scrollTop;
     standing.replaceChildren(next);
     if(focus){
-      const action=standing.querySelector("button");
-      const same=focus.tagName==="BUTTON"&&action&&action.dataset.key===focus.dataset.key;
-      (same?action:title).focus({preventScroll:true});
+      const same=focus.tagName==="BUTTON"&&Array.from(standing.querySelectorAll("button"))
+        .find(action=>action.dataset.key===focus.dataset.key);
+      (same||title).focus({preventScroll:true});
     }
     targets.profile.scrollTop=top;
   }
@@ -608,10 +617,26 @@ export function conversationTools({api,name,thread,session,openChat,changed,post
       const data=await api("member-standing",null,query({member:actor}),false,cycle.signal);
       if(!valid())return;
       if(data.member!==actor)throw Error();
+      repair?.update(data);
       showStanding(standingReport(data,name,assignment?.(actor)?.key,
-        key=>{if(active())setPanel("work",key);}));
+        key=>{if(active())setPanel("work",key);},item=>{
+          if(!active()||repair)return;
+          const review=repair=reviewRepair({api,item,version:data.version,active,
+            refresh:()=>loadStanding(actor,true),closed:()=>{
+              if(repair!==review)return;
+              repair=null;
+              // A refreshed result may have replaced the button that opened this dialog.
+              if(active()&&(document.activeElement===document.body||document.activeElement===modal)){
+                const trigger=standing.querySelector('[data-key="repair:'+item.work+'"]');
+                (trigger||standing.querySelector("h3"))?.focus({preventScroll:true});
+              }
+            }});
+        }));
     }catch{
-      if(valid())showStanding(button("Retry reviews",()=>loadStanding(actor)));
+      if(valid()){
+        repair?.close();
+        showStanding(button("Retry reviews",()=>loadStanding(actor)));
+      }
     }finally{
       if(pendingReview===cycle){pendingReview=null;nextReview=Date.now()+12000;}
     }

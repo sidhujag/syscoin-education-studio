@@ -90,12 +90,6 @@ def _regional_guide():
             "service_scope": SERVICE_SCOPE}
 
 
-def overview(db):
-    """Show the same brief and aggregate counts to the owner and the leads."""
-    return {**_regional_guide(), "email_policy": org_inboxes.EMAIL_POLICY,
-            "coverage": org_inboxes.coverage(db)}
-
-
 def attach(db, who, context):
     """Scope operating guidance to the role, including future hires and replacement leads."""
     manager = who["rank"] != "staff"

@@ -7,11 +7,37 @@ from uuid import uuid4
 from . import agent_discovery, agent_inference, agent_models, agent_tools, client_expenses
 from .client_connector import WorkspaceOffline
 from .agent_core import Step, Turn
-from .agent_store import database, digest, encode, next_goal, text
+from .agent_store import database, digest, encode, local_only, next_goal, text
 
 
 def now():
     return int(time.time())
+
+
+def route_notice(db, actor, goal):
+    """Explain a return to the funded preference without reserving or pinning it."""
+    from . import agent_outcomes
+    if local_only(db, goal):
+        return {"local_only": True}
+    if not agent_outcomes.installed(db):
+        return {}
+    row = db.execute("""SELECT g.objective,g.context,g.phase,g.state,s.task,r.route FROM goals g
+        JOIN originated o ON o.goal=g.id JOIN agent_model_steps s ON s.goal=g.id
+        JOIN agent_model_runs r USING(actor,usage_ref)
+        WHERE g.id=? AND s.actor=? AND s.task!='tool'
+        ORDER BY s.rowid DESC LIMIT 1""", (goal, actor)).fetchone()
+    if (not row or row["state"] not in ("ready", "failed")
+            or row["route"] not in agent_models.LOCAL and not row["route"].startswith("llama:")
+            or row["state"] == "failed" and row["task"] == "decision"
+            or row["phase"] in ("tool", "summarize") and agent_discovery.exact(db, goal)):
+        return {}
+    task = "summarize" if row["phase"] == "tool" else row["phase"]
+    choice = agent_inference.choose(db, actor, objective=client_expenses.objective_id(row["objective"]),
+                                    context=row["context"], task=task, now=now())
+    if not choice["available"] or not choice["input_rate"]:
+        return {}
+    return {"next_inference": dict(route=choice["route"], effort=choice["effort"],
+        notice="The local choice was for one step. The next inference may incur charges.")}
 
 
 def checkpoint(db, goal, number):
@@ -134,6 +160,26 @@ class Personal:
         self.route, self.effort = route, effort
         self.selection = selection
         self.candidate = None
+        self.reply = None
+
+    def _verify_reply(self):
+        # A connector can block or trigger another worker. Release this
+        # device's transaction before asking Studio, then recheck the lease
+        # and personal permission in _current before spending or saving.
+        if self.reply is None:
+            return {}
+        studio, binding, proof = self.reply
+        if studio is not self.agent._studio or binding is not self.agent._binding:
+            raise _Wait("help", "The original connection changed. Review the reply and replan.")
+        try:
+            studio.check_reply(binding, proof)
+        except (WorkspaceOffline, OSError, sqlite3.OperationalError):
+            raise _Wait("held", "Reconnect to the original Studio to verify this reply.") from None
+        except ValueError as exc:
+            raise _Wait("help", str(exc)) from None
+        if studio is not self.agent._studio or binding is not self.agent._binding:
+            raise _Wait("help", "The original connection changed. Review the reply and replan.")
+        return dict(reply=proof)
 
     def _current(self, db, step, receipt=None):
         row = db.execute("""SELECT g.* FROM goals g,person p WHERE g.id=? AND g.lease=?
@@ -144,6 +190,16 @@ class Personal:
         # already made. Resolve its outcome before offering a different plan.
         if receipt and receipt["state"] == "unknown":
             raise _Wait("unknown", receipt["reason"] or "Reconcile the outstanding request first.")
+        from . import agent_relay
+        try:
+            current = agent_relay.current_recovery(db, self.agent, row)
+        except WorkspaceOffline as exc:
+            raise _Wait("held", str(exc)) from None
+        except ValueError as exc:
+            raise _Wait("help", str(exc)) from None
+        if self.reply and current != self.reply:
+            raise _Wait("help", "The approved peer connection changed. Review the plan.")
+        self.reply = current
         if row["phase"] == "summarize":
             self.observed = _observation(db, row, self.agent)
         elif self.candidate:
@@ -170,10 +226,12 @@ class Personal:
             external = bool(db.execute("SELECT 1 FROM originated WHERE goal=?", (self.goal,)).fetchone())
             if not receipt and row["phase"] == "answer" and not row["brief"].strip() and row["memories"] == "[]":
                 route = agent_inference.choose(db, self.agent.actor, objective=self.objective,
-                    route=self.route, effort=self.effort, context=row["context"], allow_external=external)
+                    route=self.route, effort=self.effort, context=row["context"], allow_external=external,
+                    local_only=local_only(db, self.goal))
                 if route["available"] and not route["external"]:
                     raise _Wait("help", "Supply evidence for the local model with provide GOAL TEXT.")
         if receipt is None:
+            self._verify_reply()
             def authorize(tx):
                 active = self._current(tx, step)
                 return self.selection is None or self.selection(tx, active)
@@ -204,6 +262,7 @@ class Personal:
             return dict(tool=self.candidate, plan=result)
 
     def observe(self, step):
+        proof = self._verify_reply()
         with self.agent.store(write=True) as db, agent_inference.tool_costs(db, self.agent.actor, self.goal):
             row = self._current(db, step)
             plan = checkpoint(db, self.goal, row["step"] - 1)
@@ -223,7 +282,8 @@ class Personal:
             # stopped worker reuses this same operation after reconnecting.
             studio, binding = connection
             try:
-                record = studio.use_shared(binding, tool, value, objective_ref=self.objective, operation=step.key)
+                record = studio.use_shared(binding, tool, value, objective_ref=self.objective, operation=step.key,
+                                           **proof)
             except (WorkspaceOffline, OSError, sqlite3.OperationalError):
                 raise _Wait("held", "Reconnect to Studio and run this goal to recover the tool receipt.") from None
             except ValueError:
@@ -239,6 +299,7 @@ class Personal:
 
     def _save(self, step, value, receipt, following):
         text(encode(value), 131072, empty=True)
+        self._verify_reply()
         with self.agent.store(write=True) as db:
             row = self._current(db, step)
             db.execute("INSERT INTO checkpoints VALUES(?,?,?,?,?,?)",
@@ -272,7 +333,9 @@ class Personal:
         return {"state": "completed", "goal": self.goal, "text": result, "receipt": usage}
 
     def pending(self, step):
-        return {"state": "ready", "goal": self.goal, "next": step.kind, "request_id": step.key}
+        with self.agent.store() as db:
+            return dict(state="ready", goal=self.goal, next=step.kind, request_id=step.key,
+                        **route_notice(db, self.agent.actor, self.goal))
 
 
 def run(agent, *, goal, route, effort, steps, selection=None):
@@ -296,6 +359,9 @@ def run(agent, *, goal, route, effort, steps, selection=None):
             return {"state": "completed", "goal": row["id"], "text": row["result"]}
         if row["deadline"] > now():
             return {"state": "busy", "goal": row["id"], "reason": "This step is already claimed."}
+        from . import agent_relay
+        if agent_relay.waiting(db, row):
+            return dict(state="help", goal=row["id"], reason=row["reason"])
         # A queued automatic choice is never a named override of a newer hold.
         if selection is not None and not selection(db, row):
             return {"state": row["state"], "goal": row["id"]}
@@ -331,10 +397,15 @@ def run(agent, *, goal, route, effort, steps, selection=None):
             route = effort = ""
         if (route or effort) and row["state"] != "routing":
             routing(db, row["id"])
+        resume_tool = row["phase"] == "tool" and agent_relay.recovering(db, row["id"])
         db.execute("UPDATE goals SET lease=?,deadline=? WHERE id=?", (lease, now() + 300, row["id"]))
     driver = Personal(agent, row, lease, route, effort, selection)
     turn = Turn(_step(agent.identity, row))
     try:
+        if resume_tool:
+            # A cold worker starts directly at observe, with no plan in memory.
+            with agent.store() as db:
+                driver._current(db, turn.step)
         if row["phase"] == "learn":
             from .agent_practice import learn
             with agent.store(write=True) as db, agent_inference.tool_costs(db, agent.actor, driver.goal):
@@ -357,6 +428,8 @@ def run(agent, *, goal, route, effort, steps, selection=None):
     except _Wait as wait:
         with agent.store(write=True) as db:
             db.execute("UPDATE goals SET state=?,reason=? WHERE lease=?", (wait.state, wait.reason, lease))
+            if wait.state == "failed" and "tool_receipt" not in wait.details:
+                wait.details.update(route_notice(db, agent.actor, row["id"]))
             if wait.state in ("help", "failed") and (options := agent_discovery.questions(db, agent, row["id"])):
                 wait.details["contacts"] = {peer: role for peer, (_, role, _) in options.items()}
         return dict(state=wait.state, goal=row["id"], reason=wait.reason, request_id=turn.key, **wait.details)

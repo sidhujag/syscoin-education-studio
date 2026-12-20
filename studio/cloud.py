@@ -34,7 +34,7 @@ READS = {"meet-host","personal-profiles","session", "snapshot", "settings", "mes
          "inbox","cleanup","community","learning","member-inspection","member-standing","assembly","peers","knowledge","worklog","thread_files"}
 WRITES = {"channel-people","channel-post","channel-preview","set-meet-host","prepare-profiles","storyboard", "nonce", "login", "logout", "save-key", "reveal-key", "control", "message", "reply", "decision", "assignment", "seen", "cleanup",
           "resource", "heartbeat", "compute", "batch", "group", "group-message", "upload", "media", "remove-media", "sessions", "voice", "steer", "maintenance", "browser", "contribute", "learning_action","public",
-          "member-preferences", "research-scope","assembly","task-link"}
+          "member-preferences", "research-scope","assembly","task-link","calculation-check"}
 
 
 @dataclass(frozen=True)
@@ -197,6 +197,10 @@ class Service:
                     provider_issue=next((s for s in cloud_provider.SAFE_ERRORS if ctl["issue"].startswith(s)), ""))
 
     def owner_action(self, op, data, member, *, session_end=None):
+        if op=="calculation-check":
+            if "action" in data:
+                raise ValueError("Choose the calculation to check.")
+            return response(organization.act(self.swarm, dict(data, action="calculation_check")))
         if op=="thread_files":
             from . import cloud_thread_files
             before=organization._cursor(data,"before") or 0
@@ -228,7 +232,11 @@ class Service:
             from . import cloud_public
             return response(cloud_public.edit(self,data))
         if op=="research-scope":
-            return response(organization.act(self.swarm,dict(data,action="research_scope")))
+            from . import org_evidence
+            try:
+                return response(organization.act(self.swarm,dict(data,action="research_scope")))
+            except org_evidence.TrialRuleError as exc:
+                return response({"code":"trial_rule","error":str(exc)},400)
         if op=="decision":
             if set(data)!={"request_id","version","event_id","revision","member_id","work_id","work_version","body"}:
                 raise ValueError("Choose a current decision and supply your answer.")
@@ -678,6 +686,10 @@ def _valid_body(op, data):
                 return False
         elif op=="sessions" and key=="team_caps":
             if not isinstance(value,dict) or any(type(n) is not int for n in value.values()):
+                return False
+        elif op=="research-scope" and key=="trial_rule" and value is not None:
+            if (not isinstance(value,dict) or value.keys()-{"trial_check","minimum_executions","comparator","target"}
+                    or any(type(v) not in (str,int,float) for v in value.values())):
                 return False
         elif op=="control" and data.get("action")=="start" and key=="inference_routes":
             if (not isinstance(value,dict) or set(value)!={"revision","routes"}

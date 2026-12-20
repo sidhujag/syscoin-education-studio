@@ -80,9 +80,9 @@ Studio cancels queued work and requests cancellation of active managed sessions,
 
 Demonstrated work and a manager’s review can raise a member’s standing across restarts. Aster can earn credit for an owner-accepted Studio improvement. Standing informs staffing reviews. It does not increase reasoning effort or grant access. Hosted workers can change their inference preferences, and current work can justify temporary extra effort. Independent operators manage their own providers and limits.
 
-For a local calculation repair, Studio checks revised code on the first saved input that failed. If the revision uses new data, the local runner checks the original example separately. A corrected input alone earns no repair credit or assignment preference. A successful run shows that the calculation completed. The reviewer still needs to assess what the result means.
+A local calculation repair earns assignment priority and standing only when the revised program or chart matches expected results on the first saved failure and at least two independent examples. A corrected input or a successful run alone earns neither. Hosted turns omit local program and chart submissions.
 
-An older repair with a successful run on the original input keeps its credit while the evidence for both revisions remains current. If someone withdraws a reviewed result used by either revision, Studio removes the repair from current experience and holds the dependent promotion for reassessment. The original receipts remain in the audit history. A manager can restore that level with a new verified milestone. Hosted turns omit local program and chart submissions.
+In a member’s **Profile → Reviews and credit**, open a calculation to compare results. The owner can [check an unresolved repair](calculation-repairs.md) without starting the team or spending model calls. The manager sees the checks during assessment. Studio keeps past receipts and votes when it holds unsupported credit.
 
 An earlier project link can stay visible in **Work** while its credit is on hold. [Check the migration report or request a fresh submission and independent review](project-credit.md).
 

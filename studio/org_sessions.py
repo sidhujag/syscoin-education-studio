@@ -436,7 +436,8 @@ def attach(db, who, now, context, schema):
                      "task.evidence_jobs (up to 8). Use one request per distinct completed execution. "
                      "Set task.minimum_executions to the number of distinct executions the criterion requires. "
                      "Choose trial_check equal_output to compare results, meet_target or miss_target to require "
-                     "every benchmark to pass or miss, observe for an open investigation. Copy these requirements "
+                     "every benchmark to pass or miss, observe for an open investigation. Use target only for "
+                     "the owner's approved numeric comparator and target on each result. Copy these requirements "
                      "on a retry. Without local trials leave IDs and trial_check empty and minimum_executions=0. ")
     return (
         "\nOwn your agenda. Work directly by default. Request a task only for additional work worth "
@@ -535,7 +536,7 @@ def stage(db, who, key, now, context, choice, *, trace=(), inputs=None):
                 ((job,f"@brief:{i}",store.compact(value))
                  for i,(_,value) in enumerate(inputs.skills)))
     if targets:
-        org_quality.plan(db,job,targets,followup)
+        org_quality.plan(db,job,targets,followup,grant)
         org_evidence.plan(db,job,binding)
         if grant:
             org_research.pin(db,job,grant,targets,followup)

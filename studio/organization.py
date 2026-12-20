@@ -185,6 +185,9 @@ def act(swarm, data, *, now=None, validate_previews=None):
     if not isinstance(request,str) or not re.fullmatch(r"[a-zA-Z0-9_.:-]{1,128}",request):
         raise ValueError("Use a stable request ID.")
     digest = hashlib.sha256(json.dumps(data,sort_keys=True,allow_nan=False).encode()).hexdigest()
+    if data.get("action") == "calculation_check":
+        from . import org_repairs
+        checked = org_repairs.prepare_owner(swarm.db_path, data)
     with database(swarm.db_path,write=True) as db:
         existing = db.execute("SELECT * FROM org_receipts WHERE request_id=?",(request,)).fetchone()
         if existing:
@@ -214,7 +217,9 @@ def act(swarm, data, *, now=None, validate_previews=None):
             data = dict(data,concurrency=count,_deployment=getattr(swarm,"org_deployment",""),_ceiling=ceiling)
         if hosted_model and cloud_engineering and data.get("action")=="code_issue" and not org_runtime.api_authorized(db,swarm):
             raise Conflict("Start the hosted organization before assigning work.")
-        if data.get("action")=="resume_turn":
+        if data.get("action") == "calculation_check":
+            result = org_repairs.owner(db, now, data, checked)
+        elif data.get("action")=="resume_turn":
             from . import org_dispatch
             if not org_runtime.api_authorized(db,swarm):
                 raise Conflict("Start the organization before resuming this member.")

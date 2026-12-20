@@ -224,7 +224,7 @@ def preview_signature(previews):
 
 
 def complete(route, prompt, *, effort, key="", port=0, limit=1024, instructions="", schema=None, grammar=None,
-             accounts=False, on_throttle=None, previews=()):
+             accounts=False, on_throttle=None, previews=(), defer_next=False):
     if previews:
         if not route.startswith("openai:"):
             raise model.StepError("Choose a provider that supports previews.", unspent=True)
@@ -251,8 +251,8 @@ def complete(route, prompt, *, effort, key="", port=0, limit=1024, instructions=
         if not key or key.encode() in raw or len(raw) > model.MAX_REQUEST_BYTES + 65536 * len(previews):
             raise model.StepError("Check the approved model settings.", unspent=True)
         validation = schema
-        if schema and "reflection" in schema.get("properties", {}):
-            # The caller strips an optional private annotation then validates
+        if schema and (defer_next or "reflection" in schema.get("properties", {})):
+            # The caller handles optional personal annotations then validates
             # every remaining field against the original strict action schema.
             validation = dict(type="object", properties={}, required=[])
         result, counts = Provider(lambda: key)._send(payload, raw, validation, limit, 90, lambda: True,

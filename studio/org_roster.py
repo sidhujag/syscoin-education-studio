@@ -5,7 +5,7 @@ The caller installs SCHEMA and owns the SQLite transaction for every change.
 import re
 from uuid import uuid4
 
-from .client_roster import _APOSTROPHES, _label, _name_key
+from .client_roster import _label, _name_key
 
 MAX_REPORTS = 16
 MAX_DEPTH = 16                      # Coordinator at zero. Reserve the last level for staff.

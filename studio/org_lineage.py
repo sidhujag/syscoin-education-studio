@@ -34,13 +34,7 @@ def _state(db, now, project):
     row = org_coordination.brief(db,project)
     if not row or row["phase"] == "archived":
         return False, None
-    if not row["source_id"]:
-        return True, row["revision"]
-    try:
-        org_coordination._source(db,now,row["source_id"],row["source_version"])
-    except store.Conflict:
-        return False, row["revision"]
-    return True, row["revision"]
+    return row["source_id"] is None, row["revision"]
 
 
 def review_id(db, project, *, accepted=False):
@@ -476,7 +470,7 @@ class Inputs:
         for brief in briefs:
             row = org_coordination.brief(db,brief["project_id"])
             if row and row["phase"]!="archived" and not brief["issue"]:
-                if row["source_id"] or row["project_id"] in explicit:
+                if row["source_id"] is not None or row["project_id"] in explicit:
                     self.used.add(row["project_id"])
                 self.filter(db,now,"update",[review_id(db,row["project_id"],accepted=row["phase"]=="accepted")])
         # A project and its expert replies are delivered together. Ordinary

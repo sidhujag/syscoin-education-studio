@@ -4,19 +4,39 @@ Use **Work → Research assignments → Assign public research**. Pick the membe
 
 The list is the scoring contract. Studio compares structured subject names. It cannot infer from arbitrary prose that the assigner forgot a client. Check the brief against the list before saving. Each member can have one open assignment with one to eight distinct subjects of up to 60 characters. Use a separate assignment for a larger set. Choose **Amend scope** to change the list before launch. Removing a subject requires a reason and a corresponding change to the brief or criterion. Each decision creates a new version. An older browser tab or worker must refresh after a change.
 
+## Choose the evidence before launch
+
+For a literature review, leave **Compute evidence** on **Follow the brief**. Attribute published measurements to their source. “Summarize the two executions described by the authors” requires a citation. “Repeat those two executions in the Studio compute pool” requires two local receipts.
+
+For local work, choose the check and **Minimum distinct runs** (one to eight) when assigning, confirming or amending research. Studio shows the saved requirement on the assignment and in the review. It checks every linked result, even if the researcher links more than the minimum.
+
+| Compute evidence | When the measurement passes |
+| --- | --- |
+| Observe results | The minimum number of distinct completed runs is present. Different results and a supported negative finding are welcome. |
+| Match outputs | At least two distinct runs have identical recorded outputs, and all other linked outputs match. |
+| Numeric target | Each run’s measured value satisfies the chosen **Comparator** and **Target**. A benchmark uses its measured metric. An ordinary run must return one number. |
+| Meet benchmark | Each benchmark reaches its own declared target. |
+| Miss benchmark | Each benchmark misses its own declared target. |
+
+For example, to require both recorded speeds to be at least 1.5×, choose **Numeric target**, set the minimum to 2 and select ≥ 1.5. To investigate whether a speedup is repeatable even when results differ, choose **Observe results** and specify a test that accepts either answer.
+
+**Follow the brief** also supports existing assignments with clearly stated compute requirements. Studio recognizes explicit counts and common comparison terms in the brief and criterion. An unclear local replication request can require an owner choice. Check the saved requirement because Studio cannot interpret every paraphrase. To change an approved comparison or lower its minimum, amend the success criterion, explain why and update any conflicting instructions. To return to a literature review, choose **Follow the brief** when making that amendment.
+
 ## Independent proposals
 
 A member can propose a scored research task without waiting for the owner to create one. Studio saves the public proposal and requests review from the current manager. No managed session starts and no session funds are reserved. Ordinary worker turns still use the ordinary allowance.
 
 The manager sees the proposed brief and criterion and independently enumerates every required subject. They can add omitted subjects, defer the decision or decline. Confirmation cannot drop a proposed subject. The owner can also review, explicitly amend or close the proposal in Work. A proposal from someone without a separate manager needs owner review. Simulated readers cannot take these assignments. The manager who confirms the scope may inspect the result, but an author cannot award themselves a verified milestone.
 
-For proposals with [compute evidence](compute.md#independent-review), Work shows the minimum execution count and the proposed measurement. Confirmation preserves both. The owner can add a requirement in the brief. To replace a check, amend the success criterion and make sure the brief agrees with it. To require replication, use wording such as “Require two distinct executions with equal outputs.” Check the saved assignment before launch. Studio recognizes specific measurement terms and cannot interpret every paraphrase.
+For proposals with [compute evidence](compute.md#independent-review), Work shows the proposed minimum and measurement. Confirmation keeps these requirements. The owner can raise the minimum or add a comparison to a proposal that only requested observations.
 
 A confirmed assignment uses the existing managed-session grant and budget. Work explains when the team is stopped, the allowance is unavailable, a previous task is active or evidence has changed. The researcher chooses whether to launch and designs a test per subject. They may add tests within the eight-test limit. Each test asks a yes/no question and accepts a specified result or either definite answer. A documented negative is useful when the criterion allows it.
 
 ## Evidence and replay
 
 Studio pins the member, team, assignment version, public brief, criterion, required subjects and actual test plan before dispatch. One launch consumes the assignment. A manager-authorized retry uses that same version and test plan with new instructions and a new reservation. A changed question after launch requires fresh work under a new assignment. Routine work without scoring criteria remains unscored.
+
+Before reserving funds, Studio rejects missing, duplicate or withdrawn executions, incompatible checks and weaker minimums. A cache entry can refer to its original run but cannot supply another sample. A researcher can report a genuine negative result under the approved check. A failed equality or target comparison cannot earn credit, even with a favorable review. Studio retains any submitted expense. Withdrawing an underlying run retires dependent credit and any unsupported advancement.
 
 Switching to a scored review, check or browser task cannot reuse an active or earlier assignment. Studio compares the member’s saved brief and criterion even when the title changes. A matching title and one of those fields also identifies the assignment when a required subject overlaps. These comparisons ignore case, spacing and sentence punctuation. They cannot infer an arbitrary paraphrase. Unrelated reviews may proceed while a research assignment is open.
 
@@ -37,6 +57,16 @@ The owner sends `POST /api/studio?op=research-scope` using the normal authentica
 | `amend` | `scope_id`, `scope_revision`, `reason`, `subjects`, `brief`, `criterion` |
 | `decline` | `scope_id`, `scope_revision`, `reason` |
 
+On `assign`, `confirm` or `amend`, the owner can add `trial_rule`. For example, the following object sets a numeric minimum on every run.
+
+```json
+{"trial_rule":{"minimum_executions":2,"trial_check":"target","comparator":"gte","target":1.5}}
+```
+
+`trial_check` accepts `observe`, `equal_output`, `meet_target`, `miss_target` or `target`. Only `target` takes `comparator` (`lt`, `lte`, `eq`, `gte`, `gt`) and a finite JSON number in `target` with absolute value at most 9,007,199,254,740,991. The other checks take only the check and minimum. An omitted field preserves an existing explicit choice. Send `trial_rule: null` on a changed-criterion amendment to derive the requirement from the new terms. A `400` response with `code=trial_rule` explains the measurement to correct. A stale version requires a refresh.
+
+The worker links `task.evidence_jobs` and may copy the approved `task.minimum_executions` and `task.trial_check`. Empty selections inherit the approval. The comparator and target come from the versioned assignment. A retry keeps the same request IDs and requirement.
+
 A successful decision returns `scope_id`, the new `scope_revision` and the `decision`. Worker turns offer `research_review` to the reviewer, `research_pending` to the waiting author and `research_assignment` to an eligible researcher. An assigned task must use `kind=research` and copy the assignment IDs, brief and criterion into `task.scope_id`, `task.scope_revision`, `task.brief` and `task.verify`. Use zero IDs for an unrelated action or a retry carrying `task.followup`. The provider never gets permission to edit the assignment.
 
 ## Upgrade and verification
@@ -45,10 +75,12 @@ The next team Start or managed-session configuration installs the tables idempot
 
 Opening an older workspace also indexes its credited findings and normalized page aliases once, preserving the original audit hashes. A prior scored review that reused a research assignment already recorded at the time of launch is held for reassessment. Its grade remains in the ledger, and the Work card shows it as unscored. Run the required subjects under an approved research version to earn new evidence.
 
+Before the first write, read-only views also recheck older compute claims against the original brief, criterion and linked executions. The upgrade records unsupported results without changing the old vote, trial plan or expense. Matching evidence can still support a prior award or a pending review. A queued task with a weaker selection cannot start. An ambiguous open assignment needs an owner amendment.
+
 Use the project's Python environment for these offline checks from the repository root. The migration test reopens a disposable workspace with a prior milestone, runs the installer twice, verifies reassessment and earns a fresh credit. The worker and browser tests use synthetic provider receipts.
 
 ```sh
-python3 -B -m unittest tests.test_org_research_scope tests.test_org_research_routes tests.test_org_quality tests.test_org_evidence tests.test_cloud_session_outcomes
+python3 -B -m unittest tests.test_org_trial_approval tests.test_org_trial_rules tests.test_org_research_scope tests.test_org_research_routes tests.test_org_quality tests.test_org_evidence tests.test_cloud_session_outcomes
 python3 -B -m unittest tests.test_cloud_portal_requests.PortalRequests.test_owner_research_scope_is_versioned_before_any_session_is_enabled
 node --test --test-name-pattern='Research assignment|Research proposal' tests/cloud_portal.cjs
 ```

@@ -128,16 +128,24 @@ def step(study):
     calls=spec["calls"]-sum(a["kind"]=="model" for a in p["attempts"])
     budget=spec["batches"]-sum(a["calls"] for a in p["attempts"] if a["kind"]!="model")
     if not calls:
-        return study.finish("completed","Decision allowance reached." if remaining else "")
+        return study.exhausted("Decision allowance reached." if remaining else "")
     run=p.get("choosing")
-    index=remaining[0] if remaining else None
-    with agent.store() as db:
+    # The estimate may install missing tool tables on an older personal store.
+    learning=bool(remaining and budget and spec["examples"] and p["authored"] is None)
+    with agent.store(write=learning) as db:
         receipt=ai.receipt(db,agent.actor,run["key"]) if run else None
-    if receipt and receipt["state"]=="unknown":
-        return "unknown"
+        if receipt and receipt["state"]=="unknown":
+            return "unknown"
+        if learning:
+            study.skip_unaffordable_revision(db,budget)
+    if p.get("revision_hold"):
+        # Give untouched cases a turn before spending a decision on a retry.
+        rejected=p.get("rejected",{})
+        remaining.sort(key=lambda i:len(rejected.get(str(i),[])))
+    index=remaining[0] if remaining else None
     menu=_menu(study,remaining,budget)
     if not menu or run and (menu[2]!=run["stamp"] or run["epoch"]!=study.epoch):
-        return _hold(study,run,"Review the changed decision.") if run else study.finish("completed")
+        return _hold(study,run,"Review the changed decision.") if run else study.exhausted()
     actions,prompt,stamp,changes=menu
     if not run and p.get("waiting_for")==changes:
         with agent.store(write=True) as db:

@@ -3,7 +3,7 @@ import json
 import re
 import sqlite3
 
-from . import agent_relay, agent_tools, agent_wasm
+from . import agent_relay, agent_synthesis, agent_tools, agent_wasm, client_terms
 from .agent_store import encode, identifier, text
 
 
@@ -142,6 +142,69 @@ def _terms(source):
     return set(re.findall(r"\w+", source.casefold()))
 
 
+_REQUEST = re.compile(r"\b(?:what|which|return|extract|read|find|give|report|show|tell|identify|need|get)\b")
+_CONTEXT = re.compile(r"[?!;]|\b(?:from|for|in|on|using|given|when|where|did|does)\b")
+_OUTPUT_TYPE = re.compile(r"\bas (?:an? )?(integer|boolean|string|strings|list of strings|text)\b")
+_COMPOUND = re.compile(r"\b(?:and|or|with)\b|[|,+]")
+_LABEL = r"""(?<![\w.-])([\w.-]{1,64})["'\s]*[=:({\[<]["'\s]*"""
+_FILLER = {"failed", "failing", "fail", "field", "value", "only", "output", "result"}
+_ALIASES = {"id": "identifier", "arch": "architecture", "cpu": "processor", "pkg": "package",
+            "crate": "package"}
+
+
+def _subject(text):
+    """Separate a requested or declared output from the input it comes from."""
+    phrase = _REQUEST.split(text.casefold(), maxsplit=1)[-1]
+    return _CONTEXT.split(phrase, maxsplit=1)[0]
+
+
+def _concepts(text):
+    return {_ALIASES.get(t, t) for t in client_terms._terms(text) if t not in _FILLER}
+
+
+def _label(db, card):
+    """A local example can establish which of several fields this parser actually extracts."""
+    if (db is None or "operation" in card
+            or card["contract"] != dict(input="string", output="string")):
+        return set()
+    _, manifest = agent_tools._version(db, card["id"], card["version"])
+    cases = manifest["tests"]
+    bounds = agent_synthesis._slice([case["input"] for case in cases], [case["output"] for case in cases])
+    if bounds and (match := re.search(_LABEL + "$", bounds[0])):
+        return _concepts(match[1])
+    return set()
+
+
+def _field_score(card, goal, wanted, label, explicit, evidence):
+    """Never establish *what to return* from words in the argument."""
+    name, purpose = card["name"].casefold(), card["purpose"].casefold()
+    subject = _subject(purpose)
+    declared = _concepts(subject)
+    fields = _concepts(name) | declared | label
+    # If the requested key is present in this record, a parser demonstrated
+    # on a different key is unsafe to select, even with a promising name.
+    if label and not explicit <= label:
+        return None
+    # Returning several fields together is a different operation from
+    # extracting one of them, even when both accept the same input.
+    if _COMPOUND.search(subject) and not declared <= wanted:
+        return None
+    # A target may also be an address, date or version. Require a hardware
+    # description before treating a target as a machine architecture.
+    if "target" in fields and fields & {"hardware", "processor"} and (not label or "target" in label):
+        fields.update(("architecture", "processor"))
+        declared.add("architecture")
+    # Context in a title cannot overrule an example and a matching declaration.
+    if label & declared and not wanted & (label | declared):
+        return None
+    if not wanted or not wanted <= fields:
+        return None
+    # A learned method's purpose can include a format tag after its objective.
+    # Use format hints only among methods for the same requested output.
+    hints = purpose.removeprefix(goal) if purpose.startswith(goal) else purpose.partition(" from ")[2]
+    return (len(label & wanted), len(declared & wanted), bool(_terms(hints) & evidence))
+
+
 def ranked(db, actor, row, value, agent=None):
     """Filter by type before ranking. A matching format in the input can separate similar tools."""
     learning = row["phase"] == "learn"
@@ -149,30 +212,70 @@ def ranked(db, actor, row, value, agent=None):
     cards = [card for card in local if card["author"] == actor]
     shared, _ = _shared(db, agent, row, value)
     cards.extend(shared)
-    return rank(cards, row, value)
+    return rank(cards, row, value, db=db)
 
 
-def rank(cards, row, value=None):
+def _compatible(cards, row, value, kind):
+    for card in cards:
+        if row["tool"] not in ("", "auto", card["name"], card["id"]):
+            continue
+        if kind and card["contract"]["output"] != kind:
+            continue
+        if row["phase"] == "learn" and card["contract"] != dict(input="string", output="string"):
+            continue
+        try:
+            agent_wasm.encode(value if value is not None else "", card["contract"]["input"])
+        except ValueError:
+            continue
+        yield card
+
+
+def rank(cards, row, value=None, *, db=None):
     """Use the same compatibility, relevance and tie rules when volunteering and running."""
     learning = row["phase"] == "learn"
     goal = row["objective"].strip().casefold()
     objective = _terms(goal)
     source = row["brief"] if value is None else value
     evidence = _terms(source) - objective if isinstance(source, str) else set()
+    cast = _OUTPUT_TYPE.search(goal)
+    requested = bool("?" in goal or _REQUEST.search(goal) or cast)
+    automatic = not learning and (row["tool"] == "auto" or (not row["tool"] and requested))
+    kind = ""
+    if automatic and cast:
+        kind = {"text": "string", "list of strings": "strings"}.get(cast[1], cast[1])
+    cards = list(_compatible(cards, row, value, kind))
+    if automatic:
+        if requested and re.search(r"\b(?:not|never|except|instead|without)\b|n['’]t\b", goal):
+            return []
+        wanted = _concepts(_subject(_OUTPUT_TYPE.sub("", goal)))
+        explicit = set()
+        if wanted and isinstance(source, str):
+            for key in set(re.findall(_LABEL, source)):
+                explicit.update(_concepts(key) & wanted)
+        # A literal title is also a catalogue search. Preserve other related
+        # suggestions in the structured menu, after the exact title.
+        catalogue = not requested and any(c["name"].strip().casefold() == goal for c in cards)
     matches = []
     for card in cards:
-        if row["tool"] not in ("", "auto", card["name"], card["id"]):
-            continue
-        if learning and card["contract"] != dict(input="string", output="string"):
-            continue
-        try:
-            agent_wasm.encode(value if value is not None else "", card["contract"]["input"])
-        except ValueError:
-            continue
-        terms = _terms(card["name"] + " " + card["purpose"])
-        score = (card["name"].strip().casefold() == goal, len(terms & objective), len(terms & evidence))
-        if row["tool"] == "auto" and not any(score):
-            continue
+        name = card["name"].strip().casefold()
+        if automatic:
+            title = not requested and not _COMPOUND.search(goal) and re.search(
+                r"(?<!\w)" + re.escape(name) + r"(?!\w)", goal)
+            if catalogue or title:
+                overlap = len(_concepts(name) & wanted)
+                if not overlap and name != goal:
+                    continue
+                score = (name == goal, overlap, 0, 0)
+            else:
+                field = _field_score(card, goal, wanted, _label(db, card), explicit, evidence)
+                if field is None and name != goal:
+                    continue
+                score = (name == goal, *(field or (0, 0, 0)))
+        else:
+            terms = _terms(card["name"] + " " + card["purpose"])
+            score = (name == goal, len(terms & objective), len(terms & evidence))
+            if row["tool"] == "auto" and not any(score):
+                continue
         # Prefer an equally relevant local implementation, including the
         # personal copy of a version this agent has contributed to Studio.
         matches.append(((*score, "operation" not in card), card))

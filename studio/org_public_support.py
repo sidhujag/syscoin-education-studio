@@ -2,7 +2,7 @@
 import re
 import unicodedata
 
-from .client_feed import _PERSONAL, _PHONE, _STOP, _sensitive
+from .client_feed import _PHONE, _STOP, _sensitive
 from . import org_cases as cases, org_store as store, org_support_references as references
 
 

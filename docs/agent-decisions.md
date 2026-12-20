@@ -18,6 +18,8 @@ In Python use `a.run(goal=g, decide=True, route=route)`. The fleet equivalent is
 * One decision takes one step, including local example checks. The default stops there. Use `--steps 3` or `steps=3` to allow a tested tool and a summary on that same goal. The returned summary includes the first decision under `decision` when both run together. A summary can be a second inference with its own allowance check.
 * While using `--decide`, a route or effort override on the initial decision does not carry into the summary. Repeating the flag on a later step honors the current preference. A regular run can explicitly override the summary route.
 * The flag grants no contact permission. A connected Python worker can offer [questions selected for this goal](agent-discovery.md#ask-only-approved-contacts). The separate `studio.agent_decisions.decide` call can also supply exact questions. Neither entry point delivers them.
+* If a finished answer is valid but its optional suggestion for the next model or effort is missing or invalid, the worker keeps the answer and records `preference_held: true`. The preference stays unchanged. The same receipt is returned on replay. Tool choices and all other actions must still satisfy their full contracts.
+* Set `local_only=True` when creating a goal to use only the built-in models throughout. With a paid preference, an ordinary single-step local override can still lead to a paid summary or retry. Check `next_inference` before continuing.
 
 ## Try a real local model
 

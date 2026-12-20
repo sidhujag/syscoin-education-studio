@@ -105,10 +105,15 @@ class Decisions(TestCase):
         self.reply("answer", "stdio", next="llama:other/low")
         goal = self.a.goal(OBJECTIVE, text=LOG)
         for _ in range(2):
-            self.assertEqual(self.decide(goal)["state"], "failed")
+            result = self.decide(goal)
+            self.assertEqual((result["state"], result["text"]), ("completed", "stdio"))
+            self.assertTrue(result["preference_held"])
+            self.assertNotIn("next", result)
+            self.a = Agent(self.a.path)
         self.llama.request.assert_called_once()
         self.assertEqual(self.a.inspect()["costs"][OBJECTIVE]["attempts"], 1)
-        self.assertEqual(self.a.run(goal=goal)["receipt"]["route"], "local:extractive")
+        fresh = self.a.goal(OBJECTIVE, text=LOG)
+        self.assertEqual(self.a.run(goal=fresh)["receipt"]["route"], "local:extractive")
 
     @ENGINE
     def test_build_check_consume_and_reuse_after_restart(self):

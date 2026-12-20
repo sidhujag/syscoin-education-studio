@@ -1,9 +1,8 @@
-"""Proof of a local calculation repair, tied to two immutable work revisions."""
+"""Separate a local execution from a repair supported by checked examples."""
 
-from dataclasses import dataclass
 import json
 
-from . import org_review_links, org_store as store
+from . import org_repair_cases as checks, org_review_links, org_store as store
 
 
 # Freeze the first failure with saved input. A parse error has no executable
@@ -17,15 +16,37 @@ _SCHEMA = """CREATE TABLE IF NOT EXISTS org_calculation_replays(
     work INTEGER PRIMARY KEY REFERENCES org_work(id),
     failed INTEGER NOT NULL REFERENCES org_work(id),
     passed INTEGER NOT NULL CHECK(passed IN (0,1)))"""
+_CHECKS = """CREATE TABLE IF NOT EXISTS org_calculation_checks(
+    id INTEGER PRIMARY KEY, work INTEGER NOT NULL REFERENCES org_work(id),
+    failed INTEGER NOT NULL REFERENCES org_work(id), at INTEGER NOT NULL,
+    method TEXT NOT NULL CHECK(method IN ('arithmetic','owner','none')),
+    status TEXT NOT NULL CHECK(status IN ('checked','mismatch','unconfirmed')),
+    cases TEXT NOT NULL CHECK(json_valid(cases)),
+    CHECK(status!='checked' OR (method!='none' AND json_array_length(cases) BETWEEN 3 AND 5)))"""
 UNPREPARED = object()
 
 
-def _visible(db, work_ids):
+def installed(db):
+    return bool(db.execute("SELECT 1 FROM sqlite_master WHERE name='org_calculation_checks'").fetchone())
+
+
+def _install(db):
+    db.execute(_CHECKS)
+    db.execute("CREATE INDEX IF NOT EXISTS org_calculation_work ON org_calculation_checks(work,id)")
+
+
+def _visible(db, work_ids, *, check_briefs=True):
     """Use the creation events of the exact revisions, never a nearby task."""
-    if not org_review_links.installed(db):
-        return "1"
-    return f"""NOT EXISTS(SELECT 1 FROM org_events e WHERE e.kind='work'
-        AND e.work_id IN ({work_ids}) AND {org_review_links.unavailable(db,installed_here=True)})"""
+    clauses = []
+    if org_review_links.installed(db):
+        clauses.append(f"""NOT EXISTS(SELECT 1 FROM org_events e WHERE e.kind='work'
+            AND e.work_id IN ({work_ids}) AND {org_review_links.unavailable(db,installed_here=True)})""")
+    if check_briefs and db.execute("SELECT 1 FROM sqlite_master WHERE name='org_brief_links'").fetchone():
+        clauses.append(f"""NOT EXISTS(SELECT 1 FROM org_brief_links l
+            JOIN org_briefs_workflow b ON b.project_id=l.project_id
+            WHERE l.family='work' AND l.ref IN ({work_ids})
+            AND (b.phase='archived' OR b.source_id IS NOT NULL))""")
+    return " AND ".join(clauses) or "1"
 
 
 def _failure(db, work, actor):
@@ -33,30 +54,56 @@ def _failure(db, work, actor):
         {_PAIR}""",(work,actor)).fetchone()
 
 
-def _verified(db):
-    # This predicate also works on read-only snapshots predating replay receipts.
-    # A successful run with the original input is itself the required replay.
-    tables = {r[0] for r in db.execute("""SELECT name FROM sqlite_master
-                  WHERE name IN ('org_calculation_replays','org_simulated_work')""")}
-    if "org_simulated_work" not in tables:
+def _eligible(db):
+    if not db.execute("SELECT 1 FROM sqlite_master WHERE name='org_simulated_work'").fetchone():
         return "0"
-    replay = "0"
-    if "org_calculation_replays" in tables:
-        replay = """EXISTS(SELECT 1 FROM org_calculation_replays r
-                         WHERE r.work=w.id AND r.failed=f.id AND r.passed=1)"""
     return f"""w.ok=1 AND w.kind=f.kind AND w.kind IN ('program','chart')
-            AND w.source_code!='' AND f.source_code!='' AND w.source_code!=f.source_code
-            AND json_valid(f.input_data) AND json_valid(w.input_data) AND json_valid(w.output)
+            AND w.member_id=f.member_id AND w.source_code!='' AND f.source_code!=''
+            AND w.source_code!=f.source_code AND json_valid(f.input_data)
+            AND json_valid(w.input_data) AND json_valid(w.output)
             AND NOT EXISTS(SELECT 1 FROM org_simulated_work WHERE id IN (w.id,f.id))
-            AND {_visible(db,'f.id,w.id')}
-            AND (w.input_data=f.input_data OR {replay})"""
+            AND {_visible(db,'f.id,w.id')}"""
+
+
+def _executed(db, *, recheck=False):
+    replay = "0"
+    if db.execute("SELECT 1 FROM sqlite_master WHERE name='org_calculation_replays'").fetchone():
+        # Keep the first execution intact. A checked owner receipt includes
+        # a fresh execution of the original failure, even after a timeout.
+        passed = "(r.passed=1 OR c.method='owner')" if recheck else "r.passed=1"
+        replay = f"""EXISTS(SELECT 1 FROM org_calculation_replays r
+                         WHERE r.work=w.id AND r.failed=f.id AND {passed})"""
+    return f"({_eligible(db)} AND (w.input_data=f.input_data OR {replay}))"
+
+
+def _verified(db):
+    # Old snapshots may have no check receipts. An execution alone never suffices.
+    if not installed(db):
+        return "0"
+    return f"""EXISTS(SELECT 1 FROM org_calculation_checks c
+        WHERE c.id=(SELECT max(id) FROM org_calculation_checks WHERE work=w.id)
+          AND c.failed=f.id AND c.status='checked' AND {_executed(db,recheck=True)}
+          AND json_extract(c.cases,'$[0].origin')='failure'
+          AND NOT EXISTS(SELECT 1 FROM json_each(c.cases) j
+                         WHERE json_type(j.value,'$.passed') IS NOT 'true'
+                            OR json_type(j.value,'$.actual') IS NULL
+                            OR json_type(j.value,'$.expected') IS NULL))"""
+
+
+def supported_work(db):
+    """Other awards on w must not turn the same unchecked repair into credit."""
+    return f"""(w.kind NOT IN ('program','chart') OR NOT EXISTS(
+        SELECT 1 FROM org_work f WHERE f.id=({_FIRST}) AND NOT ({_verified(db)})))"""
 
 
 def current(db):
     """A label or manager vote alone never establishes a repair."""
     # Other practice entries copy the title of the work they cite too.
-    return f"""(CASE WHEN org_milestones.kind IN ('experiment','input_correction','unconfirmed','handoff')
-        THEN {_visible(db,'org_milestones.work_id')}
+    return f"""(CASE WHEN org_milestones.kind='handoff' THEN
+        {_visible(db,'org_milestones.work_id')} AND NOT EXISTS(
+            SELECT 1 FROM org_work w WHERE w.id=org_milestones.work_id AND NOT {supported_work(db)})
+        WHEN org_milestones.kind IN ('experiment','input_correction','unconfirmed')
+        THEN {_visible(db,'org_milestones.work_id',check_briefs=False)}
         WHEN org_milestones.kind='repair' THEN EXISTS(
         SELECT 1 FROM org_work w JOIN org_work f ON f.id=({_FIRST})
         WHERE w.id=org_milestones.work_id AND w.member_id=org_milestones.member_id
@@ -81,40 +128,52 @@ def _prior(db, actor, root):
         ORDER BY supported DESC LIMIT 1""",(actor,str(root),f"{root}/repair/%")).fetchone()
 
 
-@dataclass(frozen=True, repr=False)
-class _Replay:
-    failed: int
-    kind: str
-    source: str
-    fixture: str
-    passed: bool
+def _save(db, work, now, replay):
+    if replay.fixture != replay.supplied:
+        db.execute(_SCHEMA)
+        db.execute("INSERT OR IGNORE INTO org_calculation_replays VALUES(?,?,?)",
+                   (work,replay.failed,replay.executed))
+    db.execute("""INSERT INTO org_calculation_checks(work,failed,at,method,status,cases)
+        VALUES(?,?,?,?,?,?)""",(work,replay.failed,now,replay.method,replay.status,replay.cases))
 
 
-def _replay(failed, candidate):
-    if (not failed or not failed["input_data"] or failed["kind"]!=candidate["kind"]
-            or failed["input_data"]==candidate["input_data"]):
-        return
-    from . import org_work
-    kind, code, fixture = candidate["kind"], candidate["source_code"], failed["input_data"]
-    try:
-        # Exactly the same local runner, output checks and chart validation as
-        # the candidate's own run. Never refresh a reading to reconstruct data.
-        passed = org_work.calculation(kind,code,json.loads(fixture))["ok"]
-    except (ValueError, TypeError, RecursionError, OverflowError):
-        passed = False
-    return _Replay(failed["id"],kind,code,fixture,passed)
+def upgrade(db, now):
+    """Qualify only exact, previously executed arithmetic guards. No subprocess or model."""
+    _install(db)
+    rows = db.execute(f"""SELECT DISTINCT w.id FROM org_milestones m
+        JOIN org_work w ON w.id=m.work_id JOIN org_work f ON f.id=({_FIRST})
+        WHERE m.kind='repair' AND w.member_id=m.member_id
+        AND NOT EXISTS(SELECT 1 FROM org_calculation_checks c WHERE c.work=w.id)
+        AND {_executed(db)}""").fetchall()
+    for (ident,) in rows:
+        work = db.execute("SELECT * FROM org_work WHERE id=?", (ident,)).fetchone()
+        failed = _failure(db, ident, work["member_id"])
+        check = checks.evaluate(failed, work, historical=True)
+        if check:
+            _save(db, ident, now, check)
 
 
 def prepare(path, actor, spec):
-    """Run a second local check only for a revised calculation with new data."""
+    """Run local controls before taking the workspace writer lock."""
     if spec and spec["ok"] and spec["revision_of"]:
         with store.database(path) as db:
             failed = _failure(db,spec["revision_of"],actor)
             if not failed or not failed["available"]:
                 return
-            if (prior:=_prior(db,actor,failed["root"])) and prior["supported"]:
-                return
-        spec["_replay"] = _replay(failed,spec)
+        spec["_replay"] = checks.evaluate(failed,spec)
+
+
+def _credit(db, actor, work, failed):
+    from .org_growth import _record
+    ident, root = work["id"], work["root"]
+    prior = _prior(db,actor,root)
+    if prior and prior["supported"]:
+        return
+    # Reassessment of an unsupported award needs a new proof, never a second
+    # raise. A rechecked legacy award on this exact work already has a receipt.
+    reference = f"{root}/repair/{ident}" if prior else root
+    return _record(db,work["created_at"],actor,"repair",reference,"Repaired a calculation",
+                   f"{work['title']} · v{work['version']} matched the checks for Work #{failed['id']}.",ident)
 
 
 def capture(db, actor, now, work, replay):
@@ -127,29 +186,84 @@ def capture(db, actor, now, work, replay):
                        label+" ran locally. The result still needs interpretation.",ident)
     if not failed["available"]:
         return
-    prior = _prior(db,actor,root)
-    if prior and prior["supported"]:
+    if not installed(db):
+        _install(db)
+    if db.execute("SELECT 1 FROM org_calculation_checks WHERE work=?",(ident,)).fetchone():
         return
-    # Internal callers that prepared work directly may have no worker preflight.
-    # The ordinary worker always supplies its decision, including an empty check.
+    # Internal callers may have prepared work directly. The ordinary worker
+    # always passes its preflight, including an explicit missing check.
     if replay is UNPREPARED:
-        if (db.execute("SELECT 1 FROM sqlite_master WHERE name='org_calculation_replays'").fetchone()
-                and db.execute("SELECT 1 FROM org_calculation_replays WHERE work=?",(ident,)).fetchone()):
+        replay = checks.evaluate(failed,work)
+    if isinstance(replay, checks.Replay) and replay.matches(failed,work):
+        _save(db, ident, now, replay)
+    if proof(db,ident,actor):
+        return _credit(db, actor, work, failed)
+    corrected = (not failed["input_data"] or
+                 (failed["input_data"]!=work["input_data"] and failed["source_code"]==work["source_code"]))
+    return _record(db,now,actor,"input_correction" if corrected else "unconfirmed",
+                   root,"Ran with revised input" if corrected else "Revised a calculation",
+                   label+f" ran locally. A repair of Work #{failed['id']} is unconfirmed.",ident)
+
+
+def _latest(db, work):
+    if installed(db):
+        return db.execute("SELECT * FROM org_calculation_checks WHERE work=? ORDER BY id DESC LIMIT 1",
+                          (work,)).fetchone()
+
+
+def cards(db, actor, *, work=None, limit=6):
+    """A bounded review of eligible artifacts only. Never copy source, body or reader data."""
+    ready = installed(db)
+    rows = db.execute(f"""SELECT w.id AS work,w.version AS repaired_version,
+        f.id AS failed_work,f.version AS failed_version,{_verified(db)} AS checked
+        FROM org_work w JOIN org_work f ON f.id=({_FIRST})
+        WHERE w.member_id=? AND (? IS NULL OR w.id=?) AND {_eligible(db)}
+        ORDER BY w.id DESC LIMIT ?""",(actor,work,work,limit))
+    result = []
+    for ident, version, failed, prior, checked in rows:
+        row = _latest(db, ident)
+        status = "checked" if checked else "mismatch" if row and row["status"]=="mismatch" else "unconfirmed"
+        result.append(dict(work=ident,failed_work=failed,repaired_version=version,failed_version=prior,
+            status=status,revision=row["id"] if row else 0,method=row["method"] if row else "none",
+            cases=json.loads(row["cases"]) if row else [],can_check=ready and not checked))
+    return result
+
+
+def _selection(db, data):
+    if (set(data)!={"action","request_id","version","revision","work","failed_work","expected","controls"}
+            or any(type(data[k]) is not int or not low <= data[k] < 2**63
+                   for k,low in (("work",1),("failed_work",1),("revision",0),("version",1)))):
+        raise ValueError("Choose a calculation and supply the expected result and fresh examples.")
+    work = db.execute("""SELECT w.* FROM org_work w JOIN org_members m ON m.id=w.member_id
+        WHERE w.id=? AND m.active AND NOT EXISTS(
+            SELECT 1 FROM org_reading r WHERE r.member_id=w.member_id)""",(data["work"],)).fetchone()
+    if work and store.settings(db)["version"] == data["version"]:
+        actor = work["member_id"]
+        rows = cards(db, actor, work=work["id"])
+        if (rows and rows[0]["can_check"] and rows[0]["revision"] == data["revision"]
+                and rows[0]["failed_work"] == data["failed_work"]):
+            return work, _failure(db, work["id"], actor)
+    raise store.Conflict("Review the current calculation and its checks.")
+
+
+def prepare_owner(path, data):
+    with store.database(path) as db:
+        if db.execute("SELECT 1 FROM org_receipts WHERE request_id=?",(data["request_id"],)).fetchone():
             return
-        replay = _replay(failed,work)
-    if (isinstance(replay,_Replay) and replay.failed==failed["id"] and replay.kind==work["kind"]
-            and replay.source==work["source_code"] and replay.fixture==failed["input_data"]):
-        db.execute(_SCHEMA)
-        db.execute("INSERT OR IGNORE INTO org_calculation_replays VALUES(?,?,?)",
-                   (ident,replay.failed,replay.passed))
-    if not proof(db,ident,actor):
-        corrected = (not failed["input_data"] or
-                     (failed["input_data"]!=work["input_data"] and failed["source_code"]==work["source_code"]))
-        return _record(db,now,actor,"input_correction" if corrected else "unconfirmed",
-                       root,"Ran with revised input" if corrected else "Revised a calculation",
-                       label+f" ran locally. A repair of Work #{failed['id']} is unconfirmed.",ident)
-    # Keep a held legacy award and its review history intact. A new proof on
-    # the same root can restore the level only after independent reassessment.
-    reference = f"{root}/repair/{ident}" if prior else root
-    return _record(db,now,actor,"repair",reference,"Repaired a calculation",
-                   label+f" ran on the failed input from Work #{failed['id']}. Check the result.",ident)
+        work, failed = _selection(db, data)
+    examples = checks.owner_examples(data["expected"], data["controls"], failed, work)
+    return checks.evaluate(failed, work, owner=examples)
+
+
+def owner(db, now, data, replay):
+    """Commit only the exact owner's offer while both sources are current."""
+    work, failed = _selection(db, data)
+    if not replay or not replay.matches(failed, work):
+        raise store.Conflict("Review the current calculation.")
+    if not installed(db):
+        _install(db)
+    _save(db, work["id"], now, replay)
+    passed = bool(proof(db,work["id"],work["member_id"]))
+    if passed:
+        _credit(db,work["member_id"],work,failed)
+    return dict(work=work["id"],passed=passed)

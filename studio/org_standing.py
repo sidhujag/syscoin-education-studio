@@ -73,6 +73,9 @@ def view(db, member, now):
     result = dict(member=member, as_of=now, work=_work(db, now, member),
                   reputation=len(adopters), credits=sum(r["author"] == member for r in winners.values()),
                   withdrawn_uses=withdrawn, assessment=None, advances=0, reassessment=0)
+    from . import org_repairs
+    if repairs := org_repairs.cards(db, member):
+        result.update(calculation_repairs=repairs, version=store.settings(db)["version"])
     if org_reviews.installed(db):
         review = db.execute("""SELECT manager,outcome,at FROM org_assessments
             WHERE actor=? AND manager=? ORDER BY id DESC LIMIT 1""", (member, person["parent_id"])).fetchone()

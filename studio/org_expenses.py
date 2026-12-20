@@ -1,5 +1,5 @@
 """Hosted ledger bindings. Portable execution and receipt accounting are shared with agents."""
-from .client_expenses import (MAX, LEGACY, Ledger, _OPEN, _TERMINAL, _number, _price,
+from .client_expenses import (MAX, LEGACY, Ledger, _OPEN, _TERMINAL, _price,
                               install, installed, objective_id, outcome, portable,
                               record, settle, summary)
 

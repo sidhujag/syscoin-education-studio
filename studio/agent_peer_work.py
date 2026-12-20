@@ -261,6 +261,12 @@ class Study:
         with self.agent.store(write=True) as db:
             return self.save(db,state,reason)
 
+    def exhausted(self, reason=""):
+        p = self.progress
+        if p.get("revision_hold") and len(p["answers"]) < p["cases"]:
+            return self.finish("held",p["revision_hold"])
+        return self.finish("completed",reason)
+
     def _id(self,*parts):
         return _request(self.key,*parts)
 
@@ -426,17 +432,28 @@ class Study:
             calls=receipt.get("calls",1),executions=receipt.get("executions",int(bool(receipt.get("module_sha256")))),
             cost_micros=receipt.get("cost_micros"),receipt=receipt.get("receipt_id") or receipt.get("usage_ref")))
 
+    def skip_unaffordable_revision(self, db, remaining):
+        """Skip only authoring if its regression suite exceeds this approval."""
+        required = agent_tools.author_batches(db,self.agent.actor,self.spec["topic"],
+                                              dict(input="string",output="string"),self.now)
+        if required <= remaining:
+            return False
+        self.progress.update(authored=[],revision_hold=(
+            f"Testing the revision and prior examples needed {required} batches. "
+            f"The study had {remaining} left."))
+        return True
+
     def create(self, remaining):
         with self.agent.store(write=True) as db:
             self.current(db)
             # A single revision can require many historical test batches.
             # Hold the same write transaction through authoring so that the
             # parent cannot advance between the estimate and execution.
-            if agent_tools.author_batches(db,self.agent.actor,self.spec["topic"],
-                    dict(input="string",output="string"),self.now)>remaining:
-                self.progress["authored"] = []
-                return self.save(db,"ready" if self.client else "completed",
-                                 "Not enough batches to test this revision against prior examples.")
+            if self.skip_unaffordable_revision(db,remaining):
+                p = self.progress
+                calls = self.spec["calls"] > sum(a["kind"]=="model" for a in p["attempts"])
+                ready = calls if self.spec.get("choose") else bool(self.client or (calls and _ordinary(p)))
+                return self.save(db,"ready" if ready else "held",p["revision_hold"])
             receipt = methods.create(db,self.agent.actor,self.spec["examples"],
                 name=self.spec["topic"],purpose=self.spec["topic"],objective=self.goal,
                 request_id=self._id("create"),now=self.now)
@@ -583,9 +600,16 @@ class Study:
         # A correctly resolved case needs no peer access. Start with cheap
         # personal inference until misses warrant a different approach.
         ordinary = _ordinary(p)
-        if ordinary and model and (not p["failed"] or not tools
+        if ordinary and model and (not p["failed"] or not tools or p.get("revision_hold")
                 or len(self.spec["cases"][ordinary[0]]["input"].split())==1):
             return self.answer(ordinary[0])
+        if self.client and ordinary and model and self.spec["examples"] and p["authored"] is None:
+            # A board outage must not hide a locally detectable budget limit
+            # or block the next independent read. Shared actions still sync.
+            with self.agent.store(write=True) as db:
+                self.current(db)
+                if self.skip_unaffordable_revision(db,tools):
+                    return self.save(db,reason=p["revision_hold"])
         publishable = (self.client and p["authored"] and not p["posted"] and not p.get("private_only")
                        and any(a["kind"]=="own" and a["ok"] for a in attempts))
         if not remaining and not publishable:
@@ -607,7 +631,7 @@ class Study:
             return self.answer(ordinary[0])
         if self.client and tools>0:
             return self.finish("waiting","Watching for a relevant method within this approval.")
-        return self.finish("completed","No more authorized attempts.")
+        return self.exhausted("No more authorized attempts.")
 
 
 def _rotate(agent, operation, version):

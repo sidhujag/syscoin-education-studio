@@ -104,6 +104,47 @@ class Decisions(workers.Workers):
         self.assertNotIn("learn", self.prompts[0][1])
         self.assertEqual((result["model_calls"], result["passed"], result["tool_calls"]), (1, 0, 0))
 
+    def test_unaffordable_revision_leaves_choices_for_independent_cases(self):
+        self.study(public=False, examples=workers.TRAIN)
+        self.choose("learn", "try_own")
+        first = self.finish(0, "package")
+        cases = [workers.diagnostic("unknown"), workers.diagnostic("second")]
+        work.approve(self.team.reopen(0), operation="tiny", objective=self.team.goal,
+                     topic="Package identifier", cases=cases, examples=workers.BLIND,
+                     calls=2, batches=1, choose=True)
+        self.choose("answer:bad", "answer:second")
+        with patch.object(workers.agent_wasm, "run", side_effect=AssertionError("Revision cannot fit.")):
+            result = self.finish(0, "tiny", state="held")
+        for (prompt, actions), case in zip(self.prompts[2:], cases, strict=True):
+            self.assertEqual(set(actions), {"answer", "finish"})
+            self.assertEqual(prompt["input"], case["input"])
+            self.assertEqual(prompt["rejected_answers"], [])
+        self.assertEqual(result["answers"], {"1": "second"})
+        self.assertIn("batches", result["waiting"])
+        self.assertEqual((result["model_calls"], result["tool_calls"], self.models.call_count), (2, 0, 4))
+        self.assertFalse(self.packets)
+        workers.pilot._reconcile(self.team, 0, first["attempts"] + result["attempts"])
+
+    def test_revision_estimate_rechecked_after_choice_before_sandbox(self):
+        self.study(public=False, examples=workers.TRAIN, batches=1, calls=1)
+
+        def create_parent():
+            agent = self.team.reopen(0)
+            work.approve(agent, operation="other", objective=self.team.goal, topic="Package identifier",
+                         cases=[workers.diagnostic("other")], examples=workers.BLIND, calls=0, batches=1)
+            self.assertEqual(work.advance(agent, operation="other"), "ready")
+            self.assertEqual(work.advance(self.team.reopen(0), operation="other"), "completed")
+
+        self.choose("learn", during=create_parent)
+        with patch.object(workers.agent_wasm, "run", wraps=workers.agent_wasm.run) as sandbox:
+            result = self.finish(0, "package", state="held")
+        self.assertEqual((self.models.call_count, sandbox.call_count), (1, 1))
+        self.assertEqual((result["model_calls"], result["tool_calls"]), (1, 0))
+        self.assertEqual(result["attempts"][0]["choice"], "learn")
+        self.assertIn("batches", result["waiting"])
+        self.assertFalse(self.packets)
+        workers.pilot._reconcile(self.team, 0, self.report(0, "other")["attempts"] + result["attempts"])
+
     def test_explicit_paid_permission(self):
         self.study(paid=True)
         self.assertEqual(self.tick(0), "held")

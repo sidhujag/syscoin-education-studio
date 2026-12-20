@@ -8,7 +8,7 @@ import ssl
 import time
 
 from . import org_store as store
-from .client_invites import GUIDE, NOTE_PREFIX, _body, _message
+from .client_invites import GUIDE, NOTE_PREFIX, _message
 
 
 ACTIONS=("email_invite","email_reissue","email_revoke","email_dismiss")

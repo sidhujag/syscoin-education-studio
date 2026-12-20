@@ -141,6 +141,8 @@ def init(path, now=None, *, founder_only=False, pending_founder=False):
         db.execute("INSERT OR IGNORE INTO org_minds(id) SELECT id FROM org_members")
         org_chat.upgrade(db)
         org_signoffs.upgrade(db,now)
+        from . import org_repairs
+        org_repairs.upgrade(db,now)
         from . import org_cost_sources, org_evidence, org_study_expenses
         org_evidence.upgrade_claims(db)
         org_cost_sources.recover(db)

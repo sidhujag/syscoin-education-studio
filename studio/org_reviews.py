@@ -14,8 +14,11 @@ BATCH=6
 
 
 def install(db,now=None):
-    from . import org_signoffs
-    org_signoffs.upgrade(db,int(time.time()) if now is None else now)
+    from . import org_repairs, org_signoffs
+    if now is None:
+        now = int(time.time())
+    org_signoffs.upgrade(db,now)
+    org_repairs.upgrade(db,now)
     for ddl in (
         """CREATE TABLE IF NOT EXISTS org_review_cycles(
            manager TEXT PRIMARY KEY, due INTEGER NOT NULL, escalated INTEGER NOT NULL DEFAULT 0,
@@ -72,7 +75,7 @@ def _reassess(db,actor):
         if milestone and milestone[0] in ("accepted","review"):
             item["reason"] = "Project signoff unconfirmed. Seek an explicit submission and independent review."
         elif milestone and milestone[0]=="repair":
-            item["reason"] = "Calculation repair unconfirmed. Check the revised code on the original failed input."
+            item["reason"] = "Calculation repair unconfirmed. Check the failed input and independent examples."
         pending.append(item)
     return pending
 
@@ -166,6 +169,9 @@ def _evidence(db,actor,now=None):
     if data["recent_work"]:
         data["delivery"]=dict(db.execute("SELECT version,kind,ok,created_at FROM org_work WHERE id=?",
                                          (data["recent_work"],)).fetchone())
+    from . import org_repairs
+    if checks := org_repairs.cards(db, actor, limit=1):
+        data["calculation_repairs"] = checks
     proof=data["milestone"]=_proof(db,actor,now)
     if held:=_reassess(db,actor):
         data["reassessment"]=held
@@ -176,8 +182,10 @@ def _evidence(db,actor,now=None):
             from . import org_signoffs
             data["proof"]["signoff"]=org_signoffs.receipt(db,proof)
         if data["proof"]["kind"]=="repair":
-            from . import org_repairs
-            data["proof"]["calculation"]=org_repairs.proof(db,data["proof"]["work_id"],actor)
+            work = data["proof"]["work_id"]
+            data["proof"]["calculation"] = org_repairs.proof(db, work, actor)
+            if not checks or checks[0]["work"] != work:
+                data["calculation_repairs"] = [*checks, *org_repairs.cards(db, actor, work=work)]
         if data["proof"]["kind"]=="verified":
             # A performance assessment can follow a change of manager. Include a
             # verifiable receipt without recirculating the private notebook entry.
@@ -267,6 +275,13 @@ Reassessment means prior evidence is unavailable. The corresponding level is on 
 independent proof, advance restores one such award instead of adding a new one. Otherwise identify
 what needs checking. Keep private task content out of the reason.
 Omit a decision if evidence is missing. The review stays open. Never claim a promotion in advance."""
+            if any("calculation_repairs" in row for row in context["review_cycle"]["reports"]):
+                guide+="""
+Use calculation_repairs only for the matching work ID. Compare expected and actual results on the failed
+input and controls. An arithmetic check verifies the unchanged ratio with null for division by zero.
+Derived historical values follow from that exact expression, without a new run. Missing fields are withheld.
+Only checked examples support a repair. Check the intended meaning separately. If evidence is missing,
+the owner can supply examples in the member profile. Never invent an expectation to award credit."""
     return guide
 
 

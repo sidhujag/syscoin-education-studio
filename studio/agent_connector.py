@@ -167,6 +167,37 @@ class Studio:
         from . import org_agent_relay
         return org_agent_relay.acknowledge(self, binding, operations)
 
+    def check_reply(self, binding, proof):
+        """Validate one current reply without returning any dialogue."""
+        with self._db() as db:
+            self._check_reply(db, binding, proof)
+
+    def _check_reply(self, db, binding, proof):
+        from . import org_agent_relay
+        from .agent_relay import _content, _key
+        self._check(db, binding.identity, "relay", expected=binding)
+        operation, question, reply = proof
+        now = self._now()
+        sender = org_agent_relay._stamp(self.actor, binding.identity, binding.revision)
+        final = _key(binding.workspace, "", "", operation, "reply")
+        previous = None
+        for op, checksum, kind in ((operation, question, "question"), (final, reply, "reply")):
+            row = db.execute("""SELECT x.*,e.title,e.body FROM org_portable_relay x JOIN org_events e
+                ON e.id=x.event AND e.member_id=x.sender AND e.peer_id=x.recipient AND e.kind='handoff'
+                WHERE x.operation=? AND x.kind=? AND x.checksum=?""", (op, kind, checksum)).fetchone()
+            if (not row or _content(row["sender"], row["recipient"], kind, row["parent"],
+                                    row["title"], row["body"]) != checksum):
+                raise Unavailable("The original peer reply is no longer available.")
+            if previous is None:
+                if (row["sender"] != self.actor or row["source"] != sender or row["parent"] or
+                        row["target"] != org_agent_relay._target(db, self.actor, row["recipient"], now)):
+                    raise Unavailable("The original peer permission changed.")
+                previous = row
+            elif (row["parent"] != operation or row["recipient"] != self.actor or row["target"] != sender
+                    or row["sender"] != previous["recipient"] or row["source"] != previous["target"]):
+                raise Unavailable("The peer reply is not for this question.")
+        org_agent_relay._visible(db, now, row["event"], operation)
+
     def directory(self, binding):
         """Return roles for live relay contacts only, keyed by their authorized destinations."""
         from . import org_agent_relay
@@ -236,7 +267,7 @@ class Studio:
         with self._db() as db:
             return self._resolve(db, binding, entry)
 
-    def use_shared(self, binding, entry, value, *, operation, objective=None, objective_ref=None):
+    def use_shared(self, binding, entry, value, *, operation, objective=None, objective_ref=None, reply=None):
         # The normal worker sends only a stable cost reference, never its private objective.
         if isinstance(objective, str) and objective_ref is None:
             objective_ref = org_expenses.objective_id(objective)
@@ -245,6 +276,9 @@ class Studio:
             raise ValueError("Choose one objective or its accounting reference.")
         with self._db(write=True) as db:
             self._check(db, binding.identity, "read", "use", expected=binding)
+            if reply is not None:
+                # Validate the wake and the tool under the same workspace lock.
+                self._check_reply(db, binding, reply)
             item = self._resolve(db, binding, entry)
             if item["kind"] != "tool":
                 raise ValueError("Select an independently approved tool.")

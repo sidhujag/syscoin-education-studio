@@ -83,6 +83,24 @@ def _reservations(db):
     return db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='reserved_goals'").fetchone()
 
 
+def restrict_inference(db, goal):
+    """Keep every future model step of this goal on the built-in CPU routes."""
+    db.execute("""CREATE TABLE IF NOT EXISTS local_goals(
+        goal TEXT PRIMARY KEY REFERENCES goals(id))""")
+    db.execute("INSERT OR IGNORE INTO local_goals VALUES(?)", (identifier(goal),))
+
+
+def local_only(db, goal):
+    return bool(db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='local_goals'").fetchone()
+                and db.execute("SELECT 1 FROM local_goals WHERE goal=?", (goal,)).fetchone())
+
+
+def local_goals(db):
+    if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='local_goals'").fetchone():
+        return [r[0] for r in db.execute("SELECT goal FROM local_goals ORDER BY rowid")]
+    return []
+
+
 def next_goal(db, now, *, decide=False):
     """Choose unrelated runnable work even if a reserved goal was queued earlier."""
     states = ["ready", "routing"]
@@ -199,6 +217,8 @@ def export(db, path, *, include_outgoing=False):
     from . import agent_discovery, agent_relay
     if exact := agent_discovery.snapshot(db):
         data["exact_goals"] = exact
+    if local := local_goals(db):
+        data["local_goals"] = local
     if _reservations(db):
         # This flag can prevent automatic execution. It carries no access or
         # scheduling authority, check material or coordinator operation IDs.
@@ -229,7 +249,8 @@ def restore(path, archive):
     record = json.loads(raw)
     data = record["data"]
     if (record["sha256"] != digest(data) or data["format"] != _FORMAT
-            or set(data) - {"relay", "exact_goals", "reserved_goals"} != set(_COLUMNS) | {"format", "tools", "inference", "expenses"}
+            or set(data) - {"relay", "exact_goals", "reserved_goals", "local_goals"}
+                != set(_COLUMNS) | {"format", "tools", "inference", "expenses"}
             or len(data["person"]) != 1):
         raise ValueError("Unsupported or damaged agent archive.")
     _check(data)
@@ -239,13 +260,14 @@ def restore(path, archive):
             db.executemany(f"INSERT INTO {table}({fields}) VALUES({marks})", data[table])
         from . import agent_discovery, agent_relay
         agent_discovery.restore(db, data.get("exact_goals", []))
-        reserved = data.get("reserved_goals", [])
-        if not isinstance(reserved, list) or len(set(map(identifier, reserved))) != len(reserved):
-            raise ValueError("Expected distinct reserved goals.")
-        for goal in reserved:
-            if not db.execute("SELECT 1 FROM goals WHERE id=?", (goal,)).fetchone():
-                raise ValueError("A reservation must name an existing personal goal.")
-            reserve_goal(db, goal)
+        for name, apply in (("reserved_goals", reserve_goal), ("local_goals", restrict_inference)):
+            goals = data.get(name, [])
+            if not isinstance(goals, list) or len(set(map(identifier, goals))) != len(goals):
+                raise ValueError("Expected distinct personal goals.")
+            for goal in goals:
+                if not db.execute("SELECT 1 FROM goals WHERE id=?", (goal,)).fetchone():
+                    raise ValueError("A restriction must name an existing personal goal.")
+                apply(db, goal)
         agent_relay.restore(db, data.get("relay", []))
         actor = identifier(data["person"][0][1])
         # Leases are process-local. Request IDs and pending operations are not.

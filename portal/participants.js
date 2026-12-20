@@ -1,5 +1,4 @@
-import {avatarHue,avatarInitials,node,showProgress} from "./ui.js";
-import {rememberPosition} from "./chat.js";
+import {avatarHue,avatarInitials,node,rememberPosition,showProgress} from "./ui.js";
 
 const paths={
   picture:"M4 4h16v16H4zM4 17l5-5 4 4 3-3 4 4M16 9a1.5 1.5 0 1 1-3 0 1.5 1.5 0 1 1 3 0",
@@ -289,7 +288,7 @@ export function participantHome({root,api,session}){
   }
   function taskPager(){
     const row=node("div","ph-pages");
-    const turn=path=>{wanted=path;return refresh("work");};
+    const turn=path=>{wanted=path;return refresh();};
     if(pages.length){
       row.append(button("ph-inline","Newer tasks",()=>turn(pages.slice(0,-1))));
       if(pages.length>1)row.append(button("ph-inline","Latest",()=>turn([])));
@@ -725,12 +724,12 @@ export function participantHome({root,api,session}){
         }
       }
       main.sync?.();detail?.sync?.();
-      await refresh("chat");
+      await refresh();
     }
     return {el,sync,reset};
   }
 
-  async function refresh(area="all"){
+  async function refresh(){
     if(!session()){clear();return;}
     const serial=++readNumber,visit=epoch;
     if(!space.isConnected){

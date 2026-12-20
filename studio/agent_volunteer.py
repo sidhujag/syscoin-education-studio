@@ -96,4 +96,4 @@ class Volunteer:
             method = f"{action}:{effort}:{route}"
             if method not in tried:
                 return Offer(member, need, method, 1,
-                             f"{action} · {passed}/{checked} independent checks at {effort} effort.")
+                             f"{action} · {passed}/{checked} eligible checks for this worker at {effort} effort.")

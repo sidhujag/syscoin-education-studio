@@ -5,7 +5,7 @@ from uuid import uuid4
 
 from . import agent_discovery, agent_inference as ai, agent_local, agent_practice, agent_relay, agent_wasm
 from . import agent_authoring, client_expenses
-from .agent_store import database, digest, encode, identifier, next_goal, text
+from .agent_store import database, digest, encode, identifier, local_only, next_goal, text
 
 
 @dataclass(frozen=True)
@@ -162,10 +162,13 @@ def _save(db, agent, row, choices, receipt, key, objective):
     phase, step = row["phase"], row["step"]
     if selected == "answer":
         outcome.update(state="completed")
+        if proposal.get("preference_held"):
+            outcome["preference_held"] = True
         phase = "done"
     elif selected in choices.peers:
         peer, question, _ = choices.peers[selected]
         operation = agent_relay._queue(db, agent, peer, question, kind="question", operation=key)
+        agent_relay.bind_question(db, agent, row, operation, receipt["route"])
         outcome.update(operation=operation, peer=peer, state="queued",
                        text="Question queued locally. Delivery requires an explicit Studio sync.")
     elif selected == "practice" or selected in choices.methods or action in ("author", "revise"):
@@ -349,7 +352,7 @@ def _decide(agent, goal, route, effort, contacts, allow_preference, *, scheduled
         replan = not route and not prior
         choice = ai.choose(db, agent.actor, objective=objective, route=route, effort=effort,
                            context="private", task="answer" if row["phase"] == "answer" else "plan",
-                           for_decision=True, now=now)
+                           for_decision=True, now=now, local_only=local_only(db, goal))
         # An outstanding call owns this step. A new preference or changed
         # offer cannot turn its missing receipt into a prompt validation error.
         if prior and prior["state"] == "unknown":

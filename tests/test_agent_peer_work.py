@@ -9,7 +9,7 @@ except ImportError:
     from httpx import HTTPStatusError
 
 from scripts import peer_build as pilot
-from studio import agent_accounts, agent_arrival, agent_models, agent_peer_work as work
+from studio import agent_accounts, agent_arrival, agent_inference, agent_models, agent_peer_work as work
 from studio import agent_peers, agent_tools, agent_wasm, org_store, organization
 from tests.peer_workspace import PeerWorkspace, peer_workspace
 from tests.test_agent_tools import BLIND, TRAIN
@@ -547,9 +547,10 @@ class Collaboration(Workers):
         self.assertEqual(first["tool_calls"], 2)
         with patch.object(agent_wasm, "run", wraps=agent_wasm.run) as sandbox:
             self.approve(0, "tiny", [diagnostic("report")], examples=BLIND, batches=1, share=False)
-            held = self.finish(0, "tiny")
+            held = self.finish(0, "tiny", state="held")
             self.assertEqual(held["passed"], 0)
-            self.assertLessEqual(held["tool_calls"], 1)
+            self.assertIn("batches", held["waiting"])
+            self.assertEqual(held["tool_calls"], 0)
             self.assertEqual(sandbox.call_count, held["tool_calls"])
             self.approve(0, "enough", [diagnostic("report")], examples=BLIND, batches=3, share=False)
             allowed = self.finish(0, "enough")
@@ -557,3 +558,58 @@ class Collaboration(Workers):
             self.assertEqual(allowed["tool_calls"] + held["tool_calls"], sandbox.call_count)
         self.assertFalse(self.packets)
         pilot._reconcile(self.team, 0, first["attempts"] + held["attempts"] + allowed["attempts"])
+
+    def approve_tiny_revision(self, *, share=False):
+        self.start()
+        self.approve(0, "first", BLIND[:1], examples=TRAIN, share=False)
+        first = self.finish(0, "first")
+        easy = dict(input="Build succeeded.", output="Build succeeded.")
+        work.approve(self.team.reopen(0), operation="tiny", objective=self.team.goal, topic=pilot.TOPIC,
+                     cases=[diagnostic("report"), easy], examples=BLIND, calls=2, batches=1,
+                     share=share, transport=self.transport)
+        return first, easy
+
+    def test_blocked_revision_keeps_independent_local_work_and_rejoins_its_receipt(self):
+        first, easy = self.approve_tiny_revision()
+        with patch.object(agent_wasm, "run", side_effect=AssertionError("Revision cannot fit.")), \
+                patch.object(agent_models, "complete", wraps=agent_models.complete) as model:
+            self.assertEqual(self.tick(0), "ready")  # First model answer misses.
+            self.assertEqual(self.tick(0), "ready")  # The revision cannot run.
+            with patch.object(work.Study, "finish", side_effect=Interrupted), self.assertRaises(Interrupted):
+                self.tick(0)
+            pending = self.report(0, "tiny")
+            self.assertEqual((pending["model_calls"], pending["passed"]), (2, 0))
+            held = self.finish(0, "tiny", state="held")
+            self.assertEqual(self.tick(0), "idle")
+            self.assertEqual(model.call_count, 2)
+        self.assertEqual(held["answers"], {"1": easy["output"]})
+        self.assertIn("batches", held["waiting"])
+        self.assertEqual(held["attempts"][1]["receipt"], pending["applying"][0]["receipt"])
+        self.assertEqual([a["case"] for a in held["attempts"]], [0, 1])
+        self.assertEqual((held["model_calls"], held["tool_calls"], held["executions"]), (2, 0, 0))
+        self.assertFalse(self.packets)
+        pilot._reconcile(self.team, 0, first["attempts"] + held["attempts"])
+
+    def test_local_case_after_blocked_revision_needs_no_new_board_request(self):
+        _, easy = self.approve_tiny_revision(share=True)
+
+        def offline(packet):
+            self.fail("Independent local work made a Studio request.")
+
+        self.assertEqual([self.tick(0, offline) for _ in range(3)], ["ready"] * 3)
+        self.assertEqual(self.report(0, "tiny")["answers"], {"1": easy["output"]})
+        self.assertEqual(self.finish(0, "tiny", state="waiting")["model_calls"], 2)
+        self.assertEqual(self.tick(0), "waiting")
+        self.assertEqual([item["kind"] for item in self.published()], ["opportunity"])
+
+    def test_blocked_revision_cannot_bypass_a_revoked_local_grant(self):
+        self.approve_tiny_revision()
+        self.assertEqual([self.tick(0), self.tick(0)], ["ready", "ready"])
+        agent = self.team.reopen(0)
+        with agent.store(write=True) as db:
+            agent_inference.revoke(db, agent.actor, "local:extractive")
+        with patch.object(agent_models, "complete", side_effect=AssertionError("No approved route.")):
+            result = self.finish(0, "tiny", state="held")
+        self.assertIn("grants", result["waiting"])
+        self.assertEqual((result["model_calls"], result["tool_calls"], result["passed"]), (1, 0, 0))
+        self.assertFalse(self.packets)

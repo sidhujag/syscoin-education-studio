@@ -244,36 +244,66 @@ def withdraw(db, actor, check_id):
                            (actor, check_id)).rowcount)
 
 
+def _totals():
+    return dict(samples=0, successes=0, total_ms=0, cost=0, priced=0,
+                charges=0, estimate=0, unestimated=0, checks={})
+
+
+def _count(s, attempt):
+    s["samples"] += 1
+    s["successes"] += attempt.delivered
+    for cost, estimate, elapsed in attempt.costs:
+        s["total_ms"] += elapsed or 0
+        s["charges"] += 1
+        s["estimate"] += estimate or 0
+        s["unestimated"] += estimate is None
+        if cost is not None:
+            s["cost"] += cost
+            s["priced"] += 1
+
+
 def _measurements(db, actor, objective, now=None):
-    stats = {}
-    for key, costs, delivered, check in agent_outcomes.attempts(db, actor, objective, now):
-        s = stats.setdefault(key, dict(samples=0, successes=0, total_ms=0, cost=0, priced=0,
-                                       charges=0, estimate=0, unestimated=0, checks={}))
-        s["samples"] += 1
-        s["successes"] += delivered
-        for cost, estimate, elapsed in costs:
-            s["total_ms"] += elapsed or 0
-            s["charges"] += 1
-            s["estimate"] += estimate or 0
-            s["unestimated"] += estimate is None
-            if cost is not None:
-                s["cost"] += cost
-                s["priced"] += 1
-        if check:
-            # Newest first. Keep the original outcome, even across fresh IDs.
-            s["checks"][check[0]] = check[1]
-    return stats
+    # The ledger counts every root and charge. Only eligible observations
+    # participate in *any* tie breaker, including price and delivery rate.
+    history, ranked, observations = {}, {}, {}
+    for key, attempt in agent_outcomes.attempts(db, actor, objective, now):
+        _count(history.setdefault(key, _totals()), attempt)
+        scores = ranked.setdefault(key, _totals())
+        if not attempt.eligible:
+            continue
+        if not attempt.check:
+            _count(scores, attempt)
+            continue
+        # One independent observation per blind input and answer at this
+        # route, effort and task. Fresh goals/IDs cannot shop for a better
+        # result. Only a delivery retry on that very goal can replace a miss.
+        observation = key, attempt.check[0]
+        old = observations.get(observation)
+        if old is None or (attempt.goal and old.goal == attempt.goal and
+                           not old.delivered and attempt.check[1]):
+            observations[observation] = attempt
+    for (key, signature), attempt in observations.items():
+        _count(ranked[key], attempt)
+        ranked[key]["checks"][signature] = attempt.check[1]
+    return history, ranked
 
 
 def measurements(db, actor, objective):
-    """Delivered attempts by task and effort, without inputs, answers or answer keys."""
+    """Raw delivery totals and separate, deduplicated evidence used for selection."""
     routes = {c["route"] for c in discover(db, actor)}
-    stats = _measurements(db, actor, objective)
-    return [dict(route=route, effort=effort, task=task, attempts=s["samples"], completed=s["successes"],
-                 mean_ms=s["total_ms"] // s["samples"], known_micros=s["cost"] if s["priced"] else None,
-                 charges=s["charges"], missing_prices=s["charges"]-s["priced"],
-                 checked=len(s["checks"]), passed=sum(s["checks"].values()))
-            for (route, effort, task), s in sorted(stats.items()) if route in routes]
+    history, ranked = _measurements(db, actor, objective)
+    result = []
+    for key, s in sorted(history.items()):
+        route, effort, task = key
+        if route not in routes:
+            continue
+        scored = ranked[key]
+        result.append(dict(route=route, effort=effort, task=task, attempts=s["samples"], completed=s["successes"],
+                           mean_ms=s["total_ms"] // s["samples"], known_micros=s["cost"] if s["priced"] else None,
+                           charges=s["charges"], missing_prices=s["charges"]-s["priced"],
+                           ranked_attempts=scored["samples"], ranked_completed=scored["successes"],
+                           checked=len(scored["checks"]), passed=sum(scored["checks"].values())))
+    return result
 
 
 def request_measurements(db, actor, objective):
@@ -289,8 +319,12 @@ def request_measurements(db, actor, objective):
 
 
 def _pick(db, actor, objective, candidates, anchor, policy, task, now):
-    observed = _measurements(db, actor, objective, now)
-    empty = dict(samples=0, successes=0, total_ms=0, estimate=0, unestimated=0, checks={})
+    _, observed = _measurements(db, actor, objective, now)
+    # An omitted effort means the configured model's default. Another
+    # model's differently ordered grant must not change the comparison.
+    effort = candidates[anchor]["effort"]
+    candidates = {r: c for r, c in candidates.items() if c["effort"] == effort}
+    empty = _totals()
     stats = {r: observed.get((r, c["effort"], task), empty) for r, c in candidates.items()}
     common = set(stats[anchor]["checks"])
     if policy == "measured":
@@ -361,10 +395,11 @@ def _allowance(option, window, inputs, outputs):
 
 def choose(db, actor, *, objective="", route="", effort="", context="minimal",
            tools=(), delegate=False, modality="text", now=None, allow_external=True,
-           task="answer", input_bound=None, output_limit=1024, for_decision=False, steering=False):
+           task="answer", input_bound=None, output_limit=1024, for_decision=False, steering=False,
+           local_only=False):
     """Read-only route choice. The dispatch transaction supplies the complete input bound."""
     tools = _tools(tools)
-    if (type(delegate) is not bool or type(allow_external) is not bool
+    if (type(delegate) is not bool or type(allow_external) is not bool or type(local_only) is not bool
             or context not in ("minimal", "private") or not isinstance(route, str)):
         raise ValueError("Choose a supported inference scope.")
     if input_bound is not None:
@@ -376,6 +411,8 @@ def choose(db, actor, *, objective="", route="", effort="", context="minimal",
     pref = db.execute("""SELECT route,effort,policy FROM agent_model_preferences
               WHERE actor=? AND objective IN ('',?) AND undone=0
               ORDER BY objective!='' DESC,id DESC LIMIT 1""", (_id(actor), objective)).fetchone()
+    if local_only and pref and pref["route"] not in models.LOCAL:
+        pref = None
     chosen = route or (pref["route"] if pref else _DEFAULT)
     policy = "fixed" if route or not pref else pref["policy"]
     effort = effort or (pref["effort"] if pref and not route else "")
@@ -386,6 +423,8 @@ def choose(db, actor, *, objective="", route="", effort="", context="minimal",
         return dict(base, reason="Grant the selected route on this machine or choose another one.")
 
     def held(c):
+        if local_only and c["external"]:
+            return "This goal uses built-in models only."
         if c["external"] and not allow_external:
             return "Authorize this instance before using an external adapter."
         if not c["available"]:
@@ -440,6 +479,10 @@ def choose(db, actor, *, objective="", route="", effort="", context="minimal",
             reason = "Replanned before dispatch within the same payer's remaining allowance."
             policy = "fixed"
     if policy != "fixed":
+        level = candidates[chosen]["effort"]
+        for option in candidates.values():
+            if level in option["efforts"]:
+                option["effort"] = level
         chosen, reason = _pick(db, actor, objective, candidates, chosen, policy, task, now)
         if input_bound is None and chosen != selected["route"]:
             # A worker can persist a preview as just a route name. Do not
@@ -548,11 +591,15 @@ def _forecast(db, actor, prompt, instructions, schema, choices, objective, now, 
     if last:
         body["last_call_now"] = last
     instructions += " For next, prefer affordable_now=1 (fits this request before charging)."
-    # Consider only current independent observations at the offered efforts.
+    # Give the model the same sample used by the local selector. Raw
+    # completion counts would make a provisional or withdrawn answer look
+    # like evidence of reliability.
     observations = {item["route"] + "/" + item["effort"]:
-                    {k: item[k] for k in ("attempts", "completed", "checked", "passed")}
+                    dict(attempts=item["ranked_attempts"], completed=item["ranked_completed"],
+                         checked=item["checked"], passed=item["passed"])
                     for item in measurements(db, actor, objective)
-                    if item["task"] == "decision" and item["route"] + "/" + item["effort"] in choices.preferences}
+                    if item["task"] == "decision" and item["ranked_attempts"]
+                    and item["route"] + "/" + item["effort"] in choices.preferences}
     if observations:
         body["delivered_results"] = observations
     # Use integer flags so the final byte count is identical after filling in the bits.
@@ -615,6 +662,12 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
         task = "helper" if kind == "helper" else "answer"
         if goal:
             task = agent_outcomes.worker_task(db, actor, goal, objective, request_id, personal is not None)
+            from . import agent_store
+            if agent_store.local_only(db, goal):
+                # Check the durable restriction in the reservation transaction,
+                # including when a caller supplies a route or a saved preference.
+                options = dict(options, local_only=True)
+                allow_external = False
         # Explain what a new request can actually see. Preserve the identity of
         # an already paid decision across upgrades and price the extra guidance.
         if owner_control and personal is not None and before_send and not goal:
@@ -632,6 +685,10 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
         # to an ordinary allowed decision, never to a benchmark or tool input.
         from . import agent_memory, agent_reflection
         action_schema = schema
+        # A personal answer can stand on its own if only the suggestion
+        # for the next turn is stale. Other adapters have distinct contracts.
+        optional_next = bool(goal and personal is not None and type(personal) is Choices
+                             and personal.preferences)
         plain = prompt, instructions, schema
         frame = None
         if (context == "private" and (personal is not None or goal)
@@ -762,6 +819,7 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
         def complete(credential):
             return models.complete(target, prompt, effort=decision["effort"], key=credential, port=row["port"],
                                    limit=output_limit, instructions=instructions, schema=schema,
+                                   **({"defer_next": True} if optional_next else {}),
                                    **({"grammar": grammar} if grammar else {}),
                                    **({"previews": previews} if previews else {}),
                                    **({"accounts": True, "on_throttle": throttle} if accounts else {}))
@@ -795,6 +853,10 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
             from .client_provider import _unique
             value = json.loads(answer, object_pairs_hook=_unique)
             normalized = _json(value)
+            held_preference = (optional_next and type(value) is dict and value.get("action") == "answer"
+                               and value.get("next") not in ("keep", *personal.preferences))
+            if held_preference:
+                value["next"] = "keep"
             if (not model._matches(value, action_schema)
                     or personal is None and (value["action"] == "tool") != bool(value["name"])
                     or any(line in normalized for line in private_totals)
@@ -802,6 +864,8 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
                 raise ValueError
             if personal is not None:
                 answer, selection = personal.unpack(value)
+                if held_preference:
+                    selection["preference_held"] = True
                 proposal = _json(selection)
             else:
                 answer = value["text"]
@@ -888,6 +952,8 @@ _PORTABLE = ("agent_model_preferences", "agent_model_checks", "agent_model_runs"
 def export_state(db, actor):
     """For the agent's private backup only. Includes final answers, no raw prompts, grants or keys."""
     tables = _PORTABLE + (agent_outcomes.TABLES if agent_outcomes.installed(db) else ())
+    if agent_outcomes.has_awards(db):
+        tables += (agent_outcomes.AWARDS,)
     return {table: [{k: row[k] for k in row.keys() if k != "id"} for row in db.execute(
             f"SELECT * FROM {table} WHERE actor=? ORDER BY rowid", (actor,))] for table in tables}
 
@@ -895,11 +961,14 @@ def export_state(db, actor):
 def restore_state(db, actor, data):
     """Caller authenticates the export and holds a transaction on a fresh database."""
     extended = _PORTABLE + agent_outcomes.TABLES
-    if not isinstance(data, dict) or set(data) not in (set(_PORTABLE), set(extended)):
+    with_awards = extended + (agent_outcomes.AWARDS,)
+    if not isinstance(data, dict) or set(data) not in (set(_PORTABLE), set(extended), set(with_awards)):
         raise ValueError("Expected a personal inference snapshot.")
-    if set(data) == set(extended):
+    if set(data) != set(_PORTABLE):
         agent_outcomes.install(db)
-    for table in extended:
+    if agent_outcomes.AWARDS in data:
+        agent_outcomes.install_awards(db)
+    for table in with_awards:
         if table not in data:
             continue
         columns = [r[1] for r in db.execute(f"PRAGMA table_info({table})") if r[1] != "id"]

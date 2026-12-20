@@ -1,10 +1,11 @@
 """A repair must work on the saved failure before it can influence staffing or effort."""
 
+from types import SimpleNamespace
 from unittest import TestCase
 from unittest.mock import patch
 
 from studio import org_brain, org_capacity, org_coding, org_growth, org_knowledge, org_lab, org_lineage
-from studio import org_repairs, org_review_links, org_reviews, org_store as store, org_work
+from studio import organization, org_repairs, org_review_links, org_reviews, org_store as store, org_work
 from tests import test_org_quality as quality, test_org_reviews as reviews
 
 
@@ -186,6 +187,16 @@ class Repairs(TestCase):
             invalid=save(db,program,code.replace("[1]","[2]"),ONE,kind="chart")
             self.assertIsNone(org_reviews._proof(db,ACTOR))
             fixed=save(db,invalid,"return {'labels':['count'],'values':[data['count']]}",ONE,kind="chart")
+            self.assertIsNone(org_reviews._proof(db,ACTOR))
+            check = org_repairs.cards(db,ACTOR)[0]
+        # Shape alone cannot establish the intended heights of the bars.
+        def chart(value):
+            return dict(labels=["count"],values=[value])
+        owner = dict(action="calculation_check",request_id="chart",version=1,revision=check["revision"],
+                     work=fixed,failed_work=failed,expected=store.compact(chart(0)),
+                     controls=store.compact([dict(input=dict(count=i,total=90),expected=chart(i)) for i in (2,3)]))
+        self.assertTrue(organization.act(SimpleNamespace(db_path=self.path),owner,now=NOW+1)["passed"])
+        with store.database(self.path) as db:
             self.assertEqual(org_reviews._evidence(db,ACTOR)["proof"]["work_id"],fixed)
 
     def test_malformed_initial_input_cannot_prove_a_repair(self):
@@ -275,6 +286,8 @@ class Repairs(TestCase):
             failed=save(db,ok=False)
             verified=save(db,failed,FIXED,capture=False)
             proof=org_growth._record(db,NOW,ACTOR,"repair",failed,"Repaired a calculation","Legacy",verified)
+            # Import the earlier work as part of the ordinary workspace upgrade.
+            org_repairs.upgrade(db,NOW)
             self.assertTrue(org_reviews._advance(db,store.member(db,ACTOR),MANAGER,NOW,proof,"Verified"))
         with store.database(self.path) as db:
             db.execute("PRAGMA query_only=ON")
@@ -310,7 +323,9 @@ class Repairs(TestCase):
                 person=store.member(db,ACTOR)
                 work=org_work.save(db,NOW,person,spec,[])
                 org_growth.capture(db,person,NOW,{},work,None,"",None,replay=spec["_replay"])
-        self.assertEqual(calls,[1,0])
+        self.assertEqual(calls[:2],[1,0])
+        self.assertEqual(len(calls),4)
+        self.assertEqual(len(set(calls)),4)  # Plus two independent control examples.
         store.init(self.path,NOW+30)
         with store.database(self.path) as db:
             self.assertEqual(tuple(db.execute("SELECT * FROM org_calculation_replays").fetchone()),

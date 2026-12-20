@@ -22,7 +22,7 @@ input[type=checkbox]{width:18px;height:18px;flex:none;accent-color:var(--mint);m
 .shell{width:min(1380px,92vw);margin:auto}
 main.shell{padding:clamp(27px,4vw,65px) 0 80px}
 header{border-bottom:1px solid var(--hair);background:#0b1513d9}
-.mast,.brand,nav,.actions,.row,.intro,.stats,.segments,.field,.buttons,.tag,.consent,.lineitem{display:flex;align-items:center;gap:12px}
+.mast,.brand,nav,.actions,.row,.intro,.stats,.segments,.field,.buttons,.tag,.consent{display:flex;align-items:center;gap:12px}
 .mast,.row,.intro{justify-content:space-between}
 .mast{min-height:74px}
 .brand{text-decoration:none;color:var(--fg);font-weight:600;font-size:20px;gap:5px;letter-spacing:-.045em}
@@ -150,7 +150,6 @@ form>label,#routes label{display:block;margin:19px 0 6px}
 .dismiss-notice{flex:none;min-height:44px}
 .field button{white-space:nowrap;flex:none}
 #pages{flex-wrap:wrap;gap:6px;margin-top:10px}
-#pages button{padding:6px 10px}
 #recent,#secret,#messages{overflow-wrap:anywhere}
 #secret,#enrollment,#compute-secret,#invitation-value{display:block;background:var(--bg);border-radius:8px;margin:16px 0;padding:12px;font:14px/1.5 var(--mono);user-select:all}
 #host-emergency{margin-bottom:16px;border:1px solid #905d47;border-radius:14px;padding:12px 16px;flex-wrap:wrap}
@@ -258,7 +257,7 @@ article p{white-space:pre-wrap;color:var(--fg)}
 .viewpoint small{display:block;margin-top:.4rem;line-height:1.45}
 #call-bar{justify-content:flex-start;flex-wrap:wrap;gap:.6rem;margin-block:1rem}
 #call-bar:not(.live):has(#call-status:empty):has(#hangup[hidden]){display:none}
-#task-option{gap:.7rem;margin:14px 0}#steer{flex:none}
+#task-option{gap:.7rem;margin:0}#steer{flex:none}
 #call-status{flex:1 1 125px}
 #call-bar.live #call-status{color:var(--mint)}
 #call-bar.live #call-status::before{content:"";display:inline-block;width:.55rem;height:.55rem;background:currentColor;border-radius:50%;margin-right:.5rem}
@@ -328,7 +327,6 @@ article p{white-space:pre-wrap;color:var(--fg)}
 #sector.live,#detail #call{color:var(--mint)}
 #detail #call{background:#213b31;min-height:38px}
 #person-more{overflow:auto;max-height:37%;flex:none;padding:14px 20px;border-bottom:1px solid var(--hair);background:#142720}
-.view-only #person-more{max-height:63dvh}
 #person-more h3{font-size:15px;margin-top:8px}
 #member-schedule,#member-meet,#member-voice-note{display:block;margin-top:6px;white-space:pre-line;line-height:1.5}
 #member-voice-note{margin-bottom:6px}
@@ -345,6 +343,13 @@ article p{white-space:pre-wrap;color:var(--fg)}
 #inspection-report p{margin:0 0 9px}
 #inspection-report .inspection-note{color:#eccb85}
 #inspection-report strong{color:var(--fg);font-size:14px}
+#profile-standing .repair-link{display:block;min-height:44px;width:100%;margin-top:8px;text-align:left;color:var(--mint)}
+.repair-result{display:grid;grid-template-columns:auto minmax(0,1fr);gap:3px 14px;padding-block:12px;border-bottom:1px solid var(--hair)}
+.repair-result :is(strong,.derived){grid-column:1/-1}
+.repair-result code{overflow-wrap:anywhere;font-size:13px}
+.repair-cases{display:grid;gap:10px}
+.repair-cases .learn-fields{align-items:end}
+@media(max-width:450px){.repair-cases .learn-fields{grid-template-columns:1fr}}
 #member-preferences summary{color:var(--mint);cursor:pointer;padding:9px 0}
 .preference-fields{display:grid;grid-template-columns:1.35fr 1fr;gap:7px}
 .preference-fields select{display:block;margin-top:4px;padding:8px 3px;min-height:40px}
@@ -389,13 +394,11 @@ article p{white-space:pre-wrap;color:var(--fg)}
 }
 #messages .read-retry{display:grid;justify-items:center;gap:8px}
 #messages article{width:fit-content;max-width:min(90%,52ch);margin:9px 0 10px}
-#messages .mine{margin-left:auto}
 .message-head{display:flex;align-items:center;gap:7px;font-size:12px;color:var(--muted);min-height:27px}
 .mine .message-head{justify-content:flex-end}
 .message-head strong{color:#b3d4c5;font-weight:550}
 .message-head time{font-size:11px}
 .reply-action{background:none;border:0;font-size:17px;line-height:1;padding:4px 6px;color:var(--muted)}
-.mine .reply-action{order:-1}
 @media(hover:hover){.reply-action{opacity:0}article:hover .reply-action,.reply-action:focus-visible{opacity:1}}
 .bubble{font-size:16px;line-height:1.52;overflow-wrap:anywhere}
 .mine .bubble{background:#244539;border-radius:20px 20px 5px 20px;padding:10px 15px}
@@ -409,7 +412,6 @@ article p{white-space:pre-wrap;color:var(--fg)}
  @keyframes chatPulse{50%{opacity:.38}}
  #typing::before,.person[data-phase] .time::before{animation:chatPulse 1.4s ease-in-out infinite}
 }
-#task-option{margin:0}
 #task-option button{padding:6px 9px}
 #direct-mode{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:5px 10px;margin:0 6px}
 #direct-mode label,#direct-mode a,#direct-ask{font-size:13px}
@@ -428,7 +430,7 @@ article p{white-space:pre-wrap;color:var(--fg)}
 #draft{background:none;resize:none;padding:8px 3px;min-height:38px;border:0;border-radius:0;line-height:22px;
  flex:1;outline:0;max-height:min(138px,21dvh);overflow-y:auto;scrollbar-width:thin}
 #draft::placeholder{color:#a5b9b0}
-#detail #attach{font-size:26px;color:var(--fg)}
+#detail #attach{font-size:26px}
 #post{width:38px;height:38px;flex:none;border:0;border-radius:50%;padding:0;display:flex;align-items:center;justify-content:center;font-size:0}
 #post::before{content:"";height:20px;width:20px;background:currentColor;clip-path:polygon(50% 1%,95% 46%,85% 56%,57% 28%,57% 97%,43% 97%,43% 28%,15% 56%,5% 46%)}
 #send.steering #post{width:auto;padding:0 12px;font-size:13px;border-radius:20px}
@@ -598,6 +600,24 @@ body:has(#activity.awaiting-knowledge:not([hidden])) #show-chats[hidden]::before
 .learn fieldset label:not(.consent){display:grid;gap:5px}
 .learn fieldset .consent{display:flex;gap:9px;margin:0}
 .learn fieldset button{justify-self:start}
+.review-editor{--inset:clamp(16px,4vw,26px);padding:0;overflow:hidden}
+.review-editor form{display:flex;flex-direction:column;max-height:calc(92dvh - 2px)}
+.review-editor .review-body{padding:var(--inset);overflow:auto;overscroll-behavior:contain;scroll-padding:8px}
+.review-editor form>.buttons{flex:none;margin:0;border-top:1px solid var(--hair);padding:12px var(--inset)}
+.review-editor .learn-message{flex:none;margin:0;padding:8px var(--inset);font-size:14px}
+.review-editor h2{margin:0 0 8px}
+.review-editor :is(input,select,button){min-height:44px}
+.review-body>p,.review-body>small{display:block;margin:8px 0}
+#research-scopes .initiative p{margin:0}
+#research-scopes .initiative button{min-height:44px}
+.research-rule{display:grid;gap:8px;border-block:1px solid var(--hair);padding-block:14px}
+.research-options{display:grid;gap:10px}
+.research-options>div{display:grid;align-content:end;gap:5px}
+@media(min-width:520px){
+  .research-options.measured{grid-template-columns:1.2fr 1fr}
+}
+.research-editor .research-evidence,#research-scopes .research-evidence,.initiative .research-evidence{color:var(--fg)}
+.research-hold{color:#ffccac}
 .learn-fields{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
 @media(max-width:520px){
   .learn-facts{display:block}
@@ -671,7 +691,6 @@ body:has(#activity.awaiting-knowledge:not([hidden])) #show-chats[hidden]::before
  padding:0 11px 0 9px;border-radius:10px;font-size:14px}
 #expand-chat[aria-pressed=true] path:first-child,#expand-chat[aria-pressed=false] path:last-child{display:none}
 #detail #profile-toggle{min-height:24px}
-#detail .chat-head{gap:6px;padding:13px 16px}
 #detail .identity{margin-left:5px}
 :is(#messages,.discussion-list) .link-to-task{display:inline-flex;align-items:center;justify-content:center;border:0;padding:4px;
  flex:none;width:25px;height:25px;background:transparent;color:var(--muted)}
@@ -743,7 +762,6 @@ body:has(#activity.awaiting-knowledge:not([hidden])) #show-chats[hidden]::before
  #detail[open]:not(.view-only,.maximized):has(#chat-side:not([hidden])){width:min(96vw,680px)}
 }
 @media(max-width:560px){
- #detail .chat-head{padding:10px 8px;gap:3px}
  #detail #chat-avatar{width:33px;height:33px}
  #detail #manage-group{padding:6px 7px;font-size:12px}
  #detail .identity{margin:0 2px}
@@ -764,7 +782,6 @@ body:has(#activity.awaiting-knowledge:not([hidden])) #show-chats[hidden]::before
  #detail #person-more,#detail #side-work,#detail #side-shared{padding-inline:12px}
 }
 @media(max-height:540px){
- #detail .chat-head{padding-block:5px}
  #detail:not(.view-only)[data-side=profile] #chat-side{flex-basis:41dvh}
 }
 

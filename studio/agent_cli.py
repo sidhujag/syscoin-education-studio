@@ -77,6 +77,7 @@ def _parser():
     history.add_argument("--limit", type=int, default=10)
     goal = commands.add_parser("goal", help="Add an objective with optional local tool")
     goal.add_argument("objective")
+    goal.add_argument("--local-only", action="store_true", help="Use only built-in models for this entire goal")
     source = goal.add_mutually_exclusive_group()
     source.add_argument("--text", default="")
     source.add_argument("--input", type=Path, help="Read UTF-8 input from a file")
@@ -117,7 +118,12 @@ def _parser():
     provide = commands.add_parser("provide", help="Supply evidence for an unanswered local question")
     provide.add_argument("goal")
     provide.add_argument("text")
-    commands.add_parser("retry", help="Requeue a confirmed failed inference").add_argument("goal")
+    retry = commands.add_parser("retry", help="Requeue a confirmed failed inference")
+    retry.add_argument("goal")
+    retry.add_argument("--local-only", action="store_true", help="Keep this and future steps on built-in models")
+    policy = commands.add_parser("reply-policy", help="Choose what happens after a verified peer reply")
+    policy.add_argument("goal")
+    policy.add_argument("policy", choices=("manual", "once"))
     replan = commands.add_parser("replan", help="Choose a new tool for a held request")
     replan.add_argument("goal")
     replan.add_argument("--tool", required=True)
@@ -208,7 +214,10 @@ def _dispatch(factory, a):
     if command == "goal":
         return {"goal": agent.goal(a.objective, text=_read(a.input) if a.input else a.text,
                                    tool=a.tool, args=a.args, memories=a.memory, context=a.context,
-                                   examples=json.loads(_read(a.examples)) if a.examples else None)}
+                                   examples=json.loads(_read(a.examples)) if a.examples else None,
+                                   local_only=a.local_only)}
+    if command == "reply-policy":
+        return agent.reply_policy(a.goal, recover=a.policy == "once")
     if command == "run":
         return agent.run(goal=a.goal, route=a.route, effort=a.effort, steps=a.steps, decide=a.decide)
     if command == "prefer":
@@ -230,7 +239,7 @@ def _dispatch(factory, a):
         elif command == "provide":
             agent.provide(a.goal, a.text)
         else:
-            agent.retry(a.goal)
+            return agent.retry(a.goal, local_only=a.local_only)
         return {"goal": a.goal, "state": "ready"}
     if command == "export":
         return agent.export(a.archive)

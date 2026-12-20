@@ -24,8 +24,8 @@ function section(title){
   box.append(node("summary","",title));
   return box;
 }
-function form(title,save,kind="primary"){
-  const f=node("form","initiative"),submit=node("button",kind,title);
+function form(title,save){
+  const f=node("form","initiative"),submit=node("button","primary",title);
   submit.type="submit";
   f.onsubmit=e=>{e.preventDefault();save(Object.fromEntries(new FormData(f)));};
   return [f,submit];

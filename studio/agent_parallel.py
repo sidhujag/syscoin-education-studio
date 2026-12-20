@@ -40,7 +40,8 @@ def _offer(db, agent, row, *, recheck=False):
     prompt = agent_local._prompt(db, row)
     external = bool(db.execute("SELECT 1 FROM originated WHERE goal=?", (goal,)).fetchone())
     objective = client_expenses.objective_id(row["objective"])
-    options = dict(objective=objective, context=row["context"], allow_external=external, now=now)
+    options = dict(objective=objective, context=row["context"], allow_external=external, now=now,
+                   local_only=agent_store.local_only(db, goal))
     if prior:
         # An alternate account must use the original funded model. Repricing
         # would count its own reservation against the remaining allowance.

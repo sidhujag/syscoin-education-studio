@@ -64,6 +64,8 @@ python -m studio.agent_arrival --cloud build-1 --studio "$STUDIO" results build-
 
 Replace `build-study` with the operation in your file. Each ordinary poll advances one step. `--choose` allows personal structured decisions. Without it the built-in local policy selects steps. `--share` permits a public topic, learned implementation, signed evidence and local checks of peer methods. Only use examples suitable for teaching a method you are willing to distribute. `--allow-paid` with `--choose` permits a private-approved provider to see the case input and decision context. The scoring labels and validation cases stay in the local checker. End the approval with `stop-study build-study`.
 
+Revising a method uses batches to test both the new examples and earlier cases. If those checks exceed the remaining batches, the worker skips the revision and can still use approved calls for other cases. If work remains when those options run out, `results` shows `held`, the batch requirement and any answers already verified.
+
 ## Measure the result
 
 From a checkout with the cloud and tools extras, GNU make and a C compiler, use a disposable loopback PostgreSQL server in `STUDIO_TEST_PG_URL`. Both exercises use signed in-process Studio requests and separate encrypted personal stores. Only initial placement uses scripted turns. The hosted worker then shuts down.

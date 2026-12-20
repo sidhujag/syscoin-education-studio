@@ -92,7 +92,9 @@ def work_pin(db, now, artifact, *, actor=None):
     if not match:
         raise store.Conflict("Use work:<id>/v:<version> with an optional project:<id>/ prefix.")
     project,ident,version=(int(v or 0) for v in match.groups())
-    work=db.execute("""SELECT * FROM org_work w WHERE id=? AND version=? AND created_at<=?
+    from . import org_repairs
+    work=db.execute(f"""SELECT * FROM org_work w WHERE id=? AND version=? AND created_at<=?
+        AND {org_repairs.supported_work(db)}
         AND ok IS NOT 0 AND NOT EXISTS (SELECT 1 FROM org_work v WHERE v.root=w.root AND v.version>w.version)
         AND NOT EXISTS (SELECT 1 FROM org_work v JOIN org_simulated_work s ON s.id=v.id WHERE v.root=w.root)""",
         (ident,version,now)).fetchone()

@@ -1,5 +1,6 @@
 import { $, node, text, answerWithSources, waitTime, showProgress } from "./ui.js";
 import { storyboardPanel } from "./storyboard.js";
+import { researchEvidence } from "./research.js";
 
 const labels={
   needs_decision:"Your decision needed",
@@ -47,6 +48,7 @@ export function decisionWait(info,now,memberName,same){
 function workStatus(item){
   if(item.review)return "Ready for your review";
   if(item.category==="Task"&&item.status==="completed"){
+    if(item.research_scope?.trial_rule_error)return "Evidence on hold";
     const check=item.assessment?.status;
     if(check==="needs_revision")return "Check found gaps";
     if(check&&check!=="pass")return check==="pending"?"Check pending":"Check not confirmed";
@@ -77,6 +79,7 @@ function receipt(item,memberName){
     const r=item.research_scope;
     detail.append(node("p","","Scope #"+r.scope_id+" v"+r.scope_revision+" · "+r.subjects.join(", ")),
       node("small","","Required subjects confirmed by "+(r.reviewer==="owner"?"you":memberName(r.reviewer))+"."));
+    researchEvidence(detail,r);
   }else if(item.research_scope===null){
     detail.append(node("small","","No independently confirmed scope. Start a new assignment to qualify for credit."));
   }
@@ -164,7 +167,7 @@ function brief(item,load,memberName,storyboard,ask,available){
   return detail;
 }
 
-export function initiative(item,{memberName,elapsed,review,ask,available,browser,details,decide,storyboard}){
+function initiative(item,{memberName,elapsed,review,ask,available,browser,details,decide,storyboard}){
   const card=node("article","initiative");
   card.dataset.key=item.category+"-"+item.id;
   card.append(node("small",item.review?"needed":"",workStatus(item)),
@@ -342,14 +345,6 @@ export function decisionPrompt({api,refresh,notice,memberName,version,ready}){
     };
   }
   return {open,close,check};
-}
-
-const delivery={queued:"Queued",sending:"Sending",accepted:"Received by session",
-  missed:"Finished before delivery",cancelled:"Cancelled",declined:"Update declined",
-  unconfirmed:"Delivery unconfirmed"};
-
-export function deliveryLabel(receipt) {
-  return receipt?" · Task #"+receipt.task+" · "+(delivery[receipt.status]||"Checking delivery"):"";
 }
 
 // A poll can replace the running task while a draft is open. Preserve the

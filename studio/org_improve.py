@@ -8,8 +8,6 @@ from . import org_cases, org_coding, org_meet_memory, org_store as store, org_vo
 
 
 REPO = "sidhujag/syscoin-education-studio"
-VOICE_OUTCOMES = voice.OUTCOMES
-VOICE_FEEDBACK = voice.FEEDBACK
 SCHEMA = voice.SCHEMA + """
 CREATE INDEX IF NOT EXISTS org_improve_failures ON org_turns(finished_at)
  WHERE status='failed' AND charged=1;

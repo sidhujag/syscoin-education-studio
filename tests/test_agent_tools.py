@@ -33,6 +33,18 @@ def copy_tool():
 
 
 class Isolation(TestCase):
+    def test_data_segment_and_runtime_write_under_child_limits(self):
+        sources = {
+            "data": module("(i32.const 1)", before='(data (i32.const 32768) "A")'),
+            "store": module("(i32.store8 (i32.const 32768) (i32.const 65)) (i32.const 1)"),
+        }
+        for name, source in sources.items():
+            with self.subTest(initialization=name):
+                cases = wasm.run(source, CONTRACT, ["example", "again"])["cases"]
+                self.assertEqual([case.get("value") for case in cases], ["A", "A"], cases)
+                for case in cases:
+                    self.assertGreater(case["fuel"], 0)
+
     def test_engine_rejects_imports_before_instantiation(self):
         text = module("(i32.const 0)", before='(import "host" "reader" (func $reader))')
         out = wasm.run(text, CONTRACT, ["test"])
@@ -41,6 +53,7 @@ class Isolation(TestCase):
     def test_fuel_memory_output_type_and_bad_source(self):
         fixtures = [
             (module("(loop $spin (br $spin)) (i32.const 0)"), "trapped"),
+            (module("(i32.const 0)", before='(data (i32.const 65535) "AB")'), "trapped"),
             (module("(i32.const 0)", pages="2 2"), "memory"),
             (module("(i32.const 0)", pages="1"), "memory"),
             (module("(i32.const 4097)"), "length"),

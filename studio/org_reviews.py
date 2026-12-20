@@ -278,7 +278,8 @@ Omit a decision if evidence is missing. The review stays open. Never claim a pro
             if any("calculation_repairs" in row for row in context["review_cycle"]["reports"]):
                 guide+="""
 Use calculation_repairs only for the matching work ID. Compare expected and actual results on the failed
-input and controls. An arithmetic check verifies the unchanged ratio with null for division by zero.
+input and controls. Check the requirement. Only a bare ratio guard can default to null at a zero divisor.
+An explicit fallback or unclear intent needs owner examples. A description alone is never a checked result.
 Derived historical values follow from that exact expression, without a new run. Missing fields are withheld.
 Only checked examples support a repair. Check the intended meaning separately. If evidence is missing,
 the owner can supply examples in the member profile. Never invent an expectation to award credit."""

@@ -620,7 +620,7 @@ class Service:
             with org_store.database(self.swarm.db_path) as db:
                 if op=="member-standing":
                     from . import org_standing
-                    details=org_standing.view(db,member,int(time.time()))
+                    details=org_standing.view(db,member,int(time.time()),before=organization._cursor(data,"before"))
                 else:
                     from . import cloud_inspection
                     details=cloud_inspection.view(db,self.swarm,member,int(time.time()))
@@ -790,12 +790,12 @@ def routes(service=None):
         allowed = ({"op","member","before","category"} if op=="thread_files" else
                    {"op","member","before","item","thread","events","linked_before","outputs_before"} if op=="worklog" else
                    {"op","member","before","root"} if op in ("conversation","channel-read") else
-                   {"op","member","before"} if op=="messages" else
+                   {"op","member","before"} if op in ("messages","member-standing") else
                    {"op","search","kind","before","item"} if op=="knowledge" else
                    {"op","before","resource"} if op=="peers" else
                    {"op","before"} if op=="channel-list" else
                    {"op","before","search"} if op=="conversations" else
-                   {"op","member"} if op in ("member-inspection","member-standing") else
+                   {"op","member"} if op=="member-inspection" else
                    {"op","job","before"} if op=="engineering" else
                    {"op","page"} if op=="cleanup" and not write else
                    {"op","kind","page","project_page","item"} if op=="briefing" else {"op"})
@@ -849,7 +849,7 @@ def routes(service=None):
             data = {k:query[k] for k in ("job","before") if k in query}
             if len(data)>1:
                 return error(400, "Choose a job or a page.")
-        elif op in ("messages","peers","channel-list"):
+        elif op in ("messages","member-standing","peers","channel-list"):
             data = {k:query[k] for k in ("before","resource") if k in query}
             if "resource" in data and data["resource"] not in ("uses","attention"):
                 return error(400,"Choose the shared activity view.")

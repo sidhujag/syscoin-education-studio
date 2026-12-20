@@ -9,6 +9,7 @@ import ast
 from dataclasses import dataclass
 import json
 import random
+import re
 
 from . import client_dialogue, org_store as store
 
@@ -116,6 +117,35 @@ def _derive(guard, data):
     return store.compact(left / divisor if divisor else None)
 
 
+# Only a bare arithmetic fault can use the documented absence convention.
+# Extra instructions (including explicit or ambiguous fallbacks) require
+# owner examples. Never derive an expected answer by interpreting prose.
+_BARE = re.compile(
+    r"(?:(?:handle|avoid|prevent|fix|guard against) )?(?:an? )?"
+    r"(?:(?:division|divide)[ -]by[ -]zero|(?:empty|zero) (?:counts?|divisors?|denominators?))\.?", re.I)
+
+
+def convention(failure, revision):
+    return all(_BARE.fullmatch(" ".join(text.split())) for text in (failure, revision))
+
+
+def requirement(failure, revision, method):
+    """Describe the source of the check without copying arbitrary work text."""
+    if method == "owner":
+        return "Owner examples define the required result on the failed input and the controls."
+    if method != "arithmetic":
+        return "The owner must supply the required result and independent examples."
+    if convention(failure, revision):
+        return "Default for undefined division: return null at zero and preserve the original ratio otherwise."
+    # A short literal is a cue for review only, never evidence of correctness.
+    for text in (failure, revision):
+        match = re.search(r"\breturn (null|true|false|-?\d{1,3}(?:\.\d{1,3})?)\.?$", text, re.I)
+        if (match and client_dialogue._safe(text) and not client_dialogue.confidential(text)
+                and not client_dialogue._LABEL_PRIVATE.search(text)):
+            return f"The description mentions returning {match[1]}. Confirm the intended zero result with owner examples."
+    return "The description needs review. The owner must confirm the intended zero result with examples."
+
+
 def _arithmetic(failed, work):
     """A partial numeric function. Preserve every defined ratio, mark absence with null."""
     if failed["kind"] != "program" or failed["reader"] or len(failed["input_data"]) > 512:
@@ -148,7 +178,10 @@ def _arithmetic(failed, work):
             controls.append(dict(input=data, expected=expected))
         if len(controls) == 2:
             guard = _guarded(_expression(work["source_code"]), division)
-            return guard, [dict(input=fixture, expected=None), *controls]
+            original = dict(input=fixture)
+            if convention(failed["body"], work["body"]):
+                original["expected"] = None
+            return guard, [original, *controls]
 
 
 def _calculate(work, data):
@@ -168,6 +201,8 @@ class Replay:
     kind: str
     source: str
     original_source: str
+    description: str
+    original_description: str
     fixture: str
     supplied: str
     output: str
@@ -180,6 +215,7 @@ class Replay:
         return (self.failed == failed["id"] and self.kind == work["kind"] == failed["kind"]
                 and self.fixture == failed["input_data"] and self.original_source == failed["source_code"]
                 and self.source == work["source_code"]
+                and self.description == work["body"] and self.original_description == failed["body"]
                 and self.supplied == work["input_data"] and self.output == work["output"])
 
 
@@ -234,5 +270,6 @@ def evaluate(failed, work, *, owner=None, historical=False):
         status = "mismatch"
     elif (guard or owner) and all(c["passed"] for c in cases):
         status = "checked"
-    return Replay(failed["id"], work["kind"], work["source_code"], failed["source_code"], fixture,
-                  work["input_data"], work["output"], bool(output), method, status, store.compact(cases))
+    return Replay(failed["id"], work["kind"], work["source_code"], failed["source_code"],
+                  work["body"], failed["body"], fixture, work["input_data"], work["output"],
+                  bool(output), method, status, store.compact(cases))

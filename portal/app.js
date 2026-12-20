@@ -2415,7 +2415,7 @@ document.addEventListener("visibilitychange",()=>{
   inbox.visibility();
   if(document.hidden){
     refreshNumber++;shownSequence=chatSequence;
-    stream.stop();site.close();hideKey();clearKeyEdit();pool.reset();hosting.suspend();learning.lock();peers.clear();tools.hide();clearTimeout(tick);
+    stream.stop();site.close();hideKey();clearKeyEdit();pool.reset();hosting.suspend();learning.lock();peers.clear();tools.hide(true);clearTimeout(tick);
   }
   else{
     if(roster.get(currentMember())?.independent){

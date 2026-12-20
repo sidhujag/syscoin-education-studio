@@ -81,7 +81,7 @@ async function portal(t,{role="owner",width=1150,timezoneId}={}){
         if(url.searchParams.has(key))expected.push(key);
       }
       if(op==="peers"&&["uses","attention"].includes(url.searchParams.get("resource")))expected.push("resource");
-      if(["messages","conversation","engineering","peers","thread_files"].includes(op)&&url.searchParams.has("before")) {
+      if(["messages","conversation","engineering","peers","thread_files","member-standing"].includes(op)&&url.searchParams.has("before")) {
         expected.push("before");assert.match(url.searchParams.get("before"),/^[1-9][0-9]{0,17}$/);
       }else if(op==="engineering"&&url.searchParams.has("job")){
         expected.push("job");assert.match(url.searchParams.get("job"),/^[1-9][0-9]{0,17}$/);
@@ -14424,4 +14424,104 @@ test("Delivery notices · keyboard dismissal reveals the next warning on a short
   await p.keyboard.press("Enter");
   assert.match(await visible(),/Alba Chen/);
   assert.deepEqual(posts.map(r=>r.body.member_id),["alba","sam","alexandria"]);
+});
+
+for(const width of [320,1180])test("Member standing · a tab switch and a failed read keep the exact repair request at "+width,async t=>{
+  const {p,posts,handlers,repair,panel,review,fill,submit}=await repairDesk(t,width);
+  await fill();await review.getByText("Add a case").click();
+  await review.getByLabel("Case 3 input").fill("[3,5,7]");
+  await review.getByLabel("Case 3 expected").fill("5");
+  const trigger=panel.getByText("Calculation #17 · Needs evidence",{exact:true});
+  await p.evaluate(()=>{
+    let hidden=false;
+    Object.defineProperty(document,"hidden",{get:()=>hidden});
+    for(hidden of [true,false])document.dispatchEvent(new Event("visibilitychange"));
+  });
+  await trigger.click();
+  assert.equal(await review.getByLabel("Case 3 input").inputValue(),"[3,5,7]");
+  handlers["calculation-check"]=()=>{
+    if(posts.length===1)return "drop";
+    Object.assign(repair,{revision:1,can_check:false,status:"checked",method:"owner"});
+    return {ok:true,work:17,version:7,passed:true};
+  };
+  await submit.click();await review.getByText("Check receipt").waitFor();
+  const read=handlers["member-standing"];
+  handlers["member-standing"]=()=>({status:503,error:"Temporary outage"});
+  await p.clock.fastForward(13000);
+  const retry=panel.getByText("Retry reviews");await retry.waitFor();
+  handlers["member-standing"]=read;
+  await retry.click();await trigger.click();
+  assert.equal(await review.getByLabel("Case 3 expected").inputValue(),"5");
+  assert.ok(await review.getByLabel("Case 2 input").isDisabled());
+  assert.equal(posts.length,1);
+  await review.getByText("Check receipt").click();await review.getByText("All results matched.").waitFor();
+  assert.equal(posts.length,2);assert.deepEqual(posts[1],posts[0]);
+  assert.equal(await p.inputValue("#draft"),"Keep this draft.");
+});
+
+for(const change of ["revision","version","access","owner","member","standing"])
+test("Member standing · a suspended repair expires on change to "+change,async t=>{
+  const {p,handlers,posts,repair,data,panel,review,fill,submit}=await repairDesk(t,1180);
+  const read=handlers["member-standing"],user=handlers.session();
+  await fill();handlers["calculation-check"]=()=>"drop";
+  await submit.click();await review.getByText("Check receipt").waitFor();
+  handlers["member-standing"]=()=>({status:change==="access"?403:503,error:"Unavailable"});
+  await p.clock.fastForward(13000);
+  const retry=panel.getByText("Retry reviews");await retry.waitFor();
+  handlers["member-standing"]=read;
+  if(change==="member"){
+    await p.fill("#draft","");await p.click("#reports button");await p.click("#profile-toggle");
+  }else if(change==="standing"){
+    handlers.session=()=>({...user,standing:false});
+    await p.clock.fastForward(13000);await panel.waitFor({state:"hidden"});
+    handlers.session=()=>user;
+    await p.clock.fastForward(13000);
+  }else if(change==="owner"){
+    handlers.session=()=>({...user,email:"other-owner@example.invalid"});
+    const reopened=p.waitForEvent("load");
+    await p.clock.fastForward(13000);await reopened;
+    await p.click("#show-chats");await p.click("#rail-dms [data-thread='dm:eng']");await p.click("#profile-toggle");
+  }else{
+    if(change==="revision")repair.revision++;
+    if(change==="version")data.version++;
+    await retry.click();
+  }
+  await panel.getByText("Calculation #17 · Needs evidence",{exact:true}).click();
+  assert.equal(await review.getByLabel("Case 2 input").inputValue(),"");
+  assert.ok(await submit.isEnabled());assert.equal(posts.length,1);
+});
+
+for(const width of [320,1180])test("Member standing · older repairs and explicit replacement at "+width,async t=>{
+  const {p,handlers,posts,repair,panel,review,fill}=await repairDesk(t,width);
+  await fill();
+  const newer=Array.from({length:6},(_,i)=>({...repair,work:29-i*2,status:"checked",can_check:false}));
+  const cursors=[];
+  handlers["member-standing"]=(member,before)=>{
+    cursors.push(before);
+    return {member,as_of:now,version:7,...(before?{calculation_repairs:[repair]}:
+      {calculation_repairs:newer,repair_before:19})};
+  };
+  await p.clock.fastForward(13000);
+  await panel.getByText("Latest calculations").waitFor();
+  assert.equal(await review.getByLabel("Case 2 input").inputValue(),"[2,4,6]");
+  await p.keyboard.press("Escape");await panel.getByText("Latest calculations").click();
+  Object.assign(repair,{status:"checked",can_check:false,can_recheck:true,method:"arithmetic",revision:4,
+    requirement:"The description mentions returning 0. Confirm the intended zero result with owner examples."});
+  await panel.getByText("Older calculations").click();
+  await panel.getByText("Calculation #17 · Checked").click();
+  assert.deepEqual(cursors,[null,"18",null,"19"]);
+  assert.match(await review.innerText(),/mentions returning 0/);
+  assert.doesNotMatch(await review.innerText(),/expects null/);
+  assert.equal(await review.locator("input").count(),0);
+  await review.getByText("Revise examples").click();
+  await review.getByText(/mismatch removes repair credit/).waitFor();
+  await fill();assert.equal(posts.length,0);
+  handlers["calculation-check"]=()=>{
+    Object.assign(repair,{status:"mismatch",can_check:true,can_recheck:false,revision:5,method:"owner"});
+    return {ok:true,work:17,version:7,passed:false};
+  };
+  await review.getByText("Replace check").click();
+  await review.getByText(/Repair credit remains on hold/).waitFor();
+  assert.deepEqual(posts.map(({body:b})=>[b.work,b.revision,b.version]),[[17,4,7]]);
+  assert.equal(await p.inputValue("#draft"),"Keep this draft.");
 });

@@ -60,7 +60,7 @@ The optional `label` is a single line of up to 80 characters. `audience` lists a
 
 ### Recover a service answer
 
-A service offer expires after three minutes. An expired offer stops new work. A request checked before expiry may finish, and the original caller may collect it while the same service revision, seat, operation and permissions still apply. A new offer or restored permission cannot take over an earlier request.
+A service offer expires after three minutes. An expired offer stops new work. The original caller can still check a queued request or repeat its exact ID and inputs to recover a missing receipt. These reads cannot renew the offer or start the work. A request checked before expiry may finish, and the caller may collect it while the same service revision, seat, operation and permissions still apply. Replacing the service or restoring a revoked permission cannot take over an earlier request.
 
 If a reply is lost, keep the same operation ID. The provider holds its exact result locally. On a later sweep it can send that result for a still-pending authorized job. If the job has left the queue it confirms the receipt with a digest alone. Neither case runs the operation again.
 

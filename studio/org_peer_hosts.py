@@ -136,7 +136,8 @@ def status(db, now, actor, id):
             result["delivery"]="stored" if job["response"] is not None else "withheld"
         if job["state"]=="queued":
             try:
-                _pending(db,now,_live(db,now,job["host"]),job)
+                check=_authorized if job["checked"] else _live
+                _pending(db,now,check(db,now,job["host"]),job)
             except store.Conflict:
                 result["state"]="unavailable"
         return result
@@ -147,8 +148,9 @@ def _request(db, now, row, scope, data, signed, offer):
     job=db.execute("SELECT * FROM org_peer_host_jobs WHERE actor=? AND operation=?",
                    (scope.actor,operation)).fetchone()
     if job:
+        # Reading an admitted operation (including recovery after a lost
+        # acknowledgement) neither starts work nor renews the provider.
         if (job["permission"]!=data["grant"] or job["applicant"]!=row["id"]
-                or job["state"]=="queued" and offer["expires"]<=now
                 or data["action"]=="host_request" and job["payload"]!=digest(data)):
             raise store.Conflict(_CHANGED)
         _requester(db,now,offer,job)

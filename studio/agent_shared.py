@@ -234,6 +234,9 @@ def use(agent, transport, entry, purpose, arguments, operation, *, current, owne
             return dict(state="succeeded",summary="Invitation queued." if kind=="email" else "Plan saved.")
         if state in ("queued","running","claimed","dispatch","pending"):
             return dict(state="waiting",job=job)
+        if kind=="host" and state=="withheld":
+            return dict(state=state,job=job,summary=f"Request {job} succeeded but the answer is unavailable. "
+                        "Check the result with the operator before considering another request.")
         if state in ("succeeded","completed"):
             data = item.get("response",item.get("output"))
             if data is None:

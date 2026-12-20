@@ -22,7 +22,7 @@ def install(db):
             scope INTEGER NOT NULL REFERENCES org_research_scopes(id), revision INTEGER NOT NULL,
             decision TEXT NOT NULL, reviewer TEXT NOT NULL, decided INTEGER NOT NULL, reason TEXT NOT NULL,
             title TEXT NOT NULL, brief TEXT NOT NULL, criterion TEXT NOT NULL, subjects TEXT NOT NULL,
-            trial_rule TEXT NOT NULL DEFAULT '{}',
+            trial_rule TEXT NOT NULL DEFAULT '{}', trial_approved INTEGER NOT NULL DEFAULT 0,
             PRIMARY KEY(scope,revision)) WITHOUT ROWID""",
         """CREATE TABLE IF NOT EXISTS org_research_tasks(
             job INTEGER PRIMARY KEY REFERENCES org_task_tests(job), scope INTEGER NOT NULL,
@@ -33,8 +33,11 @@ def install(db):
             job INTEGER NOT NULL REFERENCES org_research_tasks(job), observation TEXT NOT NULL,
             PRIMARY KEY(observation,job)) WITHOUT ROWID"""):
         db.execute(statement)
-    if "trial_rule" not in {row[1] for row in db.execute("PRAGMA table_info(org_research_versions)")}:
+    columns={row[1] for row in db.execute("PRAGMA table_info(org_research_versions)")}
+    if "trial_rule" not in columns:
         db.execute("ALTER TABLE org_research_versions ADD COLUMN trial_rule TEXT NOT NULL DEFAULT '{}'")
+    if "trial_approved" not in columns:
+        db.execute("ALTER TABLE org_research_versions ADD COLUMN trial_approved INTEGER NOT NULL DEFAULT 0")
 
 
 def installed(db):
@@ -81,18 +84,28 @@ def _waiting(db,now,actor):
     return ""
 
 
-def _save(db,now,scope,version,decision,reviewer,reason,title,brief,criterion,required,rule=None):
+def _save(db,now,scope,version,decision,reviewer,reason,title,brief,criterion,required,rule,approved):
     title=store.clean(title,100,"title")
     brief=store.clean(brief,2000,"public brief")
     criterion=store.clean(criterion,300,"success criterion")
     if not any(c.isalnum() for c in criterion):
         raise ValueError("State a success criterion.")
-    if rule is None:
-        rule=org_evidence._rule(dict(kind="research",title=title,brief=brief,criterion=criterion),False)
-    db.execute("""INSERT INTO org_research_versions VALUES(?,?,?,?,?,?,?,?,?,?,?)""",
+    db.execute("""INSERT INTO org_research_versions(scope,revision,decision,reviewer,decided,reason,
+               title,brief,criterion,subjects,trial_rule,trial_approved) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)""",
                (scope,version,decision,reviewer,now,reason,title,brief,criterion,store.compact(subjects(required)),
-                store.compact(rule)))
+                store.compact(rule),int(approved)))
     return dict(scope_id=scope,scope_revision=version,decision=decision)
+
+
+def _requirement(title,brief,criterion,rule=None):
+    terms=dict(kind="research",title=store.clean(title,100,"title"),brief=store.clean(brief,2000,"public brief"),
+               criterion=store.clean(criterion,300,"success criterion"))
+    if rule is None:
+        return org_evidence._rule(terms,False)
+    # The owner makes a complete choice. A known count or comparison in
+    # either text field cannot be silently contradicted by form defaults.
+    rule=org_evidence.trial_rule(rule)
+    return org_evidence._rule(dict(terms,**rule),True,rule)
 
 
 def _create(db,now,who,title,brief,criterion,required,*,turn=None,notes=(),rule=None):
@@ -101,9 +114,12 @@ def _create(db,now,who,title,brief,criterion,required,*,turn=None,notes=(),rule=
     origin=actor if turn else "owner"
     if _pending(db,actor):
         raise store.Conflict("Review the open assignment before starting another.")
+    approved=not turn and rule is not None
+    if not turn:
+        rule=_requirement(title,brief,criterion,rule)
     ident=db.execute("""INSERT INTO org_research_scopes(actor,sector,origin,turn,revision,open,notes)
         VALUES(?,?,?,?,1,1,?)""",(actor,who["sector"],origin,turn,store.compact(notes))).lastrowid
-    result=_save(db,now,ident,1,"propose" if turn else "assign",origin,"",title,brief,criterion,required,rule)
+    result=_save(db,now,ident,1,"propose" if turn else "assign",origin,"",title,brief,criterion,required,rule,approved)
     recipient=who["parent_id"] if turn else actor
     if recipient and (turn or not _waiting(db,now,actor)):
         db.execute("UPDATE org_minds SET next_at=min(next_at,?) WHERE id=?",(now,recipient))
@@ -132,6 +148,8 @@ def _live(db,row):
 
 def _scope_rule(row):
     saved=json.loads(row["trial_rule"]) if "trial_rule" in row.keys() else {}
+    if "trial_approved" in row.keys() and row["trial_approved"]:
+        return org_evidence.trial_rule(saved)
     # Old open scopes may have omitted a condition from the public brief.
     # Show the effective requirement without rewriting that version.
     terms=dict(kind="research",title=row["title"],brief=row["brief"],criterion=row["criterion"],**saved)
@@ -144,8 +162,11 @@ def _with_rule(item,row):
     except ValueError:
         # Keep an inconsistent old scope visible for amendment or closure.
         rule=json.loads(row["trial_rule"]) if "trial_rule" in row.keys() else {}
+        item["trial_rule_error"]="Compute evidence needs owner clarification."
     if rule:
         item["trial_rule"]=rule
+        if "trial_approved" in row.keys() and row["trial_approved"]:
+            item["trial_approved"]=True
     return item
 
 
@@ -153,6 +174,15 @@ def _view(row):
     return _with_rule(dict(scope_id=row["id"],scope_revision=row["revision"],author=row["actor"],
                            title=row["title"],brief=row["brief"],criterion=row["criterion"],
                            subjects=json.loads(row["subjects"]),decision=row["decision"]),row)
+
+
+def _preserves(previous,rule):
+    if not previous:
+        return True
+    if rule["minimum_executions"]<previous["minimum_executions"]:
+        return False
+    return previous["trial_check"]=="observe" or all(
+        rule.get(k)==v for k,v in previous.items() if k!="minimum_executions")
 
 
 def _decide(db,now,reviewer,actor,data):
@@ -184,15 +214,31 @@ def _decide(db,now,reviewer,actor,data):
             raise store.Conflict("Update the public assignment to reflect the narrower scope.")
     # A brief-only amendment can add requirements. Replacing an approved
     # measurement still requires an explicit change to the criterion.
-    rule=None
+    approved=bool(row["trial_approved"])
     if action=="decline":
         rule=json.loads(row["trial_rule"])
+    elif reviewer=="owner" and "trial_rule" in data:
+        approved=data["trial_rule"] is not None
+        rule=_requirement(row["title"],brief,criterion,data["trial_rule"])
+        if criterion==row["criterion"]:
+            try:
+                previous=_scope_rule(row)
+            except org_evidence.TrialRuleError:
+                # An unresolved legacy assignment has no approved comparison
+                # to preserve. Retain any recorded minimum on clarification.
+                previous=json.loads(row["trial_rule"])
+            if not approved or not _preserves(previous,rule):
+                raise org_evidence.TrialRuleError("Amend the success criterion to replace the existing measurement.")
+    elif approved:
+        rule=_requirement(row["title"],brief,criterion,_scope_rule(row))
     elif criterion==row["criterion"]:
         rule=_scope_rule(row)
         if brief!=row["brief"]:
             rule=org_evidence._rule(dict(kind="research",title=row["title"],brief=brief,
                                         criterion=criterion,**rule),bool(rule),prior=True)
-    result=_save(db,now,ident,revision+1,action,reviewer,reason,row["title"],brief,criterion,required,rule)
+    else:
+        rule=_requirement(row["title"],brief,criterion)
+    result=_save(db,now,ident,revision+1,action,reviewer,reason,row["title"],brief,criterion,required,rule,approved)
     db.execute("UPDATE org_research_scopes SET revision=?,open=? WHERE id=?",
                (revision+1,action!="decline",ident))
     store.event(db,now,reviewer,"review",f"Research scope #{ident} · v{revision+1}",
@@ -204,6 +250,10 @@ def _decide(db,now,reviewer,actor,data):
 def owner(db,now,data):
     fields={"action","request_id","version","member_id","decision"}
     action=data["decision"]
+    if action in ("assign","confirm","amend") and "trial_rule" in data:
+        if data["trial_rule"] is None and action!="amend":
+            raise org_evidence.TrialRuleError("Choose a measurement or follow the brief.")
+        fields.add("trial_rule")
     if action=="assign":
         fields.update(("title","brief","criterion","subjects"))
     else:
@@ -216,7 +266,8 @@ def owner(db,now,data):
         raise ValueError("Submit only the fields for this scope decision.")
     actor=data["member_id"]
     if action=="assign":
-        return _create(db,now,_member(db,actor),data["title"],data["brief"],data["criterion"],data["subjects"])
+        return _create(db,now,_member(db,actor),data["title"],data["brief"],data["criterion"],data["subjects"],
+                       rule=data.get("trial_rule"))
     return _decide(db,now,"owner",actor,data)
 
 
@@ -244,7 +295,11 @@ def attach(db,who,context,task):
     if not _live(db,row) or row["decision"]=="propose":
         context["research_pending"]=dict(scope_id=row["id"],scope_revision=row["revision"])
         return " A research scope is awaiting review. Do not resubmit it or claim that research started."
-    context["research_assignment"]=_view(row)
+    assignment=_view(row)
+    if assignment.get("trial_rule_error"):
+        context["research_pending"]=dict(scope_id=row["id"],scope_revision=row["revision"])
+        return " The owner needs to clarify the measurement before this assignment can launch."
+    context["research_assignment"]=assignment
     for field in ("scope_id","scope_revision"):
         task["properties"][field]={"type":"integer"}
         task["required"].append(field)
@@ -264,6 +319,8 @@ def _reviews(db,actor,scope=None):
                 # Ask the reviewer to enumerate independently instead of endorsing
                 # the author's proposed list or deriving a scope from a result.
                 item=_view(row)
+                if item.get("trial_rule_error"):
+                    continue
                 del item["subjects"]
                 yield item
 

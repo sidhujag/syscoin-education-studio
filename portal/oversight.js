@@ -52,6 +52,151 @@ function usageCost(r){
   return [unpriced&&unpriced+" unpriced",r.unallocated_attempts&&"Shared cost split unknown",
     r.reported_micros>0&&dollars(r.reported_micros)+" reported"].filter(Boolean).join(" · ");
 }
+
+const repairState={checked:"Checked",mismatch:"Mismatch",unconfirmed:"Needs evidence"};
+export function repairLabel(item){
+  return "Calculation #"+item.work+" · "+repairState[item.status];
+}
+
+function repairResults(item){
+  const results=node("div","repair-results");
+  const method={owner:"Owner examples",arithmetic:"Arithmetic checks",none:"Execution only"};
+  results.append(node("small","","Work #"+item.failed_work+" · v"+item.failed_version+" → v"+item.repaired_version+
+    " · "+method[item.method]));
+  if(item.method==="arithmetic")results.append(node("p","","The check keeps the original ratio and expects null "+
+    "when division is undefined."+(item.can_check?" If you need a different result, enter your own examples.":"")));
+  if(!item.cases.length)results.append(node("p","","No saved results to compare."));
+  for(const [index,test] of item.cases.entries()){
+    const row=node("div","repair-result");
+    const outcome=test.passed===true?"Matched":test.passed===false?"Mismatch":"Unchecked";
+    row.append(node("strong","",(test.origin==="failure"?"Original failure":"Case "+index)+" · "+outcome));
+    for(const [key,label] of [["input","Input"],["expected","Expected"],["actual",test.derived?"Derived":"Actual"]]){
+      const value=Object.hasOwn(test,key)?JSON.stringify(test[key]):"Unavailable";
+      row.append(node("small","",label),node("code","",value));
+    }
+    if(test.derived)row.append(node("small","derived","Derived from the saved formula without running it again."));
+    results.append(row);
+  }
+  return results;
+}
+
+// Keep typed examples and one exact pending request outside the polled profile.
+export function reviewRepair({api,item,version,active,refresh,closed}){
+  const dialog=node("dialog","learn review-editor repair-review"),title=node("h2","",repairLabel(item));
+  dialog.setAttribute("aria-label","Calculation review");
+  title.tabIndex=-1;title.autofocus=true;
+  const content=node("div"),status=node("p","learn-message"),buttons=node("div","buttons");
+  const form=node("form"),fields=node("fieldset"),submit=node("button","primary","Check repair");
+  const close=node("button","","Close");
+  close.type="button";close.onclick=()=>dialog.close();
+  status.setAttribute("role","status");
+  const body=node("div","review-body");
+  body.addEventListener("focusin",e=>{
+    if(e.target.matches("input,select,textarea"))e.target.scrollIntoView({block:"nearest"});
+  });
+  content.append(repairResults(item));body.append(title,content);
+  form.append(body);dialog.append(form);
+  buttons.append(close);
+  let pending,waiting=false,done=false,confirmed,shown=item,at=version;
+  function update(data){
+    const latest=data?.calculation_repairs?.find(row=>row.work===item.work&&row.failed_work===item.failed_work);
+    if(!active()||!latest){dialog.close();return;}
+    if(waiting)return;
+    if(data.version===at&&latest.revision===shown.revision&&latest.can_check===shown.can_check&&
+      latest.status===shown.status)return;
+    shown=latest;at=data.version;
+    title.textContent=repairLabel(latest);
+    content.replaceChildren(repairResults(latest));
+    if(!done||(confirmed&&latest.status!==confirmed)){
+      confirmed=null;
+      status.textContent="This evidence changed. Reopen the review to use the latest version.";
+      done=true;fields.hidden=submit.hidden=true;
+      close.focus();
+    }
+  }
+  if(item.can_check&&item.status!=="checked"&&Number.isSafeInteger(item.revision)&&Number.isSafeInteger(version)){
+    fields.append(node("strong","","Check the revised calculation"),
+      node("small","","Use small JSON values without private text. Give 2–4 new inputs with different expected results."));
+    function input(area,caption,example){
+      const wrap=node("label","",caption),el=node("input");
+      el.required=true;el.autocomplete="off";el.spellcheck=false;el.placeholder=example;
+      el.oninput=()=>el.setCustomValidity("");
+      wrap.append(el);area.append(wrap);
+      return el;
+    }
+    const expected=input(fields,"Expected result for work #"+item.failed_work,"e.g. 3");
+    const cases=node("div","repair-cases"),more=node("button","","Add a case"),less=node("button","","Remove last");
+    more.type=less.type="button";
+    function adjust(){
+      more.hidden=cases.children.length===4;
+      less.hidden=cases.children.length===2;
+    }
+    function add(){
+      const number=cases.children.length+1;
+      const row=node("div","learn-fields");
+      const first=input(row,"Case "+number+" input",number===1?"[1,3,5]":"[2,4,6]");
+      input(row,"Case "+number+" expected",number===1?"3":"4");
+      cases.append(row);
+      adjust();
+      return first;
+    }
+    add();add();
+    more.onclick=()=>add().focus();
+    less.onclick=()=>{cases.lastChild.remove();adjust();if(less.hidden)more.focus();};
+    const actions=node("div","buttons");actions.append(more,less);
+    fields.append(cases,actions,node("small","","This runs locally. Matching results can restore assignment priority and standing."));
+    body.append(fields);buttons.prepend(submit);
+    form.onsubmit=async e=>{
+      e.preventDefault();
+      if(waiting||done||!active()||!dialog.open)return;
+      if(!pending){
+        for(const el of fields.querySelectorAll("input")){
+          try{JSON.parse(el.value);}
+          catch{el.setCustomValidity("Enter a JSON value, such as 4 or [2,4,6].");el.reportValidity();return;}
+        }
+        // Keep the original JSON precision. The server also checks duplicate keys.
+        const controls=Array.from(cases.children,row=>{
+          const [a,b]=row.querySelectorAll("input");
+          return '{"input":'+a.value.trim()+',"expected":'+b.value.trim()+'}';
+        });
+        pending={request_id:crypto.randomUUID(),work:item.work,failed_work:item.failed_work,version,
+          revision:item.revision,expected:expected.value.trim(),controls:"["+controls.join(",")+"]"};
+      }
+      waiting=fields.disabled=submit.disabled=close.disabled=true;
+      status.textContent="Checking…";
+      try{
+        const result=await api("calculation-check",pending);
+        if(!active()||!dialog.open)return;
+        if(!result?.ok||result.work!==item.work||typeof result.passed!=="boolean"||result.version!==version)throw Error();
+        done=true;fields.hidden=submit.hidden=true;
+        confirmed=result.passed?"checked":"mismatch";
+        status.textContent=result.passed?"All results matched.":"Results differed. Repair credit remains on hold.";
+      }catch(error){
+        if(!active()||!dialog.open)return;
+        if(error.status===409){
+          done=true;fields.hidden=submit.hidden=true;
+          status.textContent="The work changed. Reopen the review to check the latest version.";
+        }else if(error.status===400){
+          pending=null;fields.disabled=submit.disabled=false;submit.textContent="Check repair";
+          status.textContent="Check the JSON values. Use fresh inputs, varied results and up to 512 bytes per value.";
+        }else{
+          status.textContent="Check unconfirmed. Retry the same request to verify it.";
+          submit.textContent="Check receipt";submit.disabled=false;
+        }
+      }finally{
+        waiting=close.disabled=false;
+      }
+      if(done){close.focus();refresh();}
+      else submit.focus();
+    };
+  }
+  form.append(status,buttons);
+  dialog.oncancel=e=>{if(waiting)e.preventDefault();};
+  dialog.onclose=()=>{dialog.remove();closed();};
+  document.body.append(dialog);dialog.showModal();
+  return {update,close:()=>dialog.close()};
+}
+
 function report(data){
   const m=data.model,s=data.settings;
   const mode=data.mode==="stopped"?"Stopped · one-off replies only":data.mode==="restart"?
@@ -65,6 +210,7 @@ function report(data){
   if(m.shared)head.append(node("small","","Studio calls in 24h · "+m.shared.calls+" of "+m.shared.limit));
   if(m.retry_at)head.append(node("p","inspection-note","All teams paused. Wait until "+stamp(m.retry_at)+" before retrying."));
   if(m.choices?.length)head.append(node("small","","Other approved models · "+m.choices.join(", ")));
+  if(m.checks.length)head.append(node("small","","These checks can guide this member’s model choice. Personal checks alone earn no shared credit."));
   for(const check of m.checks){
     const task=check.task==="owner"?"Owner messages":check.task==="legacy"?"Earlier turns":check.task;
     head.append(node("small","",["Independent checks",check.route,check.effort&&check.effort+" effort",

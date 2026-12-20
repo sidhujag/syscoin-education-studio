@@ -53,7 +53,7 @@ def _record(db, now, key, kind, reference, title, detail, work_id=None):
 def capture(db, who, now, context, work_id, project_id, read, observation, *, replay=org_repairs.UNPREPARED):
     """Record distinct, committed changes only. Never accept a self-reported skill level."""
     key = who["id"]
-    item = work_id and db.execute("""SELECT id,root,version,kind,title,body,ok,source_code,input_data,created_at
+    item = work_id and db.execute("""SELECT id,root,version,kind,title,body,ok,source_code,input_data,output,created_at
         FROM org_work WHERE id=? AND member_id=?""",(work_id,key)).fetchone()
     if item and item["ok"] == 1 and item["created_at"]==now:
         org_repairs.capture(db,key,now,item,replay)

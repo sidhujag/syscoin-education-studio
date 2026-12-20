@@ -45,6 +45,9 @@ def encode(value, kind, *, output=False):
 def _execute(wasm, source, inputs):
     cfg = wasm.Config()
     cfg.parallel_compilation = False
+    # Linux copy-on-write images can hit RLIMIT_FSIZE=0 before run().
+    # Initialize data segments directly in each fresh one-page memory.
+    cfg.memory_init_cow = False
     cfg.consume_fuel = True
     cfg.wasm_threads = False
     cfg.wasm_multi_memory = False

@@ -3,7 +3,7 @@
 Placement alone changes reporting lines. A plan holds no service authority,
 account information or invited addresses.
 """
-from . import org_roster as roster, org_store as store
+from . import org_roster as roster
 from .client_roster import department_schema as schema
 
 

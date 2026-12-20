@@ -107,6 +107,8 @@ The module must export exactly one `memory` of one 64 KiB page with the same max
 | Per batch | One to six cases, 2 CPU seconds, 3 wall seconds |
 | Compiler process | Core dumps and file growth disabled, additional 512 MiB address-space limit on Linux |
 
+Wasmtime copies active data segments directly into each fresh memory. This avoids growing a copy-on-write image under Linux's zero file-size limit. Run `python -B -m unittest tests.test_agent_tools.Isolation` on a native worker to check both preinitialized output and runtime writes under these limits.
+
 Darwin does not enforce the Linux address-space limit. The guest memory, stack, fuel and time limits still apply. Missing isolation support, an unavailable engine, a wrong version or an invalid contract yields a failed or held operation. No in-process interpreter fallback runs the source.
 
 

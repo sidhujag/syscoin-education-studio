@@ -137,7 +137,7 @@ An offline CPU run with llama.cpp b13435 and model SHA-256 `74a4da8c9fdbcd15bd1f
 
 An explicit turn override stays on the named route. With a saved preference, the worker checks the full request size, remaining calls and remaining spend under the reservation lock. If the preferred request costs too much, it can select a cheaper compatible grant for the same payer within both limits. The worker checks private-data approval, effort, tools and delegation again. A local preference cannot start a paid request. Unconfirmed paid sends still require reconciliation. Structured choices show `affordable_now` for paid or constrained routes, with 1 for a same-size request that fits before this call. This keeps payer details and account balances local.
 
-`fixed` prefers the configured route. `fast` and `economy` compare independent checks, delivery rate, then latency or cost respectively. A missing price uses the estimate when available. `measured` requires an active check on the configured route and matching observations on a competing route. The latest 256 attempts for the actor and objective are grouped by model, effort and task. An answer at medium effort gives no endorsement to a low-effort plan. See [the raw inference comparison](../scripts/compare_inference.py) for `ai.benchmark`.
+`fixed` prefers the configured route. `fast` and `economy` compare independent checks, delivery rate, then latency or cost respectively. A missing price uses the estimate when available. `measured` requires an active check on the configured route and matching observations on a competing route. The worker compares the same objective, effort and task for that actor. An answer at medium effort gives no endorsement to a low-effort plan. If you omit the effort, the preferred model’s default sets the level for comparisons. The recent window spans 256 distinct cases. Retrying an older case brings its full comparison back into the window. See [the raw inference comparison](../scripts/compare_inference.py) for `ai.benchmark`.
 
 ### Check an ordinary worker delivery
 
@@ -155,7 +155,11 @@ with a.store() as db:
 a.withdraw_evaluation("build-2")
 ```
 
-Only a checkpointed final answer counts as delivery. The original route receives the costs of its tool work and continuation, including a failed summary. `ai.deliveries` lists the receipts and price gaps for each attempt. `ai.measurements` reports grouped outcomes and `ai.request_measurements` reports raw model calls separately. A retired check or local method loses its endorsement while charges remain. The personal worker can score a delivered peer result against the private rubric but excludes it from ongoing route endorsements because it cannot confirm a peer's current approval while offline.
+Only a checkpointed final answer counts as delivery. The original route receives the costs of its tool work and continuation, including a failed summary. `ai.deliveries` lists every attempt on the goal with its receipts and price gaps. In `ai.measurements`, `attempts`, `completed` and `charges` describe the full activity in the comparison window. `ranked_attempts` and `ranked_completed` describe the sample used for route selection. Within that sample, `checked` and `passed` count independent checks. `ai.request_measurements` summarizes the latest 256 raw model requests separately.
+
+For each model at that effort and task, one blind input and expected answer count once. The first eligible observation stands across duplicate goals and check IDs. A failed attempt keeps its place when a retry is queued, refused, unresolved or wrong. A matching, checkpointed success on the original goal replaces the failed observation once. Its earlier charges remain. Retiring a check or its source tool removes its influence on quality, delivery rate, cost and latency comparisons. It leaves the expense ledger intact. A model choosing its next route sees only this eligible sample in `delivered_results`.
+
+Run `python -m studio.agent --db builder.db inspect` or read `a.inspect()["goals"]`. An evaluated goal shows `evaluation.personal_check`, the worker’s latest result against the pinned answer, and `evaluation.shared_award`, the last coordinator decision received by that worker. Personal-only checks show `not_required` for the award. A reserved assignment can show `passed` and `pending` together. Only a verified award on that delivery can make it eligible to rank. A peer tool result can satisfy the private rubric yet remain ineligible for ranking because an offline worker cannot confirm the peer’s continued approval. See [cooperative checks](agent-cooperation.md#inspect-the-evidence).
 
 `ai.infer` owns its SQLite transactions. It commits the unique request and objective usage before transport. Other methods use the caller's transaction. Repeated IDs return the recorded result, and reusing an ID for another request is rejected. Receipts store final text, decision factors, usage, outcome and elapsed time. They exclude private thinking blocks, raw prompts and provider sessions. Protect personal files and backups because they include the agent's work.
 
@@ -202,7 +206,7 @@ The hosted tables are additive. Studio creates them on the first approved primar
 ## Verification
 
 ```sh
-python -B -m unittest tests.test_agent_inference tests.test_org_primary tests.test_org_primary_attempts tests.test_org_primary_receipts tests.test_cloud_routes tests.test_cloud_anthropic tests.test_cloud_infer
+python -B -m unittest tests.test_agent_inference tests.test_agent_measurements tests.test_org_primary tests.test_org_primary_attempts tests.test_org_primary_receipts tests.test_cloud_routes tests.test_cloud_anthropic tests.test_cloud_infer
 ```
 
 These tests run the CPU selectors, SQLite state machine and worker with synthetic data. A loopback HTTP fixture exercises the local protocol. Hosted HTTPS replies are simulated. No paid provider or live model server was contacted. Before enabling an actual endpoint, validate the approved alias, effort, schema size, completion behavior, accounting and receipt shape against the intended server and account.

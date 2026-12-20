@@ -1,5 +1,4 @@
-import { $, node, text, showProgress, memberRole, avatarInitials, avatarHue } from "./ui.js";
-import { rememberPosition } from "./chat.js";
+import { $, node, text, showProgress, memberRole, avatarInitials, avatarHue, rememberPosition } from "./ui.js";
 import { knowledge } from "./knowledge.js";
 
 // A navigation read carries titles and recent member IDs. Opening the list

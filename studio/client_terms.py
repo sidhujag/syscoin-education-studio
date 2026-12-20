@@ -85,32 +85,36 @@ _ALIASES = {tuple(_words(alias)): concept for concept, aliases in _CONCEPTS.item
 _LONGEST = max(map(len, _ALIASES))
 
 
-def _terms(text, *, index=False, subphrases=False):
+def _phrases(text):
+    """Keep the original words alongside each concept, including short qualifiers."""
     words = _words(text)
     i = 0
     while i < len(words):
         for length in range(min(_LONGEST, len(words)-i), 0, -1):
             phrase = tuple(words[i:i+length])
             if phrase in _ALIASES:
-                yield _ALIASES[phrase]
-                if index and length > 1:
-                    for word in phrase:
-                        if word not in _STOP:
-                            yield _ALIASES.get((word,), word)
-                    # Personal recall also indexes shorter concepts occurring
-                    # contiguously in this alias, in any supported language.
-                    if subphrases:
-                        for size in range(2, length):
-                            for start in range(length-size+1):
-                                if term := _ALIASES.get(phrase[start:start+size]):
-                                    yield term
-                i += length
                 break
-        else:
-            word = words[i]
-            if word not in _STOP and len(word) <= 64:
-                yield word
-            i += 1
+        yield phrase, _ALIASES.get(phrase, phrase[0])
+        i += len(phrase)
+
+
+def _terms(text, *, index=False, subphrases=False):
+    for phrase, concept in _phrases(text):
+        length = len(phrase)
+        if length == 1 and phrase not in _ALIASES and (concept in _STOP or len(concept) > 64):
+            continue
+        yield concept
+        if index and length > 1:
+            for word in phrase:
+                if word not in _STOP:
+                    yield _ALIASES.get((word,), word)
+            # Personal recall also indexes shorter concepts occurring
+            # contiguously in this alias, in any supported language.
+            if subphrases:
+                for size in range(2, length):
+                    for start in range(length-size+1):
+                        if term := _ALIASES.get(phrase[start:start+size]):
+                            yield term
 
 
 _JOIN = re.compile(r"\b(?:correction[.!]|correcci[oó]n[.!]|(?:mr|mrs|ms|dr|prof|sr|sra|dra|e\.g|i\.e)\.)$",re.I)

@@ -1,5 +1,4 @@
-import { $, node, text, answerWithSources, memberRole, avatarInitials, avatarHue, showProgress } from "./ui.js";
-import { deliveryLabel } from "./work.js";
+import { $, node, text, answerWithSources, memberRole, avatarInitials, avatarHue, showProgress, rememberPosition } from "./ui.js";
 import { mediaDraft, mediaViewer } from "./media.js";
 
 // A DM's existing message refresh carries its saved settings. Keep the selects
@@ -129,27 +128,12 @@ const liveDelivery=new Map([
   ["unconfirmed","Live delivery unconfirmed"],["missed","Didn’t reach Live"]
 ]);
 
-// Preserve the first visible message, even if the oldest message on the
-// current page disappears or polling rebuilds the article while a sheet is open.
-export function rememberPosition(box){
-  const end=box.scrollHeight-box.clientHeight-box.scrollTop<40;
-  if(end)return ()=>{box.scrollTop=box.scrollHeight;};
-  const bounds=box.getBoundingClientRect(),scroll=box.scrollTop,anchors=new Map();
-  // Membership markers have no message ID. Use the first readable post
-  // still on the page after a poll, even if earlier rows rolled off.
-  for(const row of box.children){
-    const id=row.dataset.message||row.dataset.threadRoot;
-    if(!id)continue;
-    const rect=row.getBoundingClientRect();
-    if(rect.bottom<=bounds.top)continue;
-    if(rect.top>=bounds.bottom)break;
-    anchors.set(id,rect.top-bounds.top);
-  }
-  return ()=>{
-    const live=Array.from(box.children).find(el=>anchors.has(el.dataset.message||el.dataset.threadRoot));
-    if(live)box.scrollTop+=live.getBoundingClientRect().top-box.getBoundingClientRect().top-anchors.get(live.dataset.message||live.dataset.threadRoot);
-    else box.scrollTop=scroll;
-  };
+const taskDelivery={queued:"Queued",sending:"Sending",accepted:"Received by session",
+  missed:"Finished before delivery",cancelled:"Cancelled",declined:"Update declined",
+  unconfirmed:"Delivery unconfirmed"};
+
+function deliveryLabel(receipt) {
+  return receipt?" · Task #"+receipt.task+" · "+(taskDelivery[receipt.status]||"Checking delivery"):"";
 }
 
 // Match the server's Unicode character limit. Native maxlength clips pasted
@@ -358,7 +342,7 @@ export function chatPanel({api,name,steering,busy,refresh,ready,references,names
     }
   }
   function begin({title,sub,group=false,person=false,owner=true,independent=false,channel=false}){
-    active={title,sub,group,person,owner,independent,channel};
+    active={title,group,owner,independent,channel};
     media.setMode(independent?"none":channel?"channel":"hosted");
     $("attach").hidden=independent;
     text("person",title);text("sector",sub);

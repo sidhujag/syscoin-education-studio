@@ -152,10 +152,14 @@ class Agent:
 
     def goal(self, objective, *, text="", tool="", args=None, memories=(), context="private",
              examples=None, shared=False, contacts=None, exact=False, operation="", evaluation=None,
-             require_route=False):
+             require_route=False, recover_reply=False, local_only=False):
         """Pin selected personal inputs. Unselected memories are never inferred or synchronized."""
         key = uuid4().hex
         phase = "plan" if tool else "answer"
+        if type(local_only) is not bool:
+            raise ValueError("Choose whether to keep inference on built-in models.")
+        if type(recover_reply) is not bool:
+            raise ValueError("Choose whether a peer reply may reopen this plan once.")
         if type(require_route) is not bool or (require_route and not operation):
             raise ValueError("A reserved route requires a durable assignment ID.")
         if examples is not None:
@@ -177,6 +181,10 @@ class Agent:
                 signature = digest([objective, text, tool, args, selected, context, phase, exact,
                                     shared, contacts, evaluation, require_route, binding and
                                     [binding.workspace, binding.actor, binding.revision]])
+                if recover_reply:
+                    signature = digest([signature, "recover_reply"])
+                if local_only:
+                    signature = digest([signature, "local_only"])
                 db.execute("""CREATE TABLE IF NOT EXISTS goal_operations(
                     operation TEXT PRIMARY KEY, signature TEXT NOT NULL,
                     goal TEXT UNIQUE NOT NULL REFERENCES goals(id))""")
@@ -196,6 +204,8 @@ class Agent:
             # Restores can continue a prior step locally. Only newly created
             # goals can acquire a new billable request on another device.
             db.execute("INSERT INTO originated VALUES(?)", (key,))
+            if local_only:
+                agent_store.restrict_inference(db, key)
             if operation:
                 db.execute("INSERT INTO goal_operations VALUES(?,?,?)", (operation, signature, key))
             if shared is not False or contacts is not None or exact is not False:
@@ -214,8 +224,17 @@ class Agent:
             elif not shared and contacts is None and not selected and evaluation is None:
                 from . import agent_memory
                 agent_memory.bind_progress(db, key)
+            if recover_reply:
+                from . import agent_relay
+                agent_relay.reply_policy(db, self, key, recover=True)
             agent_local._prompt(db, db.execute("SELECT * FROM goals WHERE id=?", (key,)).fetchone())
         return key
+
+    def reply_policy(self, goal, *, recover):
+        """Let a reply wake this tool plan once, or keep peer review manual."""
+        from . import agent_relay
+        with self.store(write=True) as db:
+            return agent_relay.reply_policy(db, self, identifier(goal), recover=recover)
 
     def replan(self, goal, *, tool, args=None, shared=False, contacts=None):
         """Retire a held tool choice without reusing its operation ID."""
@@ -246,6 +265,8 @@ class Agent:
                           reason='' WHERE id=?""", (plain(tool, 300), arguments, goal))
             from . import agent_discovery
             agent_discovery.reselect(db, self, goal, shared=shared, contacts=contacts)
+            from . import agent_relay
+            agent_relay.clear_policy(db, goal)
 
     def _tool_receipt(self, db, result):
         """Keep the original validation record, but only report an active version as usable."""
@@ -294,9 +315,13 @@ class Agent:
                               OR (phase='learn' AND json_extract(arguments,'$.input') IS NULL))))""",
                     (plain(text, 59000), goal)).rowcount:
                 raise ValueError("Choose a question that needs evidence.")
+            from . import agent_relay
+            agent_relay.clear_policy(db, goal)
 
-    def retry(self, goal):
+    def retry(self, goal, *, local_only=False):
         """Only a confirmed failed model call can yield a new attempt."""
+        if type(local_only) is not bool:
+            raise ValueError("Choose whether to keep inference on built-in models.")
         with self.store(write=True) as db:
             row = db.execute("""SELECT * FROM goals WHERE id=? AND state='failed'
                 AND phase IN ('learn','answer','plan','summarize') AND lease=''""", (goal,)).fetchone()
@@ -309,6 +334,10 @@ class Agent:
                 decision = receipt = agent_inference.receipt(db, self.actor, key)
             if not receipt or receipt["state"] != "failed":
                 raise ValueError("Reconcile the original provider receipt before retrying.")
+            if local_only:
+                if decision:
+                    raise ValueError("A decision retry needs its original model. Use a new local goal instead.")
+                agent_store.restrict_inference(db, goal)
             history = dict(usage_ref=receipt["usage_ref"], plan_digest=receipt["plan_digest"])
             if decision:
                 history["decision"] = dict(route=decision["route"], effort=decision["effort"])
@@ -316,6 +345,7 @@ class Agent:
                        encode(row["reason"]), encode(history), agent_local.now()))
             db.execute("UPDATE goals SET step=step+1,state=?,reason='' WHERE id=?",
                        ("decision_retry" if decision else "ready", goal))
+            return dict(goal=goal, state="ready", **agent_local.route_notice(db, self.actor, goal))
 
     def run(self, *, goal="", route="", effort="", steps=1, decide=False):
         """Advance one goal. Opt in to a model decision on its first step only."""
@@ -333,7 +363,16 @@ class Agent:
             goals = [dict(r, memories=json.loads(r["memories"])) for r in db.execute(
                 """SELECT id,objective,step,phase,state,reason,result,tool,context,memories,
                    created,deadline FROM goals ORDER BY rowid""")]
+            from . import agent_outcomes
+            evaluations = agent_outcomes.evaluations(db, self.actor)
+            local = set(agent_store.local_goals(db))
             for goal in goals:
+                if goal["id"] in local:
+                    goal["local_only"] = True
+                elif goal["state"] == "ready" and goal["step"]:
+                    goal.update(agent_local.route_notice(db, self.actor, goal["id"]))
+                if goal["id"] in evaluations:
+                    goal["evaluation"] = evaluations[goal["id"]]
                 if goal["state"] in ("routing", "route_check"):
                     goal["state"] = "held"
                 if goal["state"] != "completed":
@@ -352,6 +391,8 @@ class Agent:
                     goal.update(state="running", reason="A step is active. Use resume --recover only after a crash.")
             checkpoints = [dict(r, value=json.loads(r["value"]), receipt=json.loads(r["receipt"]))
                            for r in db.execute("SELECT * FROM checkpoints ORDER BY rowid")]
+            from . import agent_relay
+            agent_relay.describe_replies(db, self, goals, checkpoints)
             # A delivered Studio message keeps its charge ID, not its original prompt.
             mail = {c["goal"]: c["receipt"]["mail"]["objective"] for c in checkpoints
                     if c["phase"] == "answer" and "mail" in c["receipt"]}

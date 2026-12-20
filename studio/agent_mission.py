@@ -137,7 +137,8 @@ class Mission:
             if digest(plan) != version or any(j["state"] in ("reserved", "running") for j in plan["jobs"]):
                 raise ValueError("Refresh the mission and reconcile any outstanding work.")
             current = _latest(plan)
-            history = [j for row in db.execute("SELECT data FROM agent_missions")
+            history = [j for row in db.execute("""SELECT data FROM agent_missions
+                       WHERE json_extract(data,'$.objective')=?""", (plan["objective"],))
                        for j in json.loads(row[0])["jobs"]]
             available = plan["limit"] - _tally(plan)
             eligible = []

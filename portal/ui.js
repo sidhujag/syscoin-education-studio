@@ -13,6 +13,29 @@ export function showProgress(target,initial,slow){
   },2000);
   return target;
 }
+// Preserve the first visible message, even if the oldest message on the
+// current page disappears or polling rebuilds the article while a sheet is open.
+export function rememberPosition(box){
+  const end=box.scrollHeight-box.clientHeight-box.scrollTop<40;
+  if(end)return ()=>{box.scrollTop=box.scrollHeight;};
+  const bounds=box.getBoundingClientRect(),scroll=box.scrollTop,anchors=new Map();
+  // Membership markers have no message ID. Use the first readable post
+  // still on the page after a poll, even if earlier rows rolled off.
+  for(const row of box.children){
+    const id=row.dataset.message||row.dataset.threadRoot;
+    if(!id)continue;
+    const rect=row.getBoundingClientRect();
+    if(rect.bottom<=bounds.top)continue;
+    if(rect.top>=bounds.bottom)break;
+    anchors.set(id,rect.top-bounds.top);
+  }
+  return ()=>{
+    const live=Array.from(box.children).find(el=>anchors.has(el.dataset.message||el.dataset.threadRoot));
+    if(live)box.scrollTop+=live.getBoundingClientRect().top-box.getBoundingClientRect().top-anchors.get(live.dataset.message||live.dataset.threadRoot);
+    else box.scrollTop=scroll;
+  };
+}
+
 export function avatarInitials(name){
   const [first,second]=name.trim().split(/\s+/u,2);
   const letters=second?[...first][0]+[...second][0]:[...first].slice(0,2).join("");

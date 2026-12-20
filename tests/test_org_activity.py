@@ -81,6 +81,30 @@ class Activity(TestCase):
         self.p.work("engineering", previous=key)
         self.assertFalse(self.keys())
 
+    def test_retired_investigation_stays_withheld_without_hiding_current_brief(self):
+        from studio import org_lineage
+        db, now = self.db, self.p.now
+        request = dict(track="joint", title="Scope", body="An outdated investigation.")
+        with self.assertRaises(store.Conflict):
+            org_coordination.create(db, now, dict(request, source_id="old", source_version="1"))
+        old = org_coordination.create(db, now, request)["project_id"]
+        new = org_coordination.create(db, now, dict(request, title="Current", body="Fresh."))["project_id"]
+        # Reopen an old desktop-linked row whose source can no longer be read.
+        db.execute("UPDATE org_briefs_workflow SET source_id='old',source_version='1' WHERE project_id=?", (old,))
+        self.hidden(f"project:{old}")
+        self.assertIn(f"project:{new}", self.keys())
+        self.assertFalse(org_lineage._state(db, now, old)[0])
+        self.assertTrue(org_lineage._state(db, now, new)[0])
+        context = dict(projects=[dict(id=old, body=request["body"]), dict(id=new, body="Fresh.")],
+                       messages=[dict(project_id=old, body=request["body"])])
+        org_coordination.attach(db, self.p.person("coordinator"), now, context)
+        self.assertNotIn(request["body"], str(context))
+        self.assertEqual([item["issue"] for item in context["studio"]["briefs"]], ["source", ""])
+        self.assertEqual(context["projects"][1]["body"], "Fresh.")
+        db.execute("UPDATE org_briefs_workflow SET source_id='' WHERE project_id=?", (old,))
+        self.hidden(f"project:{old}")
+        self.assertFalse(org_lineage._state(db, now, old)[0])
+
     def test_joint_brief_preserves_both_submissions_until_return_for_revision(self):
         org_coordination.create(self.db, self.p.now, dict(track="joint", title="Release", body="Check and explain."))
 

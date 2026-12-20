@@ -59,7 +59,7 @@ def targets(items,criterion):
     return planned
 
 
-def plan(db,job,items,followup):
+def plan(db,job,items,followup,scope=None):
     from . import cloud_session_outcomes
     _install_tests(db)  # A running workspace can predate the scoring contract.
     db.execute("INSERT INTO org_task_tests(job,targets) VALUES(?,?)",(job,store.compact(items)))
@@ -72,13 +72,13 @@ def plan(db,job,items,followup):
     # Freeze public criteria, model and cap before any spend. A manager-authorized
     # second attempt has already consumed the single revision.
     row=db.execute("SELECT * FROM org_sessions WHERE id=?",(job,)).fetchone()
-    brief=assignment(db,row)["brief"]
+    brief=assignment(db,row,scope)["brief"]
     outcome=dict(input=cloud_session_outcomes.criteria(brief,row["verify"],items),
                  model=row["model"],max_iterations=1 if followup else 2)
     db.execute("INSERT INTO org_task_outcomes(job,plan) VALUES(?,?)",(job,store.compact(outcome)))
 
 
-def assignment(db,job):
+def assignment(db,job,scope=None):
     """Only public task inputs travel to the executor. Never forward review mail."""
     if not installed(db):
         return {}
@@ -91,6 +91,12 @@ def assignment(db,job):
     brief=job["brief"]
     if row["brief"] and row["brief"]!=brief:
         brief=row["brief"]+"\nAdditional instructions for the retry\n"+brief
+    # The evaluator plan is created before pinning. The executor later
+    # reopens that same public approval, without private owner/reviewer mail.
+    if job["kind"]=="research":
+        scope=scope or org_research.binding(db,job["id"])
+        if scope and scope.get("trial_approved"):
+            brief+="\nApproved compute evidence\n"+org_evidence.describe(scope["trial_rule"])
     data=dict(targets=json.loads(row["targets"]),brief=brief)
     if trials:=org_evidence.trials(db,job["id"]):
         data["compute_trials"]=trials
@@ -206,6 +212,18 @@ def _items(db,actor,inputs,now,ids=None):
             data["additional_instructions"]=row["brief"]
         if previous:=json.loads(row["evidence"]):
             data["prior_dispositions"]=[v["disposition"] for v in previous]
+        # Pending work can also predate the proof gate. Show and check the
+        # effective requirement without rewriting the plan or original vote.
+        scope=data.get("research_scope",{})
+        if row["status"]=="revise" or (scope and not scope.get("trial_approved")):
+            try:
+                if scope.get("trial_rule_error"):
+                    raise ValueError("The owner must clarify this assignment.")
+                data.update(org_evidence._rule(data,bool(data.get("compute_trials")),scope.get("trial_rule"),prior=True))
+            except ValueError:
+                if row["status"]=="revise":
+                    continue  # incompatible tests need a new assignment
+                data["unbound_evidence"]=True
         if row["status"]=="pending":
             reviews.append(dict(data,check_results=json.loads(row["checks"]),
                                 prior_reason=row["reason"],previous=row["original"],effort=row["effort"],
@@ -213,12 +231,6 @@ def _items(db,actor,inputs,now,ids=None):
                                 commands=row["commands"],searches=row["searches"],
                                 budget_cents=row["cents"],reported_cents=row["spent"]))
         else:
-            # Additional retry instructions never replace the approved
-            # brief. Older assignments may have recorded a weaker selector.
-            try:
-                data.update(org_evidence._rule(data,bool(data.get("compute_trials")),prior=True))
-            except ValueError:
-                continue  # incompatible tests need a new assignment
             returns.append(dict(data,route=row["route"],max_cents=row["limit_cents"],reason=row["reason"]))
     return reviews,returns
 
@@ -261,7 +273,8 @@ fresh scored assignment covering the updated criteria. Do not approve or retry t
 Never verify unbound_evidence. Require every requested helper's own distinct numbered contribution
 in helper_tests. For web research verify each subject against its own opened_sources offsets.
 Check that the cited page supports the claim. An open is not proof of content. Count distinct
-compute_trials execution IDs and check their provenance against what the brief requested.
+compute_trials execution IDs and check their provenance against what the brief requested. Honor the
+approved trial_check and minimum_executions. A numeric target applies to each measured value separately.
 For check tasks, only mark met
 when all commands have a recorded zero exit. If a reproduction intentionally failed before a
 fix, request a clean verification of the final result. A self-assessment earns no credit.
@@ -430,8 +443,7 @@ def check_followup(db,who,now,context,choice,targets):
             or mandate.get("superseded") or choice["kind"]!=mandate["kind"]
             or sorted(choice.get("evidence_jobs",[]))!=sorted(r["request_id"] for r in mandate.get("compute_trials",()))
             or (mandate.get("trial_check") and
-                org_evidence._rule(choice,True,mandate)!=
-                {k:mandate[k] for k in ("minimum_executions","trial_check")})
+                org_evidence._rule(choice,True,mandate)!=org_evidence.rule_fields(mandate))
             or choice["cents"]>mandate["max_cents"] or
             (mandate["route"]=="helpers" and (choice["helpers"]<1 or choice.get("effort"))) or
             (mandate["route"]!="helpers" and (choice["helpers"] or choice.get("effort")!=mandate["route"])) or
@@ -448,14 +460,14 @@ def details(db, jobs):
         return
     visible={job["id"] for job in jobs}
     for job in jobs:
-        if job.get("verify") and org_evidence.route_held(db,job["id"]):
-            job["quality"]=dict(status="unscored")
-            continue
         if job.get("kind")=="research" and job.get("verify"):
             job["research_scope"]=org_research.binding(db,job["id"])
             if not job["research_scope"] and job["status"]=="completed":
                 job["quality"]=dict(status="unscored")
                 continue
+        if job.get("verify") and org_evidence.route_held(db,job["id"]):
+            job["quality"]=dict(status="unscored")
+            continue
         receipt=db.execute("SELECT receipt FROM org_task_outcomes WHERE job=?",(job["id"],)).fetchone()
         if receipt and job["status"] in ("running","completed"):
             job["assessment"]=_assessment(receipt["receipt"],job.get("session"))

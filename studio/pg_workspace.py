@@ -232,8 +232,13 @@ class Workspace:
             db.execute("BEGIN")
             if write:
                 org_guide_catalog.upgrade(db)
-                from . import org_discussions
+                from . import org_discussions, org_repairs
                 org_discussions.upgrade(db)
+                # Qualify legacy repair receipts once on the first committed
+                # writer. The serialized read-only path remains untouched.
+                if not org_repairs.installed(db):
+                    import time
+                    org_repairs.upgrade(db, int(time.time()))
                 try:
                     watched = org_updates.watch(db)
                 except Exception:

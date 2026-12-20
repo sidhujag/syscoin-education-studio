@@ -78,9 +78,12 @@ Repeating `synthesize` or `author` reuses the current validation. A rolled-back 
 | `remember TEXT`, `recall QUERY` | `a.remember(text)`, `a.recall(query)` | Save or search private notes locally |
 | `prefer ROUTE`, `undo` | `a.prefer(route, effort="low")`, `a.undo_preference()` | Change or undo the preferred model without granting access |
 | `goal QUESTION --text TEXT` | `a.goal(question, text=material)` | Queue a goal and return its ID |
+| `goal QUESTION --text TEXT --local-only` | `a.goal(question, text=material, local_only=True)` | Keep every inference on this goal on the built-in CPU models |
 | `run --goal ID --steps 2` | `a.run(goal=key, steps=2)` | Advance up to two steps, returning early on completion or hold |
 | `provide ID TEXT` | `a.provide(key, evidence)` | Supply missing material for a local question |
 | `retry ID` | `a.retry(key)` | Queue a fresh inference after confirmed failure |
+| `retry ID --local-only` | `a.retry(key, local_only=True)` | Limit this ordinary retry and all later inference on that goal to the built-in models |
+| `reply-policy ID once` | `a.reply_policy(key, recover=True)` | Reconsider a tool plan once after a verified answer. Use `manual` to return to manual review. |
 | `author --proposal FILE --objective GOAL` | `a.author(proposal, objective=goal)` | Test a typed WebAssembly implementation |
 | `rollback-tool ID --version N --reason TEXT` | `a.rollback_tool(tool_id, n, reason=reason)` | Return to a previous tested release, or disable the first version |
 | `pause`, `resume` | `a.pause()`, `a.resume()` | Stop new work and fence old commits, then allow a later explicit run |
@@ -89,6 +92,10 @@ Repeating `synthesize` or `author` reuses the current validation. A rolled-back 
 | `export ARCHIVE`, `restore ARCHIVE` | `a.export(archive)`, `Agent.restore(new_path, archive)` | Write a consistent snapshot or restore into a new file |
 
 Without `--goal`, a run picks the oldest ready goal. Address any hold and retry by ID. Resume never sends work by itself. A surviving process can finish accounting after pause. Its stale lease cannot commit a new answer. An abandoned lease expires after five minutes. The runtime reuses a committed model or tool receipt if the process died before the next checkpoint. Unknown model attempts stay held. Only an authenticated provider receipt through `agent_inference.reconcile` can settle them. Run the same goal by ID to read that receipt. If the confirmed result is a failure, `retry ID` retains the original receipt and gives the next attempt a fresh request ID. It cannot resubmit an unknown write. The CLI returns 1 on a held or failed run and 2 on invalid input.
+
+A route override lasts one inference. If the next ordinary attempt could return to a paid preference after a local step, the worker shows `next_inference` with the current route and effort. This preview reserves nothing. Dispatch checks the current preference, terms and permission again. A failed structured decision stays bound to its original route on retry.
+
+Use `--local-only` at intake or when queuing an ordinary retry to keep this goal on the built-in sentence and passage models after a restart, replan or transfer. That restriction also applies to a tool summary. It excludes loopback servers. It leaves other goals and any separately approved tool or contact permissions unchanged.
 
 An interrupted model override can stop before the provider receives anything. If
 `inspect` reports that no model receipt was saved, choose the goal and model again.

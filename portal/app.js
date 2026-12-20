@@ -1,7 +1,7 @@
-import { $, node, text, showProgress, departmentName, memberRole, matchesMember } from "./ui.js";
+import { $, node, text, showProgress, departmentName, memberRole, matchesMember, rememberPosition } from "./ui.js";
 import { researchPanel } from "./research.js";
 import { communityPanel } from "./community.js";
-import { chatPanel, memberPreferences, rememberPosition } from "./chat.js";
+import { chatPanel, memberPreferences } from "./chat.js";
 import { inboxPanel } from "./inbox.js";
 import { memberInspection } from "./oversight.js";
 import { groups } from "./groups.js";
@@ -57,7 +57,7 @@ function refreshReceipt(){
 }
 let participant;
 const channelsOnly=()=>session?.role==="participant"||session?.role==="viewer"&&session.channels&&view==="channels";
-async function showChannels(user,area){
+async function showChannels(user){
   const {participantHome}=await import("./participants.js");
   if(retired||!channelsOnly()||session!==user||document.hidden)return;
   const root=$("participant-home");
@@ -67,7 +67,7 @@ async function showChannels(user,area){
   $("nav").hidden=user.role==="participant";
   participant??=participantHome({root,api,session:()=>!retired&&channelsOnly()?session:null});
   if($("alert").dataset.offline){notice();delete $("alert").dataset.offline;}
-  await participant.refresh(area);
+  await participant.refresh();
 }
 function closeChannels(){
   participant?.clear();participant=null;
@@ -398,7 +398,7 @@ function portalStream(){
       clearTimeout(postTimer);postTimer=null;
       reading=true;
       try{
-        if(channels)await participant?.refresh("all");
+        if(channels)await participant?.refresh();
         else await readChat(session);
       }
       catch{if(current===socket)stop(true);}
@@ -450,7 +450,7 @@ function portalStream(){
       }catch{if(current===socket)stop(true);}
     };
   }
-  return {start,stop,request,live,changed,posted,idle:()=>live()&&!pending.size};
+  return {start,stop,request,live,posted,idle:()=>live()&&!pending.size};
 }
 const stream=portalStream();
 function clean(){
@@ -540,8 +540,7 @@ function avatar(p){
 }
 function lastActivity(p){
   if(p.assignment)return (p.assignment.active?"Assigned · ":"Last task · ")+elapsed(p.assignment.at);
-  if(p.independent)return p.last_at?"Shared "+elapsed(p.last_at):"No shared updates";
-  if(p.last_turn)return "Last turn · "+elapsed(p.last_turn);
+  if(!p.independent&&p.last_turn)return "Last turn · "+elapsed(p.last_turn);
   return p.last_at?"Shared "+elapsed(p.last_at):"No shared updates";
 }
 function personCard(p,cls=""){

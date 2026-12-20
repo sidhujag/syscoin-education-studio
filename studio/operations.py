@@ -42,18 +42,12 @@ OUTBOUND = {
 # Same Sepolia endpoint as the pinned deployment, also published by
 # https://ethereum.publicnode.com/. No credentials or alternative upstream.
 SEPOLIA = (f"Tanenbaum to Sepolia {BRIDGE_DEPLOYMENT} pause flags", "ethereum-sepolia-rpc.publicnode.com", 11155111)
-ROUTE_READS = {"tanenbaum_rpc": INBOUND, "bridge_reverse": OUTBOUND}
 BRIDGE_CHECKS = frozenset(("bridge_routes", "bridge_reverse"))
-BRIDGE_OBSERVATIONS = frozenset("observation-" + key.replace("_", "-") for key in BRIDGE_CHECKS)
-ARCHIVED_BRIDGE = ("This investigation used older bridge controls. "
-                   f"Check the {BRIDGE_DEPLOYMENT} pause flags for current status.")
 RPC_HOSTS = {entry[1] for entry in RPC.values()} | {SEPOLIA[1]}
 GET_PATHS = {entry[1]: "/api/v2" for entry in BLOCKBOOK.values()}
 GET_PATHS.update({entry[1]: EXPLORER_PATH for entry in EXPLORERS.values()})
 OPERATOR_FILE = "operator-health.json"
 IDLE_REPORT = "Operator reports idle, waiting for transactions."
-IDLE_INTENT = re.compile(
-    r"\b(idle|on[- ]demand|waiting (?:for|on) (?:(?:a|the|a new|the next) )?(?:transactions?|txs?))\b", re.I)
 OPERATOR = {
     "sequencer": "sequencer process", "bridge": "bridge", "validators": "bridge validators",
     "servers": "servers",

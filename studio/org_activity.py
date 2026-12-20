@@ -79,7 +79,7 @@ def _project(db, now, key, before):
         return
     project = visible[0]
     workflow = org_coordination.brief(db, key)
-    if workflow and (workflow["phase"] == "archived" or org_coordination._evidence(db, now, workflow)[2]):
+    if workflow and (workflow["phase"] == "archived" or org_coordination.evidence_issue(db, now, workflow)):
         return
     state = project["status"]
     if workflow and state not in ("blocked", "paused"):

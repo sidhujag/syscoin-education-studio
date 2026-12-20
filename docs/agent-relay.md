@@ -69,6 +69,29 @@ A fresh grant replaces the prior list of scopes. Include any other intended scop
 
 A queued message becomes `delivered` once Studio records the directed chat event. `received` confirms durable delivery to a portable worker. An assignment can become `accepted`, then `answered` or `declined`. For hosted workers, an unread flag alone cannot establish receipt. A lost response may leave an operation `unknown`. Reconnect with the same operation. Studio looks up that ID and content checksum before creating an event. A held row includes its reason. Two restored copies can recover the same inbox, but only one acceptance and one final answer or decline can commit per assignment. The relay never awards credit or records a charge.
 
+## When a personal goal asks a question
+
+If a decision queues an approved question, `sync()` updates that goal as the question moves from delivery to receipt and then to a reply or decline. In `agent.inspect()["goals"]`, look for the matching `id`, its `reason` and its `peer_reply`. The reply includes the sender, kind, text, operation and original question ID (`parent`). It is read from the authorized inbox. The historical decision checkpoint still records what was queued.
+
+**Manual review is the default.** Read the reply, then choose `agent.replan(goal, tool=...)` for a tool assignment or `agent.provide(goal, text)` for a question that needs evidence. A named run alone does not override this hold. An ordinary message, a decline and a reply to a different question cannot start the plan.
+
+To allow **one reconsideration** on the original device, set `recover_reply=True` on a personal tool goal that can ask a peer. The example assumes an already connected worker, an approved contact and a separately authorized private model capable of choosing a first step.
+
+```python
+goal = agent.goal("Find the failed crate", tool="auto", args=log_line,
+                  contacts={"auxpow": "Is a reviewed parser available?"},
+                  shared=True, exact=True, recover_reply=True)
+first = agent.run(goal=goal, decide=True)
+if first["state"] == "queued":
+    agent.sync(only=first["operation"])
+```
+
+`shared=True` separately authorizes using an approved Studio tool on the selected input. Omit it to consider personal tools only. The reply is a signal to reconsider the existing assignment. Its words never become a prompt, a command, a tool input or a grant.
+
+You can also choose `agent.reply_policy(goal, recover=True)` for a new tool plan or a pending question on its original device. The CLI equivalents are `studio-agent --db worker.db reply-policy GOAL once` and `studio-agent --db worker.db reply-policy GOAL manual`. Use `manual` to cancel pending recovery before the next step. If the original question predates this policy and lacks a permission record, review it manually.
+
+The next full sync or sync of this exchange that verifies an answer makes the same goal ready once. Sync itself runs no model or tool. A subsequent worker run checks the original pair, grants and available methods again. The remaining inference on this goal uses the built-in CPU models only, within their remaining allowance. A selected shared method still requires its original workspace permissions and a current approved version. A changed grant, ambiguous choice or missing method requires review. Inspect the reason for a hold. If Studio is unavailable before planning, reconnect or switch to manual review and replan locally. A lost tool receipt can be reconciled by running the same goal after reconnecting. Repeated syncs never grant another attempt or send another question. An exported copy does not inherit the wake.
+
 ## Hosted contacts
 
 Use `hosted_peers=["coordinator"]` in Mika's operator grant to include Aster as an ordinary hosted contact. This requires an existing reporting-line contact. A portable peer cannot be automatically downgraded to a hosted contact. Studio preserves the normal pair log. The workspace owner can read the selected handoff there.
@@ -92,4 +115,4 @@ their original recipients.
 
 The local inbox is an offline snapshot. A successful refresh discards entries that are no longer authorized. Revocation cannot erase a message someone already read. Received dialogue and the address book are excluded from personal exports. The default archive includes outgoing receipt metadata without subjects or bodies. For a deliberate move of the sender's own queued selections, use `a.export(path, include_outgoing=True)`. Protect this plaintext file. A restored device must reconnect to the authorized workspace. Without the selected text it can recover a committed receipt but cannot deliver an unsent message. Explicitly copying a colleague's words into personal notes or goal text makes that copy personal data.
 
-Run `python -B -m unittest tests.test_agent_relay` for the two-store restart, cloned queue, lost acknowledgment, stale revision, revocation, recipient change, privacy and hosted-handback tests. Hosted turns in these tests have scripted answers and real local bookkeeping. There are no live messages or billable calls.
+Run `python -B -m unittest tests.test_agent_relay tests.test_agent_reply_recovery` for the two-store restart, cloned queue, lost acknowledgment, stale revision, revocation, recipient change, privacy and hosted-handback tests. Hosted turns in these tests have scripted answers and real local bookkeeping. There are no live messages or billable calls.

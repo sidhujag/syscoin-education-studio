@@ -201,6 +201,13 @@ def activity(db):
     # and explicit work receipts can arrive in either order, or on their own.
     for table in ("org_spoken", "org_voice_tools"):
         latest.append(db.execute(f"SELECT count(*) FROM {table}").fetchone()[0] if table in tables else 0)
+    if "org_calculation_checks" in tables:
+        # The owner can correct a check without a new work revision or event.
+        # New author runs already change org_work. Importing historical
+        # receipts must leave an earlier preview usable on the first writer.
+        check = db.execute("SELECT max(id) FROM org_calculation_checks WHERE method='owner'").fetchone()[0]
+        if check:
+            latest.append(["calculation", check])
     if "org_people_channels" in tables:
         # Membership edits create no chat event. Protect changes made after
         # a clean-start approval without including any address in the stamp.

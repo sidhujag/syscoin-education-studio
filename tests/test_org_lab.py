@@ -4,7 +4,7 @@ import os
 import subprocess
 import sys
 import unittest
-from unittest.mock import patch
+from unittest.mock import mock_open, patch
 
 from studio import org_lab
 
@@ -103,6 +103,24 @@ return {'labels': labels, 'values': totals}"""
         with patch("resource.getrusage") as usage:
             usage.return_value.ru_maxrss = org_lab._MEMORY + 1
             with self.assertRaisesRegex(org_lab._Invalid, "memory limit"):
+                org_lab._check_memory()
+
+    def test_linux_worker_peak_requires_a_hard_limit_and_current_process_evidence(self):
+        memory = org_lab._MEMORY
+        with (patch.object(sys, "platform", "linux"), patch("resource.getrusage") as usage,
+              patch("resource.getrlimit", return_value=(memory, memory)) as limits):
+            usage.return_value.ru_maxrss = 2 * memory // 1024
+            with patch("builtins.open", mock_open(read_data=b"VmRSS: 4096 kB\nVmHWM: 8192 kB\n")):
+                org_lab._check_memory()
+                limits.return_value = (memory, memory * 2)
+                with self.assertRaises(org_lab._Invalid):
+                    org_lab._check_memory()
+            limits.return_value = (memory, memory)
+            for status in (b"VmHWM: 131073 kB", b"VmRSS: 8 kB", b"VmHWM: ?", b"VmHWM: 8 MB"):
+                with self.subTest(status=status), patch("builtins.open", mock_open(read_data=status)):
+                    with self.assertRaises(org_lab._Invalid):
+                        org_lab._check_memory()
+            with patch("builtins.open", side_effect=OSError), self.assertRaises(org_lab._Invalid):
                 org_lab._check_memory()
 
 

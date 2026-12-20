@@ -78,6 +78,7 @@ def _sources(db, tables):
 
 def current(db):
     """SQL predicate on org_milestones. Safe on old, read-only hosted snapshots."""
+    from . import org_repairs
     tables = _tables(db)
     other = f"org_milestones.kind NOT IN {_KINDS}"
     if not {"org_project_signoffs","org_attachment_pins"} <= tables:
@@ -93,7 +94,7 @@ def current(db):
           AND org_milestones.reference=CASE WHEN c.replaces IS NULL THEN cast(c.root AS TEXT)
               ELSE c.root||'/review/'||c.decision END
           AND NOT EXISTS(SELECT 1 FROM org_project_signoffs r WHERE r.replaces=c.milestone)
-          AND {_sources(db,tables)}))"""
+          AND {org_repairs.supported_work(db)} AND {_sources(db,tables)}))"""
 
 
 def _candidate(db, row, tables):
@@ -184,6 +185,7 @@ def receipt(db, milestone, *, tables=None):
 
 def report(db):
     """Read-only audit including projected migrations and unsupported existing awards."""
+    from . import org_repairs
     tables = _tables(db)
     awards,replaced = {},{}
     if "org_advances" in tables:
@@ -208,11 +210,14 @@ def report(db):
             item.update(status="would_bind" if pair else "would_hold",issue=issue)
             if pair:
                 item["candidate"] = dict(pair)
-                valid = db.execute(f"""SELECT {_sources(db,tables)} FROM org_milestones
+                valid = db.execute(f"""SELECT {_sources(db,tables)}, {org_repairs.supported_work(db)}
+                    FROM org_milestones
                     JOIN org_project_updates d ON d.id=? {_PAIR} WHERE org_milestones.id=?""",
                     (pair["decision"],key)).fetchone()
                 if not valid or not valid[0]:
                     item.update(status="would_hold",issue="Source no longer available")
+                elif not valid[1]:
+                    item.update(status="would_hold",issue="Calculation repair still needs checks")
         if key in awards:
             item["award"] = awards[key]
         if key in replaced:
@@ -261,6 +266,10 @@ def next_action(db, card, work):
     if (row["member_id"]!=lead or manager==lead or not row["latest"] or work["ok"]==0
             or work.get("media",{}).get("review")=="held"):
         return dict(stage="blocked",notice="Ask the lead for a fresh, current submission and an independent review.")
+    from . import org_repairs
+    if not db.execute(f"SELECT {org_repairs.supported_work(db)} FROM org_work w WHERE w.id=?",
+                      (work["id"],)).fetchone()[0]:
+        return dict(stage="blocked",notice="Check the calculation in the member profile or ask for a new revision.")
     target = f"Work #{work['id']} (v{work['version']})"
     project = f"Project #{key}"
     if submit or card["status"]=="done":

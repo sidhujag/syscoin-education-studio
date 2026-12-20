@@ -87,11 +87,25 @@ def _encode(value, limit):
 
 
 def _check_memory():
-    # Darwin reports peak RSS in bytes. Linux reports KiB and also enforces RLIMIT_AS.
     import resource
     scale = 1 if sys.platform == "darwin" else 1024
-    if resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * scale > _MEMORY:
-        raise _Invalid("Analysis exceeded the memory limit. Use a smaller sample.")
+    if resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * scale <= _MEMORY:
+        return
+    # On Linux ru_maxrss can include the parent's high-water mark before
+    # exec. With the hard address-space ceiling in force, check the peak
+    # of this executable's own memory map. Missing evidence fails closed.
+    if sys.platform == "linux" and 0 < resource.getrlimit(resource.RLIMIT_AS)[1] <= _MEMORY:
+        try:
+            with open("/proc/self/status", "rb") as status:
+                for line in status:
+                    if line.startswith(b"VmHWM:"):
+                        _, amount, unit = line.split()
+                        if unit == b"kB" and 0 < int(amount) * 1024 <= _MEMORY:
+                            return
+                        break
+        except (OSError, ValueError):
+            pass
+    raise _Invalid("Analysis exceeded the memory limit. Use a smaller sample.")
 
 
 class _Program:

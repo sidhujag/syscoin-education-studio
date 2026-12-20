@@ -21,6 +21,8 @@ def installed(db):
 RENTED=("gpu","gpu-large","cpu-large")
 _FIXTURES={org_benchmark.NAME:org_benchmark, org_rpc_benchmark.NAME:org_rpc_benchmark}
 
+MEASUREMENTS={name:(fixture.METRIC,fixture.UNIT) for name,fixture in _FIXTURES.items()}
+
 # Older workspaces are readable before their first write. A legacy completion
 # with no worker is a cache hit with no reliable execution ID or finish time.
 _FIELDS = {"execution_id":"INTEGER", "fresh":"INTEGER NOT NULL DEFAULT 0", "seed":"INTEGER",
@@ -124,7 +126,7 @@ def _receipt(db,row):
         previous=db.execute("SELECT worker FROM org_compute WHERE id=?",(origin["replication_of"],)).fetchone()
         receipt["same_worker"]=bool(previous and previous[0]==origin["worker"])
     if benchmark==org_benchmark.NAME:
-        receipt.update(metric="lookup speedup",unit="x",target=inputs[0])
+        receipt.update(metric=org_benchmark.METRIC,unit=org_benchmark.UNIT,target=inputs[0])
     elif benchmark==org_rpc_benchmark.NAME:
         receipt.update(org_rpc_benchmark.describe(inputs[0]))
     if row["output"]:

@@ -3,6 +3,7 @@ from statistics import median
 
 
 NAME = "lookup-v1"
+METRIC, UNIT = "lookup speedup", "x"
 RECORDS, QUERIES, PAIRS = 4096, 256, 5
 ARCHITECTURES = ("unknown","x86_64","aarch64","arm64","AMD64")
 
@@ -60,7 +61,7 @@ def measure(numbers, seed, target):
     if numbers[3:5]!=[expected,expected]:
         raise ValueError("Lookup check disagrees with the fixture.")
     speedup=median(a/b for a,b in zip(numbers[9::2],numbers[10::2]))
-    return dict(metric="lookup speedup",unit="x",value=speedup,target=target,
+    return dict(metric=METRIC,unit=UNIT,value=speedup,target=target,
                 outcome="positive" if speedup>=target else "negative",
                 samples=1,successes=int(speedup>=target),
                 python=".".join(map(str,numbers[5:8])),architecture=ARCHITECTURES[numbers[8]])

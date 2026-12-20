@@ -149,7 +149,7 @@ def _live(db,row):
 def _scope_rule(row):
     saved=json.loads(row["trial_rule"]) if "trial_rule" in row.keys() else {}
     if "trial_approved" in row.keys() and row["trial_approved"]:
-        return org_evidence.trial_rule(saved)
+        return _requirement(row["title"],row["brief"],row["criterion"],saved)
     # Old open scopes may have omitted a condition from the public brief.
     # Show the effective requirement without rewriting that version.
     terms=dict(kind="research",title=row["title"],brief=row["brief"],criterion=row["criterion"],**saved)
@@ -230,7 +230,7 @@ def _decide(db,now,reviewer,actor,data):
             if not approved or not _preserves(previous,rule):
                 raise org_evidence.TrialRuleError("Amend the success criterion to replace the existing measurement.")
     elif approved:
-        rule=_requirement(row["title"],brief,criterion,_scope_rule(row))
+        rule=_requirement(row["title"],brief,criterion,json.loads(row["trial_rule"]))
     elif criterion==row["criterion"]:
         rule=_scope_rule(row)
         if brief!=row["brief"]:
@@ -452,7 +452,7 @@ def binding(db,job):
     row=db.execute(_VERIFIED+" AND b.job=?",(job,)).fetchone()
     if row:
         return _with_rule(dict(scope_id=row["scope_id"],scope_revision=row["scope_revision"],
-                               subjects=json.loads(row["subjects"]),reviewer=row["reviewer"]),row)
+                               title=row["title"],subjects=json.loads(row["subjects"]),reviewer=row["reviewer"]),row)
 
 
 def approved_sql(db):

@@ -1,6 +1,6 @@
 """Evidence for managed assignments. Only public execution facts cross the task boundary."""
 
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from hashlib import sha256
 import json
 import math
@@ -221,7 +221,8 @@ _REQUIRES=re.compile(rf"\b({_COUNT})\s+"
 _TIMES=re.compile(rf"\b(?:twice|thrice|({_COUNT}) times)\b")
 _EXECUTIONS=re.compile(r"\b(?:executions?|runs?|ejecuci[oó]n(?:es)?)\b\s*(?:ids?\s*)?[:=]?\s*"
     r"((?:#\s*)?\d+(?:\s*(?:,\s*(?:and\s+)?|and\s+|y\s+|&\s*)(?:#\s*)?\d+)*)\b(?![.]\d)")
-_LOCAL=re.compile(r"\b(?:compute pool|lookup-v1|zksys-rpc-v1|(?:execution|run) (?:ids?|receipts?|outputs?)|linked trials?"
+_FIXTURE_NAMES="|".join(map(re.escape,org_compute.MEASUREMENTS))
+_LOCAL=re.compile(rf"\b(?:compute pool|{_FIXTURE_NAMES}|(?:execution|run) (?:ids?|receipts?|outputs?)|linked trials?"
                   r"|(?:linked|measured|observed|submitted|distinct|fresh|successful|compare|verify) (?:the )?(?:executions?|runs?))\b"
                   r"|\bruns?\s*#")
 _NOUN=re.compile(r"\b(?:executions?|ejecuci[oó]n(?:es)?)\b")
@@ -230,16 +231,19 @@ _REPORTED_BEFORE=re.compile(r"\b(?:paper|study|report|authors?|published account
                             r"(?:report|document|list|record)(?:s|ed)?) (?:the )?)$")
 _REPORTED_AFTER=re.compile(
     rf" (?:as )?(?:(?:reported|documented|described|listed|recorded) )?(?:in|by|from) {_PUBLIC_SOURCE}")
-_CLAUSE=re.compile(r"([.!?;,\n]|\b(?:and|but|then)\b)")
+# A decimal point belongs to the threshold, not the sentence boundary.
+_CLAUSE=re.compile(r"(\.(?!\d)|[!?;,\n]|\b(?:and|but|then)\b)")
 _REPEAT=r"(?:reproduce|replicate|re-?run|repeat)"
-_REPRODUCE=re.compile(rf"\b(?:{_REPEAT}|locally|compute pool|lookup-v1|zksys-rpc-v1|(?:local|studio) (?:compute|runs?|trials?)"
+_REPRODUCE=re.compile(rf"\b(?:{_REPEAT}|locally|compute pool|{_FIXTURE_NAMES}|(?:local|studio) (?:compute|runs?|trials?)"
                       r"|(?:execution|run) (?:ids?|receipts?))\b")
 _NO_REPEAT=re.compile(rf"\b(?:do not|don['’]t|never) (?:{_REPEAT}|run|use (?:the )?(?:studio )?compute pool)\b")
 _COPY=re.compile(r"\b(?:wording|(?:provided|supplied|quoted) (?:copy|text|excerpt|draft)"
                  r"|(?:draft|caption|glossary|excerpt|copy) (?:explicitly )?(?:say|state|mention|include|count|describe)s?"
                  r"|redacción|(?:borrador|glosario|extracto) (?:dice|menciona|incluye))\b")
 _COUNTED_ACTION=re.compile(r"\b[\w-]+ (runs \d+) [a-z][\w-]*s\b")
-_FIXTURE=re.compile(r"\b(?:lookup-v1|zksys-rpc-v1)\b")
+_FIXTURE=re.compile(rf"\b(?:{_FIXTURE_NAMES})\b")
+_CODE=re.compile(r"\b(?:code|program)[ _-](?:sha-?256|hash)\s*(?:[:=]|is\b)?\s*([a-z0-9]+)\b")
+_FIELD=re.compile(r"\b(benchmark|fixture|program|metric|unit)\s*[:=]\s*([^.,;!?\n]+)")
 TRIAL_RULES=("","observe","equal_output","meet_target","miss_target","target")
 _COMPARATORS={"lt":operator.lt,"lte":operator.le,"eq":operator.eq,"gte":operator.ge,"gt":operator.gt}
 _OUTPUT=r"(?:outputs?(?: values?)?|results?|values?)"
@@ -253,7 +257,20 @@ _OPTIONAL_EQUAL=re.compile(
     rf"(?:{_SAME}|(?:the )?{_OUTPUT} to (?:match|agree|be {_IDENTICAL}))"
     rf"|{_SAME} (?:is|are) (?:not required|optional)"
     rf"|no {_SAME} (?:is |are )?required)\b")
-_OBSERVATION=re.compile(r"\b(?:whether|(?:report|note|check|identify|determine|see|record|describe|find out|even) if)\b")
+_OBSERVATION=re.compile(r"\b(?:whether|(?:report|note|check|identify|determine|see|record|describe|find out|even) if|"
+                        r"(?:do(?:es)? not|don[’']t|doesn[’']t) require|without requiring|may be)\b")
+_BOUNDS={"gt":(">", "above", "greater than", "more than", "exceed", "exceeds", "over"),
+         "gte":(">=", "≥", "at least", "no less than", "greater than or equal to"),
+         "lt":("<", "below", "less than", "under"),
+         "lte":("<=", "≤", "at most", "no more than", "less than or equal to"),
+         "eq":("=", "==", "exactly", "equal to")}
+_BOUND_OP={word:op for op,words in _BOUNDS.items() for word in words}
+_BOUND=re.compile(r"("+"|".join((r"\b" if word[0].isalpha() else "")+re.escape(word)
+                  for word in _BOUND_OP)+r")\s*([+-]?(?:\d+(?:\.\d+)?|\.\d+)(?:e[+-]?\d+)?)")
+_VALUE=re.compile(rf"\b(?:{_OUTPUT}|each|both|all|every|must|shall|only if|requires?|be|are|is|scores?|"
+                  r"metrics?|targets?|limits?|thresholds?|speedup|measurements?|runs?|executions?)\s*(?:strictly\s*)?$")
+_UNPARSED_BOUND=re.compile(r"\b(?:threshold|(?:lower|upper) bound|(?:minimum|maximum) (?:value|result|output)|"
+                           r"or (?:higher|lower|more|less|better))\b")
 _TARGET=re.compile(r"\bmust (meet|reach|exceed|miss) (?:the |their )?(?:declared )?targets?\b")
 _REQUEST=re.compile(r"\b(?:use|require|perform|collect|conduct|submit|obtain|carry out|run|link|launch|"
                     r"execute|provide|include|need|complete|compare|record|verify|confirm|repeat|reproduce|replicate)\b")
@@ -323,16 +340,54 @@ def _editorial(choice):
     return choice.get("kind")=="review" and _COPY.search(checks) and not _NOUN.search(checks)
 
 
-
-
 def _matching_fixtures(choice,runs):
-    # A successful measurement in another unit cannot satisfy a named review.
-    if choice.get("kind")!="review":
+    """Bind every trial to the objective, independently of its score or outcome."""
+    if choice.get("kind") not in ("research","review"):
         return True
-    fields=[choice.get(k,"") for k in ("title","brief","verify","criterion","result")]
-    fields.extend(t.get("subject","")+" "+t["test"] for t in choice.get("targets",()))
-    names=set(_FIXTURE.findall(key(" ".join(fields))))
-    return not names or names=={run.get("benchmark") for run in runs}
+    scope=choice.get("research_scope",{})
+    # A worker may retitle a task. Its tests cannot broaden the approved
+    # measurement to include another program. A literature review needs no run.
+    if not runs and choice.get("kind")=="research":
+        return True
+
+    def objective_text(fields):
+        text="\n".join(key(_presentation(s)) for s in fields)
+        return _measurement_terms(text) if choice.get("kind")=="research" else text
+
+    def names(text):
+        return set(_FIXTURE.findall(text)) | {name for name,(metric,_) in org_compute.MEASUREMENTS.items()
+                                              if key(metric) in text}
+
+    fields=[choice.get(k,"") for k in ("brief","verify","criterion")]
+    fields.extend([scope.get("title",""),*scope.get("subjects",())])
+    approved=objective_text(fields)
+    actual={run.get("benchmark") for run in runs}
+    if (required:=names(approved)) and required!=actual:
+        return False
+    fields=[choice.get("title","")]
+    if choice.get("kind")=="review":
+        fields.append(choice.get("result",""))
+    for test in choice.get("targets",()):
+        fields.extend([test.get("subject",""),test["test"]])
+    objective=approved+"\n"+objective_text(fields)
+    if (required:=names(objective)) and required!=actual:
+        return False
+    codes=set(_CODE.findall(objective))
+    labels=_FIELD.findall(objective)
+    for run in runs:
+        if codes and codes!={run["code_sha256"]}:
+            return False
+        if run.get("benchmark") in org_compute.MEASUREMENTS:
+            if org_compute.MEASUREMENTS[run["benchmark"]]!=(run.get("metric"),run.get("unit")):
+                return False
+        for field,value in labels:
+            if field=="program" and value.strip()==run.get("code_sha256"):
+                continue
+            if field in ("program","fixture"):
+                field="benchmark"
+            if key(run.get(field,""))!=value.strip():
+                return False
+    return True
 
 
 def _measurement_terms(text):
@@ -387,6 +442,28 @@ def _comparisons(terms):
     return " ".join(_OBSERVATION.split(clause,1)[0] for clause in _CLAUSE.split(_OPTIONAL_EQUAL.sub(" ",terms)))
 
 
+def _check_bounds(comparisons,mandatory,approved):
+    # Remove repetition counts before checking numeric limits. One structured
+    # rule cannot prove an independent threshold AND exact agreement.
+    for clause in _CLAUSE.split(_REQUIRES.sub(" ",comparisons))[::2]:
+        for match in _BOUND.finditer(clause):
+            # A seed or a citation count does not constrain the measured value.
+            prefix=clause[:match.start()].strip()
+            if prefix and not _VALUE.search(prefix):
+                continue
+            if mandatory:
+                raise TrialRuleError("Choose one compute check. Split independent comparisons into separate assignments.")
+            try:
+                target=Decimal(match[2])
+            except InvalidOperation:
+                raise TrialRuleError("Choose a finite numeric target.") from None
+            if (not approved or approved["trial_check"]!="target" or approved["comparator"]!=_BOUND_OP[match[1]]
+                    or Decimal(str(approved["target"]))!=target):
+                raise TrialRuleError("Select Numeric target and match the comparator and target in the assignment.")
+        if _UNPARSED_BOUND.search(clause) and re.search(r"(?<![\w-])\d",_BOUND.sub(" ",clause)):
+            raise TrialRuleError("State one explicit comparison, such as ‘Each value must be above 0.5.’")
+
+
 def _unclear(terms,comparisons,mandatory):
     # Agreement with a tolerance is not necessarily exact equality.
     if re.search(r"\b(?:tolerance|within \d+)\b",comparisons):
@@ -427,10 +504,12 @@ def _rule(choice,linked,approved=None,*,prior=False):
     mandatory={"miss_target" if action=="miss" else "meet_target" for action in _TARGET.findall(comparisons)}
     # Ignore only the disclaimed comparison. Counts, approved selections
     # and a positive requirement elsewhere in either field still apply.
-    if _EQUAL.search(comparisons):
+    if _EQUAL.search(_BOUND.sub(" ",comparisons)):
         mandatory.add("equal_output")
     research=choice.get("kind")=="research"
     local_measurement=research and _local_research(terms)
+    if local_measurement or linked or minimum or rule or (research and mandatory):
+        _check_bounds(comparisons,mandatory,approved)
     if local_measurement and not approved and _unclear(terms,comparisons,mandatory):
         raise TrialRuleError("Choose Compute evidence and the minimum distinct runs. "
                              "Select Observe results only if differing results are acceptable.")
@@ -470,12 +549,14 @@ def _rule(choice,linked,approved=None,*,prior=False):
 def prepare(db,context,choice):
     offered=recent(context)
     approved=None
+    objective=choice
     # A retry may outlive the recent-runs carousel. Only its own manager's
     # still-current, exact mandate can restore those already-bound facts.
     if choice.get("followup"):
         for item in context.get("quality_followup",()):
             if item["task_id"]==choice["followup"]:
                 offered.update({run["request_id"]:run for run in item.get("compute_trials",())})
+                objective=item
                 if item.get("trial_check"):
                     approved=item
     elif choice.get("kind")=="research":
@@ -483,6 +564,7 @@ def prepare(db,context,choice):
         if scope.get("trial_rule_error"):
             raise TrialRuleError("Ask the owner to clarify the compute evidence before launch.")
         approved=scope.get("trial_rule")
+        objective=dict(choice,research_scope=scope)
     requests=choice.get("evidence_jobs",[])
     if (not isinstance(requests,list) or len(requests)>8 or any(type(i) is not int or i not in offered for i in requests)
             or (pins:=_resolve(db,requests,offered)) is None):
@@ -490,15 +572,14 @@ def prepare(db,context,choice):
     rule=_rule(choice,bool(pins),approved)
     if len(pins)<rule.get("minimum_executions",0):
         raise store.Conflict("Link enough distinct, completed executions to satisfy the test.")
-    if rule.get("trial_check")=="target" and any(
-            _number(org_compute.evidence(db,execution)) is None for _,execution,_,_ in pins):
+    runs=[org_compute.evidence(db,execution) for _,execution,_,_ in pins]
+    if rule.get("trial_check")=="target" and any(_number(run) is None for run in runs):
         raise TrialRuleError("A numeric target requires one numeric result or benchmark value for each run.")
     if rule.get("trial_check") in ("meet_target","miss_target") and any(
-            org_compute.evidence(db,execution).get("outcome") not in ("positive","negative")
-            for _,execution,_,_ in pins):
+            run.get("outcome") not in ("positive","negative") for run in runs):
         raise TrialRuleError("Link benchmark results that have a declared target.")
-    if not _matching_fixtures(choice,(offered[i] for i in requests)):
-        raise store.Conflict("Link the named benchmark results for this review.")
+    if not _matching_fixtures(objective,runs) or (choice.get("followup") and not _matching_fixtures(choice,runs)):
+        raise store.Conflict("Link each run to the requested benchmark, program, metric and unit.")
     # Older callers cannot distinguish unbound compute claims from unrelated
     # work. Return their result for inspection without granting experience.
     binding=(not offered or "evidence_jobs" in choice,pins)
@@ -895,10 +976,11 @@ def route_held(db,job):
 
 
 def _trial_indexed(db):
-    # Both the plan and its approving version have to be frozen. Old
-    # workspaces only had the first trigger, including during read-only use.
+    # Earlier workspaces froze the selected comparison but did not check
+    # the approved subject. Revalidate them even before the first write.
     return db.execute("""SELECT count(*) FROM sqlite_master WHERE type='trigger'
-        AND name IN ('org_freeze_trial_rule_v4','org_freeze_research_trial_v1')""").fetchone()[0]==2
+        AND name IN ('org_freeze_trial_rule_v4','org_freeze_research_trial_v1',
+                     'org_freeze_research_objective')""").fetchone()[0]==3
 
 
 def legacy_trial_holds(db,job=None):
@@ -924,13 +1006,13 @@ def legacy_trial_holds(db,job=None):
                 raise ValueError("Missing or ambiguous research approval.")
             # Before dispatch, reject an incompatible selection. For an existing
             # award, the actual evidence may still prove the stronger criterion.
-            rule=_rule(dict(row,targets=json.loads(row["targets"]),**saved),row["measured"],
-                       scope.get("trial_rule"),prior=not queued)
+            objective=dict(row,targets=json.loads(row["targets"]),research_scope=scope,**saved)
+            rule=_rule(objective,row["measured"],scope.get("trial_rule"),prior=not queued)
             if not rule:
                 continue
             runs=trials(db,ident)
             if (current(db,ident) and len(runs)>=rule["minimum_executions"]
-                    and (queued or _measured(rule,runs))):
+                    and _matching_fixtures(objective,runs) and (queued or _measured(rule,runs))):
                 continue
         except ValueError:
             pass
@@ -964,13 +1046,14 @@ def upgrade_claims(db):
     db.executemany(hold.format("?"),((job,) for job in legacy_trial_holds(db)))
     db.execute(f"""CREATE TRIGGER IF NOT EXISTS org_freeze_trial_rule_v4 AFTER UPDATE OF trial_rule ON org_task_provenance
         WHEN NEW.trial_rule IS NOT OLD.trial_rule BEGIN {hold.format("NEW.job")}; END""")
-    db.execute("""CREATE TRIGGER IF NOT EXISTS org_freeze_research_trial_v1
-        AFTER UPDATE OF trial_rule,trial_approved ON org_research_versions
-        WHEN NEW.trial_rule IS NOT OLD.trial_rule OR NEW.trial_approved IS NOT OLD.trial_approved BEGIN
-          INSERT INTO org_review_keys(job,digest,held)
-            SELECT job,'',1 FROM org_research_tasks WHERE scope=OLD.scope AND revision=OLD.revision
-            ON CONFLICT(job) DO UPDATE SET held=1;
-        END""")
+    for name,columns in (("trial_v1","trial_rule,trial_approved"),("objective","title,brief,criterion,subjects")):
+        changed=" OR ".join(f"NEW.{col} IS NOT OLD.{col}" for col in columns.split(","))
+        db.execute(f"""CREATE TRIGGER IF NOT EXISTS org_freeze_research_{name}
+            AFTER UPDATE OF {columns} ON org_research_versions WHEN {changed} BEGIN
+              INSERT INTO org_review_keys(job,digest,held)
+                SELECT job,'',1 FROM org_research_tasks WHERE scope=OLD.scope AND revision=OLD.revision
+                ON CONFLICT(job) DO UPDATE SET held=1;
+            END""")
 
 
 def _index_claims(db):

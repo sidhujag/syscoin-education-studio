@@ -23,10 +23,10 @@ def _private_text(db, now, actor, messages):
     if _installed(db, "org_calls") and db.execute("""SELECT 1 FROM org_calls WHERE actor=?
             AND status IN ('opening','live') AND expires>?""", (actor, now)).fetchone():
         return []
-    tables = [t for t in ("org_meet_chat", "org_voice_followups") if _installed(db, t)]
-    return [m["id"] for m in messages if m["sender"] == "owner" and m["kind"] == "message"
-            and not any(db.execute(f"SELECT 1 FROM {t} WHERE message=?", (m["id"],)).fetchone()
-                        for t in tables)]
+    from . import org_arrival_media
+    ids = [m["id"] for m in messages if m["sender"] == "owner" and m["kind"] == "message"]
+    allowed = org_arrival_media._without_voice(db, set(ids))
+    return [k for k in ids if k in allowed]
 
 
 def external(db):
@@ -140,7 +140,7 @@ def _receipt(db, now, applicant, data):
     return row[0] if row and _current(db, now, event, row[0]) else 0
 
 
-def _incoming(db, now, who, applicant, ctl, event=None, *, groups_after=None, media=None):
+def _incoming(db, now, who, applicant, ctl, event=None, *, groups_after=None, media=None, candidates=None):
     actor = who["id"]
     # Explicit sharing follows the current seat, including changes to managers.
     # Preserve existing Start-bound receipts for teams using implicit sharing.
@@ -158,6 +158,13 @@ def _incoming(db, now, who, applicant, ctl, event=None, *, groups_after=None, me
             WHERE r.event=e.id AND r.member=e.peer_id AND r.answer IS NOT NULL)"""
         requested = """EXISTS(SELECT 1 FROM org_chat_routes r WHERE r.event=e.id
             AND r.member=e.peer_id AND r.room IS NULL AND r.answer IS NULL)"""
+    args = (actor, now, event, event)
+    limit = _PAGE
+    if candidates is not None:
+        # A scoped reply needs only enough eligible messages to detect ambiguity.
+        limit = 2
+        extra += " AND e.id IN (SELECT value FROM json_each(?))"
+        args += (store.compact(sorted(candidates)),)
     rows = db.execute(f"""SELECT e.id, e.member_id AS sender, e.title AS subject, e.body,
                e.kind, e.reply_to, l.thread, {requested} AS requested, {posted} AS posted
           FROM org_events e JOIN org_chat_log l ON l.event_id=e.id
@@ -171,7 +178,7 @@ def _incoming(db, now, who, applicant, ctl, event=None, *, groups_after=None, me
           AND NOT EXISTS(SELECT 1 FROM org_chat_answers a WHERE a.message=e.id)
           AND NOT EXISTS(SELECT 1 FROM org_events a WHERE a.reply_to=e.id
               AND a.kind='handoff' AND a.member_id=e.peer_id AND a.peer_id=e.member_id)
-          {extra} ORDER BY e.member_id!='owner',requested DESC,e.id""", (actor, now, event, event))
+          {extra} ORDER BY e.member_id!='owner',requested DESC,e.id""", args)
     direct = []
     private = False
     for row in rows:
@@ -196,7 +203,7 @@ def _incoming(db, now, who, applicant, ctl, event=None, *, groups_after=None, me
         if not owner and not needs_reply and item["can_reply"]:
             item["manual_only"] = True
         direct.append(item)
-        if len(direct) == _PAGE:
+        if len(direct) == limit:
             break
     if private:
         if media:
@@ -220,13 +227,15 @@ def _incoming(db, now, who, applicant, ctl, event=None, *, groups_after=None, me
         direct = []
         private = False
     reserved = sum(m["can_reply"] and not m.get("manual_only") for m in direct)
-    if private or reserved == _PAGE:
+    if private or reserved == limit:
         yield from direct
         return
     groups = []
     participants = _installed(db, "org_people_channels")
     for route in org_replies.pending(db, now, actor=actor):
         key = route["event"]
+        if candidates is not None and key not in candidates:
+            continue
         if not route["room"] or route["answer"] or route["asked_at"] > now or (event and key != event):
             continue
         group = _group(db, now, actor, key)
@@ -245,7 +254,7 @@ def _incoming(db, now, who, applicant, ctl, event=None, *, groups_after=None, me
             from . import org_people_chat
             item["subject"] = org_people_chat.subject(db, route["sender"])
         groups.append(item)
-        if len(groups) + reserved == _PAGE:
+        if len(groups) + reserved == limit:
             break
     if media and groups:
         media.bind_channel(db, now, applicant, groups)
@@ -254,7 +263,7 @@ def _incoming(db, now, who, applicant, ctl, event=None, *, groups_after=None, me
 
     # Reserve room for addressed questions before limiting the private
     # backlog. Keep the usual direct-then-group order for manual polling.
-    yield from direct[:_PAGE-len(groups)]
+    yield from direct[:limit-len(groups)]
     yield from groups
 
 
@@ -298,7 +307,7 @@ def _deliver(db, now, actor, msg, body):
     return sent
 
 
-def handle(db, now, applicant, action, data, *, intent=None, vector=None, media=None):
+def handle(db, now, applicant, action, data, *, intent=None, vector=None, media=None, candidates=None):
     """Recheck the seat and exact input in the same transaction as the reply."""
     if action == "leave":
         return _leave(db, now, applicant)
@@ -367,7 +376,7 @@ def handle(db, now, applicant, action, data, *, intent=None, vector=None, media=
             raise ValueError("Check current messages before requesting group posts.")
         inbox = ()
         if ctl["enabled"] and not busy:
-            inbox = _incoming(db, now, who, applicant, ctl, groups_after=cursor, media=media)
+            inbox = _incoming(db, now, who, applicant, ctl, groups_after=cursor, media=media, candidates=candidates)
         view = dict(enabled=bool(ctl["enabled"]), busy=bool(busy), messages=list(inbox),
                     contacts=[] if data else list(_contacts(db, who).values()))
         if (view["messages"] and not applicant["sponsor"] and

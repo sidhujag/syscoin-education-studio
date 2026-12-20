@@ -260,3 +260,37 @@ class Hybrid(TestCase):
             self.assertLessEqual(score.call_count, self.semantics._CANDIDATES + 1)
         self.assertEqual(search(rows, self.query, semantic=scores)["items"], [self.item])
         self.assertEqual(self.encoded, [(True, [self.query])])
+
+    def test_word_pages_keep_their_order_when_the_index_warms(self):
+        rows = [dict(name=f"track_{i}") for i in range(26)]
+        items = rows + [self.item]
+        first = search(items, self.query, semantic=self.prepare(items))
+        self.assertEqual(first["next"], 12)
+        scores = self.prepare(items)
+        self.assertTrue(scores)
+        second = search(items, self.query, first["next"], semantic=scores)
+        self.assertEqual(second["next"], 24)
+        last = search(items, self.query, second["next"], semantic=scores)
+        self.assertIsNone(last["next"])
+        self.assertEqual(first["items"] + second["items"] + last["items"], rows)
+        self.assertEqual(search(items, self.query, semantic=scores)["items"][0], self.item)
+
+    def test_hybrid_pages_require_their_ranking_and_can_restart_or_retry(self):
+        rows = [dict(name=f"track_{i}") for i in range(26)]
+        items = rows + [self.item]
+        self.semantics.warm(items, self.index)
+        scores = self.prepare(items)
+        first = search(items, self.query, semantic=scores)
+        cursor = first["next"]
+        self.assertEqual(cursor, int(float(cursor)))
+        self.assertLess(cursor, 2**53)
+        for offline in (None, {}):
+            stale = search(items, self.query, cursor, semantic=offline)
+            self.assertFalse(stale["items"])
+            self.assertIsNone(stale["next"])
+            self.assertIn("first page", stale["restart"])
+            self.assertEqual(search(items, self.query, semantic=offline)["items"], rows[:12])
+        second = search(items, self.query, cursor, semantic=scores)
+        last = search(items, self.query, second["next"], semantic=scores)
+        self.assertIsNone(last["next"])
+        self.assertEqual(first["items"] + second["items"] + last["items"], [self.item] + rows)

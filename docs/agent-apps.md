@@ -22,6 +22,8 @@ for item in page["items"]:
 
 Choose the exact installation after checking the provider. A tool name can occur in several apps. Enable the chosen app only with approval. Pinning and following are separate choices.
 
+Pass a page’s `next` value unchanged as `cursor` with the same query and filters. Stop at `None`. If semantic ranking becomes unavailable, the signed reply has a `restart` message and the SDK raises `agent_apps.RestartSearch`. Retry that page when the service recovers or discard the old pages and start again. Access is checked on every page.
+
 ```python
 app = next(a for a in page["items"] if a["id"] == "forge")
 app = apps.preferences(app, enabled=True)

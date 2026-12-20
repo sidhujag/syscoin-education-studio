@@ -155,3 +155,23 @@ class StudioReader(unittest.IsolatedAsyncioTestCase):
             page = await self.read(client, "studio_shared")
             self.assertNotIn("sensitive", str(page))
             self.assertEqual(page["items"][0]["summary"], "Summary unavailable.")
+
+    async def test_interrupted_hybrid_catalog_advises_restart_instead_of_an_empty_page(self):
+        from studio import app_semantics
+        f = self.f
+        f.install(*(dict(f.entry, id=f"other-{i}") for i in range(12)))
+        query = "Find room"
+        items = f.client.catalog()["items"]
+        scores = {app_semantics.key(items[-1], query): .9}
+        lookup = self.enterContext(patch("studio.cloud_apps._Session.scores", return_value=scores))
+        async with self.connect() as client:
+            first = await self.read(client, "studio_apps", query=query)
+            self.assertEqual(first["items"][0]["id"], items[-1]["id"])
+            lookup.return_value = {}
+            stale = await client.call_tool("studio_apps", dict(query=query, cursor=first["next"]))
+            self.assertTrue(stale.is_error)
+            self.assertIsNone(stale.structured_content)
+            self.assertIn("first page", stale.content[0].text)
+            new = await self.read(client, "studio_apps", query=query)
+            self.assertEqual(new["next"], 12)
+            self.assertEqual(new["items"][0]["id"], items[0]["id"])

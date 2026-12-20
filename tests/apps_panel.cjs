@@ -619,6 +619,178 @@ test("Rapid repeated taps at the Share position only open review",async t=>{
   await byName(p,"Share snapshot").waitFor();
 });
 
+async function delayedRun(t){
+  const p=await mount(t,320,432);
+  await p.evaluate(()=>{
+    fx.hook=d=>d.action==="call"?new Promise((done,fail)=>{
+      fx.finish=(status,result)=>{
+        if(status!=null)fail(Object.assign(Error("Check the build number."),{status}));
+        else done({item:result});
+      };
+    }):null;
+    fx.open();
+  });
+  await fill(p);await click(p,"Run privately");
+  await p.waitForFunction(()=>!!fx.finish);
+  await click(p,"Close Apps");
+  await p.evaluate(()=>fx.open());await byName(p,"Check receipt").waitFor();
+  return p;
+}
+for(const status of [400,403])test("Reopened form corrects a delayed "+status+" without a receipt detour",async t=>{
+  const p=await delayedRun(t),build=p.getByLabel("Build",{exact:true});
+  await p.evaluate(code=>fx.finish(code),status);
+  await p.getByText("Check the build number.",{exact:true}).waitFor();
+  assert.equal(await byName(p,"Check receipt").count(),0);
+  assert.equal(await build.inputValue(),"735");
+  assert.ok(await byName(p,"Run privately").isEnabled());
+  await p.evaluate(()=>fx.hook=null);
+  await build.fill("736");await click(p,"Run privately");await byName(p,"Share…").waitFor();
+  const rows=await calls(p,"call");
+  assert.deepEqual(rows.map(r=>r.arguments),[{build:"735",days:30},{build:"736",days:30}]);
+  assert.notEqual(rows[0].request_id,rows[1].request_id);
+  assert.equal((await calls(p,"receipt")).length,0);
+});
+
+for(const status of [0,409,null])test("Reopened Run checks the original receipt after "+(status===0?"lost reply":status||"completion"),async t=>{
+  const p=await delayedRun(t);
+  await p.evaluate(code=>{
+    const run=fx.calls.find(row=>row.action==="call");
+    fx.records.set(run.request_id,{state:"withheld",summary:"Private answer"});
+    fx.finish(code,{state:"succeeded",summary:"Previous answer"});
+  },status);
+  assert.doesNotMatch(await p.locator(".ap-panel").innerText(),/in progress|Previous answer/);
+  assert.equal(await byName(p,"Start a new request").count(),status==null?0:1);
+  assert.equal(await byName(p,"Run privately").isEnabled(),status==null);
+  assert.equal((await calls(p,"receipt")).length,0);
+  await click(p,"Check receipt");await p.getByText("Withheld",{exact:true}).waitFor();
+  assert.doesNotMatch(await p.locator(".ap-panel").innerText(),/Previous answer|Private answer/);
+  assert.deepEqual((await calls(p,"receipt")).map(r=>r.request_id),[(await calls(p,"call"))[0].request_id]);
+  assert.equal((await calls(p,"call")).length,1);
+});
+
+for(const change of ["app","session"])test("An old denial leaves a newer "+change+" request alone",async t=>{
+  const p=await delayedRun(t);
+  await p.evaluate(change=>{
+    fx.first=fx.finish;
+    if(change==="app"){fx.panel.close();fx.app.id="other";}
+    else {fx.panel.clear();fx.ctx.epoch++;}
+    fx.open();
+  },change);
+  const input=p.getByLabel("Build",{exact:true});
+  await input.fill("908");await click(p,"Run privately");
+  await p.evaluate(()=>fx.first(400));
+  assert.equal(await input.inputValue(),"908");
+  assert.ok(await input.isDisabled());
+  assert.doesNotMatch(await p.locator(".ap-panel").innerText(),/Check the build number/);
+  await p.evaluate(()=>fx.finish(403));
+  await p.getByText("Check the build number.",{exact:true}).waitFor();
+  assert.ok(await input.isEnabled());assert.equal((await calls(p,"call")).length,2);
+});
+
+test("Back from share preview restores focus to the anchored Share action",async t=>{
+  const p=await mount(t,320,350);
+  await p.evaluate(()=>fx.open());await fill(p);await click(p,"Run privately");
+  await byName(p,"Share…").tap();await byName(p,"Share snapshot").waitFor();
+  await p.setViewportSize({width:880,height:450});await click(p,"Back");
+  await byName(p,"Share…").waitFor();
+  assert.ok(await byName(p,"Share…").evaluate(b=>document.activeElement===b));
+  assert.equal((await calls(p,"share")).length,0);
+});
+
+for(const outcome of ["interrupted","rejected","confirmed"])test("Reopened share settles in place when "+outcome,async t=>{
+  const p=await mount(t,390);
+  await p.evaluate(()=>{
+    fx.hook=d=>d.action==="share"?new Promise((done,fail)=>fx.finish=outcome=>{
+      if(outcome==="confirmed")done({item:{event:8}});
+      else fail(Object.assign(Error("Audience changed."),{status:outcome==="rejected"?409:0}));
+    }):null;
+    fx.open();
+  });
+  await fill(p);await click(p,"Run privately");await click(p,"Share…");await click(p,"Share snapshot");
+  await byName(p,"Sharing…").waitFor();await click(p,"Back");await click(p,"Share…");
+  await byName(p,"Sharing…").waitFor();await p.evaluate(value=>{fx.hook=null;fx.finish(value);},outcome);
+  if(outcome!=="interrupted"){
+    if(outcome==="rejected")await byName(p,"Check audience again").waitFor();
+    else await p.getByText("Shared with the original audience.",{exact:true}).waitFor();
+    assert.equal((await calls(p,"share")).length,1);
+    assert.equal(await byName(p,"Retry same share").count(),0);
+    return;
+  }
+  await click(p,"Retry same share");await p.getByText("Shared in chat").waitFor();
+  const [post]=await calls(p,"share");
+  assert.deepEqual(await calls(p,"share"),[post,post]);
+  assert.equal(await p.evaluate(()=>fx.shared.length),1);
+});
+
+test("Interrupted channel vote recovers after opening a thread without moving the draft caret",async t=>{
+  const p=await mount(t,1320,780,{guest:true});
+  await p.evaluate(()=>{
+    const slot=document.querySelector("#chat"),input=document.createElement("input");
+    input.id="reply";slot.after(input);
+    const card={event:39,app:"build",name:"Updates",provider:"Lab",author:"Ari",choice:null,
+      mode:"live",summary:"Release",destination:fx.ctx.destination,audience:"Release · 6 people",
+      stamp:"s1",updated:1800000000,choices:["Monday","Thursday"],counts:[0,1]};
+    fx.shared.push(card);fx.panel.card(slot,card);
+    fx.hook=d=>d.action==="vote"?new Promise((_,fail)=>fx.fail=()=>fail(Error())):null;
+  });
+  await p.locator(".ap-choice").first().click();await p.getByText(/Saving vote/).waitFor();
+  await p.evaluate(()=>fx.ctx.epoch++);await p.locator("#reply").fill("Please hold");
+  await p.evaluate(()=>{fx.hook=null;fx.fail();});
+  await p.keyboard.type(" until Friday");
+  assert.equal(await p.locator("#reply").inputValue(),"Please hold until Friday");
+  await click(p,"Retry same vote");await p.locator(".ap-choice[aria-pressed=true]").waitFor();
+  const [vote]=await calls(p,"vote");assert.deepEqual(await calls(p,"vote"),[vote,vote]);
+});
+
+for(const touch of [false,true])test("Dropped focus returns to the failed action with "+(touch?"touch":"keys"),async t=>{
+  const p=await mount(t,320,568);
+  async function activate(name){
+    const b=byName(p,name);
+    if(touch)await b.tap();
+    else await b.press("Enter");
+  }
+  async function focused(name){
+    const b=byName(p,name);await b.waitFor();
+    assert.ok(await b.evaluate(el=>{
+      const r=el.getBoundingClientRect();
+      return el===document.activeElement&&el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));
+    }),name);
+  }
+  await p.evaluate(()=>{
+    fx.hook=d=>{if(d.action==="call")throw Object.assign(Error("Review inputs."),{status:400});};
+    fx.open();
+  });
+  await fill(p);await activate("Run privately");await focused("Run privately");
+  await p.evaluate(()=>{fx.hook=null;fx.lost="call";});
+  await activate("Run privately");await focused("Check receipt");
+  await activate("Check receipt");await activate("Share…");await activate("Live poll");
+  await p.evaluate(()=>fx.lost="share");
+  await activate("Share live poll");await focused("Retry same share");
+  assert.equal((await calls(p,"share")).length,1);
+  await activate("Retry same share");await p.getByText("Shared in chat").waitFor();
+  await p.evaluate(()=>fx.lost="vote");
+  await p.locator(".ap-choice").first().click();await byName(p,"Retry same vote").waitFor();
+  await p.evaluate(()=>fx.lost="vote");
+  await activate("Retry same vote");await focused("Retry same vote");
+  const [vote]=await calls(p,"vote");assert.deepEqual(await calls(p,"vote"),[vote,vote]);
+});
+
+for(const action of ["call","share"])test("Late "+action+" failure keeps typing in a newer draft",async t=>{
+  const p=await mount(t,1320);
+  await p.evaluate(action=>{
+    const draft=document.createElement("input");draft.id="draft";document.querySelector("#chat").append(draft);
+    fx.hook=d=>d.action===action?new Promise((_,fail)=>fx.fail=()=>fail(Object.assign(Error("Refused."),{
+      status:action==="call"?400:0}))):null;
+    fx.open();
+  },action);
+  await fill(p);await click(p,"Run privately");
+  if(action==="share"){await click(p,"Share…");await click(p,"Share snapshot");}
+  await p.waitForFunction(()=>!!fx.fail);await p.locator("#draft").fill("Limit 15");
+  await p.evaluate(()=>fx.fail());await p.keyboard.type("00");
+  assert.equal(await p.locator("#draft").inputValue(),"Limit 1500");
+  assert.equal((await calls(p,action)).length,1);
+});
+
 for(const [w,h] of [[320,568],[390,320],[568,320],[1320,720]])test("Long review scrolls independently of the Share action "+w+"×"+h,async t=>{
   const p=await mount(t,w,h);
   await p.evaluate(()=>fx.open());await fill(p);await click(p,"Run privately");
@@ -658,4 +830,26 @@ for(const w of [320,390,568])test("First input and Run visible before touching a
     return [input.top,body.top,input.bottom,body.bottom,run.bottom];
   });
   assert.ok(before[0]>=before[1]&&before[2]<=before[3]&&before[4]<=320,before.join(" "));
+});
+
+test("An interrupted ranked page can restart with the same query and filter",async t=>{
+  const p=await mount(t,320,568);
+  await p.evaluate(()=>{
+    fx.hook=({action,query,cursor})=>{
+      if(action!=="catalog"||!query)return;
+      if(cursor)return {items:[],next:null,restart:"Search order changed.",pins:[]};
+      return {items:[fx.app],next:2**52+12,pins:[]};
+    };
+    fx.panel.open();
+  });
+  const search=p.getByLabel("Search apps"),filter=p.getByLabel("Filter apps");
+  await filter.selectOption("enabled");
+  await search.fill("release health");
+  await click(p,"Show more");
+  await click(p,"Start from the first page");
+  await byName(p,"Show more").waitFor();
+  assert.equal(await search.inputValue(),"release health");
+  assert.equal(await filter.inputValue(),"enabled");
+  assert.deepEqual((await calls(p,"catalog")).filter(d=>d.query).map(d=>d.cursor),[0,2**52+12,0]);
+  assert.equal(await p.locator(".ap-row").count(),1);
 });

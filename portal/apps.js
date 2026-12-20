@@ -50,22 +50,45 @@ function row(title,subtitle,run,name){
 function resultBody(result){
   const body=div("result",node("p","ap-answer",result.summary));
   const data=result.data;
-  if(!data||typeof data!=="object")return body;
-  const values=node("dl","ap-values");
-  for(const [key,value] of Object.entries(data)){
-    if(result.choices&&Array.isArray(value)&&value.length===result.choices.length&&
-      value.every((v,i)=>v===result.choices[i]))continue;
-    const term=node("dt","",label(key)),detail=node("dd");
-    if(Array.isArray(value)&&value.every(v=>typeof v==="string")){
-      const list=node("ul");
-      for(const text of value)list.append(node("li","",text));
-      detail.append(list);
-    }else if(value&&typeof value==="object"){
-      detail.append(node("pre","",JSON.stringify(value,null,2)));
-    }else detail.textContent=String(value);
-    values.append(term,detail);
+  if(!data||typeof data!=="object"||!Object.keys(data).length)return body;
+  // Bound the native preview even for many tiny or deeply nested values.
+  // The original structured result remains available without another call.
+  let remaining=200;
+  function render(value,depth=0){
+    if(value===null)return node("span","ap-empty","Not provided");
+    if(value==="")return node("span","ap-empty","Empty text");
+    if(typeof value==="boolean")return value?"Yes":"No";
+    if(typeof value!=="object")return String(value);
+    const array=Array.isArray(value),entries=Object.entries(value);
+    if(!entries.length)return node("span","ap-empty",array?"No items":"No fields");
+    if(depth>=6||entries.length>remaining)return node("span","ap-empty","See JSON for details");
+    remaining-=entries.length;
+    if(array){
+      const records=value.some(v=>v&&typeof v==="object");
+      const list=node("ul",records?"ap-records":"ap-items");
+      for(const item of value){
+        const row=node("li");row.append(render(item,depth+1));list.append(row);
+      }
+      return list;
+    }
+    const values=node("dl","ap-values");
+    for(const [key,item] of entries){
+      if(!depth&&result.choices&&Array.isArray(item)&&item.length===result.choices.length&&
+        item.every((v,i)=>v===result.choices[i]))continue;
+      const detail=node("dd");
+      detail.append(render(item,depth+1));
+      values.append(node("dt","",label(key)),detail);
+    }
+    return values;
   }
-  if(values.childElementCount)body.append(values);
+  const values=render(data);
+  if(values.matches("dl:empty"))return body;
+  const raw=node("details","ap-json");
+  raw.append(node("summary","","View JSON"));
+  raw.ontoggle=()=>{
+    if(raw.open&&!raw.querySelector("pre"))raw.append(node("pre","",JSON.stringify(data,null,2)));
+  };
+  body.append(values,raw);
   return body;
 }
 
@@ -168,6 +191,10 @@ export function createApps(host){
   const message=e=>e?.status>=400&&e.status<500?e.message:"Couldn’t load this right now. Check your connection and try again.";
   const definite=e=>e?.status>=400&&e.status<500&&e.status!==408;
   const scoped=(app,tool)=>[app.id,app.revision,tool.name,tool.version];
+  function recoverFocus(control){
+    if(document.activeElement===document.body&&control?.isConnected&&!document.hidden)
+      control.focus({preventScroll:true});
+  }
   function close(){
     if(!stack.length)return;
     serial++;clearTimeout(timer);stack.length=0;origin=null;
@@ -201,7 +228,7 @@ export function createApps(host){
     if(!v)return;
     v.scroll=body.scrollTop;
     const focus=document.activeElement;
-    v.focus=main.contains(focus)?focus.dataset.returnKey:null;
+    v.focus=frame.contains(focus)?focus.dataset.returnKey:null;
     v.caret=v.focus&&focus.selectionStart!=null?[focus.selectionStart,focus.selectionEnd,focus.selectionDirection]:null;
   }
   function push(view,replace=false){
@@ -263,6 +290,7 @@ export function createApps(host){
   function paint(returning=false,focus=true){
     const token=++serial,v=current();
     if(!valid(origin))return;
+    const recover=focus&&!returning&&v.kind==="result"&&document.activeElement===document.body;
     clearTimeout(timer);main.replaceChildren();bar.replaceChildren();tabs.replaceChildren();body.scrollTop=0;
     const title=node("h2","ap-heading",v.title);
     title.tabIndex=-1;title.title=v.title;
@@ -271,7 +299,7 @@ export function createApps(host){
     size.classList.add("ap-size");
     top.replaceChildren(toolButton("back","Back",back),title,size,toolButton("close","Close Apps",close));
     if(v.app?.enabled&&v.kind!=="preview")pinControl(v.app);
-    if(focus&&(!returning||host.root.contains(document.activeElement)||document.activeElement===document.body))
+    if(focus&&!recover&&(!returning||host.root.contains(document.activeElement)||document.activeElement===document.body))
       title.focus({preventScroll:true});
     const loading=status("Loading…");
     main.append(loading);
@@ -282,14 +310,15 @@ export function createApps(host){
       // Tools can be offline while local results and consent still work.
       bar.replaceChildren();
       if(v.kind!=="app")main.replaceChildren();
-      main.append(hint(message(e)),button("Try again",()=>paint()));
+      main.append(hint(message(e)),button("Try again",()=>paint(),"ap-retry"));
     }).finally(()=>{
       if(!live(token))return;
       loading.remove();
+      if(recover)recoverFocus(main.querySelector(".ap-retry")||title);
       if(returning){
         body.scrollTop=v.scroll||0;
         if(v.focus&&document.activeElement===title){
-          const control=Array.from(main.querySelectorAll("[data-return-key]")).find(b=>b.dataset.returnKey===v.focus);
+          const control=Array.from(frame.querySelectorAll("[data-return-key]")).find(b=>b.dataset.returnKey===v.focus);
           control?.focus({preventScroll:true});
           if(v.caret&&control?.selectionStart!=null)control.setSelectionRange(...v.caret);
         }
@@ -356,6 +385,11 @@ export function createApps(host){
         do{
           const page=await read(next);
           if(!live(token)||number!==seq)return;
+          if(page.restart){
+            out.replaceChildren();more.hidden=true;
+            notice.replaceChildren("Search order changed. ",button("Start from the first page",reset,"ap-link"));
+            return;
+          }
           for(const data of page.items){
             const el=item(data);
             el.dataset.returnKey=String(data.id??data.event??data.request_id??data.name);
@@ -511,6 +545,14 @@ export function createApps(host){
       item:r=>row(r.state==="succeeded"?r.summary:stateName[r.state]||"Unavailable",
         line(label(r.tool),when(r.updated)),()=>showReceipt(a,r.request_id))});
   }
+  // A request can outlive its original form. Only the latest matching
+  // view may observe settlement, without replaying the action.
+  function settle(record,error){
+    record.pending=false;
+    const resume=record.resume;
+    delete record.resume;
+    resume?.(error);
+  }
   async function toolPage({app,tool},token){
     const {item}=await host.api({action:"describe",...identity(app),tool:tool.name,version:tool.version});
     if(!live(token))return;
@@ -528,35 +570,45 @@ export function createApps(host){
       try{
         const data=await host.api({action:"call",...identity(app),tool:item.name,version:item.version,arguments:args,request_id});
         if(calls.get(key)!==record)return;
-        record.pending=false;
         if(data.item.state!=="unconfirmed")calls.delete(key);
+        settle(record);
         if(live(token))showReceipt(app,request_id,check===accessRead?data.item:null);
       }catch(e){
         if(calls.get(key)!==record)return;
-        record.pending=false;
-        if(e?.status===409){
-          if(live(token))showReceipt(app,request_id);
-        }else if(definite(e)){
-          calls.delete(key);
-          if(!live(token))return;
-          for(const entry of form.elements)entry.disabled=false;
-          run.textContent="Run privately";
-          note.textContent=message(e);
-          if(document.activeElement===document.body)run.focus({preventScroll:true});
-        }else if(live(token))showReceipt(app,request_id,{state:"unconfirmed"});
+        const denied=definite(e)&&e.status!==409;
+        if(denied)calls.delete(key);
+        settle(record,denied?e:null);
+        if(!live(token))return;
+        if(denied)rejected(e);
+        else showReceipt(app,request_id,e?.status===409?null:{state:"unconfirmed"});
       }
     });
+    function rejected(e){
+      for(const entry of form.elements)entry.disabled=false;
+      run.textContent="Run privately";
+      note.textContent=message(e);
+      recoverFocus(run);
+    }
     main.append(form);
-    if(run)bar.append(run,note);
+    if(!run)return;
+    bar.append(run,note);
     const previous=calls.get(key);
     if(previous){
-      for(const entry of form.elements)entry.disabled=true;
-      note.append(previous.pending?"A request is in progress. ":"Your last request is unconfirmed. ",
-        button("Check receipt",()=>showReceipt(app,previous.request_id),"ap-link"));
-      if(!previous.pending)note.append(button("Start a new request",()=>{
-        if(!live(token))return;
+      update();
+      if(previous.pending)previous.resume=update;
+    }
+    function update(error){
+      if(!live(token))return;
+      if(error)return rejected(error);
+      const held=calls.get(key)===previous;
+      for(const entry of form.elements)entry.disabled=held;
+      note.textContent=!held?"Request finished. ":previous.pending?"A request is in progress. ":"Your last request is unconfirmed. ";
+      note.append(button("Check receipt",()=>showReceipt(app,previous.request_id),"ap-link"));
+      if(held&&!previous.pending)note.append(button("Start a new request",()=>{
+        if(!live(token)||calls.get(key)!==previous)return;
         calls.delete(key);draft.clear();paint();
       },"ap-link"));
+      if(!previous.pending)recoverFocus(note.querySelector("button"));
     }
   }
   function showReceipt(app,source,result){
@@ -578,7 +630,8 @@ export function createApps(host){
         withheld:"This result isn’t available with your current access."
       };
       main.append(heading(stateName[r.state]||"Unavailable"),hint(copy[r.state]||copy.withheld));
-      if(r.state!=="failed")main.append(button("Check receipt",()=>paint()));
+      if(r.state!=="failed")main.append(button("Check receipt",()=>paint(),"ap-retry"));
+      else recoverFocus(top.firstElementChild);
       return;
     }
     main.append(resultBody(r));
@@ -642,8 +695,22 @@ export function createApps(host){
         if(!live(token))return;
         sends.delete(key);paint();
       },"ap-link"));
+      if(!record.pending)recoverFocus(changed?notice.querySelector("button"):send);
     }
-    if(saved)locked(saved);
+    function rejected(error){
+      confirmation.remove();
+      notice.replaceChildren(message(error)+" ",button("Check audience again",()=>paint(),"ap-link"));
+      recoverFocus(notice.querySelector("button"));
+    }
+    if(saved){
+      locked(saved);
+      if(saved.pending)saved.resume=error=>{
+        if(!live(token))return;
+        if(error)return rejected(error);
+        if(sends.get(key)===saved)return locked(saved);
+        confirmation.remove();notice.textContent="Shared with the original audience.";
+      };
+    }
     async function publish(){
       if(!live(token)||send.disabled)return;
       const job=sends.get(key)||{body:{action:"share",...base,mode,stamp:view.stamp,request_id:id()}};
@@ -653,17 +720,16 @@ export function createApps(host){
         const {item:card}=await host.api(job.body);
         if(sends.get(key)!==job)return;
         sends.delete(key);
+        settle(job);
         if(live(token))openCard(card,true);
         host.changed?.(card);
       }catch(e){
         if(sends.get(key)!==job)return;
-        job.pending=false;
         if(definite(e))sends.delete(key);
+        settle(job,definite(e)?e:null);
         if(!live(token))return;
-        if(definite(e)){
-          confirmation.remove();
-          notice.replaceChildren(message(e)+" ",button("Check audience again",()=>paint(),"ap-link"));
-        }else locked(job);
+        if(definite(e))rejected(e);
+        else locked(job);
       }
     }
   }
@@ -750,19 +816,31 @@ export function createApps(host){
       const job=votes.get(c.event)||{body:{action:"vote",event:c.event,stamp:c.stamp,choice,request_id:id()}};
       if(entry!==session||job.pending||!valid(context))return;
       if(context.readOnly){notice.textContent="This conversation is read-only.";return;}
+      function mounted(){
+        if(valid(context))return true;
+        // A discussion changes the panel epoch but leaves the channel
+        // mounted. Recheck that exact source and audience before updating.
+        if(full||!slot.isConnected||!context.destination)return false;
+        const now=host.origin(slot);
+        return valid(now)&&now.source===context.source&&now.revision===context.revision&&
+          now.readOnly===context.readOnly&&now.destination?.thread===context.destination?.thread&&
+          now.destination?.root===context.destination?.root;
+      }
       job.pending=true;votes.set(c.event,job);replaceCards(c);
       try{
         const {item}=await host.api(job.body);
         if(votes.get(c.event)!==job)return;
         votes.delete(c.event);
-        if(!valid(context))return;
+        if(!mounted())return;
         replaceCards(item,"",stamp);host.changed?.(item);
       }catch(e){
         if(votes.get(c.event)!==job)return;
         job.pending=false;
         if(definite(e))votes.delete(c.event);
-        if(!valid(context))return;
+        if(!mounted())return;
         replaceCards(c,definite(e)?message(e):"",stamp);
+        if(slot.dataset.appEvent===String(c.event)&&slot.dataset.appStamp===stamp)
+          recoverFocus(slot.querySelector("[role=status] button")||slot.querySelector(".ap-choice"));
       }
     }
   }

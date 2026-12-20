@@ -20,6 +20,29 @@ Start with the [standalone example](../ops/apps/build-status/README.md). Copy it
 - Return a short text explanation and optionally a structured object. Keep the combined result under 32 KiB and the input object under 24,000 UTF-8 bytes. Page long results in the service with a small cursor field. Give each entry a stable reference. For a poll, include one top-level array of 2–8 distinct single-line string options, up to 80 characters each. The person decides whether to offer a poll.
 - Keep public descriptions free of private data. Never rely on a tool title for identity. The same name can exist on several installations. Studio lists allowed tools, fetches the requested schema, and checks it again before calling the selected version. Studio renders native text and fields. Provider scripts and interactive provider prompts are outside this adapter.
 
+For example, save this as `server.py` in a fresh environment with `mcp==2.3.0`. An ordinary stdio client can list and call it without Studio. The text works for a simple client and the object gives Studio labeled values.
+
+```python
+from mcp import types
+from mcp.server import MCPServer
+
+server = MCPServer("Inventory")
+
+@server.tool(title="Check stock", annotations=types.ToolAnnotations(read_only_hint=True))
+def stock(item: str) -> types.CallToolResult:
+    """Find the number of items available for pickup."""
+    count = {"tripod": 6, "microphone": 2}.get(item.casefold(), 0)
+    return types.CallToolResult(
+        content=[types.TextContent(text=f"{count} available.")],
+        structured_content={"item": item, "available": count},
+    )
+
+if __name__ == "__main__":
+    server.run()
+```
+
+Use `stock` for the allowed tool name when connecting this example. Read-only annotations help clients choose an operation. The operator must still review the service before connecting it.
+
 ## Connect an installation
 
 The operator connects a reviewed read-only endpoint. A local command runs with the server process's access. Use it only for trusted code. For a separate host choose an authenticated HTTPS Streamable HTTP endpoint with a narrowly scoped service account. Keep credentials in the operator environment. Never accept a command, URL or token from chat, a submitted tool form or a listing.

@@ -1,5 +1,5 @@
 """One operation on owner, invited human and independent signed transports."""
-from contextlib import closing
+from contextlib import closing, contextmanager
 import json
 from types import SimpleNamespace
 from unittest import TestCase
@@ -289,6 +289,32 @@ class Apps(TestCase):
         self.show["owner"] = self.owner
         self.assertEqual(self.api(dict(CALL,**target,request_id=REQ+"2"))["item"]["state"],"withheld")
         self.assertEqual(len(self.calls),1)
+
+    def test_session_must_survive_wait_for_provider_reservation(self):
+        target = self.open("guest")
+        database = store.database
+        for i in ("expires", "logout", "current"):
+            with self.subTest(boundary=i):
+                self.show["guest"] = cloud_identity.Principal(self.room.actor,"participant",self.p.now+2,0)
+                waited = []
+                @contextmanager
+                def delayed(path,write=False):
+                    with database(path,write=write) as db:
+                        if write and not waited:
+                            waited.append(i)
+                            if i == "expires":
+                                self.p.now += 2
+                            elif i == "logout":
+                                del self.show["guest"]
+                        yield db
+                with patch.object(store, "database", delayed):
+                    body = dict(CALL, **target, request_id=REQ+i)
+                    if i == "current":
+                        self.assertEqual(self.api(body, "guest")["item"]["state"], "succeeded")
+                    else:
+                        self.assertRaises(PermissionError,self.api,body,"guest")
+                self.assertEqual(waited,[i])
+                self.assertEqual(len(self.calls),int(i=="current"))
 
     def test_inline_live_card_and_backfill_only_from_subscription(self):
         target = self.open()

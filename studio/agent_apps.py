@@ -6,6 +6,10 @@ from . import agent_arrival, agent_peers
 from .agent_store import digest
 
 
+class RestartSearch(ValueError):
+    message = "Search order changed. Start again from the first page."
+
+
 def request_id():
     """Generate once per chosen effect. Keep this ID before sending the request."""
     return uuid4().hex
@@ -63,7 +67,10 @@ class Client:
             raise ValueError("Use a stable Apps request ID for this action.")
         with self._link.agent.store() as db:
             self._link._guard(db)
-        return self._link._send(dict(action=action, **fields), channel="apps")
+        result = self._link._send(dict(action=action, **fields), channel="apps")
+        if action in ("catalog", "tools") and result.get("restart"):
+            raise RestartSearch(RestartSearch.message)
+        return result
 
     def catalog(self, query="", *, filter="all", cursor=0):
         """One authorized page, including pins. Reading it does not enable anything."""

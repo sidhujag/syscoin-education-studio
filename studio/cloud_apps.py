@@ -54,8 +54,10 @@ class _Session:
 
     @contextmanager
     def transaction(self, *, write=False, settlement=False):
-        active = self.authorize()
         with store.database(self.service.swarm.db_path, write=write) as db:
+            # A busy writer can outlast the session or a logout. Check under
+            # the same lock as the reservation, before any tool is called.
+            active = self.authorize()
             now, hub = int(time.time()), self.service.apps.read()
             if not active or hub.principal(db, now, self.actor)[0] != self.identity:
                 if not settlement:
@@ -89,10 +91,12 @@ class _Session:
 def portal(service, token, user, data):
     from . import cloud_people
     actor = "owner" if user.role == "owner" else cloud_people.actor(user, service)
-    session = _Session(service, actor, lambda: service.identity.validate(token) == user)
+    def active():
+        return service.identity.validate(token) == user and int(time.time()) < user.expires_at
+    session = _Session(service, actor, active)
     write = data.get("action") in ("preferences", "share", "vote")
     with store.database(service.swarm.db_path, write=write) as db:
-        if int(time.time()) >= user.expires_at:
+        if not active():
             raise PermissionError()
         result = session.begin(db, data)
     return session.resolve(result)

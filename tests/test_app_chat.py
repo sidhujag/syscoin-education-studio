@@ -6,7 +6,9 @@ from unittest import TestCase
 from unittest.mock import patch
 
 from studio import agent_arrival_mail, org_app_chat as chat, org_chat, org_meet_chat, org_people_view
+from studio import org_arrival_media, org_channel_media
 from studio import org_people, org_replies, org_spoken, org_store as store, org_updates
+from studio.client_dialogue import MAIL_PAGE
 from tests import test_org_people_chat as setup
 
 
@@ -308,6 +310,66 @@ class AppChat(TestCase):
         self.assertEqual(self.shared("owner", dest)[0]["event"], answer["id"])
         self.p.share(False)
         self.assertRaises(store.Conflict, self.call, self.agent, "share", **share)
+
+    def test_second_eligible_question_beyond_mail_page_blocks_implicit_share(self):
+        def ask(body, **fields):
+            return self.room.t.owner("group_message", group_id=self.room.room, revision=2,
+                                     body="@Leo Grey " + body, **fields)["event_id"]
+
+        first = ask("Which day?")
+        dest = dict(self.main, root=first)
+        approved = self.prepare(self.agent, dest)
+        for n in range(MAIL_PAGE-1):
+            ask(f"What about release {n}?")
+        self.assertEqual(self.prepare(self.agent, dest), approved)
+        last = ask("Which time?", reply_to=first)
+        self.assertNotIn(last, [m["id"] for m in self.room.poll()])
+        with patch.object(org_replies, "pending", wraps=org_replies.pending) as pending:
+            self.assertRaises(store.Conflict, self.prepare, self.agent, dest)
+            # One room status query and one mailbox pass, not a pass per question.
+            self.assertLessEqual(pending.call_count, 2)
+        self.assertRaises(store.Conflict, self.call, self.agent, "share", **approved)
+        self.post(self.agent, dict(dest, reply_to=last))
+        self.assertEqual(self.room.t.history(self.room.thread)[-1]["answers"], [last])
+        self.assertEqual(self.prepare(self.agent, dest), approved)
+
+    def test_implicit_group_uses_only_this_thread_even_behind_owner_mail(self):
+        for n in range(MAIL_PAGE):
+            self.room.post(f"@Leo Grey Check release {n}?", str(n))
+        root = self.room.post("Window plan")["event_id"]
+        target = self.room.post("@Leo Grey Which time?", "time", reply_to=root)["event_id"]
+        dest = dict(self.main, root=root)
+        share = self.prepare(self.agent, dest)
+        private = self.room.t.owner(body="Did the build pass?")["event_id"]
+        image = self.room.post("@Leo Grey Which image?", "photo", reply_to=root)["event_id"]
+        with self.p.db() as db:
+            org_channel_media.share(db, image)
+        self.assertRaises(store.Conflict, self.prepare, self.agent, dict(dest, reply_to=image))
+        self.assertEqual(self.prepare(self.agent, dest), share)
+        self.call(self.agent, "share", **share)
+        self.assertEqual(self.room.t.history(self.room.thread)[-1]["answers"], [target])
+        self.assertEqual([m["id"] for m in self.room.poll()], [private])
+
+    def test_implicit_dm_excludes_meet_and_private_media_before_paging(self):
+        for n in range(MAIL_PAGE):
+            event = self.room.t.owner(body=f"Meet question {n}?")["event_id"]
+            with self.p.db() as db:
+                org_meet_chat.queue(db, self.p.now, self.agent, event, "a"*20)
+        target = self.room.t.owner(body="Did the build pass?")["event_id"]
+        self.assertNotIn(target, [m["id"] for m in self.room.poll()])
+        share = self.prepare(self.agent, self.dm)
+        image = self.room.t.owner(body="Which image?")["event_id"]
+        with self.p.db() as db:
+            org_arrival_media.mark(db, image)
+        self.assertRaises(store.Conflict, self.prepare, self.agent, dict(self.dm, reply_to=image))
+        self.assertRaises(store.Conflict, self.prepare, self.agent, dict(self.dm, reply_to=event))
+        self.assertEqual(self.prepare(self.agent, self.dm), share)
+        other = self.room.t.owner(body="Which release needs review?")["event_id"]
+        self.assertRaises(store.Conflict, self.call, self.agent, "share", **share)
+        self.post(self.agent, dict(self.dm, reply_to=other), request="answer_other_0001")
+        self.call(self.agent, "share", **share)
+        self.assertEqual(self.room.t.history()[-1]["answers"], [target])
+        self.assertEqual(len(self.room.poll()), MAIL_PAGE)
 
     def test_signed_dm_exact_answer_only_once(self):
         a = self.room.t.owner(body="Which day?")["event_id"]

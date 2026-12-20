@@ -129,6 +129,11 @@ def _rank(items, query, semantic, inputs):
     return (item for _, item in matches)
 
 
+# Preserve existing word-search offsets. Bit 52 marks a hybrid page and
+# leaves its position exactly representable across JSON and JavaScript.
+_HYBRID = 1 << 52
+
+
 def search(items, query="", cursor=0, *, limit=12, semantic=None, inputs=None):
     """Return a compact page. Pass the same ordered, filtered source on each call."""
     if not isinstance(query, str) or len(query) > 160:
@@ -136,6 +141,14 @@ def search(items, query="", cursor=0, *, limit=12, semantic=None, inputs=None):
     if type(cursor) is not int or not 0 <= cursor < 2**63 or type(limit) is not int or not 1 <= limit <= 24:
         raise ValueError("Choose a nonnegative position and a page size from 1 to 24.")
     query = query.strip()
+    # Never splice two rankings together if the model warmed up or went
+    # offline between pages. The caller still supplies fresh authorized rows.
+    if _HYBRID <= cursor < 2 * _HYBRID:
+        if not query or not semantic:
+            return dict(items=[], next=None, restart="Search order changed. Start again from the first page.")
+        cursor -= _HYBRID
+    elif cursor or not query:
+        semantic = None
     hints = frozenset(inputs or ())
     if query:
         ordered = _rank(items, query, semantic, hints)
@@ -144,4 +157,5 @@ def search(items, query="", cursor=0, *, limit=12, semantic=None, inputs=None):
     else:
         ordered = items
     page = list(islice(islice(ordered, cursor, None), limit + 1))
-    return dict(items=[_public(row) for row in page[:limit]], next=cursor + limit if len(page) > limit else None)
+    after = cursor + limit + (_HYBRID if semantic else 0)
+    return dict(items=[_public(row) for row in page[:limit]], next=after if len(page) > limit else None)

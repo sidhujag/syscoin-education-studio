@@ -7,7 +7,7 @@ import re
 
 from . import org_agent_history, org_arrival_mail, org_channel_media, org_chat, org_discussions
 from . import org_founder, org_groups, org_peer_access, org_people, org_people_chat, org_people_view
-from . import org_shared_work, org_store as store, org_task_threads
+from . import org_store as store, org_task_threads
 from .agent_store import digest
 
 
@@ -160,28 +160,37 @@ class _View:
             self.audiences[key] = _Audience(self.db, self.now, self.actor, thread, root, self.page)
         return self.audiences[key]
 
+    def candidates(self, audience, target):
+        """Find the exact text destination before mailbox paging or DM priority."""
+        db, actor = self.db, self.actor
+        if audience.dm:
+            from . import org_arrival_media
+            rows = db.execute("""SELECT id,member_id AS sender,kind FROM org_events
+                WHERE peer_id=? AND unread=1 AND member_id='owner' AND kind='message'
+                AND (? IS NULL OR id=?)""", (actor, target, target))
+            ids = org_arrival_mail._private_text(db, self.now, actor, rows)
+            return set(ids) - org_arrival_media._marked(db, ids)
+        if not audience.root or not org_peer_access.installed(db, "org_chat_routes"):
+            return set()
+        routes = db.execute("""SELECT event FROM org_chat_routes
+            WHERE member=? AND room=? AND answer IS NULL AND question IS NULL AND voice IS NULL
+            AND (? IS NULL OR event=?)""",
+            (actor, audience.room, target, target))
+        keys = audience.roots.resolve(key for key, in routes)
+        branch = {k for k in keys if audience.roots.roots[k] == audience.root}
+        return audience.branch.visible(branch) - org_channel_media.marked(db, branch)
+
     def question(self, audience, target):
         """Independent members can answer a request, never broadcast to the room."""
         db, now, actor = self.db, self.now, self.actor
         applicant = db.execute("""SELECT * FROM org_arrivals WHERE state='placed' AND sponsor=''
             AND member=? AND placed=? ORDER BY id DESC LIMIT 1""", (actor, self.placed)).fetchone()
-        if target:
-            messages = org_arrival_mail._incoming(db, now, store.member(db, actor), applicant,
-                                                  org_shared_work.access(db), target)
-        else:
-            messages = org_arrival_mail.handle(db, now, applicant, "poll", {})["messages"]
-        if audience.dm:
-            pending = [m for m in messages if m["sender"] == "owner" and m["kind"] == "message"]
-            if len(pending) != 1 or not org_arrival_mail._private_text(db, now, actor, pending):
+        ids = self.candidates(audience, target)
+        pending = org_arrival_mail.handle(db, now, applicant, "poll", {}, candidates=ids)["messages"] if ids else []
+        if len(pending) != 1:
+            if audience.dm:
                 raise store.Conflict("Choose a single pending, chat-only owner question.")
-        else:
-            pending = [m for m in messages if m.get("group_id") == audience.room
-                       and audience.visible(m["id"], audience.root)]
-            if len(pending) != 1 or org_channel_media.marked(db, [pending[0]["id"]]):
-                raise store.Conflict("Choose the thread of a single pending text question addressed to you.")
-            if db.execute("""SELECT 1 FROM org_chat_routes WHERE event=? AND member=?
-                    AND (question IS NOT NULL OR voice IS NOT NULL)""", (pending[0]["id"], actor)).fetchone():
-                raise store.Conflict(_ONWARD)
+            raise store.Conflict("Choose one pending text question addressed to you in this thread, with no onward reply.")
         msg = pending[0]
         return applicant, dict(event=msg["id"], source=msg["source"], body=_BODY)
 

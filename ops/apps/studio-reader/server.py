@@ -87,6 +87,9 @@ def make_server(apps, *, thread=None, root=0, receipts=False):
                 result = await asyncio.to_thread(read, **fields)
             return types.CallToolResult(content=[types.TextContent(text=agent_store.encode(result))],
                                         structured_content=result)
+        except agent_apps.RestartSearch:
+            return types.CallToolResult(is_error=True, content=[types.TextContent(
+                text=agent_apps.RestartSearch.message)])
         except Exception:
             # Do not forward local paths, invalid inputs, provider errors or signed envelopes.
             return types.CallToolResult(is_error=True, content=[types.TextContent(

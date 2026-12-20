@@ -462,3 +462,32 @@ test("A phone keyboard and a return to desktop keep the app form and chat draft 
   assert.equal(await p.inputValue("#draft"),"Save as a draft");
   assert.deepEqual(writes,[]);
 });
+
+for(const close of [false,true])test("A detail vote interrupted after opening a thread recovers inline, close first "+close,async t=>{
+  const {p,writes}=await mount(t,{role:"participant",width:1320});
+  let start,release;
+  const ready=new Promise(r=>start=r),waiting=new Promise(r=>release=r),attempts=[];
+  await p.route("**/api/studio?op=apps",async route=>{
+    const body=route.request().postDataJSON();
+    if(body.action!=="vote")return route.fallback();
+    attempts.push(body);
+    if(attempts.length>1)return route.fallback();
+    start();await waiting;await route.abort();
+  });
+  const channel=p.locator(".ph-main");
+  await channel.locator(".ap-open").click();
+  await p.locator(".apps-host .ap-choice").first().click();await ready;
+  if(close)await button(p,"Close Apps").click();
+  await channel.locator('[data-message="38"] .ph-reply').click();
+  const draft=p.locator(".ph-side textarea");
+  await draft.fill("Please");
+  const lost=p.waitForEvent("requestfailed",r=>r.url().includes("op=apps"));
+  release();await lost;
+  const retry=channel.getByText("Retry same vote");
+  await retry.waitFor({state:"attached"});
+  await p.keyboard.type(" hold");assert.equal(await draft.inputValue(),"Please hold");
+  await p.locator(".ph-side .ph-head button").first().click();
+  await retry.click();await channel.locator('.ap-choice[aria-pressed="true"]').waitFor();
+  assert.equal(attempts.length,2);assert.deepEqual(attempts[0],attempts[1]);
+  assert.deepEqual(writes,[]);
+});

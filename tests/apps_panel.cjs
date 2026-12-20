@@ -853,3 +853,28 @@ test("An interrupted ranked page can restart with the same query and filter",asy
   assert.deepEqual((await calls(p,"catalog")).filter(d=>d.query).map(d=>d.cursor),[0,2**52+12,0]);
   assert.equal(await p.locator(".ap-row").count(),1);
 });
+
+for(const focus of ["json","retry","draft"])test("Refreshing a lost share preserves the latest "+focus+" focus",async t=>{
+  const p=await mount(t,focus==="draft"?1320:320,568);
+  await p.evaluate(()=>{
+    const draft=document.createElement("input");draft.id="draft";document.querySelector("#chat").append(draft);
+    fx.hook=d=>d.action==="share"?new Promise((_,fail)=>fx.fail=()=>fail(Error())):null;
+    fx.open();
+  });
+  await fill(p);await click(p,"Run privately");await click(p,"Share…");await click(p,"Share snapshot");
+  await p.waitForFunction(()=>!!fx.fail);
+  const summary=p.locator(".ap-json summary"),retry=byName(p,"Retry same share");
+  if(focus==="json")await summary.tap();
+  if(focus==="draft")await p.locator("#draft").fill("Limit 15");
+  await p.evaluate(()=>fx.fail());await retry.waitFor();
+  await p.evaluate(()=>fx.panel.refresh());await retry.waitFor();
+  if(focus==="draft"){
+    await p.keyboard.type("00");assert.equal(await p.locator("#draft").inputValue(),"Limit 1500");
+  }else assert.ok(await (focus==="json"?summary:retry).evaluate(el=>el===document.activeElement));
+  assert.equal(await p.locator(".ap-json[open]").count(),focus==="json"?1:0);
+  assert.equal((await calls(p,"share")).length,1);
+  await p.evaluate(()=>{fx.hook=d=>d.action==="receipt"?{item:{state:"withheld"}}:null;fx.panel.refresh();});
+  await p.getByText("This result is no longer available to share.").waitFor();
+  assert.equal(await p.locator(".ap-json").count(),0);
+  assert.equal(await retry.count(),0);
+});

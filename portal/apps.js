@@ -84,7 +84,9 @@ function resultBody(result){
   const values=render(data);
   if(values.matches("dl:empty"))return body;
   const raw=node("details","ap-json");
-  raw.append(node("summary","","View JSON"));
+  const summary=node("summary","","View JSON");
+  summary.dataset.returnKey="view-json";
+  raw.append(summary);
   raw.ontoggle=()=>{
     if(raw.open&&!raw.querySelector("pre"))raw.append(node("pre","",JSON.stringify(data,null,2)));
   };
@@ -227,6 +229,7 @@ export function createApps(host){
     const v=current();
     if(!v)return;
     v.scroll=body.scrollTop;
+    v.jsonOpen=!!main.querySelector(".ap-json[open]");
     const focus=document.activeElement;
     v.focus=frame.contains(focus)?focus.dataset.returnKey:null;
     v.caret=v.focus&&focus.selectionStart!=null?[focus.selectionStart,focus.selectionEnd,focus.selectionDirection]:null;
@@ -316,6 +319,9 @@ export function createApps(host){
       loading.remove();
       if(recover)recoverFocus(main.querySelector(".ap-retry")||title);
       if(returning){
+        // Only reopen the freshly authorized view. Retain no old JSON.
+        const details=v.jsonOpen&&main.querySelector(".ap-json");
+        if(details){details.open=true;details.ontoggle();}
         body.scrollTop=v.scroll||0;
         if(v.focus&&document.activeElement===title){
           const control=Array.from(frame.querySelectorAll("[data-return-key]")).find(b=>b.dataset.returnKey===v.focus);
@@ -688,6 +694,7 @@ export function createApps(host){
       const changed=record.body.stamp!==view.stamp;
       send.disabled=record.pending||changed;
       send.textContent=record.pending?"Sharing…":"Retry same share";
+      if(!send.disabled)send.dataset.returnKey="retry-share";
       notice.textContent=record.pending?"Waiting for confirmation.":changed?
         "Delivery is unconfirmed and the audience changed. Check Shared before starting over. ":
         "Delivery is unconfirmed. Retry the same share to check or finish it without a duplicate.";
@@ -820,11 +827,16 @@ export function createApps(host){
         if(valid(context))return true;
         // A discussion changes the panel epoch but leaves the channel
         // mounted. Recheck that exact source and audience before updating.
-        if(full||!slot.isConnected||!context.destination)return false;
-        const now=host.origin(slot);
-        return valid(now)&&now.source===context.source&&now.revision===context.revision&&
-          now.readOnly===context.readOnly&&now.destination?.thread===context.destination?.thread&&
-          now.destination?.root===context.destination?.root;
+        if(!context.destination)return false;
+        for(const inline of cards){
+          if(!inline.isConnected||inline.dataset.appFull==="true"||
+             inline.dataset.appEvent!==String(c.event)||inline.dataset.appStamp!==stamp)continue;
+          const now=host.origin(inline);
+          if(valid(now)&&now.source===context.source&&now.revision===context.revision&&
+             now.readOnly===context.readOnly&&now.destination?.thread===context.destination.thread&&
+             now.destination?.root===context.destination.root)return true;
+        }
+        return false;
       }
       job.pending=true;votes.set(c.event,job);replaceCards(c);
       try{

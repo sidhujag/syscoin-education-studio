@@ -189,3 +189,120 @@ class Revisions(TestCase):
             new, = org_repairs.cards(db,r.ACTOR,work=oldest["work"])
             self.assertEqual(new["status"],"checked")
             self.assertGreater(new["revision"],oldest["revision"])
+
+    def recheck(self, work, *, valid, seq):
+        from types import SimpleNamespace
+        from studio import organization
+        with self.read() as db:
+            card, = org_repairs.cards(db,r.ACTOR,work=work)
+            version = store.settings(db)["version"]
+        controls = [(dict(total=8,count=2),4), (dict(total=12,count=2),6 if valid else 7)]
+        request = dict(checks.request(card,None,controls),action="calculation_check",
+                       request_id=f"example-{seq}",version=version)
+        host = SimpleNamespace(db_path=self.path)
+        result = organization.act(host,request,now=r.NOW+seq)
+        self.assertEqual(result["passed"],valid)
+        self.assertEqual(organization.act(host,request,now=r.NOW+seq),result)
+
+    def test_rechecked_original_can_replace_withdrawn_revision_after_restart(self):
+        from tests import test_org_reviews as manager
+        self.fresh()
+        with store.database(self.path,write=True) as db:
+            source, context = r.Repairs().reviewed_handoff(db)
+            failed = r.save(db,ok=False)
+            first = r.save(db,failed,r.FIXED,r.ONE)
+            original = org_reviews._proof(db,r.ACTOR)
+            self.assertTrue(self.advance(db,original,"First"))
+            second = r.save(db,first,REPLACEMENT,r.ONE,context=context,title=r.FACT,now=r.NOW+1)
+        self.recheck(first,valid=False,seq=2)
+        with store.database(self.path,write=True) as db:
+            alternate = org_reviews._proof(db,r.ACTOR)
+            self.assertTrue(self.advance(db,alternate,"Second",now=r.NOW+3))
+            self.assertTrue(org_knowledge.withdraw(db,source,now=r.NOW+4))
+            self.assertIsNone(org_reviews._proof(db,r.ACTOR))
+        self.recheck(first,valid=True,seq=5)
+        store.init(self.path,r.NOW+6)
+        with self.read() as db:
+            pending = org_reviews._evidence(db,r.ACTOR,r.NOW+7)
+            self.assertEqual(pending["milestone"],original)
+            self.assertEqual(pending["reassessment"][0]["milestone"],alternate)
+            self.assertFalse(org_repairs.proof(db,second,r.ACTOR))
+            self.assertNotIn(r.FACT,str(pending))
+            self.assertEqual(checks.standing(db),checks.CHECKED)
+        with store.database(self.path,write=True) as db:
+            packet = manager.packet(db,r.MANAGER,r.NOW+8)
+        self.recheck(first,valid=False,seq=9)
+        with store.database(self.path,write=True) as db:
+            report = next(i for i in packet["review_cycle"]["reports"] if i["id"]==r.ACTOR)
+            manager.submit(db,r.MANAGER,r.NOW+10,packet,[manager.assess(report,"advance")])
+            self.assertEqual(checks.standing(db),checks.BEFORE)
+        self.recheck(first,valid=True,seq=11)
+        with store.database(self.path,write=True) as db:
+            when = store.member(db,r.MANAGER)["review_at"]
+            packet = manager.packet(db,r.MANAGER,when)
+            report = next(i for i in packet["review_cycle"]["reports"] if i["id"]==r.ACTOR)
+            self.assertEqual(report["milestone"],original)
+            manager.submit(db,r.MANAGER,when,packet,[manager.assess(report,"advance")])
+            self.assertEqual(checks.standing(db),checks.ADVANCED)
+            self.assertIsNone(org_reviews._proof(db,r.ACTOR))
+            self.assertEqual([row[0] for row in db.execute(
+                "SELECT reason FROM org_advance_history ORDER BY id")],["First","Second"])
+
+    def test_repeat_reassessment_archives_every_vote_without_another_raise(self):
+        self.fresh()
+        with store.database(self.path,write=True) as db:
+            failed = r.save(db,ok=False)
+            first = r.save(db,failed,r.FIXED,r.ONE)
+            original = org_reviews._proof(db,r.ACTOR)
+            self.assertTrue(self.advance(db,original,"Vote 0"))
+            second = r.save(db,first,REPLACEMENT,r.ONE,now=r.NOW+1)
+        for index in range(1,5):
+            old, new = (first,second) if index%2 else (second,first)
+            self.recheck(new,valid=True,seq=3*index)
+            with self.read() as db:
+                self.assertIsNone(org_reviews._proof(db,r.ACTOR))
+            self.recheck(old,valid=False,seq=3*index+1)
+            when = r.NOW+3*index+2
+            store.init(self.path,when)
+            with store.database(self.path,write=True) as db:
+                offer = org_reviews._evidence(db,r.ACTOR,when)
+                self.assertEqual(offer["proof"]["work_id"],new)
+                self.assertTrue(self.advance(db,offer["milestone"],f"Vote {index}",now=when))
+                self.assertFalse(self.advance(db,offer["milestone"],"Duplicate",now=when))
+                self.assertEqual(checks.standing(db),checks.ADVANCED)
+        with self.read() as db:
+            award, = db.execute("SELECT id,milestone,reason FROM org_advances WHERE actor=?",(r.ACTOR,))
+            self.assertEqual(tuple(award)[1:],(original,"Vote 4"))
+            history = db.execute("SELECT advance_id,reason FROM org_advance_history ORDER BY id")
+            self.assertEqual(list(map(tuple,history)),[(award[0],f"Vote {i}") for i in range(4)])
+
+    def test_repair_history_cannot_restore_another_award_or_unlock_other_credits(self):
+        self.fresh()
+        with store.database(self.path,write=True) as db:
+            failed = r.save(db,ok=False)
+            first = r.save(db,failed,r.FIXED,r.ONE)
+            original = org_reviews._proof(db,r.ACTOR)
+            self.assertTrue(self.advance(db,original,"First"))
+            other = r.save(db,ok=False)
+            second = r.save(db,other,r.FIXED,r.ONE)
+        self.recheck(first,valid=False,seq=1)
+        with store.database(self.path,write=True) as db:
+            self.assertTrue(self.advance(db,org_reviews._proof(db,r.ACTOR),"Second",now=r.NOW+2))
+            # An unrelated unsupported award is held at a lower level.
+            unsupported = org_growth._record(db,r.NOW,r.ACTOR,"repair","missing","Missing","No proof")
+            slot = db.execute("""INSERT INTO org_advances(actor,reviewer,at,level,milestone,reason)
+                VALUES(?,?,?,2,?,'Earlier')""",(r.ACTOR,r.MANAGER,r.NOW,unsupported)).lastrowid
+            prior = org_growth._record(db,r.NOW,r.ACTOR,"owner_accept","separate","Earlier","Archived")
+            db.execute("""INSERT INTO org_advance_history(milestone,advance_id,reviewer,at,reason)
+                VALUES(?,?,?,?,'Retired')""",(prior,slot,r.MANAGER,r.NOW))
+        self.recheck(first,valid=True,seq=3)
+        with store.database(self.path,write=True) as db:
+            self.assertTrue(org_repairs.proof(db,first,r.ACTOR))
+            self.assertIsNone(org_reviews._proof(db,r.ACTOR))
+            self.assertFalse(self.advance(db,original,"Wrong slot",now=r.NOW+4))
+            self.assertFalse(self.advance(db,prior,"Wrong kind",now=r.NOW+4))
+        self.recheck(second,valid=False,seq=5)
+        with store.database(self.path,write=True) as db:
+            self.assertTrue(self.advance(db,original,"Return",now=r.NOW+6))
+            self.assertEqual([a["id"] for a in org_reviews._reassess(db,r.ACTOR)],[slot])
+            self.assertEqual(org_reviews.level(db,r.ACTOR),3)

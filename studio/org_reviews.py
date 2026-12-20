@@ -19,6 +19,11 @@ def install(db,now=None):
         now = int(time.time())
     org_signoffs.upgrade(db,now)
     org_repairs.upgrade(db,now)
+    # Older workspaces allowed only one historical vote per milestone.
+    # Preserve the existing row IDs and votes when a repair returns to use.
+    legacy = any(c[1]=="milestone" and c[5] for c in db.execute("PRAGMA table_info(org_advance_history)"))
+    if legacy:
+        db.execute("ALTER TABLE org_advance_history RENAME TO org_prior_votes")
     for ddl in (
         """CREATE TABLE IF NOT EXISTS org_review_cycles(
            manager TEXT PRIMARY KEY, due INTEGER NOT NULL, escalated INTEGER NOT NULL DEFAULT 0,
@@ -32,11 +37,16 @@ def install(db,now=None):
            level INTEGER NOT NULL, milestone INTEGER UNIQUE REFERENCES org_milestones(id), reason TEXT NOT NULL,
            UNIQUE(actor,level))""",
         """CREATE TABLE IF NOT EXISTS org_advance_history(
-           milestone INTEGER PRIMARY KEY REFERENCES org_milestones(id),
+           id INTEGER PRIMARY KEY, milestone INTEGER NOT NULL REFERENCES org_milestones(id),
            advance_id INTEGER NOT NULL REFERENCES org_advances(id),
            reviewer TEXT NOT NULL,at INTEGER NOT NULL,reason TEXT NOT NULL)""",
+        "CREATE INDEX IF NOT EXISTS org_advance_votes ON org_advance_history(milestone)",
         "CREATE INDEX IF NOT EXISTS org_review_recency ON org_assessments(manager,at)"):
         db.execute(ddl)
+    if legacy:
+        db.execute("""INSERT INTO org_advance_history(id,milestone,advance_id,reviewer,at,reason)
+            SELECT milestone,milestone,advance_id,reviewer,at,reason FROM org_prior_votes""")
+        db.execute("DROP TABLE org_prior_votes")
 
 
 def installed(db):
@@ -80,16 +90,26 @@ def _reassess(db,actor):
     return pending
 
 
-def _proof(db,actor,now=None,proof=None):
+def _proof(db,actor,now=None,proof=None,*,held=None):
     """An award must still have a current source at assessment and commit."""
     from . import org_sessions, org_lineage
-    history=("AND id NOT IN (SELECT milestone FROM org_advance_history)"
-             if db.execute("SELECT 1 FROM sqlite_master WHERE name='org_advance_history'").fetchone() else "")
-    for item in db.execute(f"""SELECT id,kind,reference,created_at FROM org_milestones WHERE member_id=?
+    history = ("(SELECT advance_id FROM org_advance_history WHERE milestone=org_milestones.id LIMIT 1)"
+               if db.execute("SELECT 1 FROM sqlite_master WHERE name='org_advance_history'").fetchone() else "NULL")
+    for item in db.execute(f"""SELECT id,kind,reference,created_at,{history} AS prior
+            FROM org_milestones WHERE member_id=?
             AND kind IN ('accepted','repair','review','verified','owner_accept')
-            AND {org_growth.current(db)} {history} AND (? IS NULL OR id=?) AND NOT EXISTS
+            AND {org_growth.current(db)} AND (? IS NULL OR id=?) AND NOT EXISTS
             (SELECT 1 FROM org_advances a WHERE a.milestone=org_milestones.id)
             ORDER BY id DESC""",(actor,proof,proof)):
+        if item["prior"] is not None:
+            # Only a currently checked repair may return to its own held
+            # award. A past vote can never support a new level.
+            if item["kind"]!="repair":
+                continue
+            if held is None:
+                held = _reassess(db,actor)
+            if not any(a["id"]==item["prior"] for a in held):
+                continue
         if item["kind"]=="verified":
             result=db.execute("SELECT * FROM org_sessions WHERE actor=? AND id=?",
                               (actor,item["reference"])).fetchone()
@@ -109,13 +129,14 @@ def _advance(db,who,reviewer,now,proof,reason,*,commissioned=False):
         return False
     floor=level(db,who["id"])
     if proof is not None:
-        if not _proof(db,who["id"],now,proof):
+        held = _reassess(db,who["id"])
+        if not _proof(db,who["id"],now,proof,held=held):
             return False
-        if held:=_reassess(db,who["id"]):
-            # A new independent milestone restores one unsupported award. Preserve
-            # its original receipt without counting the replacement as a second raise.
+        if held:
+            # Restore the same award on a return, otherwise the first held level.
             install(db,now)
-            prior=held[0]["id"]
+            original = db.execute("SELECT advance_id FROM org_advance_history WHERE milestone=?", (proof,)).fetchone()
+            prior = original[0] if original else held[0]["id"]
             db.execute("""INSERT INTO org_advance_history(milestone,advance_id,reviewer,at,reason)
                 SELECT milestone,id,reviewer,at,reason FROM org_advances WHERE id=?""",(prior,))
             db.execute("UPDATE org_advances SET milestone=?,reviewer=?,at=?,reason=? WHERE id=?",
@@ -172,8 +193,9 @@ def _evidence(db,actor,now=None):
     from . import org_repairs
     if checks := org_repairs.cards(db, actor, limit=1):
         data["calculation_repairs"] = checks
-    proof=data["milestone"]=_proof(db,actor,now)
-    if held:=_reassess(db,actor):
+    held = _reassess(db,actor)
+    proof=data["milestone"]=_proof(db,actor,now,held=held)
+    if held:
         data["reassessment"]=held
     if proof:
         data["proof"]=dict(db.execute("SELECT kind,created_at,work_id,title FROM org_milestones WHERE id=?",
@@ -281,7 +303,8 @@ Use calculation_repairs only for the matching work ID. Compare expected and actu
 input and controls. Check the requirement. Only a bare ratio guard can default to null at a zero divisor.
 An explicit fallback or unclear intent needs owner examples. A description alone is never a checked result.
 Derived historical values follow from that exact expression, without a new run. Missing fields are withheld.
-Only checked examples support a repair. Check the intended meaning separately. If evidence is missing,
+A corrected repair offered again can restore its previous level only. Check the intended meaning separately.
+Only checked examples support a repair. If evidence is missing,
 the owner can supply examples in the member profile. Never invent an expectation to award credit."""
     return guide
 
@@ -316,7 +339,7 @@ def record(db,who,now,key,context,result,next_review):
             if outcome=="advance" and data.get("proof",{}).get("kind")=="verified":
                 reason="A manager reviewed the member's task evidence."
             if outcome=="advance" and data.get("reassessment"):
-                reason="A fresh milestone supports the earlier level."
+                reason="Current evidence supports the earlier level."
             store.event(db,now,actor,"review",f"Review of {store.member(db,ident)['name']} · {outcome}",
                         reason,peer=target or actor,notify=bool(target))
     missing=_reports(db,actor,due)

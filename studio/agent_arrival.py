@@ -118,6 +118,12 @@ def receipt(agent):
             return {k: row[k] for k in ("id", "state", "member")}
 
 
+def host_probe(action, data):
+    """Only this exact resource observation can reuse the current serial."""
+    return (action == "resource" and isinstance(data, dict) and set(data) == {"action", "host"}
+            and data["action"] == "host_idle" and bool(_hex(data["host"], 64)))
+
+
 def _request(agent, action, data, invitation, origin="", *, observe=False, introduction=None):
     if (not isinstance(action, str) or not re.fullmatch("[a-z][a-z_-]{0,31}", action)
             or not isinstance(data, dict) or action in ("status", "leave") and data
@@ -133,6 +139,7 @@ def _request(agent, action, data, invitation, origin="", *, observe=False, intro
         raise ValueError("Keep invitations out of messages.")
     data = json.loads(payload)
     agent_store._check(data)
+    observe = observe or host_probe(action, data) and not invitation
     with agent.store(write=not observe) as db:
         if invitation:
             workspace, reference = _destination(invitation)
@@ -149,9 +156,8 @@ def _request(agent, action, data, invitation, origin="", *, observe=False, intro
         if origin and origin != row["origin"]:
             raise ValueError("Use the original Studio HTTPS origin.")
         key = Ed25519PrivateKey.from_private_bytes(row["signer"])
-        # Signed status never advances the server's serial. A background
-        # refresh can use the existing serial and its own fresh nonce without
-        # invalidating an independent work request already on the wire.
+        # Status and host readiness can use the existing serial and their
+        # own fresh nonce without invalidating work already on the wire.
         fields = dict(action=action, data=data, invitation=invitation, identity=agent.identity,
                       public_key=_public(key), workspace=row["workspace"], reference=row["reference"],
                       serial=row["serial"] if observe else row["serial"] + 1, nonce=token_hex(16))
@@ -188,11 +194,16 @@ def _send(agent, action, data, transport, invitation="", *, observe=False, intro
             or reply["state"] not in ("submitted", "placed", "declined", "left")
             or not isinstance(reply["member"], str)):
         raise ValueError(_BAD)
-    with agent.store(write=True) as db:
+    probe = host_probe(action, message["data"])
+    with agent.store(write=not probe) as db:
         row = _link(db)
         if (not row or row["serial"]!=serial or row["workspace"]!=workspace
                 or row["reference"]!=message["reference"] or row["id"] not in (None,reply["id"])):
             raise Superseded("A newer application check is in progress. Check status again.")
+        if probe:
+            if row["state"] != "placed" or row["member"] != reply["member"] or row["id"] != reply["id"]:
+                raise Superseded("Check the current server placement.")
+            return reply
         if ((row["state"] in ("left","declined") and row["state"]!=reply["state"])
                 or (row["state"]=="placed" and reply["state"]=="submitted")):
             # A delayed action still has its own signed receipt. It cannot

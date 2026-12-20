@@ -1,5 +1,6 @@
 """An operator's signed worker service. Its only effects are the advertised methods."""
 import json
+import os
 from secrets import token_hex
 import time
 
@@ -8,7 +9,7 @@ from .agent import Agent
 from .agent_store import digest, encode
 
 
-def _offer(client, cfg):
+def _description(client, cfg):
     key = wire.public_key(client.agent, create=False)
     audience = sorted({key, *cfg.audience})
     methods = [
@@ -29,10 +30,51 @@ def _offer(client, cfg):
         terms.append(cfg.live_route)
     if cfg.voice_socket:
         terms.append("voice-socket")
-    version = digest(terms)
-    result = client.resource(dict(action="host_offer", label=cfg.label, audience=audience,
-                                  methods=methods, version=version))
-    return result["host"], audience
+    return dict(action="host_offer", label=cfg.label, audience=audience,
+                methods=methods, version=digest(terms))
+
+
+def _forget(client, stamp, host):
+    with client.agent.store(write=True) as db:
+        db.execute("DELETE FROM operator_host WHERE stamp=? AND host=?", (stamp, host))
+
+
+def _offer(client, cfg, *, check_idle=False):
+    """Skip renewal only after a signed check of this exact offer and seat."""
+    offer = _description(client, cfg)
+    stamp = digest([client.workspace, client.reference, offer])
+    with client.agent.store() as db:
+        prior = None
+        if db.execute("PRAGMA table_info(operator_host)").fetchone():
+            prior = db.execute("SELECT host FROM operator_host WHERE stamp=?", (stamp,)).fetchone()
+    if check_idle and prior:
+        try:
+            reply = client.resource(dict(action="host_idle", host=prior["host"]))
+            if set(reply) != {"idle"} or type(reply["idle"]) is not bool:
+                raise ValueError
+        except wire.Superseded:
+            raise
+        except (OSError, ValueError):
+            # A server downgrade can remove this optional read. Resume the
+            # original sequence next sweep, without retrying a lost request.
+            _forget(client, stamp, prior["host"])
+            raise
+        if reply["idle"]:
+            return None, offer["audience"]
+    result = client.resource(offer)
+    host = result["host"]
+    # Remember only a signed capability for these exact terms and placement.
+    # Older servers use the original offer/pull pair on every sweep.
+    if result.get("probe") is not True:
+        if prior:
+            _forget(client, stamp, prior["host"])
+    elif not prior or prior["host"] != host:
+        with client.agent.store(write=True) as db:
+            client._guard(db)
+            db.execute("""CREATE TABLE IF NOT EXISTS operator_host(
+                singleton INTEGER PRIMARY KEY, stamp TEXT NOT NULL, host TEXT NOT NULL)""")
+            db.execute("INSERT OR REPLACE INTO operator_host VALUES(1,?,?)", (stamp, host))
+    return host, offer["audience"]
 
 
 def _profiles(args, cfg):
@@ -229,13 +271,18 @@ class _Job:
                 db.execute("UPDATE operator_jobs SET deadline=0 WHERE key=? AND lease=?", (self.key, self.lease))
 
 
+def _pending(db, reference):
+    if "target" not in (r[1] for r in db.execute("PRAGMA table_info(operator_jobs)")):
+        return []
+    return db.execute("""SELECT key,target,result FROM operator_jobs
+        WHERE target IS NOT NULL AND result!='' AND deadline<=? AND json_extract(target,'$[0]')=?""",
+        (int(time.time()), reference)).fetchall()
+
+
 def _confirm(client, host, jobs):
     """An accepted finish disappears from the queue even if its reply was lost."""
     with client.agent.store() as db:
-        if "target" not in (r[1] for r in db.execute("PRAGMA table_info(operator_jobs)")):
-            return
-        pending = db.execute("""SELECT key,target,result FROM operator_jobs
-            WHERE target IS NOT NULL AND result!='' AND deadline<=?""", (int(time.time()),)).fetchall()
+        pending = _pending(db, client.reference)
     for key, target, raw in pending:
         reference, original, number = json.loads(target)
         if (reference != client.reference or key != digest([client.workspace, original, number])
@@ -257,7 +304,7 @@ def _confirm(client, host, jobs):
             yield "held"
 
 
-def serve(fleet, cfg, *, transport=None):
+def serve(fleet, cfg, *, transport=None, wake=False):
     """Publish a short-lived offer and attempt each pending signed job at most once this sweep."""
     try:
         agent = Agent(fleet.slot(cfg.parent))
@@ -265,12 +312,18 @@ def serve(fleet, cfg, *, transport=None):
         with agent.store() as db:
             if db.execute("SELECT paused FROM person").fetchone()[0]:
                 return "paused"
-            hiring._authority(db, cfg)
+            _, reference, _ = hiring._authority(db, cfg)
+            # Allow at least one regular poll and 30 seconds of headroom.
+            # Work hints and outstanding receipts go straight to pickup.
+            check_idle = (not wake and int(os.environ.get("AGENT_POLL_SECONDS", "60")) <= 60
+                          and not _pending(db, reference))
         send = transport or wire.https(cfg.origin)
         if getattr(send, "studio_origin", cfg.origin) != cfg.origin:
             return "held"
         client = agent_resources.Client(agent, send)
-        host, audience = _offer(client, cfg)
+        host, audience = _offer(client, cfg, check_idle=check_idle)
+        if host is None:
+            return "idle"
         jobs = client.resource(dict(action="host_pull", host=host))["jobs"]
         outcomes = set(_confirm(client, host, jobs))
         for job in jobs:

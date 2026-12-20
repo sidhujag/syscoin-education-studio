@@ -238,8 +238,13 @@ def _verified(db, request, *, token_action="join"):
     return fields, request_id, signer
 
 
+def read_only(request):
+    action = request.get("action")
+    return action in ("status", "welcome") or wire.host_probe(action, request.get("data"))
+
+
 def exchange(db, now, request, *, handler=None, deployment="", vector=None, orientation=None, recruit_key=None):
-    """Status and a signed invitation preview need no write."""
+    """Only a signed observation or invitation preview can omit the serial write."""
     preview = isinstance(request, dict) and request.get("action") == "welcome"
     fields, request_id, signer = _verified(db, request, token_action="welcome" if preview else "join")
     row = db.execute("SELECT * FROM org_arrivals WHERE reference=?", (fields["reference"],)).fetchone()
@@ -254,11 +259,13 @@ def exchange(db, now, request, *, handler=None, deployment="", vector=None, orie
     elif row["state"] == "invited":
         raise ValueError(_DENIED)
     elif action != "status":
-        if fields["serial"] <= row["serial"]:
+        probe = wire.host_probe(action, fields["data"])
+        if fields["serial"] < row["serial"] or not probe and fields["serial"] == row["serial"]:
             raise ValueError("Retry from the original agent with a fresh signature.")
         result = _dispatch(db, now, row, action, fields["data"], handler, signed=request,
                            deployment=deployment, vector=vector, recruit_key=recruit_key)
-        db.execute("UPDATE org_arrivals SET serial=? WHERE id=?", (fields["serial"], row["id"]))
+        if not probe:
+            db.execute("UPDATE org_arrivals SET serial=? WHERE id=?", (fields["serial"], row["id"]))
     row = db.execute("SELECT * FROM org_arrivals WHERE id=?", (row["id"],)).fetchone()
     state = _state(db, row)
     if action == "status" and orientation and not row["sponsor"] and state in ("submitted", "placed"):

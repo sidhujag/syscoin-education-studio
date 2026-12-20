@@ -38,7 +38,7 @@ class Client(agent_peers.Client):
         if not isinstance(request,dict) or request.get("action") not in (
                 "catalog", "knowledge", "guides", "guide_check", "services", "preview", "request", "result",
                 "worklog", "task-link", "conversations", "overview", "notice", "inspect", "restrict",
-                "host_offer", "hosts", "host_request", "host_result", "host_pull", "host_check", "host_finish"):
+                "host_offer", "hosts", "host_request", "host_result", "host_idle", "host_pull", "host_check", "host_finish"):
             raise ValueError("Choose a supported resource operation.")
         _check(request)
         if request["action"] in ("request","result","restrict","task-link"):

@@ -580,7 +580,7 @@ def exchange(service,request):
     if not isinstance(request,dict):
         raise ValueError()
     vector = _query_vector(service, request)
-    with store.database(service.swarm.db_path,write=request.get("action") not in ("status", "welcome")) as db:
+    with store.database(service.swarm.db_path,write=not org_arrivals.read_only(request)) as db:
         row=current(db)
         if not row or row["state"]!="active":
             raise ValueError()

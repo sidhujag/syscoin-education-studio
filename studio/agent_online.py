@@ -55,7 +55,7 @@ def _answer(fleet, name, row, area, args, host, *, links=None):
         team._start(agent, host, row)
     if area != "chat" and host and name == host.parent:
         from . import agent_host
-        agent_host.serve(fleet, host)
+        agent_host.serve(fleet, host, wake=area == "work")
     if mail:
         pushed = None
         if links and area in ("chat", "all"):

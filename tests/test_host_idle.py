@@ -1,0 +1,224 @@
+"""Idle observations never deliver work. Use real signed, sealed personal slots."""
+from contextlib import nullcontext, redirect_stdout
+from dataclasses import replace
+from io import StringIO
+import json
+import os
+from unittest import TestCase
+from unittest.mock import patch
+
+from studio import agent_arrival as wire, agent_cloud, agent_online, agent_resources
+from studio import agent_worker, org_arrivals, org_peer_hosts, org_shared_work
+from tests import test_agent_host, test_agent_stream
+
+
+class Idle(TestCase):
+    def setUp(self):
+        self.h = h = test_agent_host.Host()
+        self.addCleanup(h.doCleanups)
+        h.setUp()
+        h.second_host()
+        self.addCleanup(h.f.request.assert_not_called)
+        self.clock = test_agent_host.fixture
+        self.start = self.clock.NOW
+        self.enterContext(patch.object(self.clock, "NOW", self.start))
+        self.enterContext(patch.dict(os.environ, AGENT_POLL_SECONDS="60"))
+        self.enterContext(patch.object(agent_cloud, "deployment", side_effect=lambda: nullcontext(h.fleet)))
+        self.argv = [h.cfg.parent, "--serve-resources", str(h.f.root / "team.json")]
+
+    def frames(self):
+        frames = [m for m in self.h.f.sent if m["identity"] == self.h.provider.identity]
+        self.h.f.sent.clear()
+        return frames
+
+    def actions(self):
+        return [m["data"].get("action", m["action"]) for m in self.frames()]
+
+    def warm(self):
+        self.frames()
+        self.assertEqual(self.h.sweep(), "idle")
+        self.assertEqual(self.actions(), ["host_offer", "host_pull"])
+
+    def snapshot(self):
+        h = self.h
+        with h.f.db() as db:
+            state = tuple(db.execute("""SELECT a.serial,h.expires,h.host FROM org_arrivals a
+                JOIN org_peer_hosts h ON h.provider=a.id""").fetchone())
+        with h.provider.store() as db:
+            serial = wire._link(db)["serial"]
+        revision, = h.fleet._pool.db.execute("SELECT revision FROM agent_snapshots").fetchone()
+        return state, serial, revision
+
+    def test_worker_unchanged_until_early_renewal(self):
+        def tick():
+            out = StringIO()
+            with patch.object(wire, "https", return_value=self.h.send), redirect_stdout(out):
+                self.assertEqual(agent_worker.main(self.argv), 0)
+            self.assertEqual(json.loads(out.getvalue())["host"], "idle")
+
+        self.warm()
+        before = self.snapshot()
+        for second in [*range(1, 11), 60, 89]:
+            self.clock.NOW = self.start + second
+            tick()
+        packets = self.frames()
+        self.assertEqual(len({p["nonce"] for p in packets}), 12)
+        self.assertTrue(all(org_arrivals.read_only(p) and p["serial"] == before[1] for p in packets))
+        self.assertEqual(self.snapshot(), before)
+        self.clock.NOW += 1
+        tick()
+        self.assertEqual(self.actions(), ["host_idle", "host_offer", "host_pull"])
+        (serial, expires, host), local, _ = self.snapshot()
+        self.assertEqual((serial, expires, host, local), (before[1]+2, self.clock.NOW+180, before[0][2], serial))
+        with patch.dict(os.environ, AGENT_POLL_SECONDS="120"):
+            self.warm()
+
+    def test_idle_replay_cannot_pull_and_a_late_reply_cannot_hide_work(self):
+        self.warm()
+        self.assertEqual(self.h.sweep(), "idle")
+        probe, = self.frames()
+        answer = self.h.send(probe)
+        self.assertEqual(answer["result"], {"idle": True})
+        ref = self.h.request(method="capacity", args={})
+        self.assertEqual(self.h.send(probe)["result"], {"idle": False})
+        self.assertEqual(self.h.sweep(send=lambda packet: answer), "check host")
+        self.assertEqual(self.h.result(ref)["state"], "queued")
+        self.assertEqual(self.h.sweep(), "completed")
+        self.assertEqual(self.h.result(ref)["response"]["remaining"], 2)
+        pull, = [m for m in self.frames() if m["data"].get("action") == "host_pull"]
+        for packet in (probe, pull):
+            with self.assertRaises(ValueError):
+                self.h.send(packet)
+
+    def test_skipped_serial_fences_lost_offer_before_reusing_the_old_terms(self):
+        self.warm()
+        missing = []
+        def drop(packet):
+            missing.append(packet)
+            raise TimeoutError
+        self.assertEqual(self.h.sweep(cfg=replace(self.h.cfg, label="New audience"), send=drop), "check host")
+        self.assertEqual(missing[0]["data"]["action"], "host_offer")
+        self.assertEqual(self.h.sweep(), "idle")
+        self.assertEqual(self.actions(), ["host_idle", "host_offer", "host_pull"])
+        with self.assertRaises(ValueError):
+            self.h.send(missing[0])
+
+    def test_work_arriving_after_idle_read_survives_a_missed_hint_and_four_job_limit(self):
+        self.warm()
+        requests = []
+        def enqueue(packet):
+            answer = self.h.send(packet)
+            self.assertEqual(answer["result"], {"idle": True})
+            for i in range(5):
+                requests.append(self.h.request(op=f"build-{i}", method="capacity", args={}))
+            return answer
+        self.assertEqual(self.h.sweep(send=enqueue), "idle")
+        self.clock.NOW += 60
+        self.assertEqual(self.h.sweep(), "completed")
+        self.assertEqual([self.h.result(ref)["state"] for ref in requests], ["succeeded"]*4 + ["queued"])
+        self.clock.NOW += 60
+        self.assertEqual(self.h.sweep(), "completed")
+        self.assertEqual(self.h.result(requests[-1])["state"], "succeeded")
+        self.assertEqual(self.actions().count("host_finish"), 5)
+        self.assertEqual(self.h.sweep(), "idle")
+        self.assertEqual(self.actions(), ["host_idle"])
+
+    def test_newer_local_action_supersedes_the_observation(self):
+        self.warm()
+        def overlap(packet):
+            answer = self.h.send(packet)
+            self.h.hosts(agent_resources.Client(self.h.provider, self.h.send))
+            return answer
+        self.assertEqual(self.h.sweep(send=overlap), "check host")
+        self.assertEqual(self.actions(), ["host_idle", "hosts"])
+        self.assertEqual(self.h.sweep(), "idle")
+        self.assertEqual(self.actions(), ["host_idle"])
+
+    def test_access_change_and_renewal_cannot_revive_the_original_job(self):
+        self.warm()
+        ref = self.h.request(method="capacity", args={})
+        with self.h.f.db() as db:
+            org_shared_work.change(db, self.clock.NOW, "Verify the build", False)
+        self.assertEqual(self.h.sweep(), "check host")
+        self.assertEqual(self.actions(), ["host_idle"])
+        with self.h.f.db() as db:
+            org_shared_work.change(db, self.clock.NOW, "Verify the build", True)
+        self.warm()
+        self.assertNotEqual(self.h.hosts()[0]["host"], ref["host"])
+        with self.assertRaises(ValueError):
+            self.h.result(ref)
+
+    def test_old_server_and_downgrade(self):
+        offer = org_peer_hosts._offer
+        def old(*args):
+            result = offer(*args)
+            result.pop("probe")
+            return result
+        with patch.object(org_peer_hosts, "_offer", old):
+            self.warm()
+            self.warm()
+        self.warm()
+        def unsupported(packet):
+            self.assertEqual(packet["data"]["action"], "host_idle")
+            raise OSError
+        self.assertEqual(self.h.sweep(send=unsupported), "check host")
+        with patch.object(org_peer_hosts, "_offer", old):
+            self.warm()
+            self.warm()
+
+    def test_lost_finish_receipt_precedes_idle_even_with_an_empty_remote_queue(self):
+        self.warm()
+        ref = self.h.request(method="capacity", args={})
+        def lost(packet):
+            answer = self.h.send(packet)
+            if packet["data"]["action"] == "host_finish":
+                raise TimeoutError
+            return answer
+        self.assertEqual(self.h.sweep(send=lost), "held")
+        self.assertEqual(self.h.result(ref)["state"], "succeeded")
+        self.frames()
+        self.assertEqual(self.h.sweep(), "completed")
+        confirm = self.frames()
+        self.assertEqual([p["data"]["action"] for p in confirm], ["host_offer", "host_pull", "host_finish"])
+        self.assertIn("outcome", confirm[-1]["data"])
+        self.assertNotIn("response", confirm[-1]["data"])
+        self.assertEqual(self.h.sweep(), "idle")
+        self.assertEqual(self.actions(), ["host_idle"])
+
+
+class Reconnect(TestCase):
+    def test_live_work_hint_then_reconnect_catches_up_without_http(self):
+        c = test_agent_stream.Connections()
+        self.addCleanup(c.doCleanups)
+        c.setUp()
+        cfg = c.f.load()
+        self.enterContext(patch.dict(os.environ, AGENT_POLL_SECONDS="60"))
+        self.enterContext(patch.object(agent_cloud, "deployment", side_effect=lambda: nullcontext(c.f.fleet)))
+        argv = [cfg.parent, "--serve-resources", str(c.f.root / "team.json")]
+        inbox = agent_online.Inbox()
+        client = agent_resources.Client(c.agent, c.send)
+        peer = c.start()
+        def receive(area):
+            inbox.respond(argv, {cfg.parent: area})
+            frames = []
+            while not peer.requests.empty():
+                frames.append(peer.requests.get_nowait()["message"]["data"]["action"])
+            return frames
+        self.assertEqual(receive("all"), ["host_offer", "host_pull"])
+        self.assertEqual(receive("all"), ["host_idle"])
+        for operation in ("wake", "reconnect"):
+            offer, = client.resource(dict(action="hosts"))["hosts"]
+            ref = dict(host=offer["host"], grant=offer["grant"], operation=operation)
+            client.resource(dict(action="host_request", method="capacity", arguments={},
+                                 purpose="Check availability.", **ref))
+            expected = ["host_offer", "host_pull", "host_check", "host_finish"]
+            if operation == "wake":
+                peer.push(dict(type="changed", area="work"))
+                self.assertEqual(c.events.get(timeout=3), (cfg.parent, "work"))
+                self.assertEqual(receive("work"), ["hosts", "host_request", *expected])
+            else:
+                peer.push(None)
+                peer = c.ready()
+                self.assertEqual(receive("all"), ["host_idle", *expected])
+            self.assertEqual(client.resource(dict(action="host_result", **ref))["state"], "succeeded")
+        c.http.assert_not_called()

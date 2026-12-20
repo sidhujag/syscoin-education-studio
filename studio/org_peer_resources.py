@@ -260,7 +260,7 @@ def exchange(db, now, row, data, state, *, signed, deployment, vector=None):
     if action=="receipt":
         from . import org_peer_review
         return org_peer_review.exchange(db,None,data,applicant=row["id"],deployment=deployment)
-    if action in ("host_offer","hosts","host_request","host_result","host_pull","host_check","host_finish"):
+    if action in ("host_offer","hosts","host_request","host_result","host_idle","host_pull","host_check","host_finish"):
         from . import org_peer_hosts
         return org_peer_hosts.exchange(db,now,row,data,signed)
     if not (scope:=_scope(db,now,actor)) or not scope.direction:

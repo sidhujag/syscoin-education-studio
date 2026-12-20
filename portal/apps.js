@@ -405,6 +405,12 @@ export function createApps(host){
       if(change===accessRead){checking.finish();checking=null;}
     }
   }
+  async function currentAccess(token,recheck=false){
+    // A newer snapshot may supersede a preference readback as well as a
+    // private result. Neither should settle from an obsolete response.
+    if(recheck)refresh(undefined,true);
+    while(checking&&live(token))await checking.settled;
+  }
   async function checkAccess(revision,change){
     let v=current();
     if(!live(serial))return;
@@ -444,12 +450,20 @@ export function createApps(host){
         }
         if(!app.enabled||!sameAccess){reloadSearch=null;forget(app);}
         if(v.kind==="tool"&&(!app.enabled||!app.permissions.invoke))return back();
+        if(v.submission){
+          // The target has expired, but the submitted request still owns
+          // the screen. Never fall back to the preceding lookup's receipt.
+          return push({kind:"result",title:app.name,app,source:v.submission.request_id,waiting:v.submission},true);
+        }
       }catch(e){
         if(!relevant())return;
         if(definite(e))forget(app);
         serial++;bar.replaceChildren();
         top.querySelectorAll(".ap-pin,.ap-pin+[role=status]").forEach(node=>node.remove());
-        main.replaceChildren(hint(message(e)),button("Browse apps",()=>push({kind:"directory",title:"Apps"},true)));
+        const pending=v.submission||v.waiting;
+        const notice=pending&&!definite(e)?
+          "Couldn’t check this request. Open My receipts in the app before trying it again.":message(e);
+        main.replaceChildren(hint(notice),button("Browse apps",()=>push({kind:"directory",title:"Apps"},true)));
         return;
       }
     }
@@ -595,15 +609,19 @@ export function createApps(host){
   }
   function syncPreferences(app){
     const pin=top.querySelector(".ap-pin"),follow=main.querySelector(".ap-follow");
+    function clearNotice(control){
+      const note=control.nextElementSibling;
+      if(!control.disabled&&note?.getAttribute("role")==="status")note.remove();
+    }
     if(pin){
+      if(pin.ariaPressed!==String(app.pinned))clearNotice(pin);
       pin.ariaPressed=String(app.pinned);
       pin.title=pin.ariaLabel=app.pinned?"Unpin app":"Pin app";
     }
     if(follow){
       const text=app.subscribed?"Unfollow updates":"Follow updates";
       if(follow.textContent!==text){
-        const note=follow.nextElementSibling;
-        if(!follow.disabled&&note?.getAttribute("role")==="status")note.remove();
+        clearNotice(follow);
         follow.textContent=text;
       }
     }
@@ -1015,7 +1033,7 @@ export function createApps(host){
       settingsChange++;
       if("enabled" in values)host.changed?.(null);
       const reconcile=!live(token)||observed!==current().observed;
-      if(reconcile&&current()?.app?.id===app.id)await refresh(undefined,true);
+      if(reconcile&&current()?.app?.id===app.id)await currentAccess(token,true);
       else{
         if(!item.enabled)forget(app);
         catalog().catch(()=>{});
@@ -1044,7 +1062,7 @@ export function createApps(host){
       // the current state, including disabled apps, without a second write.
       if(!definite(e)){
         if(live(token)){info.textContent="Checking the current setting…";reveal();}
-        if(current()?.app?.id===app.id)await refresh(undefined,true);
+        if(current()?.app?.id===app.id)await currentAccess(token,true);
         else catalog().catch(()=>{});
         if("enabled" in values)host.changed?.(null);
         if(live(token)&&matches()){
@@ -1224,6 +1242,7 @@ export function createApps(host){
       }
       const body=retry?.again.body||{action:"call",...identity(app),tool:item.name,version:item.version,arguments:args,request_id:id()};
       const {request_id}=body,record={request_id,pending:true},check=accessRead;
+      if(change)view.submission=record;
       if(app.native)record.again={body,tool,choice};
       calls.set(key,record);
       for(const entry of form.elements)entry.disabled=true;
@@ -1249,9 +1268,7 @@ export function createApps(host){
         const stamp=app.native&&host.owner&&data.view_stamp;
         // If a setting changed in flight, finish the existing access check
         // before exposing the one-time answer. Never run the operation twice.
-        if(stamp&&check!==accessRead){
-          while(checking&&live(token))await checking.settled;
-        }
+        if(stamp&&check!==accessRead)await currentAccess(token);
         if(!live(token))return;
         const currentRead=check===accessRead||(stamp?current().observed===accessRead&&app.view_stamp===stamp:
           applied&&host.revision?.()===applied);
@@ -1264,6 +1281,8 @@ export function createApps(host){
         if(!live(token))return;
         if(denied)rejected(e);
         else showReceipt(app,request_id,!retry&&e?.status===409?null:{state:"unconfirmed",fresh:e?.status===428},!!review);
+      }finally{
+        delete view.submission;
       }
     }
     function rejected(e){
@@ -1303,6 +1322,16 @@ export function createApps(host){
   }
   async function receipt(v,token){
     const {app,source}=v;
+    if(v.waiting?.pending){
+      main.append(progressInStatus(status(),"Submitting…","Still waiting. You can check My receipts."));
+      v.waiting.resume=error=>{
+        if(!live(token))return;
+        if(error)main.replaceChildren(status(message(error)));
+        else paint(true);
+      };
+      return;
+    }
+    delete v.waiting;
     const direct=!!v.result;
     const r=v.result||v.checked||(await host.api({action:"receipt",...identity(app),request_id:source})).item;
     delete v.result;delete v.checked;
@@ -1365,7 +1394,8 @@ export function createApps(host){
         const tool=choice.tool;
         push({kind:"tool",title:tool.effect==="change"?"Review change":app.name,app,tool,choice,picked:true});
       }:null));
-      else main.append(heading(r.summary||(change?"Request received":"Request processed")));
+      else if(change)main.append(heading(r.summary?"Submitted “"+r.summary+"”":"Request received"));
+      else main.append(heading(r.summary||"Request processed"));
       main.append(hint(change?"This confirms the request. Check the app for current progress.":
         direct?"Studio saves the receipt only. Open a fresh view for current details.":
         "This receipt contains status only. Open a fresh view for current details."));

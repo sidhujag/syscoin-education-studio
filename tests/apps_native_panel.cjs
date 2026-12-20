@@ -676,6 +676,52 @@ for(const review of [false,true])test("Re-enabling cannot keep a selected target
   assert.equal((await calls(p,"call")).length,1);
 });
 
+for(const lost of [false,true])test("A changed menu retains the exact submitted receipt after a "+(lost?"lost":"late")+" reply",async t=>{
+  const p=await records(t);
+  await click(p,"Reserve · Studio B · Morning");
+  await click(p,"Review change");
+  await p.evaluate(lost=>{
+    fx.hook=d=>{
+      if(d.action!=="call")return;
+      const r={app:d.app,revision:d.revision,request_id:d.request_id,native:true,present:false,
+        effect:"change",version:d.version,tool:d.tool,updated:1800000000,state:"succeeded",summary:"Reserve a studio"};
+      fx.receipts.set(d.request_id,r);
+      return new Promise((resolve,reject)=>fx.release=()=>lost?reject(Error("Lost reply")):
+        resolve({item:{...r,data:{item:"Former private detail"}},view_stamp:"previous"}));
+    };
+  },lost);
+  await click(p,"Confirm change");await p.waitForFunction(()=>!!fx.release);
+  await p.evaluate(()=>{fx.app.view_stamp="expanded";fx.app.pinned=true;return fx.panel.refresh("pin");});
+  await button(p,"Unpin app").waitFor();
+  assert.doesNotMatch(await p.innerText(".ap-panel"),/Studio B|Confirm change/);
+  await p.evaluate(()=>fx.release());
+  await text(p,"Submitted “Reserve a studio”").waitFor();
+  const [read,write]=await calls(p,"call");
+  assert.notEqual(read.request_id,write.request_id);
+  assert.deepEqual((await calls(p,"receipt")).map(d=>d.request_id),[write.request_id]);
+  assert.doesNotMatch(await p.innerText(".ap-panel"),/Studio B|Former private detail/);
+  await click(p,"Back");await text(p,"Private receipt").waitFor();
+  assert.deepEqual((await calls(p,"call")).map(d=>d.tool),["availability","reserve"]);
+});
+
+test("A failed access check during a change directs the owner to receipts before retrying",async t=>{
+  const p=await records(t,320,568);
+  await click(p,"Reserve · Studio B · Morning");await click(p,"Review change");
+  await p.evaluate(()=>{
+    fx.hook=d=>{
+      if(d.action==="catalog")throw Object.assign(Error("Unavailable"),{status:503});
+      if(d.action==="call")return new Promise((_,reject)=>fx.lose=()=>reject(Error("Lost reply")));
+    };
+  });
+  await click(p,"Confirm change");await p.waitForFunction(()=>!!fx.lose);
+  await p.evaluate(()=>fx.panel.refresh("changed"));
+  await p.evaluate(()=>fx.lose());
+  await button(p,"Browse apps").waitFor();
+  assert.match(await p.innerText(".ap-panel"),/My receipts.*before trying it again/);
+  assert.doesNotMatch(await p.innerText(".ap-panel"),/Studio B|Confirm change/);
+  assert.deepEqual((await calls(p,"call")).map(d=>d.tool),["availability","reserve"]);
+});
+
 test("The application cannot silently switch from a private read to a change",async t=>{
   const p=await records(t);
   await p.evaluate(()=>fx.read.effect="change");
@@ -1013,6 +1059,43 @@ test("A failed pin readback retires the pending status",async t=>{
   await click(p,"Pin app");await button(p,"Browse apps").waitFor();
   assert.equal(await p.locator(".ap-top [role=status]").count(),0);
   assert.equal((await calls(p,"preferences")).length,1);
+});
+
+for(const second of ["poll","Follow"])for(const newest of [false,true])
+test("Lost Pin and "+second+" settle together when the "+(newest?"last":"first")+" read returns first",async t=>{
+  const p=await mount(t,320,432);
+  await p.evaluate(()=>{
+    fx.waiting=[];
+    fx.hook=d=>{
+      if(d.action==="preferences"){
+        fx.app[d.pinned?"pinned":"subscribed"]=true;
+        throw Error("Lost reply");
+      }
+      if(d.action==="catalog"){
+        const item=structuredClone(fx.app);
+        return new Promise(resolve=>fx.waiting.push(()=>resolve({items:[item]})));
+      }
+    };
+    fx.open();
+  });
+  if(second==="Follow")await text(p,"Access & updates").click();
+  await click(p,"Pin app");await p.waitForFunction(()=>fx.waiting.length===1);
+  if(second==="Follow")await click(p,"Follow updates");
+  else await p.evaluate(()=>{fx.panel.refresh("poll");});
+  await p.waitForFunction(()=>fx.waiting.length===2);
+  await p.evaluate(index=>fx.waiting[index](),Number(newest));
+  if(!newest){
+    assert.ok(await p.locator(".ap-pin").isDisabled());
+    assert.ok(await p.locator(".ap-top").getByText(/Checking the current setting/).isVisible());
+    await p.evaluate(()=>fx.waiting[1]());
+  }
+  await button(p,"Unpin app").waitFor();
+  assert.ok(await p.locator(".ap-pin").isEnabled());
+  if(second==="Follow")assert.ok(await button(p,"Unfollow updates").isEnabled());
+  if(newest)await p.evaluate(()=>fx.waiting[0]());
+  assert.doesNotMatch(await p.innerText(".ap-panel"),/Checking the current setting|Couldn’t load/);
+  assert.equal((await calls(p,"preferences")).length,second==="Follow"?2:1);
+  assert.equal((await calls(p,"catalog")).length,2);
 });
 
 test("Back during a receipt lookup keeps the same app's pending preferences",async t=>{

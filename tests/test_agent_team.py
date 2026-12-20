@@ -169,7 +169,9 @@ class Team(TestCase):
             return "First checked.", (12, 4)
 
         with patch.object(agent_models, "complete", side_effect=answer) as model, ThreadPoolExecutor() as pool:
-            first = pool.submit(self.sweep)
+            # Keep slot 0 in flight while the second sweep polls both slots.
+            # Otherwise two valid idle polls for slot 1 can supersede each other.
+            first = pool.submit(self.sweep, parallel=1)
             try:
                 self.assertTrue(busy.wait(8))
                 second = self.sweep()

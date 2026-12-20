@@ -9,7 +9,6 @@ from .agent_store import digest
 
 
 _PAGE = 20
-_KINDS = {"recipe": "method", "tool": "tool", "note": "note"}
 _CARD = ("key", "kind", "title", "summary", "byline", "scope", "timestamp", "source", "task_key", "status")
 _TEXT = ("title", "body", "source", "name")
 
@@ -53,6 +52,12 @@ def _evidence(board, row, item):
                 break
 
 
+def method_status(row):
+    """Independent operator use, local checks and objections have different weight."""
+    return ("contested" if row["contested"] else "proven" if row["uses"] else
+            "checked" if row["checks"] else "local" if row["local_checks"] else "untested")
+
+
 def _contributions(scope, kind, detail, ref):
     # This projection checks the actual author, parent and current objective.
     # It never fetches a tool or materializes unrelated tasks and invitations.
@@ -60,12 +65,12 @@ def _contributions(scope, kind, detail, ref):
     for row in board.records.values():
         if row["kind"]!="contribution" or row["state"]!="active":
             continue
-        category = _KINDS.get(row["format"])
+        category = library.BOARD_KINDS.get(row["format"])
         if not category or kind not in ("", "contested", category):
             continue
         if kind=="contested" and not row["contested"]:
             continue
-        key = f"{category}:{row['id']}"
+        key = library.reference_key("contributions", row)
         if detail and detail!=key:
             continue
         parent = board.records.get(row["target"])
@@ -75,9 +80,7 @@ def _contributions(scope, kind, detail, ref):
         text = library._item(row, _TEXT)
         if not text:
             continue
-        status = ("contested" if row["contested"] else "proven" if row["uses"] else
-                  "checked" if row["checks"] else "local" if row["local_checks"] else "untested")
-        item = _entry(key, category, text, row["created"], status=status, task_key=f"peer:{row['target']}",
+        item = _entry(key, category, text, row["created"], status=method_status(row), task_key=f"peer:{row['target']}",
                       revision=row["version"], version=str(row["version"]))
         if detail:
             _evidence(board, row, item)
@@ -98,7 +101,7 @@ def _notes(db, family, ref):
             LEFT JOIN org_members m ON m.id=a.author
             WHERE n.withdrawn_at IS NULL AND n.superseded_by IS NULL AND {where}""", args):
             if text := library._item(row, _TEXT):
-                yield _entry(f"knowledge:{row['id']}", "note", text, row["created_at"])
+                yield _entry(library.reference_key("notes", row), "note", text, row["created_at"])
     if family!="knowledge" and access.installed(db, "org_field_reports"):
         # Explicitly published field reports outlive a goal change.
         for row in db.execute("""SELECT f.id,f.title,f.body,f.topic AS source,e.name,f.created
@@ -106,7 +109,7 @@ def _notes(db, family, ref):
                 WHERE f.withdrawn IS NULL AND e.state='active' AND e.kind='lesson'
                 AND e.audience='studio' AND e.circle='{}'""" + (" AND f.id=?" if ref else ""), (ref,) if ref else ()):
             if text := library._item(row, _TEXT):
-                yield _entry(f"report:{row['id']}", "note", text, row["created"], scope="Field report")
+                yield _entry(library.reference_key("lessons", row), "note", text, row["created"], scope="Field report")
 
 
 def _guides(db, now, scope, ref):
@@ -118,12 +121,12 @@ def _guides(db, now, scope, ref):
             text = dict(title=row["title"], body=row["summary"], source=row["url"], name="Starter library")
             checked = row["checked"] if row["checked"]!="unknown" else ""
             at = datetime.fromisoformat(checked).replace(tzinfo=timezone.utc).timestamp() if checked else 0
-            yield _entry("starter:"+org_guides._pin(row)[:24], "guide", text, at,
+            yield _entry(library.reference_key("guides", row), "guide", text, at,
                          scope="Public guide", version=row["version"], checked=checked, example=row["example"])
         elif text := library.public_guide(scope, row):
             # Member guide edits reuse the same row. Pin a citation to
             # the published revision, including a still-approved fallback.
-            yield _entry(f"guide:{row['id']}:{row['revision']}", "guide", text, row["updated"],
+            yield _entry(library.reference_key("guides", row), "guide", text, row["updated"],
                          revision=row["revision"], example=row["example"])
 
 
@@ -135,7 +138,7 @@ def _entries(db, now, scope, kind, detail):
         if ref>=2**63:
             return
     if scope:
-        if kind!="guide" and (not detail or family in _KINDS.values()):
+        if kind!="guide" and (not detail or family in library.BOARD_KINDS.values()):
             yield from _contributions(scope, kind, detail, ref)
         if kind in ("", "note") and (not detail or family in ("knowledge", "report")):
             yield from _notes(db, family, ref)
@@ -207,8 +210,9 @@ def check_citations(db, now, body, rows):
     return "\n".join(line for line in lines if line.strip() not in citations)
 
 
-def page(db, now, *, search="", kind="", before="", item=""):
+def page(db, now, *, search="", kind="", before="", item="", limit=_PAGE):
     """A cursor or saved key only selects among references still visible now."""
+    limit = store.integer(limit, 1, _PAGE, "library page size")
     if kind not in ("", "method", "tool", "note", "guide", "contested"):
         raise ValueError("Choose a library category.")
     query = library.title_key(store.clean(search, 240, "search", optional=True))
@@ -244,7 +248,7 @@ def page(db, now, *, search="", kind="", before="", item=""):
             disputed += row["status"] == "contested"
             if not start or order<start:
                 yield order, row
-    rows = nlargest(_PAGE+1, eligible(), key=lambda pair: pair[0])
-    items = [{key:row[key] for key in _CARD} for _, row in rows[:_PAGE]]
-    return dict(items=items, before=cursor(items[-1]["key"]) if len(rows)>_PAGE else "",
+    rows = nlargest(limit+1, eligible(), key=lambda pair: pair[0])
+    items = [{key:row[key] for key in _CARD} for _, row in rows[:limit]]
+    return dict(items=items, before=cursor(items[-1]["key"]) if len(rows)>limit else "",
                 total=total, disputed=disputed)

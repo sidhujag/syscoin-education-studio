@@ -77,6 +77,15 @@ def options(db,actor):
     return {name:slot for slot, in rows if (name:=provider_name(slot))}
 
 
+def request(db, ident, slot, now):
+    """Queue an authorized choice on the same member-specific connection."""
+    if slot not in options(db, ident).values():
+        raise Conflict("Choose a currently available inbox connection.")
+    db.execute("""INSERT INTO org_enrollment(member_id,issued_at,plan,decided_at) VALUES(?,?,?,?)
+                 ON CONFLICT(member_id) DO UPDATE SET plan=excluded.plan,decided_at=excluded.decided_at""",
+               (ident,now,slot,now))
+
+
 def _read(credentials, row, *, check=None):
     provider = row["provider"]
     if row["channel"]=="email" and ":" in provider and provider.partition(":")[2]!=row["member_id"]:
@@ -285,7 +294,7 @@ def _save(db, row, items, now):
                (now,key,key))
 
 
-def _automatic_read(db, now, providers):
+def _automatic_read(db, now, providers, only=None):
     """Check before opening a write transaction and again when taking the read lease."""
     from . import org_correspondence
     # A live outbound preflight already owns this inbox until its short
@@ -295,24 +304,27 @@ def _automatic_read(db, now, providers):
         AND o.deadline>:now)""" if org_correspondence.installed(db) else ""
     return db.execute(f"""SELECT a.* FROM org_accounts a JOIN org_members m ON m.id=a.member_id
         WHERE m.active AND a.key_ref!='' AND a.deadline<=:now AND a.next_at<=:now
+        AND (:only IS NULL OR (a.member_id=:only AND a.channel='email'))
         AND (:providers IS NULL OR a.provider IN (SELECT value FROM json_each(:providers)))
-        {idle} ORDER BY a.next_at,a.rowid LIMIT 1""",dict(now=now,providers=providers)).fetchone()
+        {idle} ORDER BY a.next_at,a.rowid LIMIT 1""",dict(now=now,providers=providers,only=only)).fetchone()
 
 
-def refresh(path, *, actor=None, clock=time.time, credentials=None, providers=None, stopping=None, authorized=None):
+def refresh(path, *, actor=None, clock=time.time, credentials=None, providers=None, stopping=None, authorized=None, only=None):
     """One provider read, outside the transaction. A stale receipt cannot change the member."""
     now = int(clock())
     from .org_store import compact
     manual = actor is not None
+    if only is not None and (manual or not authorized):
+        raise ValueError("An independent poll needs one current approval.")
     available = compact(list(providers)) if providers is not None else None
     def allowed(db,ctl):
         # Manual checks have their own authorization. Hosted automatic checks
         # must still belong to the pinned worker at each provider boundary.
-        return manual or (ctl["enabled"] and (authorized is None or authorized(db)))
+        return manual or ((ctl["enabled"] or only is not None) and (authorized is None or authorized(db)))
 
     if not manual:
         with database(path) as db:
-            if not allowed(db,settings(db)) or not _automatic_read(db,now,available):
+            if not allowed(db,settings(db)) or not _automatic_read(db,now,available,only):
                 return False
     lease = secrets.token_hex(12)
     with database(path,write=True) as db:
@@ -326,7 +338,7 @@ def refresh(path, *, actor=None, clock=time.time, credentials=None, providers=No
             if row["deadline"]>now:
                 raise Conflict("Inbox check already running.")
         elif allowed(db,ctl):
-            row = _automatic_read(db,now,available)
+            row = _automatic_read(db,now,available,only)
             if not row:
                 return False
         else:
@@ -817,47 +829,6 @@ def coverage(db):
             marketing[row["channel"]] = row["linked"]
             marketing["attention"] += row["issues"]
     return {"email":mail, "marketing":marketing, "services":services}
-
-
-def view(db, actor, now):
-    linked = {r["channel"]:r for r in db.execute("SELECT * FROM org_accounts WHERE member_id=?", (actor,))}
-    task = db.execute("SELECT * FROM org_enrollment WHERE member_id=?", (actor,)).fetchone()
-    active = member(db,actor,active=False)["active"]
-    accounts = []
-    for channel in _CHANNELS:
-        row = linked.get(channel)
-        detail, state = "", "setup"
-        if not active:
-            state, detail = "offline", "Archived member."
-        elif row:
-            state = "attention" if row["issue"] else "connected"
-            detail = row["issue"] or ("Incoming mail only." if channel=="email" else "Public notifications only.")
-        if active and channel=="email" and task:
-            progress = _email_state(db,actor)["state"]
-            if progress != "personal":
-                if not row:
-                    state = "waiting"
-                if progress == "proposed":
-                    choice = "Requested personal provider · " + task["plan"].partition(":")[0]
-                elif progress == "choosing":
-                    choice = "Choosing a personal provider on their next turn."
-                elif progress == "unassigned":
-                    choice = "No personal setup available."
-                elif progress == "needs_manager" and task["plan"]!=_MANAGER_HELP:
-                    choice = "Inbox verification needs attention."
-                else:
-                    choice = task["plan"] or "Choice deferred."
-                detail = (detail+" " if detail else "") + choice
-        accounts.append(dict(channel=channel,state=state,detail=detail,handle=row["handle"] if row else "",
-                             checked_at=row["checked_at"] if row else None))
-    rows = db.execute("""SELECT id,channel,at,sender,title,body AS text,url,redacted,calendar,seen_at FROM
-            org_notifications WHERE member_id=? AND at>=CASE WHEN channel='email' THEN ? ELSE ? END
-            ORDER BY at DESC,id DESC LIMIT 30""", (actor,now-30*DAY,now-DAY))
-    items = [{**dict(r),"seen":r["seen_at"] is not None,"redacted":bool(r["redacted"]),
-              "calendar":bool(r["calendar"])} for r in rows]
-    unread = db.execute("""SELECT count(*) FROM org_notifications WHERE member_id=? AND seen_at IS NULL
-                    AND at>=CASE WHEN channel='email' THEN ? ELSE ? END""",(actor,now-30*DAY,now-DAY)).fetchone()[0]
-    return {"accounts":accounts,"items":items,"unread":unread}
 
 
 def _choices(db,actor,now):

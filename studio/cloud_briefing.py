@@ -198,23 +198,33 @@ def details(swarm,item,now=None):
     raise org_store.Conflict("That item is no longer available. Refresh Work.")
 
 
+def owner_history(db,now,thread,before,*,apps,root=None):
+    """Enrich a single owner-authorized history page in its caller's read transaction."""
+    from . import org_worklog
+    page=org_chat.history(db,now,thread,before,owner=True,root=root)
+    items=[page["root"],*page["items"]] if "root" in page else page["items"]
+    if thread.startswith("dm:"):
+        from . import org_meet_chat
+        org_meet_chat.annotate(db,now,thread[3:],page["items"])
+    update_attachments(db,now,items)
+    org_worklog.annotate(db,now,thread,items)
+    if apps:
+        from . import org_app_chat
+        org_app_chat.decorate(db,now,apps,"owner",items)
+    return page,items,[m["id"] for m in items if not m.get("held")]
+
+
 def conversation(swarm,thread,before,root=None):
-    from . import org_steering, org_worklog
+    from . import org_steering
     with org_store.database(swarm.db_path) as db:
-        now=int(time.time())
-        page=org_chat.history(db,now,thread,before,owner=True,root=root)
-        items=([page["root"]] if "root" in page else [])+page["items"]
-        if thread.startswith("dm:"):
-            from . import org_meet_chat
-            org_meet_chat.annotate(db,now,thread[3:],page["items"])
-        update_attachments(db,now,items)
-        org_worklog.annotate(db,now,thread,items)
-        steering=org_steering.receipts(db,[m["id"] for m in items if not m.get("held")])
+        page,items,visible=owner_history(db,int(time.time()),thread,before,root=root,
+            apps=getattr(swarm,"org_apps",None))
+        steering=org_steering.receipts(db,visible)
         if pool := getattr(swarm.db_path,"pool",None):
             from . import cloud_media
             cloud_media.describe(pool,items,db=db)
         keys=("id","member_id","body","created_at","held","kind","reply","answers","media","simulated","subject",
-              "work","work_unavailable","meet_delivery","tasks","discussion")
+              "work","work_unavailable","meet_delivery","tasks","discussion","app_card")
         def project(item):
             result={k:item[k] for k in keys if k in item}
             if item["id"] in steering:

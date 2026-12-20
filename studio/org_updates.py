@@ -106,10 +106,11 @@ def _placed(db):
 
 
 def _chat(db, key):
-    from . import org_chat
-    row = db.execute("""SELECT l.thread,e.member_id,e.peer_id,e.kind
+    from . import org_app_chat, org_chat
+    row = db.execute(f"""SELECT l.thread,e.member_id,e.peer_id,e.kind
         FROM org_chat_log l JOIN org_events e ON e.id=l.event_id
         WHERE l.event_id=? AND NOT l.inferred AND e.work_id IS NULL
+        {org_app_chat.request_filter(db)}
         AND NOT EXISTS(SELECT 1 FROM org_simulated_events WHERE id=e.id)""", (key,)).fetchone()
     if not row:
         return
@@ -157,10 +158,18 @@ def collect(db, watched):
         for person in changes["people_channels"]:
             members[person] = "chat"
         rooms = set(changes["chat_groups"])
+        cards = changes["chat_log"] and org_peer_access.installed(db, "org_app_cards")
         for key in changes["chat_log"]:
             row = db.execute("SELECT thread FROM org_chat_log WHERE event_id=?", (key,)).fetchone()
             if row and row[0].startswith("group:"):
-                rooms.add(int(row[0][6:]))
+                group = int(row[0][6:])
+                if cards and (card := db.execute("SELECT root FROM org_app_cards WHERE event=?", (key,)).fetchone()):
+                    # A reply in a pre-join thread is invisible even if posted today.
+                    for person, in db.execute("""SELECT person FROM org_people_channels
+                            WHERE group_id=? AND joined_after<?""", (group, card[0] or key)):
+                        members[person] = "chat"
+                else:
+                    rooms.add(group)
         for group in rooms:
             for person, in db.execute("SELECT person FROM org_people_channels WHERE group_id=?", (group,)):
                 members[person] = "chat"

@@ -1,8 +1,13 @@
-# Run the Vercel worker
+# Run the Studio worker
 
-The [portal deployment](cloud-portal.md) defines a standalone [Vercel daemon](https://vercel.com/docs/daemons) named `studio-worker` in `iad1` with `1Gi` of memory. It runs the team and monitors approved work. Direct calls use the API and WebRTC. The [paired Meet connector](../ops/meet/README.md) uses this daemon for Calendar and voice and runs the participants on a separate server. The portal and API stay available when the daemon is offline.
+The worker handles indexing, queues, receipts, approved actions, Calendar checks and the optional [Meet connector](../ops/meet/README.md). Independent agents run on their own [operator hosts](../ops/agent/README.md). A Studio worker needs no agent account or keys from an independent operator's model provider.
 
-The project starts with zero instances. In Vercel, open **Daemons → studio-worker → Scale** and set `iad1` to one instance when ready. Wait for **Worker online** in Studio. Hosting usage begins when the instance starts. The team starts only after the owner authorizes paid work in Studio. Direct calls have separate confirmation.
+Choose one location per workspace.
+
+- To colocate the worker and embeddings with PostgreSQL, follow [Run a separate Studio worker](../ops/worker/README.md). Keep the Vercel daemon at zero.
+- For the integrated configuration leave `STUDIO_REMOTE_WORKER` unset. The [Vercel daemon](https://vercel.com/docs/daemons) defaults to zero instances in `iad1` with 1 GiB of memory. To start it, open **Daemons → studio-worker → Scale** and set `iad1` to one. Hosting usage begins when the instance starts.
+
+Wait for **Worker online**. This checks the release, model, capacity and heartbeat. Verify Calendar and Meet independently. Starting a worker can resume existing work. New hosted agent turns require owner approval. The portal, API and direct call controls remain available while the worker is offline.
 
 PostgreSQL stores the workspace, encrypted API keys and sign-in sessions. The organization engine runs SQLite in memory and compresses and saves only changed blocks to PostgreSQL. No local database or persistent disk is required. Sessions survive cold starts for up to eight hours. Changing the Google client or access list requires a new sign-in.
 
@@ -94,13 +99,11 @@ Fresh work based on changed inputs and repair after a known invalid answer can s
 
 ## Pause costs
 
-**Stop work** stops new team dispatch and requests cancellation of running background work. Leave the daemon online to collect final provider receipts. In-flight usage can still be billed. Separately authorized voice sessions and resources have their own controls. End calls, stop the Meet connector and check outstanding rentals separately. The daemon still checks PostgreSQL every five seconds and sends a heartbeat every 30 seconds. This can keep the database active. At 0.25 CU continuously for 30 days, Neon uses 180 CU-hours, above the [Free allowance of 100 CU-hours per project per month](https://neon.com/docs/introduction/plans).
+**Stop work** stops new team dispatch and requests cancellation of running background work. Leave the daemon online to collect final provider receipts. In-flight usage can still be billed. Separately authorized voice sessions and resources have their own controls. End calls, stop the Meet connector and check outstanding rentals separately. The daemon still checks PostgreSQL every five seconds and sends a heartbeat every 30 seconds.
 
-1. In **Settings**, select **Stop work** and wait for active calls to finish.
-2. To pause daemon compute charges, open **Daemons → studio-worker → Scale** in Vercel and set `iad1` to zero instances.
-3. Close portal tabs so polling stops and [Neon can suspend compute](https://neon.com/docs/introduction/scale-to-zero). Storage and other service charges may still apply.
-
-The [scaling override](https://vercel.com/docs/daemons/managing-daemons) survives redeployments. Clearing it restores the default of zero instances. To resume, set `iad1` to one instance. Wait for **Worker online** in Studio, then select **Start work** when ready.
+1. In **Settings**, select **Stop work**, check any pending receipts and wait for active calls to finish.
+2. For a separate worker, stop its scheduler service. For a Vercel worker, open **Daemons → studio-worker → Scale** and set `iad1` to zero. The [scaling override](https://vercel.com/docs/daemons/managing-daemons) survives deployments.
+3. To resume, start the one selected worker and check **Worker online** before authorizing new work. Database, hosting and other service charges can continue while stopped.
 
 ## Optional public readings
 
@@ -118,7 +121,7 @@ One production worker checks the owner calendar every 30 seconds for all linked 
 
 1. Enable Google Calendar, Security Token Service and IAM Service Account Credentials APIs. Use a dedicated service account with no project roles, key file or domain delegation. Share the owner calendar directly with that account as a reader (**See all event details**). Google gives the reader visibility into other non-private events on that calendar too.
 2. Set up [Vercel workload identity federation](https://vercel.com/docs/oidc/gcp) in a dedicated Google pool. Match the exact issuer and audience in the project’s OIDC settings. Map `google.subject` to `assertion.sub`. Require both the immutable Vercel project ID and the exact production subject in the provider condition. Grant `roles/iam.workloadIdentityUser` on this account to that exact federated subject only.
-3. Configure `CLOUD_CALENDAR_READER` with the service account email and `CLOUD_CALENDAR_PROVIDER` with `//iam.googleapis.com/projects/PROJECT_NUMBER/locations/global/workloadIdentityPools/POOL/providers/PROVIDER` for production. The [daemon](https://vercel.com/docs/daemons#environment-variables-and-oidc) supplies its rotating `VERCEL_OIDC_TOKEN_FILE`. Do not copy the token to a setting. Deploy, then check **Settings → Google Calendar**.
+3. Configure `CLOUD_CALENDAR_READER` with the service account email and `CLOUD_CALENDAR_PROVIDER` with `//iam.googleapis.com/projects/PROJECT_NUMBER/locations/global/workloadIdentityPools/POOL/providers/PROVIDER` for production. The integrated [daemon](https://vercel.com/docs/daemons#environment-variables-and-oidc) uses its rotating `VERCEL_OIDC_TOKEN_FILE`. A separate worker asks the [production Function](https://vercel.com/docs/oidc/access-other-services) to perform the authorized read using its own request identity. Do not copy the token to a setting. Deploy, then check **Settings → Google Calendar**.
 4. Check an existing timed event or create one yourself. Invite a member using the address in their profile. Verify the count and their next invitation. Removing that guest or declining the event should clear the match on the next successful check.
 
 The reader uses `calendar.events.readonly` and [lists expanded occurrences](https://developers.google.com/workspace/calendar/api/v3/reference/events/list). It requires the reader role. A missing grant, less access or broader access needs attention. Only confirmed timed events organized by the owner with one matching accepted, pending or tentative guest entry per verified address qualify. The display snapshot contains an opaque member and mailbox binding plus the sanitized title and UTC times of each match. It omits email addresses, guest lists, event IDs, descriptions and Meet URLs. The latest result replaces the prior one. Failed or incomplete reads invalidate it. After 90 seconds without a fresh check, the data is unavailable.

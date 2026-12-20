@@ -1,0 +1,983 @@
+// Native Apps panel in a minimal shell. All requests are intercepted locally.
+const {after,before,test}=require("node:test");
+const assert=require("node:assert/strict");
+const path=require("node:path");
+const {chromium}=require("playwright-core");
+const site="https://panel.example.invalid";
+let browser;
+before(async()=>{browser=await chromium.launch({executablePath:process.env.CHROME_PATH});});
+after(()=>browser?.close());
+
+async function mount(t,width=390,height=844,{guest=false}={}){
+  const page=await browser.newPage({viewport:{width,height},hasTouch:width<600,offline:true,serviceWorkers:"block"});
+  page.setDefaultTimeout(3000);
+  const errors=[];
+  page.on("pageerror",e=>errors.push(e.message));
+  t.after(async()=>{await page.close();assert.deepEqual(errors,[]);});
+  await page.route("**/*",route=>{
+    const url=new URL(route.request().url());
+    if(url.origin===site&&url.pathname==="/")return route.fulfill({contentType:"text/html",body:
+      '<!doctype html><meta charset="utf-8"><link rel=stylesheet href="/style.css"><link rel=stylesheet href="/participants.css">'+
+      '<link rel=stylesheet href="/apps.css"><link rel=stylesheet href="/shell.css">'+
+      '<div id="'+(guest?"participant-home":"detail")+'"><div id="chat"></div><div class="apps-host" hidden></div></div>'});
+    if(url.origin===site&&url.pathname==="/shell.css")return route.fulfill({contentType:"text/css",body:
+      '.apps-host{height:100dvh;width:min(100%,420px);margin:auto}.apps-host.full{width:100%}@media(max-width:600px){.apps-host{width:100%}}'+
+      '#chat{max-width:520px;margin:auto;padding:10px}#chat:empty{display:none}'});
+    if(url.origin===site&&/^\/(style.css|participants.css|apps.css|ui.js|apps.js)$/.test(url.pathname))
+      return route.fulfill({path:path.join(__dirname,"../portal",url.pathname)});
+    errors.push(url.href);return route.abort();
+  });
+  await page.goto(site+"/");
+  await page.evaluate(async()=>{
+    const {createApps}=await import("/apps.js");
+    const root=document.querySelector(".apps-host");
+    const app={id:"build",revision:"r1",name:"Build status",provider:"Workshop",description:"Find a build and inspect checks.",
+      enabled:true,pinned:false,subscribed:false,permissions:{invoke:true,present:true,subscribe:true}};
+    const tool={name:"build_status",title:"Check build status",description:"Inspect checks and available release windows.",
+      version:"v1",present:true,inputSchema:{type:"object",required:["build"],properties:{
+        build:{type:"string",title:"Build"},days:{type:"integer",enum:[7,30],title:"Days",default:7}}}};
+    const destination={thread:"group:12",root:93};
+    const ctx={epoch:1,destination,label:"Release thread"};
+    const options=["Tuesday morning","Thursday afternoon","Next Monday"];
+    const records=new Map(),writes=new Map();
+    const f=window.fx={app,tool,ctx,records,writes,calls:[],shared:[],changed:[],pins:[],lost:"",state:"succeeded"};
+    const base=data=>{
+      const {action,request_id}=data;
+      if(action==="catalog")return {items:[app],next:null,pins:app.pinned?[app]:[]};
+      if(action==="preferences"){
+        for(const k of ["enabled","pinned","subscribed"])if(k in data)app[k]=data[k];
+        if(!app.enabled)app.pinned=app.subscribed=false;
+        return {item:app};
+      }
+      if(action==="tools")return {items:[tool],next:null};
+      if(action==="describe")return {item:tool};
+      if(action==="call"){
+        const {build,days}=data.arguments;
+        const result={app:app.id,revision:app.revision,tool:data.tool,version:data.version,state:f.state,
+          summary:"Build "+build+" passed over "+days+" days.",updated:1800000000,request_id,
+          data:{build,days,release_windows:options},present:tool.present};
+        records.set(request_id,result);
+        return {item:result};
+      }
+      if(action==="receipt")return {item:records.get(request_id)};
+      if(action==="results")return {items:[...records.values()],next:null};
+      if(action==="preview")return {audience:"Release · Thread #93 · 6 members",stamp:"audience",choices:options,title:records.get(data.source).summary};
+      if(action==="shared")return {items:f.shared,next:null};
+      if(action==="updates")return {items:f.shared,after:12,more:false};
+      if(writes.has(request_id))return {item:writes.get(request_id)};
+      if(action==="share"){
+        const {summary,data:result}=records.get(data.source);
+        const card={event:8,app:app.id,revision:app.revision,name:app.name,provider:app.provider,author:"Alma",
+          summary,mode:data.mode,data:result,updated:1800000000,destination,audience:"Release · Thread #93 · 6 members",stamp:"v0"};
+        if(data.mode==="live")Object.assign(card,{choices:options,counts:[0,0,0],choice:null});
+        f.shared.push(card);writes.set(request_id,card);return {item:card};
+      }
+      if(action==="vote"){
+        const card=f.shared.find(c=>c.event===data.event);
+        card.choice=data.choice;card.stamp+="1";card.counts=options.map((_,i)=>+(i===data.choice));
+        writes.set(request_id,card);return {item:card};
+      }
+      throw Error("Unexpected action "+action);
+    };
+    const host={root,origin:()=>structuredClone(ctx),current:o=>ctx.epoch===o.epoch,
+      show:full=>{root.hidden=false;root.classList.toggle("full",full);},
+      hide:()=>{root.hidden=true;},pins:items=>f.pins=items,changed:c=>f.changed.push(c),
+      api:async data=>{
+        f.calls.push(structuredClone(data));
+        const result=structuredClone(await (f.hook?.(data)??base(data)));
+        if(data.action===f.lost){f.lost="";throw Error("Connection lost");}
+        return result;
+      }};
+    f.panel=createApps(host);
+    f.open=()=>f.panel.open(structuredClone(app));
+  });
+  return page;
+}
+const byName=(p,name)=>p.getByRole("button",{name,exact:true});
+const click=(p,name)=>byName(p,name).click();
+const calls=(p,action)=>p.evaluate(a=>fx.calls.filter(d=>d.action===a),action);
+async function fill(p){
+  await p.getByLabel("Build",{exact:true}).fill("735");
+  await p.getByLabel("Days",{exact:true}).selectOption({label:"30"});
+}
+async function inspect(p,tag){
+  const clipping=await p.evaluate(()=>{
+    const panel=document.querySelector(".ap-panel");
+    return [panel,...panel.querySelectorAll(".ap-scroll,.ap-content,button:not([hidden]),input,select")]
+      .filter(el=>el.clientWidth&&el.scrollWidth>el.clientWidth+1).map(el=>el.className);
+  });
+  assert.deepEqual(clipping,[]);
+  if(process.env.STUDIO_TEST_SHOTS)await p.screenshot({path:path.join(process.env.STUDIO_TEST_SHOTS,tag+".png")});
+}
+
+for(const [w,h] of [[320,568],[390,844],[568,320],[880,760],[1320,856]]){
+  test("Private run, audience, sharing and live change at "+w,async t=>{
+    const p=await mount(t,w,h,{guest:w===390||w===880});
+    await p.evaluate(()=>fx.panel.open());
+    await p.getByText("Build status",{exact:true}).waitFor();
+    await inspect(p,"apps-browse-"+w);
+    await p.locator(".ap-row").click();
+    await fill(p);
+    await inspect(p,"apps-input-"+w);
+    await click(p,"Expand app");
+    assert.equal(await p.getByLabel("Build",{exact:true}).inputValue(),"735");
+    await click(p,"Return to panel");
+    await click(p,"Run privately");
+    await p.getByText("Only you in Studio").waitFor();
+    await inspect(p,"apps-result-"+w);
+    const [run]=await calls(p,"call");
+    assert.match(run.request_id,/^[a-zA-Z0-9_-]{16,80}$/);
+    assert.deepEqual(run,{action:"call",app:"build",revision:"r1",tool:"build_status",version:"v1",
+      arguments:{build:"735",days:30},request_id:run.request_id});
+    await click(p,"Share…");
+    await p.getByText("Release · Thread #93 · 6 members",{exact:true}).waitFor();
+    await click(p,"Live poll");
+    await inspect(p,"apps-preview-"+w);
+    assert.equal((await calls(p,"share")).length,0);
+    await click(p,"Share live poll");
+    await p.getByText("Shared in chat",{exact:true}).waitFor();
+    assert.deepEqual((await calls(p,"share"))[0].destination,{thread:"group:12",root:93});
+    await p.getByRole("button",{name:/Tuesday morning/}).click();
+    await p.locator(".ap-choice[aria-pressed=true]").waitFor();
+    await inspect(p,"apps-vote-"+w);
+    assert.equal((await calls(p,"vote"))[0].choice,0);
+    await p.getByRole("button",{name:/Tuesday morning/}).click();
+    assert.equal((await calls(p,"vote"))[1].choice,null);
+    assert.equal((await calls(p,"share")).length,1);
+    assert.equal((await calls(p,"call")).length,1);
+    assert.equal(await p.evaluate(()=>fx.shared.length),1);
+  });
+}
+
+test("Per-person preferences, following and unpinning stay separate from use",async t=>{
+  const p=await mount(t);
+  await p.evaluate(()=>{fx.app.enabled=false;fx.open();});
+  await byName(p,"Enable app").waitFor();
+  assert.equal((await calls(p,"tools")).length,0);
+  await click(p,"Enable app");
+  await fill(p);
+  await click(p,"Pin app");
+  await byName(p,"Unpin app").waitFor();
+  assert.equal(await p.evaluate(()=>fx.pins[0].provider),"Workshop");
+  await click(p,"Unpin app");
+  await p.locator("summary").click();
+  await click(p,"Follow updates");
+  await byName(p,"Unfollow updates").waitFor();
+  assert.equal(await p.getByLabel("Build",{exact:true}).inputValue(),"735");
+  assert.deepEqual(await p.evaluate(()=>[fx.app.enabled,fx.app.pinned,fx.app.subscribed]),[true,false,true]);
+  await click(p,"Disable app");
+  await byName(p,"Enable app").waitFor();
+  assert.deepEqual(await p.evaluate(()=>[fx.app.enabled,fx.app.pinned,fx.app.subscribed]),[false,false,false]);
+  await click(p,"Enable app");
+  await byName(p,"Run privately").waitFor();
+  assert.equal(await p.getByLabel("Build",{exact:true}).inputValue(),"");
+  assert.equal((await calls(p,"call")).length,0);
+});
+
+test("Optional fields omit unset values and keep false, zero and numeric enums typed",async t=>{
+  const p=await mount(t,320);
+  await p.evaluate(()=>{
+    Object.assign(fx.tool.inputSchema.properties,{
+      offset:{type:"integer",minimum:0},draft:{type:"boolean"},limit:{type:"integer"},
+      owner:{anyOf:[{type:"string"},{type:"null"}]},advanced:{type:"object"}
+    });
+    fx.open();
+  });
+  await fill(p);
+  await p.getByLabel("Offset",{exact:true}).fill("0");
+  await p.getByLabel("Draft",{exact:true}).selectOption({label:"false"});
+  await p.getByLabel("Owner",{exact:true}).fill("Ari");
+  await click(p,"Run privately");
+  const [run]=await calls(p,"call");
+  assert.deepEqual(run.arguments,{build:"735",days:30,offset:0,draft:false,owner:"Ari"});
+  await p.evaluate(()=>{fx.tool.inputSchema.required.push("advanced");fx.open();});
+  await p.getByText(/can’t display yet/).waitFor();
+  assert.equal(await byName(p,"Run privately").count(),0);
+});
+
+test("Lost provider reply checks its exact receipt, lost share and vote retry only the original IDs",async t=>{
+  const p=await mount(t);
+  await p.evaluate(()=>{fx.lost="call";fx.open();});
+  await fill(p);
+  await click(p,"Run privately");
+  await p.getByText("Unconfirmed",{exact:true}).waitFor();
+  await click(p,"Check receipt");
+  await p.getByText("Only you in Studio",{exact:true}).waitFor();
+  assert.equal((await calls(p,"receipt"))[0].request_id,(await calls(p,"call"))[0].request_id);
+  await click(p,"Share…");
+  await click(p,"Live poll");
+  await p.evaluate(()=>{fx.lost="share";});
+  await click(p,"Share live poll");
+  await click(p,"Retry same share");
+  await p.getByText("Shared in chat").waitFor();
+  await p.evaluate(()=>{fx.lost="vote";});
+  await p.getByRole("button",{name:/Thursday afternoon/}).click();
+  await click(p,"Retry same vote");
+  await p.locator(".ap-choice[aria-pressed=true]").waitFor();
+  for(const action of ["vote","share"]){
+    const rows=await calls(p,action);
+    assert.equal(rows.length,2);
+    assert.deepEqual(rows[0],rows[1]);
+  }
+  assert.deepEqual(await p.evaluate(()=>[fx.shared.length,fx.writes.size]),[1,2]);
+  assert.equal((await calls(p,"call")).length,1);
+});
+
+test("Snapshot, update feed and shared history stay distinct from private changes",async t=>{
+  const p=await mount(t);
+  await p.evaluate(()=>fx.open());
+  await fill(p);
+  await click(p,"Run privately");
+  await click(p,"Share…");
+  await click(p,"Share snapshot");
+  await p.getByText("Shared in chat").waitFor();
+  await click(p,"Open app privately");
+  await p.getByLabel("Days",{exact:true}).selectOption({label:"7"});
+  await click(p,"Run privately");
+  await p.getByText("Build 735 passed over 7 days.").waitFor();
+  await p.evaluate(()=>fx.panel.shared());
+  await p.locator(".ap-row").getByText("Build 735 passed over 30 days.").waitFor();
+  await click(p,"Updates");
+  await p.locator(".ap-row").getByText("Build 735 passed over 30 days.").waitFor();
+  await p.getByLabel("Filter shared updates").fill("unrelated");
+  await p.getByText(/No matching updates/).waitFor();
+  assert.deepEqual((await calls(p,"updates")),[{action:"updates",after:0}]);
+  assert.equal((await calls(p,"call")).length,2);
+  assert.equal((await calls(p,"share")).length,1);
+  assert.equal((await calls(p,"vote")).length,0);
+});
+
+test("Read-only fallback is text only, author and audience survive, no background action",async t=>{
+  const p=await mount(t,320,568,{guest:true});
+  await p.evaluate(()=>{
+    const original={event:9,app:"build",name:"Longer installer name".repeat(3),provider:"Cross-tool workshop",author:"Sasha",
+      mode:"live",summary:"<img src=bad onerror=alert(1)> Editorial note",destination:fx.ctx.destination,
+      audience:"Release · 6 members",stamp:"read-only",updated:1800000000};
+    fx.shared=[original];fx.panel.card(document.querySelector("#chat"),original);
+  });
+  const chat=p.locator("#chat");
+  await chat.getByText(/Editorial note/).waitFor();
+  assert.match(await chat.innerText(),/Sasha · Release · 6 members/);
+  assert.equal(await chat.locator("img").count(),0);
+  assert.equal(await p.evaluate(()=>fx.calls.length),0);
+  await click(p,"Open");
+  await p.locator(".ap-panel").getByText(/Editorial note/).waitFor();
+  assert.equal(await byName(p,"Open app privately").count(),0);
+  assert.equal(await p.locator(".ap-choice").count(),0);
+  assert.deepEqual(await p.evaluate(()=>fx.calls.map(c=>c.action)),["shared"]);
+});
+
+test("A changed audience requires a new preview and a deliberate second share",async t=>{
+  const p=await mount(t);
+  await p.evaluate(()=>{fx.open();});
+  await fill(p);
+  await click(p,"Run privately");await click(p,"Share…");
+  await p.evaluate(()=>{
+    fx.hook=data=>{
+      if(data.action==="share"&&data.stamp==="audience")
+        throw Object.assign(Error("Audience changed."),{status:409});
+      if(data.action==="preview")return {audience:"Release · 7 members",stamp:"updated",choices:[],title:fx.records.get(data.source).summary};
+    };
+  });
+  await click(p,"Share snapshot");
+  await click(p,"Check audience again");
+  await p.getByText("Release · 7 members",{exact:true}).waitFor();
+  assert.equal((await calls(p,"share")).length,1);
+  assert.equal(await p.evaluate(()=>fx.shared.length),0);
+  await click(p,"Share snapshot");
+  await p.getByText("Shared in chat").waitFor();
+  const [first,second]=await calls(p,"share");
+  assert.equal(second.stamp,"updated");
+  assert.notEqual(first.request_id,second.request_id);
+});
+
+test("Late directory responses, pagination and filters never replace newer choices",async t=>{
+  const p=await mount(t,390);
+  await p.evaluate(()=>{
+    fx.hook=d=>{
+      if(d.action!=="catalog")return;
+      if(d.query==="slow")return new Promise(done=>fx.release=()=>done({items:[{...fx.app,name:"Old app"}],pins:[],next:null}));
+      if(d.cursor===21)return {items:[{...fx.app,id:"other",provider:"Another provider"}],next:null,pins:[]};
+      return {items:[fx.app],next:21,pins:[]};
+    };
+    fx.panel.open();
+  });
+  const search=p.getByLabel("Search apps");
+  await search.fill("slow");await search.press("Enter");
+  await p.waitForFunction(()=>fx.release!==undefined);
+  await search.fill("matching");await search.press("Enter");
+  await p.getByLabel("Filter apps").selectOption("enabled");
+  await click(p,"Show more");await p.evaluate(()=>fx.release());
+  assert.deepEqual(await p.locator(".ap-row strong").allTextContents(),["Build status","Build status"]);
+  const more=(await calls(p,"catalog")).at(-1);
+  assert.deepEqual([more.query,more.filter,more.cursor],["matching","enabled",21]);
+  await p.locator(".ap-row").last().click();
+  await p.getByText("Another provider",{exact:true}).waitFor();
+  assert.equal((await calls(p,"describe"))[0].app,"other");
+  await click(p,"Back");
+  await p.locator(".ap-row").nth(1).waitFor();
+  assert.equal(await search.inputValue(),"matching");
+  assert.equal(await p.getByLabel("Filter apps").inputValue(),"enabled");
+  assert.equal(await p.evaluate(()=>document.activeElement?.dataset.returnKey),"other");
+});
+
+test("In-flight calls block double submits, context changes keep later edits and a new session clears drafts",async t=>{
+  const p=await mount(t,390);
+  await p.evaluate(()=>{
+    fx.hook=d=>d.action==="call"?new Promise(done=>fx.release=()=>done({item:{state:"succeeded",summary:"Old answer"}})):null;
+    fx.open();
+  });
+  await fill(p);
+  await p.evaluate(()=>{
+    const form=document.querySelector(".ap-form");form.requestSubmit();form.requestSubmit();
+  });
+  assert.equal((await calls(p,"call")).length,1);
+  await p.evaluate(()=>{
+    fx.panel.close();fx.ctx.epoch++;fx.ctx.destination.root=12;
+    fx.tool.name="different";fx.open();
+  });
+  const input=p.getByLabel("Build",{exact:true});
+  await input.fill("Newer value");
+  await p.evaluate(()=>{fx.release();});
+  assert.equal(await input.inputValue(),"Newer value");
+  assert.equal(await p.getByText("Old answer").count(),0);
+  await p.evaluate(()=>{fx.panel.clear();fx.ctx.epoch++;fx.open();});
+  await byName(p,"Run privately").waitFor();
+  assert.equal(await input.inputValue(),"");
+});
+
+test("Private result respects grant withdrawal and the receipt stays hidden during recheck",async t=>{
+  const p=await mount(t);
+  await p.evaluate(()=>{fx.tool.present=false;fx.open();});await fill(p);await click(p,"Run privately");
+  await p.getByText(/^Build 735 passed/).waitFor();
+  assert.equal(await byName(p,"Share…").count(),0);
+  await p.evaluate(()=>{
+    fx.hook=d=>d.action==="receipt"?new Promise(done=>fx.release=()=>done({item:{
+      state:"withheld",summary:"Stale private payload",data:{secret:"hidden"}}})):null;
+    fx.panel.refresh();
+  });
+  await p.waitForFunction(()=>!!fx.release);
+  assert.equal(await p.getByText(/^Build 735 passed/).count(),0);
+  await p.evaluate(()=>fx.release());
+  await p.getByText("Withheld",{exact:true}).waitFor();
+  assert.doesNotMatch(await p.locator(".ap-panel").innerText(),/Stale private payload|hidden/);
+  assert.equal((await calls(p,"call")).length,1);
+});
+
+test("A hidden view makes no new request and rechecks access before restoring the receipt",async t=>{
+  const p=await mount(t);
+  await p.evaluate(()=>{fx.open();});await fill(p);await click(p,"Run privately");
+  await p.getByText(/^Build 735 passed/).waitFor();
+  const previous=await p.evaluate(()=>fx.calls.length);
+  await p.evaluate(()=>{
+    Object.defineProperty(document,"hidden",{get:()=>fx.hidden,configurable:true});
+    fx.hidden=true;document.dispatchEvent(new Event("visibilitychange"));
+    fx.panel.refresh();
+  });
+  assert.equal(await p.evaluate(()=>fx.calls.length),previous);
+  assert.equal(await p.getByText(/^Build 735 passed/).count(),0);
+  await p.evaluate(()=>{
+    fx.hook=d=>d.action==="receipt"?{item:{state:"withheld"}}:null;
+    fx.hidden=false;document.dispatchEvent(new Event("visibilitychange"));
+  });
+  await p.getByText("Withheld",{exact:true}).waitFor();
+  assert.equal((await calls(p,"call")).length,1);
+});
+
+test("Form caret and draft remain scoped across revalidation, pin changes, expansion and room switches",async t=>{
+  const p=await mount(t);
+  await p.evaluate(()=>fx.open());
+  const field=p.getByLabel("Build",{exact:true});
+  await field.fill("Get the 735 log");
+  await field.evaluate(el=>el.setSelectionRange(3,8,"backward"));
+  await p.evaluate(()=>fx.panel.refresh());
+  await byName(p,"Run privately").waitFor();
+  const selection=()=>field.evaluate(el=>[el.value,el.selectionStart,el.selectionEnd,el.selectionDirection]);
+  assert.deepEqual(await selection(),["Get the 735 log",3,8,"backward"]);
+  await click(p,"Pin app");await click(p,"Expand app");
+  await p.setViewportSize({width:880,height:530});
+  await p.evaluate(()=>fx.panel.escape());
+  assert.deepEqual(await selection(),["Get the 735 log",3,8,"backward"]);
+  await p.evaluate(()=>{fx.panel.close();fx.ctx.destination.root=7;fx.open();});
+  await byName(p,"Run privately").waitFor();
+  assert.equal(await field.inputValue(),"");
+  await p.evaluate(()=>{fx.panel.close();fx.ctx.destination.root=93;fx.open();});
+  await byName(p,"Run privately").waitFor();
+  assert.equal(await field.inputValue(),"Get the 735 log");
+});
+
+test("A detached batch of card mounts keeps every vote connected to the right event",async t=>{
+  const p=await mount(t,390);
+  await p.evaluate(()=>{
+    const fragment=document.createDocumentFragment();
+    for(const event of [17,21]){
+      const original={event,app:"build",name:"Updates",provider:"Workshop",author:"Ari",
+        mode:"live",summary:"Release plan "+event,destination:fx.ctx.destination,
+        audience:"Release · 6 members",stamp:"v0",updated:1800000000,
+        choices:["Tuesday morning","Thursday afternoon","Next Monday"],counts:[0,0,0],choice:null};
+      fx.shared.push(original);
+      const slot=document.createElement("div");fragment.append(slot);fx.panel.card(slot,original);
+    }
+    document.querySelector("#chat").append(fragment);
+  });
+  await p.locator(".ap-choice").first().click();
+  await p.locator(".ap-choice[aria-pressed=true]").waitFor();
+  assert.equal((await calls(p,"vote"))[0].event,17);
+  assert.equal(await p.locator("[data-app-event='21'] [aria-pressed=true]").count(),0);
+});
+
+test("Disable in another tab clears an open form and rechecks without contacting the provider",async t=>{
+  const p=await mount(t);
+  await p.evaluate(()=>fx.open());await fill(p);
+  await p.evaluate(()=>{fx.app.enabled=false;fx.panel.refresh();});
+  await byName(p,"Enable app").waitFor();
+  assert.equal(await byName(p,"Run privately").count(),0);
+  assert.equal((await calls(p,"describe")).length,1);
+  assert.equal((await calls(p,"tools")).length,1);
+  await click(p,"Enable app");
+  await byName(p,"Run privately").waitFor();
+  assert.equal(await p.getByLabel("Build",{exact:true}).inputValue(),"");
+});
+
+test("A provider outage leaves local results and personal controls reachable",async t=>{
+  const p=await mount(t);
+  await p.evaluate(()=>{fx.hook=d=>{if(d.action==="tools")throw Object.assign(Error("offline"),{status:409});};fx.open();});
+  await byName(p,"Try again").waitFor();
+  await click(p,"My results");
+  await p.getByText("No private results yet.").waitFor();
+  await click(p,"Back");
+  await p.locator("summary").click();
+  await click(p,"Disable app");
+  await byName(p,"Enable app").waitFor();
+  assert.equal((await calls(p,"call")).length,0);
+});
+
+test("A late vote acknowledgement cannot revive a withdrawn full card",async t=>{
+  const p=await mount(t);
+  await p.evaluate(()=>{
+    const slot=document.querySelector("#chat");
+    const card={event:19,app:"build",name:"Updates",provider:"Workshop",author:"Ari",
+      mode:"live",summary:"Release plan",destination:fx.ctx.destination,
+      audience:"Release · 6 members",stamp:"enabled",updated:1800000000,
+      choices:["Original restricted choice","Other"],counts:[0,0],choice:null};
+    fx.hook=d=>d.action==="vote"?new Promise(done=>fx.release=()=>done({item:{...card,choice:0}})):null;
+    fx.panel.card(slot,card);
+    fx.revoke=()=>fx.panel.card(slot,{...card,stamp:"disabled",choices:undefined,counts:undefined});
+  });
+  await p.locator(".ap-choice").first().click();
+  await p.evaluate(()=>{fx.revoke();fx.release();});
+  await p.getByText("Only the shared summary is available.").waitFor();
+  assert.equal(await p.locator(".ap-choice").count(),0);
+  assert.doesNotMatch(await p.locator("#chat").innerText(),/restricted choice/);
+});
+
+test("Access turnover during a delayed Run uses only the original receipt",async t=>{
+  const p=await mount(t);
+  await p.evaluate(()=>{
+    fx.hook=d=>{
+      if(d.action==="call")throw Object.assign(Error("Access changed"),{status:409});
+      if(d.action==="receipt")return {item:{state:"withheld",summary:"Restricted"}};
+    };
+    fx.open();
+  });
+  await fill(p);await click(p,"Run privately");
+  await p.getByText("Withheld",{exact:true}).waitFor();
+  assert.equal((await calls(p,"receipt"))[0].request_id,(await calls(p,"call"))[0].request_id);
+  assert.equal((await calls(p,"call")).length,1);
+  assert.doesNotMatch(await p.locator(".ap-panel").innerText(),/Restricted/);
+});
+
+test("Long instructions and unsafe integers block submission without truncating text",async t=>{
+  const p=await mount(t);
+  await p.evaluate(()=>{
+    fx.tool.inputSchema.properties.build.maxLength=5;
+    fx.tool.inputSchema.properties.count={type:"integer"};fx.open();
+  });
+  await p.getByLabel("Build",{exact:true}).fill("Ready, do not ship.");
+  await click(p,"Run privately");
+  assert.equal(await p.getByLabel("Build",{exact:true}).inputValue(),"Ready, do not ship.");
+  await p.getByLabel("Build",{exact:true}).fill("735");
+  await p.getByLabel("Count",{exact:true}).fill("9007199254740993");
+  await click(p,"Run privately");
+  assert.equal((await calls(p,"call")).length,0);
+  await p.getByLabel("Count",{exact:true}).fill("0");await click(p,"Run privately");
+  assert.equal((await calls(p,"call"))[0].arguments.count,0);
+});
+
+test("Unknown work stays on its own thread while another thread can proceed",async t=>{
+  const p=await mount(t);
+  await p.evaluate(()=>{fx.lost="call";fx.open();});
+  await fill(p);await click(p,"Run privately");
+  await click(p,"Back");await byName(p,"Check receipt").waitFor();
+  assert.equal(await byName(p,"Run privately").isDisabled(),true);
+  await p.evaluate(()=>{fx.panel.close();fx.ctx.destination.root=88;fx.open();});
+  await byName(p,"Run privately").waitFor();
+  assert.equal(await byName(p,"Run privately").isEnabled(),true);
+  await p.getByLabel("Build",{exact:true}).fill("764");
+  await click(p,"Run privately");
+  assert.deepEqual((await calls(p,"call")).map(r=>r.arguments.build),["735","764"]);
+  await p.evaluate(()=>{fx.panel.close();fx.ctx.destination.root=93;fx.open();});
+  await click(p,"Check receipt");
+  await p.getByText("Build 735 passed over 30 days.").waitFor();
+  assert.equal((await calls(p,"call")).length,2);
+});
+
+test("Inline vote preserves keyboard focus and a delayed reply respects a newer edit",async t=>{
+  const p=await mount(t,880);
+  await p.evaluate(()=>{
+    const slot=document.querySelector("#chat"),input=document.createElement("input");
+    input.id="outside";slot.before(input);
+    const card={event:11,app:"build",name:"Updates",provider:"Workshop",author:"Ari",
+      mode:"live",summary:"Pick one",destination:fx.ctx.destination,audience:"Release · 6 members",
+      stamp:"s0",updated:1800000000,choices:["First","Second"],counts:[0,0],choice:null};
+    fx.hook=d=>d.action==="vote"?new Promise(done=>fx.release=()=>done({item:{
+      ...card,choice:d.choice,stamp:d.request_id,counts:d.choice===0?[1,0]:[0,1]}})):null;
+    fx.panel.card(slot,card);
+  });
+  await p.locator(".ap-choice").first().focus();await p.keyboard.press("Enter");
+  await p.getByText(/Saving vote/).waitFor();
+  await p.keyboard.press("Enter");
+  assert.equal((await calls(p,"vote")).length,1);
+  await p.evaluate(()=>fx.release());
+  await p.locator(".ap-choice[aria-pressed=true]").waitFor();
+  assert.equal(await p.evaluate(()=>document.activeElement.ariaPressed),"true");
+  await p.keyboard.press("Tab");await p.keyboard.press("Space");
+  await p.getByText(/Saving vote/).waitFor();
+  await p.locator("#outside").fill("15");
+  await p.evaluate(()=>fx.release());
+  await p.keyboard.type("00");
+  assert.equal(await p.locator("#outside").inputValue(),"1500");
+  assert.equal((await calls(p,"vote")).length,2);
+});
+
+test("Reopening a lost share under a different audience never retries the old destination",async t=>{
+  const p=await mount(t);
+  await p.evaluate(()=>fx.open());await fill(p);
+  await click(p,"Run privately");await click(p,"Share…");
+  await p.evaluate(()=>{fx.lost="share";});
+  await click(p,"Share snapshot");await byName(p,"Retry same share").waitFor();
+  await p.evaluate(()=>{
+    fx.hook=d=>d.action==="preview"?{stamp:"new",title:fx.records.get(d.source).summary,
+      choices:[],audience:"Release · 9 members"}:null;
+    fx.panel.refresh();
+  });
+  await byName(p,"Review a separate post").waitFor();
+  assert.equal(await byName(p,"Retry same share").isDisabled(),true);
+  await click(p,"Review a separate post");
+  await p.getByRole("heading",{name:"Release · 9 members",exact:true}).waitFor();
+  assert.equal((await calls(p,"share")).length,1);
+  await byName(p,"Share snapshot").waitFor();
+  assert.equal((await calls(p,"call")).length,1);
+});
+
+test("No invoke or follow grant offers no runnable tools, preferences never confer access",async t=>{
+  const p=await mount(t);
+  await p.evaluate(()=>{
+    Object.assign(fx.app,{enabled:false,permissions:{invoke:false,present:false,subscribe:false}});fx.open();
+  });
+  await p.getByText(/don’t have permission to run/).waitFor();
+  await click(p,"Enable app");await p.locator("summary").click();
+  assert.equal(await byName(p,"Follow updates").count(),0);
+  assert.equal(await byName(p,"My results").count(),0);
+  assert.equal(await byName(p,"Run privately").count(),0);
+  assert.deepEqual(await p.evaluate(()=>fx.calls.map(d=>d.action)),["preferences","catalog"]);
+});
+
+test("Returning from details keeps the directory filter, reading position and exact app focus",async t=>{
+  const p=await mount(t,320,568);
+  await p.evaluate(()=>{
+    fx.hook=d=>d.action==="catalog"?{pins:[],next:null,items:Array.from({length:12},(_,i)=>({
+      ...fx.app,id:"app"+i,provider:"Team "+i
+    }))}:null;
+    fx.panel.open();
+  });
+  await p.getByLabel("Filter apps").selectOption("enabled");
+  const selected=p.locator(".ap-row").nth(8);
+  const pos=await selected.evaluate(row=>{
+    row.scrollIntoView({block:"center"});return row.getBoundingClientRect().top;
+  });
+  await selected.click();
+  await p.getByText("Team 8",{exact:true}).waitFor();await click(p,"Back");
+  await selected.waitFor();
+  assert.equal(await p.getByLabel("Filter apps").inputValue(),"enabled");
+  assert.equal(await p.evaluate(()=>document.activeElement.dataset.returnKey),"app8");
+  assert.ok(Math.abs((await selected.boundingBox()).y-pos)<1);
+  await click(p,"Updates");await click(p,"Browse");
+  await selected.waitFor();
+  assert.equal(await p.getByLabel("Filter apps").inputValue(),"enabled");
+  assert.ok(Math.abs((await selected.boundingBox()).y-pos)<1);
+});
+
+test("Rapid repeated taps at the Share position only open review",async t=>{
+  const p=await mount(t,320,568);
+  await p.evaluate(()=>fx.open());await fill(p);
+  await click(p,"Run privately");
+  const rect=await byName(p,"Share…").boundingBox();
+  const tap=()=>p.touchscreen.tap(rect.x+rect.width/2,rect.y+rect.height/2);
+  await tap();await tap();
+  assert.equal((await calls(p,"share")).length,0);
+  await byName(p,"Share snapshot").waitFor();
+});
+
+async function delayedRun(t){
+  const p=await mount(t,320,432);
+  await p.evaluate(()=>{
+    fx.hook=d=>d.action==="call"?new Promise((done,fail)=>{
+      fx.finish=(status,result)=>{
+        if(status!=null)fail(Object.assign(Error("Check the build number."),{status}));
+        else done({item:result});
+      };
+    }):null;
+    fx.open();
+  });
+  await fill(p);await click(p,"Run privately");
+  await p.waitForFunction(()=>!!fx.finish);
+  await click(p,"Close Apps");
+  await p.evaluate(()=>fx.open());await byName(p,"Check receipt").waitFor();
+  return p;
+}
+for(const status of [400,403])test("Reopened form corrects a delayed "+status+" without a receipt detour",async t=>{
+  const p=await delayedRun(t),build=p.getByLabel("Build",{exact:true});
+  await p.evaluate(code=>fx.finish(code),status);
+  await p.getByText("Check the build number.",{exact:true}).waitFor();
+  assert.equal(await byName(p,"Check receipt").count(),0);
+  assert.equal(await build.inputValue(),"735");
+  assert.ok(await byName(p,"Run privately").isEnabled());
+  await p.evaluate(()=>fx.hook=null);
+  await build.fill("736");await click(p,"Run privately");await byName(p,"Share…").waitFor();
+  const rows=await calls(p,"call");
+  assert.deepEqual(rows.map(r=>r.arguments),[{build:"735",days:30},{build:"736",days:30}]);
+  assert.notEqual(rows[0].request_id,rows[1].request_id);
+  assert.equal((await calls(p,"receipt")).length,0);
+});
+
+for(const status of [0,409,null])test("Reopened Run checks the original receipt after "+(status===0?"lost reply":status||"completion"),async t=>{
+  const p=await delayedRun(t);
+  await p.evaluate(code=>{
+    const run=fx.calls.find(row=>row.action==="call");
+    fx.records.set(run.request_id,{state:"withheld",summary:"Private answer"});
+    fx.finish(code,{state:"succeeded",summary:"Previous answer"});
+  },status);
+  assert.doesNotMatch(await p.locator(".ap-panel").innerText(),/in progress|Previous answer/);
+  assert.equal(await byName(p,"Start a new request").count(),status==null?0:1);
+  assert.equal(await byName(p,"Run privately").isEnabled(),status==null);
+  assert.equal((await calls(p,"receipt")).length,0);
+  await click(p,"Check receipt");await p.getByText("Withheld",{exact:true}).waitFor();
+  assert.doesNotMatch(await p.locator(".ap-panel").innerText(),/Previous answer|Private answer/);
+  assert.deepEqual((await calls(p,"receipt")).map(r=>r.request_id),[(await calls(p,"call"))[0].request_id]);
+  assert.equal((await calls(p,"call")).length,1);
+});
+
+for(const change of ["app","session"])test("An old denial leaves a newer "+change+" request alone",async t=>{
+  const p=await delayedRun(t);
+  await p.evaluate(change=>{
+    fx.first=fx.finish;
+    if(change==="app"){fx.panel.close();fx.app.id="other";}
+    else {fx.panel.clear();fx.ctx.epoch++;}
+    fx.open();
+  },change);
+  const input=p.getByLabel("Build",{exact:true});
+  await input.fill("908");await click(p,"Run privately");
+  await p.evaluate(()=>fx.first(400));
+  assert.equal(await input.inputValue(),"908");
+  assert.ok(await input.isDisabled());
+  assert.doesNotMatch(await p.locator(".ap-panel").innerText(),/Check the build number/);
+  await p.evaluate(()=>fx.finish(403));
+  await p.getByText("Check the build number.",{exact:true}).waitFor();
+  assert.ok(await input.isEnabled());assert.equal((await calls(p,"call")).length,2);
+});
+
+test("Back from share preview restores focus to the anchored Share action",async t=>{
+  const p=await mount(t,320,350);
+  await p.evaluate(()=>fx.open());await fill(p);await click(p,"Run privately");
+  await byName(p,"Share…").tap();await byName(p,"Share snapshot").waitFor();
+  await p.setViewportSize({width:880,height:450});await click(p,"Back");
+  await byName(p,"Share…").waitFor();
+  assert.ok(await byName(p,"Share…").evaluate(b=>document.activeElement===b));
+  assert.equal((await calls(p,"share")).length,0);
+});
+
+for(const outcome of ["interrupted","rejected","confirmed"])test("Reopened share settles in place when "+outcome,async t=>{
+  const p=await mount(t,390);
+  await p.evaluate(()=>{
+    fx.hook=d=>d.action==="share"?new Promise((done,fail)=>fx.finish=outcome=>{
+      if(outcome==="confirmed")done({item:{event:8}});
+      else fail(Object.assign(Error("Audience changed."),{status:outcome==="rejected"?409:0}));
+    }):null;
+    fx.open();
+  });
+  await fill(p);await click(p,"Run privately");await click(p,"Share…");await click(p,"Share snapshot");
+  await byName(p,"Sharing…").waitFor();await click(p,"Back");await click(p,"Share…");
+  await byName(p,"Sharing…").waitFor();await p.evaluate(value=>{fx.hook=null;fx.finish(value);},outcome);
+  if(outcome!=="interrupted"){
+    if(outcome==="rejected")await byName(p,"Check audience again").waitFor();
+    else await p.getByText("Shared with the original audience.",{exact:true}).waitFor();
+    assert.equal((await calls(p,"share")).length,1);
+    assert.equal(await byName(p,"Retry same share").count(),0);
+    return;
+  }
+  await click(p,"Retry same share");await p.getByText("Shared in chat").waitFor();
+  const [post]=await calls(p,"share");
+  assert.deepEqual(await calls(p,"share"),[post,post]);
+  assert.equal(await p.evaluate(()=>fx.shared.length),1);
+});
+
+test("Interrupted channel vote recovers after opening a thread without moving the draft caret",async t=>{
+  const p=await mount(t,1320,780,{guest:true});
+  await p.evaluate(()=>{
+    const slot=document.querySelector("#chat"),input=document.createElement("input");
+    input.id="reply";slot.after(input);
+    const card={event:39,app:"build",name:"Updates",provider:"Lab",author:"Ari",choice:null,
+      mode:"live",summary:"Release",destination:fx.ctx.destination,audience:"Release · 6 people",
+      stamp:"s1",updated:1800000000,choices:["Monday","Thursday"],counts:[0,1]};
+    fx.shared.push(card);fx.panel.card(slot,card);
+    fx.hook=d=>d.action==="vote"?new Promise((_,fail)=>fx.fail=()=>fail(Error())):null;
+  });
+  await p.locator(".ap-choice").first().click();await p.getByText(/Saving vote/).waitFor();
+  await p.evaluate(()=>fx.ctx.epoch++);await p.locator("#reply").fill("Please hold");
+  await p.evaluate(()=>{fx.hook=null;fx.fail();});
+  await p.keyboard.type(" until Friday");
+  assert.equal(await p.locator("#reply").inputValue(),"Please hold until Friday");
+  await click(p,"Retry same vote");await p.locator(".ap-choice[aria-pressed=true]").waitFor();
+  const [vote]=await calls(p,"vote");assert.deepEqual(await calls(p,"vote"),[vote,vote]);
+});
+
+for(const touch of [false,true])test("Dropped focus returns to the failed action with "+(touch?"touch":"keys"),async t=>{
+  const p=await mount(t,320,568);
+  async function activate(name){
+    const b=byName(p,name);
+    if(touch)await b.tap();
+    else await b.press("Enter");
+  }
+  async function focused(name){
+    const b=byName(p,name);await b.waitFor();
+    assert.ok(await b.evaluate(el=>{
+      const r=el.getBoundingClientRect();
+      return el===document.activeElement&&el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));
+    }),name);
+  }
+  await p.evaluate(()=>{
+    fx.hook=d=>{if(d.action==="call")throw Object.assign(Error("Review inputs."),{status:400});};
+    fx.open();
+  });
+  await fill(p);await activate("Run privately");await focused("Run privately");
+  await p.evaluate(()=>{fx.hook=null;fx.lost="call";});
+  await activate("Run privately");await focused("Check receipt");
+  await activate("Check receipt");await activate("Share…");await activate("Live poll");
+  await p.evaluate(()=>fx.lost="share");
+  await activate("Share live poll");await focused("Retry same share");
+  assert.equal((await calls(p,"share")).length,1);
+  await activate("Retry same share");await p.getByText("Shared in chat").waitFor();
+  await p.evaluate(()=>fx.lost="vote");
+  await p.locator(".ap-choice").first().click();await byName(p,"Retry same vote").waitFor();
+  await p.evaluate(()=>fx.lost="vote");
+  await activate("Retry same vote");await focused("Retry same vote");
+  const [vote]=await calls(p,"vote");assert.deepEqual(await calls(p,"vote"),[vote,vote]);
+});
+
+for(const action of ["call","share"])test("Late "+action+" failure keeps typing in a newer draft",async t=>{
+  const p=await mount(t,1320);
+  await p.evaluate(action=>{
+    const draft=document.createElement("input");draft.id="draft";document.querySelector("#chat").append(draft);
+    fx.hook=d=>d.action===action?new Promise((_,fail)=>fx.fail=()=>fail(Object.assign(Error("Refused."),{
+      status:action==="call"?400:0}))):null;
+    fx.open();
+  },action);
+  await fill(p);await click(p,"Run privately");
+  if(action==="share"){await click(p,"Share…");await click(p,"Share snapshot");}
+  await p.waitForFunction(()=>!!fx.fail);await p.locator("#draft").fill("Limit 15");
+  await p.evaluate(()=>fx.fail());await p.keyboard.type("00");
+  assert.equal(await p.locator("#draft").inputValue(),"Limit 1500");
+  assert.equal((await calls(p,action)).length,1);
+});
+
+for(const [w,h] of [[320,568],[390,320],[568,320],[1320,720]])test("Long review scrolls independently of the Share action "+w+"×"+h,async t=>{
+  const p=await mount(t,w,h);
+  await p.evaluate(()=>fx.open());await fill(p);await click(p,"Run privately");
+  await p.evaluate(()=>{
+    const record=[...fx.records.values()][0];
+    record.data={...Object.fromEntries(Array.from({length:40},(_,i)=>["result_"+i,"Measured "+i])),final_marker:"End of result"};
+    fx.panel.refresh();
+  });
+  await p.getByText("End of result").waitFor();
+  await click(p,"Share…");await byName(p,"Share snapshot").waitFor();
+  for(const end of [false,true]){
+    const {ok,buttonHeight,below,reachable}=await p.evaluate(end=>{
+      const scroll=document.querySelector(".ap-scroll");
+      scroll.scrollTop=end?scroll.scrollHeight:0;
+      const hit=document.querySelector(".ap-bar .ap-primary");
+      const r=hit.getBoundingClientRect(),last=scroll.querySelector(".ap-values dd:last-child").getBoundingClientRect();
+      const ok=[r.left+8,r.right-8,r.left+r.width/2].every(x=>[r.top+4,r.bottom-4].every(y=>document.elementFromPoint(x,y)===hit));
+      return {ok,buttonHeight:r.height,below:innerHeight-r.bottom,
+        reachable:end?last.bottom<=scroll.getBoundingClientRect().bottom&&last.top>=scroll.getBoundingClientRect().top:
+          scroll.scrollHeight>scroll.clientHeight&&scroll.getBoundingClientRect().bottom<=r.top};
+    },end);
+    assert.ok(ok&&buttonHeight>=44&&below>=5&&reachable);
+    await inspect(p,"apps-long-"+w+"-"+(end?"end":"start"));
+  }
+  assert.equal((await calls(p,"share")).length,0);
+});
+
+for(const w of [320,390,568])test("First input and Run visible before touching a short view at "+w,async t=>{
+  const p=await mount(t,w,320);
+  await p.evaluate(()=>fx.open());
+  await byName(p,"Run privately").waitFor();
+  await inspect(p,"apps-short-"+w);
+  const before=await p.evaluate(()=>{
+    const input=document.querySelector(".ap-form input").getBoundingClientRect();
+    const run=document.querySelector(".ap-bar button").getBoundingClientRect();
+    const body=document.querySelector(".ap-scroll").getBoundingClientRect();
+    return [input.top,body.top,input.bottom,body.bottom,run.bottom];
+  });
+  assert.ok(before[0]>=before[1]&&before[2]<=before[3]&&before[4]<=320,before.join(" "));
+});
+
+test("An interrupted ranked page can restart with the same query and filter",async t=>{
+  const p=await mount(t,320,568);
+  await p.evaluate(()=>{
+    fx.hook=({action,query,cursor})=>{
+      if(action!=="catalog"||!query)return;
+      if(cursor)return {items:[],next:null,restart:"Search order changed.",pins:[]};
+      return {items:[fx.app],next:2**52+12,pins:[]};
+    };
+    fx.panel.open();
+  });
+  const search=p.getByLabel("Search apps"),filter=p.getByLabel("Filter apps");
+  await filter.selectOption("enabled");
+  await search.fill("release health");
+  await click(p,"Show more");
+  await click(p,"Start from the first page");
+  await byName(p,"Show more").waitFor();
+  assert.equal(await search.inputValue(),"release health");
+  assert.equal(await filter.inputValue(),"enabled");
+  assert.deepEqual((await calls(p,"catalog")).filter(d=>d.query).map(d=>d.cursor),[0,2**52+12,0]);
+  assert.equal(await p.locator(".ap-row").count(),1);
+});
+
+for(const focus of ["json","retry","draft"])test("Refreshing a lost share preserves the latest "+focus+" focus",async t=>{
+  const p=await mount(t,focus==="draft"?1320:320,568);
+  await p.evaluate(()=>{
+    const draft=document.createElement("input");draft.id="draft";document.querySelector("#chat").append(draft);
+    fx.hook=d=>d.action==="share"?new Promise((_,fail)=>fx.fail=()=>fail(Error())):null;
+    fx.open();
+  });
+  await fill(p);await click(p,"Run privately");await click(p,"Share…");await click(p,"Share snapshot");
+  await p.waitForFunction(()=>!!fx.fail);
+  const summary=p.locator(".ap-json summary"),retry=byName(p,"Retry same share");
+  if(focus==="json")await summary.tap();
+  if(focus==="draft")await p.locator("#draft").fill("Limit 15");
+  await p.evaluate(()=>fx.fail());await retry.waitFor();
+  await p.evaluate(()=>fx.panel.refresh());await retry.waitFor();
+  if(focus==="draft"){
+    await p.keyboard.type("00");assert.equal(await p.locator("#draft").inputValue(),"Limit 1500");
+  }else assert.ok(await (focus==="json"?summary:retry).evaluate(el=>el===document.activeElement));
+  assert.equal(await p.locator(".ap-json[open]").count(),focus==="json"?1:0);
+  assert.equal((await calls(p,"share")).length,1);
+  await p.evaluate(()=>{fx.hook=d=>d.action==="receipt"?{item:{state:"withheld"}}:null;fx.panel.refresh();});
+  await p.getByText("This result is no longer available to share.").waitFor();
+  assert.equal(await p.locator(".ap-json").count(),0);
+  assert.equal(await retry.count(),0);
+});
+
+async function interruptedVote(t,withdraw=false){
+  const p=await mount(t,390,844,{guest:true});
+  await p.evaluate(withdraw=>{
+    const slot=document.querySelector("#chat"),first={event:39,app:"build",revision:"r1",name:"Updates",
+      provider:"Workshop",author:"Ari",mode:"live",summary:"Pick one",destination:fx.ctx.destination,
+      audience:"Release · 6 people",stamp:"s1",updated:1800000000,choices:["Monday","Thursday"],
+      counts:[+withdraw,1],choice:withdraw?0:null};
+    fx.draw=patch=>{
+      fx.shared=[{...first,...patch}];fx.panel.card(slot,structuredClone(fx.shared[0]));
+    };
+    fx.draw({});
+    fx.hook=d=>d.action==="vote"?new Promise((done,fail)=>{
+      fx.finish=outcome=>{
+        if(outcome==="lost")return fail(Error());
+        if(outcome==="denied")return fail(Object.assign(Error("Check access."),{status:409}));
+        done({item:{...first,choice:d.choice,counts:[+(d.choice===0),1],stamp:"s2",...outcome}});
+      };
+    }):null;
+  },withdraw);
+  await click(p,"Open");
+  await p.locator(".apps-host .ap-choice").first().click();
+  await p.locator("#chat").getByText("Saving vote…").waitFor();
+  await click(p,"Close Apps");
+  return p;
+}
+
+for(const order of ["first","last"])test("Peer update "+order+" keeps exact vote retry across detail refresh",async t=>{
+  const p=await interruptedVote(t),[original]=await calls(p,"vote");
+  await p.evaluate(order=>{
+    if(order==="first")fx.draw({counts:[0,2]});
+    fx.finish("lost");
+  },order);
+  if(order==="last")await p.evaluate(()=>fx.draw({counts:[0,2]}));
+  await byName(p,"Retry same vote").waitFor();
+  assert.deepEqual(await p.locator("#chat .ap-choice strong").allTextContents(),["0","2"]);
+  await click(p,"Open");
+  const retry=p.locator(".apps-host").getByText("Retry same vote");
+  await retry.waitFor();await p.evaluate(()=>fx.panel.refresh());await retry.click();
+  assert.deepEqual(await calls(p,"vote"),[original,original]);
+  await p.evaluate(()=>fx.finish({counts:[1,2]}));
+  await p.locator("#chat .ap-choice[aria-pressed=true]").waitFor();
+  assert.deepEqual(await p.locator(".ap-choice strong").allTextContents(),["1","2","1","2"]);
+});
+
+for(const withdraw of [false,true])test("A late "+(withdraw?"withdrawal":"vote")+" applies only the personal count change",async t=>{
+  const p=await interruptedVote(t,withdraw);
+  await p.evaluate(withdraw=>{fx.draw({counts:[+withdraw,3]});fx.finish({});},withdraw);
+  const opts=p.locator("#chat .ap-choice");
+  assert.deepEqual(await opts.locator("strong").allTextContents(),[withdraw?"0":"1","3"]);
+  assert.equal(await opts.first().getAttribute("aria-pressed"),String(!withdraw));
+  assert.equal(await opts.first().getAttribute("aria-disabled"),"false");
+  assert.equal((await calls(p,"vote"))[0].choice,withdraw?null:0);
+});
+
+for(const outcome of ["success","denied","lost"])test("A newer poll stays current through "+outcome,async t=>{
+  const p=await interruptedVote(t);
+  await p.evaluate(outcome=>{
+    fx.draw({stamp:"s3",choice:1,counts:[0,3]});fx.finish(outcome);
+  },outcome);
+  const opts=p.locator("#chat .ap-choice"),notice=p.locator("#chat [role=status]");
+  assert.deepEqual(await opts.locator("strong").allTextContents(),["0","3"]);
+  assert.equal(await opts.last().getAttribute("aria-pressed"),"true");
+  assert.equal(await opts.first().getAttribute("aria-disabled"),"false");
+  assert.doesNotMatch(await notice.textContent(),/Saving|Retry/);
+  if(outcome==="lost")assert.match(await notice.textContent(),/Thursday/);
+  assert.equal((await calls(p,"vote")).length,1);
+  await opts.first().click();
+  const [first,next]=await calls(p,"vote");
+  assert.equal(next.stamp,"s3");assert.notEqual(next.request_id,first.request_id);
+});
+
+test("A detached retry cannot send after a new poll or a session change",async t=>{
+  const p=await interruptedVote(t);
+  await p.evaluate(()=>fx.finish("lost"));await byName(p,"Retry same vote").waitFor();
+  await p.evaluate(()=>{
+    const old=document.querySelector("#chat [role=status] button");
+    fx.draw({stamp:"s2",audience:"Release · 7 people"});old.click();
+  });
+  assert.match(await p.locator("#chat [role=status]").textContent(),/No vote is selected/);
+  assert.equal((await calls(p,"vote")).length,1);
+  await p.locator("#chat .ap-choice").first().click();
+  await p.evaluate(()=>{
+    fx.panel.clear();fx.ctx.epoch++;fx.draw({stamp:"s9",choice:1,counts:[0,2]});fx.finish({});
+  });
+  assert.deepEqual(await p.locator("#chat .ap-choice strong").allTextContents(),["0","2"]);
+  assert.equal(await p.locator("#chat .ap-choice").last().getAttribute("aria-pressed"),"true");
+  assert.deepEqual(await p.evaluate(()=>fx.changed),[]);
+});
+
+test("A no-input result returns to the operation without proposing edits or a second call",async t=>{
+  const p=await mount(t,320);
+  await p.evaluate(()=>{
+    fx.tool.inputSchema={type:"object",properties:{}};
+    fx.open();
+  });
+  await click(p,"Run privately");
+  await byName(p,"Back to operation").waitFor();
+  assert.equal(await byName(p,"Change inputs").count(),0);
+  await click(p,"Back to operation");
+  await byName(p,"Run privately").waitFor();
+  assert.deepEqual((await calls(p,"call")).map(c=>c.arguments),[{}]);
+});

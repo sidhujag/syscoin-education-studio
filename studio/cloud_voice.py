@@ -336,6 +336,14 @@ def reserve(service, actor, ticket, *, room="", expiry=None, invitation=None, sc
              service.config.deployment,room,0 if room else None,"dm:"+actor))
         from . import org_expenses
         org_voice_access.bind(db,call.lastrowid,pin,operator=funding=="operator")
+        if pin and invitation:
+            # The attendance binding also includes the discarded Meet URL. Keep
+            # just enough to recheck this signed participant between polls.
+            from .agent_store import digest
+            db.execute("""CREATE TABLE IF NOT EXISTS org_meet_contacts(
+                call INTEGER PRIMARY KEY REFERENCES org_calls(id), proof TEXT NOT NULL)""")
+            db.execute("INSERT INTO org_meet_contacts VALUES(?,?)",
+                       (call.lastrowid,digest([ticket,invitation.address])))
         org_expenses.bind(db,now,f"voice:{call.lastrowid}","voice",actor)
         return profile,who["sector"]
 
@@ -511,7 +519,19 @@ def start(service,data,*,session_end=None):
         raise RuntimeError("The voice session could not open.") from None
 
 
-def _memory(db,who,query,now,index,shared,*,before=None,own_notes=None,evidence=None,shown=(),independent=False):
+def _query_vector(index,text):
+    """Prepare only this request's literal search outside all workspace locks."""
+    from . import client_dialogue
+    try:
+        query=store.clean(text,300,"search terms")
+        if not query.startswith("@") and client_dialogue._safe(query) and not client_dialogue.confidential(query):
+            return query,index.query(query)
+    except Exception:
+        return None  # Optional. A worker outage must not interrupt a call.
+
+
+def _memory(db,who,query,now,index,shared,*,before=None,own_notes=None,evidence=None,shown=(),independent=False,
+            prepared=None):
     query=store.clean(query,300,"search terms")
     if query.casefold().startswith(("@private","@accounts")):
         return {"matches":[]}
@@ -529,7 +549,12 @@ def _memory(db,who,query,now,index,shared,*,before=None,own_notes=None,evidence=
         dialogue,omitted=_private_view(db,who,now,query,before=before,own_notes=own_notes,evidence=evidence)
         if pointer:
             return {"matches":[],"dialogue":dialogue}
-    vector=index.query(query) if index else None
+    # The current snapshot can resolve a follow-up to a different question.
+    # Keep that history local and never wait on the worker under this lock.
+    if org_episodes.remote(index):
+        vector=prepared[1] if prepared and prepared[0]==query else None
+    else:
+        vector=index.query(query) if index else None
     if independent or shared or not org_sessions.eligible(who):
         from . import org_knowledge
         scope="shared" if independent else "conversation" if org_sessions.eligible(who) else "lessons"
@@ -566,7 +591,7 @@ def _memory(db,who,query,now,index,shared,*,before=None,own_notes=None,evidence=
     return results
 
 
-def _tool(db,call,who,now,index,task,status=None):
+def _tool(db,call,who,now,index,task,status=None,*,prepared=None):
     call_id=task.get("call_id")
     if (not isinstance(call_id,str) or not org_spoken.KEY.fullmatch(call_id)
             or not isinstance(task.get("arguments"),str)):
@@ -579,7 +604,7 @@ def _tool(db,call,who,now,index,task,status=None):
             from . import org_personal, org_private_notes
             if org_private_notes.live(db,who["id"],call,now):
                 return {"matches":[],"accounts":org_personal.handles(db,who,now,q)}
-        return _memory(db,who,q,now,index,bool(call["room"]),independent=independent)
+        return _memory(db,who,q,now,index,bool(call["room"]),independent=independent,prepared=prepared)
 
     def work(request):
         if independent:
@@ -614,7 +639,11 @@ def _attend(db,call,call_id,now,action,reference):
         if reference!="here" or action=="join" or not (bound:=org_attendance.in_call(db,call["ticket"])):
             return {"error":"Only your current Meet is available."}
         reference=bound
-    result=org_attendance.request(db,actor,now,reference,action,owner=not call["room"])
+    if not call["room"] and action!="leave" and not org_voice_access.permitted(
+            db,actor,call["deployment"],meeting=True):
+        result={"accepted":False,"status":"This member has no current Meet approval."}
+    else:
+        result=org_attendance.request(db,actor,now,reference,action,owner=not call["room"])
     if result["accepted"] and (call["room"] or action!="leave"):
         return _leave(db,call,call_id,now,decided=True)
     db.execute("INSERT INTO org_voice_tools(call,request,digest,result) VALUES(?,?,?,?)",
@@ -690,7 +719,7 @@ def _remember(db,call,who,now,call_id,thought,feeling,*,work=False):
     return result
 
 
-def _status(db,who,now,*,meeting_call=None,swarm=None):
+def _status(db,who,now,*,meeting_call=None,swarm=None,deployment=""):
     from . import org_directory,org_dispatch,org_fleet,org_arrival_mail
     independent=who["id"] in org_arrival_mail.external(db)
     ctl=store.settings(db)
@@ -705,7 +734,7 @@ def _status(db,who,now,*,meeting_call=None,swarm=None):
     state["as_of_utc"]=org_spoken.utc(now)
     if (calendar:=org_lineage.private_calendar(db,swarm,who,now)) is not None:
         state["calendar"]=calendar
-    if invitation:=org_attendance.view(db,who["id"],now):
+    if invitation:=org_voice_access.meet_view(db,who["id"],now,deployment):
         state["meet"]=invitation
     if independent:
         return state
@@ -781,6 +810,26 @@ def _voice_index():
         return _load_voice_index()
 
 
+def _prepare_search(service,ticket,meeting,index,task):
+    from .cloud_provider import _unique
+    try:
+        search=cloud_tools.Search.parse(task,[],_unique)
+        if not org_spoken.KEY.fullmatch(search.call_id):
+            return None
+        revision=service.vault.metadata()["revision"]
+        with store.database(service.swarm.db_path) as db:
+            now=int(time.time())
+            call,_=current(db,service,ticket,now,revision=revision)
+            if bool(call["room"])!=meeting or meeting and not org_attendance.allowed(db,ticket,now):
+                return None
+            if db.execute("SELECT 1 FROM org_voice_tools WHERE call=? AND digest='leave'",(call["id"],)).fetchone():
+                return None
+    except (ValueError,KeyError,TypeError,RecursionError):
+        # Let the normal update handle rejected inputs and terminal receipts.
+        return None
+    return _query_vector(index,search.query)
+
+
 def process(service,ticket,payload,*,meeting=False,terminal=False):
     if not isinstance(payload,dict) or set(payload)-{"lines","tools","seconds","responses","through","speaking"}:
         raise ValueError("Invalid call update.")
@@ -790,6 +839,11 @@ def process(service,ticket,payload,*,meeting=False,terminal=False):
     index=getattr(service.swarm,"org_index",None)
     if index is None and any(t.get("name")=="search_studio" for t in tasks):
         index=_voice_index()
+    # A preceding tool can end the call. Never speculate on a batch.
+    prepared=None
+    if (not terminal and len(tasks)==1 and tasks[0].get("name")=="search_studio"
+            and org_episodes.remote(index)):
+        prepared=_prepare_search(service,ticket,meeting,index,tasks[0])
     revision=service.vault.metadata()["revision"]
     statuses=[]
     refresh=False
@@ -882,7 +936,7 @@ def process(service,ticket,payload,*,meeting=False,terminal=False):
                         refresh=True
                     return info or {}
                 return {}
-            result=_tool(db,call,who,now,index,task,status)
+            result=_tool(db,call,who,now,index,task,status,prepared=prepared)
             if result.get("leaving"):
                 leaving=True
                 break
@@ -920,26 +974,31 @@ def process(service,ticket,payload,*,meeting=False,terminal=False):
         with store.database(service.swarm.db_path) as db:
             now=int(time.time())
             _,who=current(db,service,ticket,now,revision=revision)
-            state=_status(db,who,now,meeting_call=call["id"] if meeting else None,swarm=service.swarm)
+            state=_status(db,who,now,meeting_call=call["id"] if meeting else None,
+                          swarm=service.swarm,deployment=call["deployment"])
         for position,info in statuses:
             outputs[position]["item"]["output"]=store.compact(dict(state,**receipt,**info))
     return result
 
 
+def owner_meet(db, now, deployment, member, reference, intent):
+    """One authenticated owner action, shared by the DM and Apps."""
+    if not isinstance(member, str):
+        raise ValueError("Choose a member.")
+    store.member(db, member)
+    if intent != "leave":
+        org_voice_access.require(db, member, deployment, meeting=True)
+    result = org_attendance.request(db, member, now, reference, intent, owner=True)
+    if not result["accepted"]:
+        raise store.Conflict(result["status"])
+    return {"meet": org_voice_access.meet_view(db, member, now, deployment)}
+
+
 def route(service,data,*,session_end=None):
     if data.get("action")=="meet" and set(data)=={"action","member","reference","intent"}:
-        actor=data["member"]
-        if not isinstance(actor,str):
-            raise ValueError("Choose a member.")
         with store.database(service.swarm.db_path,write=True) as db:
-            now=int(time.time())
-            store.member(db,actor)
-            if data["intent"]!="leave":
-                org_voice_access.require(db,actor,getattr(service.config,"deployment",""),meeting=True)
-            result=org_attendance.request(db,actor,now,data["reference"],data["intent"],owner=True)
-            if not result["accepted"]:
-                raise store.Conflict(result["status"])
-            return {"meet":org_attendance.view(db,actor,now)}
+            return owner_meet(db, int(time.time()), getattr(getattr(service, "config", None), "deployment", ""),
+                              data["member"], data["reference"], data["intent"])
     if data.get("action")=="start":
         return start(service,data,session_end=session_end)
     if (data.get("action")=="end" and set(data) in ({"action","ticket"},{"action","ticket","confirmed"})

@@ -238,27 +238,42 @@ def _verified(db, request, *, token_action="join"):
     return fields, request_id, signer
 
 
-def exchange(db, now, request, *, handler=None, deployment="", vector=None, orientation=None, recruit_key=None):
-    """Status and a signed invitation preview need no write."""
+def read_only(request):
+    action = request.get("action")
+    return action in ("status", "welcome") or wire.host_probe(action, request.get("data"))
+
+
+def application(db, request):
+    """Check the workspace signature, application, key and monotone operation serial."""
     preview = isinstance(request, dict) and request.get("action") == "welcome"
     fields, request_id, signer = _verified(db, request, token_action="welcome" if preview else "join")
     row = db.execute("SELECT * FROM org_arrivals WHERE reference=?", (fields["reference"],)).fetchone()
     if not row or (row["identity"] and
                    (row["identity"] != fields["identity"] or row["public_key"] != fields["public_key"])):
         raise ValueError(_DENIED)
+    if fields["action"] not in ("welcome", "join", "status"):
+        probe = wire.host_probe(fields["action"], fields["data"])
+        if fields["serial"] < row["serial"] or not probe and fields["serial"] == row["serial"]:
+            raise ValueError("Retry from the original agent with a fresh signature.")
+    return row, fields, request_id, signer
+
+
+def exchange(db, now, request, *, handler=None, deployment="", vector=None, orientation=None, recruit_key=None):
+    """Only a signed observation or invitation preview can omit the serial write."""
+    row, fields, request_id, signer = application(db, request)
     action, result = fields["action"], None
     if action == "welcome":
         return _welcome(db, now, row, fields, request_id, signer)
     if action == "join":
         _apply(db, now, row, fields)
-    elif row["state"] == "invited":
+    elif row["state"] == "invited" or action == "apps":
         raise ValueError(_DENIED)
     elif action != "status":
-        if fields["serial"] <= row["serial"]:
-            raise ValueError("Retry from the original agent with a fresh signature.")
+        probe = wire.host_probe(action, fields["data"])
         result = _dispatch(db, now, row, action, fields["data"], handler, signed=request,
                            deployment=deployment, vector=vector, recruit_key=recruit_key)
-        db.execute("UPDATE org_arrivals SET serial=? WHERE id=?", (fields["serial"], row["id"]))
+        if not probe:
+            db.execute("UPDATE org_arrivals SET serial=? WHERE id=?", (fields["serial"], row["id"]))
     row = db.execute("SELECT * FROM org_arrivals WHERE id=?", (row["id"],)).fetchone()
     state = _state(db, row)
     if action == "status" and orientation and not row["sponsor"] and state in ("submitted", "placed"):
@@ -268,6 +283,10 @@ def exchange(db, now, request, *, handler=None, deployment="", vector=None, orie
         # The status is a signed pointer. It conveys no additional authority.
         from .agent_template import STARTER
         result = dict(result or {}, starter=STARTER)
+    return reply(row, state, request_id, signer, result)
+
+
+def reply(row, state, request_id, signer, result):
     reply = dict(request=request_id, id=row["id"], state=state, result=result,
                  member=row["member"] if state == "placed" else "")
     signed = wire._signed(signer, b"reply", reply)

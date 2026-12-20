@@ -17,7 +17,7 @@ async def _serve(ready, engine, host, user, key, pin):
         task = asyncio.current_task()
         active.add(task)
         try:
-            if stop.is_set() or len(active) > 6:  # five pooled connections and one retiring
+            if stop.is_set() or len(active) > 8:  # five pooled, updates, encoder and one retiring
                 return
             async with engine.connect(host, 22, username=user, known_hosts=([pin], [], []),
                     config=None, client_keys=[key], agent_path=None, agent_forwarding=False,
@@ -41,7 +41,7 @@ async def _serve(ready, engine, host, user, key, pin):
             active.discard(task)
             writer.close()
 
-    async with await asyncio.start_server(relay, "127.0.0.1", 0, backlog=6) as server:
+    async with await asyncio.start_server(relay, "127.0.0.1", 0, backlog=8) as server:
         ready.set_result((asyncio.get_running_loop(), stop, server.sockets[0].getsockname()[1]))
         try:
             await stop.wait()

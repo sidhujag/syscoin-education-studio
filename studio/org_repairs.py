@@ -27,12 +27,16 @@ UNPREPARED = object()
 
 
 def installed(db):
-    return bool(db.execute("SELECT 1 FROM sqlite_master WHERE name='org_calculation_checks'").fetchone())
+    # This index also marks the first writer's migration of older examples.
+    return bool(db.execute("""SELECT 1 FROM sqlite_master WHERE type='index'
+        AND name='org_calculation_failure' AND tbl_name='org_calculation_checks'""").fetchone())
 
 
 def _install(db):
     db.execute(_CHECKS)
     db.execute("CREATE INDEX IF NOT EXISTS org_calculation_work ON org_calculation_checks(work,id)")
+    db.execute("""CREATE INDEX IF NOT EXISTS org_calculation_failure
+                  ON org_calculation_checks(failed,id) WHERE method='owner'""")
 
 
 def _visible(db, work_ids, *, check_briefs=True):
@@ -80,14 +84,23 @@ def _executed(db, *, recheck=False):
     return f"({_eligible(db)} AND (w.input_data=f.input_data OR {replay}))"
 
 
+def _owner_result(failed):
+    # A subsequent revision cannot revive the default after the owner
+    # specifies another fallback for the same failed calculation.
+    return f"""SELECT id FROM org_calculation_checks WHERE failed={failed}
+               AND method='owner' ORDER BY id DESC LIMIT 1"""
+
+
 def _verified(db):
     # Old snapshots may have no check receipts. An execution alone never suffices.
     if not installed(db):
         return "0"
     return f"""EXISTS(SELECT 1 FROM org_calculation_checks c
+        LEFT JOIN org_calculation_checks choice ON choice.id=({_owner_result('f.id')})
         WHERE c.id=(SELECT max(id) FROM org_calculation_checks WHERE work=w.id)
           AND c.failed=f.id AND c.status='checked' AND {_executed(db,recheck=True)}
           AND json_extract(c.cases,'$[0].origin')='failure'
+          AND (c.method='owner' OR choice.id IS NULL OR json_type(choice.cases,'$[0].expected')='null')
           AND NOT EXISTS(SELECT 1 FROM json_each(c.cases) j
                          WHERE json_type(j.value,'$.passed') IS NOT 'true'
                             OR json_type(j.value,'$.actual') IS NULL
@@ -105,20 +118,25 @@ def supported_work(db, *, handoff=False):
 
 def current(db):
     """A label or manager vote alone never establishes a repair."""
+    # Preserve the reviewed revision while it has support. Otherwise use
+    # one other current receipt from this root, even on a read-only snapshot.
+    reviews = db.execute("SELECT 1 FROM sqlite_master WHERE name='org_advances'").fetchone()
+    vote = "LEFT JOIN org_advances a ON a.milestone=m.id" if reviews else ""
+    prefer = "(a.id IS NOT NULL) DESC," if reviews else ""
+    # Seek revisions by (root, version) before looking up their receipts.
     # Other practice entries copy the title of the work they cite too.
     return f"""(CASE WHEN org_milestones.kind='handoff' THEN
         {_visible(db,'org_milestones.work_id')} AND {supported_work(db,handoff=True)}
         WHEN org_milestones.kind IN ('experiment','input_correction','unconfirmed')
         THEN {_visible(db,'org_milestones.work_id',check_briefs=False)}
-        WHEN org_milestones.kind='repair' THEN EXISTS(
-        SELECT 1 FROM org_work w JOIN org_work f ON f.id=({_FIRST})
-        WHERE w.id=org_milestones.work_id AND w.member_id=org_milestones.member_id
-          AND f.member_id=w.member_id AND w.created_at=org_milestones.created_at
-          AND org_milestones.reference IN (cast(w.root AS TEXT), w.root||'/repair/'||w.id)
-          AND NOT EXISTS(SELECT 1 FROM org_milestones newer
-              WHERE newer.member_id=w.member_id AND newer.kind='repair' AND newer.id>org_milestones.id
-                AND newer.reference=w.root||'/repair/'||newer.work_id)
-          AND {_verified(db)}) ELSE 1 END)"""
+        WHEN org_milestones.kind='repair' THEN org_milestones.id IS (
+        SELECT m.id FROM org_work w CROSS JOIN org_milestones m ON w.id=m.work_id
+        JOIN org_work f ON f.id=({_FIRST}) {vote}
+        WHERE m.kind='repair' AND m.member_id=org_milestones.member_id
+          AND w.root=(SELECT root FROM org_work WHERE id=org_milestones.work_id) AND w.version>1
+          AND w.member_id=m.member_id AND m.created_at=w.created_at
+          AND m.reference IN (cast(w.root AS TEXT), w.root||'/repair/'||w.id)
+          AND {_verified(db)} ORDER BY {prefer} w.version DESC LIMIT 1) ELSE 1 END)"""
 
 
 def proof(db, work, actor):
@@ -126,12 +144,6 @@ def proof(db, work, actor):
             w.version AS repaired_version, w.input_data!=f.input_data AS separate_replay
             {_PAIR} AND {_verified(db)}""", (work, actor)).fetchone()
     return dict(row) if row else None
-
-
-def _prior(db, actor, root):
-    return db.execute(f"""SELECT {current(db)} AS supported FROM org_milestones
-        WHERE member_id=? AND kind='repair' AND (reference=? OR reference LIKE ?)
-        ORDER BY supported DESC LIMIT 1""",(actor,str(root),f"{root}/repair/%")).fetchone()
 
 
 def _save(db, work, now, replay):
@@ -143,9 +155,39 @@ def _save(db, work, now, replay):
         VALUES(?,?,?,?,?,?)""",(work,replay.failed,now,replay.method,replay.status,replay.cases))
 
 
+def _hold_default(cases):
+    """Keep the measured output and controls, but discard the inferred zero result."""
+    cases[0].pop("expected", None)
+    cases[0]["passed"] = None
+    return "mismatch" if any(c["passed"] is False for c in cases) else "unconfirmed"
+
+
 def upgrade(db, now):
     """Qualify only exact, previously executed arithmetic guards. No subprocess or model."""
+    legacy = not installed(db)
     _install(db)
+    if legacy:
+        # Keep old receipts and votes. Append a hold for an inferred fallback
+        # outside the convention, and recover checked revisions that an earlier
+        # supported milestone had prevented from recording.
+        rows = db.execute("""SELECT w.id,w.member_id,w.root,w.version,w.created_at,w.title,w.body,
+            c.method,c.cases FROM org_calculation_checks c JOIN org_work w ON w.id=c.work
+            WHERE (c.status='checked' OR c.method='arithmetic') AND c.id=(
+                SELECT max(id) FROM org_calculation_checks WHERE work=w.id)
+            ORDER BY w.id""").fetchall()
+        for work in rows:
+            actor, ident = work["member_id"], work["id"]
+            failed = _failure(db, ident, actor)
+            if not failed:
+                continue
+            if work["method"] == "arithmetic" and not checks.convention(failed["body"], work["body"]):
+                cases = json.loads(work["cases"])
+                if "expected" in cases[0]:
+                    status = _hold_default(cases)
+                    db.execute("""INSERT INTO org_calculation_checks(work,failed,at,method,status,cases)
+                        VALUES(?,?,?,'arithmetic',?,?)""",(ident,failed["id"],now,status,store.compact(cases)))
+            elif proof(db,ident,actor):
+                _credit(db,actor,work,failed)
     rows = db.execute(f"""SELECT DISTINCT w.id FROM org_milestones m
         JOIN org_work w ON w.id=m.work_id JOIN org_work f ON f.id=({_FIRST})
         WHERE m.kind='repair' AND w.member_id=m.member_id
@@ -172,12 +214,11 @@ def prepare(path, actor, spec):
 def _credit(db, actor, work, failed):
     from .org_growth import _record
     ident, root = work["id"], work["root"]
-    prior = _prior(db,actor,root)
-    if prior and prior["supported"]:
-        return
-    # Reassessment of an unsupported award needs a new proof, never a second
-    # raise. A rechecked legacy award on this exact work already has a receipt.
-    reference = f"{root}/repair/{ident}" if prior else root
+    # Always record the exact revision. A later source withdrawal can make
+    # a different revision the only eligible one after the original vote.
+    prior = db.execute("""SELECT work_id FROM org_milestones
+        WHERE member_id=? AND kind='repair' AND reference=?""",(actor,str(root))).fetchone()
+    reference = f"{root}/repair/{ident}" if prior and prior[0] != ident else root
     return _record(db,work["created_at"],actor,"repair",reference,"Repaired a calculation",
                    f"{work['title']} · v{work['version']} matched the checks for Work #{failed['id']}.",ident)
 
@@ -193,7 +234,7 @@ def capture(db, actor, now, work, replay):
     if not failed["available"]:
         return
     if not installed(db):
-        _install(db)
+        upgrade(db, now)
     if db.execute("SELECT 1 FROM org_calculation_checks WHERE work=?",(ident,)).fetchone():
         return
     # Internal callers may have prepared work directly. The ordinary worker
@@ -217,21 +258,39 @@ def _latest(db, work):
                           (work,)).fetchone()
 
 
-def cards(db, actor, *, work=None, limit=6):
+def cards(db, actor, *, work=None, limit=6, before=None):
     """A bounded review of eligible artifacts only. Never copy source, body or reader data."""
     ready = installed(db)
+    filters = []
+    args = [actor]
+    for clause, value in ((" AND w.id=?", work), (" AND w.id<?", before)):
+        if value is not None:
+            filters.append(clause)
+            args.append(value)
     rows = db.execute(f"""SELECT w.id AS work,w.version AS repaired_version,
-        f.id AS failed_work,f.version AS failed_version,{_verified(db)} AS checked
+        f.id AS failed_work,f.version AS failed_version,{_verified(db)} AS checked,f.body,w.body
         FROM org_work w JOIN org_work f ON f.id=({_FIRST})
-        WHERE w.member_id=? AND (? IS NULL OR w.id=?) AND {_eligible(db)}
-        ORDER BY w.id DESC LIMIT ?""",(actor,work,work,limit))
+        WHERE w.member_id=?{''.join(filters)} AND {_eligible(db)}
+        ORDER BY w.id DESC LIMIT ?""", (*args,limit))
     result = []
-    for ident, version, failed, prior, checked in rows:
+    for ident, version, failed, prior, checked, original, revision in rows:
         row = _latest(db, ident)
         status = "checked" if checked else "mismatch" if row and row["status"]=="mismatch" else "unconfirmed"
+        method = row["method"] if row else "none"
+        requirement = checks.requirement(original, revision, method)
+        cases = json.loads(row["cases"]) if row else []
+        receipt = row["id"] if row else 0
+        if method == "arithmetic":
+            choice = db.execute(f"""SELECT id,json_type(cases,'$[0].expected')
+                FROM org_calculation_checks WHERE id=({_owner_result('?')})""",(failed,)).fetchone()
+            if choice:
+                receipt = max(receipt, choice[0])
+                if choice[1] != "null":
+                    requirement = "The owner specified a different result for this failure. Check this revision against it."
+                    status = _hold_default(cases)
         result.append(dict(work=ident,failed_work=failed,repaired_version=version,failed_version=prior,
-            status=status,revision=row["id"] if row else 0,method=row["method"] if row else "none",
-            cases=json.loads(row["cases"]) if row else [],can_check=ready and not checked))
+            status=status,revision=receipt,method=method,requirement=requirement,cases=cases,
+            can_check=ready and not checked,can_recheck=ready and bool(checked)))
     return result
 
 
@@ -246,7 +305,7 @@ def _selection(db, data):
     if work and store.settings(db)["version"] == data["version"]:
         actor = work["member_id"]
         rows = cards(db, actor, work=work["id"])
-        if (rows and rows[0]["can_check"] and rows[0]["revision"] == data["revision"]
+        if (rows and (rows[0]["can_check"] or rows[0]["can_recheck"]) and rows[0]["revision"] == data["revision"]
                 and rows[0]["failed_work"] == data["failed_work"]):
             return work, _failure(db, work["id"], actor)
     raise store.Conflict("Review the current calculation and its checks.")
@@ -266,8 +325,6 @@ def owner(db, now, data, replay):
     work, failed = _selection(db, data)
     if not replay or not replay.matches(failed, work):
         raise store.Conflict("Review the current calculation.")
-    if not installed(db):
-        _install(db)
     _save(db, work["id"], now, replay)
     passed = bool(proof(db,work["id"],work["member_id"]))
     if passed:

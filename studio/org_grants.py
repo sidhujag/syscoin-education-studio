@@ -13,6 +13,7 @@ SERVICE_ACTIONS = ("service_read", "service_write", "service_compute")
 MANAGED_SERVICES = ("service_read", "service_compute")
 EMAIL_ACTIONS = ("email_reply", "email_send")
 ACTIONS = ("draft_pr", "social_read", "publish", "correct", "rpc_rollout", *SERVICE_ACTIONS, *EMAIL_ACTIONS)
+MAX_DURATION = 90*store.DAY
 _MAX = 2**53-1  # Integer USD micros must survive a browser round trip.
 _FIELDS = {"action", "operation", "actor", "team", "target", "day_limit", "expires_at",
            "limit_micros", "max_micros", "evidence", "remedy", "confirm"}
@@ -101,7 +102,7 @@ def manage(db, now, data, targets):
         raise ValueError("Choose an available action and target.")
     actor, team = data["actor"], data["team"]
     paths = _scope(db, actor, team)
-    expires = store.integer(data["expires_at"], now+3600, now+90*store.DAY, "expiry")
+    expires = store.integer(data["expires_at"], now+3600, now+MAX_DURATION, "expiry")
     daily = store.integer(data["day_limit"], 1, 1000, "actions per day")
     total = store.integer(data["limit_micros"], 0, _MAX, "total budget in USD micros")
     maximum = store.integer(data["max_micros"], 0, total, "per-action limit in USD micros")

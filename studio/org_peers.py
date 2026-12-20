@@ -525,10 +525,21 @@ def exchange(db, now, row, request, state, *, signed=None):
             raise store.Conflict("Check the current seat before reading.")
         return org_peer_tasks.history(Board(scope),data["target"],data.get("before",0))
     if action=="fetch":
-        _only(data,("action","grant","target"),("purpose",))
+        _only(data,("action","grant","target"),("purpose","operation"))
+        if "operation" in data:
+            identifier(data["operation"])
+            if not scope.direction or row["sponsor"] or not signed or signed.get("data") != request:
+                raise store.Conflict("Check the current signed method request.")
         if data["grant"]!=scope.grant:
             raise store.Conflict("Check the current seat before reading.")
-        result=Board(scope).fetch(data["target"])
+        if "operation" in data:
+            # The optional request ID is for an exact public tool acquisition.
+            # Keep unrelated tasks and invitations off this read.
+            result = Board(scope, references=True, reference=data["target"]).fetch(data["target"])
+            if "artifact" not in result:
+                raise store.Conflict("Select a current public tool.")
+        else:
+            result = Board(scope).fetch(data["target"])
         if scope.direction and not row["sponsor"]:
             from . import org_peer_resources
             if not signed:

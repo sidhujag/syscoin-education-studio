@@ -98,13 +98,28 @@ def _purpose(value):
 
 
 def tools(db, scope, signed, purpose, result):
-    if not _token(db,scope,"tools"):
+    binding = _token(db,scope,"tools")
+    if not binding:
         raise store.Conflict(_CHANGED)
+    # A fresh signature changes on every retry. An explicit operation binds
+    # one acquisition to the original placement, inputs and current result.
+    # Older callers omit it and keep their original per-request receipts.
+    operation = ""
+    if "operation" in signed["data"]:
+        operation = digest(["board-fetch", signed["reference"], identifier(signed["data"]["operation"])])
+        if seats.installed(db, "org_peer_use"):
+            prior = db.execute("""SELECT id,binding,request,result_digest FROM org_peer_use
+                WHERE actor=? AND resource='tools' AND operation=?""", (scope.actor, operation)).fetchone()
+            if prior:
+                if (prior["binding"] != binding or json.loads(prior["request"])["data"] != signed["data"]
+                        or prior["result_digest"] != digest(result)):
+                    raise store.Conflict("Check the method and start a new acquisition.")
+                return prior["id"]
     row = result["record"]
     # Only the intended audience can read a team artifact. The use ledger
     # records the identifier and version, never its source or test data.
     return _record(db,scope,"tools",signed,_purpose(purpose),
-                   f"Fetched method #{row['id']} · {row['fingerprint'][:16]}",result,row["id"])
+                   f"Fetched method #{row['id']} · {row['fingerprint'][:16]}",result,row["id"],operation=operation)
 
 
 def _knowledge(db, scope, signed, data, *, vector=None):
@@ -260,7 +275,7 @@ def exchange(db, now, row, data, state, *, signed, deployment, vector=None):
     if action=="receipt":
         from . import org_peer_review
         return org_peer_review.exchange(db,None,data,applicant=row["id"],deployment=deployment)
-    if action in ("host_offer","hosts","host_request","host_result","host_pull","host_check","host_finish"):
+    if action in ("host_offer","hosts","host_request","host_result","host_idle","host_pull","host_check","host_finish"):
         from . import org_peer_hosts
         return org_peer_hosts.exchange(db,now,row,data,signed)
     if not (scope:=_scope(db,now,actor)) or not scope.direction:

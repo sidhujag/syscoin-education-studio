@@ -9,6 +9,7 @@ from tempfile import TemporaryDirectory
 from unittest import TestCase
 from unittest.mock import MagicMock, patch
 
+from studio import org_correspondence
 from studio import org_inboxes as inbox, org_mail as mail, org_outbound as outbound, org_store as store
 
 
@@ -94,9 +95,12 @@ class Outbound(TestCase):
             inbox.prepare(db, "rpc", context, {}, NOW+2, allow_setup=False)
             for value in (KEY, NATIVE, THREAD, SENDER, item["text"]):
                 self.assertNotIn(value, str(context))
-            public = inbox.view(db, "rpc", NOW+2)
-            for value in (KEY, NATIVE, THREAD, row["binding"]):
-                self.assertNotIn(value, str(public))
+            public = org_correspondence.view(db, NOW+2)
+            self.assertEqual(public["inquiries"], [dict(id=row["id"], actor="rpc", sender=SENDER, at=NOW)])
+            targets = [target for target, _ in org_correspondence.targets(db, NOW+2)]
+            self.assertEqual([(t["operator"], t["action"]) for t in targets], [("rpc", "email_reply")])
+            for value in (KEY, NATIVE, THREAD, row["binding"], item["text"]):
+                self.assertNotIn(value, str((public, targets)))
         self.responses.extend([OWNER, item, RECEIPT])
         self.assertEqual(self.send(row=row), RECEIPT["message_id"])
         self.assertEqual(self.timeline[-4:], ["GET", "GET", "dispatch", "POST"])

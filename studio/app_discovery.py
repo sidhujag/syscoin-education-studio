@@ -1,0 +1,172 @@
+"""Search a caller's current, authorized public app or tool descriptions.
+
+This module never loads a catalogue or chooses a destination. The host checks
+access first and again when describing or running a specific version.
+"""
+from functools import lru_cache
+from itertools import islice
+from operator import itemgetter
+import re
+
+from . import client_terms
+
+
+# Ordinary search vocabulary, independent of any installation or protocol.
+_ALIASES = {
+    "lookup": ("search", "find", "locate", "look", "seek"),
+    "view": ("display", "read", "inspect", "review", "see"),
+    "status": ("state", "health", "condition"),
+    "result": ("outcome", "finding"),
+    "cost": ("price", "pricing", "expense"),
+    "summary": ("overview", "recap"),
+    "identifier": ("id", "ids"),
+}
+_CANONICAL = {word: term for term, words in _ALIASES.items() for word in words}
+_REQUEST = {"view", "lookup", "up", "get", "fetch", "give", "need", "want", "my", "s"}
+_BOUNDARY = re.compile(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z]{2})")
+_PUBLIC = ("id", "app", "name", "provider", "title", "description", "summary", "revision", "version",
+           "enabled", "pinned", "subscribed", "present", "builtin", "native", "effect", "fresh")
+
+
+def _public(item):
+    # Tool schemas are fetched separately, after a particular version is
+    # selected. Never pass through provider extensions or lists of grants.
+    result = {k: item[k] for k in _PUBLIC if type(item.get(k)) in (str, bool)}
+    if result.get("native") and "protocol" in item:
+        result["protocol"] = item["protocol"]
+    if result.get("native") and isinstance(item.get("view_stamp"), str):
+        result["view_stamp"] = item["view_stamp"]
+    if result.get("native") and item.get("off_notice"):
+        result["off_notice"] = item["off_notice"]
+        if item.get("off_label"):
+            result["off_label"] = item["off_label"]
+    flags = item.get("permissions")
+    if isinstance(flags, dict):
+        result["permissions"] = {k: flags[k] for k in ("invoke", "present", "subscribe")
+                                 if type(flags.get(k)) is bool}
+    return result
+
+
+def _concept(word):
+    if len(word) > 4 and word.endswith("ies"):
+        word = word[:-3] + "y"
+    elif len(word) > 3 and word.endswith("s") and not word.endswith(("ss", "is", "us")):
+        word = word[:-1]
+    return _CANONICAL.get(word, word)
+
+
+def _terms(value):
+    # Share AiDA's accent folding, phrase aliases and common word handling.
+    return frozenset(_concept(term) for term in client_terms._terms(_BOUNDARY.sub(" ", value), index=True))
+
+
+def _analyse(ident, name, title, provider, description):
+    headings = (ident.casefold(), name.casefold(), title.casefold(), provider.casefold())
+    labels = _terms(" ".join((ident, name, title, provider)))
+    return headings, labels, labels | _terms(description)
+
+
+# Cache only short public metadata, never queries, grants, versions or rows.
+# Each request must supply every item the viewer may see now.
+_index = lru_cache(maxsize=32768)(_analyse)
+
+
+def exact(items, query):
+    """A literal public label needs no language model or schema lookup."""
+    query = query.strip() if isinstance(query, str) else ""
+    return bool(query) and any(
+        query in (row.get("id"), row.get("name"), row.get("title")) or query in row.get("_operations", ())
+        for row in items)
+
+
+def _fit(item, inputs):
+    """A hint only. Validation still belongs to the selected operation."""
+    schema = item.get("inputSchema")
+    if inputs and isinstance(schema, dict):
+        fields, required = schema.get("properties"), schema.get("required", [])
+        if isinstance(fields, dict) and isinstance(required, list):
+            matched = len(inputs.intersection(fields))
+            complete = matched == len(inputs) and all(isinstance(k, str) and k in inputs for k in required)
+            return complete, matched
+    return False, 0
+
+
+def _rank(items, query, semantic, inputs):
+    lower = query.casefold()
+    concepts = _terms(query)
+    subjects = concepts - _REQUEST or concepts
+    words = client_terms._words(query)
+    tail = words[-1] if words and len(words[-1]) >= 2 else ""
+    if semantic:
+        from .app_semantics import key
+    matches = []
+    for item in items:
+        ident, name, title = item.get("id") or "", item.get("name") or "", item.get("title") or ""
+        # Unified Find also uses the app name as its display title. Share
+        # the same label tokens with the directory in either representation.
+        fields = (ident, name, "" if title == name else title, item.get("provider") or "",
+                  item.get("description") or item.get("summary") or "")
+        analyse = _index if sum(map(len, fields)) <= 512 else _analyse
+        headings, labels, all_terms = analyse(*fields)
+        # A literal operation name beats another operation using it as a
+        # display title. Keep case-sensitive MCP identifiers intact.
+        exact = 3 if query == ident else 2 if query == name else int(query == title)
+        folded = 3 if lower == headings[0] else 2 if lower == headings[1] else int(lower == headings[2])
+        prefix = any(label.startswith(lower) for label in headings)
+        found = subjects & all_terms
+        # Authorized names let a user find the provider by operation without
+        # contacting each one or transferring their schemas to the client.
+        for operation in item.get("_operations", ()):
+            exact = max(exact, int(query == operation))
+            folded = max(folded, int(lower == operation.casefold()))
+            prefix = prefix or operation.casefold().startswith(lower)
+            found = found | (subjects & _index(operation, "", "", "", "")[1])
+        # While typing a final word, prefer a partial label over a match
+        # on unrelated boilerplate. Never infer a match from a verb alone.
+        partial = bool(tail and tail not in found and tail in subjects and
+                       any(term.startswith(tail) for term in labels))
+        similarity = semantic.get(key(item, query), 0) if semantic else 0
+        if not (exact or prefix or found or partial or similarity):
+            continue
+        # Keep exact and complete label matches first. A confident semantic
+        # match can beat a single incidental word in a longer question.
+        coverage = len(found) + partial
+        full = bool(subjects and coverage == len(subjects))
+        score = (exact, folded, full, coverage + 2 * similarity, len(found), prefix,
+                 len(subjects & labels), len(concepts & all_terms), _fit(item, inputs))
+        matches.append((score, item))
+    # Stable order keeps equal names on distinct installations selectable.
+    matches.sort(key=itemgetter(0), reverse=True)
+    return (item for _, item in matches)
+
+
+# Preserve existing word-search offsets. Bit 52 marks a hybrid page and
+# leaves its position exactly representable across JSON and JavaScript.
+_HYBRID = 1 << 52
+
+
+def search(items, query="", cursor=0, *, limit=12, semantic=None, inputs=None):
+    """Return a compact page. Pass the same ordered, filtered source on each call."""
+    if not isinstance(query, str) or len(query) > 160:
+        raise ValueError("Use a search of at most 160 characters.")
+    if type(cursor) is not int or not 0 <= cursor < 2**63 or type(limit) is not int or not 1 <= limit <= 24:
+        raise ValueError("Choose a nonnegative position and a page size from 1 to 24.")
+    query = query.strip()
+    # Never splice two rankings together if the model warmed up or went
+    # offline between pages. The caller still supplies fresh authorized rows.
+    if _HYBRID <= cursor < 2 * _HYBRID:
+        if not query or not semantic:
+            return dict(items=[], next=None, restart="Search order changed. Start again from the first page.")
+        cursor -= _HYBRID
+    elif cursor or not query:
+        semantic = None
+    hints = frozenset(inputs or ())
+    if query:
+        ordered = _rank(items, query, semantic, hints)
+    elif hints:
+        ordered = sorted(items, key=lambda row: _fit(row, hints), reverse=True)
+    else:
+        ordered = items
+    page = list(islice(islice(ordered, cursor, None), limit + 1))
+    after = cursor + limit + (_HYBRID if semantic else 0)
+    return dict(items=[_public(row) for row in page[:limit]], next=after if len(page) > limit else None)

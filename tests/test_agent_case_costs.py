@@ -1,0 +1,164 @@
+"""A check gets one grade. Its delivery can take several billed attempts."""
+from unittest import TestCase
+from unittest.mock import patch
+
+from studio import agent_inference as ai, agent_local, agent_models, client_expenses, model
+from studio.agent import Agent
+from tests import test_agent_affordability as paid, test_agent_reply_recovery as peers
+
+
+OBJECTIVE = client_expenses.objective_id(paid.OBJECTIVE)
+
+
+class RetryCosts(TestCase):
+    def setUp(self):
+        self.f = paid.Worker()
+        self.addCleanup(self.f.doCleanups)
+        self.f.setUp()
+        self.a = self.f.a
+        for route in (paid.CHEAP, paid.DEEP):
+            self.f.grant(route, 1, budget_micros=10000, efforts=["low", "medium"])
+
+    def goal(self, check=paid.CHECK):
+        return self.a.goal(paid.OBJECTIVE, text=paid.LOG, evaluation=check)
+
+    def call(self, goal, *, ms, route=paid.CHEAP, effort="low", fail=False):
+        result = model.StepError("Billed failure", usage=(9, 3)) if fail else ("stdio", (9, 3))
+        with patch.object(agent_models, "complete", side_effect=[result]), \
+             patch.object(ai.time, "monotonic_ns", side_effect=[0, ms * 1000000]):
+            response = Agent(self.a.path).run(goal=goal, route=route, effort=effort)
+        self.assertEqual(response["state"], "failed" if fail else "completed")
+
+    def settle(self, *amounts):
+        with self.a.store(write=True) as db:
+            ids = db.execute("SELECT request_id FROM agent_model_runs ORDER BY rowid").fetchall()
+            for (request,), amount in zip(ids, amounts, strict=True):
+                ai.reconcile(db, self.a.actor, request, evidence="bill-" + request,
+                             now=agent_local.now(), spent_micros=amount)
+
+    def score(self, worker, effort="low"):
+        with worker.store() as db:
+            _, ranked = ai._measurements(db, worker.actor, OBJECTIVE)
+            s = ranked[paid.CHEAP, effort, "answer"]
+        return tuple(s[k] for k in ("samples", "successes", "charges", "cost", "estimate", "total_ms"))
+
+    def test_one_delivery_uses_all_eligible_time_and_prices_after_reopen(self):
+        goal = self.goal()
+        self.call(goal, ms=400, fail=True)
+        self.a.retry(goal)
+        self.call(goal, ms=100)
+        self.call(self.goal(), ms=200, route=paid.DEEP)
+        self.assertEqual(self.score(self.a), (1, 1, 2, 0, 2, 500))
+        self.settle(40, 10, 20)
+        self.assertEqual(self.score(self.a), (1, 1, 2, 50, 50, 500))
+        self.a.prefer(paid.CHEAP, policy="fast")
+        with self.a.store() as db:
+            self.assertEqual(ai.choose(db, self.a.actor, objective=OBJECTIVE)["route"], paid.DEEP)
+        self.a.prefer(paid.CHEAP, policy="economy")
+        with patch.object(agent_models, "complete", return_value=("stdio", (9, 3))):
+            result = Agent(self.a.path).run(goal=self.goal(None))
+        self.assertEqual(result["receipt"]["route"], paid.DEEP)
+
+    def test_grant_change_discards_response_even_if_billed_after_retry(self):
+        def revoked(*args, **kwargs):
+            with self.a.store(write=True) as db:
+                ai.revoke(db, self.a.actor, paid.CHEAP)
+            return "stdio", (9, 3)
+
+        goal = self.goal()
+        with patch.object(agent_models, "complete", side_effect=revoked):
+            self.assertEqual(self.a.run(goal=goal, route=paid.CHEAP)["state"], "failed")
+        self.f.grant(paid.CHEAP, 1, budget_micros=10000)
+        self.a.retry(goal)
+        self.call(goal, ms=10)
+        self.settle(40, 10)
+        self.assertEqual(self.score(Agent(self.a.path)), (1, 1, 1, 10, 10, 10))
+        self.assertEqual(self.f.evidence()[0]["known_micros"], 50)
+        # Restore the previous importer's generic status. The exact failed
+        # checkpoint still records why the first response was discarded.
+        with self.a.store(write=True) as db:
+            db.execute("UPDATE agent_model_runs SET reason='No final answer.' WHERE state='failed'")
+        self.assertEqual(self.score(Agent(self.a.path)), (1, 1, 1, 10, 10, 10))
+
+    def test_withdrawn_private_input_keeps_its_charge_without_a_ranking_sample(self):
+        def withdrawn(*args, **kwargs):
+            self.a.memory(enabled=False)
+            return '{"text":"stdio"}', (9, 3)
+
+        self.a.memory(enabled=True, profile="Review the failing package.")
+        with patch.object(agent_models, "complete", side_effect=withdrawn):
+            result = self.a.run(goal=self.goal(None), route=paid.CHEAP)
+        self.assertEqual(result["state"], "failed")
+        self.assertIn("withdrawn", result["reason"])
+        self.settle(40)
+        self.assertEqual(self.score(Agent(self.a.path)), (0, 0, 0, 0, 0, 0))
+        self.assertEqual(self.f.evidence()[0]["known_micros"], 40)
+
+    def test_same_signature_does_not_merge_different_goals_or_efforts(self):
+        goal = self.goal()
+        self.call(goal, ms=30, fail=True)
+        self.a.retry(goal)
+        self.call(self.goal(), ms=900)
+        self.call(goal, ms=700, effort="medium", fail=True)
+        self.a.retry(goal)
+        self.call(goal, ms=10, fail=True)
+        self.a.retry(goal)
+        self.call(goal, ms=5)
+        self.settle(30, 900, 700, 10, 5)
+        archive = self.f.f.root / "archive"
+        self.a.export(archive)
+        copy = Agent.restore(self.f.f.root / "copy", archive)
+        self.assertNotIn(paid.CHEAP, {item["route"] for item in copy.inspect()["models"]})
+        for worker in (self.a, copy):
+            self.assertEqual(self.score(worker), (1, 1, 3, 45, 45, 45))
+            self.assertEqual(self.score(worker, "medium"), (1, 0, 1, 700, 700, 700))
+            self.assertTrue(worker.withdraw_evaluation(paid.CHECK["check_id"]))
+            self.assertEqual(self.score(worker), (0, 0, 0, 0, 0, 0))
+            with worker.store() as db:
+                raw, _ = ai._measurements(db, worker.actor, OBJECTIVE)
+                self.assertEqual(sum(row["cost"] for row in raw.values()), 1645)
+
+
+class Handoffs(peers._Peers, TestCase):
+    check = dict(check_id="check", reviewer="reviewer", expected="driver")
+
+    def sample(self, goal):
+        worker = self.reopen()
+        with worker.store() as db:
+            attempts = ai.deliveries(db, worker.actor, goal)
+            row, = ai.measurements(db, worker.actor, client_expenses.objective_id(peers.discovery.NAME))
+        return ([(r["personal_check"], r["eligible"]) for r in attempts], row["charges"],
+                row["ranked_attempts"], row["checked"])
+
+    def test_manual_question_is_neutral_through_received_and_reply(self):
+        goal, operation = self.ask(shared=False, recover=False, evaluation=self.check)
+        pending = ([("pending", False)], 1, 0, 0)
+        self.assertEqual(self.sample(goal), pending)
+        self.agent.sync()
+        self.peer.sync()
+        self.agent.sync()
+        self.assertEqual(self.sample(goal), pending)
+        self.answer(operation)
+        self.agent.sync()
+        self.assertEqual(self.sample(goal), pending)
+        self.assertEqual(self.record(goal)["evaluation"]["personal_check"], "pending")
+        self.assertEqual(self.reopen().run()["state"], "idle")
+        self.t.h.llama.request.assert_called_once()
+        self.agent.withdraw_evaluation(self.check["check_id"])
+        self.assertEqual(self.sample(goal), ([("withdrawn", False)], 1, 0, 0))
+
+    def test_ungraded_question_is_not_a_failed_delivery(self):
+        goal, _ = self.ask(shared=False)
+        self.agent.sync()
+        self.peer.sync()
+        self.agent.sync()
+        self.assertEqual(self.sample(goal), ([("not_requested", False)], 1, 0, 0))
+
+    def test_later_question_does_not_hide_an_actual_failure(self):
+        goal = self.t.goal(contacts={"auxpow": peers.QUESTION}, shared=False, evaluation=self.check)
+        with patch.object(agent_models, "complete", side_effect=model.StepError("Failed", usage=(8, 3))):
+            self.assertEqual(self.t.decision(goal)["state"], "failed")
+        self.agent.retry(goal)
+        self.t.h.reply("ask:auxpow")
+        self.assertEqual(self.t.decision(goal)["state"], "queued")
+        self.assertEqual(self.sample(goal), ([("failed", True), ("pending", False)], 2, 1, 1))

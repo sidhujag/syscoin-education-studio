@@ -416,6 +416,25 @@ def bind_question(db, agent, row, operation, route):
         (row["id"], operation, route, _stamp(db, agent, row, question, route)))
 
 
+def _cancelable_hold(db, agent, row):
+    if row["phase"] == "plan":
+        return True
+    # A disconnected poll can stop at either later checkpoint. Only allow
+    # retiring a local continuation, never a possibly dispatched Studio tool.
+    from . import agent_inference, agent_local, agent_store
+    goal = row["id"]
+    if (not agent_store.local_only(db, goal) or not _present(db, "goal_collaboration")
+            or not db.execute("SELECT 1 FROM goal_collaboration WHERE goal=? AND shared=0", (goal,)).fetchone()):
+        return False
+    if row["phase"] == "tool":
+        # Local execution records its usage before the next reply check. A
+        # dropped check must recover that receipt, not start a second run.
+        return not (_present(db, "agent_model_steps") and db.execute(
+            "SELECT 1 FROM agent_model_steps WHERE goal=? AND task='tool'", (goal,)).fetchone())
+    return row["phase"] == "summarize" and not agent_inference.receipt(
+        db, agent.actor, agent_local._step(agent.identity, row).key)
+
+
 def reply_policy(db, agent, goal, *, recover):
     """The owner can opt in before the decision or while awaiting a verified reply."""
     row = db.execute("""SELECT g.* FROM goals g JOIN originated o ON o.goal=g.id
@@ -430,7 +449,7 @@ def reply_policy(db, agent, goal, *, recover):
         # stop a pending continuation, including after its tool was selected.
         if not recover:
             if row["state"] not in ("ready", "help") and not (
-                    row["phase"] == "plan" and row["state"] == "held"):
+                    row["state"] == "held" and _cancelable_hold(db, agent, row)):
                 raise ValueError("Review the current attempt before changing the plan.")
             db.execute("UPDATE goals SET state='help',reason=? WHERE id=?", (_MANUAL, goal))
             db.execute("UPDATE goal_reply_policy SET policy='manual' WHERE goal=?", (goal,))

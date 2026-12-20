@@ -1,0 +1,1819 @@
+// The shell owns the session and chat. Everything below is native UI over the
+// same authorized operations a headless client sees. No server-supplied markup.
+import {node,showProgress} from "./ui.js";
+
+const symbols={
+  back:"M15 5l-7 7 7 7",close:"M6 6l12 12M6 18 18 6",
+  expand:"M4 10V4h6m4 0h6v6M4 14v6h6m4 0h6v-6",
+  restore:"M10 4v6H4m16 0h-6V4m0 16v-6h6M4 14h6v6",
+  pin:"M14 3l7 7-4 1-4 5-1 4-8-8 4-1 5-4zM8 16l-5 5",
+  search:"M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0zm-2 5 6 6",
+  lock:"M5 10h14v11H5zM8 10V7a4 4 0 0 1 8 0v3m-4 4v3",
+  next:"M9 5l7 7-7 7",ok:"M4 12l5 5L20 6"
+};
+function icon(name){
+  const ns="http://www.w3.org/2000/svg",svg=document.createElementNS(ns,"svg"),path=document.createElementNS(ns,"path");
+  svg.setAttribute("viewBox","0 0 24 24");
+  svg.setAttribute("aria-hidden","true");
+  path.setAttribute("d",symbols[name]);svg.append(path);return svg;
+}
+function button(text,run,cls=""){
+  const b=node("button","ap-btn "+cls,text);
+  b.type="button";b.onclick=run;return b;
+}
+function toolButton(name,label,run){
+  const b=button("",run,"ap-icon");
+  b.title=label;b.ariaLabel=label;b.append(icon(name));return b;
+}
+const div=(cls,...children)=>{
+  const el=node("div","ap-"+cls);el.append(...children);return el;
+};
+const hint=text=>node("p","ap-hint",text);
+const heading=text=>node("h3","ap-title",text);
+const line=(...items)=>items.filter(Boolean).join(" · ");
+// Names and providers need not be unique. Keep the installation visible
+// from selection through review, even when it is the sole search hit.
+export const appSource=a=>line(a.provider,!a.native&&(a.app||a.id));
+const display=value=>typeof value==="boolean"?(value?"Yes":"No"):String(value);
+const label=text=>String(text).replaceAll("_"," ").replace(/^\w/,s=>s.toUpperCase());
+const id=()=>crypto.randomUUID();
+const identity=app=>({app:app.id,revision:app.revision});
+const when=time=>time?new Date(time*1000).toLocaleString(undefined,{dateStyle:"medium",timeStyle:"short"}):"";
+const receiptRef=r=>r.request_id?"#"+r.request_id.slice(-8):"";
+const logo=name=>node("span","ap-mark",Array.from(name.trim()||"A")[0].toUpperCase());
+const stateName={succeeded:"Saved",unconfirmed:"Unconfirmed",withheld:"Withheld",failed:"Failed"};
+const findKind={person:"Person",method:"Method",tool:"Tool",guide:"Guide",note:"Note",
+  solution:"Lesson",app:"App",operation:"Operation"};
+const findKinds={people:["person"],methods:["method"],knowledge:["note","guide","tool"],
+  lessons:["solution"],apps:["app"],operations:["operation"]};
+function sourceLabel(item){
+  const evidence={contested:"Disputed",proven:"Used by another operator",checked:"Checked by another operator",
+    local:"Team checks only",untested:"Untested"};
+  return line(findKind[item.kind],item.kind==="solution"?"Unverified":evidence[item.status],
+    item.kind==="operation"?item.name:"",item.app?appSource(item):item.provider||item.byline);
+}
+function status(text=""){
+  const el=hint(text);el.setAttribute("role","status");return el;
+}
+// These persistent regions also announce subsequent errors or confirmations.
+// The temporary spinner should not create a second announcement inside them.
+const progressInStatus=(el,text,slow)=>showProgress(el,text,slow,{announce:false});
+const declined="Studio declined this change.";
+const unavailable="This operation is no longer available to you.";
+function row(title,subtitle,run,name){
+  const b=button("",run,"ap-row");
+  if(name)b.append(logo(name));
+  const copy=node("span","ap-copy");
+  copy.append(node("strong","",title),node("small","",subtitle));
+  b.append(copy,icon("next"));return b;
+}
+// The array supplies order only. Keep the exact values in the document and
+// treat the sparkline as a visual aid, with no assumed units or time scale.
+function series(values,list){
+  const low=Math.min(...values),high=Math.max(...values);
+  const scale=Number.isFinite(high-low)?1:2; // Opposite finite extremes can overflow on subtraction.
+  const span=high/scale-low/scale;
+  const points=values.map((v,i)=>{
+    const fraction=span?(high/scale-v/scale)/span:0.5;
+    return (4+292*i/(values.length-1)).toFixed(2)+","+(8+84*fraction).toFixed(2);
+  });
+  function svg(tag,attrs,...children){
+    const el=document.createElementNS("http://www.w3.org/2000/svg",tag);
+    for(const [k,v] of Object.entries(attrs))el.setAttribute(k,v);
+    el.append(...children);return el;
+  }
+  const fill="series-"+id(),stroke={stroke:"currentColor","vector-effect":"non-scaling-stroke"};
+  const chart=svg("svg",{viewBox:"0 0 300 100",preserveAspectRatio:"none"},
+    svg("defs",{},svg("linearGradient",{id:fill,x2:0,y2:1},
+      svg("stop",{"stop-color":"currentColor","stop-opacity":0.24}),
+      svg("stop",{offset:1,"stop-color":"currentColor","stop-opacity":0}))),
+    svg("path",{...stroke,d:"M4 8H296 M4 50H296 M4 92H296","stroke-width":1,"stroke-dasharray":"2 5",opacity:0.28}),
+    svg("polygon",{points:"4,100 "+points.join(" ")+" 296,100",fill:"url(#"+fill+")"}),
+    svg("polyline",{...stroke,points:points.join(" "),"stroke-width":2}),
+    svg("path",{...stroke,d:"M"+points.at(-1)+"h0.01","stroke-width":6}));
+  const range=div("range",node("span","",high));
+  if(low!==high)range.append(node("span","",low));
+  const plot=div("plot",range,chart);
+  plot.ariaHidden="true";
+  list.role="list";list.ariaLabel=values.length+" values in order";
+  return div("series",plot,list);
+}
+function resultBody(result,choose){
+  const body=div("result",node("p","ap-answer",result.summary));
+  const data=result.data;
+  if(!data||typeof data!=="object"||!Object.keys(data).length)return body;
+  // Private built-in results may include choices for this same installation.
+  // Shared objects, provider data and old receipts never create controls.
+  const actions=choose&&Array.isArray(result.actions)?result.actions:[];
+  const times=new Set(choose&&Array.isArray(result.timestamps)?result.timestamps:[]);
+  function addChoices(parent,choices){
+    if(!choices.length)return;
+    const buttons=div("choices");
+    // A touch user needs the target even when the preview budget ran out.
+    const omitted=parent.firstElementChild?.classList.contains("ap-empty");
+    for(const action of choices){
+      const description=line(action.label,action.target);
+      const b=button(omitted?description:action.label,()=>choose(action));
+      b.ariaLabel=description;
+      b.title=action.target;
+      b.dataset.returnKey="choice:"+actions.indexOf(action);
+      buttons.append(b);
+    }
+    parent.append(buttons);
+  }
+  // Bound the native preview even for many tiny or deeply nested values.
+  // The original structured result remains available without another call.
+  let remaining=200;
+  // A list of titled summaries reads as a single column. Use only the
+  // record shape, with the same authorized choices and exact field values.
+  const titled=item=>item&&typeof item.title==="string"&&item.title.trim()&&
+    typeof item.summary==="string"&&item.summary.trim();
+  const titleKey=item=>item.title.trim().replace(/\s+/g," ").toLowerCase();
+  function reading(row,item,depth,steps,duplicate=0){
+    const {title,summary,...fields}=item;
+    const note=[],details={},full=item===data;
+    if(!full||result.summary!==title&&!result.summary?.startsWith(title+" · "))row.append(node("h4","",title));
+    for(const key of ["status","kind","byline","scope"]){
+      if(typeof fields[key]!=="string")continue;
+      const text=fields[key];
+      const repeated=key==="byline"&&text===item.scope||
+        key==="kind"&&typeof item.scope==="string"&&item.scope.toLowerCase().endsWith(" "+text.toLowerCase());
+      if(repeated||key==="status"&&text==="reference")details[key]=text;
+      else if(text)note.push(key==="kind"||key==="status"?label(text):text);
+      delete fields[key];
+    }
+    if(note.length)row.append(node("small",item.status==="contested"?"ap-contested":"",line(...note)));
+    if(full){
+      // A summary can be a clipped copy of the full text. Keep a distinct
+      // abstract, but don't make the reader wade through the same text twice.
+      if(!fields.body.replace(/\s+/g," ").trim().startsWith(summary.replace(/…$/,"")))
+        row.append(node("p","",summary));
+      row.append(node("p","",fields.body));
+      delete fields.body;
+      if(typeof fields.example==="string"){
+        if(fields.example)row.append(node("strong","","Example"),node("p","",fields.example));
+        delete fields.example;
+      }
+      if(fields.version==="")delete fields.version;
+      if(fields.checked==="")delete fields.checked;
+      // Plain references can carry an empty review record. Keep every
+      // counter in view on methods and whenever any evidence is present.
+      const counts=["checks","uses","local_checks","local_uses"];
+      if(item.status==="reference"&&Array.isArray(fields.evidence)&&!fields.evidence.length&&
+         counts.every(key=>fields[key]===0)){
+        for(const key of counts){details[key]=0;delete fields[key];}
+        delete fields.evidence;
+        if(fields.revision===0){details.revision=0;delete fields.revision;}
+      }
+    }else row.append(node("p","",summary));
+    // Two entries can share a title. Leave their keys visible in that case.
+    for(const key of ["key","source","task_key","citation"]){
+      if(typeof fields[key]!=="string")continue;
+      if(fields[key].trim()){
+        if(key==="key"&&duplicate)continue;
+        details[key]=fields[key];
+      }
+      delete fields[key];
+    }
+    if(times.has("timestamp")&&Number.isSafeInteger(fields.timestamp)){
+      details.timestamp=fields.timestamp;
+      delete fields.timestamp;
+    }
+    // render() accounts for the remaining fields and the disclosure.
+    remaining-=Object.keys(item).length-Object.keys(fields).length-Object.keys(details).length;
+    if(Object.keys(fields).length)row.append(render(fields,depth,true,null,steps));
+    if(Object.keys(details).length){
+      const extra=node("details","ap-info"),toggle=node("summary","","Details");
+      const key=typeof item.key==="string"&&item.key.trim();
+      toggle.ariaLabel=line("Details",title,duplicate&&(key||"Result "+duplicate));
+      extra.append(toggle,render(details,depth,true));row.append(extra);
+    }
+  }
+  function render(value,depth=0,inArray=false,group=null,choices=[]){
+    if(value===null)return node("span","ap-empty","Not provided");
+    if(value==="")return node("span","ap-empty","Empty text");
+    if(typeof value!=="object")return display(value);
+    const array=Array.isArray(value),entries=Object.entries(value);
+    if(!entries.length)return node("span","ap-empty",array?"No items":"No fields");
+    if(depth>=6||entries.length>remaining)return node("span","ap-empty","See JSON for details");
+    remaining-=entries.length;
+    if(array){
+      const records=value.some(v=>v&&typeof v==="object");
+      const ordered=!inArray&&value.length>=4&&value.length<=64&&entries.length===value.length&&value.every(Number.isFinite);
+      const list=node(ordered?"ol":"ul",records?"ap-records":"ap-items");
+      const articles=records&&depth<5&&value.every(titled);
+      const titles=new Map();
+      if(articles){
+        list.classList.add("ap-articles");
+        for(const item of value){
+          const key=titleKey(item);
+          titles.set(key,(titles.get(key)||0)+1);
+        }
+      }
+      for(const [i,item] of value.entries()){
+        const steps=group?actions.filter(a=>a.group===group&&a.row===i):[];
+        const row=node("li");
+        if(articles&&Object.keys(item).length<=remaining)
+          reading(row,item,depth+1,steps,titles.get(titleKey(item))>1?i+1:0);
+        else row.append(render(item,depth+1,true,null,steps));
+        addChoices(row,steps);list.append(row);
+      }
+      return ordered?series(value,list):list;
+    }
+    const values=node("dl","ap-values");
+    for(const [key,item] of entries){
+      if(!depth&&result.choices&&Array.isArray(item)&&item.length===result.choices.length&&
+        item.every((v,i)=>v===result.choices[i]))continue;
+      if(typeof item==="string"&&item.length>=20&&!/\s/.test(item)&&
+         choices.some(a=>a.arguments[key]===item||
+           /^[a-f0-9]{64}$/i.test(item)&&Object.values(a.arguments).includes(item)))continue;
+      if(!depth&&choose&&key==="before"&&typeof item==="string"&&(!item||actions.some(a=>a.arguments.before===item)))continue;
+      const detail=node("dd");
+      const time=(!depth||depth===2&&inArray)&&times.has(key)&&Number.isSafeInteger(item)&&item>0&&item<8640000000000;
+      detail.append(time?when(item):render(item,depth+1,false,depth===0?key:null));
+      const plain=key==="items"&&detail.firstElementChild?.classList.contains("ap-articles");
+      values.append(node("dt",plain?"ap-articles-label":"",label(key)),detail);
+    }
+    return values;
+  }
+  let values;
+  if(titled(data)&&typeof data.body==="string"&&data.body.trim()&&Object.keys(data).length<=remaining){
+    values=div("article");
+    reading(values,data,0,[]);
+  }else values=render(data);
+  if(values.matches("dl:empty")&&!actions.length)return body;
+  const raw=node("details","ap-json");
+  const summary=node("summary","","View JSON");
+  summary.dataset.returnKey="view-json";
+  raw.append(summary);
+  raw.ontoggle=()=>{
+    if(raw.open&&!raw.querySelector("pre"))raw.append(node("pre","",JSON.stringify(data,null,2)));
+  };
+  body.append(values);
+  addChoices(body,actions.filter(a=>a.row==null));
+  body.append(raw);
+  return body;
+}
+
+// Render ordinary object schemas. Omit untouched optional inputs. An enum
+// option's value is its index, so false, 0, null and strings stay distinct.
+function field(schema,required,native){
+  if(!schema||typeof schema!=="object")return;
+  const options=(schema.anyOf||schema.oneOf)?.filter(v=>v.type!=="null");
+  if(options?.length===1)schema={...schema,...options[0]};
+  const type=Array.isArray(schema.type)?schema.type.filter(v=>v!=="null"): [schema.type];
+  const kind=type.length===1?type[0]:null;
+  const choices=schema.enum??(Object.hasOwn(schema,"const")?[schema.const]:kind==="boolean"?[true,false]:null);
+  if(Array.isArray(choices)&&choices.length&&choices.every(v=>v===null||["string","boolean","number"].includes(typeof v))){
+    const input=node("select");
+    input.append(new Option(required?"Choose…":"Use default",""));
+    choices.forEach((v,i)=>input.append(new Option(native&&kind==="boolean"?display(v):String(v),String(i))));
+    const index=choices.length===1&&required?0:choices.indexOf(schema.default);
+    if(index>=0)input.value=String(index);
+    return {input,value:()=>input.value===""?undefined:choices[Number(input.value)]};
+  }
+  if(!["string","integer","number"].includes(kind))return;
+  const input=node("input");
+  input.type=kind==="string"?"text":"number";
+  if(kind!=="string"){
+    input.step=kind==="integer"?"1":"any";
+    if(Number.isFinite(schema.minimum))input.min=schema.minimum;
+    if(Number.isFinite(schema.maximum))input.max=schema.maximum;
+  }
+  if(schema.default!=null)input.value=String(schema.default);
+  input.addEventListener("input",()=>{
+    const length=Array.from(input.value).length;
+    input.setCustomValidity(kind==="integer"&&length&&!Number.isSafeInteger(input.valueAsNumber)?"Enter a whole number within the supported range.":
+      kind==="string"&&length&&length<schema.minLength?"Use at least "+schema.minLength+" characters.":
+      kind==="string"&&length>schema.maxLength?"Use at most "+schema.maxLength+" characters.":"");
+  });
+  return {input,value:()=>input.value===""?undefined:kind==="string"?input.value:input.valueAsNumber};
+}
+function selectedTarget(choice,app=null,tool=null){
+  const target=div("target");
+  if(app)target.append(hint(app.name+" · Acting as yourself"),heading(tool.title||label(tool.name)));
+  else target.append(node("span","ap-effect",choice.label));
+  target.append(node("strong","",choice.target));
+  const keys=Object.keys(choice.arguments);
+  if(keys.length){
+    const raw=node("details","ap-json");
+    const title=node("summary","","Selected fields");
+    title.dataset.returnKey="selected-fields";
+    raw.append(title,node("pre","",JSON.stringify(choice.arguments,null,2)));
+    target.append(raw);
+  }
+  return target;
+}
+function operationForm(app,tool,draft,submit,choice){
+  const schema=tool.inputSchema||{},required=new Set(schema.required||[]);
+  const form=node("form","ap-form"),controls=[];
+  form.autocomplete="off";form.onsubmit=e=>e.preventDefault();
+  form.append(heading(tool.title||label(tool.name)));
+  if(choice)form.append(selectedTarget(choice));
+  if(tool.description)form.append(hint(tool.description));
+  let supported=schema.type==="object"&&[...required].every(k=>Object.hasOwn(schema.properties||{},k));
+  for(const [key,s] of Object.entries(schema.properties||{})){
+    if(choice&&Object.hasOwn(choice.arguments,key))continue;
+    const needed=required.has(key),entry=field(s,needed,app.native);
+    const title=s?.title||label(key);
+    if(!entry){
+      if(needed)supported=false;
+      else form.append(hint(title+" is optional and will be omitted."));
+      continue;
+    }
+    const wrap=node("label","ap-field",title),input=entry.input;
+    if(!needed)wrap.append(node("small","","Optional"));
+    input.required=needed;input.ariaLabel=title;input.dataset.returnKey="field:"+key;
+    if(app.native&&needed&&key==="confirm"&&s.type==="boolean"){
+      input.addEventListener("input",()=>input.setCustomValidity(
+        entry.value()===false?"Choose Yes to continue, or go back to leave this unchanged.":""));
+    }
+    if(draft.has(key)){
+      input.value=draft.get(key);
+      input.dispatchEvent(new Event("input"));
+    }
+    input.oninput=()=>draft.set(key,input.value);
+    wrap.append(input);
+    if(s.description)wrap.append(node("small","ap-detail",s.description));
+    form.append(wrap);controls.push([key,entry]);
+  }
+  if(!supported){
+    form.append(hint("This operation needs an input that Studio can’t display yet."));
+    return {form};
+  }
+  const change=app.native&&tool.effect==="change";
+  const run=button(change?"Review change":app.native?"View privately":"Run privately",null,"ap-primary");
+  form.id="app-inputs-"+id();
+  run.type="submit";run.setAttribute("form",form.id);
+  if(app.native){
+    run.dataset.returnKey="native-operation";
+    if(!change)form.append(div("consent",icon("lock"),hint("Only you see the details. Studio saves a receipt.")));
+    if(tool.fresh&&!change)form.append(hint("Requires a recent sign-in."));
+  }else{
+    const destination=appSource(app);
+    const notice=hint(controls.length?"Only these inputs go to "+destination+". Your chat stays here.":
+      "This sends a request with no inputs to "+destination+".");
+    form.append(div("consent",icon("lock"),notice));
+  }
+  form.onsubmit=e=>{
+    e.preventDefault();
+    const args=Object.assign(Object.create(null),choice?.arguments);
+    for(const [key,entry] of controls){
+      const value=entry.value();
+      if(value!==undefined)args[key]=value;
+    }
+    submit(args,run);
+  };
+  // Review and confirmation occupy opposite halves of the footer. A rapid
+  // second tap in the same place cannot commit a change.
+  const actions=change?div("actions",run,hint(tool.fresh?"Requires a recent sign-in.":"Nothing changes until you confirm.")):run;
+  return {form,run,actions};
+}
+function changeReview(app,tool,args,submit,edit,retry,choice){
+  const form=node("form","ap-box");
+  form.onsubmit=e=>e.preventDefault();
+  form.append(choice?selectedTarget(choice,app,tool):
+    div("audience",hint(app.name+" · Acting as yourself"),heading(tool.title||label(tool.name))));
+  if(tool.description)form.append(hint(tool.description));
+  if(retry)form.append(hint("Studio will check the receipt again before sending the original request."));
+  const fields=node("dl","ap-values ap-review");
+  for(const [key,value] of Object.entries(args)){
+    if(choice&&Object.hasOwn(choice.arguments,key))continue;
+    const name=tool.inputSchema.properties[key].title||label(key);
+    const text=display(value);
+    fields.append(node("dt","",name),node("dd","",text===""?'""':text));
+  }
+  if(fields.childElementCount)form.append(fields);
+  else if(!choice)form.append(hint("This action takes no inputs."));
+  if(tool.fresh)form.append(hint("Requires a recent sign-in."));
+  const run=button(tool.effect==="read"?"View privately":"Confirm change",()=>submit(args,run),"ap-primary");
+  form.id="app-review-"+id();
+  run.setAttribute("form",form.id);
+  return {form,run,actions:div("actions",button(!retry&&fields.childElementCount?"Edit inputs":"Go back",edit),run)};
+}
+
+// One controller per authenticated shell. Closing a view retains only local
+// input drafts and in-flight identities. A session change clears them all.
+export function createApps(host){
+  const frame=div("panel"),top=div("top"),body=div("scroll"),main=div("content");
+  const tabs=div("tabs"),bar=div("bar");
+  frame.setAttribute("role","region");frame.ariaLabel="Apps";
+  body.append(main);frame.append(top,tabs,body,bar);host.root.replaceChildren(frame);
+  const stack=[],drafts=new Map(),calls=new Map(),sends=new Map(),votes=new Map();
+  const cards=new Map();
+  let session=0,serial=0,pinRead=0,accessRead=0,origin,expanded=false,timer,pruning=false;
+  let discovery=false,reloadSearch,settingsChange=0,checking;
+  const installs=new Map();
+  const current=()=>stack.at(-1);
+  const valid=o=>!document.hidden&&(!host.current||host.current(o));
+  const live=token=>token===serial&&!!current()&&valid(origin);
+  const message=e=>e?.status>=400&&e.status<500?e.message:"Couldn’t load this right now. Check your connection and try again.";
+  const definite=e=>e?.status>=400&&e.status<500&&e.status!==408;
+  const scoped=(app,tool)=>[app.id,app.revision,tool.name,tool.version];
+  function recoverFocus(control){
+    if(document.activeElement===document.body&&control?.isConnected&&!document.hidden)
+      control.focus({preventScroll:true});
+  }
+  function close(){
+    if(!stack.length)return;
+    finishCheck(true);
+    serial++;clearTimeout(timer);stack.length=0;origin=null;reloadSearch=null;
+    document.removeEventListener("visibilitychange",visibility);
+    main.replaceChildren();top.replaceChildren();tabs.replaceChildren();bar.replaceChildren();host.hide();
+  }
+  function clear(){
+    session++;pinRead++;discovery=false;close();
+    installs.clear();
+    for(const map of [drafts,calls,sends,votes])map.clear();
+    for(const slot of cards.keys())slot.replaceChildren();
+    cards.clear();
+  }
+  function resize(){
+    expanded=!expanded;
+    frame.classList.toggle("ap-wide",expanded);
+    host.show(expanded);
+    const b=top.querySelector(".ap-size");
+    b.title=b.ariaLabel=expanded?"Return to panel":"Expand app";
+    b.replaceChildren(icon(expanded?"restore":"expand"));
+  }
+  function launch(view,launcher){
+    origin=host.origin(launcher);
+    if(!valid(origin))return;
+    finishCheck(true);
+    stack.length=0;expanded=false;frame.classList.remove("ap-wide");
+    host.show(false,launcher);
+    document.addEventListener("visibilitychange",visibility);
+    push(view);
+  }
+  function remember(){
+    const v=current();
+    if(!v)return;
+    v.scroll=body.scrollTop;
+    v.jsonOpen=!!main.querySelector(".ap-json[open]");
+    const focus=document.activeElement;
+    v.focus=frame.contains(focus)?focus.dataset.returnKey:null;
+    v.caret=v.focus&&focus.selectionStart!=null?[focus.selectionStart,focus.selectionEnd,focus.selectionDirection]:null;
+  }
+  function push(view,replace=false){
+    if(replace)stack.pop();
+    else remember();
+    stack.push(view);paint(Boolean(view.scroll),stack.length===1||host.root.contains(document.activeElement)||document.activeElement===document.body);
+  }
+  function back(){
+    if(stack.length<2)return close();
+    stack.pop();paint(true);
+  }
+  function escape(){
+    if(!current())return false;
+    if(expanded)resize();
+    else back();
+    return true;
+  }
+  function visibility(){
+    if(document.hidden){
+      remember();serial++;clearTimeout(timer);reloadSearch=null;main.replaceChildren();tabs.replaceChildren();bar.replaceChildren();return;
+    }
+    if(valid(origin))refresh();
+    else close();
+  }
+  function finishCheck(abandoned=false){
+    if(!checking)return;
+    // A new opening must neither wait for a previous catalog request nor
+    // apply its reply, even when the user reopens the same installation.
+    if(abandoned)accessRead++;
+    checking.finish();checking=null;
+  }
+  async function refresh(revision,refreshPins=false){
+    // Concurrent snapshots replace one another. A private response waits for
+    // the newest check, even when an older request has not finished yet.
+    const change=++accessRead,before=pinRead;
+    if(!checking){
+      let finish;
+      const settled=new Promise(resolve=>{finish=resolve;});
+      checking={settled,finish,app:current()?.app};
+    }
+    try{
+      const read=checkAccess(revision,change);
+      // A targeted catalog read already refreshes the navigation pins.
+      if(refreshPins&&before===pinRead)catalog().catch(()=>{});
+      await read;
+    }finally{
+      if(change===accessRead)finishCheck();
+    }
+  }
+  async function currentAccess(token,recheck=false){
+    // A newer snapshot may supersede a preference readback as well as a
+    // private result. Neither should settle from an obsolete response.
+    if(recheck)refresh(undefined,true);
+    while(checking&&live(token))await checking.settled;
+  }
+  async function checkAccess(revision,change){
+    let v=current();
+    if(!live(serial))return;
+    // Older servers supply only the workspace revision. It can excuse one
+    // matching notification, never a later change back to the same value.
+    const applied=v.applied;
+    delete v.applied;
+    if(!v.viewStamp&&revision&&revision===applied&&main.childElementCount)return;
+    // Don't rebuild an active editor (or contact its provider) just because
+    // someone voted elsewhere. Recheck installation and access first.
+    if(v.app?.id){
+      // Back can move from receipts to the same app during the read.
+      // Follow that app object within this opening only.
+      const app=v.app,context=origin;
+      const relevant=()=>change===accessRead&&origin===context&&current()?.app===app&&live(serial);
+      try{
+        let next,before;
+        do{
+          // A delayed pin or follow acknowledgement can overlap a check
+          // after a lost response. Settle from a fresh read, never a replay.
+          before=settingsChange;
+          next=await lookup(app.id);
+          if(!relevant())return;
+        }while(before!==settingsChange);
+        v=current();
+        if(next.revision!==app.revision)throw Object.assign(Error("This installation changed. Open it again from Apps."),{status:409});
+        const sameAccess=next.enabled===app.enabled&&
+          ["invoke","present","subscribe"].every(key=>next.permissions[key]===app.permissions[key])&&
+          next.view_stamp===(v.viewStamp||app.view_stamp);
+        // Cards, forms and their review can share the same app object.
+        // One current check covers that opening, including the Back stack.
+        for(const page of stack)if(page.app===app)page.observed=change;
+        Object.assign(app,next,{view_stamp:next.view_stamp});
+        // Pin and Follow can finish independently. Keep a live private
+        // answer and an open confirmation in place only under the same grant.
+        if(sameAccess&&main.childElementCount){
+          syncPreferences(app);
+          if(v.kind==="app"||v.kind==="tool"||v.viewStamp)return;
+        }
+        if(!app.enabled||!sameAccess){reloadSearch=null;forget(app);}
+        if(v.kind==="tool"){
+          // The grant owns the inputs. The submitted request owns its
+          // outcome, including a refusal for which there is no receipt.
+          const {submission}=v;
+          if(submission)return push({kind:"result",title:app.name,app,source:submission.request_id,submission},true);
+          if(!app.enabled||!app.permissions.invoke)return back();
+        }
+      }catch(e){
+        if(!relevant())return;
+        // A response can move the form to its receipt during the lookup.
+        v=current();
+        if(definite(e))forget(app);
+        const token=++serial;
+        bar.replaceChildren();
+        top.querySelectorAll(".ap-pin,.ap-pin+[role=status]").forEach(node=>node.remove());
+        const {submission}=v;
+        const request=app.native&&(submission||v.kind==="result");
+        const notice=status(request&&!definite(e)?
+          "Couldn’t check this request. Open My receipts in the app before trying it again.":message(e));
+        if(submission?.refusal)notice.textContent=declined;
+        if(submission?.pending)submission.resume=error=>{
+          if(error&&live(token))notice.textContent=declined;
+        };
+        main.replaceChildren(notice,button("Browse apps",()=>push({kind:"directory",title:"Apps"},true)));
+        return;
+      }
+    }
+    if(reloadSearch?.())return;
+    if(main.childElementCount)remember();
+    delete v.result;delete v.viewStamp;
+    paint(true);
+  }
+  function manageControl(allowed){
+    if(!host.owner||current()?.kind!=="directory"||!live(serial))return;
+    const old=top.querySelector(".ap-manage");
+    if(!allowed)return old?.remove();
+    if(old)return;
+    const b=button("Manage",()=>push({kind:"managed",title:"Shared apps"}),"ap-link ap-manage");
+    b.dataset.returnKey="manage";b.title="Manage shared apps";
+    top.querySelector(".ap-size").before(b);
+  }
+  async function managed(v,token){
+    if(!host.owner)return;
+    const saved=v.receipt;
+    const [{items},page]=await Promise.all([host.api({action:"managed"}),
+      saved&&catalog({query:saved.app}).catch(()=>null)]);
+    if(!live(token))return;
+    const latest=saved&&items.find(item=>item.id===saved.app);
+    if(latest){
+      const updated=latest.installed!==saved.installed;
+      const text=saved.installed?"Install confirmed.":"Removal confirmed.";
+      const box=div("audience",status(text+(updated?" The installation has since changed.":"")),
+        heading(latest.name),hint(line(latest.provider,latest.installed?"Installed":"Not installed")));
+      main.append(box);
+      if(latest.installed&&page?.items.some(a=>a.id===latest.id))box.append(button("Open app",()=>push({
+        kind:"app",title:latest.name,app:latest.id}),"ap-link"));
+    }
+    main.append(hint(items.length?"Choose which apps are available to your workspace. Each person enables their own apps.":
+      "No shared apps are available to manage."));
+    const list=div("list");
+    for(const item of items){
+      const job=installs.get(item.id);
+      const installed=job?.body.installed??!item.installed;
+      const badge=job?(job.pending?"Saving…":"Check request"):item.installed?"Installed":"Not installed";
+      const b=row(item.name,line(badge,item.provider,item.id),()=>push({kind:"install",target:item.id,
+        installed,title:installed?"Install app":"Remove app"}),item.name);
+      b.dataset.returnKey="manage-"+item.id;
+      list.append(b);
+    }
+    main.append(list);
+  }
+
+  // Save the exact decision across a lost answer. A later install or removal
+  // can change today's state without changing the original receipt.
+  async function install(v,token){
+    if(!host.owner)return;
+    const app=v.target,installed=v.installed,previous=installs.get(app);
+    const review=()=>{
+      v.changed=true;
+      main.replaceChildren(status("This setup changed. Check the current app and review it again."),
+        button("Review shared apps",back));
+    };
+    if(v.changed&&!previous)return review();
+    let result;
+    try{result=await host.api(previous?{action:"managed"}:{action:"install_preview",app,installed});}
+    catch(error){
+      if(error?.status!==409)throw error;
+      if(live(token))review();
+      return;
+    }
+    if(!live(token))return;
+    const item=previous?result.items.find(a=>a.id===app):result.item;
+    if(item?.id!==app||(!previous&&(item.installed===installed||result.installed!==installed||!result.preview)))
+      return review();
+    // A refresh can change the audience without changing its count. Keep the
+    // first preview until Back. A pending request already has its exact body.
+    if(!previous){
+      v.preview??=result.preview;
+      if(v.preview!==result.preview)return review();
+    }
+    main.append(div("identity",logo(item.name),div("copy",node("strong","",item.name),hint(line(item.provider,app)))));
+    if(item.description)main.append(hint(item.description));
+    const notice=status(),confirm=button(installed?"Install for workspace":"Remove from workspace",save,installed?"ap-primary":"");
+    confirm.dataset.returnKey="confirm-install";
+    if(!previous){
+      const rights=item.permissions;
+      const scope=line(rights.invoke&&"Run privately",rights.present&&"Share results",rights.subscribe&&"Follow updates");
+      main.append(div("audience",heading(result.affected+" account"+(result.affected===1?"":"s")+" affected"),
+        hint(installed?"Only accounts with access can enable this app. No one is enrolled automatically.":
+        "New use stops for everyone. If reinstalled, each account must enable it again.")));
+      if(scope)main.append(hint("Allowed by existing grants · "+scope));
+    }
+    bar.append(confirm,notice);
+    function waiting(job){
+      confirm.disabled=job.pending;
+      confirm.textContent=job.pending?"Saving…":"Retry same "+(installed?"install":"removal");
+      if(job.pending)notice.textContent="Waiting for confirmation.";
+      else if(job.signIn){
+        const link=node("a","ap-btn ap-link","Confirm with Google");
+        link.href="/signin.html?confirm=1";link.target="_blank";link.rel="noopener";
+        notice.replaceChildren(link," in a new tab, then retry here.");
+      }else notice.textContent="Change unconfirmed. Retry to check or finish the original request.";
+      if(!job.pending)recoverFocus(confirm);
+    }
+    if(previous)waiting(previous);
+    async function save(){
+      if(!live(token)||confirm.disabled)return;
+      const job=installs.get(app)||{body:{action:"install_change",app,installed,preview:v.preview,request_id:id()}};
+      if(job.pending||job.body.installed!==installed)return;
+      job.pending=true;installs.set(app,job);waiting(job);
+      let receipt;
+      try{
+        ({receipt}=await host.api(job.body));
+        if(receipt?.app!==app||receipt.installed!==installed||receipt.request_id!==job.body.request_id)throw Error();
+      }catch(error){
+        if(installs.get(app)!==job)return;
+        job.pending=false;job.signIn=error?.status===428;
+        if(definite(error)&&!job.signIn){
+          installs.delete(app);
+          if(live(token)){
+            bar.replaceChildren();review();
+            if(error.status!==409)main.firstChild.textContent=message(error);
+            recoverFocus(main.querySelector("button"));
+          }
+        }else if(live(token))waiting(job);
+        if(!live(token))refreshManagement(app);
+        return;
+      }
+      if(installs.get(app)!==job)return;
+      installs.delete(app);
+      if(!installed)forget({id:app});
+      if(current()?.kind==="install"&&current().target===app)stack.pop();
+      if(current()?.kind==="managed"){
+        Object.assign(current(),{receipt,scroll:0,focus:null});
+        if(live(serial))paint();
+      }else catalog().catch(()=>{});
+    }
+  }
+  function refreshManagement(app){
+    if(live(serial)&&(current().kind==="managed"||current().kind==="install"&&current().target===app))paint();
+  }
+
+  function pinControl(app){
+    const pin=toolButton("pin",app.pinned?"Unpin app":"Pin app",()=>preference(app,{pinned:!app.pinned},pin));
+    pin.classList.add("ap-pin");pin.ariaPressed=String(app.pinned);
+    top.querySelector(".ap-size").before(pin);
+  }
+  function syncPreferences(app){
+    const pin=top.querySelector(".ap-pin"),follow=main.querySelector(".ap-follow");
+    function clearNotice(control){
+      const note=control.nextElementSibling;
+      if(!control.disabled&&note?.getAttribute("role")==="status")note.remove();
+    }
+    if(pin){
+      if(pin.ariaPressed!==String(app.pinned))clearNotice(pin);
+      pin.ariaPressed=String(app.pinned);
+      pin.title=pin.ariaLabel=app.pinned?"Unpin app":"Pin app";
+    }
+    if(follow){
+      const text=app.subscribed?"Unfollow updates":"Follow updates";
+      if(follow.textContent!==text){
+        clearNotice(follow);
+        follow.textContent=text;
+      }
+    }
+  }
+  function paint(returning=false,focus=true){
+    if(current()?.expired)return back();
+    const token=++serial,v=current();
+    if(checking&&checking.app!==v.app)finishCheck(true);
+    if(!valid(origin))return;
+    const recover=focus&&!returning&&v.kind==="result"&&document.activeElement===document.body;
+    clearTimeout(timer);reloadSearch=null;main.replaceChildren();bar.replaceChildren();tabs.replaceChildren();body.scrollTop=0;
+    const title=node("h2","ap-heading",v.title);
+    title.tabIndex=-1;title.title=v.title;
+    if(v.app?.provider)title.dataset.provider=v.app.provider;
+    const size=toolButton(expanded?"restore":"expand",expanded?"Return to panel":"Expand app",resize);
+    size.classList.add("ap-size");
+    top.replaceChildren(toolButton("back","Back",back),title,size,toolButton("close","Close Apps",close));
+    if(v.kind==="tool"){
+      // Back may beat a refresh or follow a failed one. Resolve access
+      // before restoring even a single field of the previous form.
+      v.observed??=accessRead;
+      if(v.observed!==accessRead){
+        bar.append(showProgress(hint(""),"Checking access…","Still checking access…"));
+        refresh();
+        return;
+      }
+    }
+    if(v.app?.enabled&&v.kind!=="preview")pinControl(v.app);
+    if(focus&&!recover&&(!returning||host.root.contains(document.activeElement)||document.activeElement===document.body))
+      title.focus({preventScroll:true});
+    const loading=hint("");
+    // Lists show progress alongside the search field.
+    if(!["directory","shared","updates","results"].includes(v.kind))
+      main.append(showProgress(loading,"Loading…","Still loading…"));
+    const render={directory:directory,shared:directory,updates:directory,match:matchPage,app:appPage,tool:toolPage,
+      results:history,result:receipt,preview:preview,card:detail,managed,install};
+    Promise.resolve().then(()=>live(token)&&render[v.kind](v,token)).catch(e=>{
+      if(!live(token))return;
+      // Tools can be offline while local results and consent still work.
+      bar.replaceChildren();
+      if(v.kind!=="app")main.replaceChildren();
+      const checkingReceipt=v.kind==="result"&&v.app.native&&v.source;
+      if(checkingReceipt)main.append(heading("Receipt "+receiptRef({request_id:v.source})));
+      const notice=checkingReceipt&&!definite(e)?
+        "Couldn’t check this receipt. Trying again won’t submit another request.":message(e);
+      main.append(hint(notice),button("Try again",()=>paint(),"ap-retry"));
+    }).finally(()=>{
+      if(!live(token))return;
+      loading.remove();
+      if(recover)recoverFocus(main.querySelector(".ap-retry")||title);
+      if(returning){
+        // Only reopen the freshly authorized view. Retain no old JSON.
+        const details=v.jsonOpen&&main.querySelector(".ap-json");
+        if(details){details.open=true;details.ontoggle?.();}
+        body.scrollTop=v.scroll||0;
+        if(v.focus&&document.activeElement===title){
+          const control=Array.from(frame.querySelectorAll("[data-return-key]")).find(b=>b.dataset.returnKey===v.focus);
+          control?.focus({preventScroll:true});
+          if(v.caret&&control?.selectionStart!=null)control.setSelectionRange(...v.caret);
+        }
+      }
+    });
+  }
+  async function catalog(params={}){
+    const seq=++pinRead;
+    const page=await host.api({action:"catalog",...params});
+    if(seq===pinRead){
+      if(!params.query||"discover" in page)discovery=page.discover===true;
+      host.pins?.(page.pins||[]);
+      manageControl(page.manage===true);
+    }
+    return page;
+  }
+  function open(app=null,launcher){
+    launch(app?{kind:"app",title:app.name||"App",app}:{kind:"directory",title:"Apps"},launcher);
+  }
+  const shared=launcher=>launch({kind:"shared",title:"Apps"},launcher);
+  function openApp(app,replace=false){
+    host.rememberApp?.(app);
+    push({kind:"app",title:app.name,app},replace);
+  }
+  function segment(text,value,active,click){
+    const b=button(text,click,"ap-segment");
+    b.ariaPressed=String(active===value);
+    b.dataset.returnKey=value;
+    return b;
+  }
+  // Stable search element. A late or reversed page cannot overwrite a
+  // newer query. More appends without resetting the conversation or input.
+  function list(v,token,{name,read,item,empty,filters,local=false}){
+    const out=div("list"),notice=status(),more=button("Show more",()=>load(true),"ap-more");
+    const search=node("form","ap-search"),input=node("input");
+    input.type="search";input.placeholder=input.ariaLabel=name;input.value=v.query||"";
+    input.autocomplete="off";input.maxLength=160;input.dataset.returnKey="search";
+    search.append(icon("search"),input);
+    const filter=filters&&node("select");
+    if(filter){
+      filter.onchange=()=>{v.filter=filter.value;reset();};
+      search.append(filter);filters(filter,input);
+    }
+    more.hidden=true;main.append(search,out,notice,more);
+    let seq=0,next,loaded=0,composing=false;
+    const reset=()=>{v.pages=1;load();};
+    input.oninput=e=>{
+      clearTimeout(timer);v.query=input.value;composing=e.isComposing;
+      // Local filtering does not issue a replacement read. Keep the first
+      // page or Show more response, then apply the latest filter to it.
+      if(local){filterRows();return;}
+      seq++;
+      out.replaceChildren();more.hidden=true;notice.replaceChildren();
+      v.pages=1;
+      if(e.isComposing)return;
+      timer=setTimeout(reset,250);
+    };
+    input.onkeydown=e=>{
+      if(e.key==="ArrowDown"&&!e.isComposing){
+        const first=out.querySelector(":scope > :not([hidden])");
+        if(first){e.preventDefault();first.focus();}
+      }
+    };
+    search.onsubmit=e=>{e.preventDefault();if(!local&&!composing)reset();};
+    const filterText=()=>(v.query||"").trim().toLocaleLowerCase();
+    function filterRows(complete=false){
+      const term=filterText();
+      for(const el of out.children)el.hidden=!el.textContent.toLocaleLowerCase().includes(term);
+      if(!complete&&(more.disabled||notice.querySelector("button")))return;
+      notice.textContent=Array.from(out.children).some(el=>!el.hidden)?"":term?"No matching updates on this page.":empty;
+    }
+    async function load(append=false){
+      clearTimeout(timer);
+      const number=++seq;
+      if(!append){out.replaceChildren();next=0;loaded=0;more.hidden=true;}
+      if(!local&&Array.from(v.query||"").length>160){
+        notice.textContent="Use up to 160 characters.";return;
+      }
+      more.disabled=true;progressInStatus(notice,"Loading…","Still loading results…");
+      const prior=out.childElementCount,move=append&&document.activeElement===more;
+      try{
+        do{
+          const page=await read(next);
+          if(!live(token)||number!==seq)return;
+          if(filter)filters(filter,input);
+          if(page.restart){
+            out.replaceChildren();more.hidden=true;
+            notice.replaceChildren("Search order changed. ",button("Start from the first page",reset,"ap-link"));
+            return;
+          }
+          // A later page can be slow or fail. Never flash unrelated rows
+          // while rebuilding already loaded pages after a live update.
+          const term=local&&filterText();
+          for(const data of page.items){
+            const el=item(data);
+            el.dataset.returnKey||=String(data.id??data.event??data.request_id??data.name);
+            if(term)el.hidden=!el.textContent.toLocaleLowerCase().includes(term);
+            out.append(el);
+          }
+          if(!local)notice.textContent=page.truncated&&page.next==null?"Try a more specific search for other matches.":page.prompt||"";
+          if(page.warming||page.partial){
+            const retry=button("Search again",()=>{input.focus();reset();},"ap-link");
+            notice.replaceChildren(page.warming?"Text results only while more matches load. ":
+              "Some matches by meaning are still unavailable. ",retry);
+          }
+          next=local?(page.more?page.after:null):page.next;
+          loaded++;
+        }while(!append&&next!=null&&loaded<(v.pages||1));
+        v.pages=loaded;
+        more.hidden=next==null;
+        if(!out.childElementCount&&!notice.textContent)notice.textContent=v.query?"No matches. Try a different search.":empty;
+        if(local)filterRows(true);
+        if(move&&[more,document.body].includes(document.activeElement)){
+          const first=Array.from(out.children).slice(prior).find(el=>!el.hidden);
+          (first||(more.hidden?input:more)).focus();
+        }
+      }catch(e){
+        if(!live(token)||number!==seq)return;
+        if(filter&&definite(e)){out.replaceChildren();more.hidden=true;v.pages=1;append=false;}
+        notice.replaceChildren(message(e)+" ",button("Try again",()=>load(append),"ap-link"));
+      }finally{
+        if(number===seq)more.disabled=false;
+      }
+    }
+    // A snapshot can arrive between keystrokes. Retain this actual input,
+    // including its composition and selection, while replacing stale rows.
+    reloadSearch=()=>{
+      if(!live(token)||!search.contains(document.activeElement))return false;
+      if(local||!composing)load();
+      return true;
+    };
+    return load();
+  }
+  // The same field browses the catalog until Studio advertises discovery.
+  // Followed, enabled and pinned remain personal filters on apps alone.
+  function browse(v,token){
+    const options=["enabled","pinned","subscribed"];
+    function filters(filter,input){
+      if(filter.dataset.find===String(discovery))return;
+      filter.dataset.find=String(discovery);
+      const types=host.owner?Object.keys(findKinds):["people","apps","operations"];
+      const keys=["all",...(discovery?types:[]),...options];
+      filter.replaceChildren(...keys.map(key=>new Option(label(key),key)));
+      if(!keys.includes(v.filter))v.filter="all";
+      filter.value=v.filter;
+      filter.ariaLabel=discovery?"Filter results":"Filter apps";
+      input.placeholder=input.ariaLabel=discovery?"Find in Studio":"Search apps";
+      if(discovery)input.removeAttribute("maxlength");else input.maxLength=160;
+    }
+    // Returning to discovery can skip the catalog read that grants Manage.
+    if(host.owner&&discovery&&(v.query||findKinds[v.filter]))catalog().catch(()=>{});
+    function find(query,filter,cursor){
+      const kinds=findKinds[filter];
+      const request={action:"discover",query,cursor};
+      if(kinds)request.kinds=kinds;
+      return host.api(request);
+    }
+    async function read(cursor){
+      const query=(v.query||"").trim(),filter=v.filter||"all";
+      if(discovery&&!options.includes(filter)){
+        if(query)return find(query,filter,cursor);
+        if(filter!=="all"&&filter!=="apps")
+          return {items:[],next:null,prompt:"Type a word or name to search "+filter+"."};
+      }
+      const result=await catalog({cursor,query,filter:options.includes(filter)?filter:"all"});
+      // The first catalog may finish while someone is already typing.
+      if(live(token)&&discovery&&query&&filter==="all"&&query===v.query?.trim()&&v.filter===filter)
+        return find(query,filter,0);
+      if(discovery&&!query&&filter==="all"&&!result.items.length)
+        return {...result,prompt:host.owner?"Find people, methods or lessons in Studio.":"Search for people in Studio."};
+      return result;
+    }
+    function item(hit){
+      if(!hit.kind)return row(hit.name,line(appSource(hit),hit.enabled?"Enabled":"",hit.description),
+        ()=>openApp(hit),hit.name);
+      const {kind,id,app,revision,operation,version}=hit;
+      const result=row(hit.title,hit.kind==="operation"&&hit.description===hit.name?"":hit.description,
+        ()=>push({kind:"match",title:findKind[kind],
+        ref:{kind,id,app,revision,operation,version}}));
+      result.dataset.returnKey=JSON.stringify([kind,id]);
+      result.querySelector(".ap-copy").prepend(node("span","ap-kind",sourceLabel(hit)));
+      return result;
+    }
+    return list(v,token,{name:"Search apps",filters,read,item,empty:"No apps available here."});
+  }
+  function directory(v,token){
+    const nav=div("segments");
+    const pages=[["directory","Browse"],["updates","Updates"]];
+    if(origin.destination)pages.splice(1,0,["shared","Shared"]);
+    for(const [key,title] of pages)nav.append(segment(title,key,v.kind,()=>{
+      if(v.kind===key)return;
+      const views=v.views||{};
+      views[v.kind]={query:v.query,filter:v.filter,pages:v.pages,scroll:body.scrollTop};
+      push({kind:key,title:"Apps",views,...views[key]},true);
+    }));
+    tabs.append(nav);
+    if(v.kind==="directory")return browse(v,token);
+    const updates=v.kind==="updates";
+    let readUpdates;
+    if(updates){
+      readUpdates=nativeUpdates(token);
+      main.append(div("between",hint("Shared changes from apps you follow."),button("Refresh",()=>paint(),"ap-link")));
+    }else main.append(hint(line("Shared in this chat",origin.label)));
+    return list(v,token,{name:updates?"Filter shared updates":"Search shared items",local:updates,
+      read:updates?readUpdates.read:cursor=>host.api({action:"shared",destination:origin.destination,query:v.query||"",cursor}),
+      item:c=>row(c.summary,line(c.name,c.mode==="live"?"Live":"Snapshot",c.author,c.audience),()=>openCard(c),c.name),
+      empty:updates?"No shared updates yet.":"No app results have been shared here."}).then(()=>readUpdates?.ready);
+  }
+
+  // Keep only typed identities on the stack. A search hit, a Back action
+  // or a newly visible tab must never reopen the old description on trust.
+  async function matchPage({ref},token){
+    const {kind,id}=ref,changed=()=>Object.assign(Error("This result changed or is no longer available."),{status:409});
+    async function exact(){
+      const page=await host.api({action:"discover",query:id,kinds:[kind],cursor:0});
+      const hit=page.items.find(h=>h.id===id&&h.kind===kind);
+      if(!hit||hit.app!==ref.app||hit.revision!==ref.revision||hit.operation!==ref.operation||
+        hit.version!==ref.version)throw changed();
+      return hit;
+    }
+    function action(title,go){
+      const info=status(),open=button(title,async()=>{
+        if(!live(token)||open.disabled)return;
+        const focused=document.activeElement===open;
+        open.disabled=true;
+        progressInStatus(info,"Opening…",kind==="operation"?"Still opening. No operation has run.":"Still opening…");
+        if(focused){info.tabIndex=-1;info.focus({preventScroll:true});}
+        try{
+          const warning=await go();
+          if(live(token))info.textContent=warning||"";
+        }catch(e){
+          if(!live(token))return;
+          if(definite(e)){main.replaceChildren(hint(message(e)));bar.replaceChildren();recoverFocus(top.firstChild);return;}
+          info.textContent=message(e);
+        }finally{
+          open.disabled=false;
+          if(live(token)&&document.activeElement===info)open.focus({preventScroll:true});
+          else if(live(token))recoverFocus(open);
+        }
+      },"ap-primary");
+      bar.append(open,info);
+    }
+    if(host.owner&&host.knowledge&&["method","solution","note","guide","tool"].includes(kind)){
+      const {item}=await host.knowledge(id);
+      if(!live(token))return;
+      if(item?.key!==id||(id.startsWith("report:")?"solution":item.kind)!==kind)throw changed();
+      main.append(node("span","ap-kind",sourceLabel({...item,kind})),heading(item.title),
+        node("p","ap-reading",item.body));
+      if(item.example)main.append(node("p","ap-reading",item.example));
+      if(item.source)main.append(hint(item.source));
+      if(host.openReference)action("Open in Knowledge",()=>host.openReference(id));
+      return;
+    }
+    const hit=await exact();
+    if(!live(token))return;
+    main.append(node("span","ap-kind",sourceLabel(hit)),heading(hit.title));
+    if(hit.description&&(kind!=="operation"||hit.description!==hit.name))
+      main.append(node("p","ap-reading",hit.description));
+    if(kind==="person"&&host.owner&&host.openPerson){
+      action("Open profile",async()=>{
+        await exact();
+        if(live(token)&&(host.root.contains(document.activeElement)||document.activeElement===document.body))
+          return host.openPerson(id);
+      });
+    }
+    if(kind!=="app"&&kind!=="operation")return;
+    const operation=kind==="operation";
+    if(operation&&hit.operation!==hit.title)main.append(hint(hit.operation));
+    const title=operation?"Open operation":"Open app";
+    if(!hit.native&&hit.enabled)main.append(hint("To open, Studio requests details from "+hit.provider+". Your chat stays here."));
+    action(title,async()=>{
+      if(!operation){
+        const app=await lookup(hit.app);
+        if(!live(token))return;
+        if(app.revision!==hit.revision||app.enabled!==hit.enabled)throw changed();
+        return openApp(app,true);
+      }
+      // One current grant and schema check. Don't ask a remote app for
+      // metadata until the user explicitly opens the operation.
+      const {app,item}=await host.api({action:"resolve",app:hit.app,revision:hit.revision,
+        tool:hit.operation,reference:id,...(hit.version?{version:hit.version}:{})});
+      if(!live(token))return;
+      if(app?.id!==hit.app||app.revision!==hit.revision||!!app.native!==!!hit.native||
+        !app.enabled||!app.permissions?.invoke||item?.name!==hit.operation||!item.version||
+        (hit.version!=null&&hit.version!==item.version))throw changed();
+      const {name,version,title:toolTitle,effect,fresh}=item;
+      const tool={name,version,title:toolTitle,effect,fresh};
+      host.rememberApp?.(app);
+      push({kind:"tool",title:app.name,app,tool,prepared:item},true);
+    });
+  }
+  async function lookup(id){
+    const data=await catalog({query:id});
+    const found=data.items.find(item=>item.id===id);
+    if(!found)throw Object.assign(Error("This app is no longer available."),{status:403});
+    return found;
+  }
+
+  // Pull private change notices only in Updates, once per visit and only
+  // for a subscriber. Browsing the list does not acknowledge anything.
+  function nativeUpdates(token){
+    const feed=div("notices");
+    feed.hidden=true;main.append(feed);
+    // Show shared cards as soon as they arrive. Back restores the focused
+    // notice only once the fresh, separately authorized list has settled.
+    let generation=0;
+    const notices={read:async cursor=>{
+      const seq=cursor?generation:++generation;
+      if(!cursor){feed.hidden=true;feed.replaceChildren();delete notices.ready;}
+      const page=await host.api({action:"updates",after:cursor});
+      if(!cursor&&live(token)&&seq===generation&&page.following)notices.ready=loadPrivate(seq);
+      return page;
+    }};
+    return notices;
+    async function loadPrivate(seq){
+      const notice=showProgress(hint(""),"Checking for changes…","Still checking for private updates…");
+      feed.hidden=false;
+      feed.replaceChildren(div("private",icon("lock"),"Private updates"),notice);
+      try{
+        const {items}=await host.api({action:"changes"});
+        if(!live(token)||seq!==generation)return;
+        notice.textContent=items.length?"Open an app to mark its update as seen.":"You’re up to date.";
+        for(const {app,name,revision,stamp} of items){
+          const entry=row(name,"Open app",()=>push({kind:"app",title:name,app,update:{revision,stamp}}));
+          entry.dataset.returnKey="update:"+app;feed.append(entry);
+        }
+      }catch(e){if(live(token)&&seq===generation)notice.textContent=message(e);}
+    }
+  }
+
+  function forget(app){
+    for(const [key,value] of drafts)if(value.app===app.id)drafts.delete(key);
+    for(const job of calls.values())if(job.again?.body.app===app.id)delete job.again;
+    // A selection and its confirmation belong to the grant that supplied
+    // them. Back may reopen a receipt, never either form under a new grant.
+    for(const view of stack){
+      if(view.app?.id!==app.id)continue;
+      if(view.kind==="result"){
+        delete view.result;delete view.checked;delete view.viewStamp;delete view.applied;
+      }
+      if(view.choice||view.review){
+        delete view.choice;delete view.review;delete view.retry;
+        view.expired=true;
+      }
+    }
+  }
+  async function preference(app,values,control){
+    const token=serial,entry=session;
+    if(!live(token)||control.disabled)return;
+    const observed=current().observed;
+    const matches=()=>Object.keys(values).every(key=>app[key]===values[key]);
+    control.disabled=true;
+    const info=progressInStatus(status(),"Saving…","Still saving. Please wait…");
+    if(control.nextElementSibling?.getAttribute("role")==="status")control.nextElementSibling.remove();
+    control.after(info);
+    function reveal(){
+      // Only follow a control the user is still interacting with.
+      if(main.contains(control)&&[control,document.body].includes(document.activeElement)){
+        const area=body.getBoundingClientRect(),pos=control.getBoundingClientRect();
+        if(pos.top<area.bottom&&pos.bottom>area.top)info.scrollIntoView({block:"nearest"});
+      }
+    }
+    reveal();
+    try{
+      const {item}=await host.api({action:"preferences",...identity(app),...values});
+      if(entry!==session)return;
+      settingsChange++;
+      if("enabled" in values)host.changed?.(null);
+      const reconcile=!live(token)||observed!==current().observed;
+      if(reconcile&&current()?.app?.id===app.id)await currentAccess(token,true);
+      else{
+        if(!item.enabled)forget(app);
+        catalog().catch(()=>{});
+      }
+      if(!live(token))return;
+      if(reconcile&&!matches()){
+        info.textContent="This setting changed again. The current setting is shown.";
+        reveal();return;
+      }
+      if("pinned" in values){
+        app.pinned=item.pinned;
+        syncPreferences(app);
+        info.remove();
+      }else if("subscribed" in values){
+        app.subscribed=item.subscribed;
+        syncPreferences(app);
+        info.textContent=!item.subscribed?"No longer following.":app.native?
+          "Following new changes privately.":"Following shared updates.";
+      }else{
+        if(!reconcile)Object.assign(app,item);
+        paint(true);
+      }
+    }catch(e){
+      if(entry!==session)return;
+      // A missing response can mean the preference is already saved. Read
+      // the current state, including disabled apps, without a second write.
+      if(!definite(e)){
+        if(live(token)){info.textContent="Checking the current setting…";reveal();}
+        if(current()?.app?.id===app.id)await currentAccess(token,true);
+        else catalog().catch(()=>{});
+        if("enabled" in values)host.changed?.(null);
+        if(live(token)&&matches()){
+          info.remove();return;
+        }
+      }
+      if(!live(token))return;
+      info.textContent=message(e);
+      reveal();
+    }finally{
+      control.disabled=false;
+      if(live(token)&&document.activeElement===document.body)control.focus({preventScroll:true});
+    }
+  }
+  function settings(app){
+    const box=node("details","ap-settings"),access=app.permissions;
+    box.append(node("summary","","Access & updates"),hint(app.native?
+      access.invoke?"Private views are for you. Review each change before confirming.":"You can’t use this app right now.":line(
+        access.invoke?"Run privately":"No run permission",
+        access.present?"Share permitted results":"No sharing permission"
+      )));
+    if(access.subscribe){
+      box.append(hint(app.native?"See new changes privately in Apps → Updates. Following starts now and sends no alerts.":
+        "Follow changes to shared items you can see. Find them under Apps → Updates."));
+      const follow=button(app.subscribed?"Unfollow updates":"Follow updates",
+        ()=>preference(app,{subscribed:!app.subscribed},follow),"ap-follow");
+      box.append(follow);
+    }else if(!app.native)box.append(hint("Following shared updates isn’t available for this app."));
+    const wider=app.native&&app.off_label&&app.off_notice;
+    box.append(hint(wider?"Turning this off also removes your pin and stops your updates.":
+      "Disabling turns this app off for you, removes your pin and stops updates."));
+    if(app.native)box.append(hint(app.off_notice||"Existing permissions and work continue. Use their original controls to revoke access or stop work."));
+    const disable=button(wider?app.off_label:app.native?"Turn off for me":"Disable app",()=>{
+      if(!wider)return preference(app,{enabled:false},disable);
+      const cancel=button("Keep on",()=>{
+        if(!confirm.disabled){review.replaceWith(disable);disable.focus();}
+      });
+      const confirm=button("Confirm turn off",async()=>{
+        cancel.disabled=true;
+        try{await preference(app,{enabled:false},confirm);}
+        finally{cancel.disabled=false;}
+      },"ap-link");
+      // Keep the original tap area harmless, including a wrapped label.
+      // Confirm always starts below it, even on a narrow phone.
+      cancel.style.minHeight=disable.getBoundingClientRect().height+"px";
+      const review=div("actions",cancel,confirm);
+      review.classList.add("ap-turnoff");
+      disable.replaceWith(review);
+      cancel.focus({preventScroll:true});
+    },"ap-link");
+    box.append(disable);
+    return box;
+  }
+  async function appPage(v,token){
+    if(typeof v.app==="string"){
+      const app=await lookup(v.app);
+      if(live(token)){v.app=app;v.title=app.name;paint();}
+      return;
+    }
+    const a=v.app;
+    if(v.update){
+      const {revision,stamp}=v.update;
+      delete v.update;
+      if(!a.native||a.revision!==revision||!a.enabled||!a.subscribed||!a.permissions.subscribe||!a.permissions.invoke){
+        main.append(hint("This update is no longer available. Return to Updates to check again."));
+        return;
+      }
+      host.api({action:"acknowledge",...identity(a),stamp}).catch(()=>{
+        if(live(token))main.prepend(status("This update may still be listed. Check Updates again for newer changes."));
+      });
+    }
+    main.append(div("identity",logo(a.name),div("copy",node("strong","",a.provider),
+      hint(line(a.native?"Built-in app":a.builtin?"Built into Studio":a.id,a.enabled?"Enabled for you":"Off for you")))));
+    if(a.description)main.append(hint(a.description));
+    if(!a.enabled){
+      const enable=button("Enable app",()=>preference(a,{enabled:true},enable),"ap-primary");
+      const native=a.off_label?"Enabling this app won’t restore expired approvals. Request fresh approval before using it again.":
+        a.off_notice||"Your existing permissions still apply. Review changes before confirming.";
+      const allowed=a.native?native:a.permissions.invoke?(a.permissions.present?
+        "You choose when to run privately and share permitted results.":"You can run privately. Sharing is unavailable."):
+        "You don’t have permission to run operations.";
+      main.append(div("box",heading("Enable for yourself"),hint(allowed+" Enabling won’t send anything from your chat or follow updates."),enable));
+      return;
+    }
+    const historyTitle=a.native?"My receipts":"My results";
+    const historyButton=button(historyTitle,()=>push({kind:"results",title:historyTitle,app:a}),"ap-link");
+    historyButton.dataset.returnKey="results";
+    main.append(div("between",a.permissions.invoke?historyButton:hint("Personal settings"),settings(a)));
+    if(!a.permissions.invoke){
+      main.append(hint("You can’t run operations on this installation."));
+      return;
+    }
+    let first=await host.api({action:"tools",...identity(a)});
+    if(!live(token))return;
+    if(first.items.length===1&&first.next==null){
+      return toolPage({app:a,tool:first.items[0]},token);
+    }
+    return list(v,token,{name:"Find an operation",empty:"No available operations.",
+      read:cursor=>{
+        if(first&&!cursor&&!v.query){const result=first;first=null;return result;}
+        first=null;
+        return host.api({action:"tools",...identity(a),query:v.query||"",cursor});
+      },
+      item:tool=>{
+        const entry=row(tool.title||label(tool.name),tool.description,()=>push({kind:"tool",title:a.name,app:a,tool}));
+        if(a.native)entry.querySelector(".ap-copy").prepend(node("span","ap-effect",line(
+          tool.effect==="change"?"Change":tool.effect==="read"?"Private view":"Check access",
+          tool.fresh?"Recent sign-in":"")));
+        return entry;
+      }});
+  }
+  function history(v,token){
+    const a=v.app;
+    main.append(hint(a.native?"These receipts show request status. Open the app for current details.":line(a.name,appSource(a),"Only you in Studio")));
+    return list(v,token,{name:a.native?"Search my receipts":"Search my results",empty:a.native?"No receipts yet.":"No private results yet.",
+      read:cursor=>host.api({action:"results",...identity(a),cursor,query:v.query||""}),
+      item:r=>row(a.native&&r.state==="cancelled"?"Cancelled before processing":
+        r.state==="succeeded"?r.summary:stateName[r.state]||"Unavailable",
+        line(r.tool&&label(r.tool),when(r.updated),a.native&&receiptRef(r)),()=>showReceipt(a,r.request_id))});
+  }
+  // A request can outlive its original form. Only the latest matching
+  // view may observe settlement, without replaying the action.
+  function settle(record,error){
+    record.pending=false;
+    if(error){
+      // Keep only Studio's public refusal text, never the response body.
+      record.refusal=message(error)||declined;
+      delete record.again;
+    }
+    const resume=record.resume;
+    delete record.resume;
+    resume?.(error);
+  }
+  const callKey=(app,tool)=>JSON.stringify([...scoped(app,tool),origin.destination?.thread,origin.destination?.root]);
+  const sameReceipt=(r,app,source)=>r.native===true&&r.present===false&&
+    r.app===app.id&&r.revision===app.revision&&r.request_id===source;
+  async function toolPage(view,token){
+    const {app,tool,retry}=view,choice=retry?.again?.choice||view.choice;
+    // Consume a single explicit navigation click. Repainting or going Back
+    // must never start even a read again.
+    const picked=view.picked;
+    delete view.picked;
+    let review=view.review;
+    if(app.native&&(!app.enabled||!app.permissions.invoke)){
+      main.append(hint(unavailable));return;
+    }
+    const prepared=view.prepared;
+    delete view.prepared;
+    const item=prepared??(await host.api({action:"describe",...identity(app),tool:tool.name,version:tool.version})).item;
+    // A settings update can arrive during describe. Wait before restoring
+    // the selection or acting on a read shortcut, just as for a private result.
+    if(checking)await currentAccess(token);
+    if(!live(token))return;
+    if(tool.name!==item.name||tool.version!==item.version)throw Error();
+    const change=app.native&&item.effect==="change";
+    if((review&&!change&&!retry)||(app.native&&(!["read","change"].includes(item.effect)||
+       tool.effect!==item.effect||!!tool.fresh!==!!item.fresh))){
+      main.append(hint("This operation changed. Open it again to check its current details."));return;
+    }
+    const key=callKey(app,tool);
+    if(retry&&(calls.get(key)!==retry||retry.pending||!retry.again||retry.again.body.arguments!==review)){
+      main.append(hint("Open the original operation to check its receipt."));return;
+    }
+    const fields=item.inputSchema?.properties||{};
+    if(choice){
+      const args=choice.arguments;
+      if(!app.native||!args||Object.hasOwn(args,"confirm")||Object.keys(args).some(k=>!Object.hasOwn(fields,k)))
+        throw Error("Check this selection again.");
+      if(change&&!review&&Object.keys(fields).every(k=>Object.hasOwn(args,k)))review=args;
+    }
+    // A draft belongs to the particular target. Outstanding requests stay
+    // visible even if the original form was reached by a different route.
+    const draftKey=choice?JSON.stringify([key,choice.target,choice.arguments]):key;
+    if(!drafts.has(draftKey))drafts.set(draftKey,{app:app.id,fields:new Map(),id:Symbol()});
+    const {fields:draft,id:formId}=drafts.get(draftKey);
+    const note=status(),{form,run,actions}=review?changeReview(app,item,review,submit,back,retry,choice):
+      operationForm(app,item,draft,submit,choice);
+    const action=run?.textContent;
+    if(!review)current().hasInputs=!!form.querySelector("input,select,textarea");
+    async function submit(args,run){
+      // A fresh operation requires an empty slot. A retry must still own it.
+      if(!live(token)||calls.get(key)!==retry||retry&&(!retry.again||retry.pending))return;
+      if(change&&!review){
+        push({kind:"tool",title:"Review change",app,tool,review:args,choice});return;
+      }
+      const body=retry?.again.body||{action:"call",...identity(app),tool:item.name,version:item.version,arguments:args,request_id:id()};
+      const {request_id}=body,record={request_id,pending:true,formId},check=accessRead;
+      if(change)view.submission=record;
+      if(app.native)record.again={body,tool,choice};
+      calls.set(key,record);
+      for(const entry of form.elements)entry.disabled=true;
+      run.textContent=change?"Submitting…":app.native?"Loading…":"Running privately…";
+      progressInStatus(note,app.native?"You can check My receipts for status.":"You can come back to My results.",
+        app.native?"Still waiting. You can check My receipts.":"Still waiting. You can check My results.");
+      try{
+        if(retry){
+          // A delayed original may have committed while the user reviewed it.
+          const {item:r}=await host.api({action:"receipt",...identity(app),request_id});
+          if(calls.get(key)!==record)return;
+          if(!live(token)||check!==accessRead||!record.again||r.state!=="not_recorded"||!sameReceipt(r,app,request_id)){
+            settle(record);
+            if(live(token))push({kind:"result",title:app.name,app,source:request_id,checked:check===accessRead?r:null},true);
+            return;
+          }
+        }
+        const data=await host.api(body);
+        if(calls.get(key)!==record)return;
+        if(app.native?data.item.state==="succeeded":data.item.state!=="unconfirmed"){
+          calls.delete(key);delete record.again;
+        }
+        settle(record);
+        const applied=app.native&&host.owner&&data.app_revision;
+        const stamp=app.native&&host.owner&&data.view_stamp;
+        // If a setting changed in flight, finish the existing access check
+        // before exposing the one-time answer. Never run the operation twice.
+        if(stamp&&check!==accessRead)await currentAccess(token);
+        if(!live(token))return;
+        const currentRead=check===accessRead||(stamp?current().observed===accessRead&&app.view_stamp===stamp:
+          applied&&host.revision?.()===applied);
+        showReceipt(app,request_id,currentRead?data.item:null,!!review,currentRead&&applied,currentRead&&stamp);
+      }catch(e){
+        if(calls.get(key)!==record)return;
+        const denied=!retry&&definite(e)&&(app.native||e.status!==409);
+        if(denied)calls.delete(key);
+        settle(record,denied?e:null);
+        if(!live(token))return;
+        if(denied)rejected(e);
+        else showReceipt(app,request_id,!retry&&e?.status===409?null:{state:"unconfirmed",fresh:e?.status===428},!!review);
+      }
+    }
+    function rejected(e){
+      for(const entry of form.elements)entry.disabled=false;
+      run.textContent=action;
+      note.textContent=app.native&&e.status===428?"Confirm your sign-in in Settings. Your inputs are still here.":message(e);
+      if(review&&[403,409,428].includes(e.status))run.disabled=true;
+      recoverFocus(run.disabled?actions.firstElementChild:run);
+    }
+    main.append(form);
+    if(!run)return;
+    bar.append(actions,note);
+    const previous=calls.get(key);
+    if(previous&&!retry){
+      update();
+      if(previous.pending)previous.resume=update;
+    }else if(picked&&choice&&!change&&!review&&!item.fresh&&
+             (item.inputSchema.required||[]).every(k=>Object.hasOwn(choice.arguments,k))){
+      await submit(choice.arguments,run);
+    }
+    function update(error){
+      if(!live(token))return;
+      // The lock covers this operation. An error belongs only to the
+      // selection that was submitted, even if another form is open now.
+      const earlier=previous.formId!==formId;
+      if(error&&!earlier)return rejected(error);
+      const held=calls.get(key)===previous;
+      for(const entry of form.elements)entry.disabled=held;
+      if(error){note.textContent="An earlier request was declined. This selection hasn’t been submitted.";return;}
+      if(earlier)note.textContent=!held?"Request finished for the earlier form. ":previous.pending?
+        "An earlier request is in progress. ":"An earlier request is unconfirmed. ";
+      else note.textContent=!held?"Request finished. ":previous.pending?"A request is in progress. ":"Your last request is unconfirmed. ";
+      note.append(button("Check receipt",()=>showReceipt(app,previous.request_id,null,!!review),"ap-link"));
+      if(held&&!previous.pending&&!app.native)note.append(button("Start a new request",()=>{
+        if(!live(token)||calls.get(key)!==previous)return;
+        calls.delete(key);draft.clear();paint();
+      },"ap-link"));
+      if(!previous.pending)recoverFocus(note.querySelector("button"));
+    }
+  }
+  function showReceipt(app,source,result,replace=false,applied,viewStamp){
+    push({kind:"result",title:app.name,app,source,result,applied,viewStamp},replace);
+  }
+  async function receipt(v,token){
+    const {app,source,submission}=v;
+    if(submission&&(!app.enabled||!app.permissions.invoke)){
+      main.append(status(unavailable));return;
+    }
+    if(submission?.refusal){
+      main.append(status(submission.refusal));return;
+    }
+    if(submission?.pending){
+      main.append(progressInStatus(status(),"Submitting…","Still waiting. You can check My receipts."));
+      submission.resume=error=>{
+        if(!live(token))return;
+        if(error)main.replaceChildren(status(app.enabled&&app.permissions.invoke?message(error):declined));
+        else paint(true);
+      };
+      return;
+    }
+    delete v.submission;
+    const direct=!!v.result;
+    const r=v.result||v.checked||(await host.api({action:"receipt",...identity(app),request_id:source})).item;
+    delete v.result;delete v.checked;
+    if(!live(token))return;
+    if(app.native&&!direct&&!sameReceipt(r,app,source)){
+      main.append(hint("Couldn’t verify this receipt."),button("Check receipt",()=>paint(),"ap-retry"));return;
+    }
+    if(app.native&&r.state==="not_recorded"){
+      main.append(heading("No receipt yet"),hint("The original request may still arrive."));
+      const check=button("Check receipt",()=>paint(),"ap-retry");
+      bar.append(check);
+      const [key,job]=Array.from(calls).find(([,record])=>record.request_id===source)||[];
+      if(direct||!app.enabled||!app.permissions.invoke||!job||job.pending)return;
+      // Turning the app off erases the inputs, but leaves this request's identity.
+      const [,,name,version]=JSON.parse(key);
+      if(key!==callKey(app,{name,version}))return;
+      const ready=()=>live(token)&&calls.get(key)===job&&!job.pending&&app.enabled&&app.permissions.invoke;
+      if(job.again){
+        const {body,tool}=job.again;
+        bar.append(div("actions",button("Review again",()=>{
+          if(ready()&&job.again)push({kind:"tool",title:"Review request",app,tool,review:body.arguments,retry:job},true);
+        },"ap-primary"),check));
+      }else main.append(hint("Your inputs were cleared. Cancel this request to use the form again."));
+      main.append(hint("Cancelling won’t undo a request Studio already received."),button("Cancel pending request",cancel));
+      async function cancel(){
+        if(!ready())return;
+        job.pending=true;
+        main.replaceChildren(status("Cancelling…"));bar.replaceChildren();
+        try{
+          const {item}=await host.api({action:"cancel_pending",...identity(app),request_id:source});
+          if(calls.get(key)!==job)return;
+          if(sameReceipt(item,app,source)&&["cancelled","succeeded"].includes(item.state))calls.delete(key);
+          if(live(token))push({kind:"result",title:app.name,app,source,checked:item},true);
+        }catch(e){
+          if(!live(token))return;
+          main.replaceChildren(status(definite(e)?message(e):"Cancellation is unconfirmed. The original request may still arrive."));
+          bar.append(check);recoverFocus(check);
+        }finally{
+          settle(job);
+        }
+      }
+      return;
+    }
+    if(app.native&&r.state==="cancelled"&&sameReceipt(r,app,source)){
+      for(const [key,value] of calls)if(value.request_id===source)calls.delete(key);
+      main.append(heading("Cancelled before processing"),hint("Studio won’t process this request if it arrives later."));
+      const form=["app","tool"].includes(stack.at(-2)?.kind);
+      bar.append(button(form?"Return to form":"Back to receipts",back));
+      return;
+    }
+    if(r.state!=="unconfirmed"&&(!app.native||r.state==="succeeded")){
+      for(const [key,value] of calls)if(value.request_id===source)calls.delete(key);
+    }
+    if(app.native&&r.state==="succeeded"){
+      const change=r.effect==="change";
+      main.append(div("private",icon(change?"ok":"lock"),change?"Request received":direct?"Private response":"Private receipt"),
+        hint(line(appSource(app),label(r.tool),when(r.updated),receiptRef(r))));
+      if(direct)main.append(resultBody(r,sameReceipt(r,app,source)?choice=>{
+        if(!live(token)||!app.enabled||!app.permissions.invoke)return;
+        const tool=choice.tool;
+        push({kind:"tool",title:tool.effect==="change"?"Review change":app.name,app,tool,choice,picked:true});
+      }:null));
+      else if(change)main.append(heading(r.summary?"Submitted “"+r.summary+"”":"Request received"));
+      else main.append(heading(r.summary||"Request processed"));
+      main.append(hint(change?"This confirms the request. Check the app for current progress.":
+        direct?"Studio saves the receipt only. Open a fresh view for current details.":
+        "This receipt contains status only. Open a fresh view for current details."));
+      const open=()=>push({kind:"app",title:app.name,app:app.id});
+      const previous=stack.at(-2);
+      bar.append(!change&&["app","tool"].includes(previous?.kind)?
+        button("Open fresh view",back):button("Open app",open));
+      return;
+    }
+    main.append(div("private",icon("lock"),"Only you in Studio"),
+      hint(line(appSource(app),when(r.updated),app.native&&receiptRef({request_id:source}))));
+    if(r.state!=="succeeded"){
+      const copy={
+        unconfirmed:r.fresh?"Confirm your sign-in in Settings, then check this receipt again.":
+          app.native?"Studio may have received your request. Check its receipt before taking further action.":
+          "The app may have received this request. Check the original receipt without sending it again.",
+        failed:"The app couldn’t finish this request. Go back to check your inputs.",
+        withheld:"This result isn’t available with your current access."
+      };
+      main.append(heading(stateName[r.state]||"Unavailable"),hint(copy[r.state]||copy.withheld));
+      if(r.state!=="failed")main.append(button("Check receipt",()=>paint(),"ap-retry"));
+      else recoverFocus(top.firstElementChild);
+      return;
+    }
+    main.append(resultBody(r));
+    const actions=div("actions");
+    if(r.present&&app.permissions.present&&origin.destination&&!origin.readOnly){
+      const share=button("Share…",()=>push({kind:"preview",title:"Review sharing",app,source}),"ap-primary");
+      share.dataset.returnKey="share";actions.append(share);
+    }
+    const previous=stack.at(-2);
+    if(["app","tool"].includes(previous?.kind))
+      actions.append(button(previous.hasInputs?"Change inputs":"Back to operation",back));
+    if(actions.childElementCount)bar.append(actions);
+    if(!r.present||!app.permissions.present)main.append(hint("This result is private. Sharing isn’t available."));
+    else if(!origin.destination||origin.readOnly)main.append(hint("To share, open My results from a conversation you can post in."));
+  }
+
+  async function preview(v,token){
+    const {app,source}=v,{destination}=origin;
+    if(!destination||origin.readOnly)return;
+    const base={...identity(app),source,destination};
+    const [view,{item}]=await Promise.all([
+      host.api({action:"preview",...base}),
+      host.api({action:"receipt",...identity(app),request_id:source})
+    ]);
+    if(!live(token))return;
+    if(item.state!=="succeeded"||!item.present||item.summary!==view.title){
+      main.append(hint("This result is no longer available to share."));return;
+    }
+    main.append(div("audience",hint("Share as yourself with"),heading(view.audience)),hint(line(app.name,appSource(app))));
+    const key=JSON.stringify([app.id,app.revision,source,destination.thread,destination.root]);
+    const saved=sends.get(key);
+    const controls=div("segments"),help=hint(),notice=status(),send=button("",publish,"ap-primary");
+    let mode=saved?.body.mode||(v.stamp===view.stamp&&v.mode)||"snapshot";
+    v.stamp=view.stamp;
+    function select(value){
+      v.mode=mode=value;
+      for(const [i,b] of Array.from(controls.children).entries())b.ariaPressed=String(i===(value==="live"?1:0));
+      send.textContent=value==="live"?"Share live poll":"Share snapshot";
+      help.textContent=value==="live"?"Share this result and let people vote on its options in Studio. Votes update this message.":
+        "Share a fixed copy of this result. Later private runs won’t change it.";
+    }
+    if(view.choices?.length){
+      controls.append(segment("Snapshot","snapshot",mode,()=>select("snapshot")),
+        segment("Live poll","live",mode,()=>select("live")));
+      main.append(controls);
+    }
+    select(mode);
+    // A second tap where "Share…" opened this view must not publish. Keep
+    // the reviewed destination visible even below a long structured result.
+    const recipient=node("span","ap-destination","To "+view.audience);
+    recipient.title=view.audience;
+    const confirmation=div("confirmation",recipient,send);
+    main.append(help,resultBody(item));bar.append(confirmation,notice);
+    function locked(record){
+      for(const el of controls.children)el.disabled=true;
+      const changed=record.body.stamp!==view.stamp;
+      send.disabled=record.pending||changed;
+      send.textContent=record.pending?"Sharing…":"Retry same share";
+      if(!send.disabled)send.dataset.returnKey="retry-share";
+      notice.textContent=record.pending?"Waiting for confirmation.":changed?
+        "Delivery is unconfirmed and the audience changed. Check Shared before starting over. ":
+        "Delivery is unconfirmed. Retry the same share to check or finish it without a duplicate.";
+      if(changed&&!record.pending)notice.append(button("Review a separate post",()=>{
+        if(!live(token))return;
+        sends.delete(key);paint();
+      },"ap-link"));
+      if(!record.pending)recoverFocus(changed?notice.querySelector("button"):send);
+    }
+    function rejected(error){
+      confirmation.remove();
+      notice.replaceChildren(message(error)+" ",button("Check audience again",()=>paint(),"ap-link"));
+      recoverFocus(notice.querySelector("button"));
+    }
+    if(saved){
+      locked(saved);
+      if(saved.pending)saved.resume=error=>{
+        if(!live(token))return;
+        if(error)return rejected(error);
+        if(sends.get(key)===saved)return locked(saved);
+        confirmation.remove();notice.textContent="Shared with the original audience.";
+      };
+    }
+    async function publish(){
+      if(!live(token)||send.disabled)return;
+      const job=sends.get(key)||{body:{action:"share",...base,mode,stamp:view.stamp,request_id:id()}};
+      if(job.pending||job.body.stamp!==view.stamp)return;
+      job.pending=true;sends.set(key,job);locked(job);
+      try{
+        const {item:card}=await host.api(job.body);
+        if(sends.get(key)!==job)return;
+        sends.delete(key);
+        settle(job);
+        if(live(token))openCard(card,true);
+        host.changed?.(card);
+      }catch(e){
+        if(sends.get(key)!==job)return;
+        if(definite(e))sends.delete(key);
+        settle(job,definite(e)?e:null);
+        if(!live(token))return;
+        if(definite(e))rejected(e);
+        else locked(job);
+      }
+    }
+  }
+  function openCard(c,justShared=false,launcher){
+    const view={kind:"card",title:c.name,card:c,justShared};
+    if(launcher)launch(view,launcher);
+    else push(view,justShared);
+  }
+  async function detail(v,token){
+    const {event,destination}=v.card;
+    const {items}=await host.api({action:"shared",destination,events:[event]});
+    if(!live(token))return;
+    const c=items.find(row=>row.event===event);
+    if(!c){
+      main.append(hint("This shared item is no longer available."));return;
+    }
+    if(v.justShared)main.append(div("private",icon("ok"),"Shared in chat"));
+    main.append(hint(line("Shared by "+c.author,c.audience)));
+    const slot=div("slot");main.append(slot);
+    card(slot,c,true);
+    if(c.data==null&&!c.choices)return;
+    // A focused result can be pinned directly. Read permitted catalog
+    // metadata only here. Rendering the timeline never visits an app.
+    let app;
+    try{app=await lookup(c.app);}
+    catch(e){if(live(token))main.append(hint(message(e)));return;}
+    if(!live(token)||app.revision!==c.revision||!app.enabled||!app.permissions.invoke)return;
+    pinControl(app);
+    bar.append(button("Open app privately",()=>openApp(app)),hint("Your private runs won’t change this post."));
+  }
+
+  // An inline card receives only the current chat projection. Reading or
+  // voting on it never calls a provider. Reuse the same ID after a lost ACK.
+  function card(slot,c,full=false){
+    // A chat draw can register several slots in a detached fragment before
+    // inserting any of them. Prune once the current draw has finished.
+    if(!pruning){
+      pruning=true;
+      queueMicrotask(()=>{
+        for(const el of cards.keys())if(!el.isConnected)cards.delete(el);
+        pruning=false;
+      });
+    }
+    const entry=session,observed=votes.get(c.event);
+    slot.dataset.appEvent=String(c.event);
+    slot.dataset.appStamp=c.stamp;
+    slot.dataset.appFull=String(full);
+    const livePoll=c.mode==="live";
+    const header=div("card-head",logo(c.name),div("copy",node("strong","",c.name),node("small","",c.provider)),
+      node("span",livePoll?"ap-live":"ap-snapshot",livePoll?"Live poll":"Snapshot"));
+    const box=div("card",header,full?resultBody(c):node("p","ap-summary",c.summary));
+    if(!full){
+      box.ariaLabel=line("Shared by "+c.author,c.audience);
+      box.append(hint(c.destination?.thread.startsWith("owner:")?c.audience:line(c.author,c.audience)));
+    }
+    const notice=status(),options=[],time=node("small","",when(c.updated));
+    if(livePoll&&c.choices?.length){
+      const opts=div("choices");
+      c.choices.forEach((title,index)=>{
+        const b=button("",()=>vote(c.choice===index?null:index),"ap-choice");
+        b.append(node("span","",title),node("strong"));
+        b.dataset.returnKey="vote:"+c.event+":"+index;
+        options.push(b);opts.append(b);
+      });
+      box.append(opts);
+    }else if(livePoll)notice.textContent="Only the shared summary is available.";
+    if(!full)box.append(div("foot",time,button("Open",e=>{
+      if(session===entry)openCard(c,false,e.currentTarget);
+    },"ap-open")));
+    box.append(notice);slot.replaceChildren(box);
+    cards.set(slot,renderVote);
+    renderVote();
+    // Each mounted surface owns its latest authorized projection. Finishing
+    // an operation releases its controls even if that projection changed.
+    function renderVote(attempt,item,error){
+      if(!options.length)return;
+      const same=attempt?.body.stamp===c.stamp;
+      if(same&&item){
+        if(!item.choices?.length)return card(slot,item,full);
+        let counts=item.counts;
+        if(observed===attempt&&!(item.updated>c.updated)){
+          // A peer vote can change totals without changing our stamp.
+          // Preserve that read and apply just the confirmed personal delta.
+          counts=[...c.counts];
+          if(c.choice!=null)counts[c.choice]--;
+          if(item.choice!=null)counts[item.choice]++;
+        }
+        c={...c,counts,choice:item.choice,stamp:item.stamp,updated:Math.max(c.updated||0,item.updated||0)};
+        slot.dataset.appStamp=c.stamp;time.textContent=when(c.updated);
+      }
+      const job=votes.get(c.event),changed=job&&job.body.stamp!==c.stamp;
+      for(const [index,b] of options.entries()){
+        const selected=c.choice===index;
+        b.lastChild.textContent=c.counts[index];
+        b.ariaPressed=String(selected);
+        b.ariaLabel=line(c.choices[index],String(c.counts[index])+" votes",selected?"Withdraw vote":"Vote");
+        b.ariaDisabled=String(!!job&&(job.pending||!changed));
+      }
+      notice.textContent="";
+      if(job?.pending)notice.textContent="Saving vote…";
+      else if(changed)notice.textContent="Poll changed. "+(c.choice==null?"No vote is selected.":"Your current choice is "+c.choices[c.choice]+".");
+      else if(job){
+        const retry=button("Retry same vote",()=>vote(job.body.choice,job),"ap-link");
+        retry.dataset.returnKey="retry-vote:"+c.event;
+        notice.append("Vote unconfirmed. ",retry);
+      }else if(same&&error)notice.textContent=error;
+      else if(c.choice!=null)notice.textContent="Select your choice again to withdraw your vote.";
+    }
+    async function vote(choice,retry){
+      const context=host.origin(slot),stamp=c.stamp;
+      const prior=votes.get(c.event);
+      if(entry!==session||!slot.isConnected||cards.get(slot)!==renderVote||prior?.pending||!valid(context))return;
+      if(retry?retry!==prior||retry.body.stamp!==stamp:prior?.body.stamp===stamp)return;
+      if(context.readOnly){notice.textContent="This conversation is read-only.";return;}
+      const job={pending:true,body:retry?.body||{action:"vote",event:c.event,stamp,choice,request_id:id()}};
+      function mounted(){
+        if(valid(context))return true;
+        // A discussion changes the panel epoch but leaves the channel
+        // mounted. Recheck that exact source and audience before updating.
+        if(!context.destination)return false;
+        for(const inline of cards.keys()){
+          if(!inline.isConnected||inline.dataset.appFull==="true"||
+             inline.dataset.appEvent!==String(c.event)||inline.dataset.appStamp!==stamp)continue;
+          const now=host.origin(inline);
+          if(valid(now)&&now.source===context.source&&now.revision===context.revision&&
+             now.readOnly===context.readOnly&&now.destination?.thread===context.destination.thread&&
+             now.destination?.root===context.destination.root)return true;
+        }
+        return false;
+      }
+      votes.set(c.event,job);updateVotes(job);
+      try{
+        const {item}=await host.api(job.body);
+        if(votes.get(c.event)!==job)return;
+        votes.delete(c.event);
+        const authorized=mounted();
+        updateVotes(job,authorized?item:null);
+        if(authorized)host.changed?.(item);
+      }catch(e){
+        if(votes.get(c.event)!==job)return;
+        job.pending=false;
+        if(definite(e))votes.delete(c.event);
+        updateVotes(job,null,definite(e)&&mounted()?message(e):"");
+        if(slot.dataset.appEvent===String(c.event)&&slot.dataset.appStamp===stamp)
+          recoverFocus(slot.querySelector("[role=status] button")||slot.querySelector(".ap-choice"));
+      }
+    }
+  }
+  function updateVotes(job,item,error){
+    for(const [slot,render] of cards){
+      if(!slot.isConnected){cards.delete(slot);continue;}
+      if(slot.dataset.appEvent===String(job.body.event))render(job,item,error);
+    }
+  }
+  return {open,shared,catalog,card,refresh,active:()=>!!current(),escape,close,clear};
+}

@@ -84,7 +84,7 @@ cache_usage pending_sends route_uses primary_uses primary_attempts provider_rece
 cost_usage cost_receipts session_policy voice_usage grants grant_members grant_claims
 managed_grants grant_pauses compute_policy rentals server_observations
 public_accounts channels portable_space
-private_records private_index personal_accounts
+private_records private_index personal_accounts app_preferences app_installations
 """.split()
 
 # Recreate the empty companions of lazily installed features as well. Their
@@ -100,6 +100,9 @@ studies study_samples study_costs study_history study_expenses
 # SQL expressions, not old row images. In particular, a removed note is an
 # invisible source, whereas NULL would expose a previous task as a fresh result.
 _PROJECT = {
+    # Keep idempotency across a clean start, without old result bodies or
+    # a change of actor. A past success remains a success with no answer.
+    "app_results": dict(summary="''", data="'null'", state="CASE state WHEN 'succeeded' THEN 'withheld' ELSE state END"),
     "turns": dict(result="''"),
     "receipts": dict(digest="''", response="'{}'"),
     "cost_outcomes": dict(withdrawn="coalesce(withdrawn,:now)"),
@@ -154,6 +157,16 @@ def _copy(old, db, table, now):
     if table == "org_reserved_names" and "org_people" in _tables(old):
         # No human room grants or their display-name reservations migrate.
         condition = " WHERE name_key NOT IN (SELECT name_key FROM org_people)"
+    if table == "org_app_preferences":
+        # Only the owner's account persists. Event numbers restart from an empty feed.
+        condition = " WHERE actor='owner'"
+        settings = {"floor": "0"}
+        if "org_app_follows" in _tables(old):
+            # The new workspace has none of the former private feed. Keep
+            # pins and opt-outs, but require a fresh choice of baseline.
+            settings["subscribed"] = """CASE WHEN app IN (
+                SELECT app FROM org_app_follows WHERE actor='owner') THEN 0 ELSE subscribed END"""
+        projection = ",".join(settings.get(c, name) for c, name in zip(columns, names))
     if table in ("org_accounts","org_pod_settings"):
         actor = "member_id" if table == "org_accounts" else "actor"
         condition = f""" WHERE {actor} IN (SELECT id FROM org_members WHERE active
@@ -214,6 +227,11 @@ def activity(db):
         latest.append([tuple(r) for r in db.execute("""SELECT c.group_id,c.person,g.revision
             FROM org_people_channels c JOIN org_chat_groups g ON g.id=c.group_id
             ORDER BY c.group_id,c.person""")])
+    if "org_app_cards" in tables:
+        latest.append(["card", db.execute("SELECT max(seq) FROM org_app_cards").fetchone()[0]])
+    if "org_app_results" in tables:
+        latest.append(["apps", *db.execute("""SELECT max(id),sum(state='unconfirmed')
+            FROM org_app_results""").fetchone()])
     return sha256(store.compact(latest).encode()).hexdigest()
 
 

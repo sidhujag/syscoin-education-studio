@@ -17,6 +17,7 @@ _NOTE = ("id", "kind", "title", "body", "source", "created_at")
 _CONTRIBUTION = ("id", "actor", "name", "target", "format", "title", "body", "source", "created",
                  "version", "checks", "uses", "local_checks", "local_uses", "recommended", "contested")
 _QUOTES = {'"': '"', "'": "'", "“": "”", "‘": "’", "«": "»"}
+BOARD_KINDS = {"recipe": "method", "tool": "tool", "note": "note"}
 KEY = re.compile(r"(?:method|tool|note|report|knowledge):[1-9][0-9]{0,18}|"
                  r"guide:[1-9][0-9]{0,18}:[1-9][0-9]{0,9}|starter:[a-f0-9]{24}")
 
@@ -33,6 +34,20 @@ def citation(query):
     """A key can select a public record. The copied label does not authorize it."""
     key = title_key(query).partition(" · ")[0]
     return key if KEY.fullmatch(key) else ""
+
+
+def reference_key(group, row):
+    """Format an eligible source row before adding any display fields to it."""
+    if group == "guides":
+        if row["kind"] == "official link":
+            return "starter:" + org_guides._pin(row)[:24]
+        return f"guide:{row['id']}:{row['revision']}"
+    if group in ("contributions", "tools"):
+        family = BOARD_KINDS[row["format"]]
+    else:
+        # A published note and a board note can have the same numeric ID.
+        family = {"notes": "knowledge", "lessons": "report"}[group]
+    return f"{family}:{row['id']}"
 
 
 def public_notes(db, *, actor=None):

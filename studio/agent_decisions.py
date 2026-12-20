@@ -134,10 +134,14 @@ def _prompt(row, choices):
         body["local_examples"] = choices.practice
     if choices.methods:
         body["methods"] = {}
+        shared = [c["name"] for c in choices.methods.values() if "operation" in c]
         for name, card in choices.methods.items():
             method = {k: card[k] for k in ("name", "purpose", "contract", "version")}
             if "operation" in card:
                 method["shared"] = True
+                if shared.count(card["name"]) > 1:
+                    # Studio's permitted catalogue keys each title by its author.
+                    method["provider"] = card["actor"]
             body["methods"][name] = method
     if choices.peers:
         body["contacts"] = {peer: role for peer, _, role in choices.peers.values()}
@@ -208,8 +212,17 @@ def _save(db, agent, row, choices, receipt, key, objective):
                 outcome.update(text="No method passed. Supply more distinctive examples or replan.")
         else:
             card = choices.methods[selected]
-            agent_wasm.encode(value, card["contract"]["input"])
-            pin = agent_discovery.pin(card)
+            source = row["brief"] if choices.lines else value
+            record = agent_discovery.record_input(row["objective"], source) if card.get("select_record") else source
+            if record is None or (choices.lines and record != source and record not in value):
+                # The model's line choice cannot override the requested record.
+                pin = None
+                outcome.update(action="clarify", text=agent_discovery.RECORD_HELP)
+            else:
+                if record != source:
+                    value = record
+                agent_wasm.encode(value, card["contract"]["input"])
+                pin = agent_discovery.pin(card)
         # The normal tool and summary steps already fence version changes and rollbacks.
         if pin:
             db.execute("UPDATE goals SET tool=?,arguments=? WHERE id=?", (pin["id"], encode(value), row["id"]))

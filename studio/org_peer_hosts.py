@@ -1,4 +1,5 @@
 """One operator's signed service offer. Studio carries requests, never machine access."""
+from itertools import islice
 import json
 
 from . import org_arrivals, org_peer_access as seats, org_peer_resources as uses, org_store as store
@@ -9,7 +10,7 @@ _CHANGED = "Refresh the server offer, service permissions and original operation
 _FIELDS = {
     "host_offer":"label audience methods version", "hosts":"",
     "host_request":"host grant operation method purpose arguments", "host_result":"host grant operation",
-    "host_pull":"host", "host_check":"host id", "host_finish":"host id state response",
+    "host_idle":"host", "host_pull":"host", "host_check":"host id", "host_finish":"host id state response",
 }
 
 
@@ -62,19 +63,26 @@ def _offer(db, now, row, data, workspace, binding):
         ON CONFLICT(provider) DO UPDATE SET host=excluded.host,binding=excluded.binding,spec=excluded.spec,
         label=excluded.label,audience=excluded.audience,methods=excluded.methods,expires=excluded.expires""",
         (row["id"],host,binding,spec,label,encode(audience),encode(methods),expires))
-    return dict(host=host,expires=expires)
+    return dict(host=host,expires=expires,probe=True)
 
 
 def _binding(db, scope):
     return scope and scope.direction and uses._token(db,scope,"services")
 
 
-def _live(db, now, host):
+def _authorized(db, now, host):
+    """The offer revision and service grant outlive its availability heartbeat."""
     if not seats.installed(db,"org_peer_hosts"):
         return
     offer=db.execute("""SELECT h.*,a.member FROM org_peer_hosts h JOIN org_arrivals a ON a.id=h.provider
-        WHERE h.host=? AND h.expires>? AND a.state='placed' AND a.sponsor=''""",(host,now)).fetchone()
+        WHERE h.host=? AND a.state='placed' AND a.sponsor=''""",(host,)).fetchone()
     if offer and _binding(db,uses._scope(db,now,offer["member"]))==offer["binding"]:
+        return offer
+
+
+def _live(db, now, host):
+    offer=_authorized(db,now,host)
+    if offer and offer["expires"]>now:
         return offer
 
 
@@ -83,19 +91,48 @@ def _grant(offer, row, binding):
         return digest([offer["host"],row["reference"],binding])
 
 
-def _pending(db, now, offer, job):
-    if not offer or not job or job["state"]!="queued" or offer["host"]!=job["host"]:
+def offers(db, now, row, binding):
+    """Current offers for one signed requester. Even a capacity request is a separate job."""
+    if seats.installed(db,"org_peer_hosts"):
+        for key, in db.execute("SELECT host FROM org_peer_hosts WHERE expires>? ORDER BY provider",(now,)):
+            offer=_live(db,now,key)
+            if grant:=_grant(offer,row,binding):
+                yield dict(host=key,label=offer["label"],methods=json.loads(offer["methods"]),grant=grant)
+
+
+def _requester(db, now, offer, job):
+    if (not offer or not job or offer["host"]!=job["host"] or offer["provider"]!=job["provider"]
+            or job["method"] not in {m["name"] for m in json.loads(offer["methods"])}):
         raise store.Conflict(_CHANGED)
     scope=uses._scope(db,now,job["actor"])
     binding=_binding(db,scope)
     # The original signed use must still be accounted for under this seat.
-    row=db.execute("""SELECT a.* FROM org_arrivals a JOIN org_peer_use u ON u.actor=a.member
+    row=db.execute("""SELECT a.*,u.result_digest FROM org_arrivals a JOIN org_peer_use u ON u.actor=a.member
         WHERE a.id=? AND a.member=? AND a.state='placed' AND a.sponsor=''
-        AND u.resource='services' AND u.reference=? AND u.binding=?""",
-        (job["applicant"],job["actor"],-job["id"],binding)).fetchone()
-    if not row or _grant(offer,row,binding)!=job["permission"]:
+        AND u.resource='services' AND u.reference=? AND u.binding=? AND u.operation=?""",
+        (job["applicant"],job["actor"],-job["id"],binding,":"+job["operation"])).fetchone()
+    if (not row or _grant(offer,row,binding)!=job["permission"]
+            or job["state"]!="queued" and row["result_digest"]!=job["outcome"]):
         raise store.Conflict(_CHANGED)
-    return row,scope.grant,job["method"],json.loads(job["arguments"]),job["operation"]
+    return row,scope.grant
+
+
+def _pending(db, now, offer, job):
+    if not job or job["state"]!="queued":
+        raise store.Conflict(_CHANGED)
+    row,grant=_requester(db,now,offer,job)
+    return row,grant,job["method"],json.loads(job["arguments"]),job["operation"]
+
+
+def _jobs(db, now, offer):
+    for job in db.execute("SELECT * FROM org_peer_host_jobs WHERE host=? AND state='queued' ORDER BY id",
+                          (offer["host"],)):
+        try:
+            requester,_,method,arguments,operation=_pending(db,now,offer,job)
+        except store.Conflict:
+            continue
+        yield dict(id=job["id"],actor=requester["member"],public_key=requester["public_key"],
+                   method=method,arguments=arguments,operation=operation,purpose=job["purpose"])
 
 
 def _job(db, row, host, id):
@@ -116,9 +153,12 @@ def status(db, now, actor, id):
     job=db.execute("SELECT * FROM org_peer_host_jobs WHERE id=? AND actor=?",(id,actor)).fetchone()
     if job:
         result={k:job[k] for k in ("id","method","state","updated")}
+        if job["state"]=="succeeded":
+            result["delivery"]="stored" if job["response"] is not None else "withheld"
         if job["state"]=="queued":
             try:
-                _pending(db,now,_live(db,now,job["host"]),job)
+                check=_authorized if job["checked"] else _live
+                _pending(db,now,check(db,now,job["host"]),job)
             except store.Conflict:
                 result["state"]="unavailable"
         return result
@@ -129,16 +169,22 @@ def _request(db, now, row, scope, data, signed, offer):
     job=db.execute("SELECT * FROM org_peer_host_jobs WHERE actor=? AND operation=?",
                    (scope.actor,operation)).fetchone()
     if job:
+        # Reading an admitted operation (including recovery after a lost
+        # acknowledgement) neither starts work nor renews the provider.
         if (job["permission"]!=data["grant"] or job["applicant"]!=row["id"]
                 or data["action"]=="host_request" and job["payload"]!=digest(data)):
             raise store.Conflict(_CHANGED)
+        _requester(db,now,offer,job)
         result=dict(id=job["id"],state=job["state"])
         if job["state"]=="succeeded":
             if job["response"] is None:
-                raise store.Conflict(_CHANGED)
+                return dict(result,state="withheld")
             result["response"]=json.loads(job["response"])
+            if digest([job["state"],result["response"]])!=job["outcome"]:
+                raise store.Conflict(_CHANGED)
         return result
-    if data["action"]!="host_request" or data["method"] not in [m["name"] for m in json.loads(offer["methods"])]:
+    if (data["action"]!="host_request" or offer["expires"]<=now
+            or data["method"] not in [m["name"] for m in json.loads(offer["methods"])]):
         raise store.Conflict(_CHANGED)
     purpose=uses._purpose(data["purpose"])
     arguments=_object(data["arguments"],22000)
@@ -152,17 +198,33 @@ def _request(db, now, row, scope, data, signed, offer):
     return result
 
 
+def _settled(state, response):
+    return "withheld" if state=="succeeded" and response is None else state
+
+
 def _finish(db, now, row, data, offer):
     job=_job(db,row,data["host"],data["id"])
     state=data["state"]
     if not job or state not in ("succeeded","failed"):
         raise store.Conflict(_CHANGED)
-    response=_object(data["response"],8000)
-    outcome=digest([state,data["response"]])
-    if job["state"]!="queued":
-        if outcome!=job["outcome"]:
+    if "outcome" in data:
+        # Reconcile without resending a private result that may be withheld.
+        outcome=data["outcome"]
+        if not org_arrivals._hex(outcome,64):
             raise store.Conflict(_CHANGED)
+        response=None
     else:
+        response=_object(data["response"],8000)
+        outcome=digest([state,data["response"]])
+    if job["state"]!="queued":
+        if state!=job["state"] or outcome!=job["outcome"]:
+            raise store.Conflict(_CHANGED)
+        response=job["response"]
+    else:
+        # Expiry bars a new assignment. Only work admitted before expiry can
+        # finish afterwards, and both parties still need their original grants.
+        if not job["checked"] and (not offer or offer["expires"]<=now):
+            raise store.Conflict(_CHANGED)
         try:
             _pending(db,now,offer,job)
         except store.Conflict:
@@ -171,24 +233,31 @@ def _finish(db, now, row, data, offer):
             if not job["checked"]:
                 raise
             response=None
+        else:
+            if response is None:
+                # Still authorized, but the original body hasn't arrived.
+                return dict(id=job["id"],state="unconfirmed")
         # The original request digest is sufficient for exact retries.
         db.execute("UPDATE org_peer_host_jobs SET arguments='{}',state=?,updated=?,outcome=?,response=? WHERE id=?",
                    (state,now,outcome,response if state=="succeeded" else None,job["id"]))
         db.execute("UPDATE org_peer_use SET result_digest=? WHERE resource='services' AND reference=?",
                    (outcome,-job["id"]))
-    return dict(id=job["id"],state=state)
+    return dict(id=job["id"],state=_settled(state,response))
 
 
 def exchange(db, now, row, data, signed):
-    """The existing resource channel authenticated the placement, signature and fresh serial."""
+    """The resource channel authenticated the placement, signature and serial."""
     action=data["action"]
-    if (set(data)!={"action",*_FIELDS[action].split()} or "join1_" in encode(data)
+    confirming=action=="host_finish" and "outcome" in data
+    fields="host id state outcome" if confirming else _FIELDS[action]
+    if (set(data)!={"action",*fields.split()} or "join1_" in encode(data)
             or "host" in data and not org_arrivals._hex(data["host"],64)):
         raise ValueError("Use the exact fields of one server operation.")
     _check(data)
     if "id" in data:
         store.integer(data["id"],1,2**53-1,"request")
-    offer=_live(db,now,data["host"]) if "host" in data else None
+    lookup=_authorized if action in ("host_finish","host_request","host_result") else _live
+    offer=lookup(db,now,data["host"]) if "host" in data else None
     if action=="host_finish":
         return _finish(db,now,row,data,offer)
     if action=="host_check":
@@ -203,29 +272,19 @@ def exchange(db, now, row, data, signed):
         raise store.Conflict(_CHANGED)
     if action=="host_offer":
         return _offer(db,now,row,data,signed["workspace"],binding)
+    if action=="host_idle":
+        # A gap can mean an older offer is still in flight. Require a normal
+        # ordered refresh to fence it. Never deliver a job on a repeatable read.
+        idle = (signed["serial"] == row["serial"] and offer is not None
+                and offer["provider"] == row["id"] and offer["expires"] > now + 90
+                and next(_jobs(db, now, offer), None) is None)
+        return dict(idle=idle)
     if action=="hosts":
-        hosts=[]
-        if seats.installed(db,"org_peer_hosts"):
-            for key, in db.execute("SELECT host FROM org_peer_hosts WHERE expires>? ORDER BY provider",(now,)):
-                offer=_live(db,now,key)
-                if grant:=_grant(offer,row,binding):
-                    hosts.append(dict(host=key,label=offer["label"],methods=json.loads(offer["methods"]),grant=grant))
-        return dict(hosts=hosts)
+        return dict(hosts=list(offers(db,now,row,binding)))
     if action=="host_pull":
         if not offer or offer["provider"]!=row["id"]:
             raise store.Conflict(_CHANGED)
-        jobs=[]
-        for job in db.execute("SELECT * FROM org_peer_host_jobs WHERE host=? AND state='queued' ORDER BY id",
-                              (offer["host"],)):
-            try:
-                requester,_,method,arguments,operation=_pending(db,now,offer,job)
-            except store.Conflict:
-                continue
-            jobs.append(dict(id=job["id"],actor=requester["member"],public_key=requester["public_key"],
-                             method=method,arguments=arguments,operation=operation,purpose=job["purpose"]))
-            if len(jobs)==4:
-                break
-        return dict(jobs=jobs)
+        return dict(jobs=list(islice(_jobs(db, now, offer),4)))
     if not data["grant"] or _grant(offer,row,binding)!=data["grant"]:
         raise store.Conflict(_CHANGED)
     return _request(db,now,row,scope,data,signed,offer)

@@ -51,7 +51,7 @@ def _work(db, now, member):
     return result
 
 
-def view(db, member, now):
+def view(db, member, now, *, before=None):
     if not isinstance(member, str) or not re.fullmatch(r"[a-z0-9_-]{1,100}", member):
         raise ValueError("Choose one member.")
     person = db.execute("""SELECT parent_id FROM org_members WHERE id=? AND active
@@ -74,8 +74,10 @@ def view(db, member, now):
                   reputation=len(adopters), credits=sum(r["author"] == member for r in winners.values()),
                   withdrawn_uses=withdrawn, assessment=None, advances=0, reassessment=0)
     from . import org_repairs
-    if repairs := org_repairs.cards(db, member):
-        result.update(calculation_repairs=repairs, version=store.settings(db)["version"])
+    if repairs := org_repairs.cards(db, member, limit=7, before=before):
+        result.update(calculation_repairs=repairs[:6], version=store.settings(db)["version"])
+        if len(repairs)>6:
+            result["repair_before"] = repairs[5]["work"]
     if org_reviews.installed(db):
         review = db.execute("""SELECT manager,outcome,at FROM org_assessments
             WHERE actor=? AND manager=? ORDER BY id DESC LIMIT 1""", (member, person["parent_id"])).fetchone()

@@ -1,0 +1,481 @@
+"""An app share is a native chat post. Only its neutral caption enters normal mail.
+
+The caller authenticates the actor and owns the workspace transaction. A card
+is a pointer to one published receipt, never another copy of a private result.
+"""
+import re
+
+from . import org_agent_history, org_arrival_mail, org_channel_media, org_chat, org_discussions
+from . import org_founder, org_groups, org_peer_access, org_people, org_people_chat, org_people_view
+from . import org_store as store, org_task_threads
+from .agent_store import digest
+
+
+_BODY = "Shared an app result."
+_CLOSED = "Reopen this conversation to check the message and audience."
+_ONWARD = "Choose a question without an onward reply."
+_REQUEST = re.compile("[A-Za-z0-9_-]{16,80}")
+_MAX = 2**63 - 1
+_PAGE_BYTES = 210_000  # Allow room for the signed envelope, not just JSON characters.
+
+
+def request_filter(db):
+    """A shared result is passive. Never infer intent from its chat caption."""
+    if org_peer_access.installed(db, "org_app_cards"):
+        return " AND NOT EXISTS (SELECT 1 FROM org_app_cards c WHERE c.event=e.id)"
+    return ""
+
+
+def _install(db):
+    db.execute("""CREATE TABLE IF NOT EXISTS org_app_cards(
+        event INTEGER PRIMARY KEY REFERENCES org_events(id) ON DELETE CASCADE,
+        actor TEXT NOT NULL, thread TEXT NOT NULL, root INTEGER NOT NULL, parent INTEGER,
+        app TEXT NOT NULL, revision TEXT NOT NULL, source TEXT NOT NULL, checksum TEXT NOT NULL,
+        mode TEXT NOT NULL, updated INTEGER NOT NULL, seq INTEGER NOT NULL DEFAULT 0)""")
+    db.execute("CREATE INDEX IF NOT EXISTS org_app_thread ON org_app_cards(thread,root,event)")
+    db.execute("CREATE INDEX IF NOT EXISTS org_app_updates ON org_app_cards(app,seq)")
+    db.execute("CREATE INDEX IF NOT EXISTS org_app_poll ON org_app_cards(seq)")
+    db.execute("CREATE INDEX IF NOT EXISTS org_app_refresh ON org_app_cards(thread,seq)")
+    db.execute("""CREATE TABLE IF NOT EXISTS org_app_posts(
+        id INTEGER PRIMARY KEY, actor TEXT NOT NULL, request TEXT NOT NULL, checksum TEXT NOT NULL,
+        event INTEGER NOT NULL REFERENCES org_app_cards(event) ON DELETE CASCADE,
+        UNIQUE(actor,request))""")
+    db.execute("""CREATE TABLE IF NOT EXISTS org_app_votes(
+        event INTEGER REFERENCES org_app_cards(event) ON DELETE CASCADE, actor TEXT,
+        choice INTEGER, seq INTEGER NOT NULL, PRIMARY KEY(event,actor)) WITHOUT ROWID""")
+
+
+def _choices(data):
+    """Only an unambiguous set of small, distinct, single-line labels."""
+    arrays = [v for v in data.values() if isinstance(v, list)] if isinstance(data, dict) else []
+    if len(arrays) == 1 and 2 <= len(arrays[0]) <= 8:
+        labels = arrays[0]
+        if (all(isinstance(v, str) and v.strip() == v and 0 < len(v) <= 80 and v.isprintable()
+                for v in labels) and len({v.casefold() for v in labels}) == len(labels)):
+            return labels
+    return []
+
+
+def _address(destination):
+    if (not isinstance(destination, dict) or set(destination) != {"thread", "root"}
+            or not isinstance(destination["thread"], str)):
+        raise ValueError("Choose the destination chat and thread.")
+    thread = destination["thread"]
+    root = store.integer(destination["root"], 0, _MAX, "thread")
+    if re.fullmatch(r"group:[1-9][0-9]{0,17}", thread):
+        return thread, root
+    if not root and thread.startswith("owner:") and org_chat.ID.fullmatch(thread[6:]):
+        return thread, 0
+    raise ValueError("Choose a group or a private conversation with the owner.")
+
+
+def _stay(db, actor, room):
+    """Check this channel directly, including when stamping a long list of rooms."""
+    if org_people._installed(db):
+        row = db.execute("""SELECT joined_after FROM org_people_channels
+                            WHERE group_id=? AND person=?""", (room, actor)).fetchone()
+        if row:
+            return row[0]
+    raise PermissionError("A current channel invitation is required.")
+
+
+class _Audience:
+    """One view of the destination and this membership period in this transaction."""
+
+    def __init__(self, db, now, actor, thread, root, page):
+        self.thread, self.root = thread, root
+        self.dm = thread.startswith("owner:")
+        self.native = "dm:" + thread[6:] if self.dm else thread
+        self.room = None
+        self.after = {"owner": 0}
+        self.names = {"owner": "Owner"}
+        if self.dm:
+            member = thread[6:]
+            if actor not in ("owner", member):
+                raise store.Conflict(_CLOSED)
+            who = store.member(db, member)
+            if who["reading_project"] is not None:
+                raise store.Conflict(_CLOSED)
+            self.names[member] = who["name"]
+            self.after[member] = 0
+            self.count = 2
+            self.revision = store.settings(db)["version"]
+            self.label = "Private · Owner and " + who["name"]
+            return
+
+        self.room = room = int(thread[6:])
+        if actor.startswith("human-"):
+            _stay(db, actor, room)
+        elif actor != "owner" and not db.execute("""SELECT 1 FROM org_chat_members
+                WHERE group_id=? AND member_id=?""", (room, actor)).fetchone():
+            raise store.Conflict(_CLOSED)
+        group = org_groups.groups(db, now, [room]).get(room)
+        if not group or group["archived"]:
+            raise store.Conflict(_CLOSED)
+        self.revision = group["revision"]
+        rows = db.execute("""SELECT c.member_id,c.joined_after,m.name FROM org_chat_members c
+            JOIN org_members m ON m.id=c.member_id AND m.active WHERE c.group_id=?
+            AND NOT EXISTS (SELECT 1 FROM org_reading WHERE member_id=m.id)""", (room,))
+        for key, after, name in rows:
+            self.names[key], self.after[key] = name, after
+        if org_people._installed(db):
+            for key, after, name in db.execute("""SELECT person,joined_after,p.name
+                    FROM org_people_channels c JOIN org_people p ON p.id=c.person WHERE group_id=?""", (room,)):
+                self.names[key], self.after[key] = name, after
+        if actor not in self.after:
+            raise store.Conflict(_CLOSED)
+        grant = dict(id=room, joined_after=self.after[actor])
+        self.branch = org_people_view._Room(db, now, grant, org_agent_history._names(db)).discussion
+        self.roots = org_discussions.Discussions(db, thread)
+        self.page, self.checked = page, {}
+        if root and not self.visible(root, root):
+            raise store.Conflict(_CLOSED)
+        self.count = sum(not root or root > after for after in self.after.values())
+        branch = f" · Thread #{root}" if root else ""
+        self.label = f"{group['title']}{branch} · {self.count} members"
+
+    def visible(self, event, root):
+        if event not in self.checked:
+            keys = self.page | {event}
+            allowed = self.branch.visible(keys)
+            self.roots.resolve(allowed)
+            self.checked.update((k, self.roots.roots.get(k) if k in allowed else None) for k in keys)
+        return self.checked[event] == root
+
+
+class _View:
+    def __init__(self, db, now, hub, actor, page=()):
+        self.db, self.now, self.hub, self.actor = db, now, hub, actor
+        self.audiences = {}
+        # Resolve one native page's precise events and ancestors together.
+        self.page = {k for row in page for k in (row["event"], row["parent"]) if k}
+        self.direct = {}
+        self.agent = actor != "owner" and not actor.startswith("human-")
+        if self.agent:
+            self.placed = org_agent_history._placement(db, now, actor)
+
+    def audience(self, thread, root):
+        key = thread, root
+        if key not in self.audiences:
+            self.audiences[key] = _Audience(self.db, self.now, self.actor, thread, root, self.page)
+        return self.audiences[key]
+
+    def candidates(self, audience, target):
+        """Find the exact text destination before mailbox paging or DM priority."""
+        db, actor = self.db, self.actor
+        if audience.dm:
+            from . import org_arrival_media
+            rows = db.execute("""SELECT id,member_id AS sender,kind FROM org_events
+                WHERE peer_id=? AND unread=1 AND member_id='owner' AND kind='message'
+                AND (? IS NULL OR id=?)""", (actor, target, target))
+            ids = org_arrival_mail._private_text(db, self.now, actor, rows)
+            return set(ids) - org_arrival_media._marked(db, ids)
+        if not audience.root or not org_peer_access.installed(db, "org_chat_routes"):
+            return set()
+        routes = db.execute("""SELECT event FROM org_chat_routes
+            WHERE member=? AND room=? AND answer IS NULL AND question IS NULL AND voice IS NULL
+            AND (? IS NULL OR event=?)""",
+            (actor, audience.room, target, target))
+        keys = audience.roots.resolve(key for key, in routes)
+        branch = {k for k in keys if audience.roots.roots[k] == audience.root}
+        return audience.branch.visible(branch) - org_channel_media.marked(db, branch)
+
+    def question(self, audience, target):
+        """Independent members can answer a request, never broadcast to the room."""
+        db, now, actor = self.db, self.now, self.actor
+        applicant = db.execute("""SELECT * FROM org_arrivals WHERE state='placed' AND sponsor=''
+            AND member=? AND placed=? ORDER BY id DESC LIMIT 1""", (actor, self.placed)).fetchone()
+        ids = self.candidates(audience, target)
+        pending = org_arrival_mail.handle(db, now, applicant, "poll", {}, candidates=ids)["messages"] if ids else []
+        if len(pending) != 1:
+            if audience.dm:
+                raise store.Conflict("Choose a single pending, chat-only owner question.")
+            raise store.Conflict("Choose one pending text question addressed to you in this thread, with no onward reply.")
+        msg = pending[0]
+        return applicant, dict(event=msg["id"], source=msg["source"], body=_BODY)
+
+    def preview(self, data):
+        destination = data["destination"]
+        target = None
+        if self.agent and isinstance(destination, dict) and "reply_to" in destination:
+            destination = dict(destination)
+            target = store.integer(destination.pop("reply_to"), 1, _MAX, "question")
+        audience = self.audience(*_address(destination))
+        if org_founder.pending(self.db) or audience.count < 2:
+            raise store.Conflict(_CLOSED)
+        app, revision, key = data["app"], data["revision"], data["source"]
+        if (not all(isinstance(v, str) and 0 < len(v) <= 128 for v in (app, revision, key))
+                or not _REQUEST.fullmatch(key)):
+            raise ValueError("Choose a completed result.")
+        source = self.hub.card_source(self.db, self.now, self.actor, app, revision, key)
+        if not source:
+            raise store.Conflict("Check the result and sharing permission.")
+        reply = self.question(audience, target) if self.agent else None
+        label = audience.label
+        if reply:
+            label += f" · Answer to message #{reply[1]['event']}"
+        checksum = digest(source)
+        stamp = digest([self.actor, app, revision, key, checksum, data["destination"], label,
+                        audience.revision, audience.after, reply and reply[1]])
+        view = dict(audience=label, stamp=stamp, choices=_choices(source.get("data")), title=source["summary"])
+        return view, audience, reply, checksum
+
+    def share(self, data):
+        view, audience, reply, checksum = self.preview(data)
+        if data["stamp"] != view["stamp"]:
+            raise store.Conflict("Review the current result and audience before sharing.")
+        if data["mode"] not in ("snapshot", "live") or data["mode"] == "live" and not view["choices"]:
+            raise ValueError("Choose a snapshot or a live vote with available options.")
+        db, now, actor = self.db, self.now, self.actor
+        parent = audience.root or None
+        last = db.execute("SELECT coalesce(max(id),0) FROM org_events").fetchone()[0]
+        if reply:
+            applicant, message = reply
+            parent = message["event"]
+            event = org_arrival_mail.handle(db, now, applicant, "deliver", message)["event"]
+            # Delivery can also attach an earlier handoff through a quote.
+            if not audience.dm and db.execute("""SELECT 1 FROM org_chat_routes WHERE answer=?
+                    AND report IS NULL AND (question IS NOT NULL OR voice IS NOT NULL)""", (event,)).fetchone():
+                raise store.Conflict(_ONWARD)
+        elif audience.dm:
+            # The owner is sharing for reference, not asking for a worker turn.
+            event = store.event(db, now, actor, "message", "Shared result", _BODY, peer=audience.thread[6:])
+        else:
+            post = dict(group_id=audience.room, revision=audience.revision, body=_BODY)
+            if parent:
+                post["reply_to"] = parent
+            if actor == "owner":
+                # Like a committed answer, this post must not create a new request.
+                event = org_chat.post(db, now, post, answer=True)["event_id"]
+            else:
+                post["request_id"] = "app:" + digest([actor, data["request_id"]])
+                event = org_people_chat.post(db, now, actor, post)["event_id"]
+        if event <= last:
+            raise store.Conflict(_CLOSED)
+        db.execute("""INSERT INTO org_app_cards(event,actor,thread,root,parent,app,revision,source,checksum,mode,updated)
+            VALUES(?,?,?,?,?,?,?,?,?,?,?)""", (event, actor, audience.thread, audience.root, parent,
+            data["app"], data["revision"], data["source"], checksum, data["mode"], now))
+        return event
+
+    def visible(self, audience, row):
+        db, now, actor = self.db, self.now, self.actor
+        event, author = row["event"], row["actor"]
+        if event <= max(audience.after.get(author, _MAX), audience.after[actor]):
+            return False
+        ids = [event, row["parent"]] if row["parent"] else [event]
+        if self.agent:
+            params = dict(placed=self.placed, now=now, actor=actor, search=False, direct="dm:" + actor,
+                          thread=audience.native, direction="both", author="", before=_MAX,
+                          exclude=0, ids=store.compact(ids))
+            current = {m["id"] for m in org_agent_history._items(
+                db, now, params, org_agent_history._names(db), ())}
+            if set(ids) != current:
+                return False
+        elif audience.dm:
+            if set(ids) - self.direct.keys():
+                keys = self.page.union(ids)
+                visible = org_task_threads._messages(db, now, actor, keys)
+                self.direct.update((k, k in visible) for k in keys)
+            return all(self.direct[k] for k in ids)
+        return audience.dm or audience.visible(event, audience.root or event)
+
+    def card(self, row):
+        db, now, actor = self.db, self.now, self.actor
+        try:
+            audience = self.audience(row["thread"], row["root"])
+            if not self.visible(audience, row):
+                return
+        except (ValueError, PermissionError):
+            return
+        event, author, app = row["event"], row["actor"], row["app"]
+        source = self.hub.card_source(db, now, author, app, row["revision"], row["source"], published=True)
+        if not source or digest(source) != row["checksum"]:
+            return
+        viewer = self.hub.viewer(db, now, actor, app, tool=source["tool"])
+        full = bool(viewer and viewer["revision"] == row["revision"] and viewer["enabled"]
+                    and viewer["permissions"]["invoke"])
+        card = dict(event=event, app=app, revision=row["revision"], name=source["name"],
+                    provider=source["provider"], tool=source["tool"], summary=source["summary"],
+                    author=audience.names[author], destination=dict(thread=audience.thread, root=audience.root),
+                    audience=audience.label, mode=row["mode"], updated=row["updated"])
+        if full and source.get("data") is not None:
+            card["data"] = source["data"]
+        own = 0
+        if full and row["mode"] == "live":
+            choices = _choices(source["data"])
+            counts = [0] * len(choices)
+            selected = None
+            for member, choice, seq in db.execute("SELECT actor,choice,seq FROM org_app_votes WHERE event=?", (event,)):
+                if event > audience.after.get(member, _MAX) and choice is not None:
+                    counts[choice] += 1
+                if member == actor:
+                    selected, own = choice, seq
+            card.update(choices=choices, counts=counts, choice=selected)
+        # A different voter changing their mind need not invalidate my own intent.
+        card["stamp"] = digest([actor, event, audience.revision, row["checksum"], full, own])
+        return card
+
+    def exact(self, event):
+        row = next(_rows(self.db, "c.event=?", (event,)), None)
+        if not row or not (card := self.card(row)):
+            raise store.Conflict(_CLOSED)
+        return card
+
+    def write(self, data):
+        db, actor = self.db, self.actor
+        request = data["request_id"]
+        if not isinstance(request, str) or not _REQUEST.fullmatch(request):
+            raise ValueError("Use a stable request ID.")
+        _install(db)
+        checksum = digest(data)
+        prior = db.execute("SELECT checksum,event FROM org_app_posts WHERE actor=? AND request=?",
+                           (actor, request)).fetchone()
+        if prior:
+            if checksum != prior["checksum"]:
+                raise store.Conflict("Use a different request ID.")
+            return self.exact(prior["event"])
+        voting = data["action"] == "vote"
+        if voting:
+            event = store.integer(data["event"], 1, _MAX, "message")
+            card = self.exact(event)
+            if not card.get("choices") or data["stamp"] != card["stamp"]:
+                raise store.Conflict("Refresh this live vote and check access.")
+            choice = data["choice"]
+            if choice is not None:
+                store.integer(choice, 0, len(card["choices"])-1, "option")
+        else:
+            event = self.share(data)
+            # An unindexed room's fallback discussion predates the new event.
+            self.audiences.clear()
+        seq = db.execute("INSERT INTO org_app_posts(actor,request,checksum,event) VALUES(?,?,?,?)",
+                         (actor, request, checksum, event)).lastrowid
+        if voting:
+            if choice == card["choice"]:
+                return card
+            db.execute("""INSERT INTO org_app_votes VALUES(?,?,?,?) ON CONFLICT(event,actor)
+                       DO UPDATE SET choice=excluded.choice,seq=excluded.seq""", (event, actor, choice, seq))
+        db.execute("UPDATE org_app_cards SET updated=?,seq=? WHERE event=?", (self.now, seq, event))
+        return self.exact(event)
+
+
+def _rows(db, condition, args, order=""):
+    if org_peer_access.installed(db, "org_app_cards"):
+        # A moved/removed post or an edited reply is no longer the share authorized here.
+        yield from db.execute(f"""SELECT c.* FROM org_app_cards c
+            CROSS JOIN org_chat_log l ON l.event_id=c.event AND NOT l.inferred
+            CROSS JOIN org_events e ON e.id=c.event AND e.member_id=c.actor AND e.reply_to IS c.parent
+            WHERE ({condition}) AND e.body=? AND e.work_id IS NULL
+            AND ((c.thread=l.thread AND e.kind='group' AND e.peer_id IS NULL)
+                 OR (l.thread='dm:'||substr(c.thread,7) AND c.thread LIKE 'owner:%'
+                     AND ((c.actor='owner' AND e.kind='message' AND e.peer_id=substr(c.thread,7))
+                          OR (c.actor=substr(c.thread,7) AND e.kind='progress' AND e.peer_id IS NULL))))
+            {order}""", (*args, _BODY))
+
+
+def _page(view, data):
+    db = view.db
+    updates = data["action"] == "updates"
+    if updates:
+        after = store.integer(data.get("after", 0), 0, _MAX, "update position")
+        apps = view.hub.subscriptions(db, view.now, view.actor)
+        floor = max(after, min(apps.values(), default=0))
+        rows = _rows(db, "c.app IN (SELECT value FROM json_each(?)) AND c.seq>?",
+                     (store.compact(sorted(apps)), floor), "ORDER BY c.seq") if apps else ()
+        terms = []
+    else:
+        thread, root = _address(data["destination"])
+        audience = view.audience(thread, root)
+        terms = store.clean(data.get("query", ""), 200, "search", optional=True).casefold().split()
+        cursor = store.integer(data.get("cursor", 0), 0, _MAX, "page")
+        condition = "c.thread=? AND c.root=? AND c.event>? AND c.event<?"
+        args = [thread, root, audience.after[view.actor], cursor or _MAX]
+        if "events" in data:
+            ids = data["events"]
+            if not isinstance(ids, list) or len(ids) > 50:
+                raise ValueError("Choose up to 50 messages.")
+            for event in ids:
+                store.integer(event, 1, _MAX, "message")
+            condition += " AND c.event IN (SELECT value FROM json_each(?))"
+            args.append(store.compact(ids))
+        rows = _rows(db, condition, args, "ORDER BY c.event DESC")
+    items, size, more = [], 0, False
+    for row in rows:
+        if updates and row["seq"] <= apps[row["app"]]:
+            continue
+        card = view.card(row)
+        if not card:
+            continue
+        if terms:
+            text = " ".join(card[k] for k in ("app", "name", "provider", "author", "tool", "summary")).casefold()
+            if not all(term in text for term in terms):
+                continue
+        size += len(store.compact(card).encode())
+        if len(items) == 12 or size > _PAGE_BYTES:
+            more = True
+            break
+        items.append(card)
+        if updates:
+            after = row["seq"]
+    if updates:
+        return dict(items=items, after=after, more=more)
+    return dict(items=items, next=items[-1]["event"] if more else None)
+
+
+_PREVIEW = {"action", "app", "revision", "source", "destination"}
+_WRITE = {"action", "stamp", "request_id"}
+
+
+def dispatch(db, now, hub, actor, data):
+    action = data.get("action") if isinstance(data, dict) else None
+    view = _View(db, now, hub, actor)
+    if action == "preview" and set(data) == _PREVIEW:
+        return view.preview(data)[0]
+    if ((action == "shared" and "destination" in data
+         and set(data) <= {"action", "destination", "query", "cursor", "events"})
+            or (action == "updates" and set(data) <= {"action", "after"})):
+        return _page(view, data)
+    if ((action == "share" and set(data) == _PREVIEW | _WRITE | {"mode"})
+            or (action == "vote" and set(data) == _WRITE | {"event", "choice"})):
+        db.execute("SAVEPOINT app_publication")
+        try:
+            return dict(item=view.write(data))
+        except Exception:
+            db.execute("ROLLBACK TO app_publication")
+            raise
+        finally:
+            db.execute("RELEASE app_publication")
+    raise ValueError("Choose a supported chat action.")
+
+
+def decorate(db, now, apps, actor, items):
+    """Only annotate authorized message rows, never quotes, hints or chat previews."""
+    visible = {}
+    for item in items:
+        item.pop("app_card", None)
+        if not item.get("held") and not item.get("simulated") and item.get("body") == _BODY:
+            visible[item["id"]] = item
+    if not visible:
+        return
+    rows = list(_rows(db, "c.event IN (SELECT value FROM json_each(?))", (store.compact(list(visible)),)))
+    if not rows:
+        return
+    view = _View(db, now, apps.read(), actor, rows)
+    for row in rows:
+        item = visible[row["event"]]
+        if row["actor"] == item["member_id"] and (card := view.card(row)):
+            item["app_card"] = card
+
+
+def stamp(db, now, hub, actor, room_id):
+    """A refresh hint for the existing chat poll. Do not reveal other rooms' activity."""
+    view = _View(db, now, hub, actor)
+    policy = hub.policy(db, now, actor)
+    if room_id is None and actor == "owner":
+        condition, args = "1", ()
+    else:
+        store.integer(room_id, 1, _MAX, "group")
+        condition, args = "c.thread=? AND c.event>?", (f"group:{room_id}", _stay(db, actor, room_id))
+    for row in _rows(db, condition, args, "ORDER BY c.seq DESC"):
+        if view.card(row):
+            return digest([policy, row["seq"]])
+    return digest([policy, 0])

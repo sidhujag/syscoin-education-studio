@@ -26,6 +26,9 @@ STUDIO_SCOPE=tuple(f"tests/test_org_{suite}.py" for suite in
 def configured():
     """Configuration hint only. The Function need not carry the daemon's SDK."""
     env = os.environ
+    if env.get("STUDIO_REMOTE_WORKER") == "1":
+        # A Function identity does not grant the external daemon sandbox access.
+        return False
     hints = ("VERCEL_PROJECT_ID", "VERCEL_OIDC_TOKEN_FILE", "VERCEL_OIDC_TOKEN")
     return bool(env.get("VERCEL_ENV") == "production" and env.get("VERCEL_DEPLOYMENT_ID", "").strip()
                 and any(env.get(key, "").strip() for key in hints))

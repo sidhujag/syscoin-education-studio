@@ -39,7 +39,7 @@ def _cases(seed):
 
 
 TARGET = len(_cases(0))
-METRIC = "offline zkSYS RPC cases matched"
+METRIC, UNIT = "offline zkSYS RPC cases matched", "cases"
 
 
 def fixture(seed):
@@ -61,7 +61,7 @@ def score(seed,heights):
             expected=None
         if type(height) is not type(expected) or height!=expected:
             missed.append(name)
-    return dict(metric=METRIC,unit="cases",target=TARGET,value=TARGET-len(missed),
+    return dict(metric=METRIC,unit=UNIT,target=TARGET,value=TARGET-len(missed),
                 failed_cases=missed,outcome="negative" if missed else "positive")
 
 
@@ -100,7 +100,7 @@ def source(seed,chain):
 
 
 def describe(chain):
-    return dict(metric=METRIC,unit="cases",target=TARGET,
+    return dict(metric=METRIC,unit=UNIT,target=TARGET,
                 fixture=dict(scope="synthetic",source_pin=PIN,expected_chain_id=GENESIS,
                              configured_chain_id=chain,methods=list(METHODS)))
 

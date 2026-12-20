@@ -6,6 +6,7 @@
 !studio/agent_account_file.py
 !studio/agent_accounts.py
 !studio/agent_actions.py
+!studio/agent_apps.py
 !studio/agent_arrival.py
 !studio/agent_arrival_mail.py
 !studio/agent_authoring.py

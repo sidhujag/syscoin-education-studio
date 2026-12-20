@@ -191,8 +191,9 @@ class Host(TestCase):
         self.assertEqual(self.listed(self.manager),[host])
         self.f.now+=180
         self.assertFalse(self.listed(self.manager))
+        self.assertEqual(self.result(self.manager,host),job)
         with self.assertRaises(ValueError):
-            self.result(self.manager,host)
+            self.request(self.manager,host,"new")
         self.assertEqual(self.offer()["host"],offer["host"])
         self.assertEqual(self.result(self.manager,host),job)
         changed=self.offer(version="b"*64)

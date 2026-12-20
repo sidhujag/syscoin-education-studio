@@ -790,7 +790,7 @@ function mailReceipt(data,intent){
   if(b.action==="mail_contact"){
     if(!matchesContact(row,intent))throw Error();
     if(row.status!=="active")return "Contact #"+r.id+" · Current state · "+label(row.status)+".";
-    return "Opt-in recorded. Use New permission to allow email to this contact.";
+    return "Opt-in recorded. Sending to this contact needs a separate permission.";
   }
   if(row.status!==expected)throw Error();
   return cancel?"Email #"+r.id+" cancelled before sending.":"Consent withdrawn for contact #"+r.id+".";

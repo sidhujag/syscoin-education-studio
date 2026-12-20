@@ -3,7 +3,7 @@ from hashlib import sha256
 from unittest import TestCase
 from unittest.mock import patch
 
-from studio import org_inboxes as inbox, org_store as store
+from studio import org_directory, org_inboxes as inbox, org_store as store
 from tests import test_org_runtime as scripted
 
 
@@ -30,9 +30,8 @@ class InboxTests(TestCase):
         self.read.return_value = items
         self.assertTrue(inbox.refresh(self.f.path,actor="rpc",clock=lambda:self.f.now))
 
-    def current(self):
-        with store.database(self.f.path) as db:
-            return inbox.view(db,"rpc",self.f.now)
+    def unread(self):
+        return self.f.one("SELECT count(*) FROM org_notifications WHERE member_id='rpc' AND seen_at IS NULL")[0]
 
     def test_manual_check_does_not_enable_background_work(self):
         self.f.stop()
@@ -42,7 +41,8 @@ class InboxTests(TestCase):
         self.assertFalse(inbox.refresh(self.f.path, clock=lambda:self.f.now+3600))
         self.assertEqual(self.read.call_count,2)
         self.assertEqual(self.f.usage()["calls"],0)
-        self.assertTrue(self.current()["items"][0]["calendar"])
+        with store.database(self.f.path) as db:
+            self.assertTrue(inbox.pending_invite(db,"rpc",self.f.now))
 
     def test_new_invitation_precedes_ordinary_backlog(self):
         self.deliver([item(str(i),self.f.now-1) for i in range(20)]+[item("Meet",self.f.now,invite=True)])
@@ -50,7 +50,7 @@ class InboxTests(TestCase):
         packet = self.f.sent[-1]["inbox"]["notifications"]
         self.assertEqual((len(packet),packet[0]["kind"]),(20,"calendar invitation"))
         self.assertEqual(set(packet[0]),{"id","kind","channel","at"})
-        self.assertEqual(self.current()["unread"],1)
+        self.assertEqual(self.unread(),1)
         self.assertFalse(self.f.tick(after=10))
 
     def test_delivery_during_turn_keeps_wake_and_new_unread_identity(self):
@@ -63,17 +63,17 @@ class InboxTests(TestCase):
             self.deliver([item("New",f.now,invite=True)])
         self.assertTrue(f.tick(during=late,revisit_minutes=1440))
         f.restart()
-        self.assertEqual(self.current()["unread"],1)
+        self.assertEqual(self.unread(),1)
         self.assertTrue(f.tick(after=6))
         self.assertEqual(f.sent[-1]["inbox"]["notifications"][0]["kind"],"calendar invitation")
 
     def test_failed_batch_is_atomic_and_releases_lease(self):
         self.deliver([item("First",self.f.now),item("Later",self.f.now+301)])
-        self.assertEqual(self.current()["accounts"][0]["state"],"attention")
-        self.assertEqual(self.current()["items"],[])
+        self.assertTrue(self.f.one("SELECT issue FROM org_accounts")[0])
+        self.assertEqual(self.f.rows("SELECT id FROM org_notifications"),[])
         self.deliver([item("Fast clock",self.f.now+240)])
         self.assertEqual(self.f.one("SELECT cursor FROM org_accounts")[0],self.f.now)
-        self.assertEqual(self.current()["accounts"][0]["state"],"connected")
+        self.assertEqual(self.f.one("SELECT issue FROM org_accounts")[0],"")
 
     def test_stale_check_releases_only_its_own_lease(self):
         def stop(*_,**kwargs):
@@ -84,7 +84,7 @@ class InboxTests(TestCase):
             self.deliver([])
         self.read.side_effect = None
         self.deliver([item("Current",self.f.now)])
-        self.assertEqual([r["title"] for r in self.current()["items"]],["Current"])
+        self.assertEqual(self.f.one("SELECT title FROM org_notifications")[0],"Current")
 
     def test_late_reconnect_does_not_replace_new_assignment(self):
         def reconnect(*_):
@@ -95,7 +95,7 @@ class InboxTests(TestCase):
         with self.assertRaises(store.Conflict):
             self.link("slow.token")
         self.assertEqual(self.f.one("SELECT key_ref FROM org_accounts")[0],"new.token")
-        self.assertEqual(self.current()["unread"],0)
+        self.assertEqual(self.unread(),0)
 
     def test_failed_reconnect_releases_attempt_and_keeps_account(self):
         self.read.side_effect = OSError("offline")
@@ -127,9 +127,9 @@ class InboxTests(TestCase):
         self.f.restart()
         self.deliver([{**event,"redacted":True,"id":"mail-"+event["source"]}])
         self.deliver([event])
-        remaining, = self.current()["items"]
+        remaining = self.f.one("SELECT redacted,body,sender,url FROM org_notifications")
         self.assertTrue(remaining["redacted"])
-        self.assertEqual((remaining["text"],remaining["sender"],remaining["url"]),("","",""))
+        self.assertEqual((remaining["body"],remaining["sender"],remaining["url"]),("","",""))
 
     def test_real_provider_id_resembling_an_alias_stays_distinct_on_upgrade(self):
         first = item("alpha",self.f.now)
@@ -138,9 +138,10 @@ class InboxTests(TestCase):
         self.f.update("UPDATE org_notifications SET source=substr(source,4),seen_at=?",self.f.now)
         self.f.restart()
         self.deliver([first,other])
-        self.assertEqual(self.current()["unread"],0)
-        self.assertEqual(len(self.current()["items"]),2)
-        self.assertEqual(len({r["source"] for r in self.f.rows("SELECT source FROM org_notifications")}),2)
+        self.assertEqual(self.unread(),0)
+        sources = self.f.rows("SELECT source FROM org_notifications")
+        self.assertEqual(len(sources),2)
+        self.assertEqual(len({r["source"] for r in sources}),2)
 
     def test_onboarding_remains_enabled_with_no_outstanding_assignment(self):
         self.f.update("INSERT INTO org_mail_pool VALUES('botsinbox',1,1,0)")
@@ -151,4 +152,4 @@ class InboxTests(TestCase):
         self.f.restart()
         with store.database(self.f.path,write=True) as db:
             child = store.hire(db,self.f.now,store.member(db,"protocol"),"staff",role="Protocol editor",owner=True)
-            self.assertEqual(inbox.view(db,child,self.f.now)["accounts"][0]["state"],"waiting")
+            self.assertEqual(org_directory.email(db,child)["setup"],"choosing")

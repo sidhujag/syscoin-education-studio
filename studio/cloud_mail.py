@@ -4,6 +4,7 @@ import re
 import secrets
 import time
 
+from . import org_worker_mail
 from . import cloud_resources as resources, org_inboxes as inbox, org_mail, org_mailbox, org_runtime, org_store as store
 
 
@@ -132,7 +133,7 @@ def _key(service,provider,revision):
         return raw.decode("ascii")
 
 
-_NEXT="""SELECT m.id AS actor,m.name,p.provider,p.revision,x.client_id,x.name AS old_name,e.decided_at
+_DUE="""SELECT m.id AS actor,m.name,p.provider,p.revision,x.client_id,x.name AS old_name,e.decided_at
            FROM org_enrollment e JOIN org_members m ON m.id=e.member_id
            JOIN org_mail_pool p ON lower(e.plan)=p.provider AND p.enabled=1
            LEFT JOIN org_mail_requests x ON x.member_id=e.member_id
@@ -142,18 +143,26 @@ _NEXT="""SELECT m.id AS actor,m.name,p.provider,p.revision,x.client_id,x.name AS
            AND NOT EXISTS(SELECT 1 FROM org_mail_requests other WHERE other.provider=p.provider
                AND other.attempt!='' AND other.next_at>?)
            AND NOT EXISTS(SELECT 1 FROM org_accounts a WHERE a.member_id=m.id AND a.channel='email')
-           ORDER BY x.member_id IS NULL,e.decided_at,m.id LIMIT 1"""
+           """
+_ORDER=" ORDER BY x.member_id IS NULL,e.decided_at,m.id LIMIT 1"
+_NEXT=_DUE+_ORDER
+_INBOX=_DUE+" AND m.id=? AND p.provider=?"+_ORDER
 
 
 def _enabled(db,swarm):
     return not org_runtime._shutdown(swarm) and org_runtime.api_authorized(db,swarm)
 
 
-def _reserve(swarm,now):
+def _reserve(swarm,now,approval=None):
     with store.database(swarm.db_path,write=True) as db:
         ctl=store.settings(db)
-        row=db.execute(_NEXT,(now,now,now)).fetchone()
-        if not row or not _enabled(db,swarm):
+        if approval is None:
+            row=db.execute(_NEXT,(now,now,now)).fetchone() if _enabled(db,swarm) else None
+        elif org_worker_mail.valid(db,swarm,now,approval):
+            row=db.execute(_INBOX,(now,now,now,approval["actor"],approval["slot"])).fetchone()
+        else:
+            return None
+        if not row:
             return None
         # Stable across a lost POST response and worker or key replacement.
         actor,provider=row["actor"],row["provider"]
@@ -174,9 +183,9 @@ def _reserve(swarm,now):
         return actor,provider,row["revision"],client,name,attempt,ctl["epoch"],row["decided_at"]
 
 
-def _provision(service,now,clock):
+def _provision(service,now,clock,approval=None):
     path=service.swarm.db_path
-    claim=_reserve(service.swarm,now)
+    claim=_reserve(service.swarm,now,approval)
     if not claim:
         return
     actor,provider,revision,client,name,attempt,epoch,requested=claim
@@ -184,7 +193,9 @@ def _provision(service,now,clock):
 
     def current(db):
         ctl=store.settings(db)
-        return (ctl["epoch"]==epoch and _enabled(db,service.swarm)
+        allowed=(_enabled(db,service.swarm) if approval is None else
+                 org_worker_mail.valid(db,service.swarm,int(clock()),approval))
+        return (ctl["epoch"]==epoch and allowed
                 and db.execute("""SELECT 1 FROM org_mail_requests r JOIN org_mail_pool p USING(provider)
                     JOIN org_members m ON m.id=r.member_id JOIN org_enrollment e USING(member_id)
                     WHERE r.member_id=? AND m.active AND r.attempt=? AND p.revision=? AND p.enabled=1
@@ -237,11 +248,17 @@ def _provision(service,now,clock):
         # Recovery may confirm the original creation hours later. Start
         # the first poll at consent time so invitations in that gap survive.
         since=max(at-30*store.DAY,min(requested or now,at+1))
+        # An independent approval never authorizes a backfill through a
+        # previous operator's mailbox, even in the same wall-clock second.
+        if approval is not None:
+            since=max(since,approval["opened"]+1)
         if result and db.execute("""INSERT OR IGNORE INTO org_accounts(
                  member_id,channel,provider,account_id,handle,key_ref,checked_at,cursor,next_at)
                  VALUES(?,'email',?,?,?,?,?,?,?)""",
                  (actor,provider,result["account_id"],result["handle"],provider,at,since,max(at,since))).rowcount:
             db.execute("DELETE FROM org_mail_requests WHERE member_id=?",(actor,))
+            if approval is not None:
+                org_worker_mail.activated(db,approval)
             store.event(db,at,"studio","account","Email ready",peer=actor)
             org_mailbox.receipt(db,actor,at,address=result["handle"])
         elif full:
@@ -282,11 +299,25 @@ def tick(service,clock=time.time):
     now=int(clock())
     with store.database(path) as db:
         if not _enabled(db,service.swarm):
-            return
-        providers=dict(db.execute("SELECT provider,revision FROM org_mail_pool WHERE enabled"))
-        if not providers:
-            return
-        pending=db.execute(_NEXT,(now,now,now)).fetchone()
+            approval=org_worker_mail.due(db,service.swarm,now,_INBOX)
+            if not approval:
+                return
+        else:
+            approval=None
+            providers=dict(db.execute("SELECT provider,revision FROM org_mail_pool WHERE enabled"))
+            if not providers:
+                return
+            pending=db.execute(_NEXT,(now,now,now)).fetchone()
+    if approval is not None:
+        if not approval["account"]:
+            _provision(service,now,clock,approval)
+        else:
+            inbox.refresh(path,only=approval["actor"],clock=clock,
+                providers={approval["slot"]:approval["revision"]},
+                credentials=lambda p:_key(service,p,approval["revision"]),
+                stopping=service.swarm.org_shutdown.is_set,
+                authorized=lambda db:org_worker_mail.valid(db,service.swarm,int(clock()),approval))
+        return
     if pending:
         _provision(service,now,clock)
     for _ in range(4):

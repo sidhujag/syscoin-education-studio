@@ -61,7 +61,8 @@ def _intent(fields, data):
 
 def sign_intent(key, fields):
     data = fields["data"]
-    if fields["action"] in ("history", "poll") and topic(fields["action"], data):
+    discover = fields["action"] == "apps" and data.get("action") == "discover"
+    if discover or fields["action"] in ("history", "poll") and topic(fields["action"], data):
         if "intent" in data:
             raise ValueError("The worker signs its own search.")
         data["intent"] = wire._signed(key, b"request", _intent(fields, data))

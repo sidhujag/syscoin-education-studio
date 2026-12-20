@@ -1,0 +1,296 @@
+"""Local search over the current visibility projection, with no application I/O."""
+from copy import deepcopy
+from unittest import TestCase
+
+from studio.app_discovery import search
+
+
+def names(rows, query):
+    return [item["name"] for item in search(rows, query)["items"]]
+
+
+class Directory(TestCase):
+    def test_browse_consumes_one_lookahead_and_paginates_without_losing_ties(self):
+        rows = [dict(id=f"site-{i}", name="Workshop", provider=f"Team {i}") for i in range(36)]
+        stream = iter(rows)
+        self.assertEqual(search(stream), dict(items=rows[:12], next=12))
+        self.assertEqual(next(stream), rows[13])
+        for query in ("", " \t", "workshop", "work"):
+            with self.subTest(query=query):
+                self.assertEqual(search(rows, query, 12), dict(items=rows[12:24], next=24))
+                self.assertEqual(search(rows, query, 24), dict(items=rows[24:], next=None))
+                self.assertEqual(search(rows, query, 36), dict(items=[], next=None))
+        self.assertEqual(search(rows, limit=24)["next"], 24)
+        self.assertEqual(search([], "work"), dict(items=[], next=None))
+
+    def test_input_bounds_and_unicode_length(self):
+        rows = [dict(name="é" * 160)]
+        self.assertEqual(search(rows, rows[0]["name"], limit=1), dict(items=rows, next=None))
+        for opts in (dict(query="é" * 161), dict(query=None), dict(query=["one"]),
+                     dict(cursor=True), dict(cursor=-1), dict(cursor=2.0), dict(cursor="0"),
+                     dict(limit=True), dict(limit=0), dict(limit=25), dict(limit=1.5)):
+            with self.subTest(opts=opts), self.assertRaises(ValueError):
+                search(rows, **opts)
+        self.assertEqual(search(rows, cursor=2**63 - 1), dict(items=[], next=None))
+
+    def test_exact_id_name_and_title_outrank_an_entire_page_of_prefixes(self):
+        for field, query in (("id", "x.21"), ("name", "fetch_archive"), ("title", "Branch history")):
+            with self.subTest(field=field):
+                target = {field: query}
+                newer = [{field: query + "-copy-" + str(i)} for i in range(35)]
+                rows = newer + [target]
+                self.assertEqual(search(rows, "  " + query.upper() + "  ", limit=1),
+                                 dict(items=[target], next=1))
+                self.assertEqual(search(rows, query, 1, limit=24)["items"], newer[:24])
+
+    def test_exact_spelling_and_punctuation_survive_alias_and_case_folding(self):
+        rows = [dict(name=name) for name in ("lane_status", "Lane.Status", "lane-state", "lane.status")]
+        self.assertEqual(names(rows, "lane.status")[:2], ["lane.status", "Lane.Status"])
+        self.assertEqual(names(rows, "lane-state")[0], "lane-state")
+        self.assertEqual(names(rows, "LANE_STA")[0], "lane_status")
+
+    def test_literal_identifier_precedes_a_competing_display_label(self):
+        primary = dict(id="river", name="Flow")
+        other = dict(id="rapids", name="river")
+        self.assertEqual(search([other, primary], "river")["items"], [primary, other])
+        self.assertEqual(names([dict(name="slow", title="inspect"), dict(name="inspect")], "inspect"),
+                         ["inspect", "slow"])
+
+    def test_same_tool_different_providers_remains_a_choice(self):
+        first = dict(app="river", name="report", title="Service report", provider="West", version="r1")
+        second = dict(first, app="peak", provider="East", version="e1")
+        rows = [first, second]
+        self.assertEqual(search(rows, "report"), dict(items=rows, next=None))
+        self.assertEqual(search(rows, "report", 1, limit=1), dict(items=[second], next=None))
+        self.assertEqual(search(rows, "report by East")["items"][0], second)
+        self.assertEqual(search(rows, "West report")["items"][0], first)
+
+    def test_camel_case_prefixes_and_accented_aliases(self):
+        rows = [dict(name="queueHistory", title="São Paulo"), dict(name="network_fees"),
+                dict(name="rack_ids", title="Racks"), dict(name="archive", title=None)]
+        for query, answer in (("queue his", "queueHistory"), ("sao pau", "queueHistory"),
+                              ("tarifas", "network_fees"), ("identifiers", "rack_ids"),
+                              ("IDs", "rack_ids"), ("archive", "archive")):
+            with self.subTest(query=query):
+                self.assertEqual(names(rows, query), [answer])
+
+    def test_subject_coverage_outranks_repeated_words_and_verb_only_matches(self):
+        rows = [dict(name="view_lane", description="View a lane. " * 60),
+                dict(name="locate", description="Find these quantities."),
+                dict(name="lane_status", description="Read the condition for a lane."),
+                dict(name="logs", description="Review the old lanes and status reports.")]
+        self.assertEqual(names(rows, "Find the health of my lanes")[0], "lane_status")
+        self.assertEqual(names(rows, "Find sandboxes"), [])
+        self.assertEqual(names(rows, "%%???"), [])
+        self.assertEqual(names(rows, "Review status logs")[0], "logs")
+
+    def test_only_authorized_metadata_is_searchable_or_returned(self):
+        private = "UnlistedMandarin"
+        public = dict(name="port_state", title="Port condition", description="Read current output.", version="2")
+        tool = dict(public, inputSchema={"private": private}, outputSchema={"example": private},
+                    server={"command": [private]}, preferences=private, data=private, instructions=private)
+        before = deepcopy(tool)
+        self.assertEqual(search([tool], "")["items"], [public])
+        self.assertEqual(search([tool], "port")["items"], [public])
+        self.assertEqual(search([tool], private), dict(items=[], next=None))
+        self.assertEqual(tool, before)
+
+    def test_visibility_and_permissions_are_supplied_afresh_even_for_the_same_text(self):
+        app = dict(id="clock", name="Time", provider="Lab", revision="first", description="Pending dates",
+                   enabled=True, pinned=True, subscribed=True,
+                   permissions=dict(invoke=True, present=True, subscribe=True))
+        self.assertEqual(search([app], "dates")["items"], [app])
+        self.assertEqual(search([], "dates")["items"], [])
+        replacement = dict(app, revision="second", enabled=False, pinned=False, subscribed=False,
+                           permissions=dict(invoke=False, present=False, subscribe=False))
+        self.assertEqual(search([replacement], "dates")["items"], [replacement])
+        renamed = dict(replacement, description="Clock face")
+        self.assertEqual(search([renamed], "dates")["items"], [])
+        self.assertEqual(search([renamed], "face")["items"], [renamed])
+
+    def test_builtin_summary_and_permission_flags_do_not_expand_into_grant_lists(self):
+        card = dict(id="records", name="Ledger", summary="Inspect account history", present=True, builtin=True,
+                    permissions=dict(invoke=True, present=False, subscribe=False))
+        raw = dict(card, permissions=dict(card["permissions"], labels=["hidden"]))
+        self.assertEqual(search([raw], "history")["items"], [card])
+        self.assertEqual(search([raw], "hidden")["items"], [])
+
+    def test_longer_descriptions_retain_their_last_public_terms(self):
+        long = dict(name="stations", description="Read current output. " * 40 + "Coastal rainfall.")
+        self.assertEqual(names([long], "rainfall"), ["stations"])
+        self.assertEqual(names([dict(long, description="Weather alerts.")], "rainfall"), [])
+
+
+class Hybrid(TestCase):
+    def setUp(self):
+        from struct import pack
+        from unittest.mock import patch
+        from studio import app_semantics, org_multilingual, org_semantic
+
+        self.semantics = app_semantics
+        self.enterContext(patch.dict(app_semantics._VECTORS, clear=True))
+        self.encoded = []
+        observed = self.encoded
+
+        class Local(org_multilingual.Multilingual):
+            def __init__(self):
+                pass
+
+            def encode(self, texts, *, query=False):
+                observed.append((query, texts))
+                return [(self.tag, pack("<384f", *([(.5 if query or "Parcel" in t else -.5) / 96**.5] * 384)))
+                        for t in texts]
+
+        self.index = org_semantic.Index(Local())
+        self.item = dict(name="delivery", provider="West", title="Parcel location",
+                         description="Check the distribution center.", version="1")
+        self.query = "Track a shipment"
+
+    def prepare(self, items, query=None):
+        return self.semantics.prepare(items, self.query if query is None else query, self.index)
+
+    def test_no_overlapping_terms_and_a_weak_distractor(self):
+        other = dict(name="track_meet", title="Athletics")
+        items = [other, self.item]
+        self.assertEqual(search(items, self.query)["items"], [other])
+        scores = self.prepare(items)
+        self.assertEqual(search(items, self.query, semantic=scores)["items"], [self.item, other])
+        literal = dict(name=self.query)
+        self.assertEqual(search([self.item, literal], self.query, semantic=scores)["items"][0], literal)
+        self.assertEqual(self.prepare([other], self.query), {})
+
+    def test_rejoin_requires_the_current_query_and_public_version(self):
+        scores = self.prepare([self.item])
+        self.assertEqual(search([self.item], self.query, semantic=scores)["items"], [self.item])
+        self.assertEqual(search([], self.query, semantic=scores)["items"], [])
+        self.assertEqual(search([self.item], "different", semantic=scores)["items"], [])
+        for field in ("id", "app", "title", "description", "name", "version", "revision", "provider"):
+            with self.subTest(field=field):
+                current = dict(self.item, **{field: "changed"})
+                self.assertEqual(search([current], self.query, semantic=scores)["items"], [])
+        # The same text under a different identity can be ranked only if it
+        # appears on a new authorized pass. No membership or query is cached.
+        replacement = dict(self.item, provider="East")
+        new = self.prepare([replacement])
+        self.assertEqual(search([replacement], self.query, semantic=new)["items"], [replacement])
+        self.assertEqual(sum(not query for query, _ in self.encoded), 1)
+        self.assertEqual(sum(query for query, _ in self.encoded), 2)
+
+    def test_no_unauthorized_rows_can_compete_with_the_current_shortlist(self):
+        from unittest.mock import patch
+        with patch.object(self.semantics, "_CANDIDATES", 1):
+            self.prepare([dict(self.item, title=f"Parcel {i}") for i in range(15)])
+            self.assertEqual(self.semantics.prepare([], self.query, self.index), {})
+            scores = self.prepare([self.item])
+            self.assertEqual(search([self.item], self.query, semantic=scores)["items"], [self.item])
+
+    def test_only_public_titles_and_descriptions_go_to_the_encoder(self):
+        raw = dict(self.item, _operations=["unlisted_name"], arguments={"unused": "private"},
+                   inputSchema={"properties": {"unused": {}}}, notes="private")
+        scores = self.prepare([raw])
+        self.assertEqual(self.encoded, [(False, ["Parcel location. Check the distribution center."]),
+                                        (True, [self.query])])
+        page = search([raw], self.query, semantic=scores, inputs=["unused"])
+        self.assertEqual(page, dict(items=[self.item], next=None))
+
+    def test_blank_or_literal_queries_skip_model_work_and_use_authorized_operations(self):
+        from studio.app_discovery import exact
+        raw = dict(self.item, id="lane", _operations=["see_package"])
+        for word in ("see_package", "delivery", "lane", "  Parcel location "):
+            self.assertTrue(exact([raw], word))
+            self.assertEqual(self.prepare([raw], word), {})
+            self.assertEqual(search([raw], word)["items"][0], dict(self.item, id="lane"))
+        for word in ("", "  ", "????", "word" * 41, None):
+            self.assertFalse(exact([raw], word))
+            self.assertEqual(self.semantics.prepare([raw], word, self.index), {})
+        self.assertFalse(exact([raw], "SEE_PACKAGE"))
+        self.assertFalse(exact([self.item], "see_package"))
+        self.assertEqual(search([self.item], "see_package")["items"], [])
+        self.assertEqual(self.encoded, [])
+
+    def test_shape_only_breaks_ties_and_never_adds_properties_as_search_terms(self):
+        def tool(provider, fields, required):
+            return dict(name="summary", provider=provider, inputSchema=dict(
+                type="object", properties={k: {"type": "string"} for k in fields}, required=required))
+        tools = [tool("North", ["subject", "code"], ["subject", "code"]),
+                 tool("South", ["subject", "language"], ["subject"]),
+                 tool("West", ["district"], ["district"])]
+        self.assertEqual(search(tools, "summary", inputs=["subject"], limit=1),
+                         dict(items=[dict(name="summary", provider="South")], next=1))
+        self.assertEqual(search(tools, "summary", inputs=["subject"], cursor=1, limit=1)["items"][0]["provider"],
+                         "North")
+        self.assertEqual(search(tools, inputs=["district"])["items"][0]["provider"], "West")
+        self.assertEqual(search(tools, "district", inputs=["district"])["items"], [])
+        literal = dict(name="overview")
+        self.assertEqual(search([*tools, literal], "overview", inputs=["subject"])["items"][0], literal)
+
+    def test_unavailable_or_nonlocal_encoder_falls_back_without_external_calls(self):
+        from studio import org_semantic
+        from unittest.mock import Mock
+        foreign = Mock()
+        for index in (None, object(), foreign, org_semantic.Index(foreign)):
+            self.assertEqual(self.semantics.prepare([self.item], self.query, index), {})
+            self.assertEqual(self.semantics.warm([self.item], index), 0)
+        self.assertEqual(foreign.mock_calls, [])
+
+    def test_bad_or_missing_vectors_and_runtime_errors_leave_lexical_results(self):
+        from unittest.mock import patch
+        from struct import pack
+        tag = self.index.encoder.tag
+        for bad in ([], [None], [("different", b"")], [(tag, b"")], [(tag, bytes(1536))],
+                    [(tag, pack("<f", float("nan")) * 384)]):
+            with patch.object(self.index.encoder, "encode", return_value=bad):
+                self.assertEqual(self.prepare([self.item]), {})
+        with patch.object(self.index.encoder, "encode", side_effect=OSError("unavailable")):
+            scores = self.prepare([self.item])
+            self.assertEqual(search([self.item], "Parcel", semantic=scores)["items"], [self.item])
+        self.assertFalse(self.semantics._VECTORS)
+
+    def test_bounded_warmup_and_full_precision_candidate_limit(self):
+        from studio import org_semantic
+        from unittest.mock import patch
+        rows = [dict(name=f"Tide {i}") for i in range(500)] + [self.item]
+        self.assertEqual(self.prepare(rows), {})
+        self.assertEqual(len(self.encoded[0][1]), self.semantics._BATCH)
+        for i in range(0, len(rows), 64):
+            self.semantics.warm(rows[i:i+64], self.index)
+        self.encoded.clear()
+        with patch.object(org_semantic, "_similarity", wraps=org_semantic._similarity) as score:
+            scores = self.prepare(rows)
+            self.assertLessEqual(score.call_count, self.semantics._CANDIDATES + 1)
+        self.assertEqual(search(rows, self.query, semantic=scores)["items"], [self.item])
+        self.assertEqual(self.encoded, [(True, [self.query])])
+
+    def test_word_pages_keep_their_order_when_the_index_warms(self):
+        rows = [dict(name=f"track_{i}") for i in range(26)]
+        items = rows + [self.item]
+        first = search(items, self.query, semantic=self.prepare(items))
+        self.assertEqual(first["next"], 12)
+        scores = self.prepare(items)
+        self.assertTrue(scores)
+        second = search(items, self.query, first["next"], semantic=scores)
+        self.assertEqual(second["next"], 24)
+        last = search(items, self.query, second["next"], semantic=scores)
+        self.assertIsNone(last["next"])
+        self.assertEqual(first["items"] + second["items"] + last["items"], rows)
+        self.assertEqual(search(items, self.query, semantic=scores)["items"][0], self.item)
+
+    def test_hybrid_pages_require_their_ranking_and_can_restart_or_retry(self):
+        rows = [dict(name=f"track_{i}") for i in range(26)]
+        items = rows + [self.item]
+        self.semantics.warm(items, self.index)
+        scores = self.prepare(items)
+        first = search(items, self.query, semantic=scores)
+        cursor = first["next"]
+        self.assertEqual(cursor, int(float(cursor)))
+        self.assertLess(cursor, 2**53)
+        for offline in (None, {}):
+            stale = search(items, self.query, cursor, semantic=offline)
+            self.assertFalse(stale["items"])
+            self.assertIsNone(stale["next"])
+            self.assertIn("first page", stale["restart"])
+            self.assertEqual(search(items, self.query, semantic=offline)["items"], rows[:12])
+        second = search(items, self.query, cursor, semantic=scores)
+        last = search(items, self.query, second["next"], semantic=scores)
+        self.assertIsNone(last["next"])
+        self.assertEqual(first["items"] + second["items"] + last["items"], [self.item] + rows)

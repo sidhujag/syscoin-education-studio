@@ -335,15 +335,15 @@ def revoke(db, actor, now, id, operation, reason, deployment=""):
                    dict(action="revoke",id=id,operation=operation,reason=reason))
 
 
-def change(db, now, data, *, deployment=""):
-    """Called only after fresh owner approval. Retries return the current redacted view."""
+def decide(db, now, data, *, deployment=""):
+    """The same fresh owner decision, returning just its immutable receipt."""
     view = _View(db,now,deployment)
     if data.get("action")=="revoke":
-        _revoke(view,None,data)
+        return _revoke(view,None,data)
     elif data.get("action")=="grant":
         _shape(data,"actor","scope","slot","revision","limit","minutes","operation")
-        if _cache(db,"owner",data):
-            return owner(db,now,deployment=deployment)
+        if prior := _cache(db,"owner",data):
+            return prior
         actor = identifier(data["actor"])
         member = view.actor(actor)
         host = view.hosts.get(identifier(data["slot"]))
@@ -364,10 +364,9 @@ def change(db, now, data, *, deployment=""):
             actor,name,binding,slot,revision,image,deployment,created,expires,quota)
             VALUES(?,?,?,?,?,?,?,?,?,?)""",(actor,member["name"],view.members[actor][1],
             host["slot"],host["revision"],host["image"],deployment,view.now,view.now+60*minutes,limit)).lastrowid
-        _record(db,"owner",data,dict(id=ident))
+        return _record(db,"owner",data,dict(id=ident))
     else:
         raise ValueError("Choose a CPU permission action.")
-    return owner(db,now,deployment=deployment)
 
 
 def _permissions(view, actor):

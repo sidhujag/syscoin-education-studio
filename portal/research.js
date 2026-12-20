@@ -33,6 +33,9 @@ export function researchEvidence(parent,{trial_rule:rule,trial_rule_error:error,
 
 function evidenceEditor(fields,item,amend){
   const previous=item?.trial_rule;
+  // The displayed requirement can come from the wording alone. On amendment
+  // only a saved owner choice should preselect an override of the new wording.
+  const inferred=amend&&previous&&!item.trial_approved;
   const group=node("div","research-rule"),options=node("div","research-options"),help=node("small");
   function field(caption,id,values){
     const wrap=node("div"),label=node("label","",caption),el=node(values?"select":"input");
@@ -50,10 +53,9 @@ function evidenceEditor(fields,item,amend){
   target.oninput=()=>target.setCustomValidity("");
   compare.required=target.required=true;
   if(previous){
-    // A held legacy observation cannot stand in for a fresh owner choice.
-    if(!item.trial_rule_error)check.value=previous.trial_check;
+    if(!item.trial_rule_error&&!inferred)check.value=previous.trial_check;
     count.value=previous.minimum_executions;
-    if(previous.trial_check==="target"){
+    if(check.value==="target"){
       compare.value=previous.comparator;
       target.value=previous.target;
     }
@@ -67,6 +69,7 @@ function evidenceEditor(fields,item,amend){
     options.classList.toggle("measured",!!kind);
     help.textContent={
       "":item?.trial_rule_error?"Choose a check, or revise the brief and success criterion for public reading.":
+        inferred?"Studio will check the revised brief and success criterion. Choose a check to set it yourself.":
         "For public reading, leave this unchanged. Choose a check to require Studio runs.",
       observe:"Report the results even when the outputs differ.",
       equal_output:"Require identical outputs from at least two distinct runs.",
@@ -91,6 +94,7 @@ function evidenceEditor(fields,item,amend){
   return {explain,apply(body){
     warning.hidden=true;
     const rule=check.value?{trial_check:check.value,minimum_executions:Number(count.value)}:null;
+    if(inferred&&!rule)return true;
     if(rule?.trial_check==="target"){
       const value=target.valueAsNumber;
       if(!Number.isFinite(value)||decimal(target.value)!==decimal(value)){
@@ -107,7 +111,7 @@ function evidenceEditor(fields,item,amend){
       if(relaxing&&(!amend||body.criterion===item.criterion))
         return explain(amend?"Update the success criterion to change the approved check.":
           "Use Amend scope to change the approved check.");
-      if(!item.trial_rule_error&&(!amend||body.criterion===item.criterion)&&!changed&&
+      if(!inferred&&!item.trial_rule_error&&(!amend||body.criterion===item.criterion)&&!changed&&
          previous.minimum_executions===rule.minimum_executions)
         return true;
     }
@@ -228,8 +232,10 @@ export function researchPanel({api,refresh,ready,members,version,memberName}){
         modal.close();refresh();
       }catch(error){
         if(dialog!==modal)return;
-        if(error.status===409){
-          status.textContent="The assignment changed. Close this form and review the latest version.";
+        if(error.status===409||error.status===403){
+          save.textContent=caption;
+          status.textContent=error.status===403?"Only the owner can edit research. Close this form and check your access.":
+            "The assignment changed. Close this form and review the latest version.";
           refresh();
         }else if(error.status===400){
           pending=null;fields.disabled=save.disabled=false;save.textContent=caption;

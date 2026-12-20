@@ -139,14 +139,28 @@ class Index:
                     return 0
             tag += ":windows-v1"
             with database(path,write=True) as db:
+                native = getattr(db, "vectors", None)
+                if native:
+                    from .pg_vectors import FORMAT
+                    tag += FORMAT
                 prior = db.execute("SELECT tag FROM org_vector_format").fetchone()
-                if not prior or prior[0]!=tag:
+                reset = not prior or prior[0] != tag
+                if native:
+                    native.prepare(db, reset)
+                if reset:
                     db.execute("DELETE FROM org_vectors")
                     db.execute("INSERT OR REPLACE INTO org_vector_format VALUES(1,?)",(tag,))
                 self.ready = bool(db.execute("SELECT 1 FROM org_vectors LIMIT 1").fetchone())
             self._format_tag = tag
             self.prepared = True
         with database(path) as db:
+            # A different worker generation can rebuild the cache during
+            # handover, even when there are no pending documents. Reopen
+            # the selected format on the next sweep, never mix the two.
+            if not db.execute("SELECT 1 FROM org_vector_format WHERE id=1 AND tag=?", (self._format_tag,)).fetchone():
+                self.prepared = self.ready = False
+                self.after.clear()
+                return 0
             pending = [(family,row,_parts(family,row)) for family in self.families
                        for row in _pending(db,family,limit,self.after.get(family))]
         if not pending:
@@ -156,9 +170,12 @@ class Index:
         with database(path,write=True) as db:
             # Another worker may have rebuilt the index while this batch was encoding.
             if not db.execute("SELECT 1 FROM org_vector_format WHERE id=1 AND tag=?", (self._format_tag,)).fetchone():
-                self.ready = False
+                self.prepared = self.ready = False
+                self.after.clear()
                 return 0
             watched = set()
+            native = getattr(db, "vectors", None)
+            documents = []
             for family,row,parts in pending:
                 # An unsupported language must not strand the rest of the queue.
                 self.after[family] = row["position"]
@@ -176,10 +193,15 @@ class Index:
                     FROM {table} WHERE {key}=? AND {where}""", (row["id"],)).fetchone()
                 if current != row:
                     continue
-                db.executemany("INSERT OR REPLACE INTO org_vectors VALUES(?,?,?,?,?)",
-                    ((family, row["id"], name, model, vector)
-                     for (name,_),(model,vector) in zip(parts,values)))
+                windows = [(name, model, vector) for (name,_),(model,vector) in zip(parts,values)]
+                if native:
+                    documents.append((family, row["id"], windows))
+                else:
+                    db.executemany("INSERT OR REPLACE INTO org_vectors VALUES(?,?,?,?,?)",
+                                   ((family, row["id"], *window) for window in windows))
                 written += 1
+            if native:
+                native.publish(db, documents)
         self.ready = written > 0
         return written
 
@@ -196,7 +218,7 @@ class Index:
             LOG.warning("Local sentence lookup unavailable. Using the concept index.")
             return None
 
-    def run(self, path, stop):
+    def run(self, path, stop, *, close=True):
         try:
             while not stop.is_set():
                 try:
@@ -207,7 +229,8 @@ class Index:
                     LOG.warning("Local memory indexing paused. Retrying shortly.")
                 stop.wait(3 if self.ready else 30)
         finally:
-            self.encoder.close()
+            if close:
+                self.encoder.close()
 
 
 def _similarity(query, blob):
@@ -240,13 +263,19 @@ def _best(rows, vector, limit):
     return matches
 
 
-def notes(db, active, args, vector, limit):
-    if not vector:
+def matches(db, family, select, args, vector, limit):
+    """The same source, scope, model and eligibility predicates for both stores."""
+    if not vector or limit <= 0:
         return {}
-    rows = db.execute(f"""SELECT n.id,v.part,v.vector FROM org_notes n
+    if native := getattr(db, "vectors", None):
+        return native.best(db, family, select, args, vector, limit)
+    return _best(db.execute(select, (vector[0], *args)), vector, limit)
+
+
+def notes(db, active, args, vector, limit):
+    return matches(db, "note", f"""SELECT n.id,v.part,v.vector AS link FROM org_notes n
             JOIN org_vectors v ON v.ref=n.id AND v.family='note' AND v.model=?
-            WHERE {active}""", (vector[0],*args))
-    return _best(rows,vector,limit)
+            WHERE {active}""", args, vector, limit)
 
 
 def _public_matches(db, family, vector, limit):
@@ -255,11 +284,11 @@ def _public_matches(db, family, vector, limit):
         return []
     # Drive the join from this model's vectors and probe source rowids.
     # An IN-only join can rescan the entire report table for every window.
-    rows = db.execute(f"""SELECT s.{key},v.part,v.vector FROM org_vectors v JOIN {table} s
-        ON s.{key}=v.ref WHERE v.family=? AND v.model=? AND {where}
-        AND v.ref IN (s.{key}, CAST(s.{key} AS TEXT))""", (family, vector[0]))
+    hits = matches(db, family, f"""SELECT s.{key},v.part,v.vector AS link FROM org_vectors v JOIN {table} s
+        ON s.{key}=v.ref WHERE v.model=? AND v.family=? AND {where}
+        AND v.ref IN (s.{key}, CAST(s.{key} AS TEXT))""", (family,), vector, limit)
     # Public suggestions have a higher floor than a member's own notebook.
-    return [ident for ident,(score,_) in _best(rows, vector, limit).items() if score>=.5]
+    return [ident for ident,(score,_) in hits.items() if score>=.5]
 
 
 def lessons(db, vector, limit=6):
@@ -299,9 +328,9 @@ def people(db, text, vector, *, visible=None, limit=6):
         where += " AND m.id IN (" + ",".join("?" for _ in args) + ")"
     similar = {}
     if vector:
-        rows = db.execute(f"""SELECT m.id,v.part,v.vector FROM org_members m JOIN org_vectors v
-                ON v.family='person' AND v.ref=m.id AND v.model=? WHERE {where}""",(vector[0],*args))
-        similar = _best(rows, vector, limit*3)
+        similar = matches(db, "person", f"""SELECT m.id,v.part,v.vector AS link FROM org_members m
+                JOIN org_vectors v ON v.family='person' AND v.ref=m.id AND v.model=?
+                WHERE {where}""", args, vector, limit*3)
     words = set(knowledge._terms(text[:240])) - {"Syscoin"}
     ranked = []
     for row in db.execute(f"SELECT m.* FROM org_members m WHERE {where}", args):

@@ -34,7 +34,7 @@ READS = {"meet-host","personal-profiles","session", "snapshot", "settings", "mes
          "inbox","cleanup","community","learning","member-inspection","member-standing","assembly","peers","knowledge","worklog","thread_files"}
 WRITES = {"channel-people","channel-post","channel-preview","set-meet-host","prepare-profiles","storyboard", "nonce", "login", "logout", "save-key", "reveal-key", "control", "message", "reply", "decision", "assignment", "seen", "cleanup",
           "resource", "heartbeat", "compute", "batch", "group", "group-message", "upload", "media", "remove-media", "sessions", "voice", "steer", "maintenance", "browser", "contribute", "learning_action","public",
-          "member-preferences", "research-scope","assembly","task-link","calculation-check"}
+          "member-preferences", "research-scope","assembly","task-link","calculation-check","apps"}
 
 
 @dataclass(frozen=True)
@@ -49,6 +49,7 @@ class Config:
     deployment: str = ""
     alias: str = ""
     inference_routes: tuple = ()
+    apps_file: str = field(default="", repr=False)
 
     @classmethod
     def env(cls):
@@ -63,7 +64,8 @@ class Config:
                    env["CLOUD_OWNER_EMAIL"],tuple(s.strip() for s in env.get("CLOUD_VIEWERS","").split(",") if s.strip()),
                    env["CLOUD_VAULT_KEY"], env.get("CLOUD_API_MODEL", ""), int(env.get("CLOUD_WORKERS","8")),
                    deployment, alias=env.get("STUDIO_PORTAL_ALIAS", ""),
-                   inference_routes=org_routes.parse(env.get("CLOUD_INFERENCE_ROUTES","[]")))
+                   inference_routes=org_routes.parse(env.get("CLOUD_INFERENCE_ROUTES","[]")),
+                   apps_file=env.get("STUDIO_APPS_FILE",""))
 
     def check(self):
         for origin in (self.origin, self.alias or self.origin):
@@ -111,6 +113,12 @@ class Service:
         self.swarm.org_route_revision=lambda:self.vault.metadata()["revision"]
         from . import cloud_people
         self.identity.participant = cloud_people.resolve(self.swarm.db_path)
+        from .app_native import registry
+        from .org_apps import Hub
+        self.apps = Hub(getattr(config, "apps_file", ""), owner=config.owner, native=registry())
+        # The worker checks built-in subscriptions and approvals even on a
+        # workspace with no separately configured MCP service.
+        self.swarm.org_apps = self.apps
         if not org_runtime.api_model(self.swarm):
             # The persisted roster determines whether Studio must run a model.
             # A later environment edit cannot convert an existing hosted team.
@@ -307,28 +315,26 @@ class Service:
                                            voice=data["voice"],recall=data["recall"])
             return response({"preferences":updated.view()})
         if op == "messages":
-            if not re.fullmatch(r"[a-z0-9_-]{1,100}", member):
+            if not org_chat.ID.fullmatch(member):
                 return error(400, "Choose one member.")
             before = organization._cursor(data, "before")
             with org_store.database(self.swarm.db_path) as db:
                 now = int(time.time())
-                history = org_chat.history(db, now, "dm:" + member, before, owner=True)
-                from . import cloud_briefing, cloud_direct, org_attendance, org_worklog
-                from . import org_meet_chat
-                org_meet_chat.annotate(db,now,member,history["items"])
-                cloud_briefing.update_attachments(db,now,history["items"])
-                org_worklog.annotate(db,now,"dm:"+member,history["items"])
-                meet=org_attendance.view(db,member,now)
+                from . import cloud_briefing, cloud_direct, org_voice_access
+                history,items,visible=cloud_briefing.owner_history(db,now,"dm:"+member,before,
+                    apps=getattr(self,"apps",None))
+                config=getattr(self,"config",None)
+                meet=org_voice_access.meet_view(db,member,now,getattr(config,"deployment",""))
                 direct = cloud_direct.latest(db,member,now) if not before else None
                 from . import cloud_calendar, cloud_calendar_tags
                 address = cloud_calendar.contacts(db).get(member)
-                tag = cloud_calendar_tags.tag(db,getattr(self,"config",None),member)
+                tag = cloud_calendar_tags.tag(db,config,member)
                 read=getattr(self.swarm,"org_calendar",None)
                 calendar=read(db,member,now) if read and not before else None
                 from . import org_perspective, org_steering
                 learning = org_perspective.changes(db, member, now)
                 task = org_steering.active(db,now,member)
-                steering = org_steering.receipts(db,[m["id"] for m in history["items"] if not m.get("held")])
+                steering = org_steering.receipts(db,visible)
                 # A busy conversation must not push the latest reports out of view.
                 reports = [dict(row) for row in db.execute("""SELECT id,title,kind,created_at
                     FROM org_events WHERE member_id=?
@@ -338,8 +344,8 @@ class Service:
                 for report in reports:
                     if report["id"] in held:
                         report["title"] = "Source on hold"
-                cloud_media.describe(self.pool,history["items"],db=db)
-                from . import org_checkins, org_pods, org_arrival_mail, org_arrival_media, org_voice_access
+                cloud_media.describe(self.pool,items,db=db)
+                from . import org_checkins, org_pods, org_arrival_mail, org_arrival_media
                 # The owner can edit the profile from any page. A fresh read
                 # recovers a lost save receipt or a conflict in another tab.
                 prefs=None if member in org_arrival_mail.external(db) else org_pods.preferences(db,member)
@@ -350,9 +356,9 @@ class Service:
             # workspace lock while checking actual funding availability.
             available=shared_voice=="operator" or shared_voice=="studio" and self.vault.metadata()["configured"]
             keys = ("id","member_id","body","created_at","unread","held","kind","reply","answers","media","simulated",
-                    "work","work_unavailable","meet_delivery","tasks","subject")
+                    "work","work_unavailable","meet_delivery","tasks","subject","app_card")
             return response({"member":member, **({"email":address} if address else {}), "items":[{k:item[k] for k in keys if k in item}
-                                                       for item in history["items"]],
+                                                       for item in items],
                              "before":history["before"], "reports":reports,**history["owner"],
                              **({"preferences":prefs.view(),"schedule":schedule} if prefs else {"voice":available}),
                              **({"media_previews":True} if previews else {}),
@@ -467,7 +473,7 @@ class Service:
                 data["action"] = "group_message"
             elif data["action"] == "start":
                 if not self.presence()[1]:
-                    return error(409, "Wait for the Vercel worker to connect before starting.")
+                    return error(409, "Wait for the Studio worker to connect before starting.")
                 key = self.vault.metadata()
                 if not key["configured"]:
                     return error(409, "Save your OpenAI key first.")
@@ -520,6 +526,14 @@ class Service:
         user = auth.validate(session)
         if not user:
             return error(401, "Sign in to Studio.")
+        if op == "apps":
+            from . import app_native, cloud_apps
+            try:
+                return response(cloud_apps.portal(self, session, user, data))
+            except app_native.ConfirmAccount:
+                return error(428, "Confirm your Google sign-in for this change.")
+            except PermissionError:
+                return error(403, "Check your membership and app access.")
         if op in ("channel-list","channel-read","channel-post","channel-preview"):
             from . import cloud_people
             try:
@@ -536,10 +550,14 @@ class Service:
                 return response(org_people.change(db,int(time.time()),data,owner=user.email))
         if op == "session":
             info = asdict(user)
+            if user.role == "owner" and getattr(self, "apps", None):
+                info["apps"] = True
             if user.role != "owner":
                 from . import cloud_people
                 if cloud_people.actor(user,self):
                     info.update(channels=True, realtime=True)
+                    if getattr(self, "apps", None):
+                        info["apps"] = True
                 if user.role == "participant":
                     return response(info)
             # An owner can still remove old invitations after the final viewer is dropped.
@@ -602,7 +620,7 @@ class Service:
             with org_store.database(self.swarm.db_path) as db:
                 if op=="member-standing":
                     from . import org_standing
-                    details=org_standing.view(db,member,int(time.time()))
+                    details=org_standing.view(db,member,int(time.time()),before=organization._cursor(data,"before"))
                 else:
                     from . import cloud_inspection
                     details=cloud_inspection.view(db,self.swarm,member,int(time.time()))
@@ -673,6 +691,9 @@ def _valid_body(op, data):
     """Allow only the portal's wire shapes. Handlers check scope, revisions and limits."""
     if not isinstance(data,dict):
         return False
+    if op == "apps":
+        # The same action validators handle nested arguments on both transports.
+        return isinstance(data.get("action"), str)
     lists = ({"members","teams","selected"} if op=="group" else {"media"} if op in ("message","group-message")
              else {"selected"} if op=="cleanup" else {"subjects"} if op=="research-scope" else set())
 
@@ -705,10 +726,20 @@ def _valid_body(op, data):
 
 def configured_service():
     from . import pg_tls
+    remote = os.getenv("STUDIO_REMOTE_WORKER") == "1"
+    if remote:
+        from . import cloud_worker
+        cloud_worker.credentials()
     config = Config.env()
     pool = Pool(pg_tls.settings(os.environ))
     try:
-        return Service(config,pool)
+        service = Service(config,pool)
+        if remote:
+            from . import org_semantic, pg_encoder
+            client = pg_encoder.Client(pool, service.swarm.db_path.record_namespace, config.deployment)
+            service.swarm.org_index = org_semantic.Index(client, public=True)
+            pool.on_close(client.close)
+        return service
     except BaseException:
         pool.close()
         raise
@@ -739,6 +770,9 @@ def routes(service=None):
 
     @app.api_route("/api/studio", methods=["GET","POST"])
     async def handle(request: Request):
+        if request.query_params.get("op")=="worker":
+            from . import cloud_worker
+            return await cloud_worker.endpoint(request, get_service)
         if request.query_params.get("op")=="arrival":
             from . import cloud_assembly
             return await cloud_assembly.endpoint(request,get_service)
@@ -756,12 +790,12 @@ def routes(service=None):
         allowed = ({"op","member","before","category"} if op=="thread_files" else
                    {"op","member","before","item","thread","events","linked_before","outputs_before"} if op=="worklog" else
                    {"op","member","before","root"} if op in ("conversation","channel-read") else
-                   {"op","member","before"} if op=="messages" else
+                   {"op","member","before"} if op in ("messages","member-standing") else
                    {"op","search","kind","before","item"} if op=="knowledge" else
                    {"op","before","resource"} if op=="peers" else
                    {"op","before"} if op=="channel-list" else
                    {"op","before","search"} if op=="conversations" else
-                   {"op","member"} if op in ("member-inspection","member-standing") else
+                   {"op","member"} if op=="member-inspection" else
                    {"op","job","before"} if op=="engineering" else
                    {"op","page"} if op=="cleanup" and not write else
                    {"op","kind","page","project_page","item"} if op=="briefing" else {"op"})
@@ -790,7 +824,7 @@ def routes(service=None):
             raw = bytearray()
             # Voice updates contain nested JSON. Account for escaped tool
             # arguments and a bounded batch of transcript fragments together.
-            limit={"upload":462000,"resource":24576,"voice":65536}.get(op,12288)
+            limit={"upload":462000,"resource":24576,"voice":65536,"apps":32768}.get(op,12288)
             async for chunk in request.stream():
                 if len(raw)+len(chunk)>limit:
                     return error(413, "Request too large.")
@@ -815,13 +849,10 @@ def routes(service=None):
             data = {k:query[k] for k in ("job","before") if k in query}
             if len(data)>1:
                 return error(400, "Choose a job or a page.")
-        elif op in ("messages","peers","channel-list") and "before" in request.query_params:
-            cursors = request.query_params.getlist("before")
-            data["before"] = cursors[0] if len(cursors) == 1 else ""
-        if op=="peers" and "resource" in query:
-            if query["resource"] not in ("uses","attention"):
+        elif op in ("messages","member-standing","peers","channel-list"):
+            data = {k:query[k] for k in ("before","resource") if k in query}
+            if "resource" in data and data["resource"] not in ("uses","attention"):
                 return error(400,"Choose the shared activity view.")
-            data["resource"]=query["resource"]
         try:
             if op in ("heartbeat","batch"):
                 from . import cloud_resources

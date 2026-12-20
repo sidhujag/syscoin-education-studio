@@ -1,0 +1,307 @@
+"""One local discovery page. A result identifies a source, never a permission to use it."""
+from dataclasses import dataclass
+from itertools import islice
+
+from . import agent_history, agent_store, app_discovery, app_semantics, org_agent_library as library
+from . import org_apps, org_arrival_mail, org_field_reports, org_guides, org_library_view as owner
+from . import org_people, org_people_view, org_store as store
+
+
+_REFERENCES = {"note", "guide", "method", "tool", "solution"}
+_KINDS = _REFERENCES | {"person", "app", "operation"}
+_HYBRID = 1 << 52
+_POSITION = 1 << 24
+_PAGE = 12
+_RESTART = "Search order changed. Start again from the first page."
+
+
+def _binding(ctx, intent, kinds):
+    if ctx.owner:
+        return ("owner",)
+    if ctx.human:
+        rooms = org_people.channels(ctx.db, ctx.actor)
+        if not rooms or not org_people.names(ctx.db, [ctx.actor]):
+            raise PermissionError()
+        return ctx.actor, sorted((r["id"], r["revision"], r["joined_after"]) for r in rooms)
+    # The ingress verifies both signatures and the exact outer serial. Keep
+    # the same placement, shared-work consent and grants across model work.
+    row = org_apps.placement(ctx.db, ctx.actor)
+    if (not ctx.agent or not row or row["id"] != ctx.row["id"] or not intent
+            or intent.get("identity") != ctx.row["identity"]
+            or any(intent.get(k) != row[k] for k in ("public_key", "reference"))):
+        raise PermissionError()
+    if not kinds.difference(("app", "operation")):
+        return ctx.actor, row["id"], None
+    busy = ctx.db.execute("""SELECT 1 FROM org_turns WHERE member_id=? AND deadline>?
+        AND status IN ('preparing','working')""", (ctx.actor, ctx.now)).fetchone()
+    try:
+        shared = None if busy else library.binding(ctx.db, ctx.now, ctx.actor)
+    except store.Conflict:
+        # Current-context-only limits Studio reads. An independently authorized
+        # app listing still comes from the ingress's fresh access check.
+        shared = None
+    return ctx.actor, row["id"], shared
+
+
+def _operation_id(app, name):
+    # App identifiers contain no colon. Keep a readable exact lookup where
+    # possible, and a disjoint short key for long names or library citations.
+    key = f"{app}:{name}"
+    if len(key) <= 160 and key == key.strip() and not library.citation(key) and "join1_" not in key:
+        try:
+            return agent_store.text(key, 640)
+        except ValueError:
+            pass
+    return "op@" + agent_store.digest([app, name])[:32]
+
+
+def _directory(ctx, listings, kinds):
+    if "person" in kinds:
+        people = (org_arrival_mail._contacts(ctx.db, store.member(ctx.db, ctx.actor)) if ctx.agent
+                  else org_people_view._members(ctx.db))
+        for person in people.values():
+            yield dict(kind="person", id=person["id"], title=person["name"], description=person["role"])
+    if not kinds.intersection(("app", "operation")):
+        return
+    for profile in listings:
+        # Never enumerate a remote provider. Disabled apps can be found by an
+        # allowed name, but only enabled apps disclose individual operations.
+        base = dict(app=profile["id"], name=profile["name"], revision=profile["revision"],
+                    enabled=profile["enabled"], provider=profile.get("provider", "Studio"),
+                    native=bool(profile.get("native", "_tools" in profile)))
+        tools = {row["name"]: row for row in profile.get("_tools", ())}
+        names = dict.fromkeys((*profile.get("_operations", ()), *tools))
+        if "app" in kinds:
+            yield dict(base, kind="app", id=base["app"], title=base["name"],
+                       description=profile["description"], _operations=tuple(names))
+        if "operation" in kinds and base["enabled"]:
+            for name in names:
+                tool = tools.get(name, {})
+                row = dict(base, kind="operation", id=_operation_id(base["app"], name), operation=name,
+                           title=tool.get("title") or name, description=tool.get("description") or base["name"])
+                if tool.get("version"):
+                    row["version"] = tool["version"]
+                yield row
+
+
+def _card(key, title, body, source="", byline="", status="reference"):
+    family = key.partition(":")[0]
+    kind = {"knowledge": "note", "report": "solution", "starter": "guide"}.get(family, family)
+    text = " ".join(body.split())
+    return dict(kind=kind, id=key, reference=key, title=title, source=source, byline=byline,
+                description=text if len(text) <= 180 else text[:179].rstrip()+"…",
+                status="unverified" if kind == "solution" else status)
+
+
+def _worker_card(group, row, scope):
+    key = library.reference_key(group, row)
+    if group == "guides":
+        if row["kind"] == "official link":
+            return _card(key, row["title"], row["summary"], row["url"], "Starter library")
+        if text := library.public_guide(scope, row):
+            return _card(key, text["title"], text["body"], text["source"], text["name"])
+        return
+    if group in ("notes", "lessons"):
+        return _card(key, row["title"], row["body"], row.get("source", row.get("topic", "")), row.get("name", ""))
+    return _card(key, row["title"], row["body"], row["source"], row["name"], owner.method_status(row))
+
+
+def _published(ctx, query, kinds, vector):
+    """Use current library projections. Do not open history, speech or a tool artifact."""
+    db, now, actor = ctx.db, ctx.now, ctx.actor
+    key = library.citation(query)
+    if ctx.owner:
+        scope = owner._scope(db, now)
+        for row in owner._entries(db, now, scope, "", key):
+            if not key or row["key"] == key:
+                card = _card(row["key"], row["title"], row["summary"], row["source"], row["byline"], row["status"])
+                if card["kind"] in kinds:
+                    yield card, None, row
+    elif ctx.agent:
+        scope, grants = library._access(db, now, actor)
+        if key:
+            groups = library.cited(db, now, actor, scope, grants, key)
+        else:
+            # The signed library's source readers allow a compact page of
+            # titles without loading a conversation or sending full bodies.
+            groups = {}
+            if kinds.intersection(("method", "note", "tool")):
+                groups = library._board(scope, grants, "")
+            if grants["knowledge"] and "note" in kinds:
+                groups["notes"] = library._notes(db, actor, query, vector, 100)
+            if grants["knowledge"] and "solution" in kinds:
+                groups["lessons"] = org_field_reports.matches(scope, query, 100, vector=vector)
+            if "guide" in kinds:
+                groups["guides"] = org_guides.references(db, now, actor, query, limit=100,
+                                                        shared=bool(grants["knowledge"]), vector=vector)
+        for group, rows in groups.items():
+            for row in rows:
+                card = _worker_card(group, row, scope)
+                if card and card["kind"] in kinds:
+                    yield card, group, row
+
+
+def _metadata(ctx, listings, kinds, query):
+    # Only authorized display metadata is eligible for CPU ranking. In
+    # particular, the worker's personal memory never enters this channel.
+    yield from _directory(ctx, listings, kinds)
+    if kinds.intersection(_REFERENCES):
+        for card, _, _ in _published(ctx, query, kinds, None):
+            yield card
+
+
+def _exact(row, query, title):
+    return (query == row["id"] or query == row.get("operation") or query in row.get("_operations", ())
+            or title == library.title_key(row["title"]))
+
+
+def _matches(rows, query, semantic, fallback):
+    """Keep exact names first, then show one operation per app before its siblings."""
+    title = library.title_key(query)
+    exact = (r for r in rows if _exact(r, query, title))
+    ids = (r for r in rows if r["id"] == query)
+    names = (r for r in rows if r.get("operation") == query)
+    distinct, siblings, seen = {}, {}, set()
+    for source in (ids, names, exact):
+        for row in source:
+            distinct[row["kind"], row["id"]] = row
+    for row in app_discovery._rank(rows, query, semantic, ()):
+        key = row["kind"], row["id"]
+        if key in distinct:
+            continue
+        if row["kind"] == "operation":
+            if row["app"] in seen:
+                siblings[key] = row
+                continue
+            seen.add(row["app"])
+        distinct[key] = row
+    for row in fallback:
+        distinct.setdefault((row["kind"], row["id"]), row)
+    distinct.update(siblings)
+    return distinct
+
+
+@dataclass(frozen=True)
+class Search:
+    query: str
+    kinds: frozenset
+    cursor: int
+    binding: tuple
+    intent: dict | None
+    metadata: list | None
+
+    def score(self, index, *, progress=None):
+        """Optional CPU work outside the workspace transaction."""
+        if self.metadata is None or not app_semantics._local(index):
+            return
+        vector = None
+        if self.intent and self.kinds.intersection(("note", "solution", "guide")):
+            try:
+                pair = index.query(self.query)
+                app_semantics._vector(pair)
+                vector = pair
+            except Exception:
+                return  # A failed query leaves all sources in text mode.
+        scores = app_semantics.prepare(self.metadata, self.query, index, vector=vector,
+                                       preload=progress is not None, progress=progress)
+        return (scores, vector) if scores or vector else None
+
+    def finish(self, ctx, listings, scores):
+        if _binding(ctx, self.intent, self.kinds) != self.binding:
+            raise store.Conflict("Check current access and search again.")
+        if self.cursor >= _HYBRID and not scores:
+            return dict(items=[], next=None, restart=_RESTART, truncated=False)
+        semantic, vector = scores or ({}, None)
+        key = library.citation(self.query)
+        rows = [] if key else list(_directory(ctx, listings, self.kinds))
+        receipts, fallback = {}, []
+        counts = {"guides": 0, "lessons": 0, "notes": 0}
+        if self.kinds.intersection(_REFERENCES):
+            for card, group, original in _published(ctx, self.query, self.kinds, vector):
+                rows.append(card)
+                if group:
+                    receipts[card["id"]] = group, original
+                if group in counts:
+                    counts[group] += 1
+                    fallback.append(card)
+                else:
+                    # Reuse the library matcher for words below the preview,
+                    # including the source and author of a published method.
+                    entry = dict(card, key=card["id"], body=original["body"],
+                                 example=original.get("example", ""), timestamp=0)
+                    if next(owner._rank([entry], library.title_key(self.query)), None):
+                        fallback.append(card)
+        # Keep full-title matches before every other result. Preserve body
+        # matches found below the short preview by the source's own index.
+        unique = _matches(rows, key or self.query, semantic, fallback)
+        # Preserve lexical offsets on warm-up. A hybrid continuation also
+        # pins the visible order if only one of the local indexes changed.
+        prefix = 0
+        if scores:
+            prefix = _HYBRID + int(agent_store.digest(list(unique))[:7], 16) * _POSITION
+            if self.cursor and self.cursor // _POSITION != prefix // _POSITION:
+                return dict(items=[], next=None, restart=_RESTART, truncated=False)
+        start = self.cursor % _POSITION if scores else self.cursor
+        items, size = [], 0
+        for row in islice(unique.values(), start, start+_PAGE):
+            public = {k:v for k,v in row.items() if not k.startswith("_")}
+            size += len(agent_store.encode(public).encode())
+            if size > 22_000:
+                break
+            items.append(public)
+        if self.intent and self.kinds.intersection(_REFERENCES):
+            page = dict(notes=[], contributions=[], tools=[])
+            for row in items:
+                if "reference" in row:
+                    group, raw = receipts[row["reference"]]
+                    page.setdefault(group, []).append(raw)
+            library.record(ctx.db, ctx.now, ctx.actor, self.intent, page, purpose=agent_history.PURPOSE)
+        end = start + len(items)
+        after = end + prefix if end < len(unique) else None
+        return dict(items=items, next=after, truncated=after is not None or max(counts.values()) >= 100)
+
+
+def prepare(ctx, data, listings, intent=None):
+    """Ingress supplies the authenticated actor, verified intent and current eligible app listings."""
+    org_apps.fields(data, "query", "cursor kinds")
+    query = agent_store.text(data["query"], 640).strip()
+    if data["action"] != "discover" or len(data["query"]) > 160 or "join1_" in query:
+        raise ValueError("Choose a search up to 160 characters.")
+    kinds = data.get("kinds", list(_KINDS))
+    if (not isinstance(kinds, list) or not kinds or any(not isinstance(k, str) or k not in _KINDS for k in kinds)
+            or len(kinds) != len(set(kinds))):
+        raise ValueError("Choose distinct discovery categories.")
+    cursor = store.integer(data.get("cursor", 0), 0, 2*_HYBRID-1, "search position")
+    if ctx.agent and (not isinstance(intent, dict) or intent.get("action") != "reference-search"
+                      or intent.get("data") != dict(purpose=agent_history.PURPOSE, selector=agent_store.digest(data))):
+        raise ValueError("Sign the discovery selector.")
+    if not ctx.agent and intent is not None:
+        raise PermissionError()
+    kinds = frozenset(kinds)
+    binding = _binding(ctx, intent, kinds)
+    if ctx.agent and binding[-1] is None:
+        kinds &= {"app", "operation"}
+    metadata = None
+    if not 0 < cursor < _HYBRID and not library.citation(query):
+        metadata, operations = [], []
+        title = library.title_key(query)
+        for row in _metadata(ctx, listings, kinds, query):
+            if _exact(row, query, title):
+                metadata = None
+                break
+            # An app with thousands of actions must not push every provider,
+            # person and reference into text-only mode. Drop the entire
+            # operation cohort from vector scoring first, keeping text search.
+            if operations is not None and len(metadata) + len(operations) >= app_semantics._CAPACITY:
+                operations = None
+            target = operations if row["kind"] == "operation" else metadata
+            if target is None:
+                continue
+            if len(target) >= app_semantics._CAPACITY:
+                metadata = None
+                break
+            target.append({k:v for k,v in row.items() if k in
+                           ("id", "app", "title", "name", "description", "revision", "version", "provider")})
+        if metadata is not None and operations:
+            metadata.extend(operations)
+    return Search(query, kinds, cursor, binding, intent, metadata)

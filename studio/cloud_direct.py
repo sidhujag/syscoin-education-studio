@@ -2,8 +2,8 @@
 import time
 
 from . import (cloud_media, cloud_memory, cloud_provider, cloud_voice, model, org_attendance, org_capacity,
-               org_chat, org_continuity, org_directory, org_lineage, org_pods, org_readers, org_review_links, org_runtime, org_spoken,
-               org_store as store)
+               org_chat, org_continuity, org_directory, org_episodes, org_lineage, org_pods, org_readers,
+               org_review_links, org_runtime, org_spoken, org_store as store)
 
 _GUIDE = """Reply in this member's own voice to the Studio owner's private message.
 Use the language of the latest owner message unless they request another language.
@@ -32,13 +32,14 @@ def _installed(db):
 
 def latest(db, actor, now):
     """Only a deliberately private, still-current DM can request a reply."""
-    from . import org_arrival_mail
+    from . import org_app_chat, org_arrival_mail
     if not _installed(db) or actor in org_arrival_mail.external(db):
         return None
-    row=db.execute("""SELECT d.message,t.sent_at,t.status,t.deadline FROM org_direct_replies d
+    row=db.execute(f"""SELECT d.message,t.sent_at,t.status,t.deadline FROM org_direct_replies d
         LEFT JOIN org_turns t ON t.id=d.turn_id
         WHERE d.message=(SELECT l.event_id FROM org_chat_log l JOIN org_events e ON e.id=l.event_id
-            WHERE l.thread=? AND e.member_id='owner' ORDER BY l.event_id DESC LIMIT 1)
+            WHERE l.thread=? AND e.member_id='owner' {org_app_chat.request_filter(db)}
+            ORDER BY l.event_id DESC LIMIT 1)
           AND NOT EXISTS(SELECT 1 FROM org_chat_answers WHERE message=d.message)""",
         ("dm:"+actor,)).fetchone()
     if not row or org_chat._held(db,now,[row["message"]]):
@@ -77,13 +78,18 @@ def _bind(db,report,body,memory,sources):
     org_review_links.bind(db,report,set(org_review_links.copied(db,context,body)))
 
 
-def _packet(db, swarm, actor, message, now, *, own_notes, identity_at=None, sources=None,views=None,recall=None,
-            visit=None):
+def _question(db,actor,message,now):
     who=store.member(db,actor)
     item=org_chat.history(db,now,"dm:"+actor,before=message+1)["items"][-1]
     if (item["id"]!=message or item["member_id"]!="owner" or item["kind"]!="message"
             or item.get("held") or not org_readers.visible(who,item["title"],item["body"])):
         raise store.Conflict("Review the latest message.")
+    return who,item
+
+
+def _packet(db, swarm, actor, message, now, *, own_notes, identity_at=None, sources=None,views=None,recall=None,
+            visit=None,prepared=None):
+    who,item=_question(db,actor,message,now)
     # Use the same private identity, quote handling, voice history and scoped
     # retrieval as a call. Retrieval runs locally, never as another model turn.
     text=next(org_spoken._with_quotes(db,actor,now,[item]))[1]
@@ -99,7 +105,7 @@ def _packet(db, swarm, actor, message, now, *, own_notes, identity_at=None, sour
                                             own_notes=own_notes,evidence=evidence,recall=recall)
     history=org_spoken.history(db,actor,now,before=message,own_notes=own_notes,origins=origins,visit=visit,**omitted)
     memory=cloud_voice._memory(db,who,item["body"][:300],now,getattr(swarm,"org_index",None),False,
-                               before=message,own_notes=own_notes,evidence=evidence,shown=shown)
+                               before=message,own_notes=own_notes,evidence=evidence,shown=shown,prepared=prepared)
     from . import org_personal
     if accounts:=org_personal.handles(db,who,now,item["body"]):
         memory["accounts"]=accounts
@@ -136,6 +142,37 @@ def _answered(db,actor,message):
             return dict(id=message,state="answered",report=row[0])
 
 
+def _ticket(db,ctl,actor,message,version,now):
+    if answer:=_answered(db,actor,message):
+        return answer
+    ticket=latest(db,actor,now)
+    if not ticket or ticket["id"]!=message or ctl["enabled"] or version!=ctl["version"]:
+        raise store.Conflict("Review the current conversation.")
+    return ticket
+
+
+def _prepare_search(service,actor,message,version,clock):
+    """Read only the current, visible owner question. No quotes or earlier context."""
+    swarm=service.swarm
+    index=getattr(swarm,"org_index",None)
+    if not org_episodes.remote(index) or not service.vault.metadata()["configured"]:
+        return None
+    with store.database(swarm.db_path) as db:
+        now=int(clock())
+        if (_ticket(db,store.settings(db),actor,message,version,now)["state"]!="saved"
+                or actor in org_runtime._active_slots(db).values() or _space(db,swarm,now)):
+            return None
+        _,item=_question(db,actor,message,now)
+    body=item["body"]
+    # The packet uses only the first 300 characters for retrieval. Check
+    # the entire message before preparing that same prefix remotely.
+    if len(body)>300:
+        from . import client_dialogue
+        if not client_dialogue._safe(body) or client_dialogue.confidential(body):
+            return None
+    return cloud_voice._query_vector(index,body[:300])
+
+
 def reply(service, data, *, clock=time.time):
     swarm=service.swarm
     if (set(data)!={"member_id","event_id","version","model","confirm_spend"}
@@ -148,6 +185,8 @@ def reply(service, data, *, clock=time.time):
     if not selected or selected!=data["model"]:
         raise store.Conflict("Review the current model.")
 
+    # Reuse at most one vector across all packet checks, never the search results.
+    prepared=_prepare_search(service,actor,message,data["version"],clock)
     # Serialize with key changes and Start. Release both locks before transport.
     with service.pool.connection() as pg:
         pg.execute("SELECT pg_advisory_xact_lock(hashtext(current_schema()),hashtext('studio_controls'))")
@@ -155,11 +194,7 @@ def reply(service, data, *, clock=time.time):
         with store.database(swarm.db_path,write=True) as db:
             now=int(clock())
             ctl=store.settings(db)
-            if answer:=_answered(db,actor,message):
-                return answer
-            ticket=latest(db,actor,now)
-            if not ticket or ticket["id"]!=message or ctl["enabled"] or data["version"]!=ctl["version"]:
-                raise store.Conflict("Review the current conversation.")
+            ticket=_ticket(db,ctl,actor,message,data["version"],now)
             if ticket["state"]!="saved":
                 return ticket
             if not route["configured"]:
@@ -177,7 +212,7 @@ def reply(service, data, *, clock=time.time):
             # Keep this reply's presentation preference stable, but re-read the evidence.
             recall=org_pods.settings(db,actor).recall
             sector,context=_packet(db,swarm,actor,message,now,own_notes=own_notes,sources=sources,
-                                   views=views,recall=recall,visit=visit)
+                                   views=views,recall=recall,visit=visit,prepared=prepared)
             schema=dict(_SCHEMA,properties=_SCHEMA["properties"].copy(),required=["answer"])
             guide=_GUIDE+org_attendance.offer(db,actor,now,context,schema)
             if "calendar" in context:
@@ -210,7 +245,7 @@ def reply(service, data, *, clock=time.time):
             # changing call must not discard an otherwise valid paid reply.
             checked=[]
             packet=_packet(db,swarm,actor,message,at,identity_at=now,own_notes=own_notes,
-                           sources=checked,recall=recall,visit=visit)
+                           sources=checked,recall=recall,visit=visit,prepared=prepared)
             prior={k:v for k,v in context.items() if k!="meet"}
             if leaving and "meet" in context:
                 calendar_changed=prior.pop("calendar",None)!=packet[1].pop("calendar",None)

@@ -58,12 +58,18 @@ export function repairLabel(item){
   return "Calculation #"+item.work+" · "+repairState[item.status];
 }
 
+export function repairScope(item,version){
+  return JSON.stringify([version,item.work,item.failed_work,item.repaired_version,item.failed_version,
+    item.revision,item.status,item.method,item.can_check,item.can_recheck]);
+}
+
 function repairResults(item){
   const results=node("div","repair-results");
   const method={owner:"Owner examples",arithmetic:"Arithmetic checks",none:"Execution only"};
   results.append(node("small","","Work #"+item.failed_work+" · v"+item.failed_version+" → v"+item.repaired_version+
     " · "+method[item.method]));
-  if(item.method==="arithmetic")results.append(node("p","","The check keeps the original ratio and expects null "+
+  if(item.requirement)results.append(node("p","",item.requirement));
+  else if(item.method==="arithmetic")results.append(node("p","","The check keeps the original ratio and expects null "+
     "when division is undefined."+(item.can_check?" If you need a different result, enter your own examples.":"")));
   if(!item.cases.length)results.append(node("p","","No saved results to compare."));
   for(const [index,test] of item.cases.entries()){
@@ -81,7 +87,7 @@ function repairResults(item){
 }
 
 // Keep typed examples and one exact pending request outside the polled profile.
-export function reviewRepair({api,item,version,active,refresh,closed}){
+export function reviewRepair({api,item,version,active,refresh,closed,saved}){
   const dialog=node("dialog","learn review-editor repair-review"),title=node("h2","",repairLabel(item));
   dialog.setAttribute("aria-label","Calculation review");
   title.tabIndex=-1;title.autofocus=true;
@@ -97,14 +103,14 @@ export function reviewRepair({api,item,version,active,refresh,closed}){
   content.append(repairResults(item));body.append(title,content);
   form.append(body);dialog.append(form);
   buttons.append(close);
-  let pending,waiting=false,done=false,confirmed,shown=item,at=version;
+  let pending,waiting=false,done=false,confirmed,scope=repairScope(item,version);
   function update(data){
     const latest=data?.calculation_repairs?.find(row=>row.work===item.work&&row.failed_work===item.failed_work);
-    if(!active()||!latest){dialog.close();return;}
+    if(!active()||!latest){done=true;dialog.close();return;}
     if(waiting)return;
-    if(data.version===at&&latest.revision===shown.revision&&latest.can_check===shown.can_check&&
-      latest.status===shown.status)return;
-    shown=latest;at=data.version;
+    const next=repairScope(latest,data.version);
+    if(scope===next)return;
+    scope=next;
     title.textContent=repairLabel(latest);
     content.replaceChildren(repairResults(latest));
     if(!done||(confirmed&&latest.status!==confirmed)){
@@ -114,7 +120,8 @@ export function reviewRepair({api,item,version,active,refresh,closed}){
       close.focus();
     }
   }
-  if(item.can_check&&item.status!=="checked"&&Number.isSafeInteger(item.revision)&&Number.isSafeInteger(version)){
+  const replace=item.status==="checked"&&item.can_recheck===true;
+  if((replace||item.can_check&&item.status!=="checked")&&Number.isSafeInteger(item.revision)&&Number.isSafeInteger(version)){
     fields.append(node("strong","","Check the revised calculation"),
       node("small","","Use small JSON values without private text. Give 2–4 new inputs with different expected results."));
     function input(area,caption,example){
@@ -145,7 +152,28 @@ export function reviewRepair({api,item,version,active,refresh,closed}){
     less.onclick=()=>{cases.lastChild.remove();adjust();if(less.hidden)more.focus();};
     const actions=node("div","buttons");actions.append(more,less);
     fields.append(cases,actions,node("small","","This runs locally. Matching results can restore assignment priority and standing."));
-    body.append(fields);buttons.prepend(submit);
+    const action=replace?"Replace check":"Check repair";
+    submit.textContent=action;
+    function unconfirmed(){
+      status.textContent="Check unconfirmed. Retry the same request to verify it.";
+      fields.disabled=true;submit.textContent="Check receipt";submit.disabled=false;
+    }
+    function edit(){
+      if(replace)fields.prepend(node("p","","A new check replaces the current evidence. A mismatch removes repair credit."));
+      body.append(fields);buttons.prepend(submit);
+      if(saved){
+        while(cases.children.length<(saved.values.length-1)/2)add();
+        fields.querySelectorAll("input").forEach((el,i)=>el.value=saved.values[i]);
+        pending=saved.pending;
+        if(pending)unconfirmed();
+      }
+    }
+    if(replace&&!saved){
+      const revise=node("button","","Revise examples");
+      revise.type="button";
+      revise.onclick=()=>{revise.remove();edit();expected.focus();};
+      content.append(revise);
+    }else edit();
     form.onsubmit=async e=>{
       e.preventDefault();
       if(waiting||done||!active()||!dialog.open)return;
@@ -177,12 +205,10 @@ export function reviewRepair({api,item,version,active,refresh,closed}){
           done=true;fields.hidden=submit.hidden=true;
           status.textContent="The work changed. Reopen the review to check the latest version.";
         }else if(error.status===400){
-          pending=null;fields.disabled=submit.disabled=false;submit.textContent="Check repair";
+          pending=null;fields.disabled=submit.disabled=false;submit.textContent=action;
           status.textContent="Check the JSON values. Use fresh inputs, varied results and up to 512 bytes per value.";
-        }else{
-          status.textContent="Check unconfirmed. Retry the same request to verify it.";
-          submit.textContent="Check receipt";submit.disabled=false;
-        }
+        }else if(error.status===403){done=true;dialog.close();refresh();return;}
+        else unconfirmed();
       }finally{
         waiting=close.disabled=false;
       }
@@ -192,9 +218,14 @@ export function reviewRepair({api,item,version,active,refresh,closed}){
   }
   form.append(status,buttons);
   dialog.oncancel=e=>{if(waiting)e.preventDefault();};
-  dialog.onclose=()=>{dialog.remove();closed();};
+  dialog.onclose=()=>{const retry=pending&&draft();dialog.remove();closed(retry);};
   document.body.append(dialog);dialog.showModal();
-  return {update,close:()=>dialog.close()};
+  function draft(){
+    if(done||!fields.isConnected)return;
+    const values=Array.from(fields.querySelectorAll("input"),el=>el.value);
+    if(pending||values.some(Boolean))return {work:item.work,scope,pending,values};
+  }
+  return {work:item.work,update,close:()=>dialog.close(),draft};
 }
 
 function report(data){

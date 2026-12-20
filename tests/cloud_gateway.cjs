@@ -6,7 +6,7 @@ const {mkdirSync,mkdtempSync,readFileSync,readdirSync,rmSync,writeFileSync}=requ
 const {tmpdir}=require("node:os");
 const path=require("node:path");
 const config=require("../vercel.json");
-const assets=["access.js","app.js","chat-nav.js","chat-size.js","chat.js","community.js","engineering.js","groups.js","hosting.js","inbox.js","index.html","knowledge.css","knowledge.js","learning.js","media.js","oversight.js","participants.css","participants.js","peer-compute.js","peers.js","public.js","research.js","resources.js","signin.html","signin.js","storyboard.js","style.css","syscoin.svg","thread-files.js","ui.js","voice.js","work.js","worklog.js"];
+const assets=["access.js","app.js","apps-shell.css","apps-shell.js","apps.css","apps.js","chat-nav.js","chat-size.js","chat.js","community.js","engineering.js","groups.js","hosting.js","inbox.js","index.html","knowledge.css","knowledge.js","learning.js","media.js","oversight.js","participants.css","participants.js","peer-compute.js","peers.js","public.js","research.js","resources.js","signin.html","signin.js","storyboard.js","style.css","syscoin.svg","thread-files.js","ui.js","voice.js","work.js","worklog.js"];
 
 function headers(route){
   const values={};

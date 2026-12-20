@@ -20,6 +20,10 @@ For local work, choose the check and **Minimum distinct runs** (one to eight) wh
 
 For example, to require both recorded speeds to be at least 1.5×, choose **Numeric target**, set the minimum to 2 and select ≥ 1.5. To investigate whether a speedup is repeatable even when results differ, choose **Observe results** and specify a test that accepts either answer.
 
+Name a required Studio benchmark in the approved assignment, for example `lookup-v1` (lookup speedup, x) or `zksys-rpc-v1` (offline zkSYS RPC cases matched, cases). For a particular program, copy its full receipt digest into the brief as `Code SHA-256: …`. You can specify `Metric: lookup speedup.` and `Unit: x.` using the exact public receipt labels. Every linked execution must apply to that objective, including on a retry.
+
+For “each output must be above 0.5”, choose **Numeric target** with > 0.5. To ask whether the outputs exceeded that value, choose **Observe results** and phrase it as a question. A single assignment supports one check. If the brief requires matching outputs and a numeric bound, separate those checks before launch. An earlier vote that lacked the necessary evidence stays in the history with its charges and no longer counts toward verified credit.
+
 **Follow the brief** also supports existing assignments with clearly stated compute requirements. Studio recognizes explicit counts and common comparison terms in the brief and criterion. An unclear local replication request can require an owner choice. Check the saved requirement because Studio cannot interpret every paraphrase. To change an approved comparison or lower its minimum, amend the success criterion, explain why and update any conflicting instructions. To return to a literature review, choose **Follow the brief** when making that amendment.
 
 ## Independent proposals

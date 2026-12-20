@@ -17,7 +17,7 @@ import os
 import sqlite3
 import zlib
 
-from . import org_departments, org_guide_catalog, org_store, org_updates
+from . import org_departments, org_guide_catalog, org_store, org_updates, pg_vectors
 
 BLOCK = 16384
 FORMAT = 3
@@ -77,9 +77,11 @@ def _persist(pg, prior, image, revision, *, prior_digest=None):
 
 class Workspace:
     _written = None
+    pgvector = False  # Offline block adapters have no PostgreSQL vector store.
 
     def __init__(self, pool, sources):
         self.pool = pool
+        self.pgvector = os.environ.get("STUDIO_PGVECTOR") == "1"
         self._cache = None
         self._loading = Lock()
         with pool.connection() as pg:
@@ -216,9 +218,11 @@ class Workspace:
         # once, releasing the lock here even if the caller has more work.
         with (self.pool.connection() as pg,
               checkout.pop_all() if checkout is not None else nullcontext(),
-              closing(sqlite3.connect(":memory:")) as db):
+              closing(sqlite3.connect(":memory:", factory=pg_vectors.Snapshot)) as db):
             revision, digest, image = self._load(pg, write, publish)
             db.deserialize(image)
+            if self.pgvector:
+                db.vectors = pg_vectors.Store(pg)
             db.row_factory = sqlite3.Row
             db.execute("PRAGMA temp_store=MEMORY")
             if write:
@@ -245,6 +249,8 @@ class Workspace:
                     watched = None
                     LOG.warning("Workspace hints unavailable. Clients can still refresh.")
             yield db
+            if write and db.vectors:
+                db.vectors.flush(db)
             db.commit()
             if not write:
                 return

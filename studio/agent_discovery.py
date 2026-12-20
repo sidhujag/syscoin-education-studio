@@ -5,6 +5,7 @@ import sqlite3
 
 from . import agent_relay, agent_synthesis, agent_tools, agent_wasm, client_terms
 from .agent_store import encode, identifier, text
+from .client_connector import WorkspaceOffline
 
 
 _QUESTION = "Can you suggest a reviewed tool I can use?"
@@ -120,7 +121,7 @@ def questions(db, agent, goal):
             if binding is agent._binding and peer in selected and selected[peer][0] == target}
 
 
-def _shared(db, agent, row, value):
+def _shared(db, agent, row, value, *, pinned=False):
     # Only an explicit argument or a line of the supplied brief may be used
     # in Studio. Planning over selected personal memories stays private.
     if not agent or row["phase"] == "learn" or (value is None and row["memories"] != "[]"):
@@ -133,8 +134,11 @@ def _shared(db, agent, row, value):
         methods = studio.methods(binding)
         if studio is agent._studio and binding is agent._binding:
             return methods, (studio, binding)
-    except _UNAVAILABLE:
-        pass
+    except _UNAVAILABLE as exc:
+        # Initial discovery can fall back to local methods. A pinned method
+        # must be checked again, never treated as withdrawn on a failed read.
+        if pinned and isinstance(exc, (WorkspaceOffline, OSError, sqlite3.OperationalError)):
+            raise WorkspaceOffline("Reconnect to Studio to recheck the selected method.") from exc
     return [], None
 
 
@@ -147,9 +151,94 @@ _CONTEXT = re.compile(r"[?!;]|\b(?:from|for|in|on|using|given|when|where|did|doe
 _OUTPUT_TYPE = re.compile(r"\bas (?:an? )?(integer|boolean|string|strings|list of strings|text)\b")
 _COMPOUND = re.compile(r"\b(?:and|or|with)\b|[|,+]")
 _LABEL = r"""(?<![\w.-])([\w.-]{1,64})["'\s]*[=:({\[<]["'\s]*"""
+_HEADER = re.compile(r"(?<![\w.-])([\w.-]{1,64})[ \t]+#?([\w.-]{1,64})[ \t]*:")
+RECORD_HELP = "Choose one record. Name its identifier or provide just that record as the tool input."
 _FILLER = {"failed", "failing", "fail", "field", "value", "only", "output", "result"}
 _ALIASES = {"id": "identifier", "arch": "architecture", "cpu": "processor", "pkg": "package",
             "crate": "package"}
+
+
+def record_input(question, source, *, legacy=False):
+    """Keep a named record verbatim. Repeated fields without a unique selection need clarification."""
+    if not isinstance(source, str):
+        return source
+    goal = question.casefold()
+
+    def repeated(text):
+        keys = re.findall(_LABEL, text.casefold())
+        return len(keys) != len(set(keys))
+
+    # A line may contain several records. Match complete header tokens, never
+    # a substring of another identifier or a value inside a field.
+    heads = list(_HEADER.finditer(source))
+    if not heads:
+        return None if repeated(source) else source
+    tokens = [word.rstrip(".") for word in re.findall(r"[\w.-]+", _OUTPUT_TYPE.sub("", goal))]
+    # Record references are literal. Neither the kind nor the ID should
+    # lose words ignored by the field search, e.g. the A in "for run A".
+    descriptions = {"record", *(head[1].casefold() for head in heads)}
+    descriptions.update(re.findall(_LABEL, _HEADER.sub("", source.casefold())))
+    names = set()
+    start = 0
+    if prefix := _HEADER.match(goal.lstrip()):
+        names.add(prefix.groups())
+        start = 2
+    prepositions = ("for", "from", "on", "in", "of", "about")
+    for i, (prep, kind, ident) in enumerate(zip(tokens, tokens[1:], tokens[2:])):
+        if i < start or prep not in prepositions:
+            continue
+        start = i + 3
+        # Pointing to this record, its kind or a supplied field names no ID.
+        if kind in ("the", "this", "that") and ident in descriptions:
+            continue
+        if start < len(tokens) and tokens[start] in ("and", "or"):
+            return None
+        names.add((kind, ident))
+    # A trailing ID alone may identify just one header. If it has no
+    # match, do not silently use the only record that was supplied.
+    if len(tokens) >= start + 2 and tokens[-2] in prepositions:
+        candidates = [h for h in heads if h[2].casefold() == tokens[-1]]
+        if len(candidates) != 1:
+            return None
+        names.add((candidates[0][1].casefold(), tokens[-1]))
+    pairs = set(zip(tokens, tokens[1:]))
+    pairs.update(names)
+    matches = [i for i, head in enumerate(heads) if (head[1].casefold(), head[2].casefold()) in pairs]
+    if len(heads) == 1 and not matches and not repeated(source):
+        kind = heads[0][1].casefold()
+        return None if names or any(k == kind for k, _ in pairs) else source
+    if len(matches) != 1:
+        return None
+    index, = matches
+    head = heads[index]
+    # An incidental pair like "crate name" cannot override a named record.
+    if names and names != {(head[1].casefold(), head[2].casefold())}:
+        return None
+    remaining = set(tokens[start:] if names else tokens)
+    if any(other is not head and other[1].casefold() == head[1].casefold()
+           and other[2].casefold() in remaining for other in heads):
+        return None
+    # A differently named record is still a boundary. A reader may receive
+    # the selected record, never the neighbouring job or its fields.
+    if legacy and index + 1 < len(heads) and heads[index + 1][1].casefold() != head[1].casefold():
+        # Earlier argument plans ran to the next header of the same kind.
+        # Never replay an existing operation with a different argument.
+        return None
+    end = heads[index + 1].start() if index + 1 < len(heads) else len(source)
+    record = source[head.start():end].rstrip()
+    # Shared authorizations cover one line. Never drop a continuation or
+    # choose the first of two values on the same record.
+    if not source[head.end():end].strip() or len(record.splitlines()) > 1 or repeated(record):
+        return None
+    if record != source:
+        subject = _subject(goal)
+        wanted = _concepts(subject)
+        present, _ = _record_keys(source, wanted)
+        if present:
+            available, _ = _record_keys(record, wanted)
+            if not available or (_COMPOUND.search(subject) and not present <= available):
+                return None
+    return record
 
 
 def _subject(text):
@@ -290,12 +379,37 @@ def _compatible(cards, row, value, kind):
         yield card
 
 
+def _record_fields(goal, source):
+    selected = record_input(goal, source)
+    if selected == source:
+        return source, None
+    # A reader can advertise a field anywhere in the packet, or the question
+    # can request it even when no record contains it. Keep examples private.
+    keys = _concepts(" ".join(re.findall(_LABEL, source)))
+    requested = "?" in goal or _REQUEST.search(goal) or _OUTPUT_TYPE.search(goal)
+    return selected, (keys, _concepts(_subject(goal)) if requested else set())
+
+
+def _reader(card, fields, label=""):
+    if fields is None:
+        return False
+    if "operation" not in card:
+        return bool(label)
+    keys, wanted = fields
+    declared = _concepts(_subject(card["purpose"]))
+    return bool(keys & (_concepts(card["name"]) | declared) or wanted & declared)
+
+
 def rank(cards, row, value=None, *, db=None):
     """Use the same compatibility, relevance and tie rules when volunteering and running."""
     learning = row["phase"] == "learn"
     goal = row["objective"].strip().casefold()
     objective = _terms(goal)
     source = row["brief"] if value is None else value
+    selected, fields = (source, None) if learning else _record_fields(goal, source)
+    if selected is not None:
+        # Format hints and key collisions must concern this record alone.
+        source = selected
     evidence = _terms(source) - objective if isinstance(source, str) else set()
     cast = _OUTPUT_TYPE.search(goal)
     requested = bool("?" in goal or _REQUEST.search(goal) or cast)
@@ -316,13 +430,15 @@ def rank(cards, row, value=None, *, db=None):
         # A literal title is also a catalogue search. Preserve other related
         # suggestions in the structured menu, after the exact title.
         catalogue = not requested and any(c["name"].strip().casefold() == goal for c in cards)
-    records = source.splitlines() if value is None else (value,)
+    records = source.splitlines() if value is None else (source,)
     matches = []
     for card in cards:
         name = card["name"].strip().casefold()
         label = _label(db, card, records) if not learning else ""
         if label is None:
             continue
+        if _reader(card, fields, label):
+            card = dict(card, select_record=True)
         if automatic:
             # A word shared by two distinct record keys cannot substitute
             # for the requested field, even if its parser has been retired.
@@ -364,7 +480,11 @@ def pin(card):
 
 
 def current(db, agent, row, selected):
-    """Pass the verified connection through to dispatch. A switch cannot redirect the call."""
-    methods, connection = _shared(db, agent, row, json.loads(row["arguments"]))
-    if any(pin(card) == selected for card in methods):
-        return connection
+    """Recheck the pinned provider and its record scope in one catalogue read."""
+    value = json.loads(row["arguments"])
+    methods, connection = _shared(db, agent, row, value, pinned=True)
+    for card in methods:
+        if pin(card) == selected:
+            source = row["brief"] if value is None else value
+            _, fields = _record_fields(row["objective"].casefold(), source)
+            return connection, _reader(card, fields)

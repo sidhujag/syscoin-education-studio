@@ -252,6 +252,10 @@ def _totals():
 def _count(s, attempt):
     s["samples"] += 1
     s["successes"] += attempt.delivered
+    _charges(s, attempt)
+
+
+def _charges(s, attempt):
     for cost, estimate, elapsed in attempt.costs:
         s["total_ms"] += elapsed or 0
         s["charges"] += 1
@@ -265,7 +269,7 @@ def _count(s, attempt):
 def _measurements(db, actor, objective, now=None):
     # The ledger counts every root and charge. Only eligible observations
     # participate in *any* tie breaker, including price and delivery rate.
-    history, ranked, observations = {}, {}, {}
+    history, ranked, retries = {}, {}, {}
     for key, attempt in agent_outcomes.attempts(db, actor, objective, now):
         _count(history.setdefault(key, _totals()), attempt)
         scores = ranked.setdefault(key, _totals())
@@ -274,17 +278,22 @@ def _measurements(db, actor, objective, now=None):
         if not attempt.check:
             _count(scores, attempt)
             continue
-        # One independent observation per blind input and answer at this
-        # route, effort and task. Fresh goals/IDs cannot shop for a better
-        # result. Only a delivery retry on that very goal can replace a miss.
-        observation = key, attempt.check[0]
-        old = observations.get(observation)
-        if old is None or (attempt.goal and old.goal == attempt.goal and
-                           not old.delivered and attempt.check[1]):
-            observations[observation] = attempt
-    for (key, signature), attempt in observations.items():
-        _count(ranked[key], attempt)
-        ranked[key]["checks"][signature] = attempt.check[1]
+        # Count each blind case once. Only the original goal can retry a
+        # missed delivery at this route, effort and task. Its eligible calls
+        # all cost time and money, even when just one answer earns credit.
+        signature, passed = attempt.check
+        case = key, signature
+        if signature not in scores["checks"]:
+            _count(scores, attempt)
+            scores["checks"][signature] = passed
+            if attempt.goal and not attempt.delivered:
+                retries[case] = attempt.goal
+        elif attempt.goal and retries.get(case) == attempt.goal:
+            _charges(scores, attempt)
+            if passed:
+                scores["successes"] += 1
+                scores["checks"][signature] = passed
+                del retries[case]
     return history, ranked
 
 
@@ -906,9 +915,9 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
             ticket.cooldown(db, now + (elapsed + 999)//1000 + delay)
         current = db.execute("SELECT * FROM agent_model_grants WHERE actor=? AND route=?", (actor, target)).fetchone()
         if state == "completed" and (current != row or not _ready(db, row)):
-            state, reason, text, proposal = "failed", "Provider grant changed before completion.", "", None
+            state, reason, text, proposal = "failed", agent_outcomes.GRANT_CHANGED, "", None
         if state == "completed" and frame and not frame.current(db):
-            state, reason, text, proposal = "failed", "Personal context was withdrawn.", "", None
+            state, reason, text, proposal = "failed", agent_outcomes.CONTEXT_WITHDRAWN, "", None
         updated = db.execute("""UPDATE agent_model_runs SET ended=?,state=?,reason=?,text=?,proposed=?,elapsed_ms=?,
                  inputs=?,outputs=?,cost=?,estimate=?,reserve=max(reserve,?) WHERE actor=? AND request_id=?
                  AND state='unknown' AND ended IS NULL""",
@@ -937,11 +946,15 @@ def reconcile(db, actor, request_id, *, now, evidence, spent_micros, text="", in
         return _receipt(row)
     if db.execute("SELECT 1 FROM agent_model_runs WHERE reconciled=?", (ref,)).fetchone():
         raise ValueError("This receipt already reconciled a different request.")
-    state = ("completed" if text else "failed") if row["state"] == "unknown" else row["state"]
+    # Settling a known failure must not erase a withdrawal or turn it
+    # into a model failure for comparisons.
+    state, reason = row["state"], row["reason"]
+    if state == "unknown":
+        state, reason = ("completed", "") if text else ("failed", agent_outcomes.NO_ANSWER)
     db.execute("""UPDATE agent_model_runs SET cost=?,state=?,reason=?,text=?,ended=max(?,coalesce(ended,started)),
                inputs=coalesce(inputs,?),outputs=coalesce(outputs,?),reconciled=?
                WHERE actor=? AND request_id=?""",
-               (spent_micros, state, "" if state=="completed" else "No final answer.", text or row["text"],
+               (spent_micros, state, reason, text or row["text"],
                 now, inputs, outputs, ref, actor, request_id))
     return _record(db, actor, request_id)
 

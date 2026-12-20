@@ -61,9 +61,13 @@ def _subject(row):
     return row["text"]+" "+row["reply"]["text"] if row.get("reply") else row["text"]
 
 
+def remote(index):
+    return getattr(getattr(index, "encoder", None), "remote", False) is True
+
+
 def _similar(index, vector, rows):
     """Short-lived local embeddings. No copies of the private text in the vector index."""
-    if not index or not vector or not rows:
+    if not index or not vector or not rows or remote(index):
         return []
     try:
         vectors = index.encoder.encode([_subject(row) for row in rows], query=False)
@@ -318,7 +322,9 @@ def prepare(db, context, now, index, vector):
         return
     prior = [m["body"] for m in context.get("earlier_owner_messages",()) if m["kind"]=="message"]
     query = lookup(messages[-1],*prior)
-    if index and (vector is None or query!=messages[-1]):
+    # This runs under the workspace lock. Prior questions and episode rows
+    # are never inputs to the worker's query service.
+    if index and not remote(index) and (vector is None or query!=messages[-1]):
         vector = index.query(query)
     notes = [n["id"] for n in context.get("memory",()) if n.get("id")]
     evidence = {}

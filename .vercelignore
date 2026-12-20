@@ -20,6 +20,10 @@
 /portal/*
 !/portal/index.html
 !/portal/app.js
+!/portal/apps.js
+!/portal/apps.css
+!/portal/apps-shell.js
+!/portal/apps-shell.css
 !/portal/participants.js
 !/portal/participants.css
 !/portal/chat.js

@@ -1,5 +1,6 @@
 """Ship one set of public assets. The encoder and code pack stay private."""
 from pathlib import Path
+import os
 import shutil
 import sys
 
@@ -10,7 +11,8 @@ from studio import cloud_snapshot
 
 ASSETS = {"index.html","app.js","chat.js","chat-nav.js","chat-size.js","knowledge.js","knowledge.css","oversight.js","hosting.js","public.js","research.js","community.js","inbox.js","learning.js","media.js","groups.js","ui.js","access.js","work.js","storyboard.js","voice.js",
           "engineering.js","resources.js","peers.js","peer-compute.js","worklog.js","thread-files.js",
-          "style.css","participants.js","participants.css","syscoin.svg","signin.html","signin.js"}
+          "style.css","participants.js","participants.css","apps.js","apps.css","apps-shell.js","apps-shell.css",
+          "syscoin.svg","signin.html","signin.js"}
 
 
 def build():
@@ -20,7 +22,8 @@ def build():
                                   for p in output.iterdir()):
         raise SystemExit("Use a clean public output directory.")
     cloud_snapshot.package()
-    setup_org_models.main([])
+    if os.environ.get("STUDIO_REMOTE_WORKER") != "1":
+        setup_org_models.main([])
     for name in sorted(ASSETS):
         shutil.copyfile(ROOT / "portal" / name, output / name)
 

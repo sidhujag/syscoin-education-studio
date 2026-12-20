@@ -77,6 +77,65 @@ class Resources(TestCase):
         with self.f.db() as db:
             self.assertEqual(db.execute("SELECT count(*) FROM org_peer_host_jobs").fetchone()[0],1)
 
+    def observe_running(self, *, lost):
+        start = team.NOW
+        self.enterContext(patch.object(team, "NOW", start))
+        self.h.second_host()
+        self.assertEqual(self.h.sweep(),"idle")
+        self.ask("How many worker slots are available?")
+        self.assertEqual(self.wake(),"ready")
+        self.assertEqual(self.wake(send=self.drop_submit(after=True) if lost else None),"waiting")
+
+        def send(packet):
+            action = packet["data"].get("action")
+            if action=="host_check":
+                team.NOW=start+179
+            if action=="host_finish":
+                for second in (180,181):
+                    team.NOW=start+second
+                    self.assertEqual(self.wake(),"waiting")
+                    self.assertFalse(self.answers())
+                team.NOW=start+182
+            return self.h.send(packet)
+
+        send.studio_origin=self.h.cfg.origin
+        self.assertEqual(self.h.sweep(send=send),"completed")
+        self.assertEqual(self.wake(),"completed")
+        self.assertEqual(self.calls[-1]["receipt"]["response"]["remaining"],2)
+        self.assertEqual(self.wake(),"idle")
+        self.assertEqual(self.answers(),[self.result])
+        self.assertEqual(len(self.calls),3)
+        with self.f.db() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM org_peer_host_jobs").fetchone()[0],1)
+
+    def test_pending_read_during_expiry_keeps_the_owner_answer_open(self):
+        self.observe_running(lost=False)
+
+    def test_exact_retry_during_expiry_keeps_the_owner_answer_open(self):
+        self.observe_running(lost=True)
+
+    def test_pre_upgrade_success_without_an_answer_is_reported_as_withheld(self):
+        self.h.second_host()
+        self.h.sweep()
+        self.method="launch_workers"
+        self.args={"people":[hosts.PROFILE]}
+        self.ask("Start one worker.")
+        self.assertEqual(self.wake(),"ready")
+        self.assertEqual(self.wake(),"waiting")
+        self.assertEqual(self.h.sweep(),"completed")
+        with self.f.db() as db:
+            # Older versions kept the digest but dropped the response on expiry.
+            self.assertEqual(db.execute("""UPDATE org_peer_host_jobs SET response=NULL
+                WHERE state='succeeded' AND outcome IS NOT NULL""").rowcount,1)
+        self.assertEqual(self.wake(),"completed")
+        receipt=self.calls[-1]["receipt"]
+        self.assertEqual(receipt["state"],"withheld")
+        self.assertIn("succeeded",receipt["summary"])
+        self.assertNotIn("response",receipt)
+        self.assertEqual(self.wake(),"idle")
+        with self.f.db() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM org_arrivals WHERE state='submitted'").fetchone()[0],1)
+
     def test_read_then_discover_then_act_keeps_private_input_out_of_the_request(self):
         self.h.sweep()
         secret = "Use Cedar shorthand for the private summary."

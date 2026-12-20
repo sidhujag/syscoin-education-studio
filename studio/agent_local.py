@@ -102,7 +102,7 @@ def _prompt(db, row):
     return text("\n".join(lines), 64000)
 
 
-def _candidate(db, row, actor, agent=None):
+def _candidate(db, row, actor, agent=None, *, offer=False):
     options = agent_discovery.ranked(db, actor, row, json.loads(row["arguments"]), agent)
     if not options or len(options) > 1 and (row["tool"] != "auto" or options[0][0] == options[1][0]):
         return None
@@ -119,28 +119,41 @@ def _candidate(db, row, actor, agent=None):
                              (row["id"], row["step"] - 1)).fetchone()
         if failure and (pin := json.loads(failure["receipt"]).get("plan_digest")) and digest(candidate) != pin:
             raise _Wait("help", "The previous attempt used a different tool. Review it and replan.")
-    return candidate
+    return options[0][1] if offer else candidate
 
 
 def _check_tool(db, row, agent, pin):
     if pin and pin.get("shared"):
-        connection = agent_discovery.current(db, agent, row, pin)
-        if not connection:
+        try:
+            checked = agent_discovery.current(db, agent, row, pin)
+        except WorkspaceOffline as exc:
+            # Only a coordinator can poll a reserved exact delivery. A fresh
+            # read there cannot call a model or run the tool a second time.
+            from . import agent_store
+            if (row["phase"] == "summarize" and agent_discovery.exact(db, row["id"])
+                    and agent_store._reservations(db) and db.execute(
+                        "SELECT 1 FROM reserved_goals WHERE goal=?", (row["id"],)).fetchone()):
+                raise _Wait("ready", str(exc)) from None
+            raise _Wait("held", str(exc), catalog_offline=True) from None
+        if not checked:
             raise _Wait("help", "This Studio method is no longer current or connected. Reconnect or replan.")
-        return connection
-    if not pin or _candidate(db, row, agent.actor) != pin:
+        return checked
+    card = pin and _candidate(db, row, agent.actor, offer=True)
+    if not card or agent_discovery.pin(card) != pin:
         raise _Wait("help", "The source tool changed. Replan using the current version.")
+    return None, card.get("select_record", False)
 
 
 def _observation(db, row, agent):
     # Even a confirmed result must still belong to the effective tool when
     # reusing a summary receipt or committing after a concurrent rollback.
-    last = db.execute("""SELECT value,receipt FROM checkpoints
+    last = db.execute("""SELECT step,value,receipt FROM checkpoints
         WHERE goal=? AND phase='tool' ORDER BY step DESC LIMIT 1""", (row["id"],)).fetchone()
     if last is None:
         raise _Wait("help", "No tool observation is available. Inspect the history and replan.")
     pin = json.loads(last["receipt"]).get("tool")
-    _check_tool(db, row, agent, pin)
+    _, select_record = _check_tool(db, row, agent, pin)
+    _planned_input(row, checkpoint(db, row["id"], last["step"] - 1), select_record)
     value = json.loads(last["value"])
     if value is None or isinstance(value, str) and not value.strip() or value in ([], {}):
         raise _Wait("help", "The tool found no usable evidence. Replan with a different input or tool.")
@@ -153,6 +166,28 @@ class _Wait(Exception):
         self.details = details
 
 
+def _record(question, source, *, legacy=False):
+    selected = agent_discovery.record_input(question, source, legacy=legacy)
+    if selected is None:
+        raise _Wait("help", agent_discovery.RECORD_HELP)
+    return selected
+
+
+def _planned_input(row, plan, select_record):
+    """Check saved lines and argument plans before execution and before delivery."""
+    argument = json.loads(row["arguments"])
+    value = plan["plan"] if argument is None else argument
+    saved = plan.get("select_record")
+    if argument is not None and saved:
+        # A boolean marks plans saved before every heading ended a record.
+        return _record(row["objective"], argument, legacy=saved is True)
+    if saved or select_record:
+        source = row["brief"] if argument is None else argument
+        if _record(row["objective"], source) != value:
+            raise _Wait("help", "The selected record changed. Review the input and replan.")
+    return value
+
+
 class Personal:
     def __init__(self, agent, row, lease, route, effort, selection=None):
         self.agent, self.goal, self.lease = agent, row["id"], lease
@@ -160,6 +195,7 @@ class Personal:
         self.route, self.effort = route, effort
         self.selection = selection
         self.candidate = None
+        self.select_record = False
         self.reply = None
 
     def _verify_reply(self):
@@ -215,14 +251,24 @@ class Personal:
                 return (value if isinstance(value, str) else encode(value),
                         dict(delivery="exact", usage_ref=usage["usage_ref"]))
             if row["phase"] == "plan":
-                self.candidate = _candidate(db, row, self.agent.actor, self.agent)
-                if self.candidate is None:
+                card = _candidate(db, row, self.agent.actor, self.agent, offer=True)
+                if card is None:
                     raise _Wait("help", "No single matching tool. Author one or choose its exact name.")
+                self.candidate = agent_discovery.pin(card)
+                self.select_record = card.get("select_record", False)
             prompt = _prompt(db, row)
             pin = digest(self.candidate) if self.candidate else None
-            select_line = pin is not None and json.loads(row["arguments"]) is None
-            if select_line and not prompt.partition("\n")[2].strip():
-                raise _Wait("help", "Use provide GOAL TEXT to supply evidence for the local tool.")
+            argument = json.loads(row["arguments"])
+            select_line = pin is not None and argument is None
+            if select_line:
+                question, _, source = prompt.partition("\n")
+                if not source.strip():
+                    raise _Wait("help", "Use provide GOAL TEXT to supply evidence for the local tool.")
+                if self.select_record:
+                    prompt = question + "\n" + _record(question, source)
+            elif pin and self.select_record:
+                # Check before inference without adding private arguments to the prompt.
+                _record(row["objective"], argument)
             external = bool(db.execute("SELECT 1 FROM originated WHERE goal=?", (self.goal,)).fetchone())
             if not receipt and row["phase"] == "answer" and not row["brief"].strip() and row["memories"] == "[]":
                 route = agent_inference.choose(db, self.agent.actor, objective=self.objective,
@@ -259,7 +305,10 @@ class Personal:
 
     def operation(self, step, result):
         if self.candidate:
-            return dict(tool=self.candidate, plan=result)
+            plan = dict(tool=self.candidate, plan=result)
+            if self.select_record:
+                plan["select_record"] = "heading"
+            return plan
 
     def observe(self, step):
         proof = self._verify_reply()
@@ -267,10 +316,8 @@ class Personal:
             row = self._current(db, step)
             plan = checkpoint(db, self.goal, row["step"] - 1)
             tool = plan["tool"]
-            connection = _check_tool(db, row, self.agent, tool)
-            value = json.loads(row["arguments"])
-            if value is None:
-                value = plan["plan"]
+            connection, select_record = _check_tool(db, row, self.agent, tool)
+            value = _planned_input(row, plan, select_record)
             if not connection:
                 try:
                     record = agent_tools.execute(db, self.agent.actor, tool["id"], tool["version"], value,
@@ -427,7 +474,12 @@ def run(agent, *, goal, route, effort, steps, selection=None):
         return turn.run(driver, limit=steps)
     except _Wait as wait:
         with agent.store(write=True) as db:
-            db.execute("UPDATE goals SET state=?,reason=? WHERE lease=?", (wait.state, wait.reason, lease))
+            # Do not silently replace an unspent explicit route after an outage.
+            state = wait.state
+            if (wait.details.pop("catalog_offline", False) and (driver.route or driver.effort)
+                    and not agent_discovery.exact(db, driver.goal)):
+                state = "route_check"
+            db.execute("UPDATE goals SET state=?,reason=? WHERE lease=?", (state, wait.reason, lease))
             if wait.state == "failed" and "tool_receipt" not in wait.details:
                 wait.details.update(route_notice(db, agent.actor, row["id"]))
             if wait.state in ("help", "failed") and (options := agent_discovery.questions(db, agent, row["id"])):

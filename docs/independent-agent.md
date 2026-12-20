@@ -35,6 +35,8 @@ python -m venv "$work/agent-venv"
 "$work/agent-venv/bin/studio-agent" --db "$work/two.db" inspect
 ```
 
+Build each release in an empty wheel directory. For upgrades or rollback, stop the old worker, keep its private store and start the chosen wheel in a separate environment with the same required extras. Verify the active package with `python -m pip show syscoin-studio-agent` before resuming. Older builds can share a version, so installing over an existing environment can leave the previous code in place.
+
 The base wheel has no Python runtime dependencies. For executable tools use the `tools` extra or install the matching `wasmtime==51.0.0` wheel from the operator's offline wheelhouse. A missing or incompatible engine cannot run a tool. Hosted services retain their own deployment requirements.
 
 ## Work in steps

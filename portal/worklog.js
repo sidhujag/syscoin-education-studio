@@ -3,7 +3,7 @@ import { threadFiles } from "./thread-files.js";
 import { messageSize } from "./chat.js";
 import { mediaViewer } from "./media.js";
 import { sizeChat } from "./chat-size.js";
-import { repairLabel, reviewRepair } from "./oversight.js";
+import { repairLabel, repairScope, reviewRepair } from "./oversight.js";
 
 const types={peer:"Shared task",project:"Project",session:"Assignment",work:"Submission",job:"Engineering",case:"Support",research:"Research"};
 const labels={offered:"Invited",offer:"Invited",working:"Accepted",update:"Progress",volunteer:"Volunteered",submit:"Submitted",
@@ -327,7 +327,7 @@ function browser({root,api,name,openChat,current,changed}){
 
 // Keep the channel's draft, inline quote, reading position and delivery
 // receipt independent from those in the open thread.
-function discussionPanel({pane,api,name,thread,current,ready,busy,version,changed,posted,settled,show,renderPost,focusMessage,seen,validate,decorate,removed}){
+function discussionPanel({pane,api,name,thread,current,ready,busy,version,changed,posted,settled,show,renderPost,focusMessage,seen,validate,decorate,removed,apps}){
   const log=node("div","discussion-list"),form=node("form","discussion-compose"),input=node("textarea");
   const submit=node("button","primary","Reply"),status=node("p","discussion-status");
   log.setAttribute("role","log");log.ariaLabel="Thread replies";log.tabIndex=0;
@@ -388,8 +388,13 @@ function discussionPanel({pane,api,name,thread,current,ready,busy,version,change
     if(cursor)divider.append(button("Back to latest",()=>load(null),"discussion-earlier"));
     const author=id=>Object.hasOwn(next.names||{},id)?next.names[id]:name(id);
     const rows=[next.root,...next.items],entries=rows.map(item=>{
-      const {discussion,...post}=item,key=JSON.stringify([post,author(item.member_id),item.reply&&author(item.reply.member_id)]);
-      if(previous.has(key))return previous.get(key);
+      const {discussion,app_card,...post}=item;
+      const key=JSON.stringify([post,apps()?!!app_card:app_card?.summary,author(item.member_id),item.reply&&author(item.reply.member_id)]);
+      if(previous.has(key)){
+        const saved=previous.get(key);
+        if(app_card)apps()?.updateCard(saved,app_card);
+        return saved;
+      }
       const article=renderPost(item,next,log,files);
       article.key=key;
       if(item.id===root)article.classList.add("discussion-root");
@@ -511,6 +516,11 @@ function discussionPanel({pane,api,name,thread,current,ready,busy,version,change
   log.onscroll=seen;
   return {
     open,suspend,reset,canLeave,hasDraft,busy:()=>sending,uncertain:()=>!!pending&&!sending,log,
+    appTarget(){
+      if(!current()||!page||page.root.id!==root||!group||page.group.revision!==group.revision)return null;
+      return {destination:{thread:thread(),root},label:"Thread in #"+group.title,
+        revision:group.revision,readOnly:!ready()||!!page.root.held||!recipients().length};
+    },
     trigger:()=>$("messages").querySelector('button[data-root="'+root+'"]'),
     removed:(event,id)=>remove(log,event,id),
     update(list){
@@ -523,7 +533,7 @@ function discussionPanel({pane,api,name,thread,current,ready,busy,version,change
   };
 }
 
-function standingReport(data,name,assigned,openTask,openRepair){
+function standingReport(data,name,assigned,openTask,openRepair,before,page){
   const box=document.createDocumentFragment(),{work,assessment,reputation,credits,advances,reassessment}=data;
   const line=(...items)=>{
     const row=node("div"),detail=node("small");
@@ -559,16 +569,22 @@ function standingReport(data,name,assigned,openTask,openRepair){
   for(const item of data.calculation_repairs||[]){
     const review=button(repairLabel(item),()=>openRepair(item),"task-action repair-link");
     review.dataset.key="repair:"+item.work;
-    review.dataset.revision=item.revision;
-    review.dataset.version=data.version;
+    review.dataset.scope=repairScope(item,data.version);
     box.append(review);
   }
+  function navigate(caption,cursor){
+    const action=button(caption,()=>page(cursor),"task-action repair-link");
+    action.dataset.key="repairs:"+cursor;
+    box.append(action);
+  }
+  if(data.repair_before)navigate("Older calculations",data.repair_before);
+  if(before)navigate("Latest calculations",null);
   if(!box.childElementCount)line("No current reviews or verified reuse.");
   return box;
 }
 
 export function conversationTools({api,name,thread,session,openChat,changed,posted=changed,settled,resize,clearInspection,
-  version,busy,ready,renderPost,focusMessage,seen,validate,assignment}){
+  version,busy,ready,renderPost,focusMessage,seen,validate,assignment,apps}){
   const modal=$("detail"),side=$("chat-side"),directory=$("task-directory");
   const tabs={profile:$("profile-toggle"),work:$("open-work"),shared:$("open-shared")};
   const targets={profile:$("person-more"),work:$("side-work"),shared:$("side-shared"),discussion:$("side-discussion"),knowledge:$("side-knowledge")};
@@ -581,17 +597,27 @@ export function conversationTools({api,name,thread,session,openChat,changed,post
   const current=()=>!!session()&&!document.hidden&&Date.now()<session().expires_at*1000;
   const inside=()=>current()&&identity===thread()&&modal.open;
   const standing=$("profile-standing");
-  let pendingReview,repair,nextReview=0;
-  function clearStanding(){
-    pendingReview?.abort();pendingReview=null;nextReview=0;
+  let pendingReview,repair,nextReview=0,saved,repairBefore=null;
+  // Memory only. The profile, account and session teardown paths discard it.
+  function closeReview(temporary){
+    if(!temporary)saved=null;
+    else if(repair)saved=repair.draft();
     repair?.close();repair=null;
+  }
+  function clearStanding(temporary=false){
+    pendingReview?.abort();pendingReview=null;nextReview=0;
+    closeReview(temporary);
+    if(!temporary)repairBefore=null;
     standing.hidden=true;standing.replaceChildren();
   }
   function showStanding(report){
     const title=node("h3","","Reviews and credit");
     title.tabIndex=-1;
     const next=document.createDocumentFragment();
-    next.append(title,report);
+    next.append(title);
+    if(saved)next.append(node("small","","Calculation #"+saved.work+
+      (saved.pending?" · Check unconfirmed":" · Draft kept")));
+    next.append(report);
     // An unchanged read must not disturb a selection or a focused task.
     if(next.children.length===standing.children.length&&
         [...next.children].every((el,i)=>el.isEqualNode(standing.children[i])))return;
@@ -605,25 +631,33 @@ export function conversationTools({api,name,thread,session,openChat,changed,post
     }
     targets.profile.scrollTop=top;
   }
-  async function loadStanding(actor,background=false){
+  async function loadStanding(actor,background=false,before=repairBefore){
     const active=()=>actor&&inside()&&session().standing===true&&panel==="profile"&&person===actor;
     if(!active())return clearStanding();
+    repairBefore=before;
     pendingReview?.abort();
     const cycle=pendingReview=new AbortController();
     const valid=()=>pendingReview===cycle&&active();
     if(!background||standing.hidden)showStanding(showProgress(node("small"),"Checking…","Still checking…"));
     standing.hidden=false;
     try{
-      const data=await api("member-standing",null,query({member:actor}),false,cycle.signal);
+      const data=await api("member-standing",null,query({member:actor,before}),false,cycle.signal);
       if(!valid())return;
-      if(data.member!==actor)throw Error();
+      if(data.member!==actor){closeReview(false);throw Error();}
+      // New calculations may have pushed the active review onto an older page.
+      const target=repair?.work||saved?.work;
+      if(target&&target<data.repair_before&&before!==target+1)return loadStanding(actor,true,target+1);
+      if(saved&&!data.calculation_repairs?.some(row=>repairScope(row,data.version)===saved.scope))saved=null;
       repair?.update(data);
       showStanding(standingReport(data,name,assignment?.(actor)?.key,
         key=>{if(active())setPanel("work",key);},item=>{
           if(!active()||repair)return;
-          const review=repair=reviewRepair({api,item,version:data.version,active,
-            refresh:()=>loadStanding(actor,true),closed:()=>{
+          const resume=saved?.work===item.work?saved:null;
+          if(resume)saved=null;
+          const review=repair=reviewRepair({api,item,version:data.version,active,saved:resume,
+            refresh:()=>loadStanding(actor,true),closed:unconfirmed=>{
               if(repair!==review)return;
+              if(unconfirmed)saved=unconfirmed;
               repair=null;
               // A refreshed result may have replaced the button that opened this dialog.
               if(active()&&(document.activeElement===document.body||document.activeElement===modal)){
@@ -631,10 +665,13 @@ export function conversationTools({api,name,thread,session,openChat,changed,post
                 (trigger||standing.querySelector("h3"))?.focus({preventScroll:true});
               }
             }});
+        },before,cursor=>{
+          if(!active()||repair)return;
+          saved=null;loadStanding(actor,false,cursor);
         }));
-    }catch{
+    }catch(error){
       if(valid()){
-        repair?.close();
+        closeReview(!error.status||error.status>=500||error.status===429);
         showStanding(button("Retry reviews",()=>loadStanding(actor)));
       }
     }finally{
@@ -646,7 +683,7 @@ export function conversationTools({api,name,thread,session,openChat,changed,post
   const all=browser({...service,root:$("directory-work"),current:()=>current()&&directory.open&&!directory.hidden});
   const board=browser({...service,root:$("rail-board"),current:()=>current()&&modal.open&&!thread()&&!$("rail-start").hidden});
   const gallery=threadFiles({root:targets.shared,api,name,jump:id=>openChat({id,thread:identity})});
-  const discussion=discussionPanel({pane:targets.discussion,api,name,thread,ready,busy,version,changed,posted,settled,renderPost,focusMessage,
+  const discussion=discussionPanel({pane:targets.discussion,api,name,thread,ready,busy,version,changed,posted,settled,renderPost,focusMessage,apps,
     seen,validate,decorate:decoratePosts,removed:gallery.removed,current:()=>inside()&&panel==="discussion",show:()=>setPanel("discussion")});
   const {syncSize,restoreDock}=sizeChat({resize});
   // On a narrow screen a sheet temporarily takes the log's place. A poll may
@@ -756,8 +793,8 @@ export function conversationTools({api,name,thread,session,openChat,changed,post
     if(panel==="work")work.refresh();
     if(panel==="shared"&&Date.now()-mediaRefresh>12000){mediaRefresh=Date.now();gallery.refresh();}
   }
-  function hide(){
-    clearStanding();
+  function hide(temporary=false){
+    clearStanding(temporary&&session()?.standing===true&&panel==="profile");
     clearTimeout(expires);board.reset();opening=null;
     directory.open=false;directory.hidden=true;all.reset();
     if(panel==="discussion")discussion.suspend();
@@ -803,6 +840,7 @@ export function conversationTools({api,name,thread,session,openChat,changed,post
     },
     clearBoard:board.reset,
     discussion:discussion.open,reading:()=>panel==="discussion"?discussion.log:null,
+    appThread:discussion.appTarget,
     removed(event,id){gallery.removed(event,id);discussion.removed(event,id);},
     focusReply(list,id){
       const info=list.group&&list.items.find(item=>item.id===id)?.discussion;

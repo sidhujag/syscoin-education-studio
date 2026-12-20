@@ -165,18 +165,30 @@ def _account(db, actor):
         (actor,)).fetchone()
 
 
-def _blocked(db, account, address):
-    try:
-        name = mail._address(address).lower()
-    except ValueError:
-        return True
-    return (not account or _loop(name, account["handle"])
-            or bool(_installed(db, "org_mail_optouts") and db.execute(
-                "SELECT 1 FROM org_mail_optouts WHERE digest=?", (_hash(account["account_id"], name),)).fetchone()))
+def senders(db, actor, addresses):
+    """Check the current account and only the requested opt-out keys in one snapshot."""
+    account = _account(db, actor)
+    allowed = {}
+    if not account:
+        return allowed
+    for address in addresses:
+        try:
+            name = mail._address(address).lower()
+        except ValueError:
+            continue
+        if not _loop(name, account["handle"]):
+            allowed[address] = name
+    if allowed and _installed(db, "org_mail_optouts"):
+        keys = {name: _hash(account["account_id"], name) for name in set(allowed.values())}
+        denied = {row[0] for row in db.execute("""SELECT digest FROM org_mail_optouts
+            WHERE digest IN (SELECT value FROM json_each(?))""", (json.dumps(list(keys.values())),))}
+        if denied:
+            return {s: name for s, name in allowed.items() if keys[name] not in denied}
+    return allowed
 
 
 def blocked(db, actor, address):
-    return _blocked(db, _account(db, actor), address)
+    return not senders(db, actor, [address])
 
 
 def replies(db, actor, now):
@@ -188,9 +200,10 @@ def replies(db, actor, now):
         FROM org_notifications n JOIN org_mail_origins o ON o.notice=n.id
         WHERE n.member_id=? AND n.channel='email' AND NOT n.redacted AND n.calendar=0 AND o.identity=?
         AND n.at BETWEEN ? AND ? ORDER BY n.at DESC,n.id DESC""",
-        (actor, _identity(account), now-7*86400, now))
+        (actor, _identity(account), now-7*86400, now)).fetchall()
+    allowed = senders(db, actor, {r["sender"] for r in rows})
     return [dict(r, calendar=bool(r["calendar"])) for r in rows
-            if not _blocked(db, account, r["sender"])
+            if r["sender"] in allowed
             and r["source"] == "v2:"+sha256(r["message_id"].encode()).hexdigest()]
 
 

@@ -28,7 +28,7 @@ Studio keeps a private receipt with the built-in operation and status. It does n
 The developer runs a standard MCP server. Studio checks the caller's access and asks for the inputs an operation needs. Opening a posted result reads Studio's copy. It never starts another person's app.
 
 1. Open **Apps**, or use **+** in a conversation. Search by purpose, provider or operation name. **Shared in this chat** shows posted items instead of the directory.
-2. Check who runs the service. Choose **Enable app** for your own account. **Pin app** adds a shortcut. **Follow updates** begins with new changes to shared items you can see. Each choice is independent.
+2. Check the provider and installation ID, especially when the same service has a test and a production account. Choose **Enable app** for your own account. **Pin app** adds a shortcut. **Follow updates** begins with new changes to shared items you can see. Each choice is independent.
 3. With the example below, choose **Check build status**, enter `735` and select **Run privately**. Check 7 days, then change to 30 days. You should see 24 and 96 checks. Only the operation and its inputs go to the configured provider. Entering personal information in a field will share it with that provider.
 4. To show a result to someone else, review its summary, data and destination. **Share snapshot** posts that result. A fresh lookup leaves the published copy unchanged. **Share live poll** offers a choice in Studio if the data contains suitable options. Changing a vote updates one card. It never books, approves or sends anything through the provider.
 5. Use **Access & updates** to stop following, or **Disable app** to turn it off for yourself, unpin and stop updates. Others keep their own settings. A previously published summary can remain readable in its original conversation. Withdrawing the source permission, losing access to that conversation or removing the installation can hide the result.
@@ -146,6 +146,8 @@ Use a different short name for each exact URI. Start the name with a letter or d
 Studio checks the negotiated resource capability and matches the URI against the server's listing. It never opens the URI as a URL. Opening the app lists permitted descriptions only. Choose **Run privately** for the document, or select `resource:guide` with the [signed client](agent-apps.md) and call it with `{}` and a saved request ID. Only that choice reads the document. The server must return one matching text item, plain text or JSON, within the existing 32 KiB result limit. The receipt saves that version of the content. Sharing requires a separate `present` grant and audience review.
 
 ## Recover a request
+
+If a settings change loses its reply, Studio checks the current setting. It does not send the change again. Check **Access & updates** before retrying if the connection is still down.
 
 For a built-in, open **My receipts**. Match the short request ID even if several requests arrived in the same minute. If a reply was lost, use **Check receipt**. A missing receipt means the first request could still arrive. **Review again** rechecks the original request before retrying it. Turning an app off clears private inputs. If you return without the inputs, **Cancel pending request** closes the original ID before you start again. An already completed action keeps its receipt and stays in effect.
 

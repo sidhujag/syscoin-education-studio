@@ -120,17 +120,36 @@ def _recipient(db,account,address):
 def _inbound(db,a,now):
     # The invitation route resolves its organizer from the current Calendar
     # poll. An invitation sender is never a fallback inquiry or consent source.
-    for item in _adapter().replies(db,a["actor"],now):
-        if item.get("calendar"):
-            continue
-        sender=_recipient(db,a,item["sender"])
-        if not sender:
-            continue
-        row=db.execute("""SELECT at FROM org_notifications WHERE id=? AND member_id=?
-            AND channel='email' AND calendar=0 AND redacted=0 AND source=? AND lower(sender)=?
-            AND at>? AND at<=?""",(item["id"],a["actor"],item["source"],sender,now-7*_DAY,now)).fetchone()
-        if row:
+    adapter=_adapter()
+    items=[m for m in adapter.replies(db,a["actor"],now) if not m.get("calendar")]
+    if not items:
+        return
+    candidates={m["sender"] for m in items}
+    senders=(adapter.senders(db,a["actor"],candidates) if hasattr(adapter,"senders")
+             else {s:_recipient(db,a,s) for s in candidates})
+    current={r["id"]:r for r in db.execute("""SELECT id,at,source,lower(sender) AS sender
+        FROM org_notifications WHERE id IN (SELECT value FROM json_each(?)) AND member_id=?
+        AND channel='email' AND calendar=0 AND redacted=0 AND at>? AND at<=?""",
+        (store.compact([m["id"] for m in items]),a["actor"],now-7*_DAY,now))}
+    for item in items:
+        row=current.get(item["id"])
+        sender=senders.get(item["sender"])
+        if row and sender and sender!=a["handle"] and row["sender"]==sender and row["source"]==item["source"]:
             yield dict(item,sender=sender,at=row["at"],origin=_hash("inquiry",item["source"]))
+
+
+def inquiries(db,a,now,*,unanswered=False):
+    """Exclude withdrawn contacts in both paths. Dispatch still needs its own queued source."""
+    items=list(_inbound(db,a,now))
+    if not items or not installed(db):
+        return items
+    keys=store.compact([m["origin"] for m in items])
+    excluded={r[0] for r in db.execute("""SELECT origin FROM org_mail_contacts
+        WHERE withdrawn IS NOT NULL AND origin IN (SELECT value FROM json_each(?))""",(keys,))}
+    if unanswered:
+        excluded.update(r[0] for r in db.execute("""SELECT origin FROM org_mail_outbox
+            WHERE origin IN (SELECT value FROM json_each(?))""",(keys,)))
+    return [m for m in items if m["origin"] not in excluded]
 
 
 def _contact(db,a,item,now):
@@ -243,10 +262,7 @@ def _sources(db,a,now,invitation=None):
                 yield dict(m,sender=sender,origin=origin,binding=_hash(m["id"],sender,m["title"],m["at"],m["ends"]),
                            thread=origin),"meeting",None
     if not invitation:
-        for m in _inbound(db,a,now):
-            if installed(db) and db.execute("SELECT 1 FROM org_mail_contacts WHERE origin=? AND withdrawn IS NOT NULL",
-                                            (m["origin"],)).fetchone():
-                continue
+        for m in inquiries(db,a,now):
             yield m,"email_reply",None
             if contact:=_contact(db,a,m,now):
                 yield m,"email_send",contact

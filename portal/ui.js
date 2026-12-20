@@ -4,7 +4,7 @@ export const text = (id,value) => { $(id).textContent=value; };
 // or an error can replace it without an old timer changing the new status.
 export function showProgress(target,initial,slow){
   const status=node("span","",initial);
-  status.setAttribute("role","status");
+  if(target.getAttribute("role")!=="status")status.setAttribute("role","status");
   target.replaceChildren(status);
   setTimeout(()=>{
     if(!status.isConnected||target.firstChild!==status)return;

@@ -132,6 +132,24 @@ class WorkerMail(TestCase):
     def status(self):
         return self.worker("mail_status",request=self.request)["data"]["submissions"][0]["status"]
 
+    def test_owner_refresh_sees_settings_without_an_external_app_or_provider_read(self):
+        from studio import cloud_view
+
+        def revision():
+            return cloud_view.snapshot(self.s.swarm, now=self.f.now, owner=True).get("app_revision")
+
+        initial = revision()
+        self.assertIsNone(initial)
+        app, = self.owner(action="catalog")["items"]
+        self.assertEqual(initial, revision())
+        stamps = [initial]
+        for enabled in (False, True):
+            self.owner(action="preferences", app=app["id"], revision=app["revision"], enabled=enabled)
+            stamps.append(revision())
+            self.assertEqual(stamps[-1], revision())
+        self.assertEqual(len(set(stamps)), 3)
+        self.assertFalse(self.requests or self.posts or self.key.called)
+
     def test_end_to_end(self):
         cloud_mail.tick(self.s,clock=self.clock)
         self.assertFalse(self.requests or self.key.called)

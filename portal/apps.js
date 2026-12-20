@@ -1,6 +1,6 @@
 // The shell owns the session and chat. Everything below is native UI over the
 // same authorized operations a headless client sees. No server-supplied markup.
-import {node} from "./ui.js";
+import {node,showProgress} from "./ui.js";
 
 const symbols={
   back:"M15 5l-7 7 7 7",close:"M6 6l12 12M6 18 18 6",
@@ -31,6 +31,9 @@ const div=(cls,...children)=>{
 const hint=text=>node("p","ap-hint",text);
 const heading=text=>node("h3","ap-title",text);
 const line=(...items)=>items.filter(Boolean).join(" · ");
+// Names and providers need not be unique. Keep the installation visible
+// from selection through review, even when it is the sole search hit.
+export const appSource=a=>line(a.provider,!a.native&&(a.app||a.id));
 const display=value=>typeof value==="boolean"?(value?"Yes":"No"):String(value);
 const label=text=>String(text).replaceAll("_"," ").replace(/^\w/,s=>s.toUpperCase());
 const id=()=>crypto.randomUUID();
@@ -47,7 +50,7 @@ function sourceLabel(item){
   const evidence={contested:"Disputed",proven:"Used by another operator",checked:"Checked by another operator",
     local:"Team checks only",untested:"Untested"};
   return line(findKind[item.kind],item.kind==="solution"?"Unverified":evidence[item.status],
-    item.kind==="operation"?item.name:"",item.provider||item.byline);
+    item.kind==="operation"?item.name:"",item.app?appSource(item):item.provider||item.byline);
 }
 function status(text=""){
   const el=hint(text);el.setAttribute("role","status");return el;
@@ -138,7 +141,8 @@ function resultBody(result,choose){
       if(!depth&&result.choices&&Array.isArray(item)&&item.length===result.choices.length&&
         item.every((v,i)=>v===result.choices[i]))continue;
       if(typeof item==="string"&&item.length>=20&&!/\s/.test(item)&&
-         choices.some(a=>a.arguments[key]===item))continue;
+         choices.some(a=>a.arguments[key]===item||
+           /^[a-f0-9]{64}$/i.test(item)&&Object.values(a.arguments).includes(item)))continue;
       const detail=node("dd");
       const time=(!depth||depth===2&&inArray)&&times.has(key)&&Number.isSafeInteger(item)&&item>0&&item<8640000000000;
       detail.append(time?when(item):render(item,depth+1,false,depth===0?key:null));
@@ -256,8 +260,9 @@ function operationForm(app,tool,draft,submit,choice){
     if(!change)form.append(div("consent",icon("lock"),hint("Only you see the details. Studio saves a receipt.")));
     if(tool.fresh&&!change)form.append(hint("Requires a recent sign-in."));
   }else{
-    const notice=hint(controls.length?"Only these inputs go to "+app.provider+". Your chat stays here.":
-      "This sends a request with no inputs to "+app.provider+".");
+    const destination=appSource(app);
+    const notice=hint(controls.length?"Only these inputs go to "+destination+". Your chat stays here.":
+      "This sends a request with no inputs to "+destination+".");
     form.append(div("consent",icon("lock"),notice));
   }
   form.onsubmit=e=>{
@@ -307,7 +312,7 @@ export function createApps(host){
   const stack=[],drafts=new Map(),calls=new Map(),sends=new Map(),votes=new Map();
   const cards=new Map();
   let session=0,serial=0,pinRead=0,accessRead=0,origin,expanded=false,timer,pruning=false;
-  let discovery=false;
+  let discovery=false,reloadSearch;
   const installs=new Map();
   const current=()=>stack.at(-1);
   const valid=o=>!document.hidden&&(!host.current||host.current(o));
@@ -321,7 +326,7 @@ export function createApps(host){
   }
   function close(){
     if(!stack.length)return;
-    serial++;clearTimeout(timer);stack.length=0;origin=null;
+    serial++;clearTimeout(timer);stack.length=0;origin=null;reloadSearch=null;
     document.removeEventListener("visibilitychange",visibility);
     main.replaceChildren();top.replaceChildren();tabs.replaceChildren();bar.replaceChildren();host.hide();
   }
@@ -374,7 +379,7 @@ export function createApps(host){
   }
   function visibility(){
     if(document.hidden){
-      remember();serial++;clearTimeout(timer);main.replaceChildren();tabs.replaceChildren();bar.replaceChildren();return;
+      remember();serial++;clearTimeout(timer);reloadSearch=null;main.replaceChildren();tabs.replaceChildren();bar.replaceChildren();return;
     }
     if(valid(origin))refresh();
     else close();
@@ -394,6 +399,7 @@ export function createApps(host){
           ["invoke","present","subscribe"].every(key=>next.permissions[key]===app.permissions[key]);
         if(same&&main.childElementCount)return;
         Object.assign(app,next);
+        reloadSearch=null;
         if(!app.enabled)forget(app);
         if(v.kind==="tool"&&(!app.enabled||!app.permissions.invoke))return back();
       }catch(e){
@@ -404,6 +410,7 @@ export function createApps(host){
         return;
       }
     }
+    if(reloadSearch?.())return;
     if(main.childElementCount)remember();
     delete v.result;
     paint(true);
@@ -547,7 +554,7 @@ export function createApps(host){
     const token=++serial,v=current();
     if(!valid(origin))return;
     const recover=focus&&!returning&&v.kind==="result"&&document.activeElement===document.body;
-    clearTimeout(timer);main.replaceChildren();bar.replaceChildren();tabs.replaceChildren();body.scrollTop=0;
+    clearTimeout(timer);reloadSearch=null;main.replaceChildren();bar.replaceChildren();tabs.replaceChildren();body.scrollTop=0;
     const title=node("h2","ap-heading",v.title);
     title.tabIndex=-1;title.title=v.title;
     if(v.app?.provider)title.dataset.provider=v.app.provider;
@@ -557,9 +564,10 @@ export function createApps(host){
     if(v.app?.enabled&&v.kind!=="preview")pinControl(v.app);
     if(focus&&!recover&&(!returning||host.root.contains(document.activeElement)||document.activeElement===document.body))
       title.focus({preventScroll:true});
-    const loading=status("Loading…");
-    // Updates has independent status messages for private and shared reads.
-    if(v.kind!=="updates")main.append(loading);
+    const loading=hint("");
+    // Lists show progress alongside the search field.
+    if(!["directory","shared","updates","results"].includes(v.kind))
+      main.append(showProgress(loading,"Loading…","Still loading…"));
     const render={directory:directory,shared:directory,updates:directory,match:matchPage,app:appPage,tool:toolPage,
       results:history,result:receipt,preview:preview,card:detail,managed,install};
     Promise.resolve().then(()=>live(token)&&render[v.kind](v,token)).catch(e=>{
@@ -623,10 +631,10 @@ export function createApps(host){
       search.append(filter);filters(filter,input);
     }
     more.hidden=true;main.append(search,out,notice,more);
-    let seq=0,next,loaded=0;
+    let seq=0,next,loaded=0,composing=false;
     const reset=()=>{v.pages=1;load();};
     input.oninput=e=>{
-      clearTimeout(timer);v.query=input.value;
+      clearTimeout(timer);v.query=input.value;composing=e.isComposing;
       // Local filtering does not issue a replacement read. Keep the first
       // page or Show more response, then apply the latest filter to it.
       if(local){filterRows();return;}
@@ -642,7 +650,7 @@ export function createApps(host){
         if(first){e.preventDefault();first.focus();}
       }
     };
-    search.onsubmit=e=>{e.preventDefault();if(!local)reset();};
+    search.onsubmit=e=>{e.preventDefault();if(!local&&!composing)reset();};
     function filterRows(complete=false){
       const term=(v.query||"").trim().toLocaleLowerCase();
       for(const el of out.children)el.hidden=!el.textContent.toLocaleLowerCase().includes(term);
@@ -656,11 +664,8 @@ export function createApps(host){
       if(!local&&Array.from(v.query||"").length>160){
         notice.textContent="Use up to 160 characters.";return;
       }
-      more.disabled=true;notice.textContent="Loading…";
+      more.disabled=true;showProgress(notice,"Loading…","Still loading results…");
       const prior=out.childElementCount,move=append&&document.activeElement===more;
-      const wait=setTimeout(()=>{
-        if(live(token)&&number===seq)notice.textContent="Still loading. You can keep using chat.";
-      },2000);
       try{
         do{
           const page=await read(next);
@@ -698,10 +703,16 @@ export function createApps(host){
         if(filter&&definite(e)){out.replaceChildren();more.hidden=true;v.pages=1;append=false;}
         notice.replaceChildren(message(e)+" ",button("Try again",()=>load(append),"ap-link"));
       }finally{
-        clearTimeout(wait);
         if(number===seq)more.disabled=false;
       }
     }
+    // A snapshot can arrive between keystrokes. Retain this actual input,
+    // including its composition and selection, while replacing stale rows.
+    reloadSearch=()=>{
+      if(!live(token)||!search.contains(document.activeElement))return false;
+      if(local||!composing)load();
+      return true;
+    };
     return load();
   }
   // The same field browses the catalog until Studio advertises discovery.
@@ -744,10 +755,11 @@ export function createApps(host){
       return result;
     }
     function item(hit){
-      if(!hit.kind)return row(hit.name,line(hit.provider,hit.enabled?"Enabled":"",hit.description),
+      if(!hit.kind)return row(hit.name,line(appSource(hit),hit.enabled?"Enabled":"",hit.description),
         ()=>openApp(hit),hit.name);
       const {kind,id,app,revision,operation,version}=hit;
-      const result=row(hit.title,hit.description,()=>push({kind:"match",title:findKind[kind],
+      const result=row(hit.title,hit.kind==="operation"&&hit.description===hit.name?"":hit.description,
+        ()=>push({kind:"match",title:findKind[kind],
         ref:{kind,id,app,revision,operation,version}}));
       result.dataset.returnKey=JSON.stringify([kind,id]);
       result.querySelector(".ap-copy").prepend(node("span","ap-kind",sourceLabel(hit)));
@@ -793,7 +805,10 @@ export function createApps(host){
     function action(title,go){
       const info=status(),open=button(title,async()=>{
         if(!live(token)||open.disabled)return;
-        open.disabled=true;info.textContent="Opening…";
+        const focused=document.activeElement===open;
+        open.disabled=true;
+        showProgress(info,"Opening…",kind==="operation"?"Still opening. No operation has run.":"Still opening…");
+        if(focused){info.tabIndex=-1;info.focus({preventScroll:true});}
         try{
           const warning=await go();
           if(live(token))info.textContent=warning||"";
@@ -803,7 +818,8 @@ export function createApps(host){
           info.textContent=message(e);
         }finally{
           open.disabled=false;
-          if(live(token))recoverFocus(open);
+          if(live(token)&&document.activeElement===info)open.focus({preventScroll:true});
+          else if(live(token))recoverFocus(open);
         }
       },"ap-primary");
       bar.append(open,info);
@@ -822,7 +838,8 @@ export function createApps(host){
     const hit=await exact();
     if(!live(token))return;
     main.append(node("span","ap-kind",sourceLabel(hit)),heading(hit.title));
-    if(hit.description)main.append(node("p","ap-reading",hit.description));
+    if(hit.description&&(kind!=="operation"||hit.description!==hit.name))
+      main.append(node("p","ap-reading",hit.description));
     if(kind==="person"&&host.owner&&host.openPerson){
       action("Open profile",async()=>{
         await exact();
@@ -871,25 +888,28 @@ export function createApps(host){
     feed.hidden=true;main.append(feed);
     // Show shared cards as soon as they arrive. Back restores the focused
     // notice only once the fresh, separately authorized list has settled.
+    let generation=0;
     const notices={read:async cursor=>{
+      const seq=cursor?generation:++generation;
+      if(!cursor){feed.hidden=true;feed.replaceChildren();delete notices.ready;}
       const page=await host.api({action:"updates",after:cursor});
-      if(!cursor&&live(token)&&page.following)notices.ready=loadPrivate();
+      if(!cursor&&live(token)&&seq===generation&&page.following)notices.ready=loadPrivate(seq);
       return page;
     }};
     return notices;
-    async function loadPrivate(){
-      const notice=status("Checking for changes…");
+    async function loadPrivate(seq){
+      const notice=showProgress(hint(""),"Checking for changes…","Still checking for private updates…");
       feed.hidden=false;
       feed.replaceChildren(div("private",icon("lock"),"Private updates"),notice);
       try{
         const {items}=await host.api({action:"changes"});
-        if(!live(token))return;
+        if(!live(token)||seq!==generation)return;
         notice.textContent=items.length?"Open an app to mark its update as seen.":"You’re up to date.";
         for(const {app,name,revision,stamp} of items){
           const entry=row(name,"Open app",()=>push({kind:"app",title:name,app,update:{revision,stamp}}));
           entry.dataset.returnKey="update:"+app;feed.append(entry);
         }
-      }catch(e){if(live(token))notice.textContent=message(e);}
+      }catch(e){if(live(token)&&seq===generation)notice.textContent=message(e);}
     }
   }
 
@@ -901,7 +921,7 @@ export function createApps(host){
     const token=serial,entry=session;
     if(!live(token)||control.disabled)return;
     control.disabled=true;
-    const info=status("Saving…");
+    const info=showProgress(status(),"Saving…","Still saving. Please wait…");
     if(control.nextElementSibling?.getAttribute("role")==="status")control.nextElementSibling.remove();
     control.after(info);
     try{
@@ -923,7 +943,23 @@ export function createApps(host){
           "Following new changes privately.":"Following shared updates.";
       }else paint(true);
     }catch(e){
-      if(live(token))info.textContent=message(e);
+      if(entry!==session)return;
+      // A missing response can mean the preference is already saved. Read
+      // the current state, including disabled apps, without a second write.
+      if(!definite(e)){
+        if(live(token))info.textContent="Checking the current setting…";
+        if(current()?.app?.id===app.id)await refresh();
+        else catalog().catch(()=>{});
+        if("enabled" in values)host.changed?.(null);
+      }
+      if(!live(token))return;
+      info.textContent=message(e);
+      // Reveal the error when the original control is still in view.
+      // Don't move a reader who has scrolled away or switched editors.
+      if(main.contains(control)&&[control,document.body].includes(document.activeElement)){
+        const area=body.getBoundingClientRect(),pos=control.getBoundingClientRect();
+        if(pos.top<area.bottom&&pos.bottom>area.top)info.scrollIntoView({block:"nearest"});
+      }
     }finally{
       control.disabled=false;
       if(live(token)&&document.activeElement===document.body)control.focus({preventScroll:true});
@@ -987,7 +1023,7 @@ export function createApps(host){
       });
     }
     main.append(div("identity",logo(a.name),div("copy",node("strong","",a.provider),
-      hint(line(a.native?"Built-in app":a.builtin?"Built into Studio":"",a.enabled?"Enabled for you":"Off for you")))));
+      hint(line(a.native?"Built-in app":a.builtin?"Built into Studio":a.id,a.enabled?"Enabled for you":"Off for you")))));
     if(a.description)main.append(hint(a.description));
     if(!a.enabled){
       const enable=button("Enable app",()=>preference(a,{enabled:true},enable),"ap-primary");
@@ -1028,7 +1064,7 @@ export function createApps(host){
   }
   function history(v,token){
     const a=v.app;
-    main.append(hint(a.native?"These receipts show request status. Open the app for current details.":line(a.name,a.provider,"Only you in Studio")));
+    main.append(hint(a.native?"These receipts show request status. Open the app for current details.":line(a.name,appSource(a),"Only you in Studio")));
     return list(v,token,{name:a.native?"Search my receipts":"Search my results",empty:a.native?"No receipts yet.":"No private results yet.",
       read:cursor=>host.api({action:"results",...identity(a),cursor,query:v.query||""}),
       item:r=>row(a.native&&r.state==="cancelled"?"Cancelled before processing":
@@ -1098,7 +1134,8 @@ export function createApps(host){
       calls.set(key,record);
       for(const entry of form.elements)entry.disabled=true;
       run.textContent=change?"Submitting…":app.native?"Loading…":"Running privately…";
-      note.textContent=app.native?"You can check My receipts for status.":"You can come back to My results.";
+      showProgress(note,app.native?"You can check My receipts for status.":"You can come back to My results.",
+        app.native?"Still waiting. You can check My receipts.":"Still waiting. You can check My results.");
       try{
         if(retry){
           // A delayed original may have committed while the user reviewed it.
@@ -1218,7 +1255,7 @@ export function createApps(host){
     if(app.native&&r.state==="succeeded"){
       const change=r.effect==="change";
       main.append(div("private",icon(change?"ok":"lock"),change?"Request received":direct?"Private response":"Private receipt"),
-        hint(line(app.provider,label(r.tool),when(r.updated),receiptRef(r))));
+        hint(line(appSource(app),label(r.tool),when(r.updated),receiptRef(r))));
       if(direct)main.append(resultBody(r,sameReceipt(r,app,source)?choice=>{
         if(!live(token)||!app.enabled||!app.permissions.invoke)return;
         const tool=choice.tool;
@@ -1234,7 +1271,7 @@ export function createApps(host){
         button("Open fresh view",back):button("Open app",open));
       return;
     }
-    main.append(div("private",icon("lock"),"Only you in Studio"),hint(line(app.provider,when(r.updated))));
+    main.append(div("private",icon("lock"),"Only you in Studio"),hint(line(appSource(app),when(r.updated))));
     if(r.state!=="succeeded"){
       const copy={
         unconfirmed:r.fresh?"Confirm your sign-in in Settings, then check this receipt again.":
@@ -1274,7 +1311,7 @@ export function createApps(host){
     if(item.state!=="succeeded"||!item.present||item.summary!==view.title){
       main.append(hint("This result is no longer available to share."));return;
     }
-    main.append(div("audience",hint("Share as yourself with"),heading(view.audience)),hint(line(app.name,app.provider)));
+    main.append(div("audience",hint("Share as yourself with"),heading(view.audience)),hint(line(app.name,appSource(app))));
     const key=JSON.stringify([app.id,app.revision,source,destination.thread,destination.root]);
     const saved=sends.get(key);
     const controls=div("segments"),help=hint(),notice=status(),send=button("",publish,"ap-primary");

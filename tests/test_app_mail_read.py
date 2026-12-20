@@ -55,6 +55,53 @@ class MailReading(TestCase):
         item, = self.search()
         return dict(reference=item["reference"])
 
+    def test_read_only_notice_survives_restart_and_acknowledges_exact_visible_state(self):
+        w = self.w
+        self.allow()
+        client = w.client()
+        app, = client.catalog()["items"]
+        client.preferences(app, subscribed=True)
+        self.assertEqual(client.changes(), [])
+        self.arrive(dict(subject="Spring edition", text="Please check the sample index."))
+        store.init(w.f.path, w.f.now)
+        first, = w.client().changes()
+        self.assertEqual(set(first), {"app", "revision", "name", "stamp"})
+        selected, = self.search()
+        self.assertEqual(selected["title"], "Spring edition")
+        self.assertEqual(w.worker("read_inquiry", reference=selected["reference"])["data"]["question"],
+                         "Please check the sample index.")
+        self.assertEqual(client.changes(), [first])
+        self.assertFalse(w.worker("choices")["data"]["items"])
+        self.arrive(dict(subject="Summer edition"))
+        with self.assertRaises(ValueError):
+            client.acknowledge(first)
+        second, = w.client().changes()
+        self.assertNotEqual(second["stamp"], first["stamp"])
+        self.assertTrue(client.acknowledge(second)["acknowledged"])
+        self.assertFalse(w.client().changes())
+        self.assertFalse(w.posts or w.deliver())
+        w.s.swarm.org_api_request.assert_not_called()
+
+    def test_no_backfill_or_inquiry_notice_without_active_read_consent(self):
+        client = self.w.client()
+        app, = client.catalog()["items"]
+        client.preferences(app, subscribed=True)
+        self.arrive()
+        self.assertFalse(client.changes())
+        self.allow(preview=True)
+        self.assertFalse(self.search())
+        client.acknowledge(client.changes()[0])
+        self.arrive()
+        pending, = client.changes()
+        self.ui.follow(self.link("revoke_read"), confirm=True)
+        with self.assertRaises(ValueError):
+            client.acknowledge(pending)
+        for update in client.changes():
+            client.acknowledge(update)
+        self.arrive()
+        self.assertFalse(client.changes())
+        self.assertNotIn("search_inbox", self.tools())
+
     def test_off_by_default_verified_owner_target_and_no_backfill(self):
         w = self.w
         self.assertEqual(set(self.tools()), {"mail_status", "choices"})

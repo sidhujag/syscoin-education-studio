@@ -60,6 +60,10 @@ class CheckApps(TestCase):
     def test_transport_shape_does_not_attempt_a_connection(self):
         for server, field in [({"command": ["HIDDEN", 42]}, "command"),
                               ({"url": "https://HIDDEN:bad-port"}, "url"),
+                              ({"url": "https://HIDDEN.invalid/mcp\n"}, "url"),
+                              ({"url": "https://HID\tDEN.invalid/mcp"}, "url"),
+                              ({"url": " https://HIDDEN.invalid"}, "url"),
+                              ({"url": "https://HIDDEN.invalid/a path"}, "url"),
                               ({"url": "https://HIDDEN@host/mcp"}, "url"),
                               ({"url": "http://HIDDEN.invalid/mcp"}, "url"),
                               ({"url": "https://HIDDEN.invalid", "token_env": ""}, "token_env"),

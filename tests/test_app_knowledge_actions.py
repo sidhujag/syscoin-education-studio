@@ -146,6 +146,22 @@ class KnowledgeActions(TestCase):
         saved = self.client.receipt(self.profile, page["request_id"])
         self.assertFalse({"data", "actions", "timestamps"} & saved.keys())
 
+    def test_board_and_studio_notes_can_share_a_number(self):
+        board = agent_peers.Client(self.f.agent, self.p.exchange)
+        grant = board.sync()["grant"]
+        target = board.publish(need(), grant=grant, operation="request")["id"]
+        note = dict(recipe(target), format="note", title="Packing instructions")
+        ref = board.publish(note, grant=grant, operation="board-note")["id"]
+        self.assertIn(ref, self.notes(2))
+        for key, group, title in ((f"note:{ref}", "contributions", note["title"]),
+                                  (f"knowledge:{ref}", "notes", "Orchard")):
+            args = dict(query=key)
+            owner = self.owner(self.owner_tools["open_reference"], args)["data"]
+            worker, = self.worker(self.worker_tools["search"], args)["data"][group]
+            find, = self.client.discover(key, kinds=["note"])["items"]
+            self.assertEqual((owner["key"], worker["key"], find["id"]), (key, key, key))
+            self.assertEqual((owner["title"], worker["title"], find["title"]), (title, title, title))
+
     def test_worker_checks_current_revision_and_access_on_selection(self):
         note, = self.notes(1)
         page = self.worker(self.worker_tools["search"], dict(query="Orchard"))

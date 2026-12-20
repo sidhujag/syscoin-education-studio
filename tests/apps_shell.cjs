@@ -15,7 +15,7 @@ const shot=async(p,name)=>{
   if(process.env.STUDIO_TEST_SHOTS)
     await p.screenshot({path:path.join(process.env.STUDIO_TEST_SHOTS,name+".png")});
 };
-async function mount(t,{role="owner",width=1320,height=846,apps=true,independent=false,paged=false,styleGate,summary}={}){
+async function mount(t,{role="owner",width=1320,height=846,apps=true,independent=false,paged=false,styleGate,summary,builtinsOnly=false}={}){
   const p=await browser.newPage({viewport:{width,height},hasTouch:width<600,offline:true,serviceWorkers:"block"});
   p.setDefaultTimeout(3500);
   const errors=[],assets=[],requests=[],writes=[],now=Math.floor(Date.now()/1000);
@@ -32,6 +32,11 @@ async function mount(t,{role="owner",width=1320,height=846,apps=true,independent
     enabled:true,pinned:false,subscribed:false,permissions:{invoke:true,present:true,subscribe:true}};
   const tool={name:"check",version:"v1",title:"Check a build",present:true,
     inputSchema:{type:"object",required:["build"],properties:{build:{type:"string",title:"Build"}}}};
+  if(builtinsOnly){
+    delete channel.app_revision;
+    app.native=true;app.permissions.present=false;
+    tool.present=false;tool.effect="read";
+  }
   const destination={thread:role==="owner"?"owner:eng":"group:8",root:0};
   const card={event:39,app:app.id,name:app.name,revision:app.revision,provider:app.provider,
     tool:tool.name,destination,stamp:"s1",author:"Sam",audience:role==="owner"?"Private with Sam":"#Infrastructure · 3 people",
@@ -151,6 +156,23 @@ test("Directory has no implied destination and only explicit pins add a shortcut
   await button(p,"Unpin app").click();await p.locator(".apps-pin").waitFor({state:"detached"});
   assert.equal(requests.filter(r=>r.action==="call").length,1);
   assert.deepEqual(writes,[]);
+});
+
+test("A first saved preference in a different session refreshes the open app once",async t=>{
+  const {p,requests,channel,app}=await mount(t,{builtinsOnly:true});
+  await button(p,"Apps").click();await p.locator(".ap-row").first().click();
+  await p.locator(".ap-form").waitFor();
+  const poll=async()=>{
+    const res=p.waitForResponse(r=>r.url().includes("op=snapshot"));
+    await p.clock.fastForward(6500);await res;
+  };
+  const before=requests.length;
+  await poll();assert.equal(requests.length,before);
+  app.enabled=false;channel.app_revision="first";
+  await poll();await button(p,"Enable app").waitFor();
+  const updated=requests.length;
+  await poll();assert.equal(requests.length,updated);
+  assert.ok(requests.slice(before).every(d=>d.action==="catalog"));
 });
 
 for(const width of [320,390,880,1320]){

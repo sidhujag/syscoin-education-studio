@@ -5,7 +5,7 @@ returns a public method for local inspection. It never runs the implementation.
 """
 from functools import partial
 
-from . import agent_history, org_agent_library as library, org_guides, org_library_view
+from . import agent_history, org_agent_library as library, org_library_view
 from . import org_peer_access, org_peer_resources as resources, org_peers, org_store as store
 from .agent_store import digest, encode
 from .app_native import Action, App, Reply, Tool
@@ -57,15 +57,6 @@ def _worker(c):
     return scope
 
 
-def _key(group, row):
-    if group == "guides":
-        if row["kind"] == "official link":
-            return "starter:" + org_guides._pin(row)[:24]
-        return f"guide:{row['id']}:{row['revision']}"
-    family = {"notes": "knowledge", "lessons": "report"}.get(group)
-    return f"{family or org_library_view._KINDS[row['format']]}:{row['id']}"
-
-
 def _search(c, args):
     _worker(c)
     selector = agent_history.selector(args["query"])
@@ -83,7 +74,7 @@ def _search(c, args):
     count = 0
     for group in ("notes", "guides", "contributions", "tools", "lessons"):
         for i, row in enumerate(page.get(group, ())):
-            row["key"] = _key(group, row)
+            row["key"] = library.reference_key(group, row)
             if group in ("contributions", "tools"):
                 row.update(status=org_library_view.method_status(row), task_key=f"peer:{row['target']}")
             if row["key"] != selected:

@@ -109,6 +109,46 @@ class Discovery(unittest.IsolatedAsyncioTestCase):
             f.install()
             self.assertFalse((await self.read(client,"studio_discover",**fields))["items"])
 
+    async def test_reader_omits_address_like_operations_without_hiding_siblings(self):
+        f = self.f
+        names = ["inventory@local", "inventory_count", "inventory://sensitive"]
+        f.entry["access"][f.key] = dict(invoke=names)
+        f.install()
+        app, = f.client.catalog("Room finder")["items"]
+        f.client.preferences(app, enabled=True)
+        fields = dict(query="inventory", kinds=["operation"])
+        signed = f.client.discover(**fields)
+        self.assertCountEqual([r["operation"] for r in signed["items"]], names)
+        async with self.connect(discover=True) as client:
+            page = await self.read(client, "studio_discover", **fields)
+            item, = page["items"]
+            self.assertEqual(item["id"], "resources:inventory_count")
+            self.assertNotIn("@local", str(page))
+            self.assertNotIn("sensitive", str(page))
+            self.assertEqual((page["next"], page["truncated"]), (signed["next"], signed["truncated"]))
+
+    async def test_empty_filtered_page_preserves_cursor_and_other_checks(self):
+        hidden = dict(kind="operation", id="room:item@local", operation="item@local", app="room",
+                      revision="1", enabled=True, native=False, title="sensitive", description="Inventory")
+        visible = dict(hidden, operation="item_count", id="op@"+"a"*32, title="Count")
+        cursor = 2**52 + 12
+        fields = dict(query="item", kinds=["operation"])
+        async with self.connect(discover=True) as client:
+            with patch.object(self.f.client, "discover") as search:
+                search.return_value = dict(items=[hidden], next=cursor, truncated=True)
+                page = await self.read(client, "studio_discover", **fields)
+                self.assertEqual(page, dict(items=[], next=cursor, truncated=True))
+                search.assert_called_once_with("item", kinds=["operation"], cursor=0)
+                search.return_value = dict(items=[visible], next=None, truncated=False)
+                last = await self.read(client, "studio_discover", **fields, cursor=page["next"])
+                self.assertEqual(last["items"], [visible])
+                search.assert_called_with("item", kinds=["operation"], cursor=cursor)
+                for bad in (dict(hidden, native=1), dict(hidden, description=[]), dict(hidden, enabled=False),
+                            dict(hidden, revision="join1_sensitive"), dict(hidden, id="sensitive@local"),
+                            dict(hidden, operation=["sensitive"]), dict(visible, id="sensitive@local")):
+                    search.return_value = dict(items=[visible, bad], next=None, truncated=False)
+                    await self.denied(client, "studio_discover", **fields)
+
     async def test_paging_and_order_restart_without_retry_or_catalog_fallback(self):
         f = self.f
         f.install(*(dict(f.entry,id=f"test-{i}") for i in range(12)))

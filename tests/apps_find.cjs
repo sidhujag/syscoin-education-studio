@@ -325,3 +325,35 @@ test("A late owner profile check cannot interrupt typing or discard the current 
   assert.equal(await draft.inputValue(),"Limit to 1500.");
   assert.equal(await p.locator("#person").innerText(),"Sam Ray");
 });
+
+test("Same provider and operation keep the installation visible before and after Open",async t=>{
+  const {p,panel,find,pick,button,directory,state,rows,calls,shot}=await mount(t,320,568);
+  const first=rows.find(row=>row.kind==="operation");
+  const second={...first,id:"south:dates",app:"south"};
+  rows.push(second);
+  let finish;
+  state.hook=d=>{
+    if(d.action==="resolve")return new Promise(resolve=>{
+      finish=()=>resolve({app:{...state.app,id:"south",native:false},item:state.tool});
+    });
+  };
+  await directory();await find();
+  const results=pick("Read:Dates");
+  await results.nth(1).waitFor();
+  assert.match(await results.first().innerText(),/Harbor · north/);
+  assert.match(await results.last().innerText(),/Harbor · south/);
+  await results.last().click();await button("Open operation").waitFor();
+  assert.match(await panel.innerText(),/Harbor · south/);
+  assert.equal(calls.filter(c=>c.action==="resolve").length,0);
+  await shot("same-provider");
+  await button("Open operation").click();
+  const status=panel.getByText("Still opening. No operation has run.");
+  await status.waitFor({timeout:4500});
+  assert.ok(await status.evaluate(el=>document.activeElement.contains(el)&&document.activeElement!==document.body));
+  finish();
+  await panel.getByLabel("Project").waitFor();
+  assert.match(await panel.innerText(),/Harbor · south/);
+  assert.equal(calls.filter(c=>c.action==="call").length,0);
+  assert.deepEqual(calls.filter(c=>c.action==="resolve").map(c=>c.app),["south"]);
+  await shot("same-provider-form");
+});

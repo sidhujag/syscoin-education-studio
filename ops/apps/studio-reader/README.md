@@ -53,6 +53,8 @@ Call `studio_discover` with a nonblank `query` of up to 160 characters. The opti
 
 Each call reads a single page of up to 12 matches. Keep the same query and filters when passing a returned `next` as `cursor`. If Studio asks you to restart, omit the cursor. If `truncated` is true and there is no next page, narrow the query. Use the returned `id` as an exact search term, including shortened operation IDs. A match never runs a tool or confirms that a suggested solution is correct. The reader omits links, full source records, tool schemas and results. It replaces text that fails its plain-text checks with “Text unavailable.”
 
+The reader omits operations whose names contain `@` or `://` to keep address-like values out of identifiers. Other matches remain available. A page can be empty and still have a `next` cursor. Continue with that cursor even if `items` is empty. Studio's signed SDK keeps the original authorized names.
+
 ## Try an ordinary client
 
 Run this example in a separate Python environment with `mcp==2.3.0`. The client itself needs no Studio package or signing credential.

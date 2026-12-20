@@ -252,9 +252,8 @@ def _inquiries(ctx):
     if not allowed or not mail._private_member(ctx.db, store.member(ctx.db, ctx.actor), {}, row):
         raise PermissionError
     read, account = allowed
-    for m, action, _ in mail._sources(ctx.db, account, ctx.now, ""):
-        if (action != "email_reply" or m["id"] <= read["floor"] or m["at"] <= read["opened"]
-                or mail._known(ctx.db, m["origin"])):
+    for m in mail.inquiries(ctx.db, account, ctx.now, unanswered=True):
+        if m["id"] <= read["floor"] or m["at"] <= read["opened"]:
             continue
         item = mail.inquiry(m)
         ref = digest([read["id"], account["pin"], m["id"], m["at"], m["binding"], item])
@@ -336,7 +335,14 @@ def _submit(ctx, args):
 
 def changes(ctx):
     status = _status(ctx, {}).data
-    return digest([status, _choices(ctx, {}).data if status["status"] == "verified" else None])
+    view = [status, _choices(ctx, {}).data if status["status"] == "verified" else None]
+    # Reply choices are a separate, smaller set. Follow the same private
+    # search projection even if this worker cannot send any mail.
+    if "read_expires" in status:
+        refs = [item["reference"] for item, _ in _inquiries(ctx)]
+        if refs:
+            view.append(refs)
+    return digest(view)
 
 
 def _confirmed(name, title, description, handler, inputs, **optional):

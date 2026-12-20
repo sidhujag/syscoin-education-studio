@@ -591,6 +591,11 @@ async function records(t,width=390,height=844){
                 {item:"y".repeat(60),name:"Studio B",expires:1900000001}];
     const actions=fx.entries.map(({item,name},i)=>({tool:pick(change),row:i,group:"items",
       label:"Reserve",target:name+" · Morning",arguments:{item}}));
+    // Some operations name their selection field differently on the result.
+    fx.entries[0].read_selection="a".repeat(64);
+    actions.push({tool:pick(read),row:0,group:"items",label:"Details",target:"Studio A",
+      arguments:{selection:fx.entries[0].read_selection}});
+    read.inputSchema.properties.selection={type:"string"};
     read.inputSchema.properties.cursor={type:"integer"};
     actions.push({tool:pick(read),label:"Next page",target:"More studios",arguments:{cursor:2}});
     fx.hook=d=>{
@@ -611,10 +616,11 @@ for(const [width,height] of [[320,568],[390,844],[568,320],[880,810],[1320,810]]
   test("Choose the exact target, fill only missing fields and review before requesting at "+width,async t=>{
     const p=await records(t,width,height);
     const card=p.locator(".ap-result");
-    assert.doesNotMatch(await card.innerText(),/1900000000|xxxxxx|yyyyyy/);
+    assert.doesNotMatch(await card.innerText(),/1900000000|xxxxxx|a{64}|yyyyyy/);
     await check(p,"choice-list-"+width);
     await text(p,"View JSON").click();await p.locator(".ap-json pre").waitFor();
     assert.match(await card.innerText(),/1900000000/);
+    assert.match(await card.innerText(),/a{64}/);
     await click(p,"Reserve · Studio B · Morning");
     await text(p,"Studio B · Morning").waitFor();
     assert.equal(await p.getByLabel("Item",{exact:true}).count(),0);
@@ -739,6 +745,7 @@ for(const width of [320,390]){
     await status.waitFor();
     const error=await status.boundingBox();
     assert.ok(error.width>=200&&error.height<160,JSON.stringify(error));
+    assert.ok(error.y+error.height<=568,JSON.stringify(error));
     for(const target of ["Confirm turn off","Keep on"]){
       const box=await button(p,target).boundingBox();
       assert.ok(box.y>=0&&box.y+box.height/2<568,JSON.stringify(box));
@@ -754,3 +761,49 @@ for(const width of [320,390]){
     assert.equal((await calls(p,"call")).length,0);
   });
 }
+
+test("A vote refresh keeps the filter input and ignores a superseded private read",async t=>{
+  const p=await mount(t,390,660);
+  await p.evaluate(()=>{
+    fx.pending=[];
+    fx.hook=d=>{
+      if(d.action==="changes")return new Promise(r=>fx.pending.push(r));
+      if(d.action==="updates")return {items:[{event:3,summary:"East entrance",name:"Doors",
+        mode:"snapshot",author:"Sam",audience:"Studio"}],following:true};
+    };
+    fx.panel.open();
+  });
+  await click(p,"Updates");
+  const input=p.getByLabel("Filter shared updates");
+  await input.fill("ea");
+  await p.waitForFunction(()=>fx.pending.length===1);
+  await p.evaluate(()=>{fx.original=document.activeElement;fx.panel.refresh();});
+  await p.waitForFunction(()=>fx.pending.length===2);
+  await p.keyboard.type("st");
+  assert.equal(await input.inputValue(),"east");
+  assert.ok(await input.evaluate(el=>el===fx.original&&el===document.activeElement&&el.selectionStart===4));
+  await p.evaluate(()=>fx.pending[1]({items:[]}));
+  await text(p,"You’re up to date.").waitFor();
+  await p.evaluate(()=>fx.pending[0]({items:[{app:fx.app.id,name:"Old queue",stamp:"outdated"}]}));
+  assert.equal(await p.locator(".ap-notices .ap-row").count(),0);
+  assert.ok(await text(p,"East entrance").isVisible());
+  assert.deepEqual(await calls(p,"acknowledge"),[]);
+  assert.equal((await calls(p,"changes")).length,2);
+});
+
+test("A committed preference with a lost response recovers by reading once, with no poll",async t=>{
+  const p=await mount(t,390,690);
+  await p.evaluate(()=>{
+    Object.assign(fx.app,{off_label:"Turn off all accounts",off_notice:"Every account needs new approval."});
+    fx.lost="preferences";
+    fx.open();
+  });
+  await text(p,"Access & updates").click();
+  await click(p,"Turn off all accounts");await click(p,"Confirm turn off");
+  await button(p,"Enable app").waitFor();
+  assert.match(await p.innerText(".ap-identity"),/Off for you/);
+  assert.equal(await button(p,"Keep on").count(),0);
+  assert.equal((await calls(p,"catalog")).length,1);
+  assert.deepEqual((await calls(p,"preferences")).map(d=>d.enabled),[false]);
+  assert.deepEqual(await calls(p,"call"),[]);
+});

@@ -28,8 +28,13 @@ def endpoint(server, *, preflight=False):
         return command
     if "url" not in fields or fields - {"url", "token_env"}:
         raise ConfigError("server needs one transport, command or url with optional token_env.")
+    # urlsplit silently strips tabs and newlines, but the HTTP transport
+    # receives the original value. Validate the same URL at both boundaries.
+    raw = server["url"]
+    if not isinstance(raw, str) or not raw.isprintable() or any(c.isspace() for c in raw):
+        raise ConfigError("server.url needs a valid HTTPS URL.")
     try:
-        url = urlsplit(server["url"])
+        url = urlsplit(raw)
         if preflight:
             _ = url.port
     except (TypeError, ValueError, AttributeError):

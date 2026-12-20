@@ -1,5 +1,5 @@
-import { $, node, rememberPosition } from "./ui.js";
-import { createApps } from "./apps.js";
+import { $, node, rememberPosition, showProgress } from "./ui.js";
+import { appSource, createApps } from "./apps.js";
 
 // Loaded only for an authenticated session with Apps. The generic panel
 // receives an audience, never a draft, attachment, quote or session token.
@@ -77,7 +77,8 @@ export function appShell({owner,allowed,api,target,changed,knowledge,openReferen
       if(seen.has(app.id))continue;
       seen.add(app.id);
       const b=button("",()=>launch(app,b),"apps-pin");
-      b.append(glyph("pin"),node("span","",app.name));b.title=app.name+" · "+app.provider;
+      const title=items.some(a=>a.id!==app.id&&a.name===app.name)?app.name+" · "+app.id:app.name;
+      b.append(glyph("pin"),node("span","",title));b.title=app.name+" · "+appSource(app);
       shortcuts.push(b);
     }
     for(const pin of nav.querySelectorAll(".apps-pin"))pin.remove();
@@ -134,7 +135,7 @@ export function appShell({owner,allowed,api,target,changed,knowledge,openReferen
     async function find(){
       const query=search.value.trim(),turn=++serial;
       const valid=()=>view===picker&&turn===serial&&current(scope);
-      list.replaceChildren(node("small","","Looking for apps…"));
+      list.replaceChildren(showProgress(node("small"),"Looking for apps…","Still looking for apps…"));
       try{
         const page=await panel.catalog({query});
         if(!valid())return;
@@ -150,8 +151,8 @@ export function appShell({owner,allowed,api,target,changed,knowledge,openReferen
           const row=action("",()=>launch(app,plus),"apps-result");
           const mark=node("span","apps-letter",Array.from(app.name)[0]?.toUpperCase());
           mark.ariaHidden="true";
-          row.append(mark,node("strong","",app.name),node("small","",app.provider));
-          row.title=app.name+" · "+app.provider;
+          row.append(mark,node("strong","",app.name),node("small","",appSource(app)));
+          row.title=app.name+" · "+appSource(app);
           list.append(row);
         }
         if(!seen.size)list.append(node("small","",query?"No matching apps.":"No apps available."));
@@ -324,7 +325,9 @@ export function appShell({owner,allowed,api,target,changed,knowledge,openReferen
       guest=view;placeNav();
       if(guest&&reloadPins){reloadPins=false;panel.catalog().catch(()=>{});}
     },
-    changed(value){
+    // A workspace with no preferences yet omits its revision. Keep that
+    // first snapshot distinct from a shell that has never had a snapshot.
+    changed(value=null){
       const stale=revision!==undefined&&revision!==value;
       revision=value;
       check();

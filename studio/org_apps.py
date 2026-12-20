@@ -213,6 +213,17 @@ def availability(db, actor, name):
     return 0
 
 
+def _preferences(db, actor):
+    return {r["app"]: dict(r) for r in db.execute(
+        "SELECT * FROM org_app_preferences WHERE actor=?", (actor,))}
+
+
+def owner_preferences_stamp(db):
+    """Built-in-only workspaces have no external catalog or cards to scan."""
+    if seats.installed(db, "org_app_preferences") and (rows := _preferences(db, "owner")):
+        return digest(rows)
+
+
 class Directory:
     """One transaction's view, with one lookup per principal, not per card."""
     def __init__(self, owner, items, visible, stamp, *, unavailable=False):
@@ -265,8 +276,7 @@ class Directory:
             identity = _identity(db, now, actor, self.owner)
             rows = {}
             if (identity or self.local(actor)) and self.installations(db).preferences:
-                rows = {r["app"]: dict(r) for r in db.execute(
-                    "SELECT * FROM org_app_preferences WHERE actor=?", (actor,))}
+                rows = _preferences(db, actor)
             self._principals[actor] = identity, rows
         return self._principals[actor]
 

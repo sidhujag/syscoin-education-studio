@@ -9,7 +9,6 @@ from .agent_store import digest
 
 
 _PAGE = 20
-_KINDS = {"recipe": "method", "tool": "tool", "note": "note"}
 _CARD = ("key", "kind", "title", "summary", "byline", "scope", "timestamp", "source", "task_key", "status")
 _TEXT = ("title", "body", "source", "name")
 
@@ -66,12 +65,12 @@ def _contributions(scope, kind, detail, ref):
     for row in board.records.values():
         if row["kind"]!="contribution" or row["state"]!="active":
             continue
-        category = _KINDS.get(row["format"])
+        category = library.BOARD_KINDS.get(row["format"])
         if not category or kind not in ("", "contested", category):
             continue
         if kind=="contested" and not row["contested"]:
             continue
-        key = f"{category}:{row['id']}"
+        key = library.reference_key("contributions", row)
         if detail and detail!=key:
             continue
         parent = board.records.get(row["target"])
@@ -102,7 +101,7 @@ def _notes(db, family, ref):
             LEFT JOIN org_members m ON m.id=a.author
             WHERE n.withdrawn_at IS NULL AND n.superseded_by IS NULL AND {where}""", args):
             if text := library._item(row, _TEXT):
-                yield _entry(f"knowledge:{row['id']}", "note", text, row["created_at"])
+                yield _entry(library.reference_key("notes", row), "note", text, row["created_at"])
     if family!="knowledge" and access.installed(db, "org_field_reports"):
         # Explicitly published field reports outlive a goal change.
         for row in db.execute("""SELECT f.id,f.title,f.body,f.topic AS source,e.name,f.created
@@ -110,7 +109,7 @@ def _notes(db, family, ref):
                 WHERE f.withdrawn IS NULL AND e.state='active' AND e.kind='lesson'
                 AND e.audience='studio' AND e.circle='{}'""" + (" AND f.id=?" if ref else ""), (ref,) if ref else ()):
             if text := library._item(row, _TEXT):
-                yield _entry(f"report:{row['id']}", "note", text, row["created"], scope="Field report")
+                yield _entry(library.reference_key("lessons", row), "note", text, row["created"], scope="Field report")
 
 
 def _guides(db, now, scope, ref):
@@ -122,12 +121,12 @@ def _guides(db, now, scope, ref):
             text = dict(title=row["title"], body=row["summary"], source=row["url"], name="Starter library")
             checked = row["checked"] if row["checked"]!="unknown" else ""
             at = datetime.fromisoformat(checked).replace(tzinfo=timezone.utc).timestamp() if checked else 0
-            yield _entry("starter:"+org_guides._pin(row)[:24], "guide", text, at,
+            yield _entry(library.reference_key("guides", row), "guide", text, at,
                          scope="Public guide", version=row["version"], checked=checked, example=row["example"])
         elif text := library.public_guide(scope, row):
             # Member guide edits reuse the same row. Pin a citation to
             # the published revision, including a still-approved fallback.
-            yield _entry(f"guide:{row['id']}:{row['revision']}", "guide", text, row["updated"],
+            yield _entry(library.reference_key("guides", row), "guide", text, row["updated"],
                          revision=row["revision"], example=row["example"])
 
 
@@ -139,7 +138,7 @@ def _entries(db, now, scope, kind, detail):
         if ref>=2**63:
             return
     if scope:
-        if kind!="guide" and (not detail or family in _KINDS.values()):
+        if kind!="guide" and (not detail or family in library.BOARD_KINDS.values()):
             yield from _contributions(scope, kind, detail, ref)
         if kind in ("", "note") and (not detail or family in ("knowledge", "report")):
             yield from _notes(db, family, ref)

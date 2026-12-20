@@ -149,6 +149,10 @@ reading** ends this access and invalidates its references. A separate
 reply or contact grant still exposes its own eligible choices. Revoke that
 grant in **Standing permissions**, or **Stop inbox** to end both paths.
 
+A member following Mail updates gets a private notice when the set of
+readable inquiries changes, even with reading alone. The notice contains
+no subject or message text. Open Mail to see what is currently available.
+
 ### From the worker
 
 Use the placed member’s signed `agent_apps.Client` to find `studio.mail`

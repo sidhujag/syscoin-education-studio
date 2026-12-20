@@ -80,19 +80,28 @@ def _discovery(page, kinds):
         elif kind != "person":
             keys.extend(("reference", "status"))
         item = {key: row[key] for key in keys}
+        # An address-like operation name can occur in both the name field
+        # and its composite ID. Still validate the entire row before omitting it.
+        name = item.get("operation", "")
+        omit = isinstance(name, str) and ("@" in name or "://" in name)
         for key, value in item.items():
             if key in ("enabled", "native"):
                 if type(value) is not bool:
                     raise ValueError()
             elif not isinstance(value, str):
                 raise ValueError()
-            elif key not in ("title", "description") and (
-                    not value.isprintable() or len(value) > 160 or "://" in value or
-                    "@" in value and not re.fullmatch(r"op@[a-f0-9]{32}", value)):
-                raise ValueError()
+            elif key not in ("title", "description"):
+                if not value.isprintable() or len(value) > 160:
+                    raise ValueError()
+                if omit and (key == "operation" or key == "id" and value == f"{item['app']}:{name}"):
+                    continue
+                if "://" in value or "@" in value and not re.fullmatch(r"op@[a-f0-9]{32}", value):
+                    raise ValueError()
         for key in ("title", "description"):
             item[key] = client_dialogue.safe_body(item[key]) or "Text unavailable."
-        items.append(_checked(item))
+        _checked(item)
+        if not omit:
+            items.append(item)
     return dict(items=items, next=after, truncated=page["truncated"])
 
 

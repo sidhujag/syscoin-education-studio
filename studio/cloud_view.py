@@ -68,10 +68,15 @@ def snapshot(swarm, now=None, *, owner=False):
                 sharing = org_shared_work.summary(db, org_store.settings(db))["enabled"]
             tasks=org_worklog.headlines(db,now)
             inbox=org_chat.inbox(db,now)
-            # Only an external service can publish a shared app card.
-            if (apps := getattr(swarm, "org_apps", None)) and getattr(apps, "path", True):
-                from . import org_app_chat
-                app_revision = org_app_chat.stamp(db, now, apps.read(), "owner", None)
+            if apps := getattr(swarm, "org_apps", None):
+                # A built-in-only workspace still has personal settings. Its
+                # refresh hint needs no chat scan, tool or provider lookup.
+                if getattr(apps, "path", True):
+                    from . import org_app_chat
+                    app_revision = org_app_chat.stamp(db, now, apps.read(), "owner", None)
+                elif apps.native:
+                    from . import org_apps
+                    app_revision = org_apps.owner_preferences_stamp(db)
             signals = cloud_presence.read(db,now)
             recent = dict(db.execute("""SELECT member_id,max(finished_at) FROM org_turns
                     WHERE status IN ('completed','answered') GROUP BY member_id"""))

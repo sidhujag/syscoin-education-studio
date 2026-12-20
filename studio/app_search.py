@@ -94,21 +94,16 @@ def _card(key, title, body, source="", byline="", status="reference"):
 
 
 def _worker_card(group, row, scope):
+    key = library.reference_key(group, row)
     if group == "guides":
         if row["kind"] == "official link":
-            return _card("starter:"+org_guides._pin(row)[:24], row["title"], row["summary"],
-                         row["url"], "Starter library")
+            return _card(key, row["title"], row["summary"], row["url"], "Starter library")
         if text := library.public_guide(scope, row):
-            return _card(f"guide:{row['id']}:{row['revision']}", text["title"], text["body"],
-                         text["source"], text["name"])
+            return _card(key, text["title"], text["body"], text["source"], text["name"])
         return
     if group in ("notes", "lessons"):
-        prefix = "knowledge" if group == "notes" else "report"
-        return _card(f"{prefix}:{row['id']}", row["title"], row["body"],
-                     row.get("source", row.get("topic", "")), row.get("name", ""))
-    kind = "method" if row["format"] == "recipe" else row["format"]
-    status = owner.method_status(row)
-    return _card(f"{kind}:{row['id']}", row["title"], row["body"], row["source"], row["name"], status)
+        return _card(key, row["title"], row["body"], row.get("source", row.get("topic", "")), row.get("name", ""))
+    return _card(key, row["title"], row["body"], row["source"], row["name"], owner.method_status(row))
 
 
 def _published(ctx, query, kinds, vector):

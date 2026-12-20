@@ -13978,14 +13978,22 @@ test("Delivery notices · keyboard dismissal reveals the next warning on a short
       &&[rect.top+2,rect.bottom-2].every(y=>document.elementFromPoint(x,y)===b)?row.innerText:null;
   });
   assert.match(await visible(),/Alexandria Konstantinopoulos/);
+  // A response changes the DOM before the browser lays out the sticky
+  // notices. Observe the next layout even while the page clock is paused.
+  const nextLayout=()=>p.evaluate(()=>new Promise(resolve=>{
+    const observer=new ResizeObserver(()=>{observer.disconnect();resolve();});
+    observer.observe(document.getElementById("alert"));
+  }));
   const snapshot=handlers.snapshot;
   handlers.snapshot=()=>({status:503,error:"Offline"});
   await p.clock.fastForward(5200);
   await p.waitForSelector("#alert[data-offline] .dismiss-notice");
+  await nextLayout();
   assert.match(await visible(),/Alexandria Konstantinopoulos/);
   handlers.snapshot=snapshot;
   await p.clock.fastForward(5200);
   await p.waitForSelector("#alert:not([data-offline]) .dismiss-notice");
+  await nextLayout();
   assert.match(await visible(),/Alexandria Konstantinopoulos/);
   await p.keyboard.press("Tab");
   for(const [width,height] of [[320,432],[390,560],[390,740],[740,390]]){

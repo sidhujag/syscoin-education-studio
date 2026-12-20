@@ -1405,3 +1405,95 @@ test("The updates filter applies to each refreshed page before a retry",async t=
   assert.equal(await input.inputValue(),"west");
   assert.equal(await text(p,"East entrance").isVisible(),false);
 });
+
+async function publications(t,width,duplicate=false){
+  const p=await mount(t,width,width===320?568:844);
+  await p.evaluate(duplicate=>{
+    if(innerWidth>=880)document.querySelector(".apps-host").style.width="880px";
+    const {app,read}=fx;
+    read.inputSchema.properties.ref={type:"string"};
+    const key="article:"+"c".repeat(32);
+    fx.items=["Care of the lenses",duplicate?"Care of the lenses":"Calibrating the scale"].map((title,i)=>({
+      key:key+i,kind:"guide",title,summary:"Use the correct procedure before the next inspection.",
+      byline:"Equipment room",scope:"Reviewers only",timestamp:1900000000,
+      source:"https://manual.example.invalid/"+"long".repeat(26)+i,status:i?"contested":"reference",copies:0
+    }));
+    fx.hook=d=>{
+      if(d.action!=="call"||d.tool!==read.name||d.arguments.ref)return;
+      const record={app:app.id,revision:app.revision,request_id:d.request_id,native:true,present:false,
+        effect:read.effect,version:read.version,tool:d.tool,updated:1800000000,state:"succeeded"};
+      const actions=fx.items.map(({key,title},i)=>({tool:{name:read.name,title:read.title,version:read.version,
+        effect:read.effect,fresh:false},label:"Read article",target:title+" · "+key,arguments:{ref:key},row:i,group:"items"}));
+      return {item:{...record,data:{items:fx.items},summary:"Two inspection guides",actions,timestamps:["timestamp"]}};
+    };
+    fx.open();
+  },duplicate);
+  await text(p,"Check availability").click();await click(p,"View privately");
+  await p.locator(".ap-records").waitFor();
+  return p;
+}
+
+for(const width of [320,390,880,1320])test("Titled results lead with readable copy and keep exact references at "+width,async t=>{
+  const p=await publications(t,width),rows=p.locator(".ap-records>li");
+  const first=rows.first(),next=rows.nth(1);
+  const items=await p.evaluate(()=>fx.items);
+  assert.ok((await first.innerText()).startsWith(items[0].title));
+  assert.doesNotMatch(await first.innerText(),/article:|https:|1900000000/);
+  assert.match(await next.innerText(),/contested/i);
+  assert.match(await first.innerText(),/Reviewers only/);
+  assert.match(await first.innerText(),/\b0\b/);
+  const region=await first.boundingBox(),other=await next.boundingBox();
+  assert.ok(region.y+region.height<=other.y+1);
+  const disclosure=first.locator("summary");
+  assert.ok((await disclosure.boundingBox()).height>=44);
+  await check(p,"reading-"+width);
+  await disclosure.focus();await p.keyboard.press("Enter");
+  assert.ok((await first.innerText()).includes(items[0].source));
+  assert.ok((await first.innerText()).includes(items[0].key));
+  assert.equal(await first.locator("a").count(),0);
+  assert.equal((await calls(p,"call")).length,1);
+  await check(p,"reading-details-"+width);
+  await text(p,"View JSON").click();await p.locator(".ap-json pre").waitFor();
+  assert.deepEqual(JSON.parse(await p.innerText(".ap-json pre")),{items});
+  await next.getByRole("button",{name:/^Read article/}).click();
+  await text(p,"Private detail").waitFor();
+  assert.deepEqual((await calls(p,"call")).map(c=>c.arguments),[{}, {ref:items[1].key}]);
+});
+test("Titled results distinguish two entries with the same name before choosing",async t=>{
+  const p=await publications(t,390,true);
+  const rows=p.locator(".ap-records>li");
+  for(const [i,item] of (await p.evaluate(()=>fx.items)).entries()){
+    assert.ok((await rows.nth(i).innerText()).includes(item.key));
+    assert.ok(!(await rows.nth(i).innerText()).includes(item.source));
+  }
+  assert.equal((await calls(p,"call")).length,1);
+  await check(p,"reading-duplicates");
+});
+
+for(const clipped of [true,false])test("A full article keeps "+(clipped?"one copy of clipped text":"a distinct abstract")+" and all original fields",async t=>{
+  const p=await mount(t,320,568);
+  const data={title:"The lens checklist",key:"article:224",source:"https://manual.example.invalid/224",
+    summary:clipped?"Read the label…":"For optical equipment only.",
+    body:"Read the label.\nInspect the case.",example:"<b>Check this end</b>",available:false,copies:0};
+  await p.evaluate(data=>{
+    fx.hook=d=>d.action==="call"?{item:{app:fx.app.id,revision:fx.app.revision,request_id:d.request_id,
+      native:true,present:false,effect:"read",tool:d.tool,version:fx.read.version,state:"succeeded",
+      updated:1800000000,summary:data.title,data}}:undefined;
+    fx.open();
+  },data);
+  await text(p,"Check availability").click();await click(p,"View privately");
+  const panel=p.locator(".ap-article");
+  await panel.waitFor();
+  const preview=await panel.innerText();
+  assert.equal(preview.includes(data.summary),!clipped);
+  assert.ok(preview.includes(data.body)&&preview.includes(data.example));
+  assert.match(preview,/\bNo\b/);assert.match(preview,/\b0\b/);
+  assert.doesNotMatch(preview,/article:224|https:/);
+  assert.equal(await panel.locator("b,a").count(),0);
+  await check(p,"article-"+clipped);
+  await panel.locator("summary").click();
+  assert.ok((await panel.innerText()).includes(data.source));
+  await text(p,"View JSON").click();await p.locator(".ap-json pre").waitFor();
+  assert.deepEqual(JSON.parse(await p.innerText(".ap-json pre")),data);
+  assert.equal((await calls(p,"call")).length,1);
+});

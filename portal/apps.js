@@ -121,6 +121,56 @@ function resultBody(result,choose){
   // Bound the native preview even for many tiny or deeply nested values.
   // The original structured result remains available without another call.
   let remaining=200;
+  // A list of titled summaries reads as a single column. Use only the
+  // record shape, with the same authorized choices and exact field values.
+  const titled=item=>item&&typeof item.title==="string"&&item.title.trim()&&
+    typeof item.summary==="string"&&item.summary.trim();
+  const titleKey=item=>item.title.trim().replace(/\s+/g," ").toLowerCase();
+  function reading(row,item,depth,steps,unique=true){
+    const {title,summary,...fields}=item;
+    const note=[],details={},full=item===data;
+    if(!full||result.summary!==title&&!result.summary?.startsWith(title+" · "))row.append(node("h4","",title));
+    for(const key of ["status","kind","byline","scope"]){
+      if(typeof fields[key]!=="string")continue;
+      const text=fields[key];
+      const repeated=key==="kind"&&typeof item.scope==="string"&&
+        item.scope.toLowerCase().endsWith(" "+text.toLowerCase());
+      if(repeated||key==="status"&&text==="reference")details[key]=text;
+      else if(text)note.push(key==="kind"||key==="status"?label(text):text);
+      delete fields[key];
+    }
+    if(note.length)row.append(node("small",item.status==="contested"?"ap-contested":"",line(...note)));
+    if(full){
+      // A summary can be a clipped copy of the full text. Keep a distinct
+      // abstract, but don't make the reader wade through the same text twice.
+      if(!fields.body.replace(/\s+/g," ").trim().startsWith(summary.replace(/…$/,"")))
+        row.append(node("p","",summary));
+      row.append(node("p","",fields.body));
+      delete fields.body;
+      if(typeof fields.example==="string"){
+        if(fields.example)row.append(node("strong","","Example"),node("p","",fields.example));
+        delete fields.example;
+      }
+    }else row.append(node("p","",summary));
+    // Two entries can share a title. Leave their keys visible in that case.
+    for(const key of ["key","source","task_key","citation"]){
+      if(typeof fields[key]!=="string"||key==="key"&&!unique)continue;
+      if(fields[key])details[key]=fields[key];
+      delete fields[key];
+    }
+    if(times.has("timestamp")&&Number.isSafeInteger(fields.timestamp)){
+      details.timestamp=fields.timestamp;
+      delete fields.timestamp;
+    }
+    // render() accounts for the remaining fields and the disclosure.
+    remaining-=Object.keys(item).length-Object.keys(fields).length-Object.keys(details).length;
+    if(Object.keys(fields).length)row.append(render(fields,depth,true,null,steps));
+    if(Object.keys(details).length){
+      const extra=node("details","ap-info"),toggle=node("summary","","Details");
+      toggle.ariaLabel=line("Details",title);
+      extra.append(toggle,render(details,depth,true));row.append(extra);
+    }
+  }
   function render(value,depth=0,inArray=false,group=null,choices=[]){
     if(value===null)return node("span","ap-empty","Not provided");
     if(value==="")return node("span","ap-empty","Empty text");
@@ -133,10 +183,14 @@ function resultBody(result,choose){
       const records=value.some(v=>v&&typeof v==="object");
       const ordered=!inArray&&value.length>=4&&value.length<=64&&entries.length===value.length&&value.every(Number.isFinite);
       const list=node(ordered?"ol":"ul",records?"ap-records":"ap-items");
+      const articles=records&&depth<5&&value.every(titled);
+      const unique=articles&&new Set(value.map(titleKey)).size===value.length;
+      if(articles)list.classList.add("ap-articles");
       for(const [i,item] of value.entries()){
         const steps=group?actions.filter(a=>a.group===group&&a.row===i):[];
         const row=node("li");
-        row.append(render(item,depth+1,true,null,steps));
+        if(articles&&Object.keys(item).length<=remaining)reading(row,item,depth+1,steps,unique);
+        else row.append(render(item,depth+1,true,null,steps));
         addChoices(row,steps);list.append(row);
       }
       return ordered?series(value,list):list;
@@ -148,14 +202,20 @@ function resultBody(result,choose){
       if(typeof item==="string"&&item.length>=20&&!/\s/.test(item)&&
          choices.some(a=>a.arguments[key]===item||
            /^[a-f0-9]{64}$/i.test(item)&&Object.values(a.arguments).includes(item)))continue;
+      if(!depth&&choose&&key==="before"&&typeof item==="string"&&(!item||actions.some(a=>a.arguments.before===item)))continue;
       const detail=node("dd");
       const time=(!depth||depth===2&&inArray)&&times.has(key)&&Number.isSafeInteger(item)&&item>0&&item<8640000000000;
       detail.append(time?when(item):render(item,depth+1,false,depth===0?key:null));
-      values.append(node("dt","",label(key)),detail);
+      const plain=key==="items"&&detail.firstElementChild?.classList.contains("ap-articles");
+      values.append(node("dt",plain?"ap-articles-label":"",label(key)),detail);
     }
     return values;
   }
-  const values=render(data);
+  let values;
+  if(titled(data)&&typeof data.body==="string"&&data.body.trim()&&Object.keys(data).length<=remaining){
+    values=div("article");
+    reading(values,data,0,[]);
+  }else values=render(data);
   if(values.matches("dl:empty")&&!actions.length)return body;
   const raw=node("details","ap-json");
   const summary=node("summary","","View JSON");

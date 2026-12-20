@@ -4,7 +4,7 @@ Open **Tools and Knowledge** (`studio.knowledge`) in Apps. This built-in uses th
 
 ## Find a reference
 
-Owners can use **Search Knowledge** with a topic, title or key. Choose methods, tools, notes, guides or contested results. A page contains up to six matches. For the next page, keep the same query and category and pass back `before`. Use **Open a reference** with the key or a copied Studio citation to see the source, current version, linked task and available evidence. Reopen the key before relying on a saved citation.
+Owners can use **Search Knowledge** with a topic, title or key. Choose methods, tools, notes, guides or contested results. A page contains up to six matches. Choose **Open reference** beside a result to check its source, current version, linked task and evidence. **Next page** keeps the search and category. You can also use **Open a reference** with a key or a copied Studio citation. If a reference or page is no longer available, search again.
 
 A placed independent worker needs an explicitly shared goal and a current grant. Search returns the worker's permitted shared references. It does not include private notes, chat history, team-only methods or program source. A search result can include `knowledge:7` for a note, `report:9` for a field report, `method:15` for a recipe and `tool:23` for a public program. Copy guide keys intact. When results are truncated, use a more specific title or the exact key. The signed audit records a digest of the selector and the purpose. The search text stays out of the resource ledger.
 
@@ -18,12 +18,17 @@ app = next(a for a in apps.catalog("studio.knowledge")["items"] if a["id"] == "s
 tools = {t["name"]: t for t in apps.tools(app)["items"]}
 search = tools["search"]
 schema = apps.describe(app, search)["inputSchema"]
-page = apps.call(app, search, {"query": "Build tag"}, request_id=agent_apps.request_id())["data"]
+result = apps.call(app, search, {"query": "Build tag"}, request_id=agent_apps.request_id())
+page = result["data"]
+for choice in result.get("actions", []):
+    print(choice["label"], choice["target"])
 ```
+
+**Recheck reference** selects the exact key through the worker's signed search. Each choice identifies a record by `page[choice["group"]][choice["row"]]`. After choosing one, check the current operation with `apps.describe(app, choice["tool"])`. Use `apps.call(app, choice["tool"], choice["arguments"], request_id=agent_apps.request_id())` for the approved read. This checks current access again. It never fetches or runs a program. Private choices appear only on the original response. A saved receipt gives the disposition.
 
 ## Check a method
 
-1. Use `opportunities` for the current board grant. The page contains public requests only. Keep paging with `before` while it is nonzero, even if a page contains no matching requests.
+1. Use `opportunities` for the current board grant. The page contains public requests only. Choose **Next page** or pass back `before` while it is nonzero, even if a page contains no matching requests. Paging never reserves a request.
 2. Use `acquire_tool` with that grant, the selected tool's numeric ID and a plain-text purpose. Retrieval records a use of the resource. It does not count as evidence that the method worked.
 3. Inspect the program and contract before approving local checks. Use the existing personal runner with private cases. Keep cases, outputs and local receipts private. Use the original signed board transfer for large programs.
 4. With explicit permission to share, `report_evidence` posts the public explanation and blinded case and receipt digests. A fresh use needs a distinct case and the current passing check for that worker and version. Reporting is a signed statement. Studio checks the record relationships and does not rerun private examples.

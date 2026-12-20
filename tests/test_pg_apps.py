@@ -56,7 +56,13 @@ class Apps(TestCase):
         self.assertEqual(status["name"], "voice_status")
         key = agent_apps.request_id()
         self.assertEqual(client.call(meet, status, {}, request_id=key)["data"], dict(enabled=False, meet=False))
-        self.owner(409, action="receipt", app=meet["id"], revision=meet["revision"], request_id=key)
+        # The same request ID belongs to a different individual. The owner
+        # must get exactly the response for a request that never arrived.
+        ref = dict(app=meet["id"], revision=meet["revision"], request_id=key)
+        self.assertEqual(self.owner(action="receipt", **ref)["item"],
+                         dict(**ref, state="not_recorded", native=True, present=False))
+        self.assertEqual(self.owner(action="cancel_pending", **ref)["item"]["state"], "cancelled")
+        self.assertEqual(client.receipt(meet, key)["state"], "succeeded")
 
         # Queue local enrollment only. No provider key, inbox poller or mail delivery.
         slot = "agentmail:coordinator"
@@ -72,12 +78,24 @@ class Apps(TestCase):
                        arguments=dict(selection=choice["selection"], confirm=True))
         with patch.object(f.service.identity, "_clock", return_value=time.time()+cloud_identity.FRESH_SECONDS+1):
             self.owner(428, **approve)
+        # A dropped request and a lost cancellation response survive different
+        # pool lifetimes. The late original cannot provision a second inbox.
+        retired = dict(request, request_id=agent_apps.request_id())
+        self.assertEqual(self.owner(action="receipt", **retired)["item"]["state"], "not_recorded")
+        with patch.object(org_inboxes, "request", wraps=org_inboxes.request) as queue:
+            cancelled = self.owner(action="cancel_pending", **retired)["item"]
+            f.open_service()
+            self.assertEqual(cancelled["state"], "cancelled")
+            self.assertEqual(self.owner(action="cancel_pending", **retired)["item"], cancelled)
+            self.owner(409, **dict(approve, **retired))
+            queue.assert_not_called()
         with patch.object(org_inboxes, "request", wraps=org_inboxes.request) as queue:
             self.owner(**approve)  # Drop the first response after commit.
             f.open_service()
             receipt = self.owner(action="receipt", **request)["item"]
             self.assertEqual(receipt["state"], "succeeded")
             self.assertNotIn("data", receipt)
+            self.assertEqual(self.owner(action="cancel_pending", **request)["item"], receipt)
             self.assertEqual(self.owner(**approve)["item"], receipt)
             queue.assert_called_once()
         with f.workspace.org_database() as db:

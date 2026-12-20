@@ -8,13 +8,18 @@ from functools import partial
 from . import agent_history, org_agent_library as library, org_guides, org_library_view
 from . import org_peer_access, org_peer_resources as resources, org_peers, org_store as store
 from .agent_store import digest, encode
-from .app_native import App, Reply, Tool
+from .app_native import Action, App, Reply, Tool
 
 
-def _reply(summary, data):
+def _reply(summary, data, *, actions=(), timestamps=()):
     if len(encode(data).encode()) > 22_000:
         raise store.Conflict("Use the original Studio view or signed transfer for this full record.")
-    return Reply(summary, data)
+    return Reply(summary, data, actions=tuple(actions), timestamps=timestamps)
+
+
+def _target(row):
+    # Two visible publications can share a title. Select only by their existing keys.
+    return f"{' '.join(row['title'].split())} · {row['key']}"
 
 
 def _browse(c, args):
@@ -22,7 +27,14 @@ def _browse(c, args):
         raise PermissionError()
     page = org_library_view.page(c.db, c.now, search=args.get("query", ""), kind=args.get("kind", ""),
                                  before=args.get("before", ""), limit=6)
-    return _reply(f"Found {page['total']}. Open a key for the source and current evidence.", page)
+    actions = [Action("open_reference", "Open reference", _target(row), dict(query=row["key"]), row=i)
+               for i, row in enumerate(page["items"])]
+    if page["before"]:
+        filters = ("Knowledge", args.get("kind", ""), " ".join(args.get("query", "").split()))
+        actions.append(Action("search", "Next page", " · ".join(filter(None, filters)),
+                              dict(args, before=page["before"])))
+    dates = ("timestamp",) if any(row["timestamp"] > 0 for row in page["items"]) else ()
+    return _reply(f"References found · {page['total']}", page, actions=actions, timestamps=dates)
 
 
 def _detail(c, args):
@@ -32,7 +44,7 @@ def _detail(c, args):
     if not key:
         raise ValueError("Choose a reference key or a copied Studio citation.")
     row = org_library_view.page(c.db, c.now, item=key)["item"]
-    return _reply(f"{row['title']} · {row['status']}", row)
+    return _reply(f"{row['title']} · {row['status']}", row, timestamps=("timestamp",) if row["timestamp"] > 0 else ())
 
 
 def _worker(c):
@@ -66,14 +78,19 @@ def _search(c, args):
     page = library.page(c.db, c.now, c.actor, query)
     library.record(c.db, c.now, c.actor, c.signed, page, purpose=agent_history.PURPOSE)
     # Derive navigation keys after recording the unchanged history projection.
+    actions = []
+    selected = library.citation(query.removeprefix("@guides:"))
     count = 0
     for group in ("notes", "guides", "contributions", "tools", "lessons"):
-        for row in page.get(group, ()):
+        for i, row in enumerate(page.get(group, ())):
             row["key"] = _key(group, row)
             if group in ("contributions", "tools"):
                 row.update(status=org_library_view.method_status(row), task_key=f"peer:{row['target']}")
+            if row["key"] != selected:
+                actions.append(Action("search", "Recheck reference", _target(row), dict(query=row["key"]),
+                                      row=i, group=group))
             count += 1
-    return _reply(f"Found {count}. Search a key to recheck it before use.", page)
+    return _reply(f"References found · {count}", page, actions=actions)
 
 
 def _public_target(scope, target, action):
@@ -142,7 +159,12 @@ def _board(name, c, args):
         while len(items) > 1 and len(encode(page).encode()) > 22_000:
             items.pop()
             page["before"] = items[-1]["id"]
-        return _reply(f"Public requests on this page · {len(items)}", page)
+        actions = []
+        if page["before"]:
+            actions.append(Action("opportunities", "Next page", "Earlier public method requests",
+                                  dict(args, before=page["before"])))
+        dates = ("until",) if any(row["until"] > 0 for row in items) else ()
+        return _reply(f"Public requests on this page · {len(items)}", page, actions=actions, timestamps=dates)
     if command == "fetch":
         return _reply("Public tool retrieved. Check it locally before use.", result)
     if command == "claim" and org_peers.Board(scope).claims.get(result["id"]) != result["lease"]:

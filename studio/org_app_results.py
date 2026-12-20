@@ -27,13 +27,18 @@ def _receipt(access, row):
     result = dict(app=row["app"], revision=row["revision"], tool=row["tool"], version=row["version"],
                   request_id=row["request"], state=row["state"], updated=row["updated"])
     if access.native:
+        if result["state"] == "cancelled":
+            return dict(result, native=True, present=False, summary="Cancelled before processing")
         # Source permissions can change independently of membership. Persist
         # only the disposition, never private mail, a calendar or a program.
         tool = access.native.tools.get(row["tool"])
-        if not access.enabled or not tool or tool.describe()["version"] != row["version"]:
+        if not tool or tool.describe()["version"] != row["version"]:
+            # An old name can be missing or mean a different action now.
+            return dict(result, state="withheld", native=True, present=False, summary=row["summary"])
+        if not access.enabled:
             result["state"] = "withheld"
         return dict(result, native=True, present=False, summary=row["summary"],
-                    effect="change" if tool and tool.write else "read")
+                    effect="change" if tool.write else "read")
     if row["state"] == "succeeded":
         if not access.enabled or not access.permits("invoke", row["tool"]):
             return dict(result, state="withheld")
@@ -69,6 +74,20 @@ def _duplicate(db, access, data):
         return dict(item=_receipt(access, row))
 
 
+def _cancel_pending(db, access, data):
+    """Close an unused private ID under the call's write lock. Never undo a committed action."""
+    fields(data, "app revision request_id")
+    key = request_id(data)
+    require(access.native and key[0].isalnum())
+    _install(db)
+    db.execute("""INSERT INTO org_app_results(
+        actor,request,checksum,app,revision,binding,tool,version,state,updated)
+        VALUES(?,?,'',?,?,?,'','','cancelled',?)
+        ON CONFLICT(actor,request) DO NOTHING""",
+        (access.actor, key, data["app"], data["revision"], access.binding, access.native.context.now))
+    return dict(item=_receipt(access, saved(db, access.actor, key)))
+
+
 def prepare(db, access, data, *, session=None):
     action = data["action"]
     if action == "receipt":
@@ -82,6 +101,8 @@ def prepare(db, access, data, *, session=None):
                                   state="not_recorded", native=True, present=False))
         return dict(item=_receipt(access, row))
     require(access.enabled and access.permits("invoke"), "Enable an authorized app first.")
+    if action == "cancel_pending":
+        return _cancel_pending(db, access, data)
     if action == "results":
         fields(data, "app revision", "query cursor")
         return _history(db, access, data)
@@ -127,7 +148,7 @@ def _local(db, access, data, session):
         (access.actor, data["request_id"], _checksum(data), data["app"], data["revision"], access.binding,
          tool.name, data["version"], tool.title, saved_at))
     receipt = _receipt(access, saved(db, access.actor, data["request_id"]))
-    return dict(item=dict(receipt, summary=answer.summary, data=answer.data))
+    return dict(item=dict(receipt, **adapter.private_view(answer)))
 
 
 @dataclass(frozen=True)

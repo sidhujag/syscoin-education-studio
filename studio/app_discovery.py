@@ -36,6 +36,8 @@ def _public(item):
         result["protocol"] = item["protocol"]
     if result.get("native") and item.get("off_notice"):
         result["off_notice"] = item["off_notice"]
+        if item.get("off_label"):
+            result["off_label"] = item["off_label"]
     flags = item.get("permissions")
     if isinstance(flags, dict):
         result["permissions"] = {k: flags[k] for k in ("invoke", "present", "subscribe")

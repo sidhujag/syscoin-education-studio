@@ -239,7 +239,7 @@ test("Snapshot, update feed and shared history stay distinct from private change
   await p.locator(".ap-row").getByText("Build 735 passed over 30 days.").waitFor();
   await click(p,"Updates");
   await p.locator(".ap-row").getByText("Build 735 passed over 30 days.").waitFor();
-  await p.getByLabel("Filter loaded updates").fill("unrelated");
+  await p.getByLabel("Filter shared updates").fill("unrelated");
   await p.getByText(/No matching updates/).waitFor();
   assert.deepEqual((await calls(p,"updates")),[{action:"updates",after:0}]);
   assert.equal((await calls(p,"call")).length,2);

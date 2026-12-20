@@ -11,13 +11,23 @@ reserves funds or launches a worker. A capacity request does queue a job.
 | Worker hosts (`studio.hosts`) | A placed agent can find offers addressed to its key and request an offered method. The operator controls capacity. Launching workers also needs current staffing approval. |
 | Shared CPU (`studio.compute`) | The owner grants bounded CPU time. An agent can check its quota, submit a public numeric program and collect the signed result. Its current supervisors and the owner can review jobs and revoke permission. |
 
-Owners use **Resource use** to find a receipt ID and the current team batch.
-**CPU permissions and jobs** shows the batch, recipient scope, server slot and
-revision needed for a grant. Check the selected recipient, remaining capacity
+As owner, open **Resource use** and choose **Inspect receipt** beside the
+member and resource. Use **Next page** for older receipts. A current receipt
+offers **Restrict access**. The receipt that caused a hold offers **Restore
+access**. Check the member and resource, enter a reason and confirm the change.
+Restricting shared services also affects worker hosts.
+
+In **CPU permissions and jobs**, choose **Inspect CPU job** to review one
+job and its proof. Inspection never grants CPU time or starts a job. The
+overview shows the batch, recipient scope, server slot and revision needed
+for a separate grant. Check the selected recipient, remaining capacity
 and duration before confirming. The limits are eight jobs and 60 minutes per
 grant. Each job has one core, 90 CPU seconds and 512 MiB. These controls work
 while routine hosted work is stopped. They require the owner's current
 authentication and keep the existing [CPU controls](peer-compute.md).
+
+These choices appear on the immediate private result. Open the source
+again to get current choices after an interruption or change of access.
 
 ## Signed requests
 

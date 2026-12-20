@@ -7,7 +7,7 @@ the original, independently signed request. No provider or worker runs here.
 from . import cloud_assembly, org_arrivals, org_founder, org_peer_compute as cpu, org_peer_hosts
 from . import org_peer_resources as uses, org_peer_services, org_store as store
 from .agent_store import digest, encode
-from .app_native import App, Reply, Tool
+from .app_native import Action, App, Reply, Tool
 from .peer_participation import REVIEW_REASONS
 
 
@@ -30,9 +30,10 @@ _OPERATION = _text("Original request ID", 100)
 _METHOD = _text("Method", 100)
 _ARGUMENTS = dict(type="object", title="Method arguments")
 _BEFORE = _number("Before receipt ID", minimum=0)
+_JOB_TIMES = ("created", "started", "finished")
 
 
-def _reply(title, result):
+def _reply(title, result, *, actions=(), timestamps=()):
     # A large signed proof must never be shortened and presented as complete.
     if len(encode(result).encode()) > 24000:
         return Reply("Open the original resource view for the full record.", {"large": True})
@@ -41,7 +42,7 @@ def _reply(title, result):
     elif "events" in result:
         count = len(result["events"])
         title += f" · {count} receipt{'s' if count != 1 else ''}"
-    return Reply(title, result)
+    return Reply(title, result, actions=tuple(actions), timestamps=timestamps)
 
 
 def _placed(ctx):
@@ -85,6 +86,16 @@ def _team(ctx):
         return row["batch"]
 
 
+def _receipt_target(event):
+    resource = {"knowledge": "Shared knowledge", "tools": "Shared tools",
+                "services": "Shared services and worker hosts"}[event["resource"]]
+    return f"Receipt #{event['id']} · {event['name']} · {resource}"
+
+
+def _times(rows, keys):
+    return tuple(key for key in keys if any(row[key] > 0 for row in rows))
+
+
 def _control(binding, action, title, description, **fields):
     name = action.split("_", 1)[1]
     write = name != "inspect"
@@ -99,6 +110,17 @@ def _control(binding, action, title, description, **fields):
         if write:
             data["operation"] = ctx.request_id
         receipt = cloud_assembly.resource_control(ctx.db, ctx.now, data, deployment=ctx.deployment)
+        if action == "resource_inspect":
+            # Only the receipt responsible for a hold can lift it. Historical
+            # receipts remain readable after the original access has changed.
+            actions = ()
+            if receipt["allowed"] != receipt["blocked"]:
+                tool = "restore" if receipt["blocked"] else "restrict"
+                selection = dict(batch=args["batch"], id=receipt["id"])
+                actions = (Action(tool, f"{tool.capitalize()} access", _receipt_target(receipt), selection),)
+            return _reply(title, receipt, actions=actions, timestamps=("at",))
+        if action == "compute_inspect":
+            return _reply(title, receipt, timestamps=_times([receipt], _JOB_TIMES))
         return _reply(title, receipt)
 
     inputs = dict(batch=_BATCH, **fields)
@@ -110,7 +132,12 @@ def _owner_uses(ctx, args):
     if not (batch := _team(ctx)):
         raise store.Conflict("Refresh the active team.")
     page = uses.overview(ctx.db, None, ctx.now, before=args.get("before", 0))
-    return _reply("Resource use", dict(page, batch=batch))
+    actions = [Action("inspect", "Inspect receipt", _receipt_target(event), dict(batch=batch, id=event["id"]),
+                      row=i, group="events") for i, event in enumerate(page["events"])]
+    if before := page["before"]:
+        actions.append(Action("uses", "Next page", f"Resource use before receipt #{before}", dict(before=before)))
+    return _reply("Resource use", dict(page, batch=batch), actions=actions,
+                  timestamps=_times(page["events"], ("at",)))
 
 
 def _resources(ctx):
@@ -195,7 +222,11 @@ def _owner_cpu(ctx, args):
     if not (batch := _team(ctx)):
         raise store.Conflict("Refresh the active team.")
     report = cpu.owner(ctx.db, ctx.now, deployment=ctx.deployment)
-    return _reply("CPU permissions and jobs", dict(report, batch=batch))
+    actions = [Action("inspect", "Inspect CPU job", f"CPU job #{job['id']} · {job['name']} · {job['state']}",
+                      dict(batch=batch, id=job["id"]), row=i, group="jobs")
+               for i, job in enumerate(report["jobs"])]
+    times = _times(report["jobs"], _JOB_TIMES) + _times(report["grants"], ("expires", "revoked"))
+    return _reply("CPU permissions and jobs", dict(report, batch=batch), actions=actions, timestamps=times)
 
 
 def _compute(ctx):

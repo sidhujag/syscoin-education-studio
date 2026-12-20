@@ -15,9 +15,11 @@ These adapters call existing Studio services. They appear when a service offers 
 
 Use **Review change** to check the details of a write. Nothing changes until you confirm. Some actions require recent sign-in. A tool can queue work. Check the named service for completion. For example, an accepted request to join a meeting does not mean the participant has been admitted.
 
+Choose an action beside a result to use that exact item. **Next page** keeps your filters. A complete read opens directly unless it needs recent sign-in. For a change, check the named target and enter any remaining details. **Selected fields** shows the underlying references. Use **Edit inputs** to revise your draft before confirming.
+
 **Access & updates** shows your controls. **Pin** adds a shortcut. **Follow updates** begins at the current state. A change appears in **Apps → Updates** and points back to the authorized source. **Turn off for me** stops new actions and notices through that app. Existing service permissions, jobs and calls have their own controls. Use those controls to withdraw permission or end the work. Other members keep their own settings.
 
-Read the notice in **Access & updates** before turning an app off. In particular, independent Mail requires both the owner and the member to keep it enabled. If the owner turns off Mail, all independent inbox approvals lapse. If a member turns it off, only that member’s approval lapses. Reconnecting requires [fresh permission](correspondence.md). Mail already submitted may still arrive.
+Read the notice in **Access & updates** before turning an app off. Independent Mail requires both the owner and the member to keep it enabled. The owner’s **Turn off all worker inboxes** ends every independent inbox approval in this Studio. A member’s **Turn off my inbox** ends only that member’s approval. Reconnecting requires [fresh permission](correspondence.md). Mail already submitted may still arrive.
 
 Studio keeps a private receipt with the built-in operation and status. It does not put a second copy of your inbox, visit or program in the Apps receipt. Use the source for current details. You can also [use Apps headlessly](agent-apps.md).
 
@@ -133,6 +135,10 @@ Studio checks the negotiated resource capability and matches the URI against the
 
 ## Recover a request
 
+For a built-in, open **My receipts**. Match the short request ID even if several requests arrived in the same minute. If a reply was lost, use **Check receipt**. A missing receipt means the first request could still arrive. **Review again** rechecks the original request before retrying it. Turning an app off clears private inputs. If you return without the inputs, **Cancel pending request** closes the original ID before you start again. An already completed action keeps its receipt and stays in effect.
+
 Open **My results** or read the original receipt using the [signed API](agent-apps.md). Keep the same installation, revision and request ID on recovery. A completed external read returns its saved result. A failed read did not produce a valid answer. An unconfirmed operation may have reached the provider. Check that original operation before choosing any new action. A withheld result is no longer available to this caller. Never substitute another provider on a lost response.
 
 App search uses only the current permitted catalog. Literal names take precedence, and local meaning search can supplement text matches when the workspace's language model is present. Name and field hints help with ranking. They confer no new access. The provider receives no search query, chat, attachment or private worker history during catalog lookup.
+
+When the optional local index is cold, use text matches immediately or choose **Search again** later. A background pass prepares up to 12,288 public app descriptions, yielding between batches for other requests. It stops starting batches after a minute. Very large directories or long descriptions can take more than one pass. The worker keeps no search text or personal menu between requests.

@@ -269,6 +269,63 @@ test("An app can explain what turning it off will stop and what must be set up a
   assert.deepEqual(await calls(p,"call"),[]);
 });
 
+test("Scope of a consequential disable is visible and cancellation is a no-op",async t=>{
+  const p=await mount(t,320,568);
+  await p.evaluate(()=>{
+    Object.assign(fx.app,{off_label:"Turn off all accounts",off_notice:"Every account will need new approval."});
+    fx.open();
+  });
+  await text(p,"Access & updates").click();
+  assert.equal(await button(p,"Turn off for me").count(),0);
+  await click(p,"Turn off all accounts");
+  await text(p,"Every account will need new approval.").waitFor();
+  await button(p,"Confirm turn off").waitFor();await check(p,"native-disable-review");
+  await click(p,"Keep on");assert.deepEqual(await calls(p,"preferences"),[]);
+  await click(p,"Turn off all accounts");await click(p,"Confirm turn off");
+  await button(p,"Enable app").waitFor();
+  assert.deepEqual(await calls(p,"preferences"),[{action:"preferences",app:"studio.example",revision:"v1",enabled:false}]);
+});
+
+test("Explicit confirmation cannot advance to review with No",async t=>{
+  const p=await mount(t,390,660);
+  await p.evaluate(()=>{
+    const inputs=fx.change.inputSchema;
+    inputs.properties.confirm={type:"boolean",title:"Approve this reservation"};
+    inputs.required.push("confirm");
+  });
+  await prepare(p);
+  const confirm=p.getByLabel("Approve this reservation",{exact:true});
+  await confirm.selectOption({label:"No"});await click(p,"Review change");
+  assert.match(await confirm.evaluate(el=>el.validationMessage),/Choose Yes/);
+  assert.equal(await button(p,"Confirm change").count(),0);
+  assert.deepEqual(await calls(p,"call"),[]);
+  await confirm.selectOption({label:"Yes"});await click(p,"Review change");
+  await click(p,"Confirm change");await text(p,"Request received").waitFor();
+  const [request]=await calls(p,"call");assert.equal(request.arguments.confirm,true);
+  assert.equal(request.arguments.priority,false);
+});
+
+test("Receipts in the same minute have the same visible suffix in list and detail",async t=>{
+  const p=await mount(t,320,568);
+  await p.evaluate(()=>{
+    for(const suffix of ["12bcd987","88def102"]){
+      const request_id="c".repeat(24)+suffix;
+      fx.receipts.set(request_id,{app:fx.app.id,revision:fx.app.revision,request_id,native:true,
+        present:false,effect:"read",tool:fx.read.name,updated:1800000000,state:"succeeded",
+        summary:"Request processed."});
+    }
+    fx.open();
+  });
+  await click(p,"My receipts");
+  const rows=p.locator(".ap-row");
+  await rows.nth(1).waitFor();await check(p,"native-distinct-320");
+  assert.match(await rows.first().innerText(),/#12bcd987/);
+  assert.match(await rows.last().innerText(),/#88def102/);
+  await rows.last().click();await text(p,"Private receipt").waitFor();
+  assert.match(await p.innerText(".ap-panel"),/#88def102/);
+  assert.doesNotMatch(await p.innerText(".ap-panel"),/#12bcd987/);
+});
+
 test("A native boolean reads as Yes or No and leaves literal text untouched",async t=>{
   const p=await mount(t);await prepare(p);
   const priority=p.getByLabel("Priority",{exact:true});
@@ -398,5 +455,210 @@ test("A changed operation or a cleared session cannot use an old review",async t
   await text(p,"Reserve equipment").click();
   assert.equal(await p.getByLabel("Item",{exact:true}).inputValue(),"");
   assert.equal(await button(p,"Review again").count(),0);
+  assert.equal((await calls(p,"call")).length,1);
+});
+
+async function missingRequest(t,erased=false){
+  const p=await interrupted(t);
+  await click(p,"Check receipt");await button(p,"Review again").waitFor();
+  if(erased){
+    await click(p,"Back");await button(p,"Check receipt").waitFor();
+    await click(p,"Back");await text(p,"Access & updates").click();
+    await click(p,"Turn off for me");await click(p,"Enable app");
+    await text(p,"Reserve equipment").click();await button(p,"Check receipt").waitFor();
+    assert.equal(await p.getByLabel("Item",{exact:true}).inputValue(),"");
+    await click(p,"Check receipt");await text(p,"No receipt yet").waitFor();
+    assert.equal(await button(p,"Review again").count(),0);
+  }
+  await p.evaluate(()=>{
+    fx.cancel=d=>({...fx.absent(d).item,tool:"",version:"",state:"cancelled",
+      updated:1800000000,summary:"Cancelled before processing"});
+    const prior=fx.hook;
+    fx.hook=d=>{
+      if(d.action!=="cancel_pending")return prior(d);
+      const item=fx.receipts.get(d.request_id)||fx.cancel(d);
+      fx.receipts.set(d.request_id,item);
+      return {item};
+    };
+  });
+  return p;
+}
+
+for(const erased of [true,false])test("Cancel only this missing request with "+(erased?"cleared":"retained")+" inputs",async t=>{
+  const p=await missingRequest(t,erased);
+  const cancel=button(p,"Cancel pending request");await cancel.waitFor();
+  await check(p,erased?"pending-cleared":"pending-retained");
+  assert.equal((await calls(p,"cancel_pending")).length,0);
+  await cancel.evaluate(b=>{b.click();b.click();});
+  await text(p,"Cancelled before processing").waitFor();await check(p,"pending-done");
+  const {app,revision,request_id}=await p.evaluate(()=>fx.original);
+  assert.deepEqual(await calls(p,"cancel_pending"),[{action:"cancel_pending",app,revision,request_id}]);
+  await click(p,"Return to form");const field=p.getByLabel("Item",{exact:true});await field.waitFor();
+  assert.ok(await field.isEditable());assert.equal(await field.inputValue(),erased?"":"Microscope");
+  await click(p,"Back");await click(p,"My receipts");await text(p,"Cancelled before processing").click();
+  await click(p,"Back to receipts");await text(p,"Cancelled before processing").waitFor();
+  assert.equal(await cancel.count(),0);assert.equal((await calls(p,"call")).length,1);
+});
+
+test("A late commit wins over cancellation and is shown as a receipt",async t=>{
+  const p=await missingRequest(t,true);
+  await p.evaluate(()=>{
+    const {app,revision,request_id,tool,version}=fx.original;
+    fx.receipts.set(request_id,{app,revision,request_id,tool,version,effect:"change",state:"succeeded",
+      summary:"Reservation requested.",native:true,present:false});
+  });
+  await click(p,"Cancel pending request");await text(p,"Request received").waitFor();
+  assert.equal(await text(p,"Cancelled before processing").count(),0);
+  await click(p,"Back");await button(p,"Review change").waitFor();
+  assert.ok(await button(p,"Review change").isEnabled());assert.equal((await calls(p,"call")).length,1);
+});
+
+test("Leaving a pending cancellation holds the form until its own receipt arrives",async t=>{
+  const p=await missingRequest(t,true);
+  await p.evaluate(()=>{
+    const prior=fx.hook;
+    fx.hook=d=>d.action==="cancel_pending"?new Promise(done=>fx.finish=()=>done(prior(d))):prior(d);
+  });
+  await click(p,"Cancel pending request");await text(p,"Cancelling…").waitFor();
+  await click(p,"Back");await button(p,"Check receipt").waitFor();
+  assert.ok(await button(p,"Review change").isDisabled());
+  await p.evaluate(()=>fx.finish());await p.getByText(/Request finished/).waitFor();
+  assert.ok(await button(p,"Review change").isEnabled());
+  await click(p,"Check receipt");await text(p,"Cancelled before processing").waitFor();
+  assert.equal((await calls(p,"call")).length,1);
+});
+
+for(const issue of ["lost","ID","403","409"])test("Cancellation stays unconfirmed on "+issue,async t=>{
+  const p=await missingRequest(t,true);
+  await p.evaluate(issue=>{
+    if(issue==="lost"){fx.lost="cancel_pending";return;}
+    const prior=fx.hook;
+    fx.hook=d=>{
+      if(d.action!=="cancel_pending")return prior(d);
+      if(issue==="ID")return {item:{...fx.cancel(d),request_id:"wrong"}};
+      throw Object.assign(Error("Check current access."),{status:Number(issue)});
+    };
+  },issue);
+  await click(p,"Cancel pending request");await button(p,"Check receipt").waitFor();
+  assert.equal(await text(p,"Cancelled before processing").count(),0);
+  await click(p,"Back");await button(p,"Check receipt").waitFor();
+  assert.ok(await button(p,"Review change").isDisabled());
+  if(issue==="lost"){
+    await click(p,"Check receipt");await click(p,"Return to form");await button(p,"Review change").waitFor();
+    assert.ok(await button(p,"Review change").isEnabled());
+  }
+  assert.equal((await calls(p,"call")).length,1);assert.equal((await calls(p,"cancel_pending")).length,1);
+});
+
+test("A missing private read can be cancelled without loading a new view",async t=>{
+  const p=await interrupted(t,false);
+  await p.evaluate(()=>{
+    const prior=fx.hook;
+    fx.hook=d=>d.action==="cancel_pending"?{item:{...fx.absent(d).item,state:"cancelled"}}:prior(d);
+  });
+  await click(p,"Check receipt");await click(p,"Cancel pending request");await click(p,"Return to form");
+  await button(p,"View privately").waitFor();assert.ok(await button(p,"View privately").isEnabled());
+  assert.equal((await calls(p,"call")).length,1);assert.equal((await calls(p,"cancel_pending")).length,1);
+});
+
+test("A late cancellation cannot interrupt another operation or release it",async t=>{
+  const p=await missingRequest(t,true);
+  await p.evaluate(()=>{
+    const prior=fx.hook;
+    fx.hook=d=>{
+      if(d.action==="cancel_pending")return new Promise(done=>fx.finish=()=>done(prior(d)));
+      if(d.action==="call")throw Error("Connection lost");
+      return prior(d);
+    };
+  });
+  await click(p,"Cancel pending request");await text(p,"Cancelling…").waitFor();
+  await click(p,"Back");await click(p,"Back");await text(p,"Check availability").click();
+  await click(p,"View privately");await text(p,"Unconfirmed").waitFor();
+  await p.evaluate(()=>fx.finish());await click(p,"Back");await button(p,"Check receipt").waitFor();
+  assert.ok(await button(p,"View privately").isDisabled());
+  await click(p,"Back");await text(p,"Reserve equipment").click();await button(p,"Review change").waitFor();
+  assert.ok(await button(p,"Review change").isEnabled());
+  assert.equal((await calls(p,"call")).length,2);assert.equal((await calls(p,"cancel_pending")).length,1);
+});
+
+async function records(t,width=390,height=844){
+  const p=await mount(t,width,height);
+  await p.evaluate(()=>{
+    const {app,change,read}=fx;
+    const pick=k=>({name:k.name,title:k.title,version:k.version,effect:k.effect,fresh:k.fresh});
+    const token="x".repeat(60);
+    fx.entries=[{item:token,name:"Studio A",expires:1900000000},
+                {item:"y".repeat(60),name:"Studio B",expires:1900000001}];
+    const actions=fx.entries.map(({item,name},i)=>({tool:pick(change),row:i,group:"items",
+      label:"Reserve",target:name+" · Morning",arguments:{item}}));
+    read.inputSchema.properties.cursor={type:"integer"};
+    actions.push({tool:pick(read),label:"Next page",target:"More studios",arguments:{cursor:2}});
+    fx.hook=d=>{
+      if(d.action!=="call"||d.tool!==read.name||d.arguments.cursor)return;
+      const result={app:app.id,revision:app.revision,request_id:d.request_id,native:true,present:false,
+        effect:read.effect,version:read.version,tool:d.tool,updated:1800000000,state:"succeeded"};
+      fx.receipts.set(d.request_id,result);
+      return {item:{...result,data:{items:fx.entries},summary:"Available rooms",actions,timestamps:["expires"]}};
+    };
+    fx.open();
+  });
+  await text(p,"Check availability").click();await click(p,"View privately");
+  await button(p,"Reserve · Studio B · Morning").waitFor();
+  return p;
+}
+
+for(const [width,height] of [[320,568],[390,844],[568,320],[880,810],[1320,810]]){
+  test("Choose the exact target, fill only missing fields and review before requesting at "+width,async t=>{
+    const p=await records(t,width,height);
+    const card=p.locator(".ap-result");
+    assert.doesNotMatch(await card.innerText(),/1900000000|xxxxxx|yyyyyy/);
+    await check(p,"choice-list-"+width);
+    await text(p,"View JSON").click();await p.locator(".ap-json pre").waitFor();
+    assert.match(await card.innerText(),/1900000000/);
+    await click(p,"Reserve · Studio B · Morning");
+    await text(p,"Studio B · Morning").waitFor();
+    assert.equal(await p.getByLabel("Item",{exact:true}).count(),0);
+    await p.getByLabel("Notes",{exact:true}).fill("Please keep the room quiet");
+    await check(p,"choice-form-"+width);
+    await text(p,"Selected fields").click();
+    await click(p,"Review change");await button(p,"Confirm change").waitFor();
+    assert.doesNotMatch(await p.locator(".ap-box").innerText(),/yyyyyy/);
+    assert.match(await p.locator(".ap-box").innerText(),/Studio B/);
+    await check(p,"choice-review-"+width);
+    await click(p,"Edit inputs");await p.locator("details[open] pre").waitFor();
+    assert.equal(await p.getByLabel("Notes",{exact:true}).inputValue(),"Please keep the room quiet");
+    await click(p,"Review change");await button(p,"Confirm change").waitFor();
+    assert.equal((await calls(p,"call")).length,1);
+    await click(p,"Confirm change");await text(p,"Request received").first().waitFor();
+    assert.deepEqual((await calls(p,"call")).map(v=>v.arguments),[{},
+      {item:"y".repeat(60),extra:0,priority:false,notes:"Please keep the room quiet"}]);
+    assert.equal((await calls(p,"share")).length,0);
+  });
+}
+
+test("A deliberate Next reads once, including on a double click. Repaint and Back do not repeat it",async t=>{
+  const p=await records(t);
+  await button(p,"Next page · More studios").evaluate(b=>{b.click();b.click();});
+  await text(p,"Private detail").waitFor();
+  assert.deepEqual((await calls(p,"call")).map(v=>v.arguments),[{},{cursor:2}]);
+  await click(p,"Back");await button(p,"View privately").waitFor();
+  await p.evaluate(()=>fx.panel.refresh());
+  assert.equal((await calls(p,"call")).length,2);
+});
+
+test("A stale choice cannot open the new form or cause a change",async t=>{
+  const p=await records(t);
+  await p.evaluate(()=>fx.change.version="3");
+  await click(p,"Reserve · Studio A · Morning");
+  await button(p,"Try again").waitFor();
+  assert.equal(await button(p,"Review change").count(),0);
+  assert.equal((await calls(p,"call")).length,1);
+});
+
+test("The application cannot silently switch from a private read to a change",async t=>{
+  const p=await records(t);
+  await p.evaluate(()=>fx.read.effect="change");
+  await click(p,"Next page · More studios");
+  await p.getByText(/This operation changed/).waitFor();
   assert.equal((await calls(p,"call")).length,1);
 });

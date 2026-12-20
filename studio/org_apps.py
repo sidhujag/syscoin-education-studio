@@ -236,7 +236,7 @@ class Directory:
         if not offer:
             return None
         prefs = self.principal(db, now, actor)[1]
-        profile = offer.app.profile()
+        profile = offer.app.profile(self.context)
         scope = (self._subject, name, profile["revision"])
         row = prefs.get(name)
         if not row or row["binding"] != digest(scope):

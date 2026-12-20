@@ -5,7 +5,7 @@ from itertools import islice
 from . import cloud_learning, org_apps, org_grants, org_peer_access, org_correspondence as mail, org_store as store
 from . import org_worker_mail as inbox
 from .agent_store import digest
-from .app_native import Reply, Tool
+from .app_native import Action, Reply, Tool
 
 
 _MAX = 2**53 - 1
@@ -37,7 +37,7 @@ def _targets(ctx):
                 continue
             contact = None
             if target["action"] == "email_send":
-                contact = ctx.db.execute("SELECT expires_at FROM org_mail_contacts WHERE id=? AND source>?",
+                contact = ctx.db.execute("SELECT id,expires_at FROM org_mail_contacts WHERE id=? AND source>?",
                                         (target["target"].rpartition(":")[2], row["floor"])).fetchone()
                 if not contact:
                     continue
@@ -47,12 +47,20 @@ def _targets(ctx):
 def _permissions(ctx):
     if not ctx.owner:
         raise PermissionError
+    members = {}
     for actor, option in inbox.selections(ctx):
+        members[actor] = option["member"]
         yield dict(option, seat=actor)
+    view = mail.view(ctx.db, ctx.now)
+    visible = {c["id"]: c["address"] for c in view["contacts"]}
     for row, target, _, selection, contact in _targets(ctx):
-        item = dict(action=target["action"], label=target["label"], expires=row["expires"])
+        item = dict(action=target["action"], label=target["label"], expires=row["expires"],
+                    member=members.get(row["actor"], row["actor"]))
         if contact:
             item["consent_expires"] = contact["expires_at"]
+            # Same-name contacts need a distinct review target. Stay inside the owner's projection.
+            if contact["id"] in visible:
+                item["contact"] = f"Contact #{contact['id']} · {visible[contact['id']]}"
         prior = org_grants.installed(ctx.db) and ctx.db.execute("""SELECT g.id,g.status,g.expires_at,b.inbox
             FROM org_grants g LEFT JOIN org_worker_mail_grants b ON g.id=b.grant_id
             WHERE g.action=? AND g.target=? AND g.status!='revoked' AND g.expires_at>?""",
@@ -62,25 +70,61 @@ def _permissions(ctx):
             yield dict(item, permission=prior["id"], status=state, grant_expires=prior["expires_at"])
         else:
             yield dict(item, selection=selection)
-    for item in mail.view(ctx.db,ctx.now)["inquiries"]:
+    for item in view["inquiries"]:
         row = _current(ctx, item["actor"])
         if row and item["id"] > row["floor"] and item["at"] > row["opened"]:
-            yield dict(action="confirm_contact", **item)
+            yield dict(action="confirm_contact", member=members.get(item["actor"], item["actor"]), **item)
+
+
+def label(value):
+    """Keep review targets on one line, with the exact identifier first."""
+    text = "".join(ch for ch in value if ch.isprintable())
+    return text if len(text) <= 360 else text[:359] + "…"
+
+
+def _actions(items):
+    for i, item in enumerate(items):
+        action = item.get("action")
+        if action in ("provision", "recheck"):
+            title = "Approve inbox" if action == "provision" else "Recheck inbox"
+            target = (f"{item['seat']} · {item['member']} · {item['connection'].title()} AgentMail"
+                      f" · Connection {item['revision']}")
+            yield Action("open_inbox", title, label(target), dict(selection=item["selection"]), row=i)
+        elif "stop" in item:
+            target = f"Inbox #{item['stop']} · {item['seat']} · {item['member']}"
+            yield Action("stop_inbox", "Stop inbox", label(target), dict(id=item["stop"]), row=i)
+        elif action == "confirm_contact":
+            target = f"Inquiry #{item['id']} · {item['actor']} · {item['sender']} · {item['member']}"
+            yield Action("confirm_contact", "Review opt-in", label(target), dict(id=item["id"]), row=i)
+        elif "selection" in item:
+            if action == "email_reply":
+                title, target = "Grant replies", f"Replies to eligible inquiries · {item['member']} · {item['label']}"
+            elif action == "email_send" and "contact" in item:
+                title, target = "Grant contact email", f"{item['contact']} · {item['member']} · {item['label']}"
+            else:
+                continue
+            yield Action("grant_mail", title, label(target), dict(selection=item["selection"]), row=i)
 
 
 def _list(ctx, args):
     start = store.integer(args.get("cursor", 0), 0, _MAX, "start position")
     rows = list(islice(_permissions(ctx), start, start+9))
-    return Reply("Choose the exact member and connection. Inbox access alone cannot send. "
-                 "Review, pause or revoke existing grants in Standing permissions.",
-                 dict(items=rows[:8], next=start+8 if len(rows)>8 else None))
+    items = rows[:8]
+    more = start+8 if len(rows)>8 else None
+    actions = list(_actions(items))
+    if more is not None:
+        actions.append(Action("inboxes", "Next page", f"Inbox permissions from {more + 1}", dict(cursor=more)))
+    return Reply("Inbox access alone cannot send. Manage grants in Standing permissions.",
+                 dict(items=items, next=more), actions=tuple(actions),
+                 timestamps=("expires", "grant_expires", "consent_expires", "at"))
 
 
 def _enable(ctx, args):
     _check(args)
     result = inbox.approve(ctx, args["selection"], hours=args.get("hours", inbox.DEFAULT_HOURS))
     duration = "1 hour" if result["hours"] == 1 else f"{result['hours']} hours"
-    return Reply(f"Inbox approved for {duration}. Check Inbox permissions after verification.", result)
+    return Reply(f"Inbox approved for {duration}. Check Inbox permissions after verification.",
+                 result, timestamps=("expires",))
 
 
 def _stop(ctx, args):
@@ -218,6 +262,18 @@ def _confirmed(name, title, description, handler, inputs, **optional):
     fields = dict(inputs, **optional, confirm=dict(type="boolean", title=title))
     return Tool(name, title, description, handler, inputs=fields, required=(*inputs, "confirm"),
                 write=True, fresh=True)
+
+
+def off_notice(ctx):
+    if not inbox.supported(ctx.db):
+        return
+    if ctx.owner:
+        return ("Turn off all worker inboxes",
+                "This ends every independent worker’s inbox approval in this Studio. Each needs new "
+                "approval and separate permission to send. Mail already submitted may still arrive.")
+    return ("Turn off my inbox",
+            "This ends your inbox approval. You’ll need new approval and permission to send. "
+            "Mail already submitted may still arrive.")
 
 
 def offer(ctx):

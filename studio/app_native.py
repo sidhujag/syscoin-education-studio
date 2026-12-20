@@ -38,9 +38,22 @@ class Context:
 
 
 @dataclass(frozen=True)
+class Action:
+    """An optional route from a current private answer to another operation."""
+    tool: str
+    label: str
+    target: str
+    arguments: dict
+    row: int | None = field(default=None, kw_only=True)
+    group: str = field(default="items", kw_only=True)
+
+
+@dataclass(frozen=True)
 class Reply:
     summary: str
     data: dict
+    actions: tuple = field(default=(), kw_only=True)
+    timestamps: tuple = field(default=(), kw_only=True)
 
 
 @dataclass(frozen=True)
@@ -79,13 +92,13 @@ class App:
     revision: str = field(default="1", kw_only=True)
     changes: object = field(default=None, kw_only=True)
     controls: bool = field(default=False, kw_only=True)
-    off_notice: str = field(default="", kw_only=True)
+    off_notice: object = field(default=None, kw_only=True)
 
-    def profile(self):
+    def profile(self, ctx=None):
         item = dict(id=self.id, name=self.name, provider="Studio", description=self.description,
                     native=True, revision=digest([self.id, self.revision]))
-        if self.off_notice:
-            item["off_notice"] = self.off_notice
+        if ctx and self.off_notice and (notice := self.off_notice(ctx)):
+            item["off_label"], item["off_notice"] = notice
         return item
 
 
@@ -104,6 +117,32 @@ class Offered:
 
     def listings(self):
         return [tool.describe() for tool in self.tools.values()]
+
+    def private_view(self, reply):
+        """Return navigation only on the immediate answer. The next call rechecks access."""
+        result = dict(summary=reply.summary, data=reply.data)
+        if reply.timestamps:
+            result["timestamps"] = list(reply.timestamps)
+        tools, choices = {}, []
+        for action in reply.actions[:64]:
+            tool = self.tools.get(action.tool)
+            if not tool or "confirm" in action.arguments or action.arguments.keys() - tool.inputs.keys():
+                continue
+            if tool.name not in tools:
+                description = tool.describe()
+                tools[tool.name] = {k: value for k, value in description.items()
+                                    if k in ("name", "title", "version", "effect", "fresh", "protocol")}
+            choice = dict(tool=tools[tool.name], label=action.label, target=action.target,
+                          arguments=action.arguments)
+            if action.row is not None:
+                rows = reply.data.get(action.group)
+                if not isinstance(rows, list) or not 0 <= action.row < len(rows):
+                    continue
+                choice.update(row=action.row, group=action.group)
+            choices.append(choice)
+        if choices and len(encode(choices).encode()) <= 40 * 1024:
+            result["actions"] = choices
+        return result
 
     def selected(self, data):
         tool = self.tools.get(data["tool"])

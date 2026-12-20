@@ -4,7 +4,7 @@ Share the Learning desk's projection and decision handler. No arbitrary mailbox,
 sender, address, grant, or provider operation enters the app interface.
 """
 from . import app_worker_mail, cloud_learning, org_correspondence as mail, org_store as store
-from .app_native import App, Reply, Tool
+from .app_native import Action, App, Reply, Tool
 
 
 _KINDS = {"inquiry": "inquiries", "contact": "contacts", "receipt": "items"}
@@ -35,6 +35,29 @@ def _number(args):
     return store.integer(args["id"], 1, 2**53 - 1, "record number")
 
 
+def _records(item, row=None):
+    """Actions only describe the owner's visible record. The normal handlers recheck it."""
+    kind, key = item["kind"], item["id"]
+    if kind == "inquiry":
+        label = f"Inquiry #{key} · {item['actor']} · {item['sender']}"
+    elif kind == "contact":
+        label = f"Contact #{key} · {item['actor']} · {item['address']} · {item['name']}"
+    else:
+        action = {"email_reply": "Reply", "email_send": "Contact email", "meeting": "Calendar reply"}
+        label = f"Email #{key} · {item['actor']} · {action.get(item['action'], 'Email')} · {item['status']}"
+    target = app_worker_mail.label(label)
+    if row is not None:
+        yield Action("read", "View record", target, dict(kind=kind, id=key), row=row)
+    if kind == "contact" and item["withdrawn"] is None:
+        # A pending email can make the contact unavailable but consent is still withdrawable.
+        yield Action("withdraw", "Withdraw consent", target, dict(id=key), row=row)
+    if kind == "receipt" and item["status"] in ("queued", "checking") and item["finished"] is None:
+        yield Action("cancel", "Cancel unsent email", target, dict(id=key), row=row)
+
+
+_TIMES = ("at", "confirmed_at", "expires_at", "withdrawn", "created", "finished")
+
+
 def _search(ctx, args):
     rows = _view(ctx)
     term = store.clean(args.get("query", ""), 120, "search", optional=True).casefold()
@@ -51,7 +74,11 @@ def _search(ctx, args):
     end = offset + len(page)
     summary = (f"Mail records {offset + 1}–{end} of {len(matches)}."
                if page else "No matching Mail records on this page.")
-    return Reply(summary, {"items": page, "next": end if end < len(matches) else None})
+    actions = [action for row, item in enumerate(page) for action in _records(item, row)]
+    more = end if end < len(matches) else None
+    if more is not None:
+        actions.append(Action("search", "Next page", f"Mail records from {more + 1}", dict(args, cursor=more)))
+    return Reply(summary, dict(items=page, next=more), actions=tuple(actions), timestamps=_TIMES)
 
 
 def _read(ctx, args):
@@ -67,7 +94,8 @@ def _read(ctx, args):
                     "accepted": "Provider acceptance does not confirm delivery.",
                     "unknown": "Check the provider before any further action. No automatic retry."
                 }.get(row["status"], "Delivery is unconfirmed.")
-            return Reply(summary, dict(kind=kind, **row))
+            item = dict(kind=kind, **row)
+            return Reply(summary, item, actions=tuple(_records(item)), timestamps=_TIMES)
     raise store.Conflict(_UNAVAILABLE)
 
 
@@ -123,7 +151,4 @@ def offer(ctx):
 
 
 APP = App("studio.mail", "Mail", "Review inquiries and delivery, manage worker inboxes, or draft and submit authorized email.",
-          offer, changes=_changes,
-          off_notice="Turning off Mail ends your independent inbox approvals. For a workspace owner, "
-                     "this includes all independent inboxes. Reconnecting needs new approval and send "
-                     "permission. Mail already submitted may still arrive.")
+          offer, changes=_changes, off_notice=app_worker_mail.off_notice)

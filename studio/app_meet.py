@@ -3,7 +3,7 @@ from hashlib import sha256
 
 from . import org_apps, org_attendance, org_founder, org_peer_access, org_store as store, org_voice_access
 from .agent_store import digest
-from .app_native import App, Reply, Tool
+from .app_native import Action, App, Reply, Tool
 
 
 _MEMBER = {"title": "Member name or ID", "type": "string", "minLength": 1, "maxLength": 100}
@@ -35,17 +35,25 @@ def _invitations(ctx, args):
     read = _reader(ctx)
     if not read:
         raise store.Conflict("Calendar is unavailable.")
-    return _calendar(member, name, read(ctx.db, member, ctx.now))
+    return _calendar(member, name, read(ctx.db, member, ctx.now), owner=True)
 
 
-def _calendar(member, name, calendar):
+def _check(member, name):
+    return Action("attendance", "Check attendance", f"{name} · Current Meet visit", {"member": member})
+
+
+def _calendar(member, name, calendar, *, owner=False):
+    actions = ()
     if not calendar or calendar["state"] != "checked":
         text = f"Calendar is unavailable for {name}."
     else:
         count = len(calendar["invitations"])
         changes = len(calendar.get("recent_changes", ()))
         text = f"{name} · {count} invitation{'s' if count != 1 else ''} · {changes} recent change{'s' if changes != 1 else ''}"
-    return Reply(text, {"member": member, "name": name, "calendar": calendar})
+        # Calendar titles and times never identify or authorize a visit.
+        if owner:
+            actions = (_check(member, name),)
+    return Reply(text, {"member": member, "name": name, "calendar": calendar}, actions=actions)
 
 
 def _actions(ctx, member, visit):
@@ -78,14 +86,23 @@ def _attendance(ctx, args):
     for member, name in rows[:_PAGE]:
         if visit := org_attendance.view(ctx.db, member, ctx.now):
             items.append(dict(member=member, name=name, **_actions(ctx, member, visit)))
+    actions = []
+    for row, visit in enumerate(items):
+        for intent in visit["actions"]:
+            args = dict(member=visit["member"], reference=visit["reference"], intent=intent)
+            effect = "Stay out until you request a return" if intent == "leave" else "May use paid voice"
+            target = f"{visit['name']} · {intent.capitalize()} visit {visit['reference']} · {effect}"
+            actions.append(Action("attend", intent.capitalize(), target, args, row=row))
     data = {"items": items}
     text = " · ".join(f"{v['name']} is {v['state']}" for v in items[:3])
     if len(items) > 3:
         text += f" · {len(items) - 3} more on this page"
     if len(rows) > _PAGE:
         data["next"] = rows[_PAGE - 1]["name"]
-        text += ". For more visits, copy Next into Continue after."
-    return Reply(text or "No current Meet invitation found.", data)
+        actions.append(Action("attendance", "Next page", f"Visits after {data['next']}", {"cursor": data["next"]}))
+        text += f". Continue after {data['next']} for more visits."
+    return Reply(text or "No current Meet invitation found.", data, actions=tuple(actions),
+                 timestamps=("ends",) if items else ())
 
 
 def _attendance_stamp(ctx):
@@ -110,7 +127,11 @@ def _attend(ctx, args):
         raise PermissionError()
     result = cloud_voice.owner_meet(ctx.db, ctx.now, ctx.deployment, **args)
     result["meet"] = _actions(ctx, args["member"], result["meet"])
-    return Reply(args["intent"].capitalize() + " requested. Check attendance for the latest status.", result)
+    name = store.member(ctx.db, args["member"])["name"]
+    text = args["intent"].capitalize() + " requested."
+    if args["intent"] != "leave":
+        text += " Admission is pending."
+    return Reply(text, result, actions=(_check(args["member"], name),))
 
 
 def _independent(ctx):
@@ -133,8 +154,12 @@ def _voice(ctx):
 
 def _status(ctx, args):
     status = _voice(ctx)
+    # The private result projection keeps only tools offered on this grant.
+    reads = (Action("my_invitations", "My calendar", "My invitations and recent changes", {}),
+             Action("my_visit", "Check visit", "My current Meet connection", {}))
     return Reply("Voice and Meet approved." if status["meet"] else
-                 "Private voice only." if status["enabled"] else "No current voice approval.", status)
+                 "Private voice only." if status["enabled"] else "No current voice approval.", status,
+                 actions=reads if status["meet"] else ())
 
 
 def _mine(ctx, args):
@@ -183,7 +208,11 @@ def _speech(ctx, call):
 
 def _active(ctx, args):
     visit = _visit(ctx, speech=True)
-    return Reply("Connected to Meet." if visit else "No confirmed active visit.", {"meet": visit})
+    if not visit:
+        return Reply("No confirmed active visit.", {"meet": None})
+    leave = Action("leave", "Leave", f"Leave visit {visit['reference']} · Stay out until the owner asks you back",
+                   {"reference": visit["reference"]})
+    return Reply("Connected to Meet.", {"meet": visit}, actions=(leave,))
 
 
 def _leave(ctx, args):

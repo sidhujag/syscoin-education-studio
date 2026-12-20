@@ -26,8 +26,10 @@ _PENDING = set()
 _STOP = Event()
 _WORKER = None
 _FOREGROUND = 24
-_PRELOAD = 1024
-_SECONDS = 5
+# Cover a large catalog in one bounded pass without holding up the first
+# text results. Long descriptions can require a further explicit search.
+_PRELOAD = 12_288
+_SECONDS = 60
 _BITS = b"0" * 128 + b"1" * 128
 
 

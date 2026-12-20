@@ -217,7 +217,8 @@ class Bridge(IsolatedAsyncioTestCase):
                 self.assertTrue(any("?cursor=abc%3D" in path for _,path,_ in self.calls))
                 captions.watermark = 1700000000456
                 self.assertEqual(await asyncio.to_thread(captions.fetch, 2000), ([], [], 2000))
-                self.assertEqual(await asyncio.to_thread(cloud_meet._leave, api, "/bot_1", True), (True, True))
+                provider = cloud_meet.participants(api)
+                self.assertEqual(await asyncio.to_thread(cloud_meet._leave, provider, bot["id"], True), (True, True))
                 self.assertEqual(self.calls[-1], ("POST", "/api/v1/bots/bot_1/leave", 4))
             await link._probe(proc,lobby)
             self.assertEqual(len(set(self.probes)), 2)

@@ -60,18 +60,21 @@ clears queued subject and body when the attempt closes.
 ## Mail in Apps
 
 The owner can open **Apps → Mail** to search the same inquiries, contacts
-and submission receipts shown in Learning. Use **Find mail records** to see
-record types and numbers, then **View a mail record** or **Check email
-status** for the current details. Search covers the current 40 inquiries,
+and submission receipts shown in Learning. Use **Find mail records** and
+choose **View record** on a specific row. **Next page** keeps the same search.
+You can also use the record type and number in **View a mail record** or
+the email number in **Check email status**. Search covers the current 40 inquiries,
 100 contacts and 80 receipts. It does not search a member’s inbox or
 message bodies. Following changes gives a private prompt to check these
 records again. Opening a result never marks a message as read.
 
-**Withdraw contact consent** and **Cancel unsent email** require a fresh
-owner sign-in and confirmation. Enter the contact number for withdrawal
-or the email number for cancellation. Both use the same decision and retry
-records as Learning. Settings still controls provider connections and
-existing standing permissions. In a hosted workspace, keep using Learning
+Choose **Withdraw consent** for a contact or **Cancel unsent email** for
+an email still queued or being checked. Confirm the exact record after a
+fresh owner sign-in. A contact marked unavailable can still have a queued
+email. Withdrawing consent cancels that unsent email too. The shortcuts
+appear only on the current private result. Both changes use the same
+decision and retry records as Learning. Settings controls provider
+connections and existing permissions. In a hosted workspace, use Learning
 for contact consent and grants. Turning off the owner’s personal Mail view
 leaves hosted permissions and authorized work unchanged.
 
@@ -99,21 +102,23 @@ mail credentials and local model account stay separate.
    **AgentMail** and select the member before saving the key. A **Whole team**
    key is also supported. Each inbox still needs its own approval.
 2. In **Apps → Mail → Inbox permissions**, find the member, connection type
-   and revision. Copy the selection for **provision** or **recheck** into
-   **Approve a worker inbox**. Confirm only if the provider charges are
+   and revision. Choose **Approve inbox** or **Recheck inbox** on that
+   member’s row. Confirm only if the provider charges are
    acceptable. This authorizes creation or verification and regular checks
    of that one inbox. Leave **Inbox access in hours** blank for 24 hours
    or choose 1 to 2,160 whole hours (90 days). The approval shows its
    duration and expiration. It never renews automatically. No messages can
    be sent yet.
 3. Check **Inbox permissions** again after verification. Only screened
-   inquiries received after the approval second are eligible. For a reply,
-   use the selection marked `email_reply`. For a named contact, first use
-   **Confirm the sender opted in** with the inquiry number, name, purpose
-   and hours (1 to 168). Consent ends by inbox expiry and no later than
-   seven days after the inquiry. Refresh and use the selection marked
-   `email_send` for that contact. Calendar invitations are outside this path.
-4. Use **Grant this email permission** for each chosen action. Confirm the
+   inquiries received after the approval second are eligible. Choose
+   **Grant replies** to allow replies to eligible inquiries. For a named
+   contact, first choose **Review opt-in** on the inquiry. Verify the sender’s
+   consent, then enter the name, purpose and hours (1 to 168). Consent ends
+   by inbox expiry and no later than seven days after the inquiry. Refresh
+   **Inbox permissions**, then choose **Grant contact email** for that exact
+   contact number and address. The shortcut requires a visible contact
+   record. Calendar invitations are outside this path.
+4. In **Grant this email permission**, check the member and action. Confirm the
    evidence required, correction plan, daily count, total and per-email
    ceilings in USD micros. Choose included pricing only for a zero ceiling.
    Choose a separate grant duration of 1 to 2,160 hours. It ends by inbox
@@ -123,8 +128,8 @@ mail credentials and local model account stay separate.
    requires a fresh owner sign-in. An existing Learning or team grant
    cannot silently become a worker permission.
 5. Check or pause a grant under **Settings → Standing permissions**. Revoke
-   an old grant there before replacing it. **Stop worker inbox access**
-   takes the stop number from **Inbox permissions**. It stops checks and
+   an old grant there before replacing it. Choose **Stop inbox** on the
+   current approval in **Inbox permissions**. This stops checks and
    blocks pending submissions. The provider account remains in place.
    Use **Cancel unsent email** or **Withdraw contact consent** for narrower
    changes.

@@ -189,6 +189,77 @@ class NativeApps(TestCase):
         self.assertRaises(ValueError, self.client.receipt, self.profile, fresh)
         self.assertEqual(self.client.receipt(self.profile, key)["state"], "withheld")
 
+    def test_closing_a_missing_request_prevents_a_late_effect_after_reenable(self):
+        key = agent_apps.request_id()
+        self.assertEqual(self.client.receipt(self.profile, key)["state"], "not_recorded")
+        self.change(enabled=False)
+        self.assertRaises(ValueError, self.client.cancel_pending, self.profile, key)
+        self.change(enabled=True)
+        result = self.client.cancel_pending(self.profile, key)
+        self.assertEqual(result["state"], "cancelled")
+        reopened = agent_apps.Client(self.f.agent, self.p.exchange)
+        self.assertEqual(reopened.cancel_pending(self.profile, key), result)
+        self.assertEqual(reopened.receipt(self.profile, key), result)
+        self.assertRaises(ValueError, reopened.call, self.profile, self.tool, {}, request_id=key)
+        self.assertFalse(self.effects)
+        # A different caller can use its own key. The first caller can start a new operation.
+        self.assertEqual(self.owner("receipt", request_id=key)["item"]["state"], "not_recorded")
+        self.assertEqual(self.owner("cancel_pending", request_id=key)["item"]["state"], "cancelled")
+        self.assertEqual(reopened.call(self.profile, self.tool, {},
+                                       request_id=agent_apps.request_id())["state"], "succeeded")
+        self.assertEqual(len(self.effects), 1)
+
+    def test_cancel_after_late_commit_recovers_the_disposition_without_undo(self):
+        key = agent_apps.request_id()
+        self.assertEqual(self.client.receipt(self.profile, key)["state"], "not_recorded")
+        self.client.call(self.profile, self.tool, {}, request_id=key)
+        saved = self.client.receipt(self.profile, key)
+        self.assertEqual(saved["state"], "succeeded")
+        self.assertEqual(self.client.cancel_pending(self.profile, key), saved)
+        self.assertEqual(self.client.call(self.profile, self.tool, {}, request_id=key), saved)
+        self.assertEqual(len(self.effects), 1)
+
+    def test_a_retired_change_is_not_relabelled_as_a_read_in_receipts(self):
+        enabled = True
+        def offer(ctx):
+            yield from self.offer(ctx)
+            if enabled:
+                yield app_native.Tool("submit", "Publish", "Request publication.", self.execute, write=True)
+        self.app = replace(self.app, offer=offer)
+        self.install()
+        op = next(t for t in self.client.tools(self.profile)["items"] if t["name"] == "submit")
+        key = agent_apps.request_id()
+        self.assertEqual(self.client.call(self.profile, op, {}, request_id=key)["effect"], "change")
+        enabled = False
+        receipt = self.client.receipt(self.profile, key)
+        self.assertEqual(receipt["state"], "withheld")
+        self.assertTrue({"data", "effect"}.isdisjoint(receipt))
+
+    def test_app_actions_are_private_hints_only_for_current_tools(self):
+        key = agent_apps.request_id()
+        answer = app_native.Reply("Choose a record", {"items": [{"at": 123, "name": "A"}]},
+            timestamps=("at",), actions=(
+                app_native.Action("check", "Open", "Record A", {"detail": True}, row=0),
+                app_native.Action("check", "Broken", "Record B", {}, row=1),
+                app_native.Action("removed", "No access", "Former", {}),
+                app_native.Action("check", "Skip", "No implicit consent", {"confirm": True})))
+        with patch.object(self, "execute", return_value=answer) as run:
+            result = self.client.call(self.profile, self.tool, {}, request_id=key)
+            choice, = result["actions"]
+            run.assert_called_once()
+        self.assertEqual((choice["target"], choice["row"], choice["group"]), ("Record A", 0, "items"))
+        self.assertEqual(result["timestamps"], ["at"])
+        saved = self.client.receipt(self.profile, key)
+        self.assertTrue({"actions", "timestamps", "data"}.isdisjoint(saved))
+        self.assertEqual(self.client.call(self.profile, self.tool, {}, request_id=key), saved)
+        self.assertFalse(self.effects)
+        tool = self.client.describe(self.profile, choice["tool"])
+        self.assertEqual(tool["name"], self.tool["name"])
+        self.scope = "changed"
+        self.assertRaises(ValueError, self.client.call, self.profile, choice["tool"], choice["arguments"],
+                          request_id=agent_apps.request_id())
+        self.assertFalse(self.effects)
+
     def test_read_receipt_retains_no_private_result_and_cannot_redispatch(self):
         key = agent_apps.request_id()
         args = dict(detail=True)

@@ -65,7 +65,21 @@ Find uses the permitted directory and Studio library. It never calls a remote ap
 
 For `native` app operations, the SDK preserves the original protocol proof. A successful `call` can contain private current data. A later receipt records the disposition and operation title. Reopen the source with a fresh read to see current data. Check the service's own job or delivery receipt before assuming queued work finished.
 
+An immediate private answer can include `actions`. Use them to page forward or continue from a specific visit, resource or record without reconstructing opaque selections. Each action gives a `label`, a readable `target`, a versioned `tool` and partial `arguments`. A `group` and zero-based `row` refer to `answer["data"][group][row]`. The optional `timestamps` list names fields containing Unix seconds. These hints never authorize a call. Pick the intended action and check the current schema before supplying missing inputs.
+
+```python
+# choice is the action you selected from answer.get("actions", []).
+operation = apps.describe(app, choice["tool"])
+inputs = dict(choice["arguments"])
+missing = set(operation["inputSchema"].get("required", [])) - inputs.keys()
+print(choice["target"], operation["effect"], sorted(missing))
+```
+
+Keep existing selections intact. For a new operation, record a new ID and confirm any required decision with the appropriate person. If the version or selection changed, reopen the original list. Avoid logging private arguments.
+
 A native `not_recorded` reply means there was no committed receipt at the moment of the check. The original request may still be in flight. Keep the original arguments and ID. Recheck before confirming an exact retry, using the original app, version and identity. Never retry a changed request under that ID. A withheld receipt is not permission to try again.
+
+If you no longer have the inputs or you decide against the request, use `apps.cancel_pending(app, key)`. Only `cancelled` means the missing request has been blocked. A delayed request with that ID will then be refused. If the original operation already committed, Studio returns its existing receipt and leaves the action intact. Check the receipt again after a lost response. This control is for built-in requests only.
 
 - [Calendar and Meet](calendar-meet-app.md) checks your own invitation and admitted visit.
 - [Mail](correspondence.md) uses the approved current inbox and separate delivery permissions.
@@ -146,6 +160,7 @@ Use the same canonical JSON as [agent_store.encode](../studio/agent_store.py), w
 | `describe` | `app`, `revision`, `tool`, `version` |
 | `call` | Describe fields plus `arguments`, `request_id` and any required native proof |
 | `receipt` | `app`, `revision`, `request_id` |
+| `cancel_pending` | Same fields as `receipt`, for a missing built-in request |
 | `preview` | `app`, `revision`, `source` (private result ID), `destination` |
 | `share` | Preview fields plus `stamp`, `mode`, `request_id` |
 | `shared` | `destination`, optional `query`, `cursor`, `events` (up to 50 IDs) |

@@ -149,6 +149,10 @@ class Client:
     def receipt(self, app, request_id):
         return self._send("receipt", **_app(app), request_id=request_id)["item"]
 
+    def cancel_pending(self, app, request_id):
+        """Block a missing built-in request ID, or recover the effect already committed."""
+        return self._send("cancel_pending", **_app(app), request_id=request_id)["item"]
+
     def results(self, app, query="", *, cursor=0):
         return self._send("results", **_app(app), query=query, cursor=cursor)
 

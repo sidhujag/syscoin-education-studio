@@ -171,7 +171,8 @@ def portal(service, token, user, data):
     call = None
     if data.get("action") == "call" and isinstance(data.get("app"), str):
         call = service.apps.native.get(data["app"])
-    write = bool(call) or data.get("action") in ("preferences", "share", "vote", "acknowledge", "install_change")
+    write = bool(call) or data.get("action") in (
+        "preferences", "share", "vote", "acknowledge", "install_change", "cancel_pending")
     with _controls(session, call), store.database(service.swarm.db_path, write=write) as db:
         if not active():
             raise PermissionError()

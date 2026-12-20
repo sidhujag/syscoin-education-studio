@@ -844,17 +844,20 @@ class Live(TestCase):
     def test_final_capture_can_arrive_at_expiry_without_new_conversation(self):
         self.start()
         self.dm("Keep this for our next meeting.")
-        expires=self.f.rows(self.f.owner,"SELECT expires FROM org_calls")[0][0]
+        # The expiry is reserved before the SDK connects. Audio offsets
+        # start when the call goes live, possibly in the next second.
+        start,expires=self.f.rows(self.f.owner,"SELECT start,expires FROM org_calls")[0]
+        cutoff=(expires-start)*1000
         with patch.object(cloud_voice.time,"time",return_value=expires):
-            last=line("A final observation",1799400)
-            over=line("Outside the call",1799501)
+            last=line("A final observation",cutoff-600)
+            over=line("Outside the call",cutoff-499)
             self.assertEqual(self.commands(seconds=1800,lines=[last,over]),{"events":[],"saved":1})
             self.assertEqual(self.commands(seconds=1800,lines=[over]),{"events":[],"saved":0})
             self.assertEqual(self.f.rows(self.f.owner,"SELECT count(*) FROM org_spoken"),[(1,)])
             with self.assertRaises(store.Conflict):
                 self.commands(tools=[call(query="last response")])
             with self.assertRaises(store.Conflict):
-                self.commands(lines=[line("Late",1800000)])
+                self.commands(lines=[line("Late",cutoff)])
         with patch.object(cloud_voice.time,"time",return_value=expires+9):
             with self.assertRaises(store.Conflict):
                 self.commands(seconds=1800)

@@ -10481,7 +10481,11 @@ async function inspectDuringPulse(t,width=390){
     started.resolve();
     return pending.promise;
   };
+  // This tick starts both the invitation check and a settings read.
+  // Let the old settings paint before testing the next approval change.
+  const updated=await p.textContent("#sync");
   await p.clock.fastForward(16100);await started.promise;
+  await p.waitForFunction(previous=>document.getElementById("sync").textContent!==previous,updated);
   return {...f,detail,complete:async(result=team)=>{
     const read=p.waitForResponse(r=>r.url().endsWith("op=assembly")&&r.request().method()==="GET");
     pending.resolve(result);await (await read).finished();

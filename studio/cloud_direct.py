@@ -163,7 +163,14 @@ def _prepare_search(service,actor,message,version,clock):
                 or actor in org_runtime._active_slots(db).values() or _space(db,swarm,now)):
             return None
         _,item=_question(db,actor,message,now)
-    return cloud_voice._query_vector(index,item["body"])
+    body=item["body"]
+    # The packet uses only the first 300 characters for retrieval. Check
+    # the entire message before preparing that same prefix remotely.
+    if len(body)>300:
+        from . import client_dialogue
+        if not client_dialogue._safe(body) or client_dialogue.confidential(body):
+            return None
+    return cloud_voice._query_vector(index,body[:300])
 
 
 def reply(service, data, *, clock=time.time):

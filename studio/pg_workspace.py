@@ -77,6 +77,7 @@ def _persist(pg, prior, image, revision, *, prior_digest=None):
 
 class Workspace:
     _written = None
+    pgvector = False  # Offline block adapters have no PostgreSQL vector store.
 
     def __init__(self, pool, sources):
         self.pool = pool

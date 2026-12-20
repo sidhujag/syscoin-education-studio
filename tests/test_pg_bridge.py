@@ -177,7 +177,7 @@ class Relays(Offline, IsolatedAsyncioTestCase):
         self.server = asyncio.create_task(pg_bridge._serve(ready, self.engine, "db.invalid", "relay", "key", "pin"))
         _, self.stop, port = await asyncio.wait_for(asyncio.wrap_future(ready), 1)
         self.assertEqual(port, 45701)
-        self.assertEqual(self.listener.address, ("127.0.0.1", 0, 6))
+        self.assertEqual(self.listener.address, ("127.0.0.1", 0, 8))
 
     async def asyncTearDown(self):
         if not self.server.done():
@@ -205,17 +205,17 @@ class Relays(Offline, IsolatedAsyncioTestCase):
         self.assertEqual((engine.connect.call_count, engine.create_process.call_count), (2, 1))
         self.assertEqual(engine.exits, ["process", "connection"])
 
-    async def test_six_streams_max_then_reuse_after_cancellation(self):
-        streams = [self.listener.accept() for _ in range(6)]
+    async def test_pool_plus_updates_encoder_and_retiring_stream_then_reuse(self):
+        streams = [self.listener.accept() for _ in range(8)]
         await asyncio.wait_for(self.listener.accept(), 1)
-        self.assertEqual(self.engine.connect.call_count, 6)
+        self.assertEqual(self.engine.connect.call_count, 8)
         streams[0].cancel()
         with self.assertRaises(asyncio.CancelledError):
             await streams[0]
         self.engine.finished.set()
         await asyncio.gather(*streams[1:], self.listener.accept())
-        self.assertEqual(self.engine.connect.call_count, 7)
-        self.assertEqual(self.engine.exits, ["process", "connection"] * 7)
+        self.assertEqual(self.engine.connect.call_count, 9)
+        self.assertEqual(self.engine.exits, ["process", "connection"] * 9)
 
     async def test_shutdown_releases_even_a_stalled_channel(self):
         stream = self.listener.accept()

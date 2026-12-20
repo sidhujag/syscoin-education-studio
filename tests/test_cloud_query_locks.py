@@ -146,6 +146,33 @@ class Search(TestCase):
             self.assertIn("Original discussion",str(packet["messages"]))
         self.once()
 
+    def test_direct_long_question_uses_same_search_as_packet(self):
+        body=(self.query+" Please check the morning trip."*10)
+        self.assertGreater(len(body),300)
+        self.query=body[:300].strip()
+        ticket=self.post(body)
+        with patch.object(cloud_provider,"HTTPSConnection") as transport:
+            peer=transport.return_value
+            peer.getresponse.return_value=reply(response({"answer":"I checked."}))
+            for _ in range(2):
+                self.assertEqual(cloud_direct.reply(self.service,ticket)["state"],"answered")
+            peer.request.assert_called_once()
+            packet=json.loads(dispatch.turn_input(json.loads(peer.request.call_args.kwargs["body"])))
+            self.assertIn("nueve",str(packet["memory"]))
+            self.assertNotIn("Another member",str(packet))
+            self.assertEqual(packet["messages"][0]["body"],body)
+        self.once()
+
+    def test_direct_private_suffix_prevents_remote_search(self):
+        body=self.query+" Please check the morning trip."*10
+        self.assertGreater(len(body),300)
+        ticket=self.post(body+" Keep this private please.")
+        with patch.object(cloud_provider,"HTTPSConnection") as transport:
+            peer=transport.return_value
+            peer.getresponse.return_value=reply(response({"answer":"I checked."}))
+            self.assertEqual(cloud_direct.reply(self.service,ticket)["state"],"answered")
+        self.assertFalse(self.queries)
+
     def test_direct_newer_question_aborts_before_paid_turn(self):
         ticket=self.post(self.query)
         self.during=lambda:self.post("Who is driving?")

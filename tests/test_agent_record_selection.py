@@ -69,7 +69,24 @@ class Records(TestCase):
             self.assertEqual(answer["text"], packet)
 
     def test_alphabetic_ids_and_unlabelled_single_record(self):
+        prompt = "Return the target for run A as a list of strings."
+        self.assertEqual(agent_discovery.record_input(prompt, "run A: target[arm64]."), "run A: target[arm64].")
         cases = [
+            ("Run A: what is the target?", "job A: target[amd64].", None),
+            ("Run #A: what is the target?", "run A: target[arm64].", "arm64"),
+            ("Read the target for A.", "job B: target[amd64].", None),
+            ("Read the target for A.", "job B: target[amd64]. job A: target[arm64].", "arm64"),
+            ("Read the target for A.", "job A: target[amd64]. run A: target[arm64].", None),
+            ("Read the target for run A.", "job A: target[amd64].", None),
+            ("Read the target from run IN.", "job IN: target[amd64].", None),
+            ("Read the target on field Blue.", "job Blue: target[amd64].", None),
+            ("Read the target in A 2.", "job 2: target[amd64].", None),
+            ("Read the target for run A or run B.", "run A: target[amd64].", None),
+            ("Read the target for run A versus job B.", "run A: target[amd64]. job B: target[arm64].", None),
+            ("Read the target for run A.", "run the: target[amd64]. run A: target[arm64].", "arm64"),
+            ("Read the target in this record.", "job A: target[amd64].", "amd64"),
+            ("Read the target from the job.", "job A: target[amd64].", "amd64"),
+            ("Read the target for run A.", "job A: target[amd64]. run A: target[arm64].", "arm64"),
             ("Read the target for run Blue.", "run Red: target[amd64].", None),
             ("Read the target for run Blue.", "run Bluejay: target[amd64].", None),
             ("Read the target for run Blue.", "job Red: target[amd64].", None),
@@ -245,6 +262,20 @@ class Providers(TestCase):
             result = t.agent.run(goal=goal, route=fixture.LLAMA, decide=True, steps=3)
             self.assertEqual(result["text"], "driver")
             self.assertEqual(invoke.call_args.args[2], record)
+
+    def test_missing_literal_heading_never_sends_a_similar_or_incidental_record(self):
+        t = self.t
+        provider = next(c for c in self.options.values() if c["actor"] == "auxpow")
+        question = "Which crate name failed on run A?"
+        for heading in ("job A", "crate name", "name failed"):
+            for exact in (True, False):
+                with self.subTest(heading=heading, exact=exact):
+                    goal = t.agent.goal(question, text=f"{heading}: crate[archive].", tool=provider["id"],
+                                        shared=True, contacts={}, exact=exact)
+                    t.reopen()
+                    with patch.object(t.reader, "use_shared", wraps=t.reader.use_shared) as invoke:
+                        self.assertEqual(t.agent.run(goal=goal, steps=3)["state"], "help")
+                        invoke.assert_not_called()
 
     def test_shared_whole_document_operation_keeps_the_complete_argument(self):
         t = self.t

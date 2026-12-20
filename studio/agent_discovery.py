@@ -173,22 +173,50 @@ def record_input(question, source, *, legacy=False):
     heads = list(_HEADER.finditer(source))
     if not heads:
         return None if repeated(source) else source
-    tokens = [word.rstrip(".") for word in re.findall(r"[\w.-]+", goal)]
+    tokens = [word.rstrip(".") for word in re.findall(r"[\w.-]+", _OUTPUT_TYPE.sub("", goal))]
+    # Record references are literal. Neither the kind nor the ID should
+    # lose words ignored by the field search, e.g. the A in "for run A".
+    descriptions = {"record", *(head[1].casefold() for head in heads)}
+    descriptions.update(re.findall(_LABEL, _HEADER.sub("", source.casefold())))
+    names = set()
+    start = 0
+    if prefix := _HEADER.match(goal.lstrip()):
+        names.add(prefix.groups())
+        start = 2
+    prepositions = ("for", "from", "on", "in", "of", "about")
+    for i, (prep, kind, ident) in enumerate(zip(tokens, tokens[1:], tokens[2:])):
+        if i < start or prep not in prepositions:
+            continue
+        start = i + 3
+        # Pointing to this record, its kind or a supplied field names no ID.
+        if kind in ("the", "this", "that") and ident in descriptions:
+            continue
+        if start < len(tokens) and tokens[start] in ("and", "or"):
+            return None
+        names.add((kind, ident))
+    # A trailing ID alone may identify just one header. If it has no
+    # match, do not silently use the only record that was supplied.
+    if len(tokens) >= start + 2 and tokens[-2] in prepositions:
+        candidates = [h for h in heads if h[2].casefold() == tokens[-1]]
+        if len(candidates) != 1:
+            return None
+        names.add((candidates[0][1].casefold(), tokens[-1]))
     pairs = set(zip(tokens, tokens[1:]))
+    pairs.update(names)
     matches = [i for i, head in enumerate(heads) if (head[1].casefold(), head[2].casefold()) in pairs]
     if len(heads) == 1 and not matches and not repeated(source):
-        # Accept a single record when no ID was requested. A named reference
-        # can have a word as its ID, or can refer to a different kind entirely.
         kind = heads[0][1].casefold()
-        named = any(prep in ("for", "from", "on", "in") and _concepts(noun) and _concepts(ident)
-                    for prep, noun, ident in zip(tokens, tokens[1:], tokens[2:]))
-        return None if named or any(k == kind for k, _ in pairs) else source
+        return None if names or any(k == kind for k, _ in pairs) else source
     if len(matches) != 1:
         return None
     index, = matches
     head = heads[index]
+    # An incidental pair like "crate name" cannot override a named record.
+    if names and names != {(head[1].casefold(), head[2].casefold())}:
+        return None
+    remaining = set(tokens[start:] if names else tokens)
     if any(other is not head and other[1].casefold() == head[1].casefold()
-           and other[2].casefold() in tokens for other in heads):
+           and other[2].casefold() in remaining for other in heads):
         return None
     # A differently named record is still a boundary. A reader may receive
     # the selected record, never the neighbouring job or its fields.

@@ -259,6 +259,8 @@ _OPTIONAL_EQUAL=re.compile(
     rf"|no {_SAME} (?:is |are )?required)\b")
 _OBSERVATION=re.compile(r"\b(?:whether|(?:report|note|check|identify|determine|see|record|describe|find out|even) if|"
                         r"(?:do(?:es)? not|don[’']t|doesn[’']t) require|without requiring|may be)\b")
+_QUESTION=re.compile(r"^\s*(?:are|is|was|were|did|does|do|has|have|had)\b(?!\s+(?:not|require)\b)")
+_OBLIGATION=re.compile(r"\b(?:must|shall|require[ds]?|only if|need to|have to)\b")
 _BOUNDS={"gt":(">", "above", "greater than", "more than", "exceed", "exceeds", "exceeding",
                "over", "top", "tops", "topping"),
          "gte":(">=", "≥", "at least", "no less than", "greater than or equal to"),
@@ -342,6 +344,13 @@ def _editorial(choice):
     return choice.get("kind")=="review" and _COPY.search(checks) and not _NOUN.search(checks)
 
 
+def _objective(*fields):
+    # Newlines separate requirements and labelled measurements. Folding them
+    # into spaces lets "report whether" consume the next mandatory check.
+    return "\n".join(key(line.lstrip(" \t•")) for field in fields
+                     for line in _ITEM.sub("",_presentation(field)).splitlines())
+
+
 def _matching_fixtures(choice,runs):
     """Bind every trial to the objective, independently of its score or outcome."""
     if choice.get("kind") not in ("research","review"):
@@ -353,7 +362,7 @@ def _matching_fixtures(choice,runs):
         return True
 
     def objective_text(fields):
-        text="\n".join(key(_presentation(s)) for s in fields)
+        text=_objective(*fields)
         return _measurement_terms(text) if choice.get("kind")=="research" else text
 
     def names(text):
@@ -439,9 +448,14 @@ def _local_research(terms):
 
 
 def _comparisons(terms):
-    # A question about agreement invites a documented negative. Remove only
-    # that question, keeping counts and independent affirmative requirements.
-    return " ".join(_OBSERVATION.split(clause,1)[0] for clause in _CLAUSE.split(_OPTIONAL_EQUAL.sub(" ",terms)))
+    # Treat a direct yes/no question like "report whether". Ignore only its
+    # comparison, keeping the run count and any separate requirements.
+    terms=re.sub(r"[—–•]","\n",terms)
+    parts=re.split(r"(\.(?!\d)|[!?;\n])",_OPTIONAL_EQUAL.sub(" ",terms))
+    for i in range(0,len(parts)-1,2):
+        if parts[i+1]=="?" and _QUESTION.match(parts[i]) and not _OBLIGATION.search(parts[i]):
+            parts[i]=" "
+    return " ".join(_OBSERVATION.split(clause,1)[0] for clause in _CLAUSE.split("".join(parts)))
 
 
 def _check_bounds(comparisons,mandatory,approved):
@@ -497,8 +511,7 @@ def _rule(choice,linked,approved=None,*,prior=False):
     elif "target" in choice or "comparator" in choice:
         raise TrialRuleError("Choose a numeric target before supplying a comparator.")
     research=choice.get("kind")=="research"
-    terms="\n".join(key(_presentation(s)) for s in (choice.get("brief",""),
-                       choice.get("verify",choice.get("criterion",""))))
+    terms=_objective(choice.get("brief",""),choice.get("verify",choice.get("criterion","")))
     if research:
         terms=_measurement_terms(terms)
     comparisons=_comparisons(terms)
@@ -506,16 +519,21 @@ def _rule(choice,linked,approved=None,*,prior=False):
     # such as "Verify replication" alone doesn't mandate a comparison.
     checks=comparisons
     if research and choice.get("title"):
-        title=_measurement_terms(key(_presentation(choice["title"])))
+        title=_measurement_terms(_objective(choice["title"]))
         checks=_comparisons(title)+"\n"+comparisons
-    mandatory={"miss_target" if action=="miss" else "meet_target" for action in _TARGET.findall(checks)}
+    # Fold wrapped phrases only after separating questions from requirements.
+    # Keep the per-line check too. A bare bound may start on its own line.
+    folded=key(checks)
+    mandatory={"miss_target" if action=="miss" else "meet_target" for action in _TARGET.findall(folded)}
     # Ignore only the disclaimed comparison. Counts, approved selections
     # and a positive requirement elsewhere in either field still apply.
-    if _EQUAL.search(_BOUND.sub(" ",checks)):
+    if _EQUAL.search(_BOUND.sub(" ",folded)):
         mandatory.add("equal_output")
     local_measurement=research and _local_research(terms)
     if local_measurement or linked or minimum or rule or (research and mandatory):
         _check_bounds(checks,mandatory,approved)
+        if "\n" in checks:
+            _check_bounds(folded,mandatory,approved)
     if local_measurement and not approved and _unclear(terms,comparisons,mandatory):
         raise TrialRuleError("Choose Compute evidence and the minimum distinct runs. "
                              "Select Observe results only if differing results are acceptable.")

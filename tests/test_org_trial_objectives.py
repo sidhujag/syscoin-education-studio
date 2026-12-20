@@ -70,6 +70,10 @@ class Objectives(TestCase):
             receipt=org_compute.evidence(db,1)
             task=dict(kind="research",brief=LOOKUP,verify=CRITERION,evidence_jobs=[1,3],**MEET)
             self.assertTrue(org_evidence.prepare(db,context,task))
+            labelled=LOOKUP+"\nMetric: lookup speedup\nUnit: "
+            self.assertTrue(org_evidence.prepare(db,context,dict(task,brief=labelled+"x")))
+            with self.assertRaises(store.Conflict):
+                org_evidence.prepare(db,context,dict(task,brief=labelled+"cases"))
             for field,expected,wrong in (("Code SHA-256",receipt["code_sha256"],"a"*64),
                                          ("Metric","lookup speedup","offline zkSYS RPC cases matched"),
                                          ("Unit","x","cases")):
@@ -148,6 +152,31 @@ class Objectives(TestCase):
             context=self.lab.runs(db)
             job=self.lab.trial_task(db,context,[1,3],**task)
             self.assertEqual(self.lab.fixture.review(db,self.f.finish(db,job,"no")),"met")
+
+    def test_yes_no_questions_do_not_erase_separate_requirements(self):
+        brief="Use two distinct executions."
+        for question in ("Are both outputs above 0.5?", "Did both outputs exceed 0.5?", "• Are both above 0.5?",
+                         "Did the results match and exceed 0.5?", "Were both scores at least 0.5?"):
+            with self.subTest(question=question):
+                self.assertEqual(org_research._requirement("Verify",brief,question+" Accept either answer.",
+                    trials.OBSERVE),trials.OBSERVE)
+                for rule in (BOUND+" "+question,question+" "+BOUND,question+" Outputs must match."):
+                    with self.assertRaises(org_evidence.TrialRuleError):
+                        org_research._requirement("Verify",brief,rule,trials.OBSERVE)
+        for requirement in ("Both outputs must be above 0.5?", "Is it acceptable only if above 0.5?",
+                            "Outputs must\nmatch.","Both outputs must be greater\nthan 0.5.",
+                            "Each output must be above\n0.5.","Report whether both match — both must exceed 0.5.",
+                            "Are both outputs positive and must both exceed 0.5?"):
+            with self.assertRaises(org_evidence.TrialRuleError):
+                org_research._requirement("Verify",brief,requirement,trials.OBSERVE)
+
+    def test_an_observation_cannot_hide_the_next_requirement(self):
+        for first in ("Report whether both outputs match","Do both results match?"):
+            for sep in ("\n","\r\n","\u2028","; "):
+                for bullet in ("- ","• ",""):
+                    criterion=bullet+first+sep+bullet+BOUND
+                    with self.subTest(criterion=criterion),self.assertRaises(org_evidence.TrialRuleError):
+                        org_research._requirement("Measure",REPEAT,criterion,trials.EQUAL)
 
     def test_same_clause_limits_are_independent_and_reporting_is_optional(self):
         for criterion in ("Results must agree and exceed 0.5.","Matching outputs. Minimum value: 0.5.",

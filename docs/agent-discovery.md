@@ -35,6 +35,8 @@ With `tool="auto"`, put the requested field in the objective and the record in `
 
 The worker checks the method name and declared purpose for the requested output, using Studio's language concepts and a few common abbreviations. For a personal text extractor, it can also recognize the label next to the output across its tested examples. A match in the record alone cannot qualify a method. Format hints can distinguish methods that support the same request. An equally relevant personal copy takes priority. The structured chooser uses the same output checks for field requests. Example bodies stay local and discovery adds no model calls or tool executions.
 
+On a record such as `region[East] billing_region[West]`, “Read the region” and “Read the billing region” ask for different fields. A personal extractor learned from examples might search for the first literal `region[`. If the billing field comes first, discovery can detect that the match falls inside a longer key and withhold even a named extractor. Teach the method with examples that include a consistent separator before the key, then check it on both field orders.
+
 This is a limited language match. For an unfamiliar synonym, a negative instruction or a remaining tie, the ordinary worker can return `help` before spending a call. Review the method and use `a.replan(goal, tool="Exact name")`, or start a fresh goal with labelled examples. For a shared method the reader can match its public description and contract. Discovery omits the contributor's examples and the reviewer's test cases.
 
 ## Ask only approved contacts

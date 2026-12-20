@@ -162,17 +162,44 @@ def _concepts(text):
     return {_ALIASES.get(t, t) for t in client_terms._terms(text) if t not in _FILLER}
 
 
-def _label(db, card):
-    """A local example can establish which of several fields this parser actually extracts."""
+def _label(db, card, records):
+    """Return a demonstrated key, an empty string for unknown, or None for a known collision."""
     if (db is None or "operation" in card
             or card["contract"] != dict(input="string", output="string")):
-        return set()
-    _, manifest = agent_tools._version(db, card["id"], card["version"])
+        return ""
+    version, manifest = agent_tools._version(db, card["id"], card["version"])
     cases = manifest["tests"]
     bounds = agent_synthesis._slice([case["input"] for case in cases], [case["output"] for case in cases])
     if bounds and (match := re.search(_LABEL + "$", bounds[0])):
-        return _concepts(match[1])
-    return set()
+        # A synthesized slice takes the first literal match. Even a named
+        # parser cannot safely read "id[" if it lands inside "order_id[".
+        if version["origin"] == "examples-v1" and match.start(1) == 0:
+            for record in records:
+                start = record.find(bounds[0])
+                if start > 0 and re.match(r"[\w.-]", record[start - 1]):
+                    return None
+        return match[1]
+    return ""
+
+
+def _named_keys(text, keys):
+    """Prefer a qualified key at this position. A separate mention still counts."""
+    if not keys:
+        return set()
+    words = client_terms._words(text)
+    sizes = sorted({len(key) for key in keys}, reverse=True)
+    found = set()
+    i = 0
+    while i < len(words):
+        for size in sizes:
+            key = tuple(words[i:i + size])
+            if key in keys:
+                found.add(key)
+                i += size
+                break
+        else:
+            i += 1
+    return found
 
 
 def _field_score(card, goal, wanted, label, explicit, evidence):
@@ -247,18 +274,34 @@ def rank(cards, row, value=None, *, db=None):
     if automatic:
         if requested and re.search(r"\b(?:not|never|except|instead|without)\b|n['’]t\b", goal):
             return []
-        wanted = _concepts(_subject(_OUTPUT_TYPE.sub("", goal)))
+        subject = _subject(_OUTPUT_TYPE.sub("", goal))
+        wanted = _concepts(subject)
         explicit = set()
+        keys = set()
         if wanted and isinstance(source, str):
             for key in set(re.findall(_LABEL, source)):
-                explicit.update(_concepts(key) & wanted)
+                if overlap := _concepts(key) & wanted:
+                    explicit.update(overlap)
+                    keys.add(tuple(client_terms._words(key)))
+        named = _named_keys(subject, keys)
         # A literal title is also a catalogue search. Preserve other related
         # suggestions in the structured menu, after the exact title.
         catalogue = not requested and any(c["name"].strip().casefold() == goal for c in cards)
+    records = source.splitlines() if value is None else (value,)
     matches = []
     for card in cards:
         name = card["name"].strip().casefold()
+        label = _label(db, card, records) if not learning else ""
+        if label is None:
+            continue
         if automatic:
+            # A word shared by two distinct record keys cannot substitute
+            # for the requested field, even if its parser has been retired.
+            if named:
+                supplied = ({tuple(client_terms._words(label))} if label else
+                            _named_keys(_subject(card["purpose"]), keys) or _named_keys(name, keys))
+                if supplied and not named <= supplied:
+                    continue
             title = not requested and not _COMPOUND.search(goal) and re.search(
                 r"(?<!\w)" + re.escape(name) + r"(?!\w)", goal)
             if catalogue or title:
@@ -267,7 +310,7 @@ def rank(cards, row, value=None, *, db=None):
                     continue
                 score = (name == goal, overlap, 0, 0)
             else:
-                field = _field_score(card, goal, wanted, _label(db, card), explicit, evidence)
+                field = _field_score(card, goal, wanted, _concepts(label), explicit, evidence)
                 if field is None and name != goal:
                     continue
                 score = (name == goal, *(field or (0, 0, 0)))

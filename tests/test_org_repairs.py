@@ -5,7 +5,7 @@ from unittest import TestCase
 from unittest.mock import patch
 
 from studio import org_brain, org_capacity, org_coding, org_growth, org_knowledge, org_lab, org_lineage
-from studio import organization, org_repairs, org_review_links, org_reviews, org_store as store, org_work
+from studio import organization, org_projects, org_repairs, org_review_links, org_reviews, org_store as store, org_work
 from tests import test_org_quality as quality, test_org_reviews as reviews
 
 
@@ -74,6 +74,26 @@ class Repairs(TestCase):
             self.assertTrue(org_knowledge.withdraw(db,source,now=NOW+5))
             reviews.submit(db,MANAGER,NOW+6,packet,[reviews.assess(offered,"advance")])
             self.assertFalse(db.execute("SELECT 1 FROM org_assessments WHERE actor=?",(ACTOR,)).fetchone())
+            self.assertEqual(standing(db),("engineering-tools",1,0))
+
+    def test_reviewed_repair_with_project_pin_survives_nested_staffing_query(self):
+        # Exercise the complete query, including lazily installed source and
+        # project receipts. Each predicate worked separately on SQLite 3.40.
+        with store.database(self.path,write=True) as db:
+            failed=save(db,ok=False)
+            source,context=self.reviewed_handoff(db)
+            fixed=save(db,failed,FIXED,ONE,context=context,title=FACT)
+            person=store.member(db,ACTOR)
+            project=org_projects.apply(db,store.member(db,MANAGER),NOW,dict(
+                action="create",id=0,title="Latency",body="Verify latency.",status="active",lead_id=ACTOR))
+            org_projects.apply(db,person,NOW,dict(
+                action="update",id=project,title="",body="Review this calculation.",lead_id="",status=""),fixed)
+            # The engineer who produced the reviewed source has one award too.
+            self.assertEqual(standing(db),("engineering-tools",2,0))
+            self.assertTrue(org_reviews._advance(db,person,MANAGER,NOW,org_reviews._proof(db,ACTOR),"Checked"))
+        with store.database(self.path,write=True) as db:
+            self.assertEqual(standing(db),(ACTOR,3,3))
+            self.assertTrue(org_knowledge.withdraw(db,source,now=NOW+5))
             self.assertEqual(standing(db),("engineering-tools",1,0))
 
     def test_withdrawn_repair_loses_standing_but_preserves_the_original_audit(self):

@@ -3,7 +3,7 @@ import json
 from unittest import TestCase
 from unittest.mock import patch
 
-from studio import agent_decisions, agent_discovery, agent_models, agent_wasm
+from studio import agent_decisions, agent_discovery, agent_local, agent_models, agent_tools, agent_wasm
 from studio.agent import Agent
 from tests import test_agent_decisions as fixture
 
@@ -134,6 +134,47 @@ class RequestedField(TestCase):
         self.parser("New reader", "destination", "Extract the destination")
         self.assertEqual(self.run_goal("Which destination?", packet)["text"], "Porto")
 
+    def test_qualified_field_is_not_a_replacement_for_a_missing_or_retired_reader(self):
+        self.parser("Billing region", "billing_region", "Read the billing region")
+        packet = "region[East] billing_region[West]"
+        request = "Return the region from the shipment"
+        self.assertEqual(self.run_goal(request, packet)["state"], "help")
+        self.assertEqual(self.run_goal("Read the billing region", packet)["text"], "West")
+        reader = self.parser("Region", "region", "Read the region")
+        self.assertEqual(self.run_goal(request, packet)["text"], "East")
+        self.assertEqual(self.run_goal("Read a region", "a[1] " + packet)["text"], "East")
+        for both in ("region and billing region", "billing region and region"):
+            self.assertEqual(self.run_goal("Read the " + both, packet)["state"], "help")
+        with self.agent.store(write=True) as db:
+            agent_tools.withdraw(db, self.agent.actor, reader["id"], reader["version"],
+                                 now=agent_local.now(), reason="Retire the general reader")
+        self.assertEqual(self.run_goal(request, packet, exact=False)["state"], "help")
+        goal = self.agent.goal(request, tool="auto", args=packet, exact=True)
+        self.h.reply("clarify", "Which field should I read?")
+        result = self.agent.run(goal=goal, route=fixture.LLAMA, decide=True)
+        self.assertEqual((result["state"], result["action"]), ("help", "clarify"))
+        self.assertNotIn("use:1", str(self.h.llama.request.call_args))
+        self.assertEqual(self.run_goal("Read the billing_region", packet)["text"], "West")
+
+    def test_literal_suffix_collision_is_held_even_for_an_explicit_tool(self):
+        reader = self.parser("Port", "port", "Read the port")
+        for key in ("home_port", "home.port", "home-port"):
+            packet = f"{key}[Berlin] port[Oslo]"
+            with self.subTest(key=key), patch.object(agent_wasm, "run", side_effect=AssertionError):
+                for tool in ("auto", "Port", reader["id"]):
+                    self.assertEqual(self.run_goal("Read the port", packet, tool=tool)["state"], "help")
+        for tool in ("auto", "Port"):
+            packet = "port[Oslo] home_port[Berlin]"
+            self.assertEqual(self.run_goal("Read the port", packet, tool=tool)["text"], "Oslo")
+
+    def test_learned_separator_protects_a_real_match_after_a_longer_key(self):
+        examples = [dict(input="a port[Tokyo]!", output="Tokyo"), dict(input="b port[Lima]?", output="Lima")]
+        reader = self.agent.synthesize("Port", examples, purpose="Read the port", objective="Port")
+        self.assertTrue(reader["ok"], reader)
+        for tool in ("auto", "Port"):
+            packet = "home_port[Berlin] port[Oslo]"
+            self.assertEqual(self.run_goal("Read the port", packet, tool=tool)["text"], "Oslo")
+
     def test_a_target_alone_is_not_a_machine_architecture(self):
         self.parser("Target", "target", "Read the shipping target")
         packet = "target[Malta] code[30]"
@@ -157,6 +198,15 @@ class RequestedField(TestCase):
 
 
 class Descriptions(TestCase):
+    def test_public_descriptions_respect_whole_field_names_without_private_examples(self):
+        cards = [dict(id="C", name="Reader", purpose="Read the origin address",
+                      contract=dict(input="string", output="string"), operation="approved-C")]
+        request = dict(phase="plan", tool="auto", objective="Which address?",
+                       brief="address[Milan] origin_address[Rome]")
+        self.assertEqual(agent_discovery.rank(cards, request), [])
+        request["objective"] = "Which origin address?"
+        self.assertEqual([c["id"] for _, c in agent_discovery.rank(cards, request)], ["C"])
+
     def test_contributor_descriptions_stay_usable_without_private_examples(self):
         cards = [dict(id=name, name=name, purpose=purpose, contract=dict(input="string", output="string"),
                       operation="approved-" + name) for name, purpose in (

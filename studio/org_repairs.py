@@ -39,8 +39,12 @@ def _visible(db, work_ids, *, check_briefs=True):
     """Use the creation events of the exact revisions, never a nearby task."""
     clauses = []
     if org_review_links.installed(db):
-        clauses.append(f"""NOT EXISTS(SELECT 1 FROM org_events e WHERE e.kind='work'
-            AND e.work_id IN ({work_ids}) AND {org_review_links.unavailable(db,installed_here=True)})""")
+        # Staffing and review already nest this predicate inside several
+        # queries. Join the receipts so SQLite 3.40 can parse the full query.
+        clauses.append(f"""NOT EXISTS(SELECT 1 FROM org_events e
+            JOIN org_review_events l ON l.event=e.id
+            LEFT JOIN org_sessions ON {org_review_links.current_source(db)}
+            WHERE e.kind='work' AND e.work_id IN ({work_ids}) AND org_sessions.id IS NULL)""")
     if check_briefs and db.execute("SELECT 1 FROM sqlite_master WHERE name='org_brief_links'").fetchone():
         clauses.append(f"""NOT EXISTS(SELECT 1 FROM org_brief_links l
             JOIN org_briefs_workflow b ON b.project_id=l.project_id
@@ -90,18 +94,20 @@ def _verified(db):
                             OR json_type(j.value,'$.expected') IS NULL))"""
 
 
-def supported_work(db):
+def supported_work(db, *, handoff=False):
     """Other awards on w must not turn the same unchecked repair into credit."""
-    return f"""(w.kind NOT IN ('program','chart') OR NOT EXISTS(
-        SELECT 1 FROM org_work f WHERE f.id=({_FIRST}) AND NOT ({_verified(db)})))"""
+    # Signoff already has w in scope, handoff starts at the milestone.
+    source = (f"org_work w JOIN org_work f ON f.id=({_FIRST}) WHERE w.id=org_milestones.work_id"
+              if handoff else f"org_work f WHERE f.id=({_FIRST})")
+    return f"""NOT EXISTS(SELECT 1 FROM {source}
+        AND w.kind IN ('program','chart') AND NOT {_verified(db)})"""
 
 
 def current(db):
     """A label or manager vote alone never establishes a repair."""
     # Other practice entries copy the title of the work they cite too.
     return f"""(CASE WHEN org_milestones.kind='handoff' THEN
-        {_visible(db,'org_milestones.work_id')} AND NOT EXISTS(
-            SELECT 1 FROM org_work w WHERE w.id=org_milestones.work_id AND NOT {supported_work(db)})
+        {_visible(db,'org_milestones.work_id')} AND {supported_work(db,handoff=True)}
         WHEN org_milestones.kind IN ('experiment','input_correction','unconfirmed')
         THEN {_visible(db,'org_milestones.work_id',check_briefs=False)}
         WHEN org_milestones.kind='repair' THEN EXISTS(

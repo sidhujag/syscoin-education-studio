@@ -296,11 +296,15 @@ def responses(db,context,report,group):
         bind(db,key,dependencies(db,context,dict(title="" if key==group else title,body=body,answering=parents)))
 
 
-def source_missing(db):
+def current_source(db):
     """For an individual reviewed source l, without replaying a trial."""
     from . import org_sessions
-    return f"""NOT EXISTS(SELECT 1 FROM org_sessions WHERE id=l.job AND note=l.source
-        AND state='completed' AND cancel=0 AND {org_sessions.visible_sql(db)})"""
+    return f"""org_sessions.id=l.job AND org_sessions.note=l.source
+        AND org_sessions.state='completed' AND org_sessions.cancel=0 AND {org_sessions.visible_sql(db)}"""
+
+
+def source_missing(db):
+    return f"NOT EXISTS(SELECT 1 FROM org_sessions WHERE {current_source(db)})"
 
 
 def unavailable(db,*,installed_here=False):

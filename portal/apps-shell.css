@@ -11,6 +11,8 @@
 #nav:has(.apps-nav) button{flex:none;white-space:nowrap}
 #nav .apps-nav{display:contents}
 #nav .apps-pin{max-width:156px}
+#nav .apps-namesake{max-width:min(78vw,284px)}
+.apps-namesake span{white-space:normal;overflow-wrap:anywhere}
 #rail-scroll .apps-nav,#participant-home .apps-nav{border-bottom:1px solid #293632;padding-block:4px 7px}
 #rail-scroll .apps-nav button,#participant-home .apps-nav button{width:100%}
 #participant-home .apps-nav{flex:none;max-height:28%;overflow:auto;margin:0 13px;scrollbar-width:thin}
@@ -36,9 +38,9 @@
  background:#224b3b;color:#92eac0;border-radius:10px;font-size:16px;font-weight:650}
 .apps-chooser .apps-result>*{display:block;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
 .apps-chooser .apps-result strong{font-weight:580}
-.apps-chooser .apps-result small{font-size:12px;font-weight:400}
+.apps-chooser .apps-result small{font-size:12px;font-weight:400;white-space:normal;overflow-wrap:anywhere}
 .apps-chooser .apps-browse{border-top:1px solid #345044;border-radius:0;color:#92eac0;margin-top:3px}
-.apps-chooser .apps-shared{color:#92eac0}
+.apps-chooser .apps-shared,.apps-chooser .apps-retry{color:#92eac0}
 @media(max-height:380px){
  .apps-chooser{padding-block:4px}
  .apps-chooser .apps-result{padding-block:4px}

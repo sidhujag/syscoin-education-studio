@@ -175,6 +175,51 @@ test("A first saved preference in a different session refreshes the open app onc
   assert.ok(requests.slice(before).every(d=>d.action==="catalog"));
 });
 
+test("Same-name pins and long installation names are legible before opening a provider",async t=>{
+  const {p,dm,state,app,requests}=await mount(t,{width:320,height:640});
+  const same=id=>({...app,id,name:"Release calendar",provider:"Dev Forge",pinned:true});
+  let items=["qa","prod"].map(same);
+  state.hook=d=>d.action==="catalog"?{items,pins:items,next:null}:null;
+  await button(p,"Apps").click();await p.locator(".ap-row").first().waitFor();
+  await button(p,"Close Apps").click();
+  const pins=p.locator("#nav .apps-pin span");
+  await pins.nth(1).waitFor();
+  assert.deepEqual(await pins.allInnerTexts(),["Release calendar · qa","Release calendar · prod"]);
+  const fitsText=el=>el.scrollWidth<=el.clientWidth+1&&el.scrollHeight<=el.clientHeight+1;
+  for(const pin of await pins.all())assert.ok(await pin.evaluate(fitsText));
+  items=["east-sandbox","east-production"].map(s=>same("release-tracker-north-america-"+s));
+  await dm();await p.locator("#send .apps-add").click();
+  const picker=p.locator(".apps-chooser .apps-result small");
+  await picker.nth(1).waitFor();
+  for(const label of await picker.all())assert.ok(await label.evaluate(fitsText));
+  assert.deepEqual(await picker.allTextContents(),items.map(a=>a.provider+" · "+a.id));
+  assert.ok(await fits(p));
+  assert.ok(requests.every(d=>d.action==="catalog"));
+});
+
+test("A cold picker keeps the query for a deliberate second search",async t=>{
+  const {p,dm,state,requests}=await mount(t,{width:320,height:568});
+  let cold=true;
+  state.hook=d=>{
+    if(d.action==="catalog"&&d.query&&cold){
+      cold=false;
+      return {items:[],pins:[],next:null,warming:true};
+    }
+  };
+  await dm();await p.locator("#send .apps-add").click();
+  const input=p.getByLabel("Find an app");
+  await input.fill("unusual description");
+  await button(p,"Search again").waitFor();
+  assert.equal(await p.getByText("No matching apps.").count(),0);
+  await input.press("ArrowDown");await p.keyboard.press("Enter");
+  await p.locator(".apps-result").waitFor();
+  assert.ok(await input.evaluate(el=>el===document.activeElement));
+  assert.equal(await input.inputValue(),"unusual description");
+  assert.ok(requests.every(d=>d.action==="catalog"));
+  assert.deepEqual(requests.filter(d=>d.query).map(d=>d.query),["unusual description","unusual description"]);
+  assert.ok(await fits(p));
+});
+
 for(const width of [320,390,880,1320]){
   test("Composer, quote, attachment and reading position survive private work at "+width,async t=>{
     const {p,dm,run,writes,requests}=await mount(t,{width});await dm();

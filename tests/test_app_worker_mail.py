@@ -150,6 +150,22 @@ class WorkerMail(TestCase):
         self.assertEqual(len(set(stamps)), 3)
         self.assertFalse(self.requests or self.posts or self.key.called)
 
+    def test_inbox_result_carries_the_preference_stamp_from_its_own_read(self):
+        from studio import cloud_view
+        def revision():
+            return cloud_view.snapshot(self.s.swarm, now=self.f.now, owner=True).get("app_revision")
+
+        fields = self.owner_fields("inboxes")
+        self.assertNotIn("app_revision", self.owner(**fields))
+        app = dict(app=fields["app"], revision=fields["revision"])
+        self.owner(action="preferences", **app, pinned=True)
+        result = self.owner(**self.owner_fields("inboxes"))
+        self.assertTrue(result["app_revision"])
+        self.assertEqual(result["app_revision"], revision())
+        self.owner(action="preferences", **app, enabled=False)
+        self.assertNotEqual(result["app_revision"], revision())
+        self.assertFalse(self.requests or self.posts or self.key.called)
+
     def test_end_to_end(self):
         cloud_mail.tick(self.s,clock=self.clock)
         self.assertFalse(self.requests or self.key.called)

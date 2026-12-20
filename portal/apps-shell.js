@@ -50,7 +50,7 @@ export function appShell({owner,allowed,api,target,changed,knowledge,openReferen
     return !!now&&now.destination?.thread===o.destination?.thread&&now.destination?.root===o.destination?.root&&
       now.revision===o.revision&&now.readOnly===o.readOnly;
   }
-  const panel=createApps({root,origin,current,show,hide,pins,changed,
+  const panel=createApps({root,origin,current,show,hide,pins,changed,revision:()=>revision,
     owner,knowledge,openReference,openPerson,rememberApp,
     api:data=>alive()?api(data):Promise.reject(Error("Session ended."))});
 
@@ -77,7 +77,9 @@ export function appShell({owner,allowed,api,target,changed,knowledge,openReferen
       if(seen.has(app.id))continue;
       seen.add(app.id);
       const b=button("",()=>launch(app,b),"apps-pin");
-      const title=items.some(a=>a.id!==app.id&&a.name===app.name)?app.name+" · "+app.id:app.name;
+      const duplicate=items.some(a=>a.id!==app.id&&a.name===app.name);
+      const title=duplicate?app.name+" · "+app.id:app.name;
+      if(duplicate)b.classList.add("apps-namesake");
       b.append(glyph("pin"),node("span","",title));b.title=app.name+" · "+appSource(app);
       shortcuts.push(b);
     }
@@ -155,7 +157,12 @@ export function appShell({owner,allowed,api,target,changed,knowledge,openReferen
           row.title=app.name+" · "+appSource(app);
           list.append(row);
         }
-        if(!seen.size)list.append(node("small","",query?"No matching apps.":"No apps available."));
+        if(page.warming||page.partial){
+          const again=button("Search again",()=>{
+            if(valid()){search.focus();find();}
+          },"apps-retry");
+          list.append(node("small","",page.warming?"More matches may appear shortly.":"Showing text matches only."),again);
+        }else if(!seen.size)list.append(node("small","",query?"No matching apps.":"No apps available."));
       }catch{
         if(valid())list.replaceChildren(action("Couldn’t load apps. Try again",()=>choose(plus,attach)));
       }
@@ -163,7 +170,7 @@ export function appShell({owner,allowed,api,target,changed,knowledge,openReferen
     let serial=0;
     search.oninput=()=>{++serial;clearTimeout(view.timer);list.replaceChildren();view.timer=setTimeout(find,120);};
     search.onkeydown=e=>{
-      if(e.key==="ArrowDown"&&list.firstElementChild?.matches("button"))list.firstChild.focus();
+      if(e.key==="ArrowDown")list.querySelector("button")?.focus();
     };
     view.refresh=()=>{clearTimeout(view.timer);find();};
     find();
@@ -332,7 +339,7 @@ export function appShell({owner,allowed,api,target,changed,knowledge,openReferen
       revision=value;
       check();
       if(stale){
-        panel.refresh();
+        panel.refresh(value);
         if(picker)picker.refresh();else panel.catalog().catch(()=>{});
       }
       return stale;

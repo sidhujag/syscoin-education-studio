@@ -24,6 +24,8 @@ Choose the exact installation after checking the provider. A tool name can occur
 
 Pass a page’s `next` value unchanged as `cursor` with the same query and filters. Stop at `None`. If semantic ranking becomes unavailable, the signed reply has a `restart` message and the SDK raises `agent_apps.RestartSearch`. Retry that page when the service recovers or discard the old pages and start again. Access is checked on every page.
 
+A first page of `discover`, `catalog` or an external app’s `tools` can include `warming` or `partial`. The text matches are usable now. With `warming`, Studio is preparing more descriptions locally. With `partial`, some matches by meaning are unavailable. If you need them, start a fresh search later. Each `tools` lookup asks that provider for its current list. Preparing descriptions makes no additional provider requests and never invokes a tool.
+
 ```python
 app = next(a for a in page["items"] if a["id"] == "forge")
 app = apps.preferences(app, enabled=True)

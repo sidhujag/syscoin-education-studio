@@ -69,7 +69,8 @@ async function mount(t,width=390,height=844,guest=false){
       }
       throw Error("Unexpected "+action);
     };
-    fx.panel=createApps({root,origin:()=>structuredClone(ctx),current:o=>o.epoch===ctx.epoch,
+    fx.panel=createApps({root,owner:!!document.getElementById("detail"),
+      origin:()=>structuredClone(ctx),current:o=>o.epoch===ctx.epoch,
       show:()=>{root.hidden=false;},hide:()=>{root.hidden=true;},
       api:async d=>{
         fx.calls.push(structuredClone(d));
@@ -806,4 +807,83 @@ test("A committed preference with a lost response recovers by reading once, with
   assert.equal((await calls(p,"catalog")).length,1);
   assert.deepEqual((await calls(p,"preferences")).map(d=>d.enabled),[false]);
   assert.deepEqual(await calls(p,"call"),[]);
+});
+
+test("A delayed settings poll keeps only a private view from that same revision",async t=>{
+  const p=await mount(t);
+  await p.evaluate(()=>{
+    fx.tools=[fx.read];
+    fx.hook=d=>{
+      if(d.action!=="call")return;
+      const receipt={app:d.app,revision:d.revision,request_id:d.request_id,native:true,present:false,
+        tool:d.tool,version:d.version,state:"succeeded",effect:"read",summary:"Found"};
+      fx.receipts.set(d.request_id,receipt);
+      return {item:{...receipt,data:{item:"Current inventory"}},app_revision:"fresh"};
+    };
+    fx.open();
+  });
+  await click(p,"View privately");await text(p,"Current inventory").waitFor();
+  await p.evaluate(()=>fx.panel.refresh("fresh"));
+  assert.ok(await text(p,"Current inventory").isVisible());
+  assert.equal((await calls(p,"receipt")).length,0);
+  await p.evaluate(()=>fx.panel.refresh("disabled"));
+  await text(p,"Private receipt").waitFor();
+  assert.equal(await text(p,"Current inventory").count(),0);
+  assert.equal((await calls(p,"call")).length,1);
+});
+
+test("A late pin response cannot leave an inbox enabled after a lost disable response",async t=>{
+  const p=await mount(t,390,690);
+  await p.evaluate(()=>{
+    Object.assign(fx.app,{off_label:"Turn off all accounts",off_notice:"Every account needs new approval."});
+    fx.hook=d=>{
+      if(d.action==="preferences"&&d.pinned){
+        const item={...fx.app,pinned:true};
+        return new Promise(r=>fx.pin=()=>r({item}));
+      }
+      if(d.action==="preferences"&&d.enabled===false){
+        fx.app.enabled=false;
+        throw Error("Connection lost");
+      }
+      if(d.action==="catalog"&&d.query&&!fx.check)
+        return new Promise(r=>fx.check=()=>r({items:[fx.app],pins:[]}));
+    };
+    fx.open();
+  });
+  await text(p,"Access & updates").click();await click(p,"Pin app");
+  await click(p,"Turn off all accounts");await click(p,"Confirm turn off");
+  const status=text(p,"Checking the current setting…");
+  await status.waitFor();
+  assert.ok(await status.evaluate(el=>el.getBoundingClientRect().bottom<=innerHeight));
+  await p.evaluate(()=>fx.pin());await button(p,"Unpin app").waitFor();
+  await p.evaluate(()=>fx.check());await button(p,"Enable app").waitFor();
+  assert.match(await p.innerText(".ap-identity"),/Off for you/);
+  assert.equal(await button(p,"Keep on").count(),0);
+  assert.equal((await calls(p,"preferences")).length,2);
+});
+
+test("The updates filter applies to each refreshed page before a retry",async t=>{
+  const p=await mount(t,320,568);
+  await p.evaluate(()=>{
+    const card=(event,summary)=>({event,summary,name:"Doors",mode:"snapshot",author:"Sam",audience:"Studio"});
+    fx.hook=d=>{
+      if(d.action!=="updates")return;
+      if(!d.after)return {items:[card(1,"East entrance")],more:true,after:1};
+      if(fx.delay)return new Promise((_,reject)=>fx.fail=()=>reject(Error("Offline")));
+      return {items:[card(2,"West entrance")],more:false};
+    };
+    fx.panel.open();
+  });
+  await click(p,"Updates");await click(p,"Show more");await text(p,"West entrance").waitFor();
+  const input=p.getByLabel("Filter shared updates");
+  await input.fill("west");
+  await p.evaluate(()=>{fx.delay=true;fx.panel.refresh();});
+  await p.waitForFunction(()=>fx.fail!==undefined);
+  assert.equal(await text(p,"East entrance").isVisible(),false);
+  await p.evaluate(()=>{fx.delay=false;fx.fail();});
+  await button(p,"Try again").waitFor();
+  assert.equal(await text(p,"East entrance").isVisible(),false);
+  await click(p,"Try again");await text(p,"West entrance").waitFor();
+  assert.equal(await input.inputValue(),"west");
+  assert.equal(await text(p,"East entrance").isVisible(),false);
 });

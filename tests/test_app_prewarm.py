@@ -163,3 +163,12 @@ class Prewarm(TestCase):
         self.assertEqual(self.prepare(rows), (False, {"warming": True}))
         self.drain()
         self.assertEqual(self.prepare(rows), (True, {}))
+
+    def test_unavailable_thread_constructor_does_not_leave_a_job_pending(self):
+        rows = profiles(34)
+        with patch.object(sem, "Thread", side_effect=RuntimeError()):
+            self.assertEqual(self.prepare(rows), (False, {"partial": True}))
+        self.assertFalse(sem._PENDING)
+        self.assertEqual(self.prepare(rows), (False, {"warming": True}))
+        self.drain()
+        self.assertEqual(self.prepare(rows), (True, {}))

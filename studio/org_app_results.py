@@ -203,12 +203,16 @@ class Remote:
                      inputSchema=item["inputSchema"])
                 for item in allowed]
         query = self.data.get("query", "")
-        scores = session.scores(rows, query)
+        cursor = self.data.get("cursor", 0)
+        progress = {} if not cursor and not self.access.native else None
+        scores = session.scores(rows, query, progress=progress)
         if query.strip() and rows:
             with session.transaction() as (db, now, hub):
                 require(self._current(hub, db, now, original=allowed))
-        return app_discovery.search(rows, query, self.data.get("cursor", 0),
-                                    semantic=scores, inputs=self.data.get("inputs"))
+        page = app_discovery.search(rows, query, cursor, semantic=scores, inputs=self.data.get("inputs"))
+        if progress:
+            page.update(progress)
+        return page
 
     def _invoke(self, session):
         data, access = self.data, self.access

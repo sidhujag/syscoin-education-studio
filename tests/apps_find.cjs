@@ -350,6 +350,7 @@ test("Same provider and operation keep the installation visible before and after
   const status=panel.getByText("Still opening. No operation has run.");
   await status.waitFor({timeout:4500});
   assert.ok(await status.evaluate(el=>document.activeElement.contains(el)&&document.activeElement!==document.body));
+  assert.equal(await panel.locator('[role="status"] [role="status"]').count(),0);
   finish();
   await panel.getByLabel("Project").waitFor();
   assert.match(await panel.innerText(),/Harbor · south/);

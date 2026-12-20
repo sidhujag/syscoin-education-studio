@@ -2,9 +2,9 @@ export const $ = id => document.getElementById(id);
 export const text = (id,value) => { $(id).textContent=value; };
 // Tie feedback to this particular placeholder. A newer read, a view switch
 // or an error can replace it without an old timer changing the new status.
-export function showProgress(target,initial,slow){
+export function showProgress(target,initial,slow,{announce=true}={}){
   const status=node("span","",initial);
-  if(target.getAttribute("role")!=="status")status.setAttribute("role","status");
+  if(announce)status.setAttribute("role","status");
   target.replaceChildren(status);
   setTimeout(()=>{
     if(!status.isConnected||target.firstChild!==status)return;

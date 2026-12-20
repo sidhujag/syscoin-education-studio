@@ -110,11 +110,12 @@ def _fill(index, public):
 
 
 def _profile(row):
-    return bool(row.get("app") and row.get("revision") and row.get("description"))
+    return bool(row.get("_public_listing") or
+                row.get("app") and row.get("revision") and row.get("description"))
 
 
 def _preload(index, documents):
-    """Called under _LOCK. Only Find's authorized directory rows carry an app ID."""
+    """Called under _LOCK. Only permitted app and tool descriptions go to the worker."""
     global _WORKER
     if _STOP.is_set():
         return False
@@ -128,9 +129,9 @@ def _preload(index, documents):
                 break
     if public:
         # No user, request, query, schema or database handle goes to the worker.
-        worker = Thread(target=_fill, args=(index, public), name="studio-app-warm", daemon=True)
-        _PENDING.update(public)
         try:
+            worker = Thread(target=_fill, args=(index, public), name="studio-app-warm", daemon=True)
+            _PENDING.update(public)
             Context().run(worker.start)
             _WORKER = worker
             return True
@@ -157,7 +158,7 @@ def warm(items, index):
 
 
 def prepare(items, query, index, *, vector=None, preload=False, progress=None):
-    """Rank current rows. Find can request one app preload and supply a fresh progress dict."""
+    """Rank current rows. A first page can request a bounded preload of public listings."""
     try:
         if not isinstance(query, str) or len(query) > 160 or not query.strip() or not _local(index):
             return {}

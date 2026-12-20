@@ -55,6 +55,9 @@ function sourceLabel(item){
 function status(text=""){
   const el=hint(text);el.setAttribute("role","status");return el;
 }
+// These persistent regions also announce subsequent errors or confirmations.
+// The temporary spinner should not create a second announcement inside them.
+const progressInStatus=(el,text,slow)=>showProgress(el,text,slow,{announce:false});
 function row(title,subtitle,run,name){
   const b=button("",run,"ap-row");
   if(name)b.append(logo(name));
@@ -312,7 +315,7 @@ export function createApps(host){
   const stack=[],drafts=new Map(),calls=new Map(),sends=new Map(),votes=new Map();
   const cards=new Map();
   let session=0,serial=0,pinRead=0,accessRead=0,origin,expanded=false,timer,pruning=false;
-  let discovery=false,reloadSearch;
+  let discovery=false,reloadSearch,settingsChange=0;
   const installs=new Map();
   const current=()=>stack.at(-1);
   const valid=o=>!document.hidden&&(!host.current||host.current(o));
@@ -384,16 +387,25 @@ export function createApps(host){
     if(valid(origin))refresh();
     else close();
   }
-  async function refresh(){
+  async function refresh(revision){
     const v=current(),token=serial,change=++accessRead;
     if(!live(token))return;
+    // A built-in private result can already reflect this exact change.
+    // A different revision, hiding the tab or leaving the view still clears it.
+    if(revision&&revision===v.applied&&main.childElementCount)return;
     // Don't rebuild an active editor (or contact its provider) just because
     // someone voted elsewhere. Recheck installation and access first.
     if(v.app?.id&&["app","tool"].includes(v.kind)){
       const app=v.app;
       try{
-        const next=await lookup(app.id,token);
-        if(change!==accessRead||!live(token))return;
+        let next,before;
+        do{
+          // A delayed pin or follow acknowledgement can overlap a check
+          // after a lost response. Settle from a fresh read, never a replay.
+          before=settingsChange;
+          next=await lookup(app.id,token);
+          if(change!==accessRead||!live(token))return;
+        }while(before!==settingsChange);
         if(next.revision!==app.revision)throw Object.assign(Error("This installation changed. Open it again from Apps."),{status:409});
         const same=next.enabled===app.enabled&&next.pinned===app.pinned&&next.subscribed===app.subscribed&&
           ["invoke","present","subscribe"].every(key=>next.permissions[key]===app.permissions[key]);
@@ -651,8 +663,9 @@ export function createApps(host){
       }
     };
     search.onsubmit=e=>{e.preventDefault();if(!local&&!composing)reset();};
+    const filterText=()=>(v.query||"").trim().toLocaleLowerCase();
     function filterRows(complete=false){
-      const term=(v.query||"").trim().toLocaleLowerCase();
+      const term=filterText();
       for(const el of out.children)el.hidden=!el.textContent.toLocaleLowerCase().includes(term);
       if(!complete&&(more.disabled||notice.querySelector("button")))return;
       notice.textContent=Array.from(out.children).some(el=>!el.hidden)?"":term?"No matching updates on this page.":empty;
@@ -664,7 +677,7 @@ export function createApps(host){
       if(!local&&Array.from(v.query||"").length>160){
         notice.textContent="Use up to 160 characters.";return;
       }
-      more.disabled=true;showProgress(notice,"Loading…","Still loading results…");
+      more.disabled=true;progressInStatus(notice,"Loading…","Still loading results…");
       const prior=out.childElementCount,move=append&&document.activeElement===more;
       try{
         do{
@@ -676,12 +689,16 @@ export function createApps(host){
             notice.replaceChildren("Search order changed. ",button("Start from the first page",reset,"ap-link"));
             return;
           }
+          // A later page can be slow or fail. Never flash unrelated rows
+          // while rebuilding already loaded pages after a live update.
+          const term=local&&filterText();
           for(const data of page.items){
             const el=item(data);
             el.dataset.returnKey||=String(data.id??data.event??data.request_id??data.name);
+            if(term)el.hidden=!el.textContent.toLocaleLowerCase().includes(term);
             out.append(el);
           }
-          notice.textContent=page.truncated&&page.next==null?"Try a more specific search for other matches.":page.prompt||"";
+          if(!local)notice.textContent=page.truncated&&page.next==null?"Try a more specific search for other matches.":page.prompt||"";
           if(page.warming||page.partial){
             const retry=button("Search again",()=>{input.focus();reset();},"ap-link");
             notice.replaceChildren(page.warming?"Text results only while more matches load. ":
@@ -807,7 +824,7 @@ export function createApps(host){
         if(!live(token)||open.disabled)return;
         const focused=document.activeElement===open;
         open.disabled=true;
-        showProgress(info,"Opening…",kind==="operation"?"Still opening. No operation has run.":"Still opening…");
+        progressInStatus(info,"Opening…",kind==="operation"?"Still opening. No operation has run.":"Still opening…");
         if(focused){info.tabIndex=-1;info.focus({preventScroll:true});}
         try{
           const warning=await go();
@@ -921,45 +938,55 @@ export function createApps(host){
     const token=serial,entry=session;
     if(!live(token)||control.disabled)return;
     control.disabled=true;
-    const info=showProgress(status(),"Saving…","Still saving. Please wait…");
+    const info=progressInStatus(status(),"Saving…","Still saving. Please wait…");
     if(control.nextElementSibling?.getAttribute("role")==="status")control.nextElementSibling.remove();
     control.after(info);
+    function reveal(){
+      // Only follow a control the user is still interacting with.
+      if(main.contains(control)&&[control,document.body].includes(document.activeElement)){
+        const area=body.getBoundingClientRect(),pos=control.getBoundingClientRect();
+        if(pos.top<area.bottom&&pos.bottom>area.top)info.scrollIntoView({block:"nearest"});
+      }
+    }
+    reveal();
     try{
       const {item}=await host.api({action:"preferences",...identity(app),...values});
       if(entry!==session)return;
-      Object.assign(app,item);
-      accessRead++;
+      settingsChange++;
       if(!item.enabled)forget(app);
       catalog().catch(()=>{});
       if("enabled" in values)host.changed?.(null);
-      if(!live(token))return;
+      if(!live(token)){
+        if(current()?.app?.id===app.id)await refresh();
+        return;
+      }
       if("pinned" in values){
+        app.pinned=item.pinned;
         control.ariaPressed=String(item.pinned);
         control.title=control.ariaLabel=item.pinned?"Unpin app":"Pin app";
         info.remove();
       }else if("subscribed" in values){
+        app.subscribed=item.subscribed;
         control.textContent=item.subscribed?"Unfollow updates":"Follow updates";
         info.textContent=!item.subscribed?"No longer following.":app.native?
           "Following new changes privately.":"Following shared updates.";
-      }else paint(true);
+      }else{
+        Object.assign(app,item);
+        paint(true);
+      }
     }catch(e){
       if(entry!==session)return;
       // A missing response can mean the preference is already saved. Read
       // the current state, including disabled apps, without a second write.
       if(!definite(e)){
-        if(live(token))info.textContent="Checking the current setting…";
+        if(live(token)){info.textContent="Checking the current setting…";reveal();}
         if(current()?.app?.id===app.id)await refresh();
         else catalog().catch(()=>{});
         if("enabled" in values)host.changed?.(null);
       }
       if(!live(token))return;
       info.textContent=message(e);
-      // Reveal the error when the original control is still in view.
-      // Don't move a reader who has scrolled away or switched editors.
-      if(main.contains(control)&&[control,document.body].includes(document.activeElement)){
-        const area=body.getBoundingClientRect(),pos=control.getBoundingClientRect();
-        if(pos.top<area.bottom&&pos.bottom>area.top)info.scrollIntoView({block:"nearest"});
-      }
+      reveal();
     }finally{
       control.disabled=false;
       if(live(token)&&document.activeElement===document.body)control.focus({preventScroll:true});
@@ -1134,7 +1161,7 @@ export function createApps(host){
       calls.set(key,record);
       for(const entry of form.elements)entry.disabled=true;
       run.textContent=change?"Submitting…":app.native?"Loading…":"Running privately…";
-      showProgress(note,app.native?"You can check My receipts for status.":"You can come back to My results.",
+      progressInStatus(note,app.native?"You can check My receipts for status.":"You can come back to My results.",
         app.native?"Still waiting. You can check My receipts.":"Still waiting. You can check My results.");
       try{
         if(retry){
@@ -1151,7 +1178,9 @@ export function createApps(host){
         if(calls.get(key)!==record)return;
         if(app.native?data.item.state==="succeeded":data.item.state!=="unconfirmed")calls.delete(key);
         settle(record);
-        if(live(token))showReceipt(app,request_id,check===accessRead?data.item:null,!!review);
+        const applied=app.native&&host.owner&&data.app_revision;
+        const currentRead=check===accessRead||(applied&&host.revision?.()===applied);
+        if(live(token))showReceipt(app,request_id,currentRead?data.item:null,!!review,currentRead&&applied);
       }catch(e){
         if(calls.get(key)!==record)return;
         const denied=!retry&&definite(e)&&(app.native||e.status!==409);
@@ -1194,8 +1223,8 @@ export function createApps(host){
       if(!previous.pending)recoverFocus(note.querySelector("button"));
     }
   }
-  function showReceipt(app,source,result,replace=false){
-    push({kind:"result",title:app.name,app,source,result},replace);
+  function showReceipt(app,source,result,replace=false,applied){
+    push({kind:"result",title:app.name,app,source,result,applied},replace);
   }
   async function receipt(v,token){
     const {app,source}=v;

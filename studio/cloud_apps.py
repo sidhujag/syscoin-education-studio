@@ -4,7 +4,7 @@ from dataclasses import dataclass
 import time
 
 from . import app_discovery, app_native, org_app_chat, org_app_results, org_arrivals, org_store as store
-from .org_apps import placement, require
+from .org_apps import owner_preferences_stamp, placement, require
 
 
 @dataclass(frozen=True)
@@ -15,10 +15,14 @@ class _Lookup:
     def resolve(self, session):
         # Only public, authorized descriptions leave the original transaction.
         # Rebuild the visible list after encoding, even when the model is offline.
-        scores = session.scores(self.listings, self.data["query"])
+        progress = None if self.data.get("cursor") else {}
+        scores = session.scores(self.listings, self.data["query"], progress=progress)
         with session.transaction() as (db, now, hub):
             require(not hub.unavailable or hub.native, "Check the Apps connection.")
-            return hub.catalog(db, now, session.actor, self.data, semantic=scores)
+            page = hub.catalog(db, now, session.actor, self.data, semantic=scores)
+            if progress:
+                page.update(progress)
+            return page
 
 
 def _listings(hub):
@@ -133,7 +137,7 @@ class _Session:
         except Exception:
             return None
 
-    def scores(self, listings, query):
+    def scores(self, listings, query, *, progress=None):
         if not listings or not query.strip() or app_discovery.exact(listings, query):
             return None
         # Reuse the local knowledge model and its loading lock. A text lookup
@@ -144,6 +148,12 @@ class _Session:
             if index is not None:
                 keys = ("id", "name", "provider", "title", "description", "revision", "version")
                 public = [{k: row[k] for k in keys if k in row} for row in listings]
+                if progress is not None and app_semantics._local(index):
+                    # Mark just these projected, authorized public descriptions.
+                    # The encoder never receives a schema, input hint or permission.
+                    for row in public:
+                        row["_public_listing"] = True
+                    return app_semantics.prepare(public, query, index, preload=True, progress=progress)
                 return app_semantics.prepare(public, query, index)
         except Exception:
             return None
@@ -177,6 +187,11 @@ def portal(service, token, user, data):
         if not active():
             raise PermissionError()
         result = session.begin(db, data)
+        # Bind a private view to the same settings snapshot as the read.
+        # A poll can first observe a previous change after the view opens.
+        if call and actor == "owner" and not service.apps.path:
+            if stamp := owner_preferences_stamp(db):
+                result["app_revision"] = stamp
     return session.resolve(result)
 
 

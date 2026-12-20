@@ -42,7 +42,8 @@ python -m studio.agent_peer_compute --db researcher.db pull 17 --grant "$GRANT"
 Replace `17` with the returned job ID and use the same grant digest. A
 submission receipt records acceptance. Pull the job to see its current
 state. Completed output is a numeric JSON **string** so callers can keep
-large integers and decimal precision. A successful command means a confirmed
+large integers and decimal precision. The example above returns `"[45]"`.
+Even a single number is wrapped in a list. A successful command means a confirmed
 exchange. Check `state` before using a result.
 
 If the reply is lost, repeat the exact approved file and operation. Each

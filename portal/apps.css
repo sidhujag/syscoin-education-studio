@@ -39,7 +39,8 @@
 .ap-top,.ap-between,.ap-identity,.ap-foot,.ap-card-head,.ap-private,.ap-consent,.ap-actions,.ap-search{
   display:flex;align-items:center;gap:10px;
 }
-.ap-top{gap:1px;padding:8px 10px;border-bottom:1px solid var(--ap-line)}
+.ap-top{gap:1px;padding:8px 10px;border-bottom:1px solid var(--ap-line);flex-wrap:wrap}
+.ap-top>[role=status]{order:1;flex-basis:100%;padding-inline:6px;text-align:center}
 :is(#participant-home,#detail,.ap-panel) .ap-top h2{
   flex:1;margin:0 5px;font:620 17px/1.25 -apple-system,system-ui,sans-serif;letter-spacing:-.03em;
   text-overflow:ellipsis;white-space:nowrap;overflow:hidden;

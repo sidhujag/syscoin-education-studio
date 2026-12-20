@@ -315,7 +315,7 @@ export function createApps(host){
   const stack=[],drafts=new Map(),calls=new Map(),sends=new Map(),votes=new Map();
   const cards=new Map();
   let session=0,serial=0,pinRead=0,accessRead=0,origin,expanded=false,timer,pruning=false;
-  let discovery=false,reloadSearch,settingsChange=0;
+  let discovery=false,reloadSearch,settingsChange=0,checking;
   const installs=new Map();
   const current=()=>stack.at(-1);
   const valid=o=>!document.hidden&&(!host.current||host.current(o));
@@ -387,15 +387,20 @@ export function createApps(host){
     if(valid(origin))refresh();
     else close();
   }
-  async function refresh(revision){
+  function refresh(revision){
+    checking=checkAccess(revision);
+    return checking;
+  }
+  async function checkAccess(revision){
     const v=current(),token=serial,change=++accessRead;
     if(!live(token))return;
     // A built-in private result can already reflect this exact change.
-    // A different revision, hiding the tab or leaving the view still clears it.
+    // Other revisions require a current access check. Hidden views are empty.
     if(revision&&revision===v.applied&&main.childElementCount)return;
     // Don't rebuild an active editor (or contact its provider) just because
     // someone voted elsewhere. Recheck installation and access first.
-    if(v.app?.id&&["app","tool"].includes(v.kind)){
+    const receipt=v.kind==="result"&&v.app?.native;
+    if(v.app?.id&&(["app","tool"].includes(v.kind)||receipt)){
       const app=v.app;
       try{
         let next,before;
@@ -407,12 +412,19 @@ export function createApps(host){
           if(change!==accessRead||!live(token))return;
         }while(before!==settingsChange);
         if(next.revision!==app.revision)throw Object.assign(Error("This installation changed. Open it again from Apps."),{status:409});
-        const same=next.enabled===app.enabled&&next.pinned===app.pinned&&next.subscribed===app.subscribed&&
-          ["invoke","present","subscribe"].every(key=>next.permissions[key]===app.permissions[key]);
-        if(same&&main.childElementCount)return;
-        Object.assign(app,next);
+        const sameAccess=next.enabled===app.enabled&&
+          ["invoke","present","subscribe"].every(key=>next.permissions[key]===app.permissions[key])&&
+          next.view_stamp===(v.viewStamp||app.view_stamp);
+        v.observed=change;
+        Object.assign(app,next,{view_stamp:next.view_stamp});
+        // Pin and Follow can finish independently. Keep a live private
+        // answer and an open confirmation in place only under the same grant.
+        if(sameAccess&&(!receipt||v.viewStamp)&&main.childElementCount){
+          syncPreferences(app);
+          return;
+        }
         reloadSearch=null;
-        if(!app.enabled)forget(app);
+        if(!app.enabled||!sameAccess)forget(app);
         if(v.kind==="tool"&&(!app.enabled||!app.permissions.invoke))return back();
       }catch(e){
         if(change!==accessRead||!live(token))return;
@@ -424,7 +436,7 @@ export function createApps(host){
     }
     if(reloadSearch?.())return;
     if(main.childElementCount)remember();
-    delete v.result;
+    delete v.result;delete v.viewStamp;delete v.applied;
     paint(true);
   }
   function manageControl(allowed){
@@ -561,6 +573,21 @@ export function createApps(host){
     const pin=toolButton("pin",app.pinned?"Unpin app":"Pin app",()=>preference(app,{pinned:!app.pinned},pin));
     pin.classList.add("ap-pin");pin.ariaPressed=String(app.pinned);
     top.querySelector(".ap-size").before(pin);
+  }
+  function syncPreferences(app){
+    const pin=top.querySelector(".ap-pin"),follow=main.querySelector(".ap-follow");
+    if(pin){
+      pin.ariaPressed=String(app.pinned);
+      pin.title=pin.ariaLabel=app.pinned?"Unpin app":"Pin app";
+    }
+    if(follow){
+      const text=app.subscribed?"Unfollow updates":"Follow updates";
+      if(follow.textContent!==text){
+        const note=follow.nextElementSibling;
+        if(!follow.disabled&&note?.getAttribute("role")==="status")note.remove();
+        follow.textContent=text;
+      }
+    }
   }
   function paint(returning=false,focus=true){
     const token=++serial,v=current();
@@ -937,6 +964,8 @@ export function createApps(host){
   async function preference(app,values,control){
     const token=serial,entry=session;
     if(!live(token)||control.disabled)return;
+    const observed=current().observed;
+    const matches=()=>Object.keys(values).every(key=>app[key]===values[key]);
     control.disabled=true;
     const info=progressInStatus(status(),"Saving…","Still saving. Please wait…");
     if(control.nextElementSibling?.getAttribute("role")==="status")control.nextElementSibling.remove();
@@ -956,18 +985,21 @@ export function createApps(host){
       if(!item.enabled)forget(app);
       catalog().catch(()=>{});
       if("enabled" in values)host.changed?.(null);
-      if(!live(token)){
+      if(!live(token)||observed!==current().observed){
         if(current()?.app?.id===app.id)await refresh();
-        return;
+        if(!live(token))return;
+        if(!matches()){
+          info.textContent="This setting changed again. The current setting is shown.";
+          reveal();return;
+        }
       }
       if("pinned" in values){
         app.pinned=item.pinned;
-        control.ariaPressed=String(item.pinned);
-        control.title=control.ariaLabel=item.pinned?"Unpin app":"Pin app";
+        syncPreferences(app);
         info.remove();
       }else if("subscribed" in values){
         app.subscribed=item.subscribed;
-        control.textContent=item.subscribed?"Unfollow updates":"Follow updates";
+        syncPreferences(app);
         info.textContent=!item.subscribed?"No longer following.":app.native?
           "Following new changes privately.":"Following shared updates.";
       }else{
@@ -983,6 +1015,9 @@ export function createApps(host){
         if(current()?.app?.id===app.id)await refresh();
         else catalog().catch(()=>{});
         if("enabled" in values)host.changed?.(null);
+        if(live(token)&&matches()){
+          info.remove();return;
+        }
       }
       if(!live(token))return;
       info.textContent=message(e);
@@ -1003,7 +1038,7 @@ export function createApps(host){
       box.append(hint(app.native?"See new changes privately in Apps → Updates. Following starts now and sends no alerts.":
         "Follow changes to shared items you can see. Find them under Apps → Updates."));
       const follow=button(app.subscribed?"Unfollow updates":"Follow updates",
-        ()=>preference(app,{subscribed:!app.subscribed},follow));
+        ()=>preference(app,{subscribed:!app.subscribed},follow),"ap-follow");
       box.append(follow);
     }else if(!app.native)box.append(hint("Following shared updates isn’t available for this app."));
     const wider=app.native&&app.off_label&&app.off_notice;
@@ -1179,8 +1214,14 @@ export function createApps(host){
         if(app.native?data.item.state==="succeeded":data.item.state!=="unconfirmed")calls.delete(key);
         settle(record);
         const applied=app.native&&host.owner&&data.app_revision;
-        const currentRead=check===accessRead||(applied&&host.revision?.()===applied);
-        if(live(token))showReceipt(app,request_id,currentRead?data.item:null,!!review,currentRead&&applied);
+        const stamp=app.native&&host.owner&&data.view_stamp;
+        // If a setting changed in flight, finish the existing access check
+        // before exposing the one-time answer. Never run the operation twice.
+        if(stamp&&check!==accessRead&&live(token))await checking;
+        if(!live(token))return;
+        const currentRead=check===accessRead||(stamp?current().observed===accessRead&&app.view_stamp===stamp:
+          applied&&host.revision?.()===applied);
+        showReceipt(app,request_id,currentRead?data.item:null,!!review,currentRead&&applied,currentRead&&stamp);
       }catch(e){
         if(calls.get(key)!==record)return;
         const denied=!retry&&definite(e)&&(app.native||e.status!==409);
@@ -1223,8 +1264,8 @@ export function createApps(host){
       if(!previous.pending)recoverFocus(note.querySelector("button"));
     }
   }
-  function showReceipt(app,source,result,replace=false,applied){
-    push({kind:"result",title:app.name,app,source,result,applied},replace);
+  function showReceipt(app,source,result,replace=false,applied,viewStamp){
+    push({kind:"result",title:app.name,app,source,result,applied,viewStamp},replace);
   }
   async function receipt(v,token){
     const {app,source}=v;

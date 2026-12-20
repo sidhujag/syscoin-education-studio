@@ -197,6 +197,24 @@ test("Same-name pins and long installation names are legible before opening a pr
   assert.ok(requests.every(d=>d.action==="catalog"));
 });
 
+for(const width of [390,1320])test("A suffix belongs in the visible pin before opening a provider at "+width,async t=>{
+  const {p,dm,app,state,requests}=await mount(t,{width,height:745});
+  const items=["Sandbox","Production"].map(id=>({...app,id,name:"Release calendar · "+id,pinned:true}));
+  state.hook=d=>d.action==="catalog"?{items,pins:items,next:null}:null;
+  await button(p,"Apps").click();await p.locator(".ap-row").first().waitFor();
+  await button(p,"Close Apps").click();
+  if(width>1000)await dm();
+  const labels=p.locator((width>1000?"#chat-rail":"#nav")+" .apps-pin span");
+  await labels.nth(1).waitFor();
+  assert.deepEqual(await labels.allInnerTexts(),items.map(a=>a.name));
+  for(const label of await labels.all()){
+    await label.scrollIntoViewIfNeeded();
+    assert.ok(await label.evaluate(el=>el.scrollWidth<=el.clientWidth+1&&el.scrollHeight<=el.clientHeight+1));
+  }
+  assert.ok(requests.every(d=>d.action==="catalog"));
+  assert.ok(await fits(p));
+});
+
 test("A cold picker keeps the query for a deliberate second search",async t=>{
   const {p,dm,state,requests}=await mount(t,{width:320,height:568});
   let cold=true;

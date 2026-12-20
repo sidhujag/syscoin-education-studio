@@ -168,12 +168,22 @@ class Access:
     def authority(self):
         return self.binding, self.prefs["epoch"]
 
+    @cached_property
+    def view_stamp(self):
+        # A private result can stay on screen through a Pin or Follow. A new
+        # grant, even after a quick off/on cycle, is a different view.
+        tools = [(name, tool.revision, tool.scope) for name, tool in self.native.tools.items()]
+        return digest([self.authority, tools])
+
     def profile(self, tool=None):
-        return dict(self.install.profile, enabled=self.enabled, pinned=bool(self.prefs["pinned"]),
+        item = dict(self.install.profile, enabled=self.enabled, pinned=bool(self.prefs["pinned"]),
                     subscribed=bool(self.prefs["subscribed"]),
                     permissions=dict(invoke=self.permits("invoke", tool),
                                      present=self.permits("present", tool),
                                      subscribe=self.permits("subscribe")))
+        if self.native and self.enabled and self.actor == "owner":
+            item["view_stamp"] = self.view_stamp
+        return item
 
 
 def placement(db, actor):

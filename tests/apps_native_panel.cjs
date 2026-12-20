@@ -56,7 +56,7 @@ async function mount(t,width=390,height=844,guest=false){
           effect:tool.effect,version:tool.version,tool:d.tool,updated:1800000000,state:"succeeded",
           summary:tool.effect==="change"?"Reservation requested.":"Request processed."};
         receipts.set(request_id,receipt);
-        return {item:{...receipt,data:{item:"Private detail",available:3}}};
+        return {item:{...receipt,data:{item:"Private detail",available:3}},view_stamp:app.view_stamp};
       }
       if(action==="receipt")return {item:receipts.get(request_id)};
       if(action==="results")return {items:[...receipts.values()]};
@@ -830,6 +830,134 @@ test("A delayed settings poll keeps only a private view from that same revision"
   await text(p,"Private receipt").waitFor();
   assert.equal(await text(p,"Current inventory").count(),0);
   assert.equal((await calls(p,"call")).length,1);
+});
+
+for(const lost of [false,true])test("The read after a pin survives its late "+(lost?"failure":"confirmation"),async t=>{
+  const p=await mount(t,320,432);
+  await p.evaluate(lost=>{
+    fx.app.view_stamp="same";
+    fx.hook=d=>{
+      if(d.action!=="preferences")return;
+      fx.app.pinned=true;
+      const item=structuredClone(fx.app);
+      return new Promise((resolve,reject)=>fx.release=()=>lost?reject(Error()):resolve({item}));
+    };
+    fx.open();
+  },lost);
+  await click(p,"Pin app");await p.waitForFunction(()=>!!fx.release);
+  assert.ok(await p.locator(".ap-heading").evaluate(h=>h.clientWidth>=65));
+  await text(p,"Check availability").click();await click(p,"View privately");
+  await text(p,"Private detail").waitFor();
+  await p.evaluate(()=>fx.release());await button(p,"Unpin app").waitFor();
+  assert.ok(await text(p,"Private detail").isVisible());
+  await p.evaluate(()=>{fx.app.pinned=false;return fx.panel.refresh("unpin");});
+  await button(p,"Pin app").waitFor();
+  assert.ok(await text(p,"Private detail").isVisible());
+  assert.equal((await calls(p,"receipt")).length,0);
+  await p.evaluate(()=>{fx.app.view_stamp="new grant";return fx.panel.refresh("reactivation");});
+  await text(p,"Private receipt").waitFor();
+  assert.equal(await text(p,"Private detail").count(),0);
+  assert.equal((await calls(p,"call")).length,1);
+  assert.equal((await calls(p,"preferences")).length,1);
+});
+
+test("A failed turn-off remains visible after a delayed Follow confirmation",async t=>{
+  const p=await mount(t,320,432);
+  await p.evaluate(()=>{
+    Object.assign(fx.app,{off_label:"Turn off all accounts",off_notice:"This ends access for everyone."});
+    fx.hook=d=>{
+      if(d.action!=="preferences")return;
+      if(!d.subscribed)throw Error("Not sent");
+      fx.app.subscribed=true;
+      return new Promise(resolve=>fx.release=()=>resolve({item:fx.app}));
+    };
+    fx.open();
+  });
+  await text(p,"Access & updates").click();await click(p,"Follow updates");
+  await p.waitForFunction(()=>!!fx.release);
+  await click(p,"Turn off all accounts");await click(p,"Confirm turn off");
+  const error=p.getByText(/Couldn’t load/);
+  await error.waitFor();await p.evaluate(()=>fx.release());
+  await text(p,"Following new changes privately.").waitFor();
+  await p.evaluate(()=>fx.panel.refresh("follow"));
+  await button(p,"Unfollow updates").waitFor();
+  assert.ok(await error.evaluate(el=>{
+    const r=el.getBoundingClientRect(),box=el.closest(".ap-scroll").getBoundingClientRect();
+    return r.top>=box.top&&r.bottom<=box.bottom+1;
+  }));
+  assert.equal((await calls(p,"preferences")).length,2);
+  assert.ok(await button(p,"Confirm turn off").isEnabled());
+});
+
+for(const revoke of [false,true])test("An answer waits for a pending "+(revoke?"renewal":"pin")+" check",async t=>{
+  const p=await mount(t);
+  await p.evaluate(()=>{
+    fx.app.view_stamp="original";
+    fx.tools=[fx.read];
+    fx.hook=d=>{
+      if(d.action==="call"){
+        const r={app:d.app,revision:d.revision,request_id:d.request_id,native:true,present:false,
+          tool:d.tool,version:d.version,state:"succeeded",effect:"read",summary:"Found"};
+        fx.receipts.set(d.request_id,r);
+        return new Promise(resolve=>fx.complete=()=>resolve({
+          item:{...r,data:{name:"Private inventory"}},view_stamp:"original"}));
+      }
+      if(d.action==="catalog")return new Promise(resolve=>fx.verify=()=>resolve({items:[fx.app]}));
+    };
+    fx.open();
+  });
+  await click(p,"View privately");await p.waitForFunction(()=>!!fx.complete);
+  await p.evaluate(revoke=>{
+    fx.app.pinned=true;
+    if(revoke)fx.app.view_stamp="new grant";
+    fx.checking=fx.panel.refresh("changed");
+    fx.complete();
+  },revoke);
+  await p.waitForFunction(()=>!!fx.verify);
+  assert.equal(await text(p,"Private inventory").count(),0);
+  await p.evaluate(()=>{fx.verify();return fx.checking;});
+  await button(p,"Unpin app").waitFor();
+  if(revoke){
+    await button(p,"View privately").waitFor();
+    assert.equal(await text(p,"Private inventory").count(),0);
+  }else await text(p,"Private inventory").waitFor();
+  assert.equal((await calls(p,"call")).length,1);
+  assert.equal((await calls(p,"catalog")).length,1);
+});
+
+test("A newer change from another tab wins over the older pin response",async t=>{
+  const p=await mount(t,320,432);
+  await p.evaluate(()=>{
+    fx.hook=d=>{
+      if(d.action!=="preferences")return;
+      fx.app.pinned=true;
+      const item=structuredClone(fx.app);
+      return new Promise(resolve=>fx.release=()=>resolve({item}));
+    };
+    fx.open();
+  });
+  await click(p,"Pin app");await p.waitForFunction(()=>!!fx.release);
+  await p.evaluate(async()=>{
+    await fx.panel.refresh("first tab");
+    fx.app.pinned=false;
+    await fx.panel.refresh("other tab");
+    fx.release();
+  });
+  await p.getByText(/setting changed again/).waitFor();
+  assert.equal(await button(p,"Pin app").getAttribute("aria-pressed"),"false");
+  assert.equal((await calls(p,"preferences")).length,1);
+  assert.equal((await calls(p,"call")).length,0);
+});
+
+test("A committed Follow with a lost response shows the confirmed preference",async t=>{
+  const p=await mount(t,320,432);
+  await p.evaluate(()=>{fx.lost="preferences";fx.open();});
+  await text(p,"Access & updates").click();await click(p,"Follow updates");
+  await button(p,"Unfollow updates").waitFor();
+  assert.ok(await button(p,"Unfollow updates").isEnabled());
+  assert.equal(await p.locator(".ap-settings [role=status]").count(),0);
+  assert.equal((await calls(p,"preferences")).length,1);
+  assert.equal((await calls(p,"catalog")).length,1);
 });
 
 test("A late pin response cannot leave an inbox enabled after a lost disable response",async t=>{

@@ -4,15 +4,13 @@
 .apps-nav button,#participant-home .apps-nav button{
  display:flex;align-items:center;justify-content:start;gap:9px;min-height:44px;max-width:100%;padding:7px 10px;
  white-space:nowrap;border-color:transparent;background:transparent;color:#bdd0c6;text-align:left;font-weight:550}
-.apps-pin span{overflow:hidden;text-overflow:ellipsis}
+.apps-pin span{white-space:normal;overflow-wrap:anywhere}
 .apps-nav button:hover:enabled,#participant-home .apps-nav button:hover:enabled{color:#92eac0;background:#1c3029}
 .apps-nav button:focus-visible,#nav:has(.apps-nav) button:focus-visible{outline-offset:-2px}
 #nav:has(.apps-nav){overflow-x:auto;scrollbar-width:thin;scrollbar-color:#395249 transparent;gap:3px}
 #nav:has(.apps-nav) button{flex:none;white-space:nowrap}
 #nav .apps-nav{display:contents}
-#nav .apps-pin{max-width:156px}
-#nav .apps-namesake{max-width:min(78vw,284px)}
-.apps-namesake span{white-space:normal;overflow-wrap:anywhere}
+#nav .apps-pin{max-width:min(78vw,284px)}
 #rail-scroll .apps-nav,#participant-home .apps-nav{border-bottom:1px solid #293632;padding-block:4px 7px}
 #rail-scroll .apps-nav button,#participant-home .apps-nav button{width:100%}
 #participant-home .apps-nav{flex:none;max-height:28%;overflow:auto;margin:0 13px;scrollbar-width:thin}

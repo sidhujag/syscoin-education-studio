@@ -34,6 +34,8 @@ def _public(item):
     result = {k: item[k] for k in _PUBLIC if type(item.get(k)) in (str, bool)}
     if result.get("native") and "protocol" in item:
         result["protocol"] = item["protocol"]
+    if result.get("native") and isinstance(item.get("view_stamp"), str):
+        result["view_stamp"] = item["view_stamp"]
     if result.get("native") and item.get("off_notice"):
         result["off_notice"] = item["off_notice"]
         if item.get("off_label"):

@@ -21,7 +21,7 @@ Choose an action beside a result to use that exact item. **Next page** keeps you
 
 Read the notice in **Access & updates** before turning an app off. Independent Mail requires both the owner and the member to keep it enabled. The owner’s **Turn off all worker inboxes** ends every independent inbox approval in this Studio. A member’s **Turn off my inbox** ends only that member’s approval. Reconnecting requires [fresh permission](correspondence.md). Mail already submitted may still arrive.
 
-Studio keeps a private receipt with the built-in operation and status. It does not put a second copy of your inbox, visit or program in the Apps receipt. Use the source for current details. You can also [use Apps headlessly](agent-apps.md).
+Studio keeps a private receipt with the built-in operation and status. It does not put a second copy of your inbox, visit or program in the Apps receipt. Pinning or following keeps an open private response visible while the same access holds. Turning the app off and on ends that view. Choose **Open fresh view** to read current details. You can also [use Apps headlessly](agent-apps.md).
 
 ## Try an external app
 

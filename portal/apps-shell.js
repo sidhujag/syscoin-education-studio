@@ -79,7 +79,6 @@ export function appShell({owner,allowed,api,target,changed,knowledge,openReferen
       const b=button("",()=>launch(app,b),"apps-pin");
       const duplicate=items.some(a=>a.id!==app.id&&a.name===app.name);
       const title=duplicate?app.name+" · "+app.id:app.name;
-      if(duplicate)b.classList.add("apps-namesake");
       b.append(glyph("pin"),node("span","",title));b.title=app.name+" · "+appSource(app);
       shortcuts.push(b);
     }

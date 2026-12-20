@@ -163,7 +163,10 @@ def _local(db, access, data, session):
         (access.actor, data["request_id"], _checksum(data), data["app"], data["revision"], access.binding,
          tool.name, data["version"], tool.title, saved_at))
     receipt = _receipt(access, saved(db, access.actor, data["request_id"]))
-    return dict(item=dict(receipt, **adapter.private_view(answer)))
+    result = dict(item=dict(receipt, **adapter.private_view(answer)))
+    if access.actor == "owner":
+        result["view_stamp"] = access.view_stamp
+    return result
 
 
 @dataclass(frozen=True)

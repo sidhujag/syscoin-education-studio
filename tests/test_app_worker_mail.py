@@ -166,6 +166,28 @@ class WorkerMail(TestCase):
         self.assertNotEqual(result["app_revision"], revision())
         self.assertFalse(self.requests or self.posts or self.key.called)
 
+    def test_private_view_follows_access_through_pin_and_follow_but_never_reactivation(self):
+        fields = self.owner_fields("inboxes")
+        app = dict(app=fields["app"], revision=fields["revision"])
+        original = self.owner(**fields)
+        stamp = original["view_stamp"]
+        self.assertTrue(stamp)
+        self.assertNotIn("view_stamp", original["item"])
+        for patch in (dict(pinned=True), dict(subscribed=True), dict(pinned=False)):
+            saved = self.owner(action="preferences", **app, **patch)["item"]
+            self.assertEqual(saved["view_stamp"], stamp)
+            listed, = self.owner(action="catalog", query=app["app"])["items"]
+            self.assertEqual(listed["view_stamp"], stamp)
+            self.assertEqual(self.owner(**self.owner_fields("inboxes"))["view_stamp"], stamp)
+        disabled = self.owner(action="preferences", **app, enabled=False)["item"]
+        self.assertNotIn("view_stamp", disabled)
+        enabled = self.owner(action="preferences", **app, enabled=True)["item"]
+        self.assertNotEqual(enabled["view_stamp"], stamp)
+        receipt = self.owner(action="receipt", **app, request_id=fields["request_id"])
+        self.assertNotIn("view_stamp", receipt)
+        self.assertNotIn("data", receipt["item"])
+        self.assertFalse(self.requests or self.posts or self.key.called)
+
     def test_end_to_end(self):
         cloud_mail.tick(self.s,clock=self.clock)
         self.assertFalse(self.requests or self.key.called)

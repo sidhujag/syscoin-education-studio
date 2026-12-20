@@ -104,8 +104,10 @@ class Selection(TestCase):
 @skipUnless(find_spec("psycopg") and find_spec("asyncssh"), "Needs cloud and bridge extras")
 class Identity(Offline, TestCase):
     def setUp(self):
-        super().setUp()
+        # Linux may run ldconfig while importing AsyncSSH. Install the
+        # no-process and no-network guards before exercising the bridge.
         import asyncssh
+        super().setUp()
         self.ssh = asyncssh
         self.connect = self.enterContext(patch.object(asyncssh,"connect",side_effect=AssertionError("Offline")))
         # Unrelated ephemeral keys never leave this in-memory test.

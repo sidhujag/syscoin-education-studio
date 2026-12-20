@@ -1547,6 +1547,39 @@ for(const status of ["reference","untested","contested"])test("Article evidence 
   assert.deepEqual(JSON.parse(await p.innerText(".ap-json pre")),data);
 });
 
+for(const width of [320,390,1320])test("Nested evidence labels stay readable at "+width,async t=>{
+  const p=await mount(t,width,844);
+  if(width===1320)await p.locator(".apps-host").evaluate(host=>host.style.width="880px");
+  const data={title:"Orchard schedule",summary:"Check each crate.",body:"Check each crate.",
+    evidence:["pass","used"].map(result=>({result,independent:false,title:"Build replay",
+      byline:"Rey Bloom",body:"Each crate had the right date."}))};
+  await readReply(p,data);
+  const records=p.locator(".ap-article .ap-records>li");
+  assert.equal(await records.count(),2);
+  if(width===1320)assert.equal((await records.nth(0).boundingBox()).y,(await records.nth(1).boundingBox()).y);
+  await check(p,"label-width-"+width);
+  const sizes=await records.locator("dt").filter({hasText:"Independent"}).evaluateAll(labels=>labels.map(label=>{
+    const r=document.createRange();r.selectNodeContents(label);
+    return [r.getClientRects().length,r.getBoundingClientRect().right<=label.nextElementSibling.getBoundingClientRect().left,
+      label.nextElementSibling.innerText];
+  }));
+  assert.deepEqual(sizes,[[1,true,"No"],[1,true,"No"]]);
+});
+
+test("Blank keys keep their original JSON and use row numbers without empty Key fields",async t=>{
+  const p=await mount(t,320,568);
+  const items=["","  "].map(key=>({key,title:"Packing checks",summary:"Check crates.",source:"Inspection log"}));
+  await readReply(p,{items});
+  for(const i of [0,1]){
+    const row=p.locator(".ap-articles>li").nth(i);
+    await row.getByLabel("Details · Packing checks · Result "+(i+1),{exact:true}).click();
+    assert.equal(await row.locator("dt").filter({hasText:/^Key$/}).count(),0);
+  }
+  await text(p,"View JSON").click();await p.locator(".ap-json pre").waitFor();
+  assert.deepEqual(JSON.parse(await p.innerText(".ap-json pre")),{items});
+  assert.equal((await calls(p,"call")).length,1);
+});
+
 test("Choices past the preview limit still identify their targets on touch",async t=>{
   const p=await mount(t,320,568);
   const items=Array.from({length:63},(_,i)=>({title:"Guide "+i,summary:"How to inspect.",key:"guide:"+i}));

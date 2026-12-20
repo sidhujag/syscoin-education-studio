@@ -168,8 +168,11 @@ function resultBody(result,choose){
     }else row.append(node("p","",summary));
     // Two entries can share a title. Leave their keys visible in that case.
     for(const key of ["key","source","task_key","citation"]){
-      if(typeof fields[key]!=="string"||key==="key"&&duplicate)continue;
-      if(fields[key])details[key]=fields[key];
+      if(typeof fields[key]!=="string")continue;
+      if(fields[key].trim()){
+        if(key==="key"&&duplicate)continue;
+        details[key]=fields[key];
+      }
       delete fields[key];
     }
     if(times.has("timestamp")&&Number.isSafeInteger(fields.timestamp)){

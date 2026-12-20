@@ -199,6 +199,8 @@
 :is(.ap-articles,.ap-article) small.ap-contested{color:#ffcb82;font-weight:600}
 .ap-article{display:grid;grid-template-columns:minmax(0,1fr);gap:10px}
 .ap-article>.ap-values{margin-top:6px;padding-top:12px;border-top:1px solid var(--ap-line)}
+.ap-article .ap-records>li>.ap-values{grid-template-columns:min(45%,7em) minmax(0,1fr);column-gap:8px}
+.ap-article .ap-records>li>.ap-values>dd{text-wrap:balance}
 .ap-info summary{min-height:44px;align-content:center;cursor:pointer;color:var(--ap-accent)}
 .ap-info .ap-values{padding-block:4px 10px}
 .ap-articles>li>.ap-choices{margin:0;align-self:start;grid-column:1/-1}

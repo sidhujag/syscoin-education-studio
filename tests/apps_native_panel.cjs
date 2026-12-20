@@ -404,6 +404,27 @@ test("Late commitment while reviewing shows the status without sending again",as
   await click(p,"Back");assert.ok(await button(p,"Review change").isEnabled());
 });
 
+test("An unavailable receipt keeps its reference and retry only checks its status",async t=>{
+  const p=await interrupted(t),[submitted]=await calls(p,"call");
+  const reference="#"+submitted.request_id.slice(-8);
+  await p.evaluate(()=>{
+    fx.hook=d=>{
+      if(d.action!=="receipt")return;
+      if(!fx.failedCheck){fx.failedCheck=true;throw Object.assign(Error(),{status:503});}
+      const record=fx.absent(d);
+      record.item.state="withheld";
+      return record;
+    };
+  });
+  await click(p,"Check receipt");await text(p,"Receipt "+reference).waitFor();
+  assert.match(await p.innerText(".ap-panel"),/won’t submit another request/);
+  await check(p,"receipt-unavailable");
+  await click(p,"Try again");await text(p,"Withheld").waitFor();
+  assert.ok((await p.innerText(".ap-panel")).includes(reference));
+  assert.deepEqual((await calls(p,"receipt")).map(d=>d.request_id),Array(2).fill(submitted.request_id));
+  assert.equal((await calls(p,"call")).length,1);
+});
+
 for(const issue of ["revision","ID","409","403","unknown"])test("A missing receipt cannot be assumed on "+issue,async t=>{
   const p=await interrupted(t);
   await p.evaluate(issue=>{
@@ -676,7 +697,8 @@ for(const review of [false,true])test("Re-enabling cannot keep a selected target
   assert.equal((await calls(p,"call")).length,1);
 });
 
-for(const lost of [false,true])test("A changed menu retains the exact submitted receipt after a "+(lost?"lost":"late")+" reply",async t=>{
+for(const change of ["menu","off and on","settle while off"])for(const lost of [false,true])
+test("A changed grant retains the submitted receipt · "+change+" · "+(lost?"lost":"late")+" reply",async t=>{
   const p=await records(t);
   await click(p,"Reserve · Studio B · Morning");
   await click(p,"Review change");
@@ -691,10 +713,17 @@ for(const lost of [false,true])test("A changed menu retains the exact submitted 
     };
   },lost);
   await click(p,"Confirm change");await p.waitForFunction(()=>!!fx.release);
-  await p.evaluate(()=>{fx.app.view_stamp="expanded";fx.app.pinned=true;return fx.panel.refresh("pin");});
+  if(change!=="menu"){
+    await p.evaluate(()=>{fx.app.enabled=false;return fx.panel.refresh("off");});
+    await p.getByText(/no longer available to you/).waitFor();
+    if(change==="settle while off")await p.evaluate(()=>fx.release());
+    assert.doesNotMatch(await p.innerText(".ap-panel"),/Studio B|Confirm change|Former private detail|Request received/);
+    assert.deepEqual(await calls(p,"receipt"),[]);
+  }
+  await p.evaluate(()=>{fx.app.enabled=true;fx.app.view_stamp="expanded";fx.app.pinned=true;return fx.panel.refresh("pin");});
   await button(p,"Unpin app").waitFor();
   assert.doesNotMatch(await p.innerText(".ap-panel"),/Studio B|Confirm change/);
-  await p.evaluate(()=>fx.release());
+  if(change!=="settle while off")await p.evaluate(()=>fx.release());
   await text(p,"Submitted “Reserve a studio”").waitFor();
   const [read,write]=await calls(p,"call");
   assert.notEqual(read.request_id,write.request_id);
@@ -704,21 +733,55 @@ for(const lost of [false,true])test("A changed menu retains the exact submitted 
   assert.deepEqual((await calls(p,"call")).map(d=>d.tool),["availability","reserve"]);
 });
 
-test("A failed access check during a change directs the owner to receipts before retrying",async t=>{
+for(const lossFirst of [false,true])
+test("A failed access check points to receipts "+(lossFirst?"after":"before")+" the change loses its reply",async t=>{
   const p=await records(t,320,568);
   await click(p,"Reserve · Studio B · Morning");await click(p,"Review change");
   await p.evaluate(()=>{
     fx.hook=d=>{
-      if(d.action==="catalog")throw Object.assign(Error("Unavailable"),{status:503});
+      if(d.action==="catalog")return new Promise((_,reject)=>fx.fail=()=>reject(Object.assign(Error("Unavailable"),{status:503})));
       if(d.action==="call")return new Promise((_,reject)=>fx.lose=()=>reject(Error("Lost reply")));
     };
   });
   await click(p,"Confirm change");await p.waitForFunction(()=>!!fx.lose);
-  await p.evaluate(()=>fx.panel.refresh("changed"));
-  await p.evaluate(()=>fx.lose());
+  await p.evaluate(()=>{fx.check=fx.panel.refresh("changed");});
+  await p.waitForFunction(()=>!!fx.fail);
+  if(lossFirst){
+    await p.evaluate(()=>fx.lose());
+    await button(p,"Check receipt").waitFor();
+  }
+  await p.evaluate(()=>{fx.fail();return fx.check;});
+  if(!lossFirst)await p.evaluate(()=>fx.lose());
   await button(p,"Browse apps").waitFor();
   assert.match(await p.innerText(".ap-panel"),/My receipts.*before trying it again/);
   assert.doesNotMatch(await p.innerText(".ap-panel"),/Studio B|Confirm change/);
+  assert.deepEqual((await calls(p,"call")).map(d=>d.tool),["availability","reserve"]);
+});
+
+for(const first of ["denial","inventory"])test("A confirmed refusal survives the next refresh · "+first+" first",async t=>{
+  const p=await records(t,320,568);
+  await click(p,"Reserve · Studio B · Morning");await click(p,"Review change");
+  await p.evaluate(()=>{
+    fx.hook=d=>{
+      if(d.action==="call")return new Promise((_,reject)=>fx.deny=()=>reject(Object.assign(Error("Selection expired."),{status:409})));
+      if(d.action==="catalog")return new Promise(resolve=>fx.release=()=>{
+        fx.hook=null;
+        fx.app.view_stamp="updated";
+        resolve({items:[fx.app]});
+      });
+    };
+  });
+  await click(p,"Confirm change");await p.waitForFunction(()=>!!fx.deny);
+  await p.evaluate(()=>{fx.check=fx.panel.refresh("inventory");});await p.waitForFunction(()=>!!fx.release);
+  if(first==="inventory")await p.evaluate(()=>{fx.release();return fx.check;});
+  await p.evaluate(()=>fx.deny());
+  await text(p,"Selection expired.").waitFor();
+  if(first==="denial")await p.evaluate(()=>{fx.release();return fx.check;});
+  await p.evaluate(()=>{fx.app.pinned=true;return fx.panel.refresh("pin");});
+  await text(p,"Selection expired.").waitFor();
+  assert.doesNotMatch(await p.innerText(".ap-panel"),/Confirm change|Studio B|Private receipt|may still arrive/);
+  assert.deepEqual(await calls(p,"receipt"),[]);
+  await click(p,"Back");await text(p,"Private receipt").waitFor();
   assert.deepEqual((await calls(p,"call")).map(d=>d.tool),["availability","reserve"]);
 });
 

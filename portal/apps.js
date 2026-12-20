@@ -58,6 +58,8 @@ function status(text=""){
 // These persistent regions also announce subsequent errors or confirmations.
 // The temporary spinner should not create a second announcement inside them.
 const progressInStatus=(el,text,slow)=>showProgress(el,text,slow,{announce:false});
+const declined="Studio declined this change.";
+const unavailable="This operation is no longer available to you.";
 function row(title,subtitle,run,name){
   const b=button("",run,"ap-row");
   if(name)b.append(logo(name));
@@ -449,21 +451,30 @@ export function createApps(host){
           if(v.kind==="app"||v.kind==="tool"||v.viewStamp)return;
         }
         if(!app.enabled||!sameAccess){reloadSearch=null;forget(app);}
-        if(v.kind==="tool"&&(!app.enabled||!app.permissions.invoke))return back();
-        if(v.submission){
-          // The target has expired, but the submitted request still owns
-          // the screen. Never fall back to the preceding lookup's receipt.
-          return push({kind:"result",title:app.name,app,source:v.submission.request_id,waiting:v.submission},true);
+        if(v.kind==="tool"){
+          // The grant owns the inputs. The submitted request owns its
+          // outcome, including a refusal for which there is no receipt.
+          const {submission}=v;
+          if(submission)return push({kind:"result",title:app.name,app,source:submission.request_id,submission},true);
+          if(!app.enabled||!app.permissions.invoke)return back();
         }
       }catch(e){
         if(!relevant())return;
+        // A response can move the form to its receipt during the lookup.
+        v=current();
         if(definite(e))forget(app);
-        serial++;bar.replaceChildren();
+        const token=++serial;
+        bar.replaceChildren();
         top.querySelectorAll(".ap-pin,.ap-pin+[role=status]").forEach(node=>node.remove());
-        const pending=v.submission||v.waiting;
-        const notice=pending&&!definite(e)?
-          "Couldn’t check this request. Open My receipts in the app before trying it again.":message(e);
-        main.replaceChildren(hint(notice),button("Browse apps",()=>push({kind:"directory",title:"Apps"},true)));
+        const {submission}=v;
+        const request=app.native&&(submission||v.kind==="result");
+        const notice=status(request&&!definite(e)?
+          "Couldn’t check this request. Open My receipts in the app before trying it again.":message(e));
+        if(submission?.refusal)notice.textContent=declined;
+        if(submission?.pending)submission.resume=error=>{
+          if(error&&live(token))notice.textContent=declined;
+        };
+        main.replaceChildren(notice,button("Browse apps",()=>push({kind:"directory",title:"Apps"},true)));
         return;
       }
     }
@@ -652,7 +663,11 @@ export function createApps(host){
       // Tools can be offline while local results and consent still work.
       bar.replaceChildren();
       if(v.kind!=="app")main.replaceChildren();
-      main.append(hint(message(e)),button("Try again",()=>paint(),"ap-retry"));
+      const checkingReceipt=v.kind==="result"&&v.app.native&&v.source;
+      if(checkingReceipt)main.append(heading("Receipt "+receiptRef({request_id:v.source})));
+      const notice=checkingReceipt&&!definite(e)?
+        "Couldn’t check this receipt. Trying again won’t submit another request.":message(e);
+      main.append(hint(notice),button("Try again",()=>paint(),"ap-retry"));
     }).finally(()=>{
       if(!live(token))return;
       loading.remove();
@@ -1187,6 +1202,11 @@ export function createApps(host){
   // view may observe settlement, without replaying the action.
   function settle(record,error){
     record.pending=false;
+    if(error){
+      // Keep only Studio's public refusal text, never the response body.
+      record.refusal=message(error)||declined;
+      delete record.again;
+    }
     const resume=record.resume;
     delete record.resume;
     resume?.(error);
@@ -1202,7 +1222,7 @@ export function createApps(host){
     delete view.picked;
     let review=view.review;
     if(app.native&&(!app.enabled||!app.permissions.invoke)){
-      main.append(hint("This operation is no longer available to you."));return;
+      main.append(hint(unavailable));return;
     }
     const prepared=view.prepared;
     delete view.prepared;
@@ -1262,7 +1282,9 @@ export function createApps(host){
         }
         const data=await host.api(body);
         if(calls.get(key)!==record)return;
-        if(app.native?data.item.state==="succeeded":data.item.state!=="unconfirmed")calls.delete(key);
+        if(app.native?data.item.state==="succeeded":data.item.state!=="unconfirmed"){
+          calls.delete(key);delete record.again;
+        }
         settle(record);
         const applied=app.native&&host.owner&&data.app_revision;
         const stamp=app.native&&host.owner&&data.view_stamp;
@@ -1281,8 +1303,6 @@ export function createApps(host){
         if(!live(token))return;
         if(denied)rejected(e);
         else showReceipt(app,request_id,!retry&&e?.status===409?null:{state:"unconfirmed",fresh:e?.status===428},!!review);
-      }finally{
-        delete view.submission;
       }
     }
     function rejected(e){
@@ -1321,17 +1341,23 @@ export function createApps(host){
     push({kind:"result",title:app.name,app,source,result,applied,viewStamp},replace);
   }
   async function receipt(v,token){
-    const {app,source}=v;
-    if(v.waiting?.pending){
+    const {app,source,submission}=v;
+    if(submission&&(!app.enabled||!app.permissions.invoke)){
+      main.append(status(unavailable));return;
+    }
+    if(submission?.refusal){
+      main.append(status(submission.refusal));return;
+    }
+    if(submission?.pending){
       main.append(progressInStatus(status(),"Submitting…","Still waiting. You can check My receipts."));
-      v.waiting.resume=error=>{
+      submission.resume=error=>{
         if(!live(token))return;
-        if(error)main.replaceChildren(status(message(error)));
+        if(error)main.replaceChildren(status(app.enabled&&app.permissions.invoke?message(error):declined));
         else paint(true);
       };
       return;
     }
-    delete v.waiting;
+    delete v.submission;
     const direct=!!v.result;
     const r=v.result||v.checked||(await host.api({action:"receipt",...identity(app),request_id:source})).item;
     delete v.result;delete v.checked;
@@ -1405,7 +1431,8 @@ export function createApps(host){
         button("Open fresh view",back):button("Open app",open));
       return;
     }
-    main.append(div("private",icon("lock"),"Only you in Studio"),hint(line(appSource(app),when(r.updated))));
+    main.append(div("private",icon("lock"),"Only you in Studio"),
+      hint(line(appSource(app),when(r.updated),app.native&&receiptRef({request_id:source}))));
     if(r.state!=="succeeded"){
       const copy={
         unconfirmed:r.fresh?"Confirm your sign-in in Settings, then check this receipt again.":

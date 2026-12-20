@@ -1,0 +1,203 @@
+"""Resolve one record before using an extractor and one provider before dispatch."""
+import json
+from unittest import TestCase
+from unittest.mock import patch
+
+from studio import agent_decisions, agent_models, agent_tools, agent_wasm, org_store
+from studio.agent import Agent
+from tests import test_agent_decisions as fixture, test_agent_discovery as shared
+from tests.test_agent_tools import copy_tool
+
+
+@fixture.ENGINE
+class Records(TestCase):
+    question = "Which architecture failed on build 8?"
+    earlier = "build 18: target[amd64]."
+    chosen = "Build 8: target[arm64]."
+
+    def setUp(self):
+        self.h = fixture.Decisions()
+        self.addCleanup(self.h.doCleanups)
+        self.h.setUp()
+        self.agent = self.h.a
+        examples = [dict(input="a target[amd64]!", output="amd64"),
+                    dict(input="b:target[armv7]?", output="armv7")]
+        self.assertTrue(self.agent.synthesize("Target", examples, objective="Target",
+                                              purpose="Read hardware identifier")["ok"])
+
+    def test_both_orders_and_deliveries_pin_only_the_named_record_after_reopen(self):
+        for exact in (False, True):
+            for separator in (" ", "\n"):
+                for rows in ((self.earlier, self.chosen), (self.chosen, self.earlier)):
+                    with self.subTest(exact=exact, separator=separator, first=rows[0]):
+                        goal = self.agent.goal(self.question, text=separator.join(rows), tool="auto", exact=exact)
+                        self.assertEqual(self.agent.run(goal=goal)["next"], "tool")
+                        with self.agent.store() as db:
+                            plan, = db.execute("SELECT value FROM checkpoints WHERE goal=?", (goal,)).fetchone()
+                            self.assertEqual(json.loads(plan)["plan"], self.chosen)
+                        answer = Agent(self.agent.path).run(goal=goal, steps=2)
+                        self.assertEqual(answer["text"], "arm64")
+
+    def test_ambiguous_or_missing_record_requires_help_before_spending(self):
+        records = self.earlier + " " + self.chosen
+        cases = [("Which architecture failed?", records), ("architecture", records), (self.question, self.earlier),
+                 (self.question, records.replace(" 8:", " 81:")),
+                 ("Which architecture failed on build 8 and build 18?", records),
+                 (self.question, self.chosen + "\nbuild 8: target[x86]."),
+                 (self.question, self.chosen + " target[x86]."), (self.question, "target[x86] target[arm64]"),
+                 (self.question, records + "\nCorrection: target[x86]."),
+                 (self.question, self.chosen + "\nCorrection: use the newer revision.\n" + self.earlier)]
+        with patch.object(agent_models, "complete", side_effect=AssertionError("Unnecessary model call")), \
+                patch.object(agent_wasm, "run", side_effect=AssertionError("Ambiguous invocation")):
+            for question, packet in cases:
+                for field in ("text", "args"):
+                    with self.subTest(question=question, packet=packet, field=field):
+                        goal = self.agent.goal(question, tool="auto", exact=True, **{field: packet})
+                        result = self.agent.run(goal=goal, steps=3)
+                        self.assertEqual(result["state"], "help")
+                        self.assertIn("record", result["reason"])
+        self.assertFalse(self.agent.inspect()["checkpoints"])
+
+    def test_non_extractor_keeps_the_complete_supplied_input(self):
+        echo = dict(copy_tool(), tests=[dict(input=s, output=s) for s in ("full report", "all rows")])
+        self.assertTrue(self.agent.author(echo, objective="echo")["ok"])
+        packet = self.earlier + "\n" + self.chosen
+        for structured in (False, True):
+            self.h.reply("use:1")
+            goal = self.agent.goal("Return the full report about build 8.", args=packet, tool="echo", exact=True)
+            answer = self.agent.run(goal=goal, steps=3, decide=structured, route=fixture.LLAMA if structured else "")
+            self.assertEqual(answer["text"], packet)
+
+    def test_structured_brief_cannot_override_record_or_guess_one(self):
+        for question, separator, line, expected in (
+                (self.question, " ", None, "completed"), (self.question, "\n", 2, "completed"),
+                (self.question, "\n", 1, "help"), ("Which architecture failed?", " ", None, "help")):
+            with self.subTest(question=question, line=line):
+                packet = self.earlier + separator + self.chosen
+                goal = self.agent.goal(question, text=packet, tool="auto", exact=True)
+                self.h.reply("use:1", **({"line": line} if line else {}))
+                result = self.agent.run(goal=goal, route=fixture.LLAMA, decide=True, steps=3)
+                self.assertEqual(result["state"], expected)
+                if expected == "completed":
+                    self.assertEqual(result["text"], "arm64")
+                else:
+                    self.assertEqual(result["action"], "clarify")
+
+    def test_local_argument_matches_alphanumeric_record_without_entering_model_input(self):
+        for structured in (False, True):
+            self.h.reply("use:1")
+            goal = self.agent.goal("Read the architecture for run Z-9.", tool="auto", exact=True,
+                                   args="run Z-99: target[wrong]. run Z-9: target[chip42].")
+            answer = self.agent.run(goal=goal, steps=3, decide=structured, route=fixture.LLAMA if structured else "")
+            self.assertEqual(answer["text"], "chip42")
+        self.assertNotIn("chip42", str(self.h.llama.request.call_args))
+
+    def test_another_record_cannot_supply_the_missing_base_field(self):
+        examples = [dict(input="a region[north]!", output="north"),
+                    dict(input="b:region[south]?", output="south")]
+        self.agent.synthesize("Location", examples, objective="Location", purpose="Read the region")
+        for packet in ("order 2: region[East]. order 3: billing_region[West].",
+                       "order 3: billing_region[West]. order 2: region[East]."):
+            for number, expected in (("3", "help"), ("2", "completed")):
+                with self.subTest(packet=packet, number=number):
+                    goal = self.agent.goal(f"Read the region from order {number}.",
+                                           args=packet, tool="auto", exact=True)
+                    answer = self.agent.run(goal=goal, steps=3)
+                    self.assertEqual(answer["state"], expected, answer)
+                    if expected == "completed":
+                        self.assertEqual(answer["text"], "East")
+
+
+@fixture.ENGINE
+class Providers(TestCase):
+    packet = "build crate[driver] package[ledger] @3"
+
+    def setUp(self):
+        self.t = t = shared.Methods()
+        self.addCleanup(t.doCleanups)
+        t.setUp()
+        t.native()
+
+        def examples(a, b):
+            return [dict(input=f"q package[{a}] @3", output=a), dict(input=f"z:package[{b}]!", output=b)]
+
+        with org_store.database(t.team, write=True) as db:
+            tool = agent_tools.synthesize(db, "protocol", shared.NAME, examples("sun", "moon"),
+                                          purpose="Read a crate name", objective=shared.NAME,
+                                          request_id="second", now=t.now)
+            pair = tool["id"], tool["version"]
+            reviewer = agent_tools.submit(db, "protocol", *pair, now=t.now)
+            result = agent_tools.evaluate(db, reviewer, *pair, examples("star", "planet"),
+                                          objective=shared.NAME, request_id="second-review", now=t.now)
+            self.assertTrue(result["ok"])
+            agent_tools.approve(db, reviewer, *pair, now=t.now, reason="Independent tests passed.")
+        goal = self.goal()
+        with t.agent.store() as db:
+            row = db.execute("SELECT * FROM goals WHERE id=?", (goal,)).fetchone()
+            self.options = agent_decisions._methods(db, t.agent.actor, row, self.packet, t.agent)
+            choices = agent_decisions.Choices(self.options, {}, {}, 0, 0, "")
+            self.menu = json.loads(agent_decisions._prompt(row, choices))["methods"]
+        self.assertEqual(t.agent.run(goal=goal, steps=3)["state"], "help")
+
+    def goal(self):
+        return self.t.goal(args=self.packet, contacts={})
+
+    def test_matching_descriptions_show_only_public_distinguishers_and_keep_their_provider(self):
+        t = self.t
+        self.assertEqual({m["provider"] for m in self.menu.values()}, {"protocol", "auxpow"})
+        for key, method in self.menu.items():
+            self.assertEqual(set(method), {"provider", "name", "purpose", "shared", "version", "contract"})
+            goal = self.goal()
+            t.h.reply(key)
+            pin = t.decision(goal)["tool"]
+            expected = self.options[key]
+            for field in ("actor", "id", "version", "digest", "operation", "revision"):
+                self.assertEqual(pin[field], expected[field])
+            self.assertEqual(pin["actor"], method["provider"])
+            wire = str(t.h.llama.request.call_args)
+            for private in (self.packet, "package[sun]", "package[planet]", "crate[zip]", pin["operation"]):
+                self.assertNotIn(private, wire)
+            t.reopen()
+            result = t.agent.run(goal=goal, steps=2)
+            self.assertEqual(result["text"], {"protocol": "ledger", "auxpow": "driver"}[pin["actor"]])
+
+    def test_withdrawal_of_selected_provider_cannot_redirect_to_an_identical_title(self):
+        t = self.t
+        goal = self.goal()
+        t.h.reply(next(key for key, method in self.menu.items() if method["provider"] == "protocol"))
+        pin = t.decision(goal)["tool"]
+        with org_store.database(t.team, write=True) as db:
+            agent_tools.withdraw(db, "protocol", pin["id"], pin["version"], now=t.now, reason="Retired.")
+        t.reopen()
+        with patch.object(t.reader, "use_shared", side_effect=AssertionError("Switched provider")):
+            self.assertEqual(t.agent.run(goal=goal, steps=2)["state"], "help")
+        self.assertEqual(t.agent.run(goal=self.goal(), steps=3)["text"], "driver")
+
+    def test_shared_execution_receives_only_the_requested_record(self):
+        t = self.t
+        record = "run 23: crate[driver] package[ledger] @3"
+        packet = "run 22: crate[other] package[elsewhere] @4. " + record
+        goal = t.agent.goal("Which crate name failed on run 23?", text=packet,
+                            tool="auto", shared=True, exact=True, contacts={})
+        t.h.reply(next(key for key, method in self.menu.items() if method["provider"] == "auxpow"))
+        with patch.object(t.reader, "use_shared", wraps=t.reader.use_shared) as invoke:
+            result = t.agent.run(goal=goal, route=fixture.LLAMA, decide=True, steps=3)
+            self.assertEqual(result["text"], "driver")
+            self.assertEqual(invoke.call_args.args[2], record)
+
+    def test_shared_whole_document_operation_keeps_the_complete_argument(self):
+        t = self.t
+        methods = dict(copy_tool(), tests=[dict(input=s, output=s) for s in ("one", "two")])
+        with org_store.database(t.team, write=True) as db:
+            tool = agent_tools.author(db, "protocol", methods, objective="echo", request_id="all", now=t.now)
+            pair = tool["id"], tool["version"]
+            reviewer = agent_tools.submit(db, "protocol", *pair, now=t.now)
+            blind = [dict(input=s, output=s) for s in ("three", "four")]
+            result = agent_tools.evaluate(db, reviewer, *pair, blind, objective="echo",
+                                          request_id="all-review", now=t.now)
+            self.assertTrue(result["ok"])
+            agent_tools.approve(db, reviewer, *pair, now=t.now, reason="Independent tests passed.")
+        packet = "run 22: crate[other].\nrun 23: crate[driver]"
+        goal = t.agent.goal("Return the full report about run 23.", args=packet,
+                            tool="echo", shared=True, exact=True, contacts={})
+        self.assertEqual(t.agent.run(goal=goal, steps=3)["text"], packet)

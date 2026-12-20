@@ -102,7 +102,7 @@ def _prompt(db, row):
     return text("\n".join(lines), 64000)
 
 
-def _candidate(db, row, actor, agent=None):
+def _candidate(db, row, actor, agent=None, *, offer=False):
     options = agent_discovery.ranked(db, actor, row, json.loads(row["arguments"]), agent)
     if not options or len(options) > 1 and (row["tool"] != "auto" or options[0][0] == options[1][0]):
         return None
@@ -119,7 +119,7 @@ def _candidate(db, row, actor, agent=None):
                              (row["id"], row["step"] - 1)).fetchone()
         if failure and (pin := json.loads(failure["receipt"]).get("plan_digest")) and digest(candidate) != pin:
             raise _Wait("help", "The previous attempt used a different tool. Review it and replan.")
-    return candidate
+    return options[0][1] if offer else candidate
 
 
 def _check_tool(db, row, agent, pin):
@@ -163,6 +163,13 @@ class _Wait(Exception):
         self.details = details
 
 
+def _record(question, source):
+    selected = agent_discovery.record_input(question, source)
+    if selected is None:
+        raise _Wait("help", agent_discovery.RECORD_HELP)
+    return selected
+
+
 class Personal:
     def __init__(self, agent, row, lease, route, effort, selection=None):
         self.agent, self.goal, self.lease = agent, row["id"], lease
@@ -170,6 +177,7 @@ class Personal:
         self.route, self.effort = route, effort
         self.selection = selection
         self.candidate = None
+        self.select_record = False
         self.reply = None
 
     def _verify_reply(self):
@@ -225,14 +233,24 @@ class Personal:
                 return (value if isinstance(value, str) else encode(value),
                         dict(delivery="exact", usage_ref=usage["usage_ref"]))
             if row["phase"] == "plan":
-                self.candidate = _candidate(db, row, self.agent.actor, self.agent)
-                if self.candidate is None:
+                card = _candidate(db, row, self.agent.actor, self.agent, offer=True)
+                if card is None:
                     raise _Wait("help", "No single matching tool. Author one or choose its exact name.")
+                self.candidate = agent_discovery.pin(card)
+                self.select_record = card.get("select_record", False)
             prompt = _prompt(db, row)
             pin = digest(self.candidate) if self.candidate else None
-            select_line = pin is not None and json.loads(row["arguments"]) is None
-            if select_line and not prompt.partition("\n")[2].strip():
-                raise _Wait("help", "Use provide GOAL TEXT to supply evidence for the local tool.")
+            argument = json.loads(row["arguments"])
+            select_line = pin is not None and argument is None
+            if select_line:
+                question, _, source = prompt.partition("\n")
+                if not source.strip():
+                    raise _Wait("help", "Use provide GOAL TEXT to supply evidence for the local tool.")
+                if self.select_record:
+                    prompt = question + "\n" + _record(question, source)
+            elif pin and self.select_record:
+                # Check before inference without adding private arguments to the prompt.
+                _record(row["objective"], argument)
             external = bool(db.execute("SELECT 1 FROM originated WHERE goal=?", (self.goal,)).fetchone())
             if not receipt and row["phase"] == "answer" and not row["brief"].strip() and row["memories"] == "[]":
                 route = agent_inference.choose(db, self.agent.actor, objective=self.objective,
@@ -269,7 +287,10 @@ class Personal:
 
     def operation(self, step, result):
         if self.candidate:
-            return dict(tool=self.candidate, plan=result)
+            plan = dict(tool=self.candidate, plan=result)
+            if self.select_record:
+                plan["select_record"] = True
+            return plan
 
     def observe(self, step):
         proof = self._verify_reply()
@@ -281,6 +302,8 @@ class Personal:
             value = json.loads(row["arguments"])
             if value is None:
                 value = plan["plan"]
+            elif plan.get("select_record"):
+                value = _record(row["objective"], value)
             if not connection:
                 try:
                     record = agent_tools.execute(db, self.agent.actor, tool["id"], tool["version"], value,

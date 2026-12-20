@@ -151,9 +151,48 @@ _CONTEXT = re.compile(r"[?!;]|\b(?:from|for|in|on|using|given|when|where|did|doe
 _OUTPUT_TYPE = re.compile(r"\bas (?:an? )?(integer|boolean|string|strings|list of strings|text)\b")
 _COMPOUND = re.compile(r"\b(?:and|or|with)\b|[|,+]")
 _LABEL = r"""(?<![\w.-])([\w.-]{1,64})["'\s]*[=:({\[<]["'\s]*"""
+_HEADER = re.compile(r"(?<![\w.-])([\w.-]{1,64})[ \t]+#?([\w.-]{1,64})[ \t]*:")
+RECORD_HELP = "Choose one record. Name its identifier or provide just that record as the tool input."
 _FILLER = {"failed", "failing", "fail", "field", "value", "only", "output", "result"}
 _ALIASES = {"id": "identifier", "arch": "architecture", "cpu": "processor", "pkg": "package",
             "crate": "package"}
+
+
+def record_input(question, source):
+    """Keep a named record verbatim. Repeated fields without a unique selection need clarification."""
+    if not isinstance(source, str):
+        return source
+    goal = question.casefold()
+
+    def repeated(text):
+        keys = re.findall(_LABEL, text.casefold())
+        return len(keys) != len(set(keys))
+
+    # A line may contain several records. Match complete header tokens, never
+    # a substring of another identifier or a value inside a field.
+    heads = list(_HEADER.finditer(source))
+    if not heads:
+        return None if repeated(source) else source
+    tokens = [word.rstrip(".") for word in re.findall(r"[\w.-]+", goal)]
+    pairs = set(zip(tokens, tokens[1:]))
+    matches = [i for i, head in enumerate(heads) if (head[1].casefold(), head[2].casefold()) in pairs]
+    if len(heads) == 1 and not matches and not repeated(source):
+        # A single supplied record is normally sufficient, except when the
+        # question identifies a different record of that kind.
+        kind = heads[0][1].casefold()
+        return None if any(k == kind and re.search(r"\d", v) for k, v in pairs) else source
+    if len(matches) != 1:
+        return None
+    index, = matches
+    head = heads[index]
+    if any(other is not head and other[1].casefold() == head[1].casefold()
+           and other[2].casefold() in tokens for other in heads):
+        return None
+    end = next((h.start() for h in heads[index + 1:] if h[1].casefold() == head[1].casefold()), len(source))
+    record = source[head.start():end].rstrip()
+    # Shared authorizations cover one line. Never drop a continuation or
+    # choose the first of two values on the same record.
+    return None if len(record.splitlines()) > 1 or repeated(record) else record
 
 
 def _subject(text):
@@ -300,6 +339,14 @@ def rank(cards, row, value=None, *, db=None):
     goal = row["objective"].strip().casefold()
     objective = _terms(goal)
     source = row["brief"] if value is None else value
+    selected = source if learning else record_input(goal, source)
+    resolve = selected != source
+    # Shared readers can advertise a field anywhere in the packet, even
+    # when the requested record lacks it. Their examples remain private.
+    keys_present = _concepts(" ".join(re.findall(_LABEL, source))) if resolve else set()
+    if selected is not None:
+        # Format hints and key collisions must concern this record alone.
+        source = selected
     evidence = _terms(source) - objective if isinstance(source, str) else set()
     cast = _OUTPUT_TYPE.search(goal)
     requested = bool("?" in goal or _REQUEST.search(goal) or cast)
@@ -320,13 +367,16 @@ def rank(cards, row, value=None, *, db=None):
         # A literal title is also a catalogue search. Preserve other related
         # suggestions in the structured menu, after the exact title.
         catalogue = not requested and any(c["name"].strip().casefold() == goal for c in cards)
-    records = source.splitlines() if value is None else (value,)
+    records = source.splitlines() if value is None else (source,)
     matches = []
     for card in cards:
         name = card["name"].strip().casefold()
         label = _label(db, card, records) if not learning else ""
         if label is None:
             continue
+        if resolve and (label or "operation" in card and keys_present &
+                        (_concepts(name) | _concepts(_subject(card["purpose"])))):
+            card = dict(card, select_record=True)
         if automatic:
             # A word shared by two distinct record keys cannot substitute
             # for the requested field, even if its parser has been retired.

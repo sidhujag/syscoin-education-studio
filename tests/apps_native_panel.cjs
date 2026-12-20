@@ -854,6 +854,47 @@ for(const same of [false,true])test("An earlier refusal belongs to its own form 
   assert.match(await p.innerText(".ap-panel"),same?/Studio B/:/Studio A/);
 });
 
+for(const changed of [false,true])for(const shortcut of [false,true])
+test((shortcut?"Next page":"A late form description")+" waits for "+(changed?"renewed":"unchanged")+" access",async t=>{
+  const p=await records(t,320,568);
+  if(!shortcut){
+    await click(p,"Reserve · Studio B · Morning");await p.getByLabel("Notes",{exact:true}).fill("Hold until Friday");
+    await click(p,"Review change");await button(p,"Confirm change").waitFor();
+  }
+  await p.evaluate(()=>{
+    fx.hook=d=>{
+      if(d.action==="describe")return new Promise(resolve=>fx.schema=()=>resolve({item:fx.tools.find(o=>o.name===d.tool)}));
+      if(d.action==="catalog")return new Promise(resolve=>fx.confirm=()=>resolve({items:[fx.app]}));
+    };
+  });
+  await click(p,shortcut?"Next page · More studios":"Back");await p.waitForFunction(()=>!!fx.schema);
+  await p.evaluate(async changed=>{
+    if(changed)fx.app.view_stamp="new";
+    fx.seen=false;
+    new MutationObserver(()=>{
+      if(document.querySelector(".ap-target,.ap-review,.ap-form [name]"))fx.seen=true;
+    }).observe(document.querySelector(".ap-panel"),{childList:true,subtree:true});
+    fx.waiting=fx.panel.refresh("pending");
+    fx.schema();
+    await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve())));
+  },changed);
+  assert.equal(await p.evaluate(()=>fx.seen),false);
+  assert.equal((await calls(p,"call")).length,1);
+  await p.evaluate(()=>{fx.confirm();return fx.waiting;});
+  if(changed){
+    await text(p,"Private receipt").waitFor();
+    assert.equal(await p.evaluate(()=>fx.seen),false);
+    assert.doesNotMatch(await p.innerText(".ap-panel"),/Studio B|Hold until Friday/);
+  }else if(shortcut){
+    await text(p,"Private detail").waitFor();
+  }else{
+    await button(p,"Review change").waitFor();
+    assert.equal(await p.getByLabel("Notes",{exact:true}).inputValue(),"Hold until Friday");
+  }
+  assert.deepEqual((await calls(p,"call")).map(d=>d.arguments),shortcut&&!changed?[{},{cursor:2}]:[{}]);
+  assert.equal((await calls(p,"catalog")).length,1);
+});
+
 test("The application cannot silently switch from a private read to a change",async t=>{
   const p=await records(t);
   await p.evaluate(()=>fx.read.effect="change");

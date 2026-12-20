@@ -1239,6 +1239,9 @@ export function createApps(host){
     const prepared=view.prepared;
     delete view.prepared;
     const item=prepared??(await host.api({action:"describe",...identity(app),tool:tool.name,version:tool.version})).item;
+    // A settings update can arrive during describe. Wait before restoring
+    // the selection or acting on a read shortcut, just as for a private result.
+    if(checking)await currentAccess(token);
     if(!live(token))return;
     if(tool.name!==item.name||tool.version!==item.version)throw Error();
     const change=app.native&&item.effect==="change";

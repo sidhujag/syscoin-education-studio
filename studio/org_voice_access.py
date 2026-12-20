@@ -176,7 +176,20 @@ def funding(db, actor, service, *, meeting=False):
 
 
 def permitted(db, actor, deployment, *, meeting=False):
-    return actor not in org_arrival_mail.external(db) or bool(_grant(db, actor, deployment, meeting=meeting))
+    # Every seat in an independent Studio needs a grant. Avoid expanding
+    # the whole roster for each visit on an attendance page.
+    from . import org_founder
+    if not org_founder.independent(db) and actor not in org_arrival_mail.external(db):
+        return True
+    return bool(_grant(db, actor, deployment, meeting=meeting))
+
+
+def meet_view(db, actor, now, deployment):
+    """Owner chat, Apps and private voice share the same current Meet choices."""
+    visit = org_attendance.view(db, actor, now)
+    if visit and not permitted(db, actor, deployment, meeting=True):
+        visit["actions"] = [action for action in visit["actions"] if action == "leave"]
+    return visit
 
 
 def require(db, actor, deployment, *, meeting=False):

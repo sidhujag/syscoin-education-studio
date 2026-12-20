@@ -37,7 +37,7 @@ class PeerCompute(TestCase):
             self.assertTrue(cpu.offer(db, "worker", 1, w.now, IMAGE))
             actors = cpu.owner(db, w.now, deployment="fixture")["actors"]
             scope = next(v["scope"] for v in actors if v["actor"] == w.members[0])
-            cpu.change(db, w.now, dict(action="grant", actor=w.members[0], scope=scope, slot="worker",
+            cpu.decide(db, w.now, dict(action="grant", actor=w.members[0], scope=scope, slot="worker",
                        revision=1, limit=2, minutes=10, operation="permit"), deployment="fixture")
         self.a, self.manager = (client.Client(a, w.transport) for a in w.agents)
         grant, = self.a.status()["grants"]

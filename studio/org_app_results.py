@@ -114,11 +114,20 @@ def prepare(db, access, data, *, session=None):
                 any(not isinstance(v, str) or not v.strip() or len(v) > 96 or not v.isprintable()
                     for v in names) or len(set(names)) != len(names)):
             raise ValueError("Name up to 32 distinct input fields.")
-    elif action in ("describe", "call"):
-        fields(data, "app revision tool version" + (" arguments request_id" if action == "call" else ""),
-               "protocol proof operator" if access.native and action == "call" else "")
-        require(isinstance(data["tool"], str) and access.permits("invoke", data["tool"])
-                and isinstance(data["version"], str) and 0 < len(data["version"]) <= 128)
+    elif action in ("resolve", "describe", "call"):
+        if action == "resolve":
+            # A directory reference identifies an operation, never an authorization.
+            # Remote names are listed without contacting their providers for versions.
+            fields(data, "app revision tool reference", "version")
+        else:
+            fields(data, "app revision tool version" + (" arguments request_id" if action == "call" else ""),
+                   "protocol proof operator" if access.native and action == "call" else "")
+        require(isinstance(data["tool"], str) and access.permits("invoke", data["tool"]))
+        if action == "resolve":
+            from .app_search import _operation_id
+            require(data["reference"] == _operation_id(data["app"], data["tool"]))
+        if "version" in data or access.native:
+            require(isinstance(data.get("version"), str) and 0 < len(data["version"]) <= 128)
         if action == "call":
             if not isinstance(data["arguments"], dict) or len(encode(data["arguments"]).encode()) > 24000:
                 raise ValueError("Use a small JSON object for the app inputs.")
@@ -127,10 +136,16 @@ def prepare(db, access, data, *, session=None):
             if access.native:
                 return _local(db, access, data, session)
         elif access.native:
-            return dict(item=access.native.selected(data))
+            return _schema(access, data, access.native.selected(data))
     else:
         raise ValueError("Choose a supported app action.")
     return Remote(access, data)
+
+
+def _schema(access, data, item):
+    if data["action"] == "resolve":
+        return dict(app=access.profile(), item=item)
+    return dict(item=item)
 
 
 def _local(db, access, data, session):
@@ -176,11 +191,12 @@ class Remote:
             with session.transaction() as (db, now, hub):
                 require(self._current(hub, db, now))
             allowed = [item for item in items if self.access.permits("invoke", item["name"])]
-        if self.data["action"] == "describe":
+        if self.data["action"] in ("resolve", "describe"):
             for item in allowed:
-                if item["name"] == self.data["tool"] and item["version"] == self.data["version"]:
+                if item["name"] == self.data["tool"] and item["version"] == self.data.get("version", item["version"]):
                     require(len(encode(item).encode()) <= 180000)
-                    return dict(item=dict(item, present=self.access.permits("present", item["name"])))
+                    item = dict(item, present=self.access.permits("present", item["name"]))
+                    return _schema(self.access, self.data, item)
             raise store.Conflict(CHANGED)
         rows = allowed if self.access.native else [dict(name=item["name"], title=item["title"][:200], description=item["description"][:600],
                      version=item["version"], present=self.access.permits("present", item["name"]),

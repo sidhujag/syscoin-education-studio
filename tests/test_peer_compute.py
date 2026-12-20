@@ -66,7 +66,8 @@ def authorize(db, now, slot=SLOT, revision=1, deployment="fixture", actor="auxpo
     seat = next(row for row in view["actors"] if row["actor"]==actor)
     data = dict(action="grant",actor=actor,scope=seat["scope"],slot=slot,revision=revision,
                 limit=4,minutes=30,operation="owner-1")
-    return cpu.change(db,now,dict(data,**options),deployment=deployment)
+    cpu.decide(db,now,dict(data,**options),deployment=deployment)
+    return cpu.owner(db,now,deployment=deployment)
 
 
 class Queue(TestCase):
@@ -131,14 +132,16 @@ class Queue(TestCase):
             for change in (dict(actor="rpc"),dict(limit=0),dict(limit=9),dict(limit=True),dict(minutes=61),
                            dict(minutes=0),dict(scope="0"*64),dict(slot="other"),dict(revision=2)):
                 with self.subTest(change=change), self.assertRaises(ValueError):
-                    cpu.change(db,NOW,dict(data,**change),deployment="fixture")
+                    cpu.decide(db,NOW,dict(data,**change),deployment="fixture")
             self.assertFalse(cpu.installed(db))
-            initial = cpu.change(db,NOW,data,deployment="fixture")
-            self.assertEqual(cpu.change(db,NOW,data,deployment="fixture"),initial)
+            receipt = cpu.decide(db,NOW,data,deployment="fixture")
+            initial = cpu.owner(db,NOW,deployment="fixture")
+            self.assertEqual(cpu.decide(db,NOW,data,deployment="fixture"),receipt)
+            self.assertEqual(cpu.owner(db,NOW,deployment="fixture"),initial)
             with self.assertRaises(store.Conflict):
-                cpu.change(db,NOW,dict(data,minutes=30),deployment="fixture")
+                cpu.decide(db,NOW,dict(data,minutes=30),deployment="fixture")
             with self.assertRaises(store.Conflict):
-                cpu.change(db,NOW,dict(data,operation="again"),deployment="fixture")
+                cpu.decide(db,NOW,dict(data,operation="again"),deployment="fixture")
             with self.assertRaises(store.Conflict):
                 other.call(db,NOW,action="status")
             self.assertEqual(len(initial["grants"]),1)
@@ -361,12 +364,12 @@ class Queue(TestCase):
             self.assertTrue(self.start(db,task))
             pending = cpu.owner(db,NOW,deployment="fixture")["actors"][0]["scope"]
             withdrawal = dict(action="revoke",id=1,operation="pause")
-            cpu.change(db,NOW+1,withdrawal,deployment="fixture")
-            cpu.change(db,NOW+2,withdrawal,deployment="fixture")
+            receipt = cpu.decide(db,NOW+1,withdrawal,deployment="fixture")
+            self.assertEqual(cpu.decide(db,NOW+2,withdrawal,deployment="fixture"),receipt)
             stale = dict(action="grant",actor="auxpow",scope=pending,slot=SLOT,revision=1,
                          limit=8,minutes=30,operation="stale")
             with self.assertRaises(store.Conflict):
-                cpu.change(db,NOW+3,stale,deployment="fixture")
+                cpu.decide(db,NOW+3,stale,deployment="fixture")
             self.assertTrue(cpu.busy(db,NOW+3,SLOT))
             self.assertFalse(cpu.finish(db,NOW+4,SLOT,2,task,"[1]"))
             self.assertTrue(cpu.finish(db,NOW+5,SLOT,1,task,"[10,4]"))

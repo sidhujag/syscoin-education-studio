@@ -8,6 +8,7 @@ import re
 
 from . import app_discovery, app_mcp, org_peer_access as seats, org_peer_resources, org_store as store
 from .agent_store import digest
+from .app_mcp import ConfigError
 
 CHANGED = "Check the app, its current version and your access."
 _ID = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,95}")
@@ -36,7 +37,7 @@ def fields(data, required="", optional=""):
 def _unique(pairs):
     result = dict(pairs)
     if len(result) != len(pairs):
-        raise ValueError("Repeated app field.")
+        raise ConfigError("Remove repeated keys from the Apps file.")
     return result
 
 
@@ -52,32 +53,36 @@ class Installation:
     def configured(cls, entry):
         if (not isinstance(entry, dict) or set(entry) - {"managed", "coordinator"} != {
                 "id", "name", "provider", "description", "revision", "server", "access"}):
-            raise ValueError()
+            raise ConfigError("entry must contain id, name, provider, description, revision, server and access.")
         managed, coordinator = entry.get("managed", False), entry.get("coordinator", False)
         if type(managed) is not bool or type(coordinator) is not bool or coordinator and not managed:
-            raise ValueError()
+            raise ConfigError("managed and coordinator must be booleans. Delegate only managed apps.")
         profile = {k: entry[k] for k in ("id", "name", "provider", "description", "revision")}
         for key, value in profile.items():
             if (not isinstance(value, str) or not value.isprintable() or not value.strip()
                     or len(value) > (600 if key == "description" else 128)):
-                raise ValueError()
+                raise ConfigError(f"{key} needs nonempty printable text within the field limit.")
         server, grants = entry["server"], entry["access"]
-        if (not _ID.fullmatch(entry["id"]) or not isinstance(server, dict)
-                or not isinstance(grants, dict)):
-            raise ValueError()
-        app_mcp.resource_map(server)
-        for principal, grant in grants.items():
+        if not _ID.fullmatch(entry["id"]):
+            raise ConfigError("id must be a short identifier starting with a letter or digit.")
+        if not isinstance(server, dict) or not isinstance(grants, dict):
+            raise ConfigError("server and access must be objects.")
+        try:
+            app_mcp.resource_map(server)
+        except ValueError:
+            raise ConfigError("server.resources needs short aliases and unique fixed URIs.") from None
+        for index, (principal, grant) in enumerate(grants.items()):
             if (not _PRINCIPAL.fullmatch(principal) or not isinstance(grant, dict)
                     or grant.keys() - {"invoke", "present", "subscribe", "revision"}
                     or type(grant.get("subscribe", False)) is not bool
                     or not isinstance(grant.get("revision", ""), str)):
-                raise ValueError()
+                raise ConfigError(f"access[{index}] needs a valid principal and grant fields.")
             for op in ("invoke", "present"):
                 names = grant.get(op, [])
                 if not isinstance(names, list) or not all(isinstance(v, str) and 0 < len(v) <= 128 for v in names):
-                    raise ValueError()
+                    raise ConfigError(f"access[{index}].{op} needs a list of operation names.")
             if set(grant.get("present", [])) - set(grant.get("invoke", [])):
-                raise ValueError()
+                raise ConfigError(f"access[{index}].present must include only operations listed in invoke.")
         # Curation authority can change independently of installed access.
         profile["revision"] = digest([profile, server, grants] if managed else [profile, server])
         return cls(profile, server, grants, managed, coordinator)
@@ -93,6 +98,28 @@ class Hub:
         self.native = {app.id: app for app in native}
         self._cache = None, None
 
+    def parse(self, source, *, preflight=False):
+        """One parser for the live directory and the local configuration check."""
+        raw = json.load(source, object_pairs_hook=_unique)
+        if (not isinstance(raw, dict) or set(raw) != {"installations"}
+                or not isinstance(raw["installations"], list)):
+            raise ConfigError("Use one object containing an installations array.")
+        items, visible = {}, {}
+        for index, row in enumerate(raw["installations"]):
+            try:
+                app = Installation.configured(row)
+                name = app.profile["id"]
+                if name in items or name in self.native:
+                    raise ConfigError("id duplicates an installation or built-in.")
+                if preflight:
+                    app_mcp.endpoint(app.server, preflight=True)
+            except ConfigError as error:
+                raise ConfigError(f"installations[{index}].{error}") from None
+            items[name] = app
+            for principal in app.access:
+                visible.setdefault(principal, []).append(name)
+        return items, visible, digest(raw)
+
     def read(self):
         # Cache the parsed file, never a viewer's access. Re-open at each
         # authority boundary so an atomic replacement takes effect at once.
@@ -105,20 +132,7 @@ class Hub:
                 previous, saved = self._cache
                 if stamp == previous:
                     return Directory(self.owner, *saved)
-                raw = json.load(source, object_pairs_hook=_unique)
-            if (not isinstance(raw, dict) or set(raw) != {"installations"}
-                    or not isinstance(raw["installations"], list)):
-                raise ValueError()
-            items, visible = {}, {}
-            for row in raw["installations"]:
-                app = Installation.configured(row)
-                name = app.profile["id"]
-                if name in items or name in self.native:
-                    raise ValueError()
-                items[name] = app
-                for principal in app.access:
-                    visible.setdefault(principal, []).append(name)
-            saved = items, visible, digest(raw)
+                saved = self.parse(source)
             self._cache = stamp, saved
             return Directory(self.owner, *saved)
         except (ValueError, TypeError, OSError, RecursionError, OverflowError):

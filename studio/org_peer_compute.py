@@ -335,12 +335,6 @@ def revoke(db, actor, now, id, operation, reason, deployment=""):
                    dict(action="revoke",id=id,operation=operation,reason=reason))
 
 
-def change(db, now, data, *, deployment=""):
-    """Called only after fresh owner approval. Retries return the current redacted view."""
-    decide(db,now,data,deployment=deployment)
-    return owner(db,now,deployment=deployment)
-
-
 def decide(db, now, data, *, deployment=""):
     """The same fresh owner decision, returning just its immutable receipt."""
     view = _View(db,now,deployment)

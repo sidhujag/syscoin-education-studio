@@ -62,6 +62,10 @@ async function mount(t,width=390,height=844,guest=false){
           (r.id===q||q==="release")),next:null,truncated:false};
       }
       if(data.action==="tools")return {items:[{...tool,name:"wrong"},tool],next:null};
+      if(data.action==="resolve"){
+        const hit=rows.find(r=>r.kind==="operation"&&r.id===data.reference&&r.app===data.app&&r.operation===data.tool);
+        return hit?{app:{...app,native:hit.native},item:tool}:{};
+      }
       if(data.action==="describe")return {item:tool};
     }
     throw Error("Unexpected request "+op+" "+JSON.stringify(data));
@@ -145,7 +149,7 @@ for(const [w,h] of [[320,568],[390,844],[568,320],[880,760],[1320,856]]){
     await panel.getByText("Current text for method:2").waitFor();
     await button("Open in Knowledge").click();
     await p.locator("#knowledge-detail").getByText("Current text for method:2").waitFor();
-    assert.equal(calls.filter(d=>["describe","tools","call"].includes(d.action)).length,0);
+    assert.equal(calls.filter(d=>["describe","resolve","tools","call"].includes(d.action)).length,0);
   });
 }
 
@@ -155,10 +159,10 @@ test("External metadata stays local until explicit choice and exact schema",asyn
   await button("Open operation").waitFor();
   assert.deepEqual(calls.at(-1),{action:"discover",query:"opaque-ID",cursor:0,kinds:["operation"]});
   assert.ok(calls.every(d=>["catalog","discover"].includes(d.action)));
+  const before=calls.length;
   await button("Open operation").click();
   await panel.getByLabel("Project").fill("Kit");
-  assert.deepEqual(calls.slice(-2),[{action:"tools",app:"north",revision:"r1",query:"Read:Dates",cursor:0},
-    {action:"describe",app:"north",revision:"r1",tool:"Read:Dates",version:"v1"}]);
+  assert.deepEqual(calls.slice(before),[{action:"resolve",app:"north",revision:"r1",tool:"Read:Dates",reference:"opaque-ID"}]);
   await button("Back").click();await pick("Read:Dates").click();await button("Open operation").click();
   assert.equal(await panel.getByLabel("Project").inputValue(),"Kit");
   assert.equal(calls.filter(d=>d.action==="call").length,0);
@@ -264,6 +268,7 @@ for(const change of ["revision","version","name","scope"])test("Operation blocke
   if(change==="scope")rows.pop();
   await button("Open operation").click();
   await panel.getByText(/changed or is no longer available/).waitFor();
+  assert.deepEqual(calls.at(-1),{action:"resolve",app:"north",revision:"r1",tool:"Read:Dates",reference:"opaque-ID",version:"v1"});
   assert.equal(calls.filter(d=>["describe","call"].includes(d.action)).length,0);
   if(["revision","scope"].includes(change))assert.equal(calls.filter(d=>d.action==="tools").length,0);
 });
@@ -281,7 +286,8 @@ test("Recent Find selection affects only the next authorized picker order",async
   await plus.click();await first.waitFor();assert.equal(await first.innerText(),state.app.name);
   await p.keyboard.press("Escape");visible=false;await plus.click();await first.waitFor();
   assert.deepEqual(await p.locator(".apps-result strong").allTextContents(),[alternate.name]);
-  assert.equal(calls.filter(d=>d.action==="tools").length,1);
+  assert.equal(calls.filter(d=>d.action==="resolve").length,1);
+  assert.equal(calls.filter(d=>d.action==="tools").length,0);
 });
 
 test("No installed apps still offers Find. A revoked role cannot open a profile",async t=>{

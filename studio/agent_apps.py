@@ -104,6 +104,21 @@ class Client:
         filters = {} if kinds is None else dict(kinds=list(kinds))
         return self._send("discover", query=query, cursor=cursor, **filters)
 
+    def resolve(self, hit):
+        """Open one chosen operation from discover(). Fetch its schema without calling it."""
+        if hit.get("kind") != "operation" or not hit.get("enabled"):
+            raise ValueError("Choose an enabled operation from Studio search.")
+        version = {"version": hit["version"]} if "version" in hit else {}
+        data = self._send("resolve", app=hit["app"], revision=hit["revision"], reference=hit["id"],
+                          tool=hit["operation"], **version)
+        app, item = data["app"], data["item"]
+        if (app["id"] != hit["app"] or app["revision"] != hit["revision"] or not app["enabled"]
+                or bool(app.get("native")) != hit["native"]
+                or not app["permissions"]["invoke"] or item["name"] != hit["operation"]
+                or not item["version"] or item["version"] != hit.get("version", item["version"])):
+            raise ValueError("The selected operation changed. Find it again.")
+        return app, item
+
     def managed(self):
         """List shared installations delegated to the current coordinator."""
         return self._send("managed")

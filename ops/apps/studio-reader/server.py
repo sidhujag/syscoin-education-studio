@@ -113,7 +113,7 @@ def make_server(apps, *, thread=None, root=0, receipts=False, discover=False):
 
     def receipt(app, revision, request_id):
         state = apps.receipt(dict(id=app, revision=revision), request_id)["state"]
-        if state not in ("succeeded", "failed", "unconfirmed", "withheld"):
+        if state not in ("succeeded", "failed", "unconfirmed", "withheld", "not_recorded", "cancelled"):
             raise ValueError()
         return dict(state=state)
 

@@ -1,7 +1,7 @@
 """Private Calendar and Meet controls. The existing connector owns admission and media."""
 from hashlib import sha256
 
-from . import org_apps, org_attendance, org_founder, org_peer_access, org_store as store, org_voice_access
+from . import org_apps, org_attendance, org_peer_access, org_store as store, org_voice_access
 from .agent_store import digest
 from .app_native import Action, App, Reply, Tool
 
@@ -56,15 +56,6 @@ def _calendar(member, name, calendar, *, owner=False):
     return Reply(text, {"member": member, "name": name, "calendar": calendar}, actions=actions)
 
 
-def _actions(ctx, member, visit):
-    # Every seat is external in an independent Studio. Check its grant directly
-    # instead of rebuilding the complete external roster for each visible row.
-    allowed = org_voice_access._grant if org_founder.independent(ctx.db) else org_voice_access.permitted
-    if visit and not allowed(ctx.db, member, ctx.deployment, meeting=True):
-        visit["actions"] = [v for v in visit["actions"] if v == "leave"]
-    return visit
-
-
 def _attendance(ctx, args):
     if not ctx.owner:
         raise PermissionError()
@@ -84,8 +75,8 @@ def _attendance(ctx, args):
             (cursor, ctx.now, ctx.now - org_attendance.FRESH, _PAGE + 1)).fetchall()
     items = []
     for member, name in rows[:_PAGE]:
-        if visit := org_attendance.view(ctx.db, member, ctx.now):
-            items.append(dict(member=member, name=name, **_actions(ctx, member, visit)))
+        if visit := org_voice_access.meet_view(ctx.db, member, ctx.now, ctx.deployment):
+            items.append(dict(member=member, name=name, **visit))
     actions = []
     for row, visit in enumerate(items):
         for intent in visit["actions"]:
@@ -126,7 +117,6 @@ def _attend(ctx, args):
     if not ctx.owner or not ctx.request_id:
         raise PermissionError()
     result = cloud_voice.owner_meet(ctx.db, ctx.now, ctx.deployment, **args)
-    result["meet"] = _actions(ctx, args["member"], result["meet"])
     name = store.member(ctx.db, args["member"])["name"]
     text = args["intent"].capitalize() + " requested."
     if args["intent"] != "leave":

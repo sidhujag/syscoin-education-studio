@@ -558,7 +558,8 @@ export function createApps(host){
     if(focus&&!recover&&(!returning||host.root.contains(document.activeElement)||document.activeElement===document.body))
       title.focus({preventScroll:true});
     const loading=status("Loading…");
-    main.append(loading);
+    // Updates has independent status messages for private and shared reads.
+    if(v.kind!=="updates")main.append(loading);
     const render={directory:directory,shared:directory,updates:directory,match:matchPage,app:appPage,tool:toolPage,
       results:history,result:receipt,preview:preview,card:detail,managed,install};
     Promise.resolve().then(()=>live(token)&&render[v.kind](v,token)).catch(e=>{
@@ -625,22 +626,27 @@ export function createApps(host){
     let seq=0,next,loaded=0;
     const reset=()=>{v.pages=1;load();};
     input.oninput=e=>{
-      clearTimeout(timer);seq++;v.query=input.value;
+      clearTimeout(timer);v.query=input.value;
+      // Local filtering does not issue a replacement read. Keep the first
+      // page or Show more response, then apply the latest filter to it.
       if(local){filterRows();return;}
+      seq++;
       out.replaceChildren();more.hidden=true;notice.replaceChildren();
       v.pages=1;
       if(e.isComposing)return;
       timer=setTimeout(reset,250);
     };
     input.onkeydown=e=>{
-      if(e.key==="ArrowDown"&&!e.isComposing&&out.firstElementChild){
-        e.preventDefault();out.firstElementChild.focus();
+      if(e.key==="ArrowDown"&&!e.isComposing){
+        const first=out.querySelector(":scope > :not([hidden])");
+        if(first){e.preventDefault();first.focus();}
       }
     };
     search.onsubmit=e=>{e.preventDefault();if(!local)reset();};
-    function filterRows(){
+    function filterRows(complete=false){
       const term=(v.query||"").trim().toLocaleLowerCase();
       for(const el of out.children)el.hidden=!el.textContent.toLocaleLowerCase().includes(term);
+      if(!complete&&(more.disabled||notice.querySelector("button")))return;
       notice.textContent=Array.from(out.children).some(el=>!el.hidden)?"":term?"No matching updates on this page.":empty;
     }
     async function load(append=false){
@@ -682,8 +688,11 @@ export function createApps(host){
         v.pages=loaded;
         more.hidden=next==null;
         if(!out.childElementCount&&!notice.textContent)notice.textContent=v.query?"No matches. Try a different search.":empty;
-        if(local)filterRows();
-        if(move&&[more,document.body].includes(document.activeElement))out.children[prior]?.focus();
+        if(local)filterRows(true);
+        if(move&&[more,document.body].includes(document.activeElement)){
+          const first=Array.from(out.children).slice(prior).find(el=>!el.hidden);
+          (first||(more.hidden?input:more)).focus();
+        }
       }catch(e){
         if(!live(token)||number!==seq)return;
         if(filter&&definite(e)){out.replaceChildren();more.hidden=true;v.pages=1;append=false;}
@@ -765,9 +774,9 @@ export function createApps(host){
       main.append(div("between",hint("Shared changes from apps you follow."),button("Refresh",()=>paint(),"ap-link")));
     }else main.append(hint(line("Shared in this chat",origin.label)));
     return list(v,token,{name:updates?"Filter shared updates":"Search shared items",local:updates,
-      read:updates?readUpdates:cursor=>host.api({action:"shared",destination:origin.destination,query:v.query||"",cursor}),
+      read:updates?readUpdates.read:cursor=>host.api({action:"shared",destination:origin.destination,query:v.query||"",cursor}),
       item:c=>row(c.summary,line(c.name,c.mode==="live"?"Live":"Snapshot",c.author,c.audience),()=>openCard(c),c.name),
-      empty:updates?"No shared updates yet.":"No app results have been shared here."});
+      empty:updates?"No shared updates yet.":"No app results have been shared here."}).then(()=>readUpdates?.ready);
   }
 
   // Keep only typed identities on the stack. A search hit, a Back action
@@ -827,19 +836,24 @@ export function createApps(host){
     const title=operation?"Open operation":"Open app";
     if(!hit.native&&hit.enabled)main.append(hint("To open, Studio requests details from "+hit.provider+". Your chat stays here."));
     action(title,async()=>{
-      const app=await lookup(hit.app,token);
+      if(!operation){
+        const app=await lookup(hit.app,token);
+        if(!live(token))return;
+        if(app.revision!==hit.revision||app.enabled!==hit.enabled)throw changed();
+        return openApp(app,true);
+      }
+      // One current grant and schema check. Don't ask a remote app for
+      // metadata until the user explicitly opens the operation.
+      const {app,item}=await host.api({action:"resolve",app:hit.app,revision:hit.revision,
+        tool:hit.operation,reference:id,...(hit.version?{version:hit.version}:{})});
       if(!live(token))return;
-      if(app.revision!==hit.revision||app.enabled!==hit.enabled)throw changed();
-      if(!operation)return openApp(app,true);
-      if(!app.enabled||!app.permissions.invoke)throw changed();
-      await exact();
-      if(!live(token))return;
-      const page=await host.api({action:"tools",...identity(app),query:hit.operation,cursor:0});
-      if(!live(token))return;
-      const tool=page.items.find(t=>t.name===hit.operation);
-      if(!tool?.version||(hit.version!=null&&hit.version!==tool.version))throw changed();
+      if(app?.id!==hit.app||app.revision!==hit.revision||!!app.native!==!!hit.native||
+        !app.enabled||!app.permissions?.invoke||item?.name!==hit.operation||!item.version||
+        (hit.version!=null&&hit.version!==item.version))throw changed();
+      const {name,version,title:toolTitle,effect,fresh}=item;
+      const tool={name,version,title:toolTitle,effect,fresh};
       host.rememberApp?.(app);
-      push({kind:"tool",title:app.name,app,tool},true);
+      push({kind:"tool",title:app.name,app,tool,prepared:item},true);
     });
   }
   async function lookup(id,token){
@@ -855,23 +869,28 @@ export function createApps(host){
   function nativeUpdates(token){
     const feed=div("notices");
     feed.hidden=true;main.append(feed);
-    return async cursor=>{
+    // Show shared cards as soon as they arrive. Back restores the focused
+    // notice only once the fresh, separately authorized list has settled.
+    const notices={read:async cursor=>{
       const page=await host.api({action:"updates",after:cursor});
-      if(cursor||!live(token)||!page.following)return page;
+      if(!cursor&&live(token)&&page.following)notices.ready=loadPrivate();
+      return page;
+    }};
+    return notices;
+    async function loadPrivate(){
       const notice=status("Checking for changes…");
       feed.hidden=false;
       feed.replaceChildren(div("private",icon("lock"),"Private updates"),notice);
       try{
         const {items}=await host.api({action:"changes"});
-        if(!live(token))return page;
+        if(!live(token))return;
         notice.textContent=items.length?"Open an app to mark its update as seen.":"You’re up to date.";
         for(const {app,name,revision,stamp} of items){
           const entry=row(name,"Open app",()=>push({kind:"app",title:name,app,update:{revision,stamp}}));
           entry.dataset.returnKey="update:"+app;feed.append(entry);
         }
       }catch(e){if(live(token))notice.textContent=message(e);}
-      return page;
-    };
+    }
   }
 
   function forget(app){
@@ -933,10 +952,18 @@ export function createApps(host){
       const cancel=button("Keep on",()=>{
         if(!confirm.disabled){review.replaceWith(disable);disable.focus();}
       });
-      const confirm=button("Confirm turn off",()=>preference(app,{enabled:false},confirm),"ap-link");
+      const confirm=button("Confirm turn off",async()=>{
+        cancel.disabled=true;
+        try{await preference(app,{enabled:false},confirm);}
+        finally{cancel.disabled=false;}
+      },"ap-link");
+      // Keep the original tap area harmless, including a wrapped label.
+      // Confirm always starts below it, even on a narrow phone.
+      cancel.style.minHeight=disable.getBoundingClientRect().height+"px";
       const review=div("actions",cancel,confirm);
+      review.classList.add("ap-turnoff");
       disable.replaceWith(review);
-      cancel.focus();
+      cancel.focus({preventScroll:true});
     },"ap-link");
     box.append(disable);
     return box;
@@ -964,7 +991,9 @@ export function createApps(host){
     if(a.description)main.append(hint(a.description));
     if(!a.enabled){
       const enable=button("Enable app",()=>preference(a,{enabled:true},enable),"ap-primary");
-      const allowed=a.native?a.off_notice||"Your existing permissions still apply. Review changes before confirming.":a.permissions.invoke?(a.permissions.present?
+      const native=a.off_label?"Enabling this app won’t restore expired approvals. Request fresh approval before using it again.":
+        a.off_notice||"Your existing permissions still apply. Review changes before confirming.";
+      const allowed=a.native?native:a.permissions.invoke?(a.permissions.present?
         "You choose when to run privately and share permitted results.":"You can run privately. Sharing is unavailable."):
         "You don’t have permission to run operations.";
       main.append(div("box",heading("Enable for yourself"),hint(allowed+" Enabling won’t send anything from your chat or follow updates."),enable));
@@ -1027,7 +1056,9 @@ export function createApps(host){
     if(app.native&&(!app.enabled||!app.permissions.invoke)){
       main.append(hint("This operation is no longer available to you."));return;
     }
-    const {item}=await host.api({action:"describe",...identity(app),tool:tool.name,version:tool.version});
+    const prepared=view.prepared;
+    delete view.prepared;
+    const item=prepared??(await host.api({action:"describe",...identity(app),tool:tool.name,version:tool.version})).item;
     if(!live(token))return;
     if(tool.name!==item.name||tool.version!==item.version)throw Error();
     const change=app.native&&item.effect==="change";

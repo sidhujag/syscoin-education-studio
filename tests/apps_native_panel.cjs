@@ -662,3 +662,95 @@ test("The application cannot silently switch from a private read to a change",as
   await p.getByText(/This operation changed/).waitFor();
   assert.equal((await calls(p,"call")).length,1);
 });
+
+test("Typing during an updates read filters that page while private changes are still pending",async t=>{
+  const p=await mount(t,390,660);
+  await p.evaluate(()=>{
+    fx.app.subscribed=true;
+    const card=(event,summary)=>({event,summary,name:"Planning",mode:"snapshot",author:"Finn",audience:"Studio"});
+    fx.hook=d=>{
+      if(d.action==="changes")return new Promise(r=>fx.finish=()=>r({items:[
+        {app:fx.app.id,name:fx.app.name,revision:fx.app.revision,stamp:fx.stamp}]}));
+      if(d.action==="updates")return new Promise(r=>fx.page=()=>r(d.after?
+        {items:[card(3,"Warehouse repairs")],more:false}:
+        {items:[card(1,"Prepare the estimate"),card(2,"Review the release")],following:true,more:true,after:2}));
+    };
+    fx.panel.open();
+  });
+  await click(p,"Updates");
+  const filter=p.getByLabel("Filter shared updates");
+  await filter.fill("release");
+  await p.evaluate(()=>fx.page());
+  await text(p,"Checking for changes…").waitFor();
+  const hit=text(p,"Review the release");
+  await hit.waitFor();await filter.press("ArrowDown");
+  assert.ok(await hit.evaluate(el=>document.activeElement.contains(el)));
+  await p.evaluate(()=>fx.finish());
+  const notice=p.locator(".ap-notices .ap-row");
+  await notice.waitFor();assert.ok(await hit.isVisible());
+  assert.equal(await text(p,"Prepare the estimate").isVisible(),false);
+  await click(p,"Show more");await filter.fill("repair");
+  await p.evaluate(()=>fx.page());await text(p,"Warehouse repairs").waitFor();
+  assert.equal(await hit.isVisible(),false);
+  assert.ok(await notice.isVisible());
+  await filter.fill("");
+  assert.equal(await p.locator(".ap-list .ap-row:visible").count(),3);
+  assert.deepEqual(await calls(p,"updates"),[{action:"updates",after:0},{action:"updates",after:2}]);
+  assert.deepEqual(await calls(p,"changes"),[{action:"changes"}]);
+  assert.deepEqual(await calls(p,"acknowledge"),[]);
+  await check(p,"updates-early");
+});
+
+test("A filter edit keeps a failed update page recoverable",async t=>{
+  const p=await mount(t);
+  await p.evaluate(()=>{
+    fx.hook=d=>{if(d.action==="updates")throw Object.assign(Error(),{status:503});};
+    fx.panel.open();
+  });
+  await click(p,"Updates");await button(p,"Try again").waitFor();
+  const filter=p.getByLabel("Filter shared updates");
+  await filter.fill("trial");
+  await p.evaluate(()=>{fx.hook=undefined;});
+  await click(p,"Try again");
+  await text(p,"No matching updates on this page.").waitFor();
+  await filter.fill("");await text(p,"No shared updates yet.").waitFor();
+  assert.equal((await calls(p,"updates")).length,2);
+});
+
+for(const width of [320,390]){
+  test("Two taps cannot revoke worker inboxes and a refusal stays readable at "+width,async t=>{
+    const p=await mount(t,width,568);
+    const label="Turn off all worker inboxes";
+    await p.evaluate(label=>{
+      Object.assign(fx.app,{off_label:label,
+        off_notice:"This ends every independent worker’s inbox approval. Future use needs new approval."});
+      fx.hook=d=>{if(d.action==="preferences")throw Object.assign(Error(),{status:503});};
+      fx.open();
+    },label);
+    await text(p,"Access & updates").click();
+    const off=button(p,label);
+    await off.scrollIntoViewIfNeeded();
+    const {x,y,height,width:w}=await off.boundingBox();
+    for(let i=0;i<2;i++)await p.touchscreen.tap(x+w*.85,y+height/2);
+    assert.equal((await calls(p,"preferences")).length,0);
+    if(await off.isVisible())await off.click();
+    await click(p,"Confirm turn off");
+    const status=p.locator(".ap-turnoff [role=status]");
+    await status.waitFor();
+    const error=await status.boundingBox();
+    assert.ok(error.width>=200&&error.height<160,JSON.stringify(error));
+    for(const target of ["Confirm turn off","Keep on"]){
+      const box=await button(p,target).boundingBox();
+      assert.ok(box.y>=0&&box.y+box.height/2<568,JSON.stringify(box));
+    }
+    await check(p,"disable-refusal-"+width);
+    await p.evaluate(()=>{fx.hook=null;});
+    await click(p,"Confirm turn off");await button(p,"Enable app").waitFor();
+    const copy=await p.innerText(".ap-box");
+    assert.doesNotMatch(copy,/This ends every/);
+    assert.match(copy,/fresh approval/);
+    assert.deepEqual((await calls(p,"preferences")).map(d=>d.enabled),[false,false]);
+    await click(p,"Enable app");await text(p,"Access & updates").waitFor();
+    assert.equal((await calls(p,"call")).length,0);
+  });
+}

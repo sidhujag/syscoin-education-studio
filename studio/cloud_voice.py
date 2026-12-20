@@ -622,7 +622,11 @@ def _attend(db,call,call_id,now,action,reference):
         if reference!="here" or action=="join" or not (bound:=org_attendance.in_call(db,call["ticket"])):
             return {"error":"Only your current Meet is available."}
         reference=bound
-    result=org_attendance.request(db,actor,now,reference,action,owner=not call["room"])
+    if not call["room"] and action!="leave" and not org_voice_access.permitted(
+            db,actor,call["deployment"],meeting=True):
+        result={"accepted":False,"status":"This member has no current Meet approval."}
+    else:
+        result=org_attendance.request(db,actor,now,reference,action,owner=not call["room"])
     if result["accepted"] and (call["room"] or action!="leave"):
         return _leave(db,call,call_id,now,decided=True)
     db.execute("INSERT INTO org_voice_tools(call,request,digest,result) VALUES(?,?,?,?)",
@@ -698,7 +702,7 @@ def _remember(db,call,who,now,call_id,thought,feeling,*,work=False):
     return result
 
 
-def _status(db,who,now,*,meeting_call=None,swarm=None):
+def _status(db,who,now,*,meeting_call=None,swarm=None,deployment=""):
     from . import org_directory,org_dispatch,org_fleet,org_arrival_mail
     independent=who["id"] in org_arrival_mail.external(db)
     ctl=store.settings(db)
@@ -713,7 +717,7 @@ def _status(db,who,now,*,meeting_call=None,swarm=None):
     state["as_of_utc"]=org_spoken.utc(now)
     if (calendar:=org_lineage.private_calendar(db,swarm,who,now)) is not None:
         state["calendar"]=calendar
-    if invitation:=org_attendance.view(db,who["id"],now):
+    if invitation:=org_voice_access.meet_view(db,who["id"],now,deployment):
         state["meet"]=invitation
     if independent:
         return state
@@ -928,7 +932,8 @@ def process(service,ticket,payload,*,meeting=False,terminal=False):
         with store.database(service.swarm.db_path) as db:
             now=int(time.time())
             _,who=current(db,service,ticket,now,revision=revision)
-            state=_status(db,who,now,meeting_call=call["id"] if meeting else None,swarm=service.swarm)
+            state=_status(db,who,now,meeting_call=call["id"] if meeting else None,
+                          swarm=service.swarm,deployment=call["deployment"])
         for position,info in statuses:
             outputs[position]["item"]["output"]=store.compact(dict(state,**receipt,**info))
     return result
@@ -944,7 +949,7 @@ def owner_meet(db, now, deployment, member, reference, intent):
     result = org_attendance.request(db, member, now, reference, intent, owner=True)
     if not result["accepted"]:
         raise store.Conflict(result["status"])
-    return {"meet": org_attendance.view(db, member, now)}
+    return {"meet": org_voice_access.meet_view(db, member, now, deployment)}
 
 
 def route(service,data,*,session_end=None):

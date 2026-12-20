@@ -84,6 +84,9 @@
 .ap-settings .ap-hint{margin:6px 0 10px}
 .ap-settings button+.ap-hint{margin-top:18px}
 .ap-settings .ap-btn.ap-link{color:#ffc49a;padding-left:0}
+.ap-turnoff{display:grid;gap:10px;grid-template-columns:minmax(0,1fr)}
+.ap-settings .ap-turnoff .ap-btn.ap-link{padding-inline:10px}
+.ap-settings .ap-turnoff [role=status]{margin:0}
 .ap-scroll .ap-between .ap-hint{flex:1}
 .ap-segments{
   display:flex;gap:3px;border:1px solid #2b4037;background:#0b1512;padding:3px;border-radius:13px;

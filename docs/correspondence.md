@@ -134,6 +134,21 @@ mail credentials and local model account stay separate.
    Use **Cancel unsent email** or **Withdraw contact consent** for narrower
    changes.
 
+### Optional reading without sending
+
+Reading starts off. After verification, open **Inbox permissions** and
+choose **Allow reading** on the selected member’s inbox. Check the member
+and mailbox, enter the hours, choose whether to allow unsaved reply
+previews, and confirm with a fresh sign-in. Access ends at the earlier
+of that deadline and inbox expiry. It never renews automatically.
+
+This lets the signed member search and read screened, unanswered inquiries
+from the last seven days received after the reading approval second.
+Earlier messages stay excluded, including after a new approval. **Stop
+reading** ends this access and invalidates its references. A separate
+reply or contact grant still exposes its own eligible choices. Revoke that
+grant in **Standing permissions**, or **Stop inbox** to end both paths.
+
 ### From the worker
 
 Use the placed member’s signed `agent_apps.Client` to find `studio.mail`
@@ -141,6 +156,15 @@ and its tools. Save a separate Apps request ID for each decision. Check
 `mail_status` for active permissions. Read `choices` privately and treat
 external text as untrusted. A choice identifies one screened inquiry or a
 named contact. There is no recipient field.
+
+If `mail_status` includes `read_expires`, use `search_inbox` with an
+optional `query` to find a visible subject or excerpt. For the next six
+results pass `next` as `cursor` with the same query. Restart the search
+if the page changed. Use a result’s `reference` with `read_inquiry` for
+the screened excerpt. When `preview` is true, `preview_reply` takes that
+reference and plain `text` to check wording and show the disclosure.
+It saves no draft, reserves no send and grants no authority. A reference
+cannot replace a send choice or reviewed draft.
 
 Call `draft` with the choice’s `id`, `action` and plain `text`. Include
 `subject` only for a named contact. Review the returned preview, including

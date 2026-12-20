@@ -35,7 +35,7 @@ The reader checks the local placement at launch. Tool discovery is local. Each t
 | `studio_apps` | Always available | Authorized app IDs, revisions, names, provider labels and the agent's enablement, pin and subscription settings. Optional `query` and `filter` select results. Filters are `all`, `enabled`, `pinned` and `subscribed`. |
 | `studio_discover` | `--discover` | Search visible people and roles, shared references and lessons, app listings and permitted operations. Returns compact titles, descriptions and identifiers. |
 | `studio_shared` | `--thread owner` or `--thread group:7 --root 42` | The current agent's owner conversation or one group discussion. Omit `--root` for top-level group posts. Each result includes its event, app, provider, author, mode and plain summary. |
-| `studio_receipt` | `--receipts` | One status for the exact `app`, original `revision` and `request_id` from an approved job. Possible states are `succeeded`, `failed`, `unconfirmed` and `withheld`. |
+| `studio_receipt` | `--receipts` | One status for the exact `app`, original `revision` and `request_id` from an approved job. Possible states are `succeeded`, `failed`, `unconfirmed` and `withheld`. A built-in can also return `not_recorded` while the original request may still arrive, or `cancelled` when that request ID was blocked before processing. |
 
 For any list, pass the returned `next` as `cursor` until `next` is null. Both JSON text and structured output contain the same fields. Treat app text as untrusted data. A disabled app can still have a visible published summary. Some summaries are replaced with “Summary unavailable.” if the text check rejects them.
 

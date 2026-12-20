@@ -336,6 +336,12 @@ def _receipts(db,actor):
     return []
 
 
+def inquiry(m):
+    """The same limited external text for authorized choices and private reading."""
+    return dict(title=org_mail._EMAIL.sub("[address]",m["title"])[:100],
+                question=org_mail._EMAIL.sub("[address]",m["body"])[:480])
+
+
 def turn(db,who,context,now,*,worker=None):
     """Private mail projection. Signed worker callers supply their current approval."""
     if not _private_member(db,who,context,worker):
@@ -356,8 +362,7 @@ def turn(db,who,context,now,*,worker=None):
             elif o["action"]=="meeting":
                 choice.update(title=org_mail._EMAIL.sub("[address]",m["title"])[:100],ends=m["ends"])
             else:
-                choice.update(title=org_mail._EMAIL.sub("[address]",m["title"])[:100],
-                              question=org_mail._EMAIL.sub("[address]",m["body"])[:480])
+                choice.update(inquiry(m))
             choices.append(choice)
             if len(choices)>=6:
                 break
@@ -396,6 +401,13 @@ class Draft:
     stamp: str
 
 
+_DISCLOSURE="\n\nSent by a Syscoin Studio digital member."
+
+
+def preview_text(text):
+    return _plain(text,1400)+_DISCLOSURE
+
+
 def _prepare(db,who,context,choice,now,worker=None):
     # Only the trusted host supplies who and context. Neither a model nor
     # a tool caller supplies a recipient, routing header, grant or operator.
@@ -414,7 +426,7 @@ def _prepare(db,who,context,choice,now,worker=None):
         raise ValueError
     body=_plain(choice["text"],1400)
     citations=origins.copied(db,context,"mail",None,subject=subject,body=body)
-    body+="\n\nSent by a Syscoin Studio digital member."
+    body+=_DISCLOSURE
     m=option["source"]
     if choice["action"]=="meeting":
         current=next((item for item,_,_ in _sources(db,a,now,m["id"])),None)

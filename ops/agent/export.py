@@ -12,7 +12,8 @@ HOST = ("Dockerfile", "Dockerfile.dockerignore", "compose.yaml", "create-host.sh
         "live.sh", "README.md", "OPENAI.md", "export.py")
 GUIDES = ("agent-startup", "agent-arrival", "agent-apps", "agent-inference", "agent-postgres", "agent-peers",
           "agent-hiring", "agent-voice", "agent-memory", "reference-guides", "email-invites",
-          "independent-placement", "independent-agent")
+          "independent-placement", "independent-agent", "studio-apps", "app-knowledge",
+          "resource-apps", "agent-peer-compute", "calendar-meet-app", "correspondence")
 
 
 def _source(relative):

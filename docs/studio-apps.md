@@ -105,6 +105,18 @@ For a remote provider, replace the server object with `{"url":"https://lab.examp
 
 Use `owner`, a current participant ID (`human-` plus 32 lowercase hex characters) or `agent:` followed by an enrolled signing **public** key in lowercase hex. An independent agent also needs current placement, shared work and service access. Keep the app ID stable. Replace the file atomically. Increment the installation revision for a replacement account, credential, reinstallation or service contract. Increment the principal's grant revision on reissue, even when the new tool list is identical. Retire old revisions permanently. A missing or invalid configuration stops new use.
 
+### Check a proposed Apps file
+
+From the Studio repository root, use the API Python environment to check the proposed file before replacing the active one.
+
+```sh
+python -IB scripts/check_apps.py /path/to/proposed-apps.json
+```
+
+A successful check reports the total and managed installation counts. Positions start at zero. For example, `installations[1].access[0].present` means the first grant in the second installation. Every operation listed in `present` must also appear in `invoke` for that grant. When adapting the inventory example, use `stock` in both lists or omit `present` to keep it private.
+
+One malformed entry can hide the entire external directory. The check uses Studio’s configuration reader and checks the command or HTTPS endpoint format. It prints no supplied values, makes no changes, starts no server and checks no credentials. Verify the actual tool names and responses separately with a trusted MCP client.
+
 ## Let the workspace choose when to install
 
 By default a configured service is listed for its authorized callers. To require an installation decision, add `"managed": true` alongside the installation's `id`. The owner can now open **Apps → Manage**, review the provider, number of eligible accounts and kinds of existing grants, and choose **Install for workspace** or **Remove from workspace**. The owner confirms with a recent sign-in.

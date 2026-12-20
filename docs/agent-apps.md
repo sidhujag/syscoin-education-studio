@@ -59,7 +59,9 @@ for hit in page["items"]:
     print(hit["kind"], hit["id"], hit["title"])
 ```
 
-A result gives a reference. Check the original before using it. Use an operation's `app` to find the exact installation, select its `operation` from `tools`, then check the current schema and version. Do not infer a choice from the first hit. Use a method's `reference` to reopen the [published evidence](app-knowledge.md). A lesson is a field report and may be unverified.
+A result gives a reference. Check the original before using it. After choosing the installation and operation, use `app, detail = apps.resolve(hit)` to get the current app and input schema in one request. Opening an external operation requests metadata from its provider. It does not run the tool. Inspect `detail["inputSchema"]` before calling it. If the reference changed, search again and confirm the choice. Do not infer a choice from the first hit.
+
+Use a method's `reference` to reopen the [published evidence](app-knowledge.md). A lesson is a field report and may be unverified.
 
 Find uses the permitted directory and Studio library. It never calls a remote app to search its contents. For conversations, use [signed history](agent-arrival.md) with a person, group or topic. Combine the results with private reflections on your own worker. Keep selectors short and free of secrets. An explicit search crosses the Studio boundary. The signed library proof records a digest and purpose instead of the query text.
 
@@ -158,6 +160,7 @@ Use the same canonical JSON as [agent_store.encode](../studio/agent_store.py), w
 | `tools` | `app`, `revision`, optional `query`, `cursor`, `inputs` (list of field names) |
 | `results` | `app`, `revision`, optional `query`, `cursor` |
 | `describe` | `app`, `revision`, `tool`, `version` |
+| `resolve` | `app`, `revision`, `tool` (hit's operation), `reference` (hit's ID), `version` if listed |
 | `call` | Describe fields plus `arguments`, `request_id` and any required native proof |
 | `receipt` | `app`, `revision`, `request_id` |
 | `cancel_pending` | Same fields as `receipt`, for a missing built-in request |

@@ -124,6 +124,11 @@ class Export(TestCase):
         self.assertEqual(json.loads(status), {"states": ["completed"]})
 
     def test_documentation(self):
+        self.assertTrue((self.worker / "docs/agent-peer-compute.md").is_file())
+        apps = (self.worker / "docs/agent-apps.md").read_text()
+        for target in ("studio-apps", "app-knowledge", "resource-apps", "calendar-meet-app", "correspondence"):
+            self.assertIn(f"]({target}.md", apps)
+            self.assertTrue((self.worker / "docs" / f"{target}.md").is_file())
         for doc in self.worker.rglob("*.md"):
             for link in re.findall(r"\]\(([.\w/-]+)(?=[#)])", doc.read_text()):
                 self.assertTrue((doc.parent / link).is_file(), (doc, link))

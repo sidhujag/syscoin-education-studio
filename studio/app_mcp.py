@@ -12,6 +12,38 @@ class Rejected(ValueError):
     """The contract or provider explicitly refused the request."""
 
 
+class ConfigError(Rejected):
+    """Safe installation diagnostic. Only static labels and numeric positions."""
+
+
+def endpoint(server, *, preflight=False):
+    """Validate one transport without connecting. HTTPS has no local command."""
+    fields = server.keys() - {"resources"}
+    if fields == {"command"}:
+        command = server["command"]
+        if not isinstance(command, list) or not command or not all(isinstance(s, str) for s in command):
+            raise ConfigError("server.command must be a nonempty list of strings.")
+        if preflight and (not command[0].strip() or any("\0" in arg for arg in command)):
+            raise ConfigError("server.command needs a usable executable and arguments.")
+        return command
+    if "url" not in fields or fields - {"url", "token_env"}:
+        raise ConfigError("server needs one transport, command or url with optional token_env.")
+    try:
+        url = urlsplit(server["url"])
+        if preflight:
+            _ = url.port
+    except (TypeError, ValueError, AttributeError):
+        if not preflight:
+            raise
+        raise ConfigError("server.url needs a valid HTTPS URL.") from None
+    if url.scheme != "https" or not url.hostname or url.username is not None or url.fragment:
+        raise ConfigError("server.url needs an HTTPS endpoint without user information or a fragment.")
+    if preflight and "token_env" in server:
+        key = server["token_env"]
+        if not isinstance(key, str) or not key.strip() or "=" in key or "\0" in key:
+            raise ConfigError("server.token_env needs an environment variable name.")
+
+
 def resource_map(server):
     """Only the installation can map a public operation to a fixed MCP identifier."""
     entries = server.get("resources", {})
@@ -71,21 +103,15 @@ class _Provider:
         # splice an argument into the command, environment, URL or credentials.
         from mcp import Client, StdioServerParameters
 
-        if set(server) == {"command"}:
+        if command := endpoint(server):
             from mcp.client.stdio import stdio_client
 
-            command = server["command"]
-            if not isinstance(command, list) or not command or not all(isinstance(s, str) for s in command):
-                raise Rejected("Invalid app command.")
             params = StdioServerParameters(command=command[0], args=command[1:])
             transport = stdio_client(params, errlog=stack.enter_context(open(os.devnull, "w")))
-        elif "url" in server and set(server) <= {"url", "token_env"}:
+        else:
             import httpx2
             from mcp.client.streamable_http import streamable_http_client
 
-            url = urlsplit(server["url"])
-            if url.scheme != "https" or not url.hostname or url.username is not None or url.fragment:
-                raise Rejected("Configure a trusted HTTPS endpoint.")
             headers = {}
             if "token_env" in server:
                 token = os.environ.get(server["token_env"])
@@ -99,8 +125,6 @@ class _Provider:
                 headers=headers, trust_env=False, max_redirects=0, timeout=10,
                 event_hooks={"response": [self._status]}))
             transport = streamable_http_client(server["url"], http_client=http)
-        else:
-            raise Rejected("Choose one configured app transport.")
         return await stack.enter_async_context(Client(transport, cache=None, read_timeout_seconds=10))
 
 
@@ -272,13 +296,12 @@ async def _call(client, item, arguments, resource):
 
 async def _run(server, request=None):
     approved = resource_map(server)
-    endpoint = {k: v for k, v in server.items() if k != "resources"}
     async with asyncio.timeout(20):
         stack = AsyncExitStack()
         provider = _Provider()
         try:
             with provider.exchange():
-                client = await provider.connect(stack, endpoint)
+                client = await provider.connect(stack, server)
                 caps, tools, reads = client.server_capabilities, [], {}
                 resource = bool(approved) and request is not None and request[0].startswith("resource:")
                 if caps.tools is not None and not resource:

@@ -76,6 +76,20 @@ def current(db, now, actor, deployment, hub):
         return row
 
 
+def _read(db, ident):
+    if seats.installed(db, "org_worker_mail_reads"):
+        return db.execute("SELECT * FROM org_worker_mail_reads WHERE inbox=?", (ident,)).fetchone()
+
+
+def reading(c, grant):
+    """A current signed worker's inbox approval is necessary but never sufficient."""
+    read = grant and _read(c.db, grant["id"])
+    if read and read["closed"] is None and read["opened"] <= c.now < read["expires"]:
+        account = mail._account(c.db, grant["actor"], c.now)
+        if account and account["pin"] == read["account"]:
+            return read, account
+
+
 def selections(c):
     """An opaque choice from existing provider slots. No key or invitation address."""
     if not c.owner or not supported(c.db):
@@ -87,11 +101,23 @@ def selections(c):
         slot = _slot(db, actor)
         grant = current(db, c.now, actor, c.deployment, c.service.apps)
         if old and old["closed"] is None:
-            state = ("verified" if mail._account(db, actor, c.now) else "checking") if grant else "on hold"
+            account = grant and mail._account(db, actor, c.now)
+            state = ("verified" if account else "checking") if grant else "on hold"
             if c.now >= old["expires"]:
                 state = "expired"
-            yield actor, dict(member=name, status=state, expires=old["expires"], stop=old["id"],
-                              hours=(old["expires"]-old["opened"]) // 3600)
+            item = dict(member=name, status=state, expires=old["expires"], stop=old["id"],
+                        hours=(old["expires"]-old["opened"]) // 3600)
+            if account:
+                item["mailbox"] = account["handle"]
+            read = _read(db, old["id"])
+            if read and read["closed"] is None and read["expires"] > c.now:
+                mode = "Read and preview" if read["preview"] else "Read only"
+                item.update(read_id=read["id"], read_expires=read["expires"],
+                            reading=mode if account and account["pin"] == read["account"] else "On hold")
+            elif account:
+                item["read_selection"] = digest(
+                    ["read", old["id"], old["binding"], account["pin"], read["id"] if read else 0])
+            yield actor, item
         if grant:
             continue
         seat = _seat(db, c.now, actor, c.deployment, c.service.apps)
@@ -106,6 +132,40 @@ def selections(c):
         elif not old or old["closed"] is not None:
             yield actor, dict(member=name, status="Check AgentMail in Resources" if not slot else
                               "Check shared work, Mail and service access")
+
+
+def _floor(db, actor):
+    return db.execute("SELECT coalesce(max(id),0) FROM org_notifications WHERE member_id=? AND channel='email'",
+                      (actor,)).fetchone()[0]
+
+
+def allow_read(c, selection, hours, preview):
+    hours = store.integer(hours, 1, MAX_HOURS, "reading hours")
+    if type(preview) is not bool:
+        raise ValueError("Choose whether to allow reply previews.")
+    for actor, option in selections(c):
+        if not selection or option.get("read_selection") != selection:
+            continue
+        db = c.db
+        db.execute("""CREATE TABLE IF NOT EXISTS org_worker_mail_reads(
+            id INTEGER PRIMARY KEY AUTOINCREMENT, inbox INTEGER NOT NULL UNIQUE, account TEXT NOT NULL,
+            preview INTEGER NOT NULL, floor INTEGER NOT NULL, opened INTEGER NOT NULL,
+            expires INTEGER NOT NULL, closed INTEGER)""")
+        end = min(option["expires"], c.now + hours*3600)
+        account = mail._account(db, actor, c.now)
+        ident = db.execute("""INSERT OR REPLACE INTO org_worker_mail_reads
+            (inbox,account,preview,floor,opened,expires) VALUES(?,?,?,?,?,?)""",
+            (option["stop"], account["pin"], int(preview), _floor(db, actor), c.now, end)).lastrowid
+        return dict(id=ident, preview=preview, expires=end)
+    raise store.Conflict(CHANGED)
+
+
+def stop_read(c, ident):
+    if (c.owner and seats.installed(c.db, "org_worker_mail_reads")
+            and c.db.execute("UPDATE org_worker_mail_reads SET closed=? WHERE id=? AND closed IS NULL",
+                             (c.now, ident)).rowcount):
+        return dict(id=ident, status="stopped")
+    raise store.Conflict(CHANGED)
 
 
 def approve(c, selection, *, hours=DEFAULT_HOURS):
@@ -123,8 +183,7 @@ def approve(c, selection, *, hours=DEFAULT_HOURS):
         else:
             db.execute("""UPDATE org_accounts SET cursor=max(cursor,?), next_at=?, issue='Verify this inbox.'
                           WHERE member_id=? AND channel='email'""", (c.now+1, c.now+1, actor))
-        floor = db.execute("SELECT coalesce(max(id),0) FROM org_notifications WHERE member_id=? AND channel='email'",
-                           (actor,)).fetchone()[0]
+        floor = _floor(db, actor)
         end = c.now + 3600*hours
         ident = db.execute("""INSERT OR REPLACE INTO org_worker_inboxes
             (actor,slot,revision,deployment,binding,account,floor,opened,expires)

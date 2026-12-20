@@ -831,47 +831,6 @@ def coverage(db):
     return {"email":mail, "marketing":marketing, "services":services}
 
 
-def view(db, actor, now):
-    linked = {r["channel"]:r for r in db.execute("SELECT * FROM org_accounts WHERE member_id=?", (actor,))}
-    task = db.execute("SELECT * FROM org_enrollment WHERE member_id=?", (actor,)).fetchone()
-    active = member(db,actor,active=False)["active"]
-    accounts = []
-    for channel in _CHANNELS:
-        row = linked.get(channel)
-        detail, state = "", "setup"
-        if not active:
-            state, detail = "offline", "Archived member."
-        elif row:
-            state = "attention" if row["issue"] else "connected"
-            detail = row["issue"] or ("Incoming mail only." if channel=="email" else "Public notifications only.")
-        if active and channel=="email" and task:
-            progress = _email_state(db,actor)["state"]
-            if progress != "personal":
-                if not row:
-                    state = "waiting"
-                if progress == "proposed":
-                    choice = "Requested personal provider · " + task["plan"].partition(":")[0]
-                elif progress == "choosing":
-                    choice = "Choosing a personal provider on their next turn."
-                elif progress == "unassigned":
-                    choice = "No personal setup available."
-                elif progress == "needs_manager" and task["plan"]!=_MANAGER_HELP:
-                    choice = "Inbox verification needs attention."
-                else:
-                    choice = task["plan"] or "Choice deferred."
-                detail = (detail+" " if detail else "") + choice
-        accounts.append(dict(channel=channel,state=state,detail=detail,handle=row["handle"] if row else "",
-                             checked_at=row["checked_at"] if row else None))
-    rows = db.execute("""SELECT id,channel,at,sender,title,body AS text,url,redacted,calendar,seen_at FROM
-            org_notifications WHERE member_id=? AND at>=CASE WHEN channel='email' THEN ? ELSE ? END
-            ORDER BY at DESC,id DESC LIMIT 30""", (actor,now-30*DAY,now-DAY))
-    items = [{**dict(r),"seen":r["seen_at"] is not None,"redacted":bool(r["redacted"]),
-              "calendar":bool(r["calendar"])} for r in rows]
-    unread = db.execute("""SELECT count(*) FROM org_notifications WHERE member_id=? AND seen_at IS NULL
-                    AND at>=CASE WHEN channel='email' THEN ? ELSE ? END""",(actor,now-30*DAY,now-DAY)).fetchone()[0]
-    return {"accounts":accounts,"items":items,"unread":unread}
-
-
 def _choices(db,actor,now):
     """Revisit a deferred or unsupported choice on a later ordinary turn.
     Preserve a pending creation until its original provider can reconcile it.

@@ -108,6 +108,77 @@ class Routes(TestCase):
         page = self.client.discover("Falcon")
         self.assertEqual([r["id"] for r in page["items"]],[note])
 
+    def test_open_explicit_native_operation_takes_one_signed_request_and_runs_nothing(self):
+        hit, = self.client.discover("look_up", kinds=["operation"])["items"]
+        self.assertNotIn("never_exposed", str(hit))
+        before = len(self.sent)
+        app, detail = self.client.resolve(hit)
+        self.assertEqual(len(self.sent), before + 1)
+        self.assertEqual((app["id"], detail["name"], detail["version"]),
+                         (hit["app"], hit["operation"], hit["version"]))
+        self.assertIn("never_exposed", detail["inputSchema"]["properties"])
+        self.assertEqual([], self.client.results(app)["items"])
+        with self.assertRaises(ValueError):
+            self.client.resolve(dict(hit, kind="method"))
+        self.assertEqual(len(self.sent), before + 2)
+
+    def test_native_reference_cannot_change_version_or_cross_to_another_viewer(self):
+        hit = next(r for r in self.f.api(dict(action="discover", query="look_up"))["items"]
+                   if r["kind"] == "operation")
+        data = dict(action="resolve", app=hit["app"], revision=hit["revision"],
+                    tool=hit["operation"], reference=hit["id"], version=hit["version"])
+        self.assertEqual("look_up", self.f.api(data)["item"]["name"])
+        with self.assertRaises(store.Conflict):
+            self.f.api(data, "guest")
+        for other in (dict(version="changed"), dict(revision="old"), dict(reference="another:look_up"),
+                      dict(tool="owner_only")):
+            with self.subTest(other=other), self.assertRaises(store.Conflict):
+                self.f.api(dict(data, **other))
+        for other in (dict(arguments={}), dict(request_id="fixed-alternate-01")):
+            with self.subTest(other=other), self.assertRaises(ValueError):
+                self.f.api(dict(data, **other))
+        data.pop("version")
+        with self.assertRaises(store.Conflict):
+            self.f.api(data)
+
+    def test_resolve_one_remote_schema_only_at_explicit_selection(self):
+        app, = self.client.discover("availability", kinds=["app"])["items"]
+        self.client.preferences(app, enabled=True)
+        hit, = self.client.discover("availability", kinds=["operation"])["items"]
+        self.f.discovery.assert_not_called()
+        n = len(self.sent)
+        app, schema = self.client.resolve(hit)
+        self.assertEqual(len(self.sent), n + 1)
+        self.f.discovery.assert_called_once_with(self.f.entry["server"])
+        self.f.discovery.reset_mock()
+        self.assertEqual(schema, dict(test_studio_apps.TOOL, present=True))
+        self.assertEqual(app["id"], hit["app"])
+        self.assertFalse(self.f.calls)
+
+    def test_resolve_external_rechecks_the_current_grant_before_and_after_metadata(self):
+        actor = self.f.room.actor
+        app, = self.f.api(dict(action="discover", query="availability", kinds=["app"]), "guest")["items"]
+        target = dict(app=app["app"], revision=app["revision"])
+        self.f.api(dict(target, action="preferences", enabled=True), "guest")
+        hit, = self.f.api(dict(action="discover", query="availability", kinds=["operation"]), "guest")["items"]
+        req = dict(target, action="resolve", tool=hit["operation"], reference=hit["id"])
+        for changes in (dict(reference="different:availability"), dict(tool="hidden", reference="resources:hidden"),
+                        dict(revision="older"), dict(version="")):
+            with self.subTest(changes=changes), self.assertRaises(store.Conflict):
+                self.f.api(dict(req, **changes), "guest")
+        self.f.discovery.assert_not_called()
+        def revoke(server):
+            del self.f.entry["access"][actor]
+            self.f.install()
+            return [test_studio_apps.TOOL]
+        self.f.discovery.side_effect = revoke
+        with self.assertRaises(store.Conflict):
+            self.f.api(req, "guest")
+        self.f.discovery.assert_called_once()
+        self.f.discovery.reset_mock()
+        with self.assertRaises(store.Conflict):
+            self.f.api(req, "guest")
+
     def test_external_requires_personal_enable_and_current_services_grant_only(self):
         app, = self.client.discover("availability",kinds=["app"])["items"]
         self.assertFalse(app["enabled"])

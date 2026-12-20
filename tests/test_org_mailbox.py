@@ -1,6 +1,6 @@
 """Operational mailbox requests with no provider, credential or network access."""
 from unittest import TestCase
-from studio import cloud_mail, org_chat, org_inboxes, org_mailbox, org_store as store
+from studio import cloud_mail, org_chat, org_directory, org_inboxes, org_mailbox, org_store as store
 from tests import test_org_runtime as scripted
 
 
@@ -233,7 +233,7 @@ class Requests(TestCase):
         cloud_mail.configure(f.path,"botsinbox",2,False,f.now+1)
         with store.database(f.path) as db:
             self.assertEqual(org_inboxes.coverage(db)["email"]["choosing"],0)
-            self.assertNotIn("Choosing",str(org_inboxes.view(db,"rpc",f.now+2)))
+            self.assertEqual(org_directory.email(db,"rpc")["setup"],"unassigned")
 
     def test_revocation_replaces_transient_notice_without_losing_original_question(self):
         f=self.f

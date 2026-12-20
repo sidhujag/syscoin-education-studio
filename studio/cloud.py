@@ -320,14 +320,15 @@ class Service:
             before = organization._cursor(data, "before")
             with org_store.database(self.swarm.db_path) as db:
                 now = int(time.time())
-                from . import cloud_briefing, cloud_direct, org_attendance
+                from . import cloud_briefing, cloud_direct, org_voice_access
                 history,items,visible=cloud_briefing.owner_history(db,now,"dm:"+member,before,
                     apps=getattr(self,"apps",None))
-                meet=org_attendance.view(db,member,now)
+                config=getattr(self,"config",None)
+                meet=org_voice_access.meet_view(db,member,now,getattr(config,"deployment",""))
                 direct = cloud_direct.latest(db,member,now) if not before else None
                 from . import cloud_calendar, cloud_calendar_tags
                 address = cloud_calendar.contacts(db).get(member)
-                tag = cloud_calendar_tags.tag(db,getattr(self,"config",None),member)
+                tag = cloud_calendar_tags.tag(db,config,member)
                 read=getattr(self.swarm,"org_calendar",None)
                 calendar=read(db,member,now) if read and not before else None
                 from . import org_perspective, org_steering
@@ -344,7 +345,7 @@ class Service:
                     if report["id"] in held:
                         report["title"] = "Source on hold"
                 cloud_media.describe(self.pool,items,db=db)
-                from . import org_checkins, org_pods, org_arrival_mail, org_arrival_media, org_voice_access
+                from . import org_checkins, org_pods, org_arrival_mail, org_arrival_media
                 # The owner can edit the profile from any page. A fresh read
                 # recovers a lost save receipt or a conflict in another tab.
                 prefs=None if member in org_arrival_mail.external(db) else org_pods.preferences(db,member)

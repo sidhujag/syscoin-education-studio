@@ -125,6 +125,41 @@ class StudioReader(unittest.IsolatedAsyncioTestCase):
             self.assertFalse((await self.read(client, "studio_apps"))["items"])
             self.assertEqual(len(f.calls), 1)
 
+    async def test_native_receipt_can_be_missing_then_cancelled_without_invoking(self):
+        from studio import app_knowledge, org_apps
+        f = self.f
+        f.service.apps = f.service.swarm.org_apps = org_apps.Hub(native=(app_knowledge.APP,))
+        app, = f.client.catalog()["items"]
+        key = agent_apps.request_id()
+        fields = dict(app=app["id"], revision=app["revision"], request_id=key)
+        async with self.connect(receipts=True) as client:
+            self.assertEqual(await self.read(client, "studio_receipt", **fields), {"state": "not_recorded"})
+            self.assertEqual(f.client.cancel_pending(app, key)["state"], "cancelled")
+            self.assertEqual(await self.read(client, "studio_receipt", **fields), {"state": "cancelled"})
+            self.assertEqual({t.name for t in (await client.list_tools()).tools}, {"studio_apps", "studio_receipt"})
+            f.p.share(False)
+            await self.denied(client, "studio_receipt", **fields)
+        f.transport.assert_not_called()
+
+    async def test_unconfirmed_receipt_stays_uncertain_and_unknown_states_are_refused(self):
+        f = self.f
+        app, = f.client.catalog()["items"]
+        f.client.preferences(app, enabled=True)
+        op, = f.client.tools(app)["items"]
+
+        def lose(*args, before_call):
+            f.invoke(*args, before_call=before_call)
+            raise TimeoutError()
+
+        f.transport.side_effect = lose
+        f.client.call(app, op, fixture.CALL["arguments"], request_id=fixture.REQ)
+        fields = dict(app=app["id"], revision=app["revision"], request_id=fixture.REQ)
+        async with self.connect(receipts=True) as client:
+            self.assertEqual(await self.read(client, "studio_receipt", **fields), {"state": "unconfirmed"})
+            with patch.object(f.client, "receipt", return_value={"state": "sensitive"}):
+                await self.denied(client, "studio_receipt", **fields)
+        self.assertEqual(len(f.calls), 1)
+
     async def test_new_placement_needs_its_own_grant_and_group_membership(self):
         f, p = self.f, self.f.p
         self.publish(f.dest)

@@ -143,11 +143,12 @@ def _authorization(db, agent, cfg, record, child):
 
 def _remaining(db, row, now):
     used, _, pending = ai._window(db, row["payer"], now)
-    _require(used < row["calls"] and not pending
+    left = ai.remaining_calls(row["calls"], used)
+    _require(left != 0 and not pending
              and not pools.cooling(db, row["actor"], row["key_env"], now)
              and not db.execute("SELECT 1 FROM agent_model_runs WHERE payer=? AND state='unknown'",
                                 (row["payer"],)).fetchone())
-    return row["calls"] - used
+    return left
 
 
 def _row(db, ticket):

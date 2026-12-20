@@ -1,4 +1,4 @@
-import {node,citation} from "./ui.js";
+import {node,citation,showProgress} from "./ui.js";
 import {mediaViewer,validMedia} from "./media.js";
 
 const categories={media:"Media",files:"Files",links:"Links"};
@@ -48,7 +48,7 @@ function workFile(row,item,request){
     if(!details.open||!row.isConnected)return;
     const key=serial;
     const current=()=>key===serial&&details.open&&row.isConnected;
-    body.append(node("small","","Loading file…"));
+    body.append(showProgress(node("small"),"Loading file…","Still loading file…"));
     try{
       const data=await request("briefing",null,"&item=update:"+item.id);
       if(!current())return;
@@ -176,7 +176,7 @@ export function threadFiles({root,api,name,jump}){
     if(!keep){
       dispose();scope=new AbortController();
       pages=path;next=0;older.hidden=newer.hidden=true;
-      status.textContent="Loading…";
+      showProgress(status,"Loading…","Still loading "+category+"…");
     }
     const current=scope,before=path.at(-1)||0;
     busy=true;retry.hidden=true;older.disabled=newer.disabled=true;

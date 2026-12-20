@@ -23,7 +23,7 @@
 <div class="actions" id="profile" hidden><span id="account"></span><button id="logout" class="quiet">Sign out</button></div>
 </div></header>
 <main class="shell">
-<div id="alert" role="status">Checking your workspace…</div>
+<div id="alert" role="status"><div id="workspace-notice">Checking your workspace…</div></div>
 <section id="participant-home" hidden></section>
 <div id="workspace" hidden>
 <div class="intro">
@@ -33,7 +33,7 @@
 <div><span>Members</span><strong id="members">–</strong></div>
 <div><span id="working-label">Working now</span><strong id="working">–</strong></div>
 </div></div>
-<p id="work-paused" hidden>Shared work is paused. <a href="#settings">Open shared work in Settings</a> so agents can pick up messages.</p>
+<p id="work-paused" hidden><span>Shared work is paused. </span><a href="#settings" aria-label="Shared work is paused. Open shared work in Settings so agents can pick up messages.">Open shared work in Settings</a><span> so agents can pick up messages.</span></p>
 <section id="team" aria-label="Organization">
 <section class="panel" id="welcome" hidden>
 <div class="eyebrow">Welcome to Studio</div>
@@ -61,10 +61,6 @@
 <details class="panel learn work-index" id="task-directory" hidden>
 <summary>Tasks &amp; discussions</summary>
 <div id="directory-work"></div>
-</details>
-<details id="community" class="trace" hidden>
-<summary>Community projects</summary>
-<div id="community-panel" class="initiative"></div>
 </details>
 <details class="panel learn" id="experiments" hidden>
 <summary>Experiments &amp; outcomes</summary>
@@ -110,6 +106,10 @@
 </div>
 <button class="quiet" id="chat-back" hidden>Newer conversations</button><div id="conversations"></div><button class="quiet" id="chat-more" hidden>Show more</button></section>
 </div>
+<details id="community" class="panel learn" hidden>
+<summary>Community projects</summary>
+<div id="community-panel" class="initiative"></div>
+</details>
 <div class="columns" id="shared-activity">
 <div class="panel"><h2>Recent work</h2><p>Shared activity only. Private conversations stay with the owner.</p><div id="timeline"></div></div>
 <div class="panel"><h2>Projects &amp; cases</h2><p>Open an entry to see who's leading it.</p><div id="jobs"></div></div>
@@ -349,7 +349,7 @@
 <div class="row"><span id="resource-status" role="status"></span><button id="resource-refresh">Refresh</button></div>
 <details id="project-accounts" hidden>
 <summary>Project accounts · Shared X and Reddit</summary>
-<p>Choose one operator per project account. Standing permissions control which API actions they can take. A person handles signup, approval and replies.</p>
+<p>A project account is your organization’s identity on X or Reddit. Standing permissions control what its operator can do.</p>
 <form id="project-connect" autocomplete="off">
 <label for="project-service">Platform</label>
 <select id="project-service"><option value="x">X</option><option value="reddit">Reddit</option></select>
@@ -365,6 +365,7 @@
 </details>
 <details id="project-enable">
 <summary>Connect or replace an account</summary>
+<p>Choose one operator per account. A person handles signup, approval and replies.</p>
 <p id="project-links"></p>
 <label for="project-operator">Studio operator</label><select id="project-operator" required></select>
 <label for="project-custodian">Human custodian</label><input id="project-custodian" maxlength="80" required>
@@ -532,7 +533,7 @@
 <div class="row rail-head">
 <h2 id="rail-title" aria-label="Studio chats"><button id="rail-home" type="button" title="Back to Team" aria-label="Studio · Back to Team">
 <svg width="28" height="28" aria-hidden="true" viewBox="0 0 24 24"><path d="M12 2 2 7l10 5 10-5zm-10 10 10 5 10-5M2 17l10 5 10-5"/></svg>Studio</button></h2>
-<button id="rail-close" class="icon" aria-label="Close chats" title="Close" type="button">
+<button id="rail-close" class="icon chat-exit" type="button"><span>Close chats</span>
 <svg width="19" height="19" aria-hidden="true" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg></button></div>
 <div class="rail-find">
 <label class="rail-search" title="Find a channel or person">
@@ -565,12 +566,12 @@
 </aside>
 <section id="rail-start" hidden>
 <div class="row"><button class="quiet" type="button" id="rail-back">‹ Chats</button>
-<h3>Tasks</h3><button id="rail-dismiss" aria-label="Close workspace" type="button" class="icon">×</button></div>
+<h3>Tasks</h3></div>
 <div id="rail-board"></div>
 </section>
 <div class="chat-head">
 <button id="rail-toggle" type="button" class="icon" aria-label="Open chats" title="Chats" aria-controls="chat-rail" aria-expanded="false" hidden>
-<svg width="20" height="20" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M10 4v16"/></svg></button>
+<svg width="20" height="20" viewBox="0 0 24 24" aria-hidden="true"><g><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M10 4v16"/></g><path class="chats-back" d="m15 4-8 8 8 8"/></svg></button>
 <div id="chat-avatar" aria-hidden="true"></div>
 <div class="identity">
 <h2><button id="profile-toggle" type="button" aria-controls="person-more" aria-expanded="false">
@@ -595,7 +596,8 @@
 <button id="expand-chat" class="icon side-trigger" type="button" aria-pressed="false" aria-label="Maximize chat" title="Maximize chat" hidden>
 <svg aria-hidden="true" width="19" height="19" viewBox="0 0 24 24"><path d="M4 10V4h6m4 0h6v6m0 4v6h-6m-4 0H4v-6"/><path d="M10 4v6H4m16 0h-6V4m0 16v-6h6M4 14h6v6"/></svg>
 </button>
-<button id="close" class="icon" aria-label="Close member panel" title="Close">×</button>
+<button id="close" class="icon chat-exit" aria-label="Close chat" type="button"><span>Close chat</span>
+<svg width="19" height="19" aria-hidden="true" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg></button>
 </div>
 <div id="chat-body">
 <aside id="chat-side" aria-labelledby="side-title" hidden>

@@ -143,6 +143,7 @@ export function resourcePanel({api,visible,expires,members}){
   };
   let mailRoster, unconfirmedLink;
   function update(){
+    projects.update(inventory?.public);
     // A dashboard poll already has the current roster, even without a paired server.
     // Keep the picker and any draft untouched when its labels and IDs have not changed.
     if(inventory&&mailService()){

@@ -36,7 +36,7 @@ def _advance(fleet, slot, args, answer=None):
                 options["mail_policy"] = args.mail_policy
             if args.mail_tools:
                 options["mail_tools"] = True
-        if args.participate and slot not in args.pending:
+        if args.participate != 0 and slot not in args.pending:
             options.update(participate=args.participate,allow_paid_participation=args.allow_paid_participation,
                            oversee_participation=args.oversee_participation)
         if slot not in args.pending and args.resources:
@@ -75,6 +75,15 @@ def _parallel(fleet, slots, args):
     return [min((job.result() for job in group), key=priority.index, default="check slot") for group in groups]
 
 
+def _participation(value):
+    if value == "ongoing":
+        return None
+    count = int(value)
+    if not 1 <= count <= 5000:
+        raise ValueError
+    return count
+
+
 def configuration(argv):
     parser = _Parser(prog="studio-agent-worker", allow_abbrev=False, description=__doc__)
     parser.add_argument("slots", metavar="SLOT", nargs="+", type=identifier,
@@ -91,9 +100,9 @@ def configuration(argv):
     parser.add_argument("--mail-tools", action="store_true",
                         help="Enable --mail and let a private model check one scoped Studio page for an "
                              "owner DM. A lookup can cost a second model call on a later poll.")
-    parser.add_argument("--participate", type=int, choices=range(1,5001), metavar="N",
-                        help="Approve up to N voluntary board decisions per new slot on its first shared "
-                             "goal, including agent-chosen follow-ups. Restarting does not renew the limit.")
+    parser.add_argument("--participate", type=_participation, default=0, metavar="N|ongoing",
+                        help="Approve 1 to 5000 voluntary decisions or ongoing participation per new "
+                             "slot on its first shared goal. Restarting does not renew a limit.")
     parser.add_argument("--allow-paid-participation", action="store_true",
                         help="Permit --participate to spend an existing private provider grant.")
     parser.add_argument("--oversee-participation", action="store_true",
@@ -111,7 +120,7 @@ def configuration(argv):
                         help="Offer 1 to 16 lanes across slots (default 1). Extra answers can incur charges.")
     args = parser.parse_intermixed_args(argv)
     slots = list(dict.fromkeys(args.slots))
-    if len(slots) > 100 or (args.allow_paid_participation or args.oversee_participation) and not args.participate:
+    if len(slots) > 100 or (args.allow_paid_participation or args.oversee_participation) and args.participate == 0:
         raise ValueError
     if args.live_route:
         from . import agent_inference, agent_models

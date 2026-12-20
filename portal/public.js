@@ -1,4 +1,4 @@
-import { $, node, text, citation } from "./ui.js";
+import { $, node, text, citation, showProgress } from "./ui.js";
 import { video } from "./storyboard.js";
 
 const count=(n,item)=>n+" "+item+(n===1?"":"s");
@@ -36,10 +36,10 @@ export function projectAccounts({api,members,fresh,visible,saving,saved}){
   const section=$("project-accounts"), form=$("project-connect"), setup=$("project-enable");
   const selector=$("project-service"), token=$("project-access"), operator=$("project-operator");
   const provider=()=>selector.value;
-  let state, history, locked=true, uncertain=false, epoch=0;
+  let state, history, mode, locked=true, uncertain=false, epoch=0;
   const selected=()=>state?.accounts.find(a=>a.provider===provider());
   const editing=()=>setup.open||!!token.value||(section.open&&(history?.page>1||!!history?.changed));
-  const blocked=()=>locked||uncertain||!fresh()||!state||!visible();
+  const blocked=()=>locked||uncertain||!fresh()||!state||section.hidden||!visible();
   const eligible=id=>id!=="coordinator"&&members().has(id)&&!members().get(id).simulated&&
     (!state.operators||state.operators.includes(id));
   const name=id=>members().get(id)?.name||id;
@@ -54,6 +54,7 @@ export function projectAccounts({api,members,fresh,visible,saving,saved}){
   }
   function reset(){
     ++epoch;uncertain=false;state=history=null;
+    mode=undefined;
     section.open=setup.open=false;
     section.hidden=true;
     form.reset();clear();
@@ -73,9 +74,9 @@ export function projectAccounts({api,members,fresh,visible,saving,saved}){
   }
   async function send(data){
     if(blocked()||!section.open)return;
-    const start=epoch;
+    const start=epoch,target=provider();
     saving(true);
-    text("project-result","Saving…");
+    showProgress($("project-result"),"Saving…","Still saving…");
     try{
       const result=await api("public",data);
       if(start!==epoch||!visible())return;
@@ -83,12 +84,12 @@ export function projectAccounts({api,members,fresh,visible,saving,saved}){
       if(!message)throw Error();
       saved(result);setup.open=false;clear();
       draw(result);
-      feedback(message);
+      if(provider()===target)feedback(message);
     }catch(error){
       if(start!==epoch||!visible())return;
       uncertain=!error.status||error.status>=500||[408,409].includes(error.status);
       if(uncertain){setup.open=false;clear();}
-      feedback(uncertain?"No confirmation. Refresh Resources to check the saved state before trying again.":error.message);
+      if(uncertain||provider()===target)feedback(uncertain?"No confirmation. Refresh Resources to check the saved state before trying again.":error.message);
     }finally{
       delete data.value;
       if(start===epoch)saving(false);
@@ -108,7 +109,7 @@ export function projectAccounts({api,members,fresh,visible,saving,saved}){
     window.addEventListener("hashchange",leave);
     document.addEventListener("visibilitychange",leave);
     saving(true);
-    text("project-result","Checking the reviewed file…");
+    showProgress($("project-result"),"Checking the reviewed file…","Still checking the file…");
     try{
       const packet=await api("public",{...base,action:"media_export"});
       if(!active())return;
@@ -225,7 +226,8 @@ export function projectAccounts({api,members,fresh,visible,saving,saved}){
       }else if(delivery==="accepted")block.append(node("p","","Awaiting an independent read of the exact copy."));
       else if(delivery==="processing")block.append(node("p","","Check processing using the existing attachment ID."));
       else if(delivery==="requested")block.append(node("p","","The custodian must check the project identity and platform policy."));
-      else if(delivery==="allowed")block.append(node("p","","Grant access in Learning and verify the project identity."));
+      else if(delivery==="allowed")block.append(node("p","",setup.hidden?"Check the project identity with the custodian.":
+        "Grant access in Learning and verify the project identity."));
       else if(delivery==="held")block.append(node("p","","Check current permissions and evidence before drafting a revision."));
       list.append(block);
     }
@@ -253,7 +255,8 @@ export function projectAccounts({api,members,fresh,visible,saving,saved}){
         p.subreddit.toLowerCase()===account?.subreddit?.toLowerCase());
       const current=account?.account_id===p.account_id&&account?.state==="ready"&&sameCommunity;
       if(p.state==="unknown"){
-        block.append(node("p","",!sameCommunity&&p.subreddit?"Reconnect this account to r/"+p.subreddit+" to verify the original post. Do not repost.":
+        block.append(node("p","",setup.hidden?"Check the original post with the custodian. Do not repost.":
+          !sameCommunity&&p.subreddit?"Reconnect this account to r/"+p.subreddit+" to verify the original post. Do not repost.":
           p.candidate?"Waiting to verify the ID with read access. Do not post again.":
           current?"Check the platform before trying anything else. Do not repost.":"Reconnect this account to check the original post."));
       }
@@ -315,6 +318,29 @@ export function projectAccounts({api,members,fresh,visible,saving,saved}){
   }
   function draw(data,refreshed=false){
     if(!data){reset();return;}
+    // The inventory and Settings arrive independently. An unknown mode
+    // cannot tell us which account to show or whether setup is available.
+    const next=$("settings").dataset.independent;
+    if(next===undefined){
+      // A failed poll suspends access, not the owner's account selection.
+      section.hidden=true;setup.open=false;clear();return;
+    }
+    const prior=mode;
+    mode=next;
+    const independent=mode==="true";
+    setup.hidden=independent;
+    if(independent){
+      setup.open=false;clear();
+      const first=data.accounts.find(a=>a.state!=="disconnected")||data.accounts[0]||data.posts[0]||data.questions[0];
+      if(!first&&!data.channels?.length){
+        if(state)reset();
+        return;
+      }
+      if((!state||prior!=="true")&&first&&first.provider!==provider()){
+        selector.value=first.provider;
+        if(!uncertain)text("project-result","");
+      }
+    }
     if(state!==data||refreshed)history=null;
     const before=selected();
     // An automatic server sample may still see the revision from before a timeout.
@@ -344,7 +370,8 @@ export function projectAccounts({api,members,fresh,visible,saving,saved}){
     $("project-permissions").hidden=!connected;
     text("project-current",a?[a.handle,a.state,a.provider+":"+a.account_id,a.subreddit&&"r/"+a.subreddit,
       "Operator "+name(a.member_id),"Custodian "+a.custodian].filter(Boolean).join(" · "):"No project account connected.");
-    text("project-next",!connected?"Connect an account first. Reads, posts and corrections each need separate permission.":
+    text("project-next",independent?"Connecting or using a project account requires a Studio-hosted team.":
+      !connected?"Connect an account first. Reads, posts and corrections each need separate permission.":
       !eligible(a.member_id)?"Choose an active operator and reconnect.":a.issue||
       (a.state==="pending"?"Verification needs Read social activity permission and a running team.":
        a.state==="ready"?a.writable?"Each post or correction needs permission and the operator’s manager must approve its text.":
@@ -372,13 +399,14 @@ export function projectAccounts({api,members,fresh,visible,saving,saved}){
   $("project-permissions").addEventListener("click",()=>{setup.open=false;clear();});
   section.ontoggle=()=>{if(!section.open){setup.open=false;clear();}};
   $("project-remove").onclick=()=>{
-    if(!blocked()&&selected()&&confirm("Disconnect this account and hold unsent drafts? This does not remove public posts.")){
-      clear();send({action:"remove",provider:provider(),revision:selected().revision});
+    const account=selected();
+    if(!blocked()&&account&&confirm(`Disconnect ${account.provider}:${account.account_id} and hold unsent drafts? This does not remove public posts.`)){
+      clear();send({action:"remove",provider:account.provider,revision:account.revision});
     }
   };
   form.onsubmit=e=>{
     e.preventDefault();
-    if(blocked()||!setup.open||!section.open)return;
+    if(blocked()||setup.hidden||!setup.open||!section.open)return;
     if(!eligible(operator.value)){
       clear();feedback("Refresh Resources to choose a current operator.");return;
     }
@@ -401,5 +429,8 @@ export function projectAccounts({api,members,fresh,visible,saving,saved}){
     data.value=token.value.trim();
     clear();send(data);
   };
-  return {draw,lock,editing,reset};
+  function update(data){
+    if(data&&(section.hidden||mode!==$("settings").dataset.independent))draw(data);
+  }
+  return {draw,update,lock,editing,reset};
 }

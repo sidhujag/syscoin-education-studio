@@ -68,6 +68,7 @@
 !studio/agent_synthesis.py
 !studio/agent_template.py
 !studio/agent_tools.py
+!studio/agent_usage.py
 !studio/agent_wasm.py
 !studio/agent_worker.py
 !studio/client_agents.py

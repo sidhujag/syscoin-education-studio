@@ -1,4 +1,4 @@
-import { $, node, text, memberRole, avatarInitials, avatarHue } from "./ui.js";
+import { $, node, text, showProgress, memberRole, avatarInitials, avatarHue } from "./ui.js";
 import { rememberPosition } from "./chat.js";
 import { knowledge } from "./knowledge.js";
 
@@ -7,7 +7,8 @@ import { knowledge } from "./knowledge.js";
 export function chatNavigation({api,allowed,roster,thread,tools,addCitation,choose,create,close,history,seen,team,switchReason,createReason}){
   const modal=$("detail"),rail=$("chat-rail"),toggle=$("rail-toggle"),start=$("rail-start");
   const query=$("rail-search"),scroller=$("rail-scroll"),phone=matchMedia("(max-width: 859px)");
-  let request,timer,deadline,loaded=0,limit=40,stack=[],page,signature="",counts=new Map();
+  const exit=$("rail-close"),listHead=$("rail-title").parentElement,boardHead=$("rail-back").parentElement;
+  let request,timer,loaded=0,limit=40,stack=[],page,signature="",counts=new Map();
   let hidden=false,showList=false,restore,expanded=false;
   const sections=rail.querySelectorAll(".rail-label h3 button"),more=$("rail-expand");
   function expand(button,open){
@@ -45,10 +46,19 @@ export function chatNavigation({api,allowed,roster,thread,tools,addCitation,choo
   function recheck(){
     if(warning)blocked(warning);
   }
+  function labelExit(button,resume=false){
+    const tab=document.querySelector("#nav [aria-current=page]");
+    const label=resume?"Resume chat":tab?"Back to "+tab.firstChild.textContent.trim():"Close chats";
+    if(button.title===label)return;
+    button.title=button.ariaLabel=label;
+    button.firstElementChild.textContent=label;
+    if(button===exit)button.querySelector("path").setAttribute("d",resume?"m9 5 7 7-7 7":"M6 6l12 12M18 6 6 18");
+  }
   function layout(){
     const ready=current(),chat=!!thread(),narrow=phone.matches;
     if(ready)recheck();
     const open=ready&&(narrow?showList:!chat||!hidden);
+    const moveFocus=ready&&chat&&!open&&rail.contains(document.activeElement);
     rail.hidden=!open;
     toggle.hidden=!ready||!chat;
     start.hidden=!ready||chat;
@@ -57,9 +67,16 @@ export function chatNavigation({api,allowed,roster,thread,tools,addCitation,choo
     modal.classList.toggle("board-only",!start.hidden);
     modal.setAttribute("aria-labelledby",!chat||open&&narrow?"rail-title":"person");
     toggle.setAttribute("aria-expanded",String(open));
-    toggle.title=toggle.ariaLabel=open?"Hide chats":"Open chats";
-    $("rail-close").title=$("rail-close").ariaLabel=chat?"Hide chats":"Close chats";
+    toggle.title=toggle.ariaLabel=narrow?"Back to Chats":open?"Hide chats":"Open chats";
+    // One exit for the overview. A phone list over a live conversation
+    // returns to its existing composer without closing the dialog.
+    const head=narrow&&open?listHead:boardHead;
+    if(exit.parentElement!==head)head.append(exit);
+    labelExit(exit,chat&&narrow&&open);
     $("rail-back").hidden=!narrow;
+    // A hidden contact can keep focus for one frame. A quick Escape
+    // belongs to the conversation that has just opened.
+    if(moveFocus)toggle.focus({preventScroll:true});
     if(!start.hidden&&(!open||!narrow))tools.board();
     if(open&&(!page||Date.now()-loaded>12000)&&!request)load();
   }
@@ -135,7 +152,8 @@ export function chatNavigation({api,allowed,roster,thread,tools,addCitation,choo
     more.textContent=expanded?"Show fewer channels":"Show "+extra+" more";
     const channels=(more.hidden||expanded?rooms:recent).map(c=>button({thread:"group:"+c.id,title:c.title}));
     $("rail-channels").replaceChildren(...(channels.length?channels:
-      [node("p","rail-empty",!page?"Loading…":term?"No matching channels":"No channels yet")]));
+      [page?node("p","rail-empty",term?"No matching channels":"No channels yet"):
+        showProgress(node("p","rail-empty"),"Loading…","Still loading channels…")]));
     $("rail-more").hidden=!page?.before||(!more.hidden&&!expanded);
     $("rail-newer").hidden=!stack.length;
     $("rail-contacts").hidden=contacts.length<=limit;
@@ -202,8 +220,7 @@ export function chatNavigation({api,allowed,roster,thread,tools,addCitation,choo
     if(thread())tools.tasks();
     else if(!phone.matches)tools.board(true);
   };
-  $("rail-close").onclick=()=>thread()?toggleList(false):close();
-  $("rail-dismiss").onclick=close;
+  exit.onclick=()=>thread()?toggleList(false):close();
   $("rail-back").onclick=e=>toggleList(true,!e.detail);
   toggle.onclick=e=>toggleList(rail.hidden,!e.detail);
   phone.addEventListener("change",()=>{
@@ -235,6 +252,7 @@ export function chatNavigation({api,allowed,roster,thread,tools,addCitation,choo
   return {
     clear,recheck,reference:library.reference,
     begin(fresh=false){
+      labelExit($("close"));
       if(!allowed())return clear();
       library.chatChanged();
       showList=false;restore=null;
@@ -248,11 +266,9 @@ export function chatNavigation({api,allowed,roster,thread,tools,addCitation,choo
       for(const id of ["chat-count","rail-count"]){$(id).hidden=!total;text(id,total>99?"99+":total||"");}
       draw();
     },
-    update(until){
-      clearTimeout(deadline);
+    update(){
       $("show-chats").hidden=$("open-knowledge").hidden=!allowed();
       if(!allowed())return clear();
-      deadline=setTimeout(()=>{$("show-chats").hidden=true;clear();},Math.max(0,Math.min(2147483647,until-Date.now())));
       if(!modal.open)return;
       layout();draw();
     },

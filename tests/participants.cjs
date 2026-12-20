@@ -925,3 +925,18 @@ test("A long channel name keeps the full audience label and a single-line empty 
   assert.ok(await draft.evaluate(el=>el.clientHeight>44));
   await fits(p);
 });
+
+test("A slow guest preview clears on dismissal without losing the draft",async t=>{
+  const p=await mount(t,320);await visualPost(p);
+  await p.clock.install();await p.clock.pauseAt(new Date(Date.now()+3000));
+  await p.evaluate(()=>fixture.delayPreview=true);
+  const draft=typed(p,"Message #Release planning"),toggle=button(p,"Image preview 1 of 4");
+  await draft.fill("An unsent idea");await toggle.click();
+  await p.waitForFunction(()=>!!fixture.finishPreview);
+  await p.clock.fastForward(1999);
+  assert.equal(await p.locator(".ph-frame .still-loading").count(),0);
+  await p.clock.fastForward(1);assert.ok(await p.isVisible(".ph-frame .still-loading"));
+  await toggle.click();await p.evaluate(()=>fixture.finishPreview());await fits(p);
+  assert.equal(await p.locator(".ph-frame .still-loading,.ph-frame img").count(),0);
+  assert.equal(await urls(p),0);assert.equal(await draft.inputValue(),"An unsent idea");
+});

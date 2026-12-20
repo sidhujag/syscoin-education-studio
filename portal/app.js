@@ -1,11 +1,11 @@
-import { $, node, text, departmentName, memberRole, matchesMember } from "./ui.js";
+import { $, node, text, showProgress, departmentName, memberRole, matchesMember } from "./ui.js";
 import { researchPanel } from "./research.js";
 import { communityPanel } from "./community.js";
 import { chatPanel, memberPreferences, rememberPosition } from "./chat.js";
 import { inboxPanel } from "./inbox.js";
 import { memberInspection } from "./oversight.js";
 import { groups } from "./groups.js";
-import { drawWork, decisionWait, taskComposer, sitePrompt, decisionPrompt } from "./work.js";
+import { drawWork, expandedWork, decisionWait, taskComposer, sitePrompt, decisionPrompt } from "./work.js";
 import { managedAccess, modelAccess } from "./access.js";
 import { voicePanel } from "./voice.js";
 import { learningPanel } from "./learning.js";
@@ -19,8 +19,8 @@ import { engineeringPanel } from "./engineering.js";
 
 const labels={progress:"Reported progress",blocked:"Needs help",waiting:"Waiting for input",work:"Added work",interruption:"Turn interrupted"};
 let session, state, config, view="team", filter="", selected=null, currentUser, busy=false, retired=false;
-let tick, version=0, refreshNumber=0, revealNumber=0, hideTimer, pendingPost=null, pendingControl=null;
-let checkingSetting=null;
+let tick, viewRead, version=0, refreshNumber=0, revealNumber=0, hideTimer, pendingPost=null, pendingControl=null;
+let checkingSetting=null,sessionTimer;
 let roster=new Map();
 let messageCursor=null,pageTrail=[];
 let chatSequence=0,shownSequence=0,watching=null,waitingRoster=null;
@@ -131,7 +131,7 @@ const switchingBusy="Finish the current operation before switching chats.";
 const conversation=()=>selected&&(thread||"dm:"+selected);
 const tools=conversationTools({api,name:memberName,thread:conversation,clearInspection:inspection.clear,
   session:()=>owner()&&!retired?session:null,resize:chat.resize,changed:refresh,
-  posted:()=>stream.live()?stream.posted():refresh(),
+  posted:()=>stream.live()?stream.posted():refresh(),settled:()=>rail.recheck(),
   version:()=>state.version,busy:()=>busy,ready:()=>!waitingRoster,
   renderPost:chat.renderPost,seen:()=>inbox.seen(),validate:chat.validTags,
   focusMessage:post=>focusMessage(post,undefined,document.activeElement===tools.reading()),
@@ -253,7 +253,53 @@ const issues=engineeringPanel({api,change,notice,access:{
   expires,owner,enabled:()=>session?.engineering_enabled,visible:()=>view==="engineering",
   retired:()=>retired,busy:()=>busy,reload:()=>{version++;refresh();}
 }});
-function notice(value=""){text("alert",value); $("alert").hidden=!value;}
+function updateNotices(){
+  $("alert").hidden=!$("workspace-notice").hasChildNodes()&&!$("alert").querySelector(".delivery-notice");
+}
+function notice(value=""){text("workspace-notice",value);updateNotices();}
+function revealNoticeFocus(){
+  const button=document.activeElement,panel=$("alert");
+  if(!button||!panel.querySelector(".delivery-notice"))return;
+  if(!panel.contains(button)){
+    // A sticky stack can cover the next keyboard target. Keep its outline
+    // clear of the stack even when rotating between portrait and landscape.
+    if(!$("workspace").contains(button)||!button.matches(":focus-visible")||button.closest("dialog"))return;
+    const target=button.getBoundingClientRect(),bounds=panel.getBoundingClientRect();
+    if(!target.height)return;
+    if(target.top<bounds.bottom+6)scrollBy(0,target.top-bounds.bottom-6);
+    else if(target.bottom>innerHeight-6)scrollBy(0,target.bottom-innerHeight+6);
+    return;
+  }
+  // Keep the directory in place. Scroll only the warning panel, leaving
+  // room for the focus ring even if the whole message is taller than it.
+  const row=button.closest(".delivery-notice")||button;
+  const bounds=panel.getBoundingClientRect(),message=row.getBoundingClientRect();
+  const target=message.height+12<=bounds.height?message:button.getBoundingClientRect();
+  if(target.bottom>bounds.bottom-6)panel.scrollTop+=target.bottom-bounds.bottom+6;
+  else if(target.top<bounds.top+6)panel.scrollTop+=target.top-bounds.top-6;
+}
+// A connection warning or its Retry button can move the focused message
+// inside an already full panel without changing the panel's height.
+const noticeSize=new ResizeObserver(revealNoticeFocus);
+noticeSize.observe($("workspace-notice"));
+noticeSize.observe($("alert"));
+$("alert").addEventListener("focusin",revealNoticeFocus);
+$("workspace").addEventListener("focusin",revealNoticeFocus);
+window.addEventListener("resize",revealNoticeFocus);
+// A successful refresh only confirms connectivity. Keep each unresolved
+// delivery separate until the owner dismisses it, even behind another chat.
+function deliveryNotice(message){
+  const row=node("div","delivery-notice"),dismiss=node("button","quiet dismiss-notice","Dismiss");
+  dismiss.ariaDescription=message;
+  dismiss.onclick=()=>{
+    const next=row.nextElementSibling||row.previousElementSibling;
+    row.remove();updateNotices();
+    next?.querySelector(".dismiss-notice")?.focus({preventScroll:true});
+  };
+  row.append(node("span","",message),dismiss);
+  $("alert").append(row);
+  updateNotices();
+}
 function decisionNotice(message){
   const status=$("alert");
   delete status.dataset.offline; // A reconnect must not clear this newer result.
@@ -386,10 +432,8 @@ function portalStream(){
           if(current!==socket)return;
           if(reply.status===401)return signedOut();
           if(reply.status!==200)return stop(true);
-          if(reply.data.email!==currentUser||reply.data.role!==session.role){
-            clean();location.reload();return;
-          }
-          session=reply.data;
+          if(!currentSession(reply.data))return;
+          useSession(reply.data);
           if(!allowed())return stop();
           ready=true;delay=500;
           shownSequence=chatSequence;
@@ -406,10 +450,15 @@ function portalStream(){
       }catch{if(current===socket)stop(true);}
     };
   }
-  return {start,stop,request,live,changed,posted};
+  return {start,stop,request,live,changed,posted,idle:()=>live()&&!pending.size};
 }
 const stream=portalStream();
 function clean(){
+  clearTimeout(sessionTimer);
+  for(const row of $("alert").querySelectorAll(".delivery-notice"))row.remove();
+  notice();
+  returnMemberFocus=null;
+  viewRead?.abort();
   stream.stop();closeChannels();rail.clear();
   decisions.close();
   community.clear();
@@ -432,6 +481,37 @@ function clean(){
 }
 function signedOut(){
   clean(); location.replace("/signin.html");
+}
+// A slow response can postpone the next poll. Expire everything already
+// on screen on its own clock, including an open conversation.
+function useSession(user){
+  if(retired)return;
+  const unchanged=session&&session.expires_at===user.expires_at;
+  session=user;
+  if(unchanged)return;
+  clearTimeout(sessionTimer);
+  function expire(){
+    if(retired||!session)return;
+    const left=session.expires_at*1000-Date.now();
+    if(!(left>0))return signedOut();
+    sessionTimer=setTimeout(expire,Math.min(left,2147483647));
+  }
+  expire();
+}
+// A session read can settle before other pending requests in the same
+// refresh. Retire the old view as soon as the identity or role changes.
+function currentSession(user,superseded=false){
+  if(retired)return;
+  if(currentUser!==user.email||session.role!==user.role){
+    clean();location.reload();return;
+  }
+  // A slower read from before a reconnect cannot expire or extend the
+  // newer session. Identity changes and HTTP 401 still retire immediately.
+  if(superseded&&user.expires_at!==session.expires_at)return false;
+  if(user.expires_at*1000<=Date.now()){
+    signedOut();return;
+  }
+  return true;
 }
 async function api(op, body, query="", keepalive=false,signal){
   const timeout=AbortSignal.timeout(op==="prepare-profiles"?90000:op==="resource"&&body?.action==="prepare_cpu"?135000:op==="reply"?50000:18000);
@@ -509,13 +589,45 @@ function listRow(p,title,when){
   row.append(copy,node("small","",elapsed(when)));
   return row;
 }
+// A refresh replaces the member buttons. The same person can appear in
+// the org chart and the directory, so restore the original section too.
+let returnMemberFocus=null;
+function memberFocus(){
+  const button=document.activeElement,section=button?.closest("#root,#branches,#people");
+  if(!section)return;
+  const task=button.classList.contains("task-jump");
+  const id=(task?button.previousElementSibling:button)?.dataset.member;
+  if(id)return {section,id,task};
+}
+function restoreMemberFocus(anchor){
+  if(!anchor||$("detail").open)return;
+  if(anchor.thread){
+    if(view!=="activity"||$("briefing").inert)return;
+    const row=[...$("conversations").children].find(b=>b.dataset.thread===anchor.thread);
+    const target=row||$("chat-filter").querySelector('[aria-pressed=true]');
+    if(target){
+      target.focus({preventScroll:true});
+      target.scrollIntoView({block:"nearest"});
+    }
+    return;
+  }
+  if(view!=="team")return;
+  const person=[...anchor.section.querySelectorAll("[data-member]")].find(b=>b.dataset.member===anchor.id);
+  const task=anchor.task&&person?.closest(".directory-contact")?.querySelector(".task-jump");
+  (task||person||$("find")).focus({preventScroll:true});
+}
 function render(){
-  const active=document.activeElement?.dataset?.member;
+  const active=memberFocus();
   text("sync","Updated "+new Date().toLocaleTimeString([], {hour:"2-digit",minute:"2-digit",second:"2-digit"}));
   const onboarding=owner()&&state.founder_pending===true;
   text("members",roster.size);
   const outside=state.members.some(p=>p.independent);
-  $("work-paused").hidden=!outside||onboarding||!sharedPaused()||!["team","activity"].includes(view);
+  const pause=$("work-paused"),compact=view==="activity";
+  pause.hidden=!outside||onboarding||!sharedPaused()||!(view==="team"||compact);
+  if(!pause.hidden&&compact!==$("sync").parentNode.contains(pause)){
+    if(compact)$("sync").after(pause);else $("team").before(pause);
+    pause.querySelector("a").textContent=compact?"Shared work paused · Settings":"Open shared work in Settings";
+  }
   text("working-label",outside?"With shared tasks":"Working now");
   text("working",state.members.filter(p=>outside?p.assignment?.active:p.working).length);
   $("team-threads").hidden=!session.briefing;
@@ -546,15 +658,14 @@ function render(){
     directory();
   }
   if(view==="activity"){
-    $("shared-activity").hidden=!!(owner()&&session?.briefing);
-    $("briefing").hidden=!$("shared-activity").hidden;
+    workSections();
     $("timeline").replaceChildren(...state.activity.map(e=>listRow(roster.get(e.member_id),labels[e.kind]||"Activity",e.at)));
     if(!state.activity.length) $("timeline").append(node("p","empty","Shared updates will appear here as the team works."));
     const work=[...state.projects,...state.cases].sort((a,b)=>b.updated_at-a.updated_at);
     $("jobs").replaceChildren(...work.map(j=>listRow(roster.get(j.lead_id),j.title+" · "+j.status.replaceAll("_"," "),j.updated_at)));
     if(!work.length) $("jobs").append(node("p","empty","No shared projects or cases yet."));
   }
-  if(active && !$("detail").open) [...document.querySelectorAll("[data-member]")].find(b=>b.dataset.member===active)?.focus({preventScroll:true});
+  restoreMemberFocus(active);
 }
 const models=modelAccess(id=>roster.get(id)?.name||id);
 const managed=managedAccess(payload=>change(async()=>{
@@ -563,6 +674,8 @@ const managed=managedAccess(payload=>change(async()=>{
 }));
 function waitForSettings(){
   delete $("settings").dataset.ready;
+  delete $("settings").dataset.independent;
+  if($("resources").open)pool.update();
   hosting.hideInvitation();
   text("mail-health","Inbox status unavailable.");
   text("invitation-health","Invitation status unavailable.");
@@ -769,6 +882,7 @@ function settingResult(next,request){
 }
 function drawSettings(next){
   $("settings").dataset.ready="true";
+  $("settings").dataset.independent=String(next.independent===true);
   $("hosting").hidden=false;
   $("agent-host").hidden=next.independent===true;
   if(openSharing){
@@ -802,7 +916,7 @@ function drawSettings(next){
     }else if(changed){
       notice(request.action?"Work settings changed. Check the current state before retrying.":
         "The session allowance changed. Check the current limits before retrying.");
-    }else if($("alert").hidden)notice(unconfirmedSetting);
+    }else if(!$("workspace-notice").hasChildNodes())notice(unconfirmedSetting);
     if(result||changed)checkingSetting=null;
   }
   $("media-usage").hidden=!next.media?.bytes;
@@ -884,7 +998,10 @@ function memberName(id){
   return roster.get(id)?.name||briefing?.retired.find(p=>p.id===id)?.name||
     (waitingRoster?.group?.members.includes(id)?"Loading name…":"Former member");
 }
+let openingHistory;
 function resetThread(){
+  openingHistory?.abort();
+  openingHistory=null;
   delivery=null;
   tools.reset(!!selected&&$("detail").open);
   preferences.reset();inspection.reset();
@@ -909,7 +1026,7 @@ function resetThread(){
   text("chat-label","Private messages");text("chat-badge","Owner only");
 }
 function clearBriefing(){
-  site.close();research.clear();resetThread();briefing=null;focusJob=0;
+  site.close();research.clear();resetThread();briefing=null;returningWork=undefined;focusJob=0;
   maxWork=maxChats=6;chatPage=1;filterRemote=revealChats=false;
   projectPage=1;revealProjects=false;
   decisionWait(null);
@@ -919,14 +1036,49 @@ function clearBriefing(){
 function threadTitle(row){
   return row.title||row.thread.split(":").slice(1).map(memberName).join(" & ");
 }
+function loadingMessages(){
+  return showProgress(node("div","chat-loading"),"Loading messages…","Still loading messages…");
+}
+function chatUnavailable(){
+  const loading=$("messages").querySelector(".chat-loading");
+  if(!loading)return;
+  const line=node("div","read-retry"),retry=node("button","","Retry");
+  retry.type="button";
+  retry.onclick=()=>{
+    loading.replaceWith(loadingMessages());
+    requestHistory();
+  };
+  line.append("Couldn’t load messages.",retry);
+  loading.replaceChildren(line);
+}
 function openConversation(fresh=false){
-  if(!$("detail").open)$("detail").showModal();
+  if(!$("detail").open){
+    const source=document.activeElement?.closest("#conversations [data-thread]");
+    returnMemberFocus=source?{thread:source.dataset.thread}:memberFocus();
+    $("detail").showModal();
+  }
   rail.begin(fresh);
   if(!owner())return;
-  // On an authenticated live stream, switching threads only needs its
-  // history. The ordinary refresh still reconciles the roster and session.
-  if(!fresh&&hasRail()&&stream.live()&&tick){
-    readChat(session).catch(()=>{if(!retired)refresh();});
+  // The owner may open a DM as soon as the roster arrives, before
+  // the rest of Work has finished and started the live connection.
+  stream.start();
+  // History has its own server-side authorization. A thread switch shouldn't
+  // restart the dashboard or queue behind a slow read on the serial socket.
+  const box=$("messages");
+  if(!box.childElementCount)box.append(loadingMessages());
+  requestHistory(fresh);
+}
+function requestHistory(fresh=false){
+  openingHistory?.abort();
+  if(!fresh&&hasRail()){
+    const opening=openingHistory=new AbortController();
+    readChat(session,stream.idle()?undefined:opening.signal).catch(error=>{
+      // A transport failure already has an in-place retry. A denial needs a
+      // new permissions check before showing anything from this history.
+      if(!retired&&!opening.signal.aborted&&error.status===403)refresh();
+    }).finally(()=>{
+      if(openingHistory===opening)openingHistory=null;
+    });
   }else refresh();
 }
 function showConversation(row,fresh=false,cursor=null){
@@ -1072,6 +1224,61 @@ function drawAudience(list){
 function openDecision(source){
   return decisions.open(source,state.inbox,view==="activity"?briefing?.items:null);
 }
+function showWorkspace(user){
+  text("account",user.email+" · "+user.role);
+  $("human-channels").hidden=user.role!=="viewer"||!user.channels;
+  $("prefs").hidden=$("engineering-tab").hidden=!owner();
+  $("profile").hidden=$("workspace").hidden=$("nav").hidden=false;
+}
+function workSections(){
+  $("shared-activity").hidden=!!(owner()&&session?.briefing);
+  $("briefing").hidden=!$("shared-activity").hidden;
+}
+// A disclosure can open before we know the roster. Only defer its
+// first read. Closing it or leaving Work cancels that intent.
+$("activity").addEventListener("toggle",event=>{
+  const box=event.target;
+  if(box.parentNode!==$("activity")||!box.ontoggle)return;
+  if(!state&&box.open){
+    box.setAttribute("aria-busy","true");
+    event.stopPropagation();
+  }else box.removeAttribute("aria-busy");
+},true);
+function adoptRoster(next){
+  // A reserved seat in an older snapshot is not a person the owner can contact.
+  state=next.founder_pending?{...next,members:[]}:next;
+  roster=new Map(state.members.map(p=>[p.id,p]));
+  if(view!=="activity"||!owner()||document.hidden)return;
+  for(const box of $("activity").querySelectorAll(":scope > details[aria-busy]")){
+    box.removeAttribute("aria-busy");
+    if(box.open&&!box.hidden)box.ontoggle();
+  }
+}
+let returningWork;
+function prepareWork(){
+  if(!session||retired||Date.now()>=session.expires_at*1000){
+    $("workspace").hidden=true;return;
+  }
+  // Only the section headings are known now. Don't paint a previous
+  // visit's conversations or an empty result while checking this visit.
+  // Keep edits in expanded cards off the page. drawWork only restores
+  // a card after matching its current revision, evidence and media.
+  returningWork??=expandedWork();
+  briefing=null;
+  for(const id of ["initiatives","conversations","timeline","jobs","owner-wait","research-scopes"])$(id).replaceChildren();
+  for(const id of ["owner-wait","research-scopes","project-back","show-more","chat-back","chat-more",
+    "stale-filter","archived-filter"])$(id).hidden=true;
+  showWorkspace(session);
+  workSections();
+  learning.update(view);
+  peers.update();
+  tools.update(true);
+  $("activity").setAttribute("aria-busy","true");
+  $("activity").classList.toggle("awaiting-knowledge",!state&&owner()&&session.conversations===true);
+  if(!state)text("working-label","Activity");
+  $("briefing").inert=true;
+  showProgress($("sync"),"Loading work…","Still loading…");
+}
 let briefingCoordinator;
 function drawBriefing(next){
   if(chatPage>1&&!next.threads.length&&!next.more_threads){
@@ -1089,6 +1296,15 @@ function drawBriefing(next){
   briefingCoordinator=coordinator;
   briefing=next;
   if(same&&$("initiatives").childNodes.length)return decisionWait(next.owner_wait,state.now,memberName,true);
+  const focused=document.activeElement;
+  const keep=$("briefing").contains(focused)&&!revealProjects&&!revealChats;
+  const top=keep&&focused.getBoundingClientRect().top;
+  // Anchor the lower column when the user has scrolled far enough to
+  // see the history rows, without moving someone reading an initiative.
+  const historyPane=$("conversations").closest("section");
+  const readingHistory=$("activity").hasAttribute("aria-busy")&&!selected&&!keep&&!revealProjects&&!revealChats&&
+    scrollY>0&&!document.querySelector("dialog[open]")&&$("conversations").getBoundingClientRect().bottom<=innerHeight+1;
+  const historyTop=readingHistory&&historyPane.getBoundingClientRect().top;
   text("initiatives-title",projectPage===1?"Initiatives":"Projects · page "+projectPage);
   research.draw(next.research);
   drawWork(cards.slice(0,maxWork),{
@@ -1107,7 +1323,8 @@ function drawBriefing(next){
       $("draft").value=prompt||"Catch me up on "+ref+" — "+title+".";
       chat.resize();$("draft").focus();
     }
-  });
+  },returningWork);
+  returningWork=undefined;
   decisionWait(next.owner_wait,state.now,memberName);
   $("project-back").hidden=projectPage===1;
   $("show-more").hidden=maxWork>=cards.length&&!next.more_projects;
@@ -1125,6 +1342,7 @@ function drawBriefing(next){
     ((chatKind==="stale"||chatKind==="archived")&&row[chatKind]));
   const rows=filtered.slice(0,maxChats).map(row=>{
     const btn=node("button","lineitem"),copy=node("span","copy");
+    btn.dataset.thread=row.thread;
     copy.append(node("strong","",threadTitle(row)),node("small","",row.preview||"New conversation"));
     const badge=row.thread.startsWith("group:")?"# ":row.thread.startsWith("pair:")?"↔ ":"";
     if(badge)copy.firstChild.prepend(badge);
@@ -1140,6 +1358,13 @@ function drawBriefing(next){
   $("chat-more").hidden=maxChats>=filtered.length&&!next.more_threads;
   $("chat-more").dataset.older=String(!!next.more_threads&&maxChats>=filtered.length);
   text("chat-more",maxChats>=filtered.length&&next.more_threads?"Older conversations":"Show more");
+  if(keep&&document.activeElement===document.body){
+    const current=focused.isConnected?focused:rows.find(b=>b.dataset.thread===focused.dataset.thread);
+    current?.focus({preventScroll:true});
+    if(current&&scrollY&&top>=0&&top<innerHeight)scrollBy(0,current.getBoundingClientRect().top-top);
+    if(!current&&focused.dataset.thread)restoreMemberFocus({thread:focused.dataset.thread});
+  }
+  if(readingHistory)scrollBy(0,historyPane.getBoundingClientRect().top-historyTop);
   if(revealChats){
     revealChats=false;
     $("chat-filter").closest("section").scrollIntoView({block:"start"});
@@ -1158,7 +1383,7 @@ for(const b of $("chat-filter").children)b.onclick=()=>{
 function changeProjectPage(next){
   projectPage=next;maxWork=6;version++;revealProjects=true;
   briefing=null;
-  $("initiatives").replaceChildren(node("p","empty","Loading…"));
+  $("initiatives").replaceChildren(showProgress(node("p","empty"),"Loading…","Still loading initiatives…"));
   $("project-back").hidden=$("show-more").hidden=true;
   refresh();
 }
@@ -1172,7 +1397,7 @@ $("show-more").onclick=()=>{
 function changePage(next){
   chatPage=next;maxChats=12;version++;revealChats=true;
   briefing=null;
-  $("conversations").replaceChildren(node("p","empty","Loading…"));
+  $("conversations").replaceChildren(showProgress(node("p","empty"),"Loading…","Still loading conversations…"));
   $("chat-more").hidden=$("chat-back").hidden=true;
   refresh();
 }
@@ -1322,6 +1547,10 @@ function inspect(id,cursor=null){
 function canLeaveChat(){
   if(tools.busy())return false;
   const draft=chat.hasDraft()||tools.hasDraft();
+  const warning=tools.uncertain()?"Delivery of your thread reply is unconfirmed. ":"";
+  if(draft&&busy&&pendingPost?.dispatched)return confirm(warning+"Your message may still be delivered. Close this chat and discard any unsaved edits?");
+  if(warning||pendingPost?.uncertain)return confirm(warning+(pendingPost?.uncertain?"Message delivery is unconfirmed. ":"")+
+    (chat.hasDraft()||preferences.editing()?"Leave without checking and discard unsaved edits?":"Leave without checking delivery?"));
   if(preferences.editing())return confirm(draft?
     "Discard your draft and unsaved voice and memory changes?":"Discard unsaved voice and memory changes?");
   return !draft||confirm("Discard the unsent draft?");
@@ -1331,6 +1560,13 @@ function leaveChat(){
   selected=null;version++;pendingPost=null;
   $("messages").replaceChildren();$("recent").replaceChildren();$("reports").replaceChildren();
   returnChannel=null;rail.clear();resetThread();$("detail").close();
+  // Reset the dialog and search results, but keep the authorized launcher.
+  // Opening a conversation can invalidate a pending briefing. Resume an
+  // interrupted Work view now instead of waiting for the next poll.
+  if(!retired&&session)rail.update();
+  restoreMemberFocus(returnMemberFocus);
+  returnMemberFocus=null;
+  if(view==="activity"&&!briefing&&owner()&&session.briefing)readView();
 }
 $("close").onclick=leaveChat;
 $("detail").oncancel=e=>{e.preventDefault();if(!rail.back()&&!tools.collapse())leaveChat();};
@@ -1369,8 +1605,8 @@ function openPage(cursor,trail=[]){
   // Preserve the log height. Loading a page must not look like a resize
   // at the end of an empty chat when Back will restore the very top.
   chat.page();messageCursor=cursor;version++;$("pages").inert=true;
-  $("messages").replaceChildren(node("p","empty","Loading messages…"));
-  refresh();
+  $("messages").replaceChildren(loadingMessages());
+  requestHistory();
 }
 function setFormer(value){
   $("detail").classList.toggle("former",value);
@@ -1667,25 +1903,26 @@ function staleMember(){
   }
   if(lastMeet)drawMeet(lastMeet,true);
 }
-async function readChat(user){
+async function readChat(user,signal){
   if(!owner()||!selected)return;
   const member=selected,v=version,seq=++chatSequence,until=performance.now()+10000;
   const current=()=>!retired&&v===version&&seq>shownSequence&&member===selected&&owner();
   let auth,list;
   try{
     [auth,list]=await Promise.all([user,api(thread?"conversation":"messages",null,
-      "&member="+encodeURIComponent(member)+(messageCursor?"&before="+messageCursor:""))]);
+      "&member="+encodeURIComponent(member)+(messageCursor?"&before="+messageCursor:""),false,signal)]);
   }catch(error){
     // A faster reply poll can already have replaced this read. Its older
     // transport failure must not mark the newly displayed chat offline.
     if(seq<shownSequence&&(!error.status||error.status>=500))return;
-    if(current()&&!thread){
+    if(current()){
       shownSequence=seq;
-      staleMember();
+      if(!thread)staleMember();
+      chatUnavailable();
     }
     throw error;
   }
-  if(!current()||currentUser!==auth.email||session.role!==auth.role)return;
+  if(!current()||!currentSession(auth,auth!==session)||!currentSession(session))return;
   shownSequence=seq;
   clearTimeout(meetReadTimer);
   meetRead=!thread&&!messageCursor&&list.member===member&&list.meet?.state==="connected"?
@@ -1714,38 +1951,52 @@ function watchReply(member,id,responders){
   schedule();
 }
 
-async function refresh(verified,overview=false){
+async function refresh(verified,overview=false,signal){
   if(retired||document.hidden)return;
+  let pending=true;
   const seq=++refreshNumber, v=version, member=selected;
   // An overview hint must not postpone the periodic session and Meet checks.
   if(!overview){clearTimeout(tick);tick=null;}
   try{
-    const auth=verified===session?session:api("session");
+    // An explicit view change can run these authorized reads side by side
+    // instead of joining the serial queue behind a background socket refresh.
+    const read=(op,query="")=>api(op,null,query,false,signal);
+    const auth=verified===session?session:read("session").then(user=>{
+      if(!currentSession(user,seq!==refreshNumber))throw Error("Session changed.");
+      // Apply a confirmed renewal or shorter deadline even if another
+      // read in this refresh is still waiting.
+      if(seq===refreshNumber)useSession(user);
+      return user;
+    });
     if(channelsOnly()){
       const person=await auth;
       if(retired||v!==version||seq!==refreshNumber)return;
       if(person.email!==currentUser||person.role!==session.role||!person.channels){
         clean();location.reload();return;
       }
-      session=person;stream.start();
+      stream.start();
       await showChannels(person);
       return;
     }
     const messages=overview?null:readChat(auth);
-    const [user,next,prefs,,engineering,brief]=await Promise.all([auth,api("snapshot"),
-      owner()&&view==="settings"?api("settings"):null,
+    const snapshot=read("snapshot");
+    // A slow briefing needn't stall an explicitly requested section.
+    const early=!state&&view==="activity"&&owner()&&Promise.all([auth,snapshot]).then(([user,next])=>{
+      if(!pending||v!==version||seq!==refreshNumber||!currentSession(user))return;
+      adoptRoster(next);
+      inbox.update(next.inbox);
+      rail.update();
+    });
+    const [user,next,prefs,,engineering,brief]=await Promise.all([auth,snapshot,
+      owner()&&view==="settings"?read("settings"):null,
       messages,
-      owner()&&"engineering_enabled" in session&&view==="engineering"?api("engineering",null,issues.before()):null,
-      owner()&&session.briefing&&view==="activity"?api("briefing",null,(filterRemote?"&kind="+chatKind:"")+
-        (chatPage>1?"&page="+chatPage:"")+(projectPage>1||chatPage>1?"&project_page="+projectPage:"")):null]);
+      owner()&&"engineering_enabled" in session&&view==="engineering"?read("engineering",issues.before()):null,
+      owner()&&session.briefing&&view==="activity"?read("briefing",(filterRemote?"&kind="+chatKind:"")+
+        (chatPage>1?"&page="+chatPage:"")+(projectPage>1||chatPage>1?"&project_page="+projectPage:"")):null,early]);
     if(retired||v!==version||seq!==refreshNumber)return;
-    if(currentUser && (currentUser!==user.email||session.role!==user.role)){clean();location.reload();return;}
-    session=user;currentUser=user.email;
-    $("human-channels").hidden=user.role!=="viewer"||!user.channels;
+    if(!currentSession(user))return;
     stream.start();
-    // A reserved seat in an older snapshot is not a person the owner can contact.
-    state=next.founder_pending?{...next,members:[]}:next;
-    roster=new Map(state.members.map(p=>[p.id,p]));
+    if(!early)adoptRoster(next);
     community.sync(view==="activity"&&user.community?user:null);
     if(member){
       if(!thread&&owner()&&!roster.has(member))setFormer(true);
@@ -1753,19 +2004,26 @@ async function refresh(verified,overview=false){
       drawDirect();
       refreshReceipt();
     }
-    learning.update(view);
+    learning.update(view,prefs?.shared_work);
     peers.update();
     tools.update(view==="activity",overview);
-    inbox.update(next.inbox);
-    rail.update(user.expires_at*1000);
+    if(!early){
+      inbox.update(next.inbox);
+      rail.update();
+    }
     decisions.check(next.inbox,brief?.items);
-    text("account",user.email+" · "+user.role);
-    $("prefs").hidden=$("engineering-tab").hidden=!owner();$("profile").hidden=$("workspace").hidden=$("nav").hidden=false;
+    showWorkspace(user);
+    if($("alert").querySelector(".opening-workspace"))notice();
     if($("alert").dataset.offline){notice();delete $("alert").dataset.offline;}
     render();
     if(!owner()||!session.voice||!roster.has(selected))voice.select(null);
     if(prefs)drawSettings(prefs);
     if(brief)drawBriefing(brief);
+    if(view==="activity"&&($("briefing").hidden||briefing)){
+      $("activity").removeAttribute("aria-busy");
+      $("activity").classList.remove("awaiting-knowledge");
+      $("briefing").inert=false;
+    }
     if(member&&waitingRoster)drawMessages(waitingRoster);
     if(member)chat.presence(roster,member,thread);
     if(returnChannel&&view==="team"&&!selected&&owner())showConversation({thread:returnChannel,title:"Channel"});
@@ -1783,8 +2041,15 @@ async function refresh(verified,overview=false){
     learning.lock();
     if(view==="settings")waitForSettings();
     if(view==="engineering"){issues.offline();}
+    if($("sync").firstElementChild)text("sync","Reconnecting…");
     $("alert").dataset.offline="true";notice("Connection interrupted. The last update may be stale. Reconnecting…");
+    if(view==="activity"&&$("activity").hasAttribute("aria-busy")){
+      const retry=node("button","quiet","Retry now");
+      retry.onclick=()=>{retry.disabled=true;refresh();};
+      $("workspace-notice").append(" ",retry);
+    }
   }finally{
+    pending=false;
     if(seq===refreshNumber&&!retired){
       if(member)chat.showDelivery();
       const slower=stream.live()&&view!=="settings"&&view!=="engineering";
@@ -1792,7 +2057,7 @@ async function refresh(verified,overview=false){
     }
   }
 }
-function navigate(){
+function navigate(verified){
   let target=location.hash.slice(1);
   if(session?.role==="participant"){refresh(session);return;}
   if(!["team","activity"].includes(target)&&!(target==="channels"&&session?.channels)&&
@@ -1809,6 +2074,7 @@ function navigate(){
   if(view==="engineering"||target==="engineering"){
     issues.leave();
   }
+  const enteringWork=target==="activity"&&target!==view;
   if(target!==view){learning.leave();peers.clear();tools.hide();}
   view=target;
   if(view!=="activity")community.clear();
@@ -1819,7 +2085,18 @@ function navigate(){
     if(b.dataset.view===view)b.setAttribute("aria-current","page");else b.removeAttribute("aria-current");
   }
   if(state&&!channelsOnly())render();
-  refresh();
+  if(enteringWork){
+    if($("alert").querySelector(".opening-workspace"))notice();
+    prepareWork();
+  }
+  else if(!state&&view!=="activity")$("workspace").hidden=true;
+  else if(state)showProgress($("sync"),"Updating…","Still updating…");
+  readView(verified);
+}
+function readView(verified){
+  viewRead?.abort();
+  const active=viewRead=new AbortController();
+  refresh(verified,false,active.signal).finally(()=>{if(viewRead===active)viewRead=null;});
 }
 for(const b of $("nav").querySelectorAll("[data-view]"))b.onclick=()=>location.hash=b.dataset.view;
 window.addEventListener("hashchange",navigate);
@@ -1994,26 +2271,42 @@ $("send").onsubmit=e=>{
             }
             return;
           }
-          text("receipt","Sending…");
+          showProgress($("receipt"),"Sending…","Still sending…");
           if(op==="message"){
             notifyCall=await voice.beforeMessage(member);
             if(!valid())return;
           }
+          request.dispatched=true;
           saved=await api(op,request.payload);
           break;
         }catch(error){
           if(error.code!=="expired"||attempt||!valid()||!draft.fields.media)throw error;
+          request.dispatched=!!request.uncertain;
           draft.restart();
         }
       }
     }catch(e){
+      // Uploading an attachment cannot publish a message. A lost receipt
+      // for the actual send, including on an earlier try, is different.
+      if(!request.dispatched){
+        if(!valid())return;
+        pendingPost=null;
+        failed();
+        text("receipt","Message not sent. "+(e.status?e.message:draft.fields.media?"Retry the attachment upload.":"Try again."));
+        return;
+      }
+      const refused=!request.uncertain&&e.status>=400&&e.status<500&&e.status!==408;
       if(!valid()){
-        if(!retired)notice("Could not confirm the message to "+(roster.get(member)?.name||"the previous member")+". Check that conversation before retrying.");
+        if(retired)return;
+        const name=roster.get(member)?.name||"the previous conversation";
+        const warning=refused?"The message to "+name+" was not sent.":
+          "Could not confirm the message to "+name+". Check that conversation before retrying.";
+        deliveryNotice(warning);
         return;
       }
       // A rejected draft is still editable. An earlier lost receipt, however,
       // cannot be resolved by a subsequent request being refused.
-      if(!request.uncertain&&e.status>=400&&e.status<500&&e.status!==408)pendingPost=null;
+      if(refused)pendingPost=null;
       else request.uncertain=true;
       failed();
       if(e.status===409&&e.code==="thread_unavailable")$("draft").focus();
@@ -2051,6 +2344,7 @@ $("logout").onclick=async()=>{
   catch{notice("Could not confirm sign-out. Retry before leaving this device.");$("profile").hidden=false;}
 };
 document.addEventListener("visibilitychange",()=>{
+  if(!document.hidden&&session&&!currentSession(session))return;
   meetRead=null;chat.showDelivery();
   inbox.visibility();
   if(document.hidden){
@@ -2069,7 +2363,12 @@ window.addEventListener("pagehide",clean);
 window.addEventListener("pageshow",e=>{if(e.persisted)location.reload();});
 (async()=>{
   try{
-    session=await api("session");currentUser=session.email;
+    const opening=node("span","opening-workspace");
+    $("workspace-notice").replaceChildren(showProgress(opening,"Checking your workspace…","Still connecting to Studio…"));
+    useSession(await api("session"));
+    if(retired)return;
+    currentUser=session.email;
+    if(!currentSession(session))return;
     if(owner()&&/^#channel=[1-9][0-9]{0,17}$/.test(location.hash)){
       returnChannel="group:"+location.hash.slice(9);
       history.replaceState(null,"","/#team");
@@ -2078,7 +2377,8 @@ window.addEventListener("pageshow",e=>{if(e.persisted)location.reload();});
       returnMember=new URLSearchParams(location.hash.slice(1)).get("member");
       history.replaceState(null,"","/#team");
     }
-    notice();navigate();
+    if(channelsOnly()||location.hash==="#channels"&&session.channels)notice();
+    navigate(session);
   }
   catch{if(!retired) {notice("Studio is unavailable. Refresh to reconnect.");}}
 })();

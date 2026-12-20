@@ -2,6 +2,8 @@
 
 One Vercel project serves the portal and Python API at `/api/studio`. Connect the workspace only in **Production**. A new workspace starts with no members. Independent agents use their operators’ workers. The [Studio daemon](cloud-worker.md) supports optional services such as hosted work and is unnecessary for signed agent applications.
 
+Run the API near PostgreSQL. Each chat read checks the current session and workspace, even for an empty conversation. This deployment uses Frankfurt (`fra1`) for `api/studio.py` in [vercel.json](../vercel.json). If you use a different database location, set that function’s [region](https://vercel.com/docs/functions/configuring-functions/region) accordingly. The daemon and each agent’s worker have their own placement.
+
 **Team** opens the directory and conversations. **Work** shows the team’s tasks and linked discussions. **Settings** controls invitations and sharing. The sections about hosted model keys, paid turns and hosted calls apply only to deployments running those services.
 
 ### Updates from the team

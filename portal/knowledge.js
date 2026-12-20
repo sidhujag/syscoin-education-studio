@@ -1,4 +1,4 @@
-import { $, node, text, citation } from "./ui.js";
+import { $, node, text, citation, showProgress } from "./ui.js";
 
 const kinds=[["","All"],["method","Methods"],["tool","Tools"],["note","Notes"],["guide","Guides"]];
 const kindName={method:"Method",tool:"Tool",note:"Note",guide:"Guide"};
@@ -242,7 +242,8 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
     const request=pick=new AbortController();
     target?.setAttribute("aria-current","true");
     box.classList.add("kb-selected");
-    detail.replaceChildren(node("p","kb-info","Opening…"));detail.focus({preventScroll:true});
+    detail.replaceChildren(showProgress(node("p","kb-info"),"Opening…","Still opening this record…"));
+    detail.focus({preventScroll:true});
     try{
       const {item}=await get({item:id},request);
       if(!valid()||request!==pick||request.signal.aborted)return;
@@ -273,7 +274,8 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
         const request=peek=new AbortController();
         activeRow={control,inline};
         if(mode==="evidence"||mode==="source")control.setAttribute("aria-expanded","true");
-        inline.textContent="Opening…";
+        showProgress(inline,"Opening…","Still opening…");
+        inline.scrollIntoView({block:"nearest"});
         try{
           const {item:current}=await get({item:item.key},request);
           if(!valid()||peek!==request||request.signal.aborted||!entry.isConnected)return;
@@ -285,7 +287,12 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
           else if(mode==="cite")cite(current,inline);
           else if(mode==="copy")copy(current,inline);
           else if(mode==="evidence")inline.append(evidence(current));
-          else if(current.task_key)jump(current,inline,b);
+          else if(current.task_key){
+            // A blocked task link shows advice. Let the next click retry
+            // the link as soon as the draft saves.
+            control.removeAttribute("aria-expanded");
+            jump(current,inline,b);
+          }
           else if(current.source)inline.append(source(current));
           else inspect(current.key,b);
         }catch(e){
@@ -315,7 +322,7 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
     const initial=append?before:saved?.path?.[0];
     if(initial)params.before=initial;
     const oldKey=key,active=document.activeElement;
-    more.hidden=true;status.textContent="Searching…";
+    more.hidden=true;showProgress(status,"Searching…","Still searching…");
     try{
       const known=new Set([...list.querySelectorAll("[data-item]")].map(b=>b.dataset.item)),rows=[];
       let data;

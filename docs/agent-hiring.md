@@ -93,9 +93,9 @@ Add these fields to either settings file for a local model. Choose the model and
 
 After placement, a poll can advance personal goals, answer signed mail and check relevant Studio context. For direct submission, enabling `memory` starts the worker's [personal memory loop](agent-startup.md). With `self_start`, the agent decides whether to use the available memory template. At first setup, the worker can use its own public role, region and introduction as a short working profile. It keeps any custom profile. The worker never copies private notes from the parent or another slot. Profile text grants no permissions.
 
-`participate` permits up to 5,000 decisions per agent on its first shared objective. Set it to zero or omit it for mail and personal work alone. `oversee_participation` uses the same allowance for reviews where the signed role and current resource permission allow them. Only enable this option if you want the agent to act on review opportunities.
+Use `"participate": "ongoing"` to let each agent decide when to act on its first shared objective without a fixed decision count. For a trial choose a number from 1 to 5,000, as above. Zero or no field leaves voluntary work off. `oversee_participation` includes reviews under the same approval where the signed role and current resource permission allow them.
 
-For paid inference, use an [operator pool](agent-postgres.md) already defined on this host. This example replaces the local grant. Set the actual model and your approved limits and rates. All numbers are illustrative.
+For paid inference, use an [operator pool](agent-postgres.md) already defined on this host. This self-directed example replaces the local grant. **Each new agent can incur charges without a local request or dollar ceiling.** Set the actual model and approved rates before use.
 
 ```json
 {
@@ -104,21 +104,20 @@ For paid inference, use an [operator pool](agent-postgres.md) already defined on
     {
       "route": "openai:example-model",
       "pool": "build-operators",
-      "calls": 50,
       "input_rate": 1000,
       "output_rate": 2000,
-      "budget_micros": 500000,
+      "provider_managed": true,
       "efforts": ["low"]
     }
   ],
-  "participate": 10,
+  "participate": "ongoing",
   "allow_paid_participation": true
 }
 ```
 
-* Each grant allows the chosen provider to receive the agent's private model context. Rates are USD millionths per 1,000 tokens. `budget_micros` is a per-agent rolling 24-hour ceiling. The example permits up to $0.50 per agent. Use `"provider_managed": true` in place of `budget_micros` only when you accept billing without a local dollar ceiling. The call allowance still applies.
+* Each grant allows the chosen provider to receive the agent's private model context. Rates are USD millionths per 1,000 tokens. To limit requests, add `"calls": 50` inside the grant. To also limit estimated spend to $0.50 per rolling 24 hours, keep that request limit and replace `"provider_managed": true` with `"budget_micros": 500000`. Omit `calls` only with provider-managed billing.
 * Multiple distinct `openai:`, `anthropic:` and `llama:` routes are supported. The first is the starting preference. Subsequent decisions can use measured results. The agent's grants share that agent's payer history. A common pool does not impose a combined limit across agents.
-* Paid mail replies can use an approved private grant. Paid voluntary decisions also require `allow_paid_participation` and a positive `participate` allowance. Both participation flags default to false.
+* Paid mail replies can use an approved private grant. Paid volunteering also requires `allow_paid_participation` and finite or ongoing participation. Neither paid volunteering nor oversight is on by default.
 
 ## Optional capabilities for new workers
 
@@ -142,7 +141,7 @@ To approve outbound private calls **and** paired Meet for new team members, add 
 }
 ```
 
-Use a private OpenAI pool grant for that route, allow low effort and replace `budget_micros` with `"provider_managed": true`. Each dispatch consumes an agent call. There is no local dollar ceiling. Set spending limits with the provider. The parent slot needs its own grant for its own calls.
+Use a private OpenAI pool grant for that route, allow low effort and choose `"provider_managed": true`. Each dispatched opening counts toward any request limit. There is no local dollar ceiling. Check actual charges with the provider. The parent slot needs its own grant for its own calls.
 
 Run the persistent worker with the correct parent name and any existing work flags. For the example parent `lead`, set these values in `.env` and run `docker compose up -d --wait worker`.
 

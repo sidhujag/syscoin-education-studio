@@ -110,7 +110,9 @@ route, value=token, **limits)` or pipe exactly one provider key from the operato
 secret manager into `studio-agent --cloud SLOT grant-model PROVIDER:MODEL --stdin
 --label LABEL --calls N --budget-micros B --input-rate I --output-rate O`.
 The rates are ceilings in microdollars per 1,000 tokens and the limits apply over a
-rolling 24 hours on that payer in this slot. Add `--private` only with consent.
+rolling 24 hours on that payer in this slot. For [provider-managed billing](agent-inference.md#provider-billing-and-sandbox-sessions),
+replace `--budget-micros B` with `--provider-managed`. Keep `--calls N` for a request
+limit or omit it to accept charges without either local ceiling. Add `--private` only with consent.
 Multiple provider labels may coexist. Omit `--stdin` to reuse an existing sealed
 connection for the same provider. A changed key requires `--replace`. Other grants
 pinned to its previous value remain unavailable pending reauthorization.
@@ -145,9 +147,8 @@ Changing the setting requires fresh grants.
 {"build":{"provider":"openai","keys":["BUILD_ONE","BUILD_TWO","BUILD_THREE"]}}
 ```
 
-Choose the model name, call limit, budget and ceiling rates in the same units as
-`grant-model` above. Run once for each authorized slot and model. List every approved
-slot to share across the deployment, or just the intended subset.
+Choose the model name, billing options and ceiling rates as above. This example
+uses finite limits. Run once for each authorized slot and model.
 
 ```sh
 for slot in build-1 review-1; do
@@ -170,7 +171,7 @@ A failed connection before sending any request bytes or an explicit OpenAI
 503 overload rejection with no usage can allow **one** different project.
 The worker waits for a short provider delay and rechecks the original authority
 and allowance before sending the same model request. Both dispatches count
-toward the rolling call limit. One execution can incur a charge. The private
+toward any rolling call limit. One execution can incur a charge. The private
 receipt records `dispatches`. A second refusal ends that request.
 
 Rate limits, exhausted credit, access errors, certificate failures and uncertain

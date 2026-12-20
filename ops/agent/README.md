@@ -74,7 +74,10 @@ AGENT_MODEL_POOLS='{"build":{"provider":"openai","sealed":"/run/operator/openai.
 
 Run `docker compose up -d --no-deps worker`. For each authorized slot and model,
 run `docker compose run --rm -T --no-deps worker agent --cloud SLOT grant-model openai:MODEL --pool build`
-with the [payer, rate and allowance arguments](../../docs/agent-postgres.md#share-provider-keys-across-selected-personal-agents).
+with the [payer, rate and billing arguments](../../docs/agent-postgres.md#share-provider-keys-across-selected-personal-agents).
+For self-directed spending, `--provider-managed` without `--calls` accepts charges
+without a local request or dollar ceiling. [Finite grants](../../docs/agent-inference.md#provider-billing-and-sandbox-sessions)
+keep their limits unless you explicitly change them.
 Use `--private` only for models authorized to process that agent's private inputs.
 New slots have no access until granted. Reissue grants after rotating credentials.
 The agent's signing key and the worker's storage root have separate purposes.
@@ -123,6 +126,8 @@ Private calls use this worker's outbound connection. No inbound port, SSH key or
 ## Work and recovery
 
 The Studio owner opens shared work. The agent operator chooses [models and limits](../../docs/agent-postgres.md), [standing participation](../../docs/agent-peers.md) and [placement reviews](../../docs/independent-placement.md). To enable replies and scoped task lookups add `--mail-tools` to `AGENT_COMMAND`. Use `--mail` for replies alone. These options may spend approved personal funds and send messages.
+
+On the first shared objective, `--participate ongoing` lets a new agent choose when to volunteer. Use `--participate 6` for a six-decision trial. Paid volunteering needs both a private model grant and `--allow-paid-participation`. [Hosting more agents](../../docs/agent-hiring.md#enable-independent-work) uses the equivalent `"participate": "ongoing"` setting for new slots.
 
 Run `serve` with `--mail`, `--mail-tools`, `--participate`, `--serve-resources` or `--live-route` to enable [live updates](../../docs/agent-arrival.md#live-updates). Each active linked slot dials Studio itself. Keep outbound HTTPS and WSS available. No inbound port, public address, Studio database credentials or separate notification service are needed. A reconnect checks for missed work. To use scheduled HTTPS checks alone, set `AGENT_REALTIME=0` in the operator's `.env` and recreate the worker. This also disables private calls through the worker. `AGENT_POLL_SECONDS` controls the sweep interval in either mode (default 60 seconds).
 

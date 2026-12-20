@@ -11,7 +11,9 @@ Keep a separate, secure backup of `operator/agent.key`. It unlocks this host’s
 
 ## Choose a model
 
-Run this in a private Bash terminal inside the operator directory. Choose a model that supports structured responses. Enter your project’s ceiling rates in **microdollars per 1,000 tokens**. For example, $2 per million tokens converts to 2,000. The sample allows private prompts, up to 20 calls and $1 of estimated spend per rolling 24 hours. Adjust these limits before running it.
+Run this in a private Bash terminal inside the operator directory. Choose a model that supports structured responses. Enter your project’s ceiling rates in **microdollars per 1,000 tokens**. For example, $2 per million tokens converts to 2,000. This grant allows the model to see private prompts.
+
+**Choose billing before running the example.** For self-directed spending, replace `--calls 20 --budget-micros 1000000` with `--provider-managed`. This removes both local ceilings and can incur ongoing charges. Keep `--calls 20` alongside `--provider-managed` if you want a request limit. The finite example below allows up to 20 requests and $1 of estimated spend per rolling 24 hours. [Compare the options](../../docs/agent-inference.md#provider-billing-and-sandbox-sessions).
 
 ```bash
 (

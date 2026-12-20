@@ -6,7 +6,7 @@ Postgres locks a workspace revision for each transaction, stores compressed
 blocks, and only ships changed blocks to warm readers. No database transaction
 is held over a model request. This is deliberately a single-workspace design.
 """
-from contextlib import closing, contextmanager
+from contextlib import closing, contextmanager, nullcontext
 from hashlib import sha256
 from pathlib import Path
 from secrets import token_hex
@@ -208,8 +208,15 @@ class Workspace:
     def org_database(self, write=False):
         # An enclosing control operation may still roll back a prior edit.
         # Never let its uncommitted revision become an incremental-read base.
-        publish = getattr(self.pool.local,"connection",None) is None
-        with self.pool.connection() as pg, closing(sqlite3.connect(":memory:")) as db:
+        checkout = getattr(self.pool.local, "portal_read", None)
+        if checkout is not None and write:
+            raise RuntimeError("A portal read cannot edit the workspace.")
+        publish = checkout is not None or getattr(self.pool.local,"connection",None) is None
+        # A fresh portal checkout has done only session reads. Transfer it
+        # once, releasing the lock here even if the caller has more work.
+        with (self.pool.connection() as pg,
+              checkout.pop_all() if checkout is not None else nullcontext(),
+              closing(sqlite3.connect(":memory:")) as db):
             revision, digest, image = self._load(pg, write, publish)
             db.deserialize(image)
             db.row_factory = sqlite3.Row

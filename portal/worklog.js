@@ -1,4 +1,4 @@
-import { $, node, text } from "./ui.js";
+import { $, node, text, showProgress } from "./ui.js";
 import { threadFiles } from "./thread-files.js";
 import { rememberPosition, messageSize } from "./chat.js";
 import { mediaViewer } from "./media.js";
@@ -246,7 +246,7 @@ function browser({root,api,name,openChat,current,changed}){
     const previous=page;
     page=next;busy=true;
     if(!quiet){
-      root.replaceChildren(node("p","task-caption","Loading…"));
+      root.replaceChildren(showProgress(node("p","task-caption"),"Loading…","Still loading…"));
       signature="";
     }
     root.setAttribute("aria-busy","true");
@@ -326,7 +326,7 @@ function browser({root,api,name,openChat,current,changed}){
 
 // Keep the channel's draft, inline quote, reading position and delivery
 // receipt independent from those in the open thread.
-function discussionPanel({pane,api,name,thread,current,ready,busy,version,changed,posted,show,renderPost,focusMessage,seen,validate,decorate,removed}){
+function discussionPanel({pane,api,name,thread,current,ready,busy,version,changed,posted,settled,show,renderPost,focusMessage,seen,validate,decorate,removed}){
   const log=node("div","discussion-list"),form=node("form","discussion-compose"),input=node("textarea");
   const submit=node("button","primary","Reply"),status=node("p","discussion-status");
   log.setAttribute("role","log");log.ariaLabel="Thread replies";log.tabIndex=0;
@@ -334,7 +334,7 @@ function discussionPanel({pane,api,name,thread,current,ready,busy,version,change
   input.placeholder=input.ariaLabel="Reply in thread";
   submit.id="discussion-send";submit.type="submit";status.setAttribute("role","status");
   form.append(input,submit);pane.append(log,form,status);
-  let group,root,page,cursor,request,revision,pending,readAt,sending=false,notice="";
+  let group,root,page,cursor,request,revision,pending,readAt,progress,sending=false,notice="";
   const recipients=()=>[...(group?.members||[]).map(name),...(group?.people||[]).map(p=>p.name)];
   function remove(box,event,id){
     for(const file of box.querySelectorAll('article[data-message="'+Number(event)+'"] .chat-file')){
@@ -354,7 +354,14 @@ function discussionPanel({pane,api,name,thread,current,ready,busy,version,change
     const size=messageSize(input.value);
     submit.disabled=!!sending||!checking&&(input.readOnly||size.over||!input.value.trim());
     submit.textContent=checking?"Retry":review?"Review":"Reply";
-    status.textContent=sending?"Sending…":checking?"Delivery unconfirmed. Retry checks the original reply.":
+    // Live updates also call controls. Keep the original two-second timer
+    // running until this send or initial thread read settles.
+    const operation=sending?pending:!checking&&!page&&!notice&&request;
+    if(operation&&operation===progress)return;
+    progress=operation;
+    if(sending)return showProgress(status,"Sending…","Still sending…");
+    if(operation)return showProgress(status,"Loading thread…","Still loading thread…");
+    status.textContent=checking?"Delivery unconfirmed. Retry checks the original reply.":
       !page?notice||"Loading thread…":waiting?"Updating channel members…":
       closed?"Replies are unavailable.":size.over?size.hint:
       review?"Membership changed. Review who will see your reply.":notice||size.hint;
@@ -460,7 +467,8 @@ function discussionPanel({pane,api,name,thread,current,ready,busy,version,change
   form.onsubmit=async e=>{
     e.preventDefault();
     if(!current()||busy()||sending||submit.disabled)return;
-    if(!pending){
+    const retry=!!pending;
+    if(!retry){
       if(!ready()||page?.group.revision!==group?.revision||!recipients().length||page.root.held)return;
       if(revision!==group.revision){
         if(confirm("Use these channel members?\n"+recipients().join(", "))){
@@ -481,8 +489,12 @@ function discussionPanel({pane,api,name,thread,current,ready,busy,version,change
     }catch(error){
       if(pending!==sent)return;
       sending=false;
-      if(error.status&&error.status<500){pending=null;notice=error.message;}
-      controls();
+      // Studio checks the exact receipt before returning a channel conflict.
+      // An access or transport refusal can precede that lookup.
+      if(error.status===409||!retry&&error.status>=400&&error.status<500&&error.status!==408){
+        pending=null;notice=error.message;
+      }
+      controls();settled();
       if(error.status===409){
         if(error.code==="thread_unavailable")input.focus();
         changed();
@@ -490,14 +502,14 @@ function discussionPanel({pane,api,name,thread,current,ready,busy,version,change
       return;
     }
     if(sent!==pending)return;
-    pending=revision=null;sending=false;input.value="";notice="Reply saved.";controls();
+    pending=revision=null;sending=false;input.value="";notice="Reply saved.";controls();settled();
     if(!cursor&&page?.items.some(item=>item.id===saved.event_id))log.scrollTop=log.scrollHeight;
     else load(null,null,true);
     posted();
   };
   log.onscroll=seen;
   return {
-    open,suspend,reset,canLeave,hasDraft,busy:()=>sending,log,
+    open,suspend,reset,canLeave,hasDraft,busy:()=>sending,uncertain:()=>!!pending&&!sending,log,
     trigger:()=>$("messages").querySelector('button[data-root="'+root+'"]'),
     removed:(event,id)=>remove(log,event,id),
     update(list){
@@ -547,7 +559,7 @@ function standingReport(data,name,assigned,openTask){
   return box;
 }
 
-export function conversationTools({api,name,thread,session,openChat,changed,posted=changed,resize,clearInspection,
+export function conversationTools({api,name,thread,session,openChat,changed,posted=changed,settled,resize,clearInspection,
   version,busy,ready,renderPost,focusMessage,seen,validate,assignment}){
   const modal=$("detail"),side=$("chat-side"),directory=$("task-directory");
   const tabs={profile:$("profile-toggle"),work:$("open-work"),shared:$("open-shared")};
@@ -590,7 +602,7 @@ export function conversationTools({api,name,thread,session,openChat,changed,post
     pendingReview?.abort();
     const cycle=pendingReview=new AbortController();
     const valid=()=>pendingReview===cycle&&active();
-    if(!background||standing.hidden)showStanding(node("small","","Checking…"));
+    if(!background||standing.hidden)showStanding(showProgress(node("small"),"Checking…","Still checking…"));
     standing.hidden=false;
     try{
       const data=await api("member-standing",null,query({member:actor}),false,cycle.signal);
@@ -609,7 +621,7 @@ export function conversationTools({api,name,thread,session,openChat,changed,post
   const all=browser({...service,root:$("directory-work"),current:()=>current()&&directory.open&&!directory.hidden});
   const board=browser({...service,root:$("rail-board"),current:()=>current()&&modal.open&&!thread()&&!$("rail-start").hidden});
   const gallery=threadFiles({root:targets.shared,api,name,jump:id=>openChat({id,thread:identity})});
-  const discussion=discussionPanel({pane:targets.discussion,api,name,thread,ready,busy,version,changed,posted,renderPost,focusMessage,
+  const discussion=discussionPanel({pane:targets.discussion,api,name,thread,ready,busy,version,changed,posted,settled,renderPost,focusMessage,
     seen,validate,decorate:decoratePosts,removed:gallery.removed,current:()=>inside()&&panel==="discussion",show:()=>setPanel("discussion")});
   const {syncSize,restoreDock}=sizeChat({resize});
   // On a narrow screen a sheet temporarily takes the log's place. A poll may
@@ -758,7 +770,7 @@ export function conversationTools({api,name,thread,session,openChat,changed,post
       return true;
     },
     closeKnowledge(){if(panel==="knowledge")setPanel("");},
-    reset,begin,decoratePosts,updateSide,hide,openTask,hasDraft:discussion.hasDraft,busy:discussion.busy,
+    reset,begin,decoratePosts,updateSide,hide,openTask,hasDraft:discussion.hasDraft,busy:discussion.busy,uncertain:discussion.uncertain,
     tasks(item=""){setPanel("work",item,null,item?person:"");},
     board(restart){
       if(restart||!$("rail-board").hasChildNodes())board.show();

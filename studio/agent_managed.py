@@ -166,8 +166,9 @@ def _reserve(agent, entry, purpose, args, operation, current, *, owner=False):
         if effort not in entry["efforts"]:
             return
         used, spent, unknown = ai._window(db,row["payer"],now)
+        left = ai.remaining_calls(row["calls"],used)
         reserve = cents*_CENT
-        if unknown or used>=row["calls"] or (row["budget"] is not None and spent+reserve>row["budget"]):
+        if unknown or left==0 or (row["budget"] is not None and spent+reserve>row["budget"]):
             return
         keys,pin = ai._credentials(db,row["key_env"],row["route"])
         ref = "personal:" + digest([agent.actor,request])
@@ -183,7 +184,7 @@ def _reserve(agent, entry, purpose, args, operation, current, *, owner=False):
                pools.select(db,agent.actor,ref,keys,accounts=accounts))
         index = keys.index(key)
         if accounts:
-            pools.reserve(db,agent.actor,request,row,index,row["calls"]-used)
+            pools.reserve(db,agent.actor,request,row,index,left)
         db.execute("""CREATE TABLE IF NOT EXISTS agent_sandboxes(
             request TEXT PRIMARY KEY, nonce TEXT UNIQUE, generation TEXT, epoch INTEGER,
             position INTEGER, cents INTEGER, session TEXT DEFAULT '', cancel INTEGER DEFAULT 0,

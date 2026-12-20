@@ -1,6 +1,6 @@
 """Personal initiative on an idle worker wake. Other host policies may use Client directly.
 
-The standing approval covers a public focus and a finite number of decisions.
+The standing approval covers a public focus and an explicit decision allowance.
 An optional supervisor uses the same allowance for separate private reviews.
 Only an opted-in public decision may use an already approved shared resource.
 """
@@ -160,14 +160,40 @@ def _has_checks(db):
     return db.execute("SELECT 1 FROM sqlite_master WHERE name='peer_revisit'").fetchone()
 
 
+def renew(db, kind, operation, approval):
+    """Lift only the confirmed local limit. The caller verifies current Studio authority."""
+    table = {"volunteer": "peer_initiative", "review": "peer_placement"}[kind]
+    terms = json.loads(approval)
+    limit = terms["calls"]
+    link = agent_arrival._link(db)
+    if (type(limit) is not int or not 1 <= limit <= 5000 or not link
+            or link["state"] not in ("submitted", "placed")
+            or [link["workspace"], link["reference"]] != terms["link"]):
+        raise ValueError("Check the original limit and placement before renewing.")
+    if not db.execute(f"""UPDATE {table} SET approval=?
+            WHERE operation=? AND approval=? AND state='active' AND run IS NULL AND spent<?
+            AND EXISTS(SELECT 1 FROM person WHERE NOT paused)""",
+            (encode(dict(terms, calls=None)), operation, approval, limit)).rowcount:
+        raise ValueError("Check the active approval and settle any pending decision before renewing.")
+
+
+def _replay(db, kind, operation, previous, *options):
+    # Preserve the exact signed scope, including any older one-shot review.
+    allowed = [encode(option) for option in options]
+    if previous in allowed:
+        return
+    if encode(dict(json.loads(previous), calls=None)) not in allowed:
+        raise ValueError("Choose a new operation for different terms.")
+    renew(db, kind, operation, previous)
+
+
 def _save(db, operation, spec):
     db.execute("""CREATE TABLE IF NOT EXISTS peer_initiative(
         operation TEXT PRIMARY KEY, approval TEXT NOT NULL, state TEXT NOT NULL,
         spent INTEGER NOT NULL DEFAULT 0, previous TEXT NOT NULL DEFAULT '',
         run TEXT, last_result TEXT NOT NULL DEFAULT '')""")
     if old:=db.execute("SELECT approval FROM peer_initiative WHERE operation=?",(operation,)).fetchone():
-        if old[0]!=encode(spec):
-            raise ValueError("Choose a fresh approval for different terms.")
+        _replay(db, "volunteer", operation, old[0], spec)
         return
     if db.execute("SELECT 1 FROM peer_initiative WHERE state='active'").fetchone():
         raise ValueError("Stop the existing initiative before changing objectives.")
@@ -180,13 +206,13 @@ def _save(db, operation, spec):
 
 def volunteer(agent, *, operation, objective, focus, calls, transport=None, allow_paid=False, oversee=False,
               revisit=False):
-    """One local opt-in. A personal provider grant and this allowance must both be current."""
+    """Explicit calls=None removes the decision limit. A provider grant is still required."""
     identifier(operation)
     text(objective,4000)
     text(focus,1000)
     if (type(oversee) is not bool or type(allow_paid) is not bool or type(revisit) is not bool
-            or type(calls) is not int or not 1<=calls<=5000):
-        raise ValueError("Approve a finite number of decisions.")
+            or calls is not None and (type(calls) is not int or not 1<=calls<=5000)):
+        raise ValueError("Choose 1–5000 decisions or ongoing approval.")
     client = work._worker(agent,transport)
     page = client.sync()
     if page["goal"]!=client_expenses.objective_id(objective):
@@ -690,10 +716,10 @@ def idle(agent, transport=None, *, participate=0, allow_paid_participation=False
          resources=False):
     if type(resources) is not bool:
         raise ValueError("Choose explicitly whether to offer shared resources.")
-    if (type(participate) is not int or not 0<=participate<=5000
+    if (participate is not None and (type(participate) is not int or not 0<=participate<=5000)
             or type(allow_paid_participation) is not bool or type(oversee_participation) is not bool
-            or (allow_paid_participation or oversee_participation) and not participate):
-        raise ValueError("Choose a finite participation allowance before approving additional options.")
+            or (allow_paid_participation or oversee_participation) and participate == 0):
+        raise ValueError("Choose a participation allowance before approving additional options.")
     with agent.store() as db:
         row = None
         if _present(db):
@@ -701,7 +727,7 @@ def idle(agent, transport=None, *, participate=0, allow_paid_participation=False
             if not row:
                 return "idle"
         else:
-            link = agent_arrival._link(db) if participate else None
+            link = agent_arrival._link(db) if participate != 0 else None
             if not link or not link["reference"] or link["state"] not in ("submitted","placed"):
                 return "idle"
         epoch,paused = db.execute("SELECT epoch,paused FROM person").fetchone()
@@ -709,7 +735,7 @@ def idle(agent, transport=None, *, participate=0, allow_paid_participation=False
             return "paused"
         cfg = json.loads(row["approval"]) if row else {}
         if cfg.get("participate"):
-            if not participate:
+            if participate == 0:
                 return "idle"
             if ((participate,allow_paid_participation)!=(cfg["calls"],cfg["allow_paid"])
                     or oversee_participation!=cfg["participate"].get("oversee",False)):
@@ -947,15 +973,16 @@ def idle(agent, transport=None, *, participate=0, allow_paid_participation=False
         if not receipt and (reserved:=ai.receipt(db,agent.actor,key)):
             return "unknown" if reserved["state"]=="unknown" else "busy"
         spent = row["spent"] + int(bool(receipt))
+        exhausted = cfg["calls"] is not None and spent >= cfg["calls"]
         finished = db.execute("""UPDATE peer_initiative SET spent=?,previous=?,run=NULL,state=?,last_result=?
                       WHERE operation=? AND run=?""",
                    (spent,run["changes"] if receipt and "review" not in run else row["previous"],
-                    "completed" if spent>=cfg["calls"] else "active",decision,
+                    "completed" if exhausted else "active",decision,
                     operation,encode(run))).rowcount
         if finished and receipt:
-            if (public or spent>=cfg["calls"]) and _has_checks(db):
+            if (public or exhausted) and _has_checks(db):
                 db.execute("DELETE FROM peer_revisit WHERE operation=?",(operation,))
-            if spent<cfg["calls"]:
+            if not exhausted:
                 if result_check:
                     # One public interpretation, within the same allowance.
                     # On a quiet board it cannot request another service or timer.
@@ -973,4 +1000,4 @@ def idle(agent, transport=None, *, participate=0, allow_paid_participation=False
                 supervision.install(db)
                 db.executemany("INSERT OR IGNORE INTO peer_supervision VALUES(?,?)",
                                ((operation,s) for s in stamps))
-    return "completed" if spent>=cfg["calls"] else "ready"
+    return "completed" if exhausted else "ready"

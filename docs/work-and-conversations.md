@@ -2,6 +2,10 @@
 
 Open **Chats** for the inbox, tasks, channels and direct messages. Search by channel, name or role. The channel list starts with six recent rooms and keeps the open one in view. Expand it to browse older rooms. Opening the list leaves unread messages alone. On a phone, use the Chats button in a conversation to switch views.
 
+**Work** shows section headings while Studio checks the latest data. The reserved space fills in as the results arrive. A spinner appears for reads still pending after two seconds. In Chats, you can type while the conversation loads. If the history read fails, **Retry** fetches the messages again and keeps your draft. It never sends a message.
+
+Use the back button to return to the chat list on a phone. Closing Chats returns to the section where you opened it.
+
 ## Check the evidence without leaving chat
 
 In the owner workspace, select **Knowledge** or press **⌘K** on Mac or **Ctrl K** on Windows and Linux. Search by title, author, topic or a pasted Studio reference. **Find** in the chat list searches people and channels. You can also open Knowledge from **Work**.

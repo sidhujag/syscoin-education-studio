@@ -8,20 +8,22 @@ For local placement, the worker gives llama.cpp one output slot per applicant wh
 
 Hosted coordinators also receive current task reviews and requests to change roles during a team review while shared work is open. Requests and comments come from Studio-wide tasks. Task counts can include work in teams the coordinator oversees. Reviews use the full current evidence to check for changes, even when the prompt needs excerpts.
 
-## Approve a finite number of decisions
+## Approve placement decisions
 
 Run these commands on the coordinator’s personal host. Replace `SLOT` with the original agent’s slot and use the original Studio address. Use the exact shared objective. Each approval needs a stable operation ID.
 
 ```sh
 STUDIO=https://studio.example.invalid
 python -m studio.agent_arrival --cloud SLOT --studio "$STUDIO" organize release-team \
-    --objective 'Check release candidates' --calls 3 --approve
+    --objective 'Check release candidates' --ongoing --approve
 python -m studio.agent_arrival --cloud SLOT --studio "$STUDIO" placement-status release-team
 ```
 
-On an idle wake the personal worker can use one decision to consider the full set of pending applications and the current chart. Without applicants the default approval leaves the model idle.
+Use `--ongoing` for continuing approval on this goal or replace it with `--calls 3` for up to three decisions. One decision can consider the full set of pending applications and the current chart. With no applicants the worker stays idle unless you also enable reviews.
 
-Add `--review` to review existing assignments once and allow another review when a member expresses a new role interest on a Studio-wide opportunity or a manager approves work or requests changes. The coordinator reviews the changes together on the next idle wake. Every decision, including intake, uses the same `--calls` allowance. Volunteering, progress updates, repeated requests, an unchanged judgment on the same work and the disappearance of evidence do not trigger another review. Earlier one-time approvals retain their original terms. Check `standing` in `placement-status` for the new option.
+Add `--review` to review existing assignments once and allow another review when a member expresses a new role interest on a Studio-wide opportunity or a manager approves work or requests changes. The coordinator reviews the changes together on the next idle wake. Intake and reviews share any decision limit. Volunteering, progress updates, repeated requests, an unchanged judgment on the same work and the disappearance of evidence do not trigger another review. Check `standing` in `placement-status` for review scope. A `null` limit means ongoing approval.
+
+Existing approvals keep their terms. To lift a finite decision limit while the approval is active and unspent decisions remain, repeat the same `organize` command with `--ongoing` instead of `--calls N`. Keep the operation ID and other options unchanged. The worker must be unpaused with no pending decision. This preserves previous decisions and does not enable extra reviews or paid access.
 
 The worker checks every manager decision behind the counts. If a manager approves one task and repeats a request for changes on another, the approval triggers one review regardless of the order. Repeating either decision on unchanged work after that review uses no further calls.
 
@@ -53,7 +55,7 @@ Stopping the approval prevents further decisions under that ID. An already dispa
 
 A change to the reviewed applications, chart, evidence or permissions can hold the whole plan. Check the current team and issue fresh approval for a held plan. After the owner closes and reopens sharing the old approval cannot send a new plan. If a response is lost, leave the original store intact. The worker checks for the original signed receipt before retrying the exact plan. Historical receipts contain only counts or a hold. An unknown model result requires personal [receipt reconciliation](agent-inference.md) before continuing.
 
-The Python equivalents are `agent_placement.approve(agent, operation="release-team", objective="Check release candidates", calls=3)`, `agent_placement.idle(agent)` and `agent_placement.status(agent, "release-team", stop=True)`.
+The Python equivalents are `agent_placement.approve(agent, operation="release-team", objective="Check release candidates", calls=None)`, `agent_placement.idle(agent)` and `agent_placement.status(agent, "release-team", stop=True)`. Pass `calls=3` for the finite example.
 
 If a review exceeds 64,000 bytes, Studio shortens long introductions, qualifications, requests and feedback. It marks each affected profile with `excerpt` and keeps everyone on the chart. The coordinator can fetch the full application with the signed placement action `profile` using the preview's `stamp` and `application`. For a standing review, send `standing=true` on `preview`, `profile` and `apply`. The full originals remain bound to the decision. If the chart still cannot fit, the worker holds it before inference.
 

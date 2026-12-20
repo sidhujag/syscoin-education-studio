@@ -1,4 +1,4 @@
-import { $, node, waitTime } from "./ui.js";
+import { $, node, waitTime, showProgress } from "./ui.js";
 
 export const operations={
   draft_pr:"Open a draft pull request",social_read:"Read social activity",publish:"Publish a post",
@@ -476,7 +476,8 @@ function patchFields(area){
 const managedService=action=>["service_read","service_compute"].includes(action);
 const managedScope="Approved members can also use this service in their managed tasks under the same limits. Only the parent can request it for helpers.";
 
-function grantForm(targets,people,commit,now,token){
+function grantForm(targets,people,commit,now,token,independent){
+  const managed=action=>!independent&&managedService(action);
   return editor("New permission","Review permission",commit,area=>{
     const selection=field(area,"target","Action and target","select");
     targets.forEach((t,i)=>selection.add(new Option(permissionName(t)+" · "+t.label,String(i))));
@@ -511,7 +512,7 @@ function grantForm(targets,people,commit,now,token){
         info.push("Minimum per action "+dollars(target.minimum_micros));
         if(target.operator)info.push("Requires "+identity(people,target.operator));
         if(target.action.startsWith("service_"))info.push("Covers this category on this connection only. The per-action cap also applies.");
-        if(managedService(target.action))info.push(managedScope);
+        if(managed(target.action))info.push(managedScope);
         if(target.action==="publish"||target.action==="correct")info.push("A manager’s approval can send the post publicly.");
         if(target.action==="email_reply")info.push("Replies go to the sender. Calendar replies go only to the verified organizer.");
         if(target.contact)info.push(target.contact.address,target.contact.purpose,"Consent ends "+date(target.contact.expires_at));
@@ -539,7 +540,7 @@ function grantForm(targets,people,commit,now,token){
     area.append(note("Use a brief instruction for each. Leave out credentials and personal data."));
     return ()=>{
       const target=targets[selection.value],actorId=actor.value,person=people.get(actorId);
-      const reports=person&&person.rank!=="staff"&&!email(target?.action)?branch(people,actorId,true):[];
+      const reports=!independent&&person&&person.rank!=="staff"&&!email(target?.action)?branch(people,actorId,true):[];
       const simulated=reports.some(id=>people.get(id).simulated);
       include.hidden=reports.length<2||simulated;
       if(include.hidden)team.checked=false;
@@ -569,10 +570,10 @@ function grantForm(targets,people,commit,now,token){
       return [{action:"grant",scope:token,actor:actorId,team:team.checked,operation:target.action,target:target.target,
         day_limit,expires_at,limit_micros,max_micros,evidence,remedy:correction,confirm:true,...(zero?{included:true}:{}),
         ...(initiative?{initiative:true,...initiative}:{}),
-        ...(managedService(target.action)?{managed:true}:{})},
+        ...(managed(target.action)?{managed:true}:{})},
         "Allow this action without asking each time?\n\n"+scope(people,actorId,team.checked)+"\n"+
         permissionName(target)+" · "+target.label+"\n"+(spec?spec.base+" · "+spec.checks:target.target)+
-        (managedService(target.action)?"\n"+managedScope:"")+
+        (managed(target.action)?"\n"+managedScope:"")+
         (target.contact?"\n"+target.contact.address+" · "+target.contact.purpose+"\nConsent ends "+date(target.contact.expires_at):"")+
         (zero?"\nIncluded email pricing confirmed.":"")+
         "\nUp to "+day_limit+" per day until "+date(expires_at)+"\n"+terms+
@@ -716,7 +717,10 @@ function serviceReviews(body,rows,people,commit){
 
 function permissions(body,data,people,commit,now){
   const targets=grantTargets(data,people,now());
-  if(!data.grants.length)body.append(node("p","","No standing permissions. Each permission covers one action on one target."));
+  const independent=$("settings").dataset.independent==="true";
+  body.append(node("p","",(data.grants.length?"":"No standing permissions. ")+(independent?
+    "Let one agent read from a shared service or run a computation without asking each time.":
+    "A permission lets a member or team repeat one approved action on a specific resource.")));
   for(const g of data.grants){
     const op=permissionName(g),actor=identity(people,g.actor),spec=g.initiative;
     const status=g.expires_at<=now()&&g.status!=="revoked"?"expired":g.status;
@@ -732,7 +736,7 @@ function permissions(body,data,people,commit,now){
       ["Actions per day",g.day_limit],...limits,["Evidence",g.evidence],["Correction",g.remedy]]));
     if(g.team)box.append(note("Only the approved reporting paths qualify. Later hires are excluded."));
     if(email(g.action)&&g.included)box.append(note("Included email pricing confirmed."));
-    if(managedService(g.action))box.append(note(g.managed===true?managedScope:"Ordinary member turns only. Revoke and grant again to include managed tasks."));
+    if(!independent&&managedService(g.action))box.append(note(g.managed===true?managedScope:"Ordinary member turns only. Revoke and grant again to include managed tasks."));
     if(g.pause)box.append(note(identity(people,g.pause.actor)+" paused this permission on "+date(g.pause.at)+" for "+g.pause.cause+"."));
     if(status==="paused")box.append(note("To re-enable access, revoke this permission and create a new one."));
     const buttons=node("div","buttons");
@@ -744,11 +748,19 @@ function permissions(body,data,people,commit,now){
     if(buttons.childElementCount)box.append(buttons);
     body.append(box);
   }
-  if(targets.length&&[...people.values()].some(p=>!p.simulated))body.append(grantForm(targets,people,commit,now,data.scope));
-  else body.append(node("p","","No eligible targets. Connect a project account or configure a supported integration."));
+  const offered=independent?targets.filter(t=>managedService(t.action)&&!Object.hasOwn(t,"operator")):targets;
+  const eligible=new Set(Array.isArray(data.service_members)?data.service_members:[]);
+  const recipients=independent?new Map([...people].filter(([id])=>eligible.has(id))):people;
+  if(offered.length&&[...recipients.values()].some(p=>!p.simulated)){
+    const form=grantForm(offered,recipients,commit,now,data.scope,independent);
+    if(independent)form.id="service-permission";
+    body.append(form);
+  }else if(!independent)body.append(node("p","","No eligible targets. Connect a project account or configure a supported integration."));
+  else if(!offered.length)body.append(node("p","","No shared services are available."));
+  if(independent&&offered.length)body.append(node("p","sharing-needed"));
   serviceReviews(body,data.service_reviews,people,commit);
   correspondence(body,data.mail,targets,people,commit,now);
-  body.append(button("Project accounts · X and Reddit",()=>{
+  if(!independent)body.append(button("Project accounts · X and Reddit",()=>{
     const resources=$("resources"),accounts=$("project-accounts");
     resources.open=accounts.open=true;
     const entry=accounts.hidden?resources:accounts;
@@ -839,7 +851,7 @@ function section(box,draw,{api,expires,members,owner,ask}){
   const body=node("div"),actions=node("div","buttons");actions.append(retry,forget);
   toolbar.append(asOf,refresh);box.append(toolbar,auth,body,message,actions);
   let serial=0,loading=false,saving=false,pending=null,stale=false,dirty=false,blocked=false;
-  let team="",timer,offset=0,board,refreshOnReturn=false;
+  let team="",timer,offset=0,board,refreshOnReturn=false,sharing=false;
   const now=()=>Math.floor((Date.now()+offset)/1000);
   const here=()=>owner()&&!box.hidden&&box.open&&!document.hidden;
   const fresh=()=>here()&&expires()>Date.now()&&!blocked;
@@ -886,6 +898,13 @@ function section(box,draw,{api,expires,members,owner,ask}){
       message.textContent="The team or target changed. Check existing permissions, then clear the retry.";
     forget.disabled=loading||saving;
     for(const item of body.querySelectorAll("form>fieldset,.learn-change"))item.disabled=!available()||!!pending;
+    const needed=body.querySelector(".sharing-needed");
+    if(needed){
+      const form=body.querySelector("#service-permission fieldset");
+      needed.hidden=sharing&&!!form;
+      needed.textContent=sharing?"No eligible agents. Refresh to check again.":"Open shared work, then refresh to grant access.";
+      if(form&&!sharing)form.disabled=true;
+    }
   }
   function show(data,saved=null){
     if(!valid(data))throw Error();
@@ -920,7 +939,7 @@ function section(box,draw,{api,expires,members,owner,ask}){
     if(!here()||loading||saving)return;
     if(manual&&dirty&&!pending&&!confirm("Discard unsaved changes and refresh?"))return;
     const seq=++serial;
-    loading=true;controls();message.textContent="Loading…";
+    loading=true;controls();showProgress(message,"Loading…","Still loading experiments…");
     try{
       const data=await api("learning");
       if(seq!==serial)return;
@@ -946,7 +965,7 @@ function section(box,draw,{api,expires,members,owner,ask}){
   async function send(intent){
     if(!intent||!available()||!sameScope(intent)||!confirm(intent.question)||!available())return;
     const seq=++serial,request=intent.body,wasUnknown=!!pending;
-    pending=intent;saving=true;controls();message.textContent="Saving…";
+    pending=intent;saving=true;controls();showProgress(message,"Saving…","Still saving…");
     try{
       const data=await api("learning_action",request);
       if(!valid(data))throw Error();
@@ -996,9 +1015,10 @@ function section(box,draw,{api,expires,members,owner,ask}){
       else if(!pending&&!dirty)read();
       box.querySelector("summary").focus();box.scrollIntoView({block:"start"});
     },
-    update(visible){
+    update(visible,sharedWork){
       box.hidden=!visible;
       if(!visible)return;
+      sharing=sharedWork?.enabled===true&&sharedWork.explicit===true;
       blocked=false;
       if(refreshOnReturn&&here()){refreshOnReturn=false;read();}
       controls();
@@ -1016,9 +1036,9 @@ export function learningPanel(access){
   return {
     editing:()=>work.editing()||settings.editing(),
     hasDraft:()=>work.hasDraft()||settings.hasDraft(),
-    update(view){
+    update(view,sharedWork){
       work.update(access.owner()&&view==="activity");
-      settings.update(access.owner()&&view==="settings");
+      settings.update(access.owner()&&view==="settings",sharedWork);
     },
     leave(){work.leave();settings.leave();},
     clear(){work.leave(true);settings.leave(true);},

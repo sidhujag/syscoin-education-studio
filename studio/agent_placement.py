@@ -1,9 +1,10 @@
-"""A finite personal approval for the independent founder's signed chart decisions."""
+"""Personal approval for the independent founder's signed chart decisions."""
 import json
 
 from . import agent_inference as ai, agent_local, agent_peer_work as work, agent_store
 from . import client_expenses, client_roster
 from .agent_decisions import Choices
+from .agent_initiative import _replay
 from .agent_store import digest, encode, identifier, text
 
 
@@ -60,12 +61,12 @@ def _send(client, action, **fields):
 
 
 def approve(agent, *, operation, objective, calls, transport=None, allow_paid=False, review=False):
-    """Opt in for intake and optionally for a first review and new task or role evidence."""
+    """Approve intake, optionally including reviews. Explicit calls=None removes the decision limit."""
     identifier(operation)
     text(objective, 4000)
-    if (type(calls) is not int or not 1 <= calls <= 5000 or type(allow_paid) is not bool
-            or type(review) is not bool):
-        raise ValueError("Choose a finite number of personal placement decisions.")
+    if (calls is not None and (type(calls) is not int or not 1 <= calls <= 5000)
+            or type(allow_paid) is not bool or type(review) is not bool):
+        raise ValueError("Choose 1–5000 placement decisions or ongoing approval.")
     client = work._worker(agent, transport)
     terms = dict(standing=True) if review else {}
     preview = _send(client, "preview", **terms)
@@ -80,9 +81,7 @@ def approve(agent, *, operation, objective, calls, transport=None, allow_paid=Fa
             spent INTEGER NOT NULL DEFAULT 0, run TEXT, last_result TEXT NOT NULL DEFAULT '')""")
         old = db.execute("SELECT approval FROM peer_placement WHERE operation=?", (operation,)).fetchone()
         if old:
-            # Replaying a pre-upgrade operation never expands its one-shot terms.
-            if old[0] not in (encode(spec), encode(spec | terms)):
-                raise ValueError("Choose a new operation for different placement terms.")
+            _replay(db, "review", operation, old[0], spec, spec | terms)
             return operation
         if db.execute("SELECT 1 FROM peer_placement WHERE state='active'").fetchone():
             raise ValueError("Stop the existing placement approval first.")
@@ -156,8 +155,9 @@ def idle(agent, transport=None):
     def current(db, destination=None):
         if (work._link(db) != cfg["link"] or not db.execute(
                 """SELECT 1 FROM person,peer_placement WHERE operation=? AND spent=? AND state='active'
-                   AND epoch=? AND NOT paused AND identity=? AND run IS ?""",
-                (operation, row["spent"], epoch, agent.identity, encode(run) if run else None)).fetchone()):
+                   AND approval=? AND epoch=? AND NOT paused AND identity=? AND run IS ?""",
+                (operation, row["spent"], row["approval"], epoch, agent.identity,
+                 encode(run) if run else None)).fetchone()):
             return False
         if run:
             return (run["epoch"] == epoch and (not destination or destination == run["route"])
@@ -173,10 +173,12 @@ def idle(agent, transport=None):
             if charged and charged["state"] == "unknown":
                 return "unknown"
             spent = row["spent"] + int(bool(charged))
-            state = "held" if result.get("held") else "completed" if spent >= cfg["calls"] else "active"
+            exhausted = cfg["calls"] is not None and spent >= cfg["calls"]
+            state = "held" if result.get("held") else "completed" if exhausted else "active"
             if not db.execute("""UPDATE peer_placement SET spent=?,state=?,run=NULL,last_result=?
-                    WHERE operation=? AND state='active' AND spent=? AND run IS ?""",
-                    (spent, state, encode(result), operation, row["spent"], encode(run) if run else None)).rowcount:
+                    WHERE operation=? AND state='active' AND spent=? AND approval=? AND run IS ?""",
+                    (spent, state, encode(result), operation, row["spent"], row["approval"],
+                     encode(run) if run else None)).rowcount:
                 return "held"
             if run and run.get("notices") and not result.get("held"):
                 db.executemany("""INSERT INTO peer_placement_seen VALUES(?,?,?)

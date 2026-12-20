@@ -4478,6 +4478,9 @@ for(const width of [320,1180])test("Open project drops withdrawn fields without 
   assert.equal(await project.getByText("Obsolete observation").count(),0);
   card.held_fields=["body","latest"];
   await p.clock.runFor(11000);
+  // The blocker is identical before and after the refresh. Wait for the
+  // withdrawn update to leave before checking the replacement details.
+  await project.getByText("Independent milestone").waitFor({state:"detached"});
   await project.getByText("Still waiting on layout.").waitFor();
   assert.equal(await project.getByText("Independent milestone").count(),0);
   assert.equal(await project.locator("details[open]").count(),1);
@@ -10478,7 +10481,11 @@ async function inspectDuringPulse(t,width=390){
     started.resolve();
     return pending.promise;
   };
+  // This tick starts both the invitation check and a settings read.
+  // Let the old settings paint before testing the next approval change.
+  const updated=await p.textContent("#sync");
   await p.clock.fastForward(16100);await started.promise;
+  await p.waitForFunction(previous=>document.getElementById("sync").textContent!==previous,updated);
   return {...f,detail,complete:async(result=team)=>{
     const read=p.waitForResponse(r=>r.url().endsWith("op=assembly")&&r.request().method()==="GET");
     pending.resolve(result);await (await read).finished();
@@ -11501,9 +11508,10 @@ test("Owner chats · a reopened list clears on local expiry before the next poll
   await start();await p.click(aster);await p.waitForSelector("#messages:has-text('Hello from coordinator')");
   await p.click("#close");await p.click("#show-chats");
   await p.waitForSelector(channel);await p.clock.fastForward(2100);
+  await p.waitForSelector("#google button");
   assert.equal(await p.locator("#chat-rail [data-thread],#rail-board .task-card").count(),0);
   assert.ok(await p.isHidden("#person")&&await p.isHidden("#send"));
-  assert.deepEqual(posts,[]);
+  assert.deepEqual(posts,[{op:"nonce",body:{}}]);
 });
 
 test("Owner chats · a phone call keeps its original member during navigation",async t=>{
@@ -12863,4 +12871,1143 @@ test("Knowledge · Escape dismisses mentions before closing the dock",async t=>{
   await p.keyboard.press("Escape");assert.ok(await p.isHidden("#mentions")&&await p.isVisible("#knowledge"));
   await p.keyboard.press("Escape");await p.waitForSelector("#knowledge",{state:"hidden"});
   assert.equal(await p.inputValue("#draft:focus"),"@");
+});
+
+for(const width of [320,390,860,1320]){
+  test("Owner return · Chats exits to its launcher and keeps drafts while browsing at "+width,async t=>{
+    const {p,open,channel,aster,posts}=await chatDesk(t,width);
+    await open();
+    for(const [view,label] of [["team","Team"],["activity","Work"],["settings","Settings"]]){
+      if(view!=="team")await p.click('#nav [data-view="'+view+'"]');
+      const tab='#nav [data-view="'+view+'"][aria-current=page]';
+      await p.waitForSelector(tab);
+      const hash=new URL(p.url()).hash,back="Back to "+label;
+      await p.click("#show-chats");await p.waitForSelector(channel);
+      await deskActions(p,"#rail-close");
+      assert.equal(await p.getAttribute("#rail-close","aria-label"),back);
+      assert.equal(await p.innerText("#rail-close span"),back);
+      assert.equal(await p.locator("#detail .chat-exit:visible").count(),1);
+      if(width<860){
+        await p.click("#rail-tasks");await p.waitForSelector("#rail-board .task-card");
+        await deskActions(p,"#rail-close","#rail-back");
+        await p.click("#rail-back");
+      }
+      await p.click("#rail-close");await p.waitForSelector("#show-chats:focus");
+      assert.ok(await p.isVisible(tab));
+      assert.equal(new URL(p.url()).hash,hash);
+      await p.click("#show-chats");await p.click(aster);await p.waitForSelector("#messages article");
+      assert.equal(await p.getAttribute("#close","aria-label"),back);
+      assert.equal(await p.getAttribute("#close","title"),back);
+      assert.equal(await p.isVisible("#close span"),width===1320);
+      await p.click("#messages .reply-action");await p.fill("#draft","Keep the quoted draft.");
+      if(width<860){
+        assert.equal(await p.getAttribute("#rail-toggle","aria-label"),"Back to Chats");
+        await p.click("#rail-toggle");await p.waitForSelector(channel);
+        assert.equal(await p.innerText("#rail-close span"),"Resume chat");
+        await p.click("#rail-close");
+      }else{
+        await p.click("#rail-toggle");await p.waitForSelector("#chat-rail",{state:"hidden"});
+        await p.click("#rail-toggle");await p.waitForSelector(channel);
+      }
+      p.once("dialog",d=>d.dismiss());await p.click("#close");
+      assert.ok(await p.isVisible("#quote"));
+      assert.equal(await p.inputValue("#draft"),"Keep the quoted draft.");
+      p.once("dialog",d=>d.accept());await p.click("#close");
+      await p.waitForSelector("#show-chats:focus");
+      assert.ok(await p.isVisible(tab));
+      assert.equal(new URL(p.url()).hash,hash);
+    }
+    assert.deepEqual(posts,[]);
+  });
+
+  test("Owner return · restore the exact refreshed Team entry after a direct open at "+width,async t=>{
+    const {p,open,posts}=await chatDesk(t,width);
+    await open();
+    for(const selector of ['#people [data-member="eng"]','#branches [data-member="eng"]','#people .task-jump']){
+      const source=p.locator(selector);
+      await source.scrollIntoViewIfNeeded();await source.focus();
+      const top=(await source.boundingBox()).y,old=await source.elementHandle();
+      await p.keyboard.press("Enter");
+      await p.waitForSelector(selector.endsWith(".task-jump")?"#side-work .task-title":"#messages article");
+      await p.clock.fastForward(5200);
+      await p.waitForFunction(el=>!el.isConnected,old);
+      assert.ok(!await old.evaluate(el=>el.isConnected));
+      await p.click("#close");await p.waitForSelector(selector+":focus");
+      const first=await source.elementHandle();
+      await p.clock.fastForward(5200);
+      await p.waitForFunction(el=>!el.isConnected,first);
+      assert.ok(await p.evaluate(s=>document.activeElement.matches(s),selector),selector);
+      assert.ok(Math.abs((await source.boundingBox()).y-top)<2);
+    }
+    assert.deepEqual(posts,[]);
+  });
+}
+
+for(const width of [320,1180])test("Independent grants · shared services, pause and revoke at "+width,async t=>{
+  const {p,open,handlers,config,posts}=await portal(t,{width});
+  await p.clock.pauseAt(new Date((now+2)*1000));
+  const shared={enabled:true,explicit:true},snapshot=handlers.snapshot();
+  Object.assign(config,independentConfig,{founder_pending:false,shared_work:shared});
+  snapshot.members.forEach(m=>m.independent=true);
+  handlers.snapshot=()=>({...snapshot,shared_work:shared});
+  const actions=["service_read","service_compute","service_write","social_read"],grants=[];
+  const target=action=>({action,label:"Sample "+action,target:"sample:"+action+":"+"a".repeat(64),minimum_micros:0});
+  handlers.learning=()=>({now,roster:snapshot.members.map(m=>({...m,rank:m.id==="eng"?"manager":"staff",simulated:false})),
+    scope:"v1:"+"b".repeat(64),actions,grants,studies:[],service_members:shared.enabled?["eng","dev-1"]:[],
+    targets:[...actions.map(target),{...target("service_read"),label:"Private",operator:"eng"}]});
+  handlers.learning_action=b=>{
+    if(b.action==="grant")grants.push(grantReceipt(b,[b.actor]));
+    else Object.assign(grants[0],{status:"revoked",revision:2});
+    return {...handlers.learning(),result:{id:3,revision:grants[0].revision},request_id:b.request_id};
+  };
+  handlers.resources=()=>({servers:{sequencer:{},explorer:{},faucet:{}},
+    providers:{clore:{},runpod:{},agentmail:{},botsinbox:{}},public:{accounts:[],posts:[],questions:[]}});
+  await open("/#settings");await p.click("#permissions > summary");
+  const inspect=title=>p.locator("#permissions summary").filter({hasText:title}).click();
+  await chooseGrant({p,inspect},"eng");
+  assert.deepEqual(await p.locator(grantForm+"[name=target] option").allTextContents(),
+    ["Choose…","Read from a service · Sample service_read","Run service compute · Sample service_compute"]);
+  assert.deepEqual(await p.locator(grantForm+"[name=actor] option").evaluateAll(opts=>opts.map(o=>o.value)),["","dev-1","eng"]);
+  assert.doesNotMatch(await p.innerText("#permissions"),/Project accounts|managed tasks|Include all current reports/);
+  p.on("dialog",d=>d.accept());
+  await deskActions(p,grantForm+"button");
+  await p.click(grantForm+"button");await p.getByText(/Permission granted/).waitFor();
+  assert.deepEqual([posts[0].body.actor,posts[0].body.operation,posts[0].body.team,posts[0].body.managed],
+    ["eng","service_read",false,undefined]);
+  await chooseGrant({p,inspect},"eng","1");
+  shared.enabled=false;await p.clock.runFor(5100);
+  await p.getByText(/Open shared work, then refresh/).waitFor();
+  assert.ok(await p.isDisabled(grantForm+"button"));
+  await inspect("#3");
+  await deskActions(p,"#permissions button:has-text('Pause')","#permissions button:has-text('Revoke')");
+  await p.click("#permissions button:has-text('Revoke')");await p.getByText(/Permission revoked/).waitFor();
+  assert.deepEqual(posts.map(row=>row.body.action),["grant","revoke"]);
+  assert.equal(await p.locator(grantForm).count(),0);
+  await p.click("#resources > summary");await p.waitForSelector("#resource-body");
+  assert.ok(await p.isHidden("#project-accounts"));
+  assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+});
+
+test("Independent grants · keep prior Reddit history and disconnect without offering setup",async t=>{
+  const {p,open,handlers,config,posts}=await portal(t,{width:320});
+  Object.assign(config,independentConfig,{founder_pending:false});
+  const account=projectAccount({provider:"reddit",state:"ready",subreddit:"sample"});
+  const record={accounts:[account],posts:[],questions:[]};
+  handlers.resources=()=>({servers:{sequencer:{},explorer:{},faucet:{}},
+    providers:{clore:{},runpod:{},agentmail:{},botsinbox:{}},public:record});
+  handlers.public=()=>{Object.assign(account,{state:"disconnected",revision:2});return record;};
+  await open("/#settings");await p.click("#resources > summary");await p.click("#project-accounts > summary");
+  assert.ok(await p.isHidden("#project-enable"));
+  assert.match(await p.innerText("#project-current"),/reddit:42/);
+  await deskActions(p,"#project-remove","#project-permissions");
+  p.once("dialog",d=>d.accept());
+  await p.click("#project-remove");await p.getByText(/Disconnected. Existing public posts/).waitFor();
+  assert.deepEqual(posts,[{op:"public",body:{action:"remove",provider:"reddit",revision:1}}]);
+  await p.click("#project-totals > summary");
+  assert.ok(await p.isVisible("#project-measures")&&await p.isHidden("#project-enable"));
+});
+
+function coldWork(page){
+  const {user,handlers}=page,team=Promise.withResolvers(),work=Promise.withResolvers();
+  Object.assign(user,{briefing:true,conversations:true});
+  const initial=handlers.snapshot(),members=initial.members.map(m=>({...m,independent:true,simulated:false}));
+  handlers.snapshot=()=>team.promise;
+  handlers.briefing=()=>work.promise;
+  handlers.worklog=()=>({now,member:"",items:[],before:0,names:{}});
+  handlers.learning=()=>({now,roster:members,scope:"v1:"+"a".repeat(64),actions:[],studies:[],grants:[],targets:[],outcomes:[]});
+  handlers.peers=()=>({available:false});
+  return {team:()=>team.resolve({...initial,members,inbox:{unread:0,latest:[]}}),
+    finish:(items=[])=>work.resolve({retired:[],threads:[],items})};
+}
+for(const width of [320,1180])for(const [id,op,loaded] of [
+  ["task-directory","worklog","All tasks"],["experiments","learning","No experiments or outcomes"],
+  ["peers","peers","Peer work will appear"]
+])test("Work intent · "+op+" waits only for the roster at "+width,async t=>{
+  const page=await portal(t,{width}),{p,open,posts,reads}=page,gate=coldWork(page);
+  await open("/#activity");
+  const summary=p.locator("#"+id+">summary"),before=await summary.elementHandle();
+  if(width<500)await summary.tap();else await summary.click();
+  await p.waitForSelector("#"+id+"[open][aria-busy=true]");
+  const sections=()=>reads.filter(name=>["worklog","learning","peers"].includes(name));
+  assert.deepEqual(sections(),[]);
+  gate.team();
+  await p.locator("#"+id).filter({hasText:loaded}).waitFor();
+  assert.deepEqual(sections(),[op]);
+  assert.ok(await p.locator("#briefing").evaluate(el=>el.inert));
+  gate.finish();
+  await p.waitForSelector("#activity:not([aria-busy])");
+  assert.ok(await before.evaluate(el=>el.isConnected&&el.parentNode.open&&el===document.activeElement));
+  assert.deepEqual(sections(),[op]);
+  assert.deepEqual(posts,[]);
+});
+
+test("Work intent · closing a disclosure before the roster cancels its read",async t=>{
+  const page=await portal(t),{p,open,reads}=page,gate=coldWork(page);
+  await open("/#activity");
+  const head=p.locator("#task-directory>summary");
+  await head.focus();
+  await p.keyboard.press("Enter");await p.waitForSelector("#task-directory[aria-busy]");
+  await p.keyboard.press("Enter");await p.waitForSelector("#task-directory:not([open])");
+  await p.click("#peers>summary");await p.waitForSelector("#peers[aria-busy]");
+  gate.team();gate.finish();
+  await p.locator("#peers").filter({hasText:"Peer work will appear"}).waitFor();
+  assert.deepEqual(reads.filter(n=>["worklog","learning","peers"].includes(n)),["peers"]);
+});
+
+test("Work intent · leaving cancels an open request even on a late roster response",async t=>{
+  const page=await portal(t),{p,open,reads}=page,gate=coldWork(page);
+  await open("/#activity");
+  await p.click("#task-directory>summary");await p.waitForSelector("#task-directory[aria-busy]");
+  await p.click("[data-view=team]");await p.waitForURL("**/#team");
+  gate.team();gate.finish();
+  await p.waitForSelector("#branches button");
+  await p.click("[data-view=activity]");await p.waitForSelector("#activity:not([aria-busy])");
+  assert.ok(!reads.includes("worklog"));assert.ok(!await p.locator("#task-directory").evaluate(el=>el.open));
+});
+
+for(const width of [320,390,1180])test("Work intent · active counts and first decision keep their place at "+width,async t=>{
+  const page=await portal(t,{width}),{p,open}=page,gate=coldWork(page);
+  await open("/#activity");
+  const measure=()=>p.evaluate(()=>["#members","#working","#briefing .chats h2","#new-group"].map(q=>{
+    const {x,y}=document.querySelector(q).getBoundingClientRect();
+    return [Math.round(x),Math.round(y)];
+  }));
+  const before=await measure();
+  gate.team();gate.finish([{category:"Decision",id:11,revision:12,title:"Check the release build",
+    question:"Can we release the build?",recommendation:"Wait for review.",lead_id:"eng",updated_at:now,status:"needs_decision"}]);
+  await p.waitForSelector("#initiatives .initiative");
+  assert.equal(await p.textContent("#working-label"),"With shared tasks");
+  assert.deepEqual(await measure(),before);
+});
+
+for(const width of [320,390,1180])for(const cold of [false,true])
+  test("Work shell · slow "+(cold?"direct visit":"navigation")+" at "+width,async t=>{
+    const {p,open,user,handlers,reads,posts}=await portal(t,{width}),base=handlers.snapshot;
+    Object.assign(user,{briefing:true,community:true,conversations:true});
+    const board={retired:[],items:[{category:"Decision",id:11,revision:12,title:"Check the release build",
+      question:"Can we release the build?",recommendation:"Wait for review.",lead_id:"eng",updated_at:now,status:"needs_decision"}],
+      threads:[{thread:"dm:eng",title:"Build review",preview:"I tested Android",created_at:now-40}]};
+    const snapshot=()=>({...base(),inbox:{unread:0,latest:[]}});
+    handlers.snapshot=snapshot;
+    if(!cold)await open();
+    const team=Promise.withResolvers(),work=Promise.withResolvers(),community=Promise.withResolvers();
+    handlers.snapshot=()=>team.promise;
+    handlers.briefing=()=>work.promise;
+    handlers.community=()=>community.promise;
+    if(cold)await open("/#activity");else await p.click("[data-view=activity]");
+    const positions=()=>p.evaluate(()=>["task-directory","experiments","peers","initiatives-title"].map(id=>{
+      const {top,height}=document.getElementById(id).getBoundingClientRect();
+      return height?top+scrollY:null;
+    }));
+    const footprint=()=>p.evaluate(()=>({
+      left:["[data-view=activity]","#new-group"].map(q=>Math.round(document.querySelector(q).getBoundingClientRect().left)),
+      panels:Array.from(document.querySelectorAll("#briefing > .panel"),el=>Math.round(el.getBoundingClientRect().height))
+    }));
+    await p.waitForSelector('#activity[aria-busy=true]');
+    const pending=await positions(),shape=await footprint();
+    assert.ok(pending.every(Number.isFinite));
+    for(const id of ["#open-knowledge","#show-chats","#open-inbox"])assert.equal(await p.isVisible(id),!cold);
+    if(!cold)await p.focus("#task-directory summary");
+    assert.equal(await p.textContent("#sync"),"Loading work…");
+    await p.clock.fastForward(1500);
+    team.resolve(snapshot());
+    await p.clock.fastForward(1500);
+    assert.equal(await p.textContent("#sync"),"Still loading…");
+    assert.ok(await p.isVisible('#activity[aria-busy=true]'));
+    assert.equal(await p.locator("#activity .empty").count(),0);
+    assert.deepEqual(await positions(),pending);
+    work.resolve(board);await p.waitForSelector("#conversations button");
+    const ready=await positions();
+    assert.ok(ready.every((y,i)=>Math.abs(y-pending[i])<3),JSON.stringify({pending,ready}));
+    assert.deepEqual((await footprint()).left,shape.left);
+    for(const id of ["#open-knowledge","#show-chats","#open-inbox"])assert.ok(await p.isVisible(id));
+    assert.ok(!await p.isVisible("#community"));
+    community.resolve({owner:true,can_invite:true,projects:[],now});
+    await p.waitForSelector("#community");
+    assert.deepEqual(await positions(),ready);
+    if(!cold)assert.ok(await p.evaluate(()=>document.activeElement.matches("#task-directory summary")));
+    assert.equal(reads.filter(op=>op==="briefing").length,1);
+    assert.equal(reads.filter(op=>op==="community").length,1);
+    assert.equal(await p.evaluate(()=>document.documentElement.scrollWidth-innerWidth),0);
+    assert.ok(await p.isVisible("#conversations button"));
+    await p.click("[data-view=team]");await p.waitForSelector("#team");
+    const clear=Promise.withResolvers();
+    handlers.briefing=()=>clear.promise;
+    await p.click("[data-view=activity]");await p.waitForSelector('#activity[aria-busy=true]');
+    assert.doesNotMatch(await p.textContent("#activity"),/tested Android|Check the release build|Team chats will appear/);
+    clear.resolve({retired:[],items:[],threads:[]});
+    await p.waitForSelector("#conversations .empty");
+    assert.deepEqual(await positions(),ready);
+    assert.deepEqual(await footprint(),shape);
+    assert.equal(reads.filter(op=>op==="briefing").length,2);
+    assert.deepEqual(posts,[]);
+  });
+
+test("Work shell · a delayed viewer snapshot never exposes owner tools",async t=>{
+  const {p,open,handlers,user,reads}=await portal(t,{width:390,role:"viewer"});
+  const delayed=Promise.withResolvers(),snapshot=handlers.snapshot();
+  Object.assign(user,{briefing:true,conversations:true});
+  handlers.snapshot=()=>delayed.promise;
+  const visible=()=>p.locator("#briefing:visible,#task-directory:visible,#peers:visible,#experiments:visible,#open-knowledge:visible").count();
+  await open("/#activity");
+  assert.equal(await visible(),0);
+  assert.ok(await p.isVisible("#shared-activity"));
+  delayed.resolve(snapshot);
+  await p.waitForSelector("#timeline > *");
+  assert.equal(await visible(),0);
+  assert.ok(!reads.includes("briefing"));
+});
+
+test("Work shell · polling preserves the focused conversation when the list changes",async t=>{
+  const {p,open,user,handlers}=await portal(t,{width:320});
+  Object.assign(user,{briefing:true,conversations:true});
+  const first={thread:"dm:eng",title:"Release notes",preview:"Review",created_at:now-10};
+  const next={thread:"dm:dev-1",title:"Design",preview:"Ready",created_at:now};
+  let threads=[first];
+  handlers.briefing=()=>({items:[],retired:[],threads});
+  await open("/#activity");
+  const row=p.locator("#conversations button").filter({hasText:"Release notes"});
+  await row.focus();
+  const pos=()=>row.evaluate(el=>[document.activeElement===el,Math.round(el.getBoundingClientRect().top)]);
+  const before=await pos();
+  assert.equal(before[0],true);
+  threads=[next,first];
+  await p.clock.fastForward(5200);
+  await p.waitForSelector("#conversations button:nth-child(2)");
+  assert.deepEqual(await pos(),before);
+  assert.ok(!await p.isVisible('#activity[aria-busy=true]'));
+});
+
+test("Work shell · scrolling to Conversation history before initiatives arrive on a phone",async t=>{
+  const {p,open,user,handlers}=await portal(t,{width:390});
+  Object.assign(user,{briefing:true,conversations:true});
+  const pending=Promise.withResolvers();
+  handlers.briefing=()=>pending.promise;
+  await open();
+  await p.click("[data-view=activity]");await p.waitForSelector('#activity[aria-busy=true]');
+  await p.evaluate(()=>scrollTo(0,document.documentElement.scrollHeight));
+  const top=()=>p.locator("#briefing .chats h2").evaluate(el=>el.getBoundingClientRect().top);
+  const before=await top();
+  assert.ok(before>0&&before<760);
+  pending.resolve({retired:[],items:Array.from({length:6},(_,i)=>({category:"Decision",id:i+1,revision:5,
+    title:"Check the release build",question:"Can we release the build?",recommendation:"Wait for review.",
+    lead_id:"eng",updated_at:now,status:"needs_decision"})),threads:[{thread:"dm:eng",preview:"I tested Android",created_at:now-40}]});
+  await p.waitForSelector("#conversations button");
+  assert.ok(Math.abs((await top())-before)<2);
+});
+
+test("Chat opening · a verified return and warm switch need one session, then polling follows the new DM",async t=>{
+  const {p,open,user,handlers,reads,posts,rail}=await chatDesk(t,390);
+  user.voice=true;
+  const required=()=>reads.filter(op=>["messages","session","snapshot"].includes(op));
+  await open("/#member=coordinator");
+  await p.waitForSelector("#messages:has-text('Hello from coordinator')");
+  await rail();await p.click("#rail-dms [data-thread='dm:eng']");
+  await p.waitForSelector("#messages:has-text('Hello from eng')");
+  assert.deepEqual(required(),["session","snapshot","messages","messages"]);
+  handlers.messages=member=>({member,items:[{id:79,member_id:member,body:"Update from "+member,created_at:now}]});
+  await p.fill("#draft","Keep this draft");await p.clock.fastForward(12500);
+  await p.waitForSelector("#messages:has-text('Update from eng')");
+  assert.equal(await p.inputValue("#draft"),"Keep this draft");
+  assert.deepEqual(posts,[]);
+});
+
+test("Chat opening · a busy socket leaves HTTP history cancelable on switch",async t=>{
+  const {p,open,user,handlers,ready,requests,reads,posts}=await streamPortal(t,{width:390});
+  user.conversations=true;
+  handlers.conversations=()=>({recent:[],channels:[]});
+  const dashboard=Promise.withResolvers(),first=Promise.withResolvers(),snapshot=handlers.snapshot;
+  await open();
+  handlers.snapshot=()=>dashboard.promise;
+  handlers.messages=member=>member==="coordinator"?first.promise:{member,items:[
+    {id:43,member_id:member,body:"Current DM",created_at:now}]};
+  await ready();
+  const started=p.waitForRequest(r=>r.url().includes("op=messages&member=coordinator"));
+  await p.click("#ask-aster");const old=await started;
+  const aborted=p.waitForEvent("requestfailed",request=>request===old);
+  await p.click("#rail-toggle");await p.click("#rail-dms [data-thread='dm:eng']");
+  first.resolve({member:"coordinator",items:[]});await aborted;
+  await p.waitForSelector("#messages:has-text('Current DM')");
+  assert.equal(requests("messages").length,0);
+  dashboard.resolve(snapshot());
+  assert.equal(reads.filter(op=>op==="messages").length,2);
+  assert.equal(await p.textContent("#person"),"Sam");
+  assert.deepEqual(posts,[]);
+});
+
+for(const expired of [false,true])test("Chat opening · outstanding history respects "+(expired?"expiry":"a new viewer session"),async t=>{
+  const {p,open,user,handlers}=await chatDesk(t,1180);
+  const first=Promise.withResolvers(),later=Promise.withResolvers(),shown=[];
+  if(expired)user.expires_at=now+3;
+  handlers.messages=()=>first.promise;
+  await open();
+  await p.exposeFunction("recordLateChat",()=>shown.push(true));
+  await p.evaluate(()=>{
+    const log=document.getElementById("messages");
+    new MutationObserver(()=>{if(log.querySelector("[data-message='88']"))window.recordLateChat();})
+      .observe(log,{subtree:true,childList:true});
+  });
+  const started=p.waitForRequest(r=>r.url().includes("op=messages"));
+  await p.click("#ask-aster");await started;
+  handlers.messages=()=>later.promise;
+  handlers.session=()=>expired?{status:401,error:"Expired."}:{...user,role:"viewer",conversations:false};
+  try{
+    await p.clock.fastForward(expired?3200:12500);
+    if(!expired)await p.waitForSelector("#account:has-text('viewer')");
+    first.resolve({member:"coordinator",items:[{id:88,member_id:"coordinator",body:"Earlier private reply",created_at:now}]});
+    if(expired)await p.waitForSelector("#google button");
+    assert.ok(await p.isHidden("#detail")&&await p.isHidden("#show-chats"));
+    assert.deepEqual(shown,[]);
+  }finally{
+    first.resolve({member:"coordinator",items:[]});later.resolve({status:403,error:"Not allowed."});
+  }
+});
+
+for(const width of [320,390,1180])test("Settings · shared permission and resource headings align at "+width,async t=>{
+  const {p,open,handlers,config,posts}=await portal(t,{width});
+  Object.assign(config,independentConfig,{founder_pending:false});
+  const snapshot=handlers.snapshot;
+  handlers.snapshot=()=>({...snapshot(),members:[{...snapshot().members[0],independent:true}],cases:[],activity:[]});
+  await open("/#settings");
+  await p.waitForSelector("#permissions>summary");
+  const headings=await p.locator("#settings>details.panel:visible").evaluateAll(cards=>cards.map(card=>{
+    const summary=card.querySelector("summary"),style=getComputedStyle(summary);
+    const {x,y,width,height}=summary.getBoundingClientRect();
+    const first=document.createRange();
+    first.selectNodeContents(summary.firstChild);
+    const label=first.getBoundingClientRect();
+    return {x,width,height,inset:y-card.getBoundingClientRect().y,labelX:label.x,
+      font:[style.fontFamily,style.fontSize,style.fontWeight,style.lineHeight],space:getComputedStyle(card).marginTop,
+      panel:card.getBoundingClientRect().height};
+  }));
+  assert.equal(headings.length,2);
+  assert.ok(headings[0].height>=44);
+  assert.deepEqual(headings[0],headings[1]);
+  assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+  assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])test("Slow reads · show progress only on the pending conversation at "+width,async t=>{
+  const {p,open,handlers,rail,posts}=await chatDesk(t,width);
+  const first=Promise.withResolvers(),second=Promise.withResolvers();
+  handlers.messages=member=>member==="coordinator"?first.promise:second.promise;
+  await p.clock.pauseAt(new Date((now+3)*1000));
+  await open();await p.click("#ask-aster");await p.waitForSelector("#messages .chat-loading");
+  await p.clock.fastForward(1900);
+  assert.equal(await p.locator("#messages .still-loading,#messages .empty").count(),0);
+  await p.clock.fastForward(101);
+  await p.waitForSelector("#messages .still-loading");
+  const pos=async()=>p.locator("#draft").boundingBox();
+  const start=await pos();
+  await rail();await p.click("#rail-dms [data-thread='dm:eng']");
+  await p.waitForSelector("#person:has-text('Sam')");
+  assert.equal(await p.locator("#messages .still-loading").count(),0);
+  first.resolve({member:"coordinator",items:[]});
+  await p.fill("#draft","Keep these edits.");
+  await p.clock.fastForward(2001);
+  await p.waitForSelector("#messages .still-loading");
+  second.resolve({member:"eng",items:[]});
+  await p.waitForSelector("#messages .empty");
+  assert.equal(await p.locator("#messages .still-loading").count(),0);
+  assert.equal(await p.inputValue("#draft"),"Keep these edits.");
+  assert.ok(Math.abs((await pos()).y-start.y)<2);
+  assert.ok(await p.locator("#draft:focus").count());
+  assert.deepEqual(posts,[]);
+});
+
+test("Slow reads · retry a failed read in place without touching the draft",async t=>{
+  const {p,open,handlers,posts}=await chatDesk(t,390);
+  const messages=handlers.messages;
+  handlers.messages=()=>({status:503,error:"Unavailable"});
+  await open();await p.click("#ask-aster");
+  await p.waitForSelector("#messages .read-retry button");
+  await p.fill("#draft","Keep the amount at 1500.");
+  handlers.messages=messages;
+  await p.click("#messages .read-retry button");
+  await p.waitForSelector("#messages article");
+  assert.equal(await p.inputValue("#draft"),"Keep the amount at 1500.");
+  assert.equal(await p.locator("#messages .chat-loading").count(),0);
+  assert.deepEqual(posts,[]);
+});
+
+test("Slow reads · Work draws headings first and changes status at two seconds",async t=>{
+  const {p,open,handlers,posts}=await chatDesk(t,320);
+  const result=Promise.withResolvers(),briefing=handlers.briefing;
+  handlers.briefing=()=>result.promise;
+  await p.clock.pauseAt(new Date((now+3)*1000));
+  await open("/#activity");
+  await p.waitForSelector("#initiatives-title");
+  const top=async()=>(await p.locator("#initiatives-title").boundingBox()).y;
+  const initial=await top();
+  await p.clock.fastForward(1900);
+  assert.equal(await p.locator("#sync .still-loading").count(),0);
+  await p.clock.fastForward(101);
+  await p.waitForSelector("#sync .still-loading");
+  assert.equal(await top(),initial);
+  result.resolve(briefing());await p.waitForSelector("#conversations button");
+  assert.equal(await p.locator("#sync .still-loading").count(),0);
+  assert.ok(Math.abs((await top())-initial)<3);
+  assert.deepEqual(posts,[]);
+});
+
+test("Work opening · first view draws while a previous socket refresh is still in flight",async t=>{
+  const {p,open,handlers,user,ready,requests,posts}=await streamPortal(t,{width:390});
+  user.briefing=user.conversations=true;
+  handlers.briefing=()=>({items:[],threads:[],retired:[]});
+  await open();
+  const earlier=Promise.withResolvers(),snapshot=handlers.snapshot;
+  try{
+    handlers.snapshot=()=>earlier.promise;
+    await ready();
+    handlers.snapshot=snapshot;
+    await p.click("[data-view=activity]");
+    await p.waitForSelector("#initiatives .empty");
+    assert.equal(requests("snapshot").length,1);
+    assert.ok(await p.isVisible("#conversations .empty"));
+    assert.deepEqual(posts,[]);
+  }finally{earlier.resolve(snapshot());}
+});
+
+test("Work opening · failed reads replace progress with a retry, returning to current results",async t=>{
+  const {p,open,handlers}=await chatDesk(t,390);
+  const base=handlers.briefing;
+  handlers.briefing=()=>({status:503,error:"Unavailable"});
+  await open();
+  await p.click("[data-view=activity]");
+  await p.waitForSelector("#alert button");
+  assert.equal(await p.locator("#sync .still-loading").count(),0);
+  handlers.briefing=base;
+  await p.click("#alert button");
+  await p.waitForSelector("#conversations button");
+  assert.ok(await p.isHidden("#alert"));
+  assert.equal(await p.locator("#activity[aria-busy]").count(),0);
+});
+
+for(const width of [320,1180])test("Slow operations · a delayed DM receipt belongs only to the first draft at "+width,async t=>{
+  const {p,open,handlers,posts}=await chatDesk(t,width);
+  const sent=Promise.withResolvers(),delivery=Promise.withResolvers();
+  handlers.message=()=>{sent.resolve();return delivery.promise;};
+  await p.clock.pauseAt(new Date((now+3)*1000));
+  await open();await p.click("#ask-aster");await p.waitForSelector("#messages article");
+  await p.fill("#draft","Check the build.");await p.press("#draft","Enter");await sent.promise;
+  await p.fill("#draft","Do not ship it.");
+  await p.clock.fastForward(1900);
+  assert.equal(await p.locator("#receipt .still-loading").count(),0);
+  await p.clock.fastForward(101);
+  await p.waitForSelector("#receipt .still-loading:has-text('Still sending')");
+  assert.equal(await p.inputValue("#draft"),"Do not ship it.");
+  assert.ok(await p.locator("#post").isDisabled());
+  delivery.resolve({event_id:79});await p.waitForSelector("#post:enabled");
+  await p.clock.fastForward(2100);
+  assert.equal(await p.locator("#receipt .still-loading").count(),0);
+  assert.equal(await p.inputValue("#draft"),"Do not ship it.");
+  assert.deepEqual(posts.filter(r=>r.op==="message").map(r=>r.body.body),["Check the build."]);
+});
+
+test("Slow operations · a thread read and its send have independent feedback",async t=>{
+  const {p,handlers,posts,enter}=await channelFixture(t,320);
+  const read=handlers.conversation,save=handlers["group-message"];
+  const loading=Promise.withResolvers(),saving=Promise.withResolvers();
+  handlers.conversation=async(...args)=>{
+    if(args[3].has("root"))await loading.promise;
+    return read(...args);
+  };
+  handlers["group-message"]=async body=>{await saving.promise;return save(body);};
+  await p.clock.pauseAt(new Date((now+3)*1000));
+  await enter();await p.fill("#draft","Separate thought");await p.click("#messages .thread-summary");
+  await p.waitForSelector(".discussion-status:has-text('Loading thread')");
+  await p.clock.fastForward(2001);
+  await p.waitForSelector(".discussion-status .still-loading:has-text('thread')");
+  loading.resolve();await p.waitForSelector(".discussion-root");
+  assert.equal(await p.locator(".discussion-status .still-loading").count(),0);
+  await p.fill("#discussion-draft","Try both clients");await p.click("#discussion-send");
+  await p.waitForSelector(".discussion-status:has-text('Sending')");
+  await p.clock.fastForward(2001);
+  await p.waitForSelector(".discussion-status .still-loading:has-text('sending')");
+  saving.resolve();await p.waitForSelector(".discussion-list [data-message='13']");
+  assert.equal(await p.locator(".discussion-status .still-loading").count(),0);
+  assert.equal(await p.inputValue("#draft"),"Separate thought");
+  assert.deepEqual(posts.filter(r=>r.op==="group-message").map(r=>r.body.reply_to),[4]);
+});
+
+test("Slow operations · closing peer work retires its indicator and result",async t=>{
+  const {p,open,posts,handlers}=await portal(t,{width:320});
+  const load=Promise.withResolvers(),began=Promise.withResolvers();
+  handlers.peers=()=>{began.resolve();return load.promise;};
+  await p.clock.pauseAt(new Date((now+3)*1000));
+  await open("/#activity");await p.waitForSelector("#activity:not([aria-busy])");
+  await p.click("#peers > summary");await began.promise;
+  await p.clock.fastForward(2001);await p.waitForSelector("#peer-status .still-loading");
+  await p.click("#peers > summary");
+  await p.waitForSelector("#peer-status .still-loading",{state:"detached"});
+  load.resolve(peerPage());await p.clock.fastForward(2200);
+  assert.equal(await p.textContent("#peer-records"),"");
+  assert.equal(await p.locator("#peer-status .still-loading").count(),0);
+  assert.deepEqual(posts,[]);
+});
+
+async function heldRead(p,target){
+  await p.waitForSelector(target+":has-text('…')");
+  await p.clock.fastForward(1999);
+  assert.equal(await p.locator(target+" .still-loading").count(),0);
+  await p.clock.fastForward(1);
+  const hint=p.locator(target+" .still-loading");
+  assert.ok(await hint.evaluate(el=>{
+    const {x,y,width,height}=el.getBoundingClientRect();
+    return el.contains(document.elementFromPoint(x+width/2,y+height/2));
+  }),target);
+  assert.equal(await hint.getAttribute("role"),"status");
+}
+
+test("Slow reads · Knowledge detail, inline evidence and a cancelled source keep the draft",async t=>{
+  const {p,handlers,row,item,posts}=await libraryDesk(t,320);
+  await p.setViewportSize({width:320,height:340});
+  await p.clock.pauseAt(new Date((now+3)*1000));
+  await p.fill("#draft","Keep this note");await p.click("#top-knowledge");await row.waitFor();
+  const evidence=Promise.withResolvers(),source=Promise.withResolvers(),record=Promise.withResolvers();
+  handlers.knowledge=()=>evidence.promise;
+  await row.getByRole("button",{name:"Evidence",exact:true}).click();
+  await heldRead(p,".kb-inline");
+  evidence.resolve({item});await row.getByText("Restored the original balance.").waitFor();
+  handlers.knowledge=()=>source.promise;
+  await row.getByRole("button",{name:"Source",exact:true}).click();
+  await heldRead(p,".kb-inline");
+  handlers.knowledge=()=>record.promise;
+  await row.locator(".kb-card").click();source.resolve({item});
+  await heldRead(p,"#knowledge-detail");
+  assert.equal(await p.evaluate(()=>document.activeElement.id),"knowledge-detail");
+  record.resolve({item});await p.waitForSelector("#knowledge-detail h3");
+  assert.equal(await p.locator("#knowledge .still-loading").count(),0);
+  await p.click("#knowledge-close");
+  assert.equal(await p.inputValue("#draft"),"Keep this note");assert.deepEqual(posts,[]);
+});
+
+test("Slow reads · switching away from a held file does not disturb the links tab",async t=>{
+  const {p,handlers,kept,posts}=await taskChat(t,320);
+  await p.clock.pauseAt(new Date((now+3)*1000));
+  const files=handlers.thread_files,first=Promise.withResolvers(),work=Promise.withResolvers();
+  handlers.thread_files=async(...args)=>{
+    const page=files(...args);
+    if(page.category==="media")await first.promise;
+    return page;
+  };
+  handlers.briefing=()=>work.promise;
+  await p.click("#open-shared");await heldRead(p,".shelf-status");
+  await p.click(".shelf-tab[data-category=files]");await p.waitForSelector(".shelf-work summary");
+  first.resolve();await p.click(".shelf-work summary");await heldRead(p,".shelf-work");
+  await p.click(".shelf-tab[data-category=links]");await p.waitForSelector(".shelf-link");
+  work.resolve({status:409,error:"Unavailable."});await p.clock.fastForward(2200);
+  assert.equal(await p.locator("#side-shared .still-loading,#side-shared .shelf-work").count(),0);
+  assert.ok(await p.isVisible(".shelf-link"));await kept();assert.deepEqual(posts,[]);
+});
+
+test("Slow reads · a failed recording keeps its retry label",async t=>{
+  const {p,handlers,kept}=await taskChat(t,320);
+  await p.clock.pauseAt(new Date((now+3)*1000));
+  const audio=Promise.withResolvers();handlers.media=()=>audio.promise;
+  await p.click("#open-shared");await p.click(".shelf-list .audio-file");
+  await heldRead(p,".shelf-list .audio-file");
+  audio.resolve({status:503,error:"Unavailable."});
+  await p.waitForSelector(".audio-file:enabled:has-text('Try again')");
+  await p.clock.fastForward(2100);
+  assert.equal(await p.locator(".audio-file").textContent(),"Try again");await kept();
+});
+
+test("Slow reads · an inline file opens immediately after a dismissed request",async t=>{
+  const {p,handlers,open,posts}=await portal(t,{width:320});
+  const work={id:4,version:2,title:"Test report"},first=Promise.withResolvers();
+  handlers.messages=member=>({member,items:[{id:8,member_id:member,body:"Review this.",created_at:now,work}]});
+  handlers.briefing=()=>first.promise;
+  await p.clock.pauseAt(new Date((now+3)*1000));
+  await open();await p.click("#branches button");
+  const toggle=p.locator("#messages summary");
+  await toggle.click();await heldRead(p,"#messages .trace");
+  await toggle.click();await p.waitForSelector("#messages .trace .still-loading",{state:"detached"});
+  handlers.briefing=()=>({message_id:8,work:{...work,body:"Both passed."}});
+  await toggle.click();await p.waitForSelector("#messages .trace .answer");
+  first.resolve({status:409,error:"Obsolete."});await p.clock.fastForward(2200);
+  assert.equal(await p.textContent("#messages .trace .answer"),"Both passed.");
+  assert.equal(await p.locator("#messages .still-loading").count(),0);assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,390])for(const spot of ["history","initiative","top"])
+  test("Work scroll · keep the "+spot+" position with pending decisions at "+width,async t=>{
+    const {p,open,user,handlers}=await portal(t,{width});
+    await p.setViewportSize({width,height:width===320?568:844});
+    const pending=Promise.withResolvers();
+    Object.assign(user,{briefing:true,conversations:true});
+    handlers.briefing=()=>pending.promise;
+    await open();await p.click("[data-view=activity]");
+    await p.waitForSelector('#activity[aria-busy=true]');
+    if(spot!=="top")await p.evaluate(offset=>scrollTo(0,document.documentElement.scrollHeight-innerHeight-offset),
+      spot==="history"?60:180);
+    const anchor=p.locator(spot==="history"?"#briefing .chats h2":"#initiatives-title");
+    const y=()=>anchor.evaluate(el=>el.getBoundingClientRect().top);
+    const before=await y();
+    if(spot!=="top")assert.ok(await anchor.evaluate(el=>el.getBoundingClientRect().bottom<=innerHeight));
+    pending.resolve({retired:[],items:Array.from({length:6},(_,i)=>({category:"Decision",id:i+1,revision:5,
+      title:"Check the release build",question:"Can we release the build?",recommendation:"Wait for review.",
+      lead_id:"eng",updated_at:now,status:"needs_decision"})),threads:[{thread:"dm:eng",preview:"Ready",created_at:now}]});
+    await p.waitForSelector("#conversations button");
+    assert.ok(Math.abs(await y()-before)<2);
+    if(spot==="top")assert.equal(await p.evaluate(()=>scrollY),0);
+  });
+
+for(const width of [320,1180])test("Work return · an interrupted briefing resumes on close without a poll at "+width,async t=>{
+  const {p,open,handlers,reads,posts}=await chatDesk(t,width);
+  const first=Promise.withResolvers(),sent=Promise.withResolvers();
+  const board=handlers.briefing;
+  handlers.briefing=()=>{sent.resolve();return first.promise;};
+  await p.clock.pauseAt(new Date((now+3)*1000));
+  await open("/#activity");await sent.promise;
+  await p.waitForSelector("#show-chats");
+  assert.ok(await p.isVisible("#open-knowledge"));
+  assert.ok(await p.isVisible("#activity[aria-busy]"));
+  await p.click("#task-directory summary");await p.click("#directory-work .task-card");
+  await p.click("#directory-work .task-conversation");await p.click("#directory-work .task-open");
+  await p.waitForSelector("#messages [data-message='44']");
+  handlers.briefing=board;
+  await p.click("#close");
+  await p.waitForSelector("#conversations button[data-thread='group:99']");
+  first.resolve({items:[],threads:[],retired:[]});
+  await p.clock.fastForward(500);
+  assert.equal(reads.filter(op=>op==="briefing").length,2);
+  assert.ok(await p.isVisible("#conversations button[data-thread='group:99']"));
+  assert.equal(await p.locator("#activity[aria-busy]").count(),0);
+  assert.ok(await p.isVisible("#open-knowledge"));
+  assert.deepEqual(posts,[]);
+});
+
+for(const close of ["button","Escape"])test("Work return · follow the same row after a history refresh and "+close,async t=>{
+  const {p,open,handlers,posts,reads}=await chatDesk(t,390);
+  const row='#conversations [data-thread="dm:eng"]';
+  const board={items:[],retired:[],threads:[{thread:"dm:eng",preview:"Original",created_at:now-1}]};
+  handlers.briefing=()=>board;
+  await p.clock.pauseAt(new Date((now+3)*1000));
+  await open("/#activity");await p.waitForSelector(row);
+  const top=()=>p.locator("#task-directory").evaluate(el=>el.getBoundingClientRect().top+scrollY);
+  const before=await top();
+  await p.focus(row);await p.keyboard.press("Enter");await p.waitForSelector("#messages article");
+  board.threads.unshift({thread:"dm:coordinator",preview:"Just arrived",created_at:now});
+  await p.clock.fastForward(6000);
+  await p.waitForSelector("#conversations button:nth-child(2)",{state:"attached"});
+  const count=reads.filter(op=>op==="briefing").length;
+  if(close==="button")await p.click("#close");else await p.keyboard.press("Escape");
+  await p.waitForSelector("#detail",{state:"hidden"});
+  assert.ok(await p.locator(row).evaluate(el=>document.activeElement===el));
+  assert.ok(await p.isVisible("#open-knowledge"));
+  assert.equal(await top(),before);
+  assert.equal(reads.filter(op=>op==="briefing").length,count);
+  assert.deepEqual(posts,[]);
+});
+
+for(const mode of ["independent","empty","managed"])test("Settings ordering · inventory first, "+mode,async t=>{
+  const {p,open,config,handlers,reads,posts}=await portal(t,{width:320});
+  const prefs=Promise.withResolvers(),managed=mode==="managed";
+  if(!managed)Object.assign(config,independentConfig,{founder_pending:false});
+  handlers.settings=()=>prefs.promise;
+  handlers.resources=()=>({servers:{sequencer:{},explorer:{},faucet:{}},
+    providers:{clore:{},runpod:{},agentmail:{},botsinbox:{}},public:{posts:[],questions:[],
+      accounts:mode==="independent"?[projectAccount({provider:"reddit",state:"ready",subreddit:"sample"})]:[]}});
+  await open();await p.click("#prefs");await p.click("#resources > summary");
+  await p.waitForSelector("#resource-body");
+  assert.ok(await p.isHidden("#project-accounts"));
+  prefs.resolve(config);await p.waitForSelector("#settings[data-ready]");
+  if(mode==="empty")assert.ok(await p.isHidden("#project-accounts"));
+  else{
+    await p.click("#project-accounts > summary");
+    assert.equal(await p.isVisible("#project-enable"),managed);
+    if(!managed){
+      assert.match(await p.innerText("#project-current"),/reddit:42/);
+      assert.ok(await p.isVisible("#project-remove"));
+      for(const selector of ["#project-accounts > summary","#project-remove","#project-permissions","#project-totals > summary"])
+        assert.ok((await p.locator(selector).boundingBox()).height>=44,selector);
+    }
+  }
+  assert.equal(reads.filter(r=>r==="resources").length,1);
+  assert.deepEqual(posts,[]);
+});
+
+test("Work return · expire an already visible DM while the briefing is still pending",async t=>{
+  const {p,open,handlers,user,aster,posts}=await chatDesk(t,390);
+  const first=Promise.withResolvers();
+  await p.clock.pauseAt(new Date((now+2)*1000));
+  user.expires_at=now+6;
+  handlers.briefing=()=>first.promise;
+  try{
+    await open("/#activity");await p.click("#show-chats");await p.click(aster);
+    await p.waitForSelector("#messages article");
+    await p.clock.fastForward(4100);
+    await p.waitForSelector("#google button");
+    assert.equal(await p.locator("#workspace,#messages").count(),0);
+    assert.deepEqual(posts,[{op:"nonce",body:{}}]);
+  }finally{first.resolve({retired:[],items:[],threads:[]});}
+});
+
+for(const renewal of [true,false])test("Work return · accept a "+(renewal?"renewed":"shorter")+" session while loading",async t=>{
+  const {p,open,handlers,user,posts}=await chatDesk(t,390);
+  const pending=Promise.withResolvers();
+  await p.clock.pauseAt(new Date((now+2)*1000));
+  user.expires_at=now+(renewal?6:14);
+  await open();
+  user.expires_at=now+(renewal?14:6);
+  handlers.briefing=()=>pending.promise;
+  const auth=p.waitForResponse(r=>r.url().includes("op=session"));
+  try{
+    await p.click('[data-view="activity"]');await (await auth).finished();
+    await p.click("#show-chats");await p.click('#rail-dms [data-thread="dm:eng"]');
+    await p.waitForSelector("#messages article");
+    await p.clock.fastForward(4100);
+    if(renewal){
+      assert.ok(await p.isVisible("#messages article"));
+      await p.clock.fastForward(8100);
+    }
+    await p.waitForSelector("#google button");
+    assert.deepEqual(posts,[{op:"nonce",body:{}}]);
+  }finally{pending.resolve({retired:[],items:[],threads:[]});}
+});
+
+test("Work return · keep the fallback filter and its focus outline onscreen after a reorder",async t=>{
+  const {p,open,handlers,posts}=await chatDesk(t,320);
+  await p.setViewportSize({width:320,height:568});
+  await p.clock.pauseAt(new Date((now+2)*1000));
+  const threads=Array.from({length:5},(_,i)=>({thread:"group:"+(i+1),title:"Team "+i,created_at:now-i}));
+  threads.push({thread:"dm:eng",preview:"Earlier",created_at:now-6});
+  handlers.briefing=()=>({retired:[],items:[],threads});
+  await open("/#activity");
+  await p.locator('#conversations [data-thread="dm:eng"]').press("Enter");
+  await p.waitForSelector("#messages article");
+  threads.unshift({thread:"dm:coordinator",preview:"Just in",created_at:now});
+  await p.clock.fastForward(5100);
+  await p.waitForSelector('#conversations [data-thread="dm:coordinator"]',{state:"attached"});
+  await p.locator("#close").press("Enter");
+  const filter=p.locator("#chat-filter [aria-pressed=true]");
+  await filter.waitFor();
+  assert.ok(await filter.evaluate(el=>{
+    const r=el.getBoundingClientRect();
+    return el===document.activeElement&&r.top>=5&&r.bottom<=innerHeight-5;
+  }));
+  assert.deepEqual(posts,[]);
+});
+
+test("Owner chats · a hidden contact cannot intercept the next Escape",async t=>{
+  const {p,start,aster,posts}=await chatDesk(t,390);
+  await start();
+  const target=await p.locator(aster).evaluate(b=>{
+    b.focus();b.dispatchEvent(new MouseEvent("click",{bubbles:true,detail:1}));
+    return document.activeElement.id;
+  });
+  assert.equal(target,"rail-toggle");
+  await p.keyboard.press("Escape");
+  await p.waitForSelector("#detail",{state:"hidden"});
+  assert.deepEqual(posts,[]);
+});
+
+test("Owner composer · closing a pending send keeps the warning through a second chat",async t=>{
+  const {p,open,handlers,posts}=await chatDesk(t,390);
+  const gate=Promise.withResolvers();
+  handlers.message=body=>body.member_id==="coordinator"?gate.promise:{event_id:79};
+  await open();await p.click("#ask-aster");await p.fill("#draft","First");
+  await p.press("#draft","Enter");await p.waitForSelector("#receipt:has-text('Sending')");
+  let warning;
+  p.once("dialog",d=>{warning=d.message();return d.accept();});
+  await p.click("#close");assert.match(warning,/may still be delivered/);
+  await p.click("#branches button");await p.waitForSelector("#messages:has-text('Hello from eng')");
+  gate.resolve("drop");await p.waitForSelector("#post:enabled");
+  await p.fill("#draft","Second");await p.press("#draft","Enter");
+  await p.waitForFunction(()=>!document.getElementById("draft").value);
+  await p.click("#close");
+  await p.waitForSelector("#alert:has-text('Aster')");
+  assert.deepEqual(posts.map(r=>[r.body.member_id,r.body.body]),[["coordinator","First"],["eng","Second"]]);
+});
+
+test("Live chat · delayed HTTP success cannot retire a renewed session or its draft",async t=>{
+  const {p,open,user,handlers,reads,posts,until,ready}=await streamPortal(t,{width:390});
+  await p.clock.pauseAt(new Date((now+2)*1000));
+  user.expires_at=now+6;
+  const original={...user},gate=Promise.withResolvers();
+  await open();const link=await ready();
+  await p.click("#branches button");await p.waitForSelector("#messages article");
+  await p.fill("#draft","Check the review first.");
+  const count=reads.filter(op=>op==="session").length;
+  handlers.session=()=>gate.promise;
+  await link.close(1011);
+  await until(()=>reads.filter(op=>op==="session").length>count);
+  handlers.session=()=>({...user,expires_at:now+20});
+  handlers.messages=member=>({member,items:[{id:43,member_id:member,body:"Renewed",created_at:now}]});
+  await p.clock.fastForward(900);await ready(1);await p.waitForSelector('#messages [data-message="43"]');
+  await p.clock.fastForward(3300);
+  const delayed=p.waitForResponse(r=>r.url().includes("op=session"));
+  gate.resolve(original);await (await delayed).finished();
+  await p.clock.fastForward(1200);
+  assert.equal(await p.inputValue("#draft"),"Check the review first.");
+  assert.ok(await p.isVisible('#messages [data-message="43"]'));
+  assert.deepEqual(posts,[]);
+  await p.clock.fastForward(13000);
+  await p.waitForSelector("#google button");
+});
+
+test("Work return · a focused conversation rolling off the page leaves focus on its filter",async t=>{
+  const {p,open,handlers}=await chatDesk(t,320);
+  await p.setViewportSize({width:320,height:480});
+  await p.clock.pauseAt(new Date((now+2)*1000));
+  const threads=Array.from({length:6},(_,i)=>({thread:"group:"+(i+1),title:"Team "+i,created_at:now-i}));
+  handlers.briefing=()=>({retired:[],items:[],threads});
+  await open("/#activity");
+  await p.locator('#conversations [data-thread="group:6"]').focus();
+  threads.unshift({thread:"dm:coordinator",preview:"New",created_at:now});
+  await p.clock.fastForward(5100);
+  await p.waitForSelector("#chat-filter [aria-pressed=true]:focus");
+  assert.ok(await p.locator("#chat-filter :focus").evaluate(el=>{
+    const r=el.getBoundingClientRect();return r.top>=5&&r.bottom<=innerHeight-5;
+  }));
+});
+
+for(const closed of [true,false])test("Owner composer · upload loss precedes any delivery with chat "+(closed?"closed":"open"),async t=>{
+  const {p,open,handlers,posts}=await chatDesk(t,390);
+  const gate=Promise.withResolvers(),upload=Promise.withResolvers();
+  handlers.upload=()=>{upload.resolve();return gate.promise;};
+  await open();await p.click("#ask-aster");await p.waitForSelector("#messages article");
+  await pasteMedia(p);await p.waitForSelector(".thumb img[src]");
+  await p.fill("#draft","Check this photo");await p.click("#post");await upload.promise;
+  if(closed){
+    let prompt;
+    p.once("dialog",d=>{prompt=d.message();return d.accept();});
+    await p.click("#close");assert.match(prompt,/unsent draft/);
+  }
+  gate.resolve("drop");await p.waitForSelector("#post:enabled",{state:"attached"});
+  if(closed)assert.doesNotMatch(await p.textContent("#alert"),/confirm|Aster/);
+  else{
+    await p.waitForSelector('#receipt:has-text("Message not sent")');
+    assert.equal(await p.inputValue("#draft"),"Check this photo");
+    assert.ok(await p.isVisible(".thumb"));
+  }
+  assert.deepEqual(posts.map(r=>r.op),["upload"]);
+});
+
+test("Owner composer · a lost receipt is visible in a long Team directory without losing the current row",async t=>{
+  const {p,open,handlers,posts}=await chatDesk(t,390);
+  const roster=handlers.snapshot().members,gate=Promise.withResolvers();
+  for(let i=0;i<39;i++)roster.push({name:"Builder "+i,id:"staff-"+i,manager_id:"eng",sector:"engineering",role:"Developer"});
+  handlers.message=body=>body.member_id==="coordinator"?gate.promise:{event_id:80};
+  await open();await p.click("#ask-aster");await p.fill("#draft","First");
+  await p.press("#draft","Enter");await p.waitForSelector("#receipt:has-text('Sending')");
+  p.once("dialog",d=>d.accept());await p.click("#close");
+  const button=p.locator('#people button[data-member="staff-38"]');
+  await button.click();await p.waitForSelector("#messages:has-text('Hello from staff-38')");
+  gate.resolve("drop");await p.waitForSelector("#post:enabled");
+  await p.fill("#draft","Second");await p.press("#draft","Enter");
+  await p.waitForFunction(()=>!document.getElementById("draft").value);
+  await p.click("#close");await p.waitForSelector("#alert:has-text('Aster')");
+  for(const control of [button,p.locator("#alert")])assert.ok(await control.evaluate(el=>{
+    const r=el.getBoundingClientRect();
+    return r.top>=0&&r.bottom<=innerHeight&&el.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2));
+  }));
+  await p.click("#alert .dismiss-notice");assert.ok(await p.isHidden("#alert"));
+  assert.deepEqual(posts.map(r=>r.body.body),["First","Second"]);
+});
+
+for(const changed of [false,true])test("Project accounts · a delayed disconnect after Settings "+(changed?"changes mode":"recovers"),async t=>{
+  const {p,open,handlers,config,posts}=await portal(t,{width:390});
+  await p.clock.pauseAt(new Date((now+2)*1000));
+  const outside={...config,...independentConfig,founder_pending:false};
+  handlers.settings=()=>changed?config:outside;
+  const reddit=projectAccount({provider:"reddit",state:"ready",account_id:"r43",subreddit:"sample"});
+  const x=projectAccount({state:"ready",account_id:"701",revision:13});
+  const data={accounts:[reddit,x],posts:[],questions:[]},receipt=Promise.withResolvers();
+  handlers.resources=()=>({servers:{sequencer:{},explorer:{},faucet:{}},
+    providers:{clore:{},runpod:{},agentmail:{},botsinbox:{}},public:data});
+  handlers.public=()=>receipt.promise;
+  await open("/#settings");await p.click("#resources > summary");await p.click("#project-accounts > summary");
+  await p.selectOption("#project-service","x");
+  let prompt;
+  p.once("dialog",d=>{prompt=d.message();return d.accept();});
+  await p.click("#project-remove");await p.waitForSelector("#project-remove:disabled");
+  handlers.settings=()=>({status:503,error:"Unavailable."});
+  await p.clock.runFor(5150);await p.waitForSelector("#project-accounts",{state:"hidden"});
+  handlers.settings=()=>outside;
+  await p.clock.runFor(5150);await p.waitForSelector("#project-current");
+  assert.equal(await p.inputValue("#project-service"),changed?"reddit":"x");
+  Object.assign(x,{state:"disconnected",revision:14});receipt.resolve(data);
+  await p.waitForSelector("#project-service:enabled");
+  assert.match(prompt,/x:701/);
+  assert.match(await p.innerText("#project-current"),changed?/ready.*reddit:r43/:/disconnected.*x:701/);
+  assert.equal(await p.isVisible("#project-remove"),changed);
+  assert.equal(await p.isVisible("#project-result"),!changed);
+  assert.ok(await p.isHidden("#project-enable"));
+  assert.deepEqual(posts,[{op:"public",body:{action:"remove",provider:"x",revision:13}}]);
+});
+
+test("Channel threads · switching warns about an unconfirmed reply even after it appears on refresh",async t=>{
+  const {p,open,user,handlers,posts,state}=await channelFixture(t,1180);
+  const gate=Promise.withResolvers(),started=Promise.withResolvers(),commit=handlers["group-message"];
+  const target="#rail-dms [data-thread='dm:coordinator']";
+  user.conversations=true;
+  handlers.conversations=()=>({recent:["coordinator"],channels:[{id:4,title:state.group.title,updated_at:now}]});
+  handlers.worklog=()=>({items:[],names:{},now});
+  let saved;
+  handlers["group-message"]=async body=>{
+    if(saved)return saved;
+    saved=commit(body);started.resolve();await gate.promise;return "drop";
+  };
+  await p.clock.pauseAt(new Date((now+7)*1000));
+  await open();await p.click("#show-chats");await p.click("#rail-channels [data-thread='group:4']");
+  await p.fill("#draft","Keep my channel draft");
+  await p.click("#messages .thread-summary");await p.waitForSelector(".discussion-list [data-message='12']");
+  await p.fill("#discussion-draft","Check the build");await p.click("#discussion-send");await started.promise;
+  await p.click(target);assert.match(await p.textContent("#rail-notice"),/Finish the current operation/);
+  gate.resolve();await p.waitForSelector("#discussion-send:enabled:has-text('Retry')");
+  assert.doesNotMatch(await p.textContent("#rail-notice"),/Finish the current operation/);
+  await p.clock.fastForward(8200);await p.waitForSelector(".discussion-list [data-message='13']");
+  let warning;
+  p.once("dialog",d=>{warning=d.message();return d.dismiss();});
+  await p.click(target);
+  assert.match(warning,/unconfirmed/i);assert.match(warning,/unsaved|draft/i);
+  assert.equal(await p.inputValue("#draft"),"Keep my channel draft");
+  assert.equal(await p.inputValue("#discussion-draft"),"Check the build");
+  assert.equal(posts.length,1);
+  await p.click("#discussion-send");await p.waitForSelector(".discussion-status:has-text('Reply saved')");
+  assert.deepEqual(posts,[posts[0],posts[0]]);assert.equal(state.replies.length,4);
+  assert.equal(await p.inputValue("#draft"),"Keep my channel draft");
+});
+
+test("Channel threads · a refused receipt check keeps the original timed-out reply ID",async t=>{
+  const {p,enter,state,handlers,posts}=await channelFixture(t,390);
+  const commit=handlers["group-message"];
+  let saved;
+  handlers["group-message"]=body=>{
+    if(!saved){
+      saved=commit(body);
+      return {status:408,error:"Timed out."};
+    }
+    if(posts.length===2)return {status:403,error:"Check permissions."};
+    return saved;
+  };
+  await enter();await p.click("#messages .thread-summary");
+  await p.waitForSelector(".discussion-list [data-message='12']");
+  await p.fill("#discussion-draft","I’ll check it.");await p.click("#discussion-send");
+  const retry="#discussion-send:enabled:has-text('Retry')";
+  await p.waitForSelector(retry);await p.clock.fastForward(6000);
+  await p.waitForSelector(".discussion-list [data-message='13']");
+  const denied=p.waitForResponse(r=>r.status()===403);
+  await p.click(retry);await (await denied).finished();await p.waitForSelector(retry);
+  assert.ok(await p.locator("#discussion-draft").evaluate(el=>el.readOnly));
+  await p.click(retry);await p.waitForSelector(".discussion-status:has-text('Reply saved')");
+  assert.deepEqual(posts,[posts[0],posts[0],posts[0]]);
+  assert.equal(state.replies.length,4);
+});
+
+test("Delivery notices · a short outage cannot clear an unresolved send",async t=>{
+  const {p,open,handlers,posts}=await chatDesk(t,390);
+  await p.clock.pauseAt(new Date((now+2)*1000));
+  const gate=Promise.withResolvers(),snapshot=handlers.snapshot;
+  handlers.message=()=>gate.promise;
+  await open();await p.click("#ask-aster");await p.fill("#draft","First");
+  await p.press("#draft","Enter");await p.waitForSelector("#receipt:has-text('Sending')");
+  p.once("dialog",d=>d.accept());await p.click("#close");
+  handlers.snapshot=()=>({status:503,error:"Offline"});
+  gate.resolve("drop");
+  await p.waitForSelector("#alert[data-offline] .dismiss-notice");
+  assert.match(await p.innerText("#alert"),/Aster/);
+  handlers.snapshot=snapshot;await p.clock.fastForward(5200);
+  await p.waitForSelector("#alert:not([data-offline]) .dismiss-notice");
+  assert.match(await p.innerText("#alert"),/Aster/);
+  await p.click("#alert .dismiss-notice");assert.ok(await p.isHidden("#alert"));
+  await p.clock.fastForward(5200);
+  assert.ok(await p.isHidden("#alert"));assert.equal(posts.length,1);
+});
+
+test("Delivery notices · overlapping late failures keep both names and clear independently",async t=>{
+  const {p,open,handlers,posts}=await chatDesk(t,1180);
+  await open();await p.click("#ask-aster");
+  for(const [sender,next] of [["coordinator","eng"],["eng","dev-1"]]){
+    const gate=Promise.withResolvers(),sent=Promise.withResolvers();
+    handlers.message=()=>{sent.resolve();return gate.promise;};
+    await p.fill("#draft","A question for "+sender);await p.press("#draft","Enter");
+    await sent.promise;
+    await p.fill("#draft","");await p.click("#profile-toggle");await p.click("#reports button");
+    await p.waitForSelector("#messages:has-text('Hello from "+next+"')");
+    gate.resolve(sender==="eng"?{status:409,error:"Refused."}:"drop");
+    await p.waitForSelector("#post:enabled");
+  }
+  await p.click("#close");
+  const notices=p.locator("#alert .delivery-notice");
+  assert.equal(await notices.count(),2);
+  assert.match(await notices.nth(0).innerText(),/Could not confirm.*Aster/);
+  assert.match(await notices.nth(1).innerText(),/Sam was not sent/);
+  await notices.nth(0).getByText("Dismiss").press("Enter");
+  assert.equal(await notices.count(),1);
+  assert.match(await notices.innerText(),/Sam was not sent/);
+  await p.keyboard.press("Enter");assert.ok(await p.isHidden("#alert"));
+  assert.deepEqual(posts.map(r=>r.body.member_id),["coordinator","eng"]);
+});
+
+test("Delivery notices · keyboard dismissal reveals the next warning on a short phone",async t=>{
+  const {p,open,user,handlers,posts}=await portal(t,{width:320});
+  await p.clock.pauseAt(new Date((now+2)*1000));
+  await p.setViewportSize({width:320,height:432});
+  user.conversations=true;
+  const roster=handlers.snapshot().members;
+  for(const name of ["Alba Chen","Sam Miller","Alexandria Konstantinopoulos","Omar Frost"])
+    roster.push({id:name.split(" ")[0].toLowerCase(),name,manager_id:"eng",sector:"engineering",role:"Developer",working:false});
+  handlers.conversations=()=>({channels:[],recent:[]});
+  const chat=id=>p.tap('#people [data-member="'+id+'"]');
+  await open();await chat("alba");
+  for(const next of ["sam","alexandria","omar"]){
+    const reply=Promise.withResolvers(),started=Promise.withResolvers();
+    handlers.message=()=>{started.resolve();return reply.promise;};
+    await p.waitForSelector("#post:enabled");
+    await p.fill("#draft","Could you review this?");await p.press("#draft","Enter");await started.promise;
+    p.once("dialog",dialog=>dialog.accept());await p.tap("#close");
+    await chat(next);await p.waitForSelector("#messages:has-text('Private note for "+next+"')");
+    reply.resolve(next==="alexandria"?{status:409,error:"Refused."}:"drop");
+    await p.waitForSelector("#post:enabled");
+  }
+  await p.tap("#close");
+  const dismiss=p.locator("#alert .dismiss-notice");
+  assert.equal(await dismiss.count(),3);
+  await dismiss.first().focus();await p.keyboard.press("Tab");
+  assert.ok(await dismiss.nth(1).evaluate(b=>document.activeElement===b));
+  await p.keyboard.press("Enter");
+  assert.equal(await dismiss.count(),2);
+  const visible=()=>p.evaluate(()=>{
+    const b=document.activeElement,alert=document.querySelector("#alert").getBoundingClientRect();
+    const row=b.closest(".delivery-notice"),r=row.getBoundingClientRect(),rect=b.getBoundingClientRect();
+    const x=rect.left+rect.width/2;
+    return r.top>=alert.top&&r.bottom<=alert.bottom&&rect.top>=alert.top+5&&rect.bottom<=alert.bottom-5
+      &&[rect.top+2,rect.bottom-2].every(y=>document.elementFromPoint(x,y)===b)?row.innerText:null;
+  });
+  assert.match(await visible(),/Alexandria Konstantinopoulos/);
+  // A response changes the DOM before the browser lays out the sticky
+  // notices. Observe the next layout even while the page clock is paused.
+  const nextLayout=()=>p.evaluate(()=>new Promise(resolve=>{
+    const observer=new ResizeObserver(()=>{observer.disconnect();resolve();});
+    observer.observe(document.getElementById("alert"));
+  }));
+  const snapshot=handlers.snapshot;
+  handlers.snapshot=()=>({status:503,error:"Offline"});
+  await p.clock.fastForward(5200);
+  await p.waitForSelector("#alert[data-offline] .dismiss-notice");
+  await nextLayout();
+  assert.match(await visible(),/Alexandria Konstantinopoulos/);
+  handlers.snapshot=snapshot;
+  await p.clock.fastForward(5200);
+  await p.waitForSelector("#alert:not([data-offline]) .dismiss-notice");
+  await nextLayout();
+  assert.match(await visible(),/Alexandria Konstantinopoulos/);
+  await p.keyboard.press("Tab");
+  for(const [width,height] of [[320,432],[390,560],[390,740],[740,390]]){
+    await p.setViewportSize({width,height});
+    await p.waitForFunction(()=>{
+      const b=document.activeElement,rect=b.getBoundingClientRect();
+      const panel=document.querySelector("#alert").getBoundingClientRect();
+      return b.id==="ask-aster"&&rect.top>=panel.bottom+5&&rect.bottom<=innerHeight-5
+        &&document.elementFromPoint(rect.left+rect.width/2,rect.top+2)===b;
+    },null,{timeout:1500});
+  }
+  await p.keyboard.press("Shift+Tab");
+  assert.match(await visible(),/Alexandria Konstantinopoulos/);
+  await p.keyboard.press("Enter");
+  assert.match(await visible(),/Alba Chen/);
+  assert.deepEqual(posts.map(r=>r.body.member_id),["alba","sam","alexandria"]);
 });

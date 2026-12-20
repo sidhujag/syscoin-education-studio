@@ -16,7 +16,7 @@ import time
 from uuid import uuid4
 
 from . import agent_model_pool as pools, agent_models as models, model, client_expenses, text_rules
-from . import agent_outcomes
+from . import agent_outcomes, agent_usage
 from .agent_outcomes import deliveries, evaluate, tool_costs
 
 
@@ -36,6 +36,7 @@ _SCHEMA = (
        reserve INTEGER,check_id TEXT,reconciled TEXT,plan_digest TEXT,
        dispatches INTEGER NOT NULL DEFAULT 1 CHECK(dispatches IN (1,2)),PRIMARY KEY(actor,request_id))""",
     "CREATE INDEX IF NOT EXISTS agent_model_spend ON agent_model_runs(payer,started)",
+    agent_usage.INDEX,
     "CREATE INDEX IF NOT EXISTS agent_model_stats ON agent_model_runs(actor,objective,route)",
     """CREATE UNIQUE INDEX IF NOT EXISTS agent_model_reconciled ON agent_model_runs(reconciled)
        WHERE reconciled IS NOT NULL""",
@@ -46,6 +47,7 @@ _SCHEMA = (
 _DEFAULT = models.LOCAL[0]
 _POLICIES = ("fixed", "fast", "economy", "measured")
 _ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_:.-]{0,99}")
+_UNSET = object()
 
 
 def install(db):
@@ -128,18 +130,18 @@ def _credentials(db, env, route):
 
 
 def grant(db, actor, *, route=_DEFAULT, payer="self", key_env="", private=None,
-          calls=1000, budget_micros=None, input_rate=None, output_rate=None, port=8080,
+          calls=_UNSET, budget_micros=None, input_rate=None, output_rate=None, port=8080,
           efforts=None, tools=(), delegate=False, provider_managed=False):
     """Owner-only. Rate ceilings are USD micros per 1,000 input or output tokens.
 
     Attempts and spend windows are shared across routes on the same payer.
-    Re-granting does not reset the rolling window.
+    Re-granting does not reset the rolling window. Only a provider-managed
+    grant can omit the local request ceiling. Other grants default to 1000.
     """
     cap = models.capabilities(route)
     _id(actor)
     _id(payer)
     _id(cap["model"])
-    _positive(calls)
     private = not cap["external"] if private is None else private
     if type(private) is not bool or type(delegate) is not bool:
         raise ValueError("Choose explicitly whether private content and delegation are permitted.")
@@ -155,6 +157,10 @@ def grant(db, actor, *, route=_DEFAULT, payer="self", key_env="", private=None,
     if type(provider_managed) is not bool or provider_managed and (
             budget_micros is not None or cap["provider"] not in ("openai", "anthropic")):
         raise ValueError("Choose a local dollar ceiling or provider-managed billing.")
+    if calls is _UNSET:
+        calls = None if provider_managed else 1000
+    if calls is not None or not provider_managed:
+        _positive(calls)
     pin = ""
     if cap["provider"] in ("openai", "anthropic"):
         if not isinstance(key_env, str) or not re.fullmatch(
@@ -326,13 +332,30 @@ def _window(db, payer, now):
              (max(started,coalesce(ended,started))>? OR state='unknown')""", (payer, now-86400)).fetchone()
 
 
+def remaining_calls(limit, used):
+    """A zero count stops dispatch. None leaves the ceiling to the provider."""
+    return None if limit is None else max(0, limit - used)
+
+
+def call_ceiling(*limits):
+    return min((n for n in limits if n is not None), default=None)
+
+
+def _within_limits(option, anchor):
+    budget = anchor["budget_micros"]
+    return (call_ceiling(anchor["calls"], option["calls"]) == option["calls"]
+            and (budget is None or not option["input_rate"]
+                 or option["budget_micros"] is not None and option["budget_micros"] <= budget))
+
+
 def _allowance(option, window, inputs, outputs):
     calls, used, unresolved = window
     budget = option["budget_micros"]
     reserve = _price(option, inputs, outputs)
-    return dict(remaining_calls=max(0, option["calls"] - calls),
+    left = remaining_calls(option["calls"], calls)
+    return dict(remaining_calls=left,
                 remaining_micros=None if budget is None else max(0, budget - used), reserve_micros=reserve,
-                affordable=calls < option["calls"] and not (unresolved and reserve)
+                affordable=left != 0 and not (unresolved and reserve)
                     and (budget is None or used + reserve <= budget))
 
 
@@ -405,7 +428,8 @@ def choose(db, actor, *, objective="", route="", effort="", context="minimal",
             return dict(base, reason="Reconcile the previous provider request first.")
         # Never increase the requested allowance via a more generous grant.
         remaining = anchor["remaining_micros"]
-        candidates = {k: c for k, c in candidates.items() if c["affordable"] and anchor["remaining_calls"]
+        candidates = {k: c for k, c in candidates.items() if c["affordable"] and anchor["remaining_calls"] != 0
+                      and (not for_decision or _within_limits(c, anchor))
                       and (remaining is None or c["reserve_micros"] <= remaining)}
         if chosen not in candidates:
             cheaper = [k for k, c in candidates.items() if c["structured"] == anchor["structured"]
@@ -417,9 +441,20 @@ def choose(db, actor, *, objective="", route="", effort="", context="minimal",
             policy = "fixed"
     if policy != "fixed":
         chosen, reason = _pick(db, actor, objective, candidates, chosen, policy, task, now)
+        if input_bound is None and chosen != selected["route"]:
+            # A worker can persist a preview as just a route name. Do not
+            # let it pin an exhausted alternative or one with looser terms.
+            offered = candidates[chosen]
+            at = int(time.time()) if now is None else now
+            if (not _within_limits(offered, selected)
+                    or offered["calls"] is not None and _window(db, selected["payer"], at)[0] >= offered["calls"]):
+                chosen = selected["route"]
+                reason = "Kept the configured route under the current allowance."
     if input_bound is not None:
-        candidates[chosen]["remaining_calls"] = min(anchor["remaining_calls"],
-                                                    candidates[chosen]["remaining_calls"])
+        # A retry must still respect the original ceiling if another dispatch
+        # consumes the last allowed call while this one awaits its response.
+        ceiling = call_ceiling(anchor["calls"], candidates[chosen]["calls"])
+        candidates[chosen].update(calls=ceiling, remaining_calls=remaining_calls(ceiling, window[0]))
     return dict(candidates[chosen], tools=list(tools), delegate=delegate, context=context, reason=reason)
 
 
@@ -494,7 +529,7 @@ def _forecast(db, actor, prompt, instructions, schema, choices, objective, now, 
     offered = {r for r, _ in choices.preferences.values()}
     offered_routes = {r["route"]: r for r in discover(db, actor) if r["route"] in offered}
     windows = {payer: _window(db, payer, now) for payer in {r["payer"] for r in offered_routes.values()}}
-    last = [r for r, c in offered_routes.items() if c["calls"] - windows[c["payer"]][0] == 1]
+    last = [r for r, c in offered_routes.items() if remaining_calls(c["calls"], windows[c["payer"]][0]) == 1]
     if not last and all(not c["input_rate"] and _allowance(c, windows[c["payer"]], 0, 0)["affordable"]
                         for c in offered_routes.values()):
         # Keep the compact local-only contract unchanged when all options fit.
@@ -508,7 +543,7 @@ def _forecast(db, actor, prompt, instructions, schema, choices, objective, now, 
         costs = {r: _price(c, 1000, 1000) for r, c in offered_routes.items()}
         ranks = sorted(set(costs.values()))
         body["price_rank"] = {r: ranks.index(cost) + 1 for r, cost in costs.items()}
-        instructions += (" Inference costs money. Lower price_rank costs less for equal input and output sizes."
+        instructions += (" Lower price_rank costs less for equal input and output sizes."
                          " Weigh it against results when choosing a model and effort.")
     if last:
         body["last_call_now"] = last
@@ -612,6 +647,14 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
         selection = options
         # Dynamic statistics are attached only to a new send, after matching
         # the stable request identity. A replay never needs yesterday's balance.
+        private_totals = ()
+        if personal is not None and not getattr(personal, "channel", False):
+            # A private decision can weigh another step. Keep usage out of
+            # shared channel answers, tool inputs and the saved user prompt.
+            feedback, private_totals = agent_usage.feedback(db, actor, now)
+            instructions += ("\nPrivate guidance. " + feedback +
+                             " Inference costs money. Decide how much effort is useful given the stakes,"
+                             " progress and cost. Keep these figures out of messages and tool arguments.")
         if personal is not None and personal.preferences:
             prompt, instructions = _forecast(db, actor, prompt, instructions, schema, personal,
                                                objective, now, output_limit)
@@ -686,7 +729,8 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
             if accounts:
                 if pools.cooling(db, actor, row["key_env"], now):
                     return _hold(target, "Wait for the provider cooldown before starting more work.")
-                ticket = pools.reserve(db, actor, request_id, row, keys.index(key), decision["remaining_calls"])
+                grant = dict(key_env=row["key_env"], calls=decision["calls"])
+                ticket = pools.reserve(db, actor, request_id, grant, keys.index(key), decision["remaining_calls"])
         else:
             key = keys[0] if keys else ""
         if plan_digest and not any(c[1] == "plan_digest" for c in db.execute("PRAGMA table_info(agent_model_runs)")):
@@ -753,6 +797,7 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
             normalized = _json(value)
             if (not model._matches(value, action_schema)
                     or personal is None and (value["action"] == "tool") != bool(value["name"])
+                    or any(line in normalized for line in private_totals)
                     or any(k in normalized for k in keys) or _unsafe(normalized)):
                 raise ValueError
             if personal is not None:

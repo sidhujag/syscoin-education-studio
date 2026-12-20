@@ -200,6 +200,29 @@ class SignedServices(TestCase):
         self.assertFalse(self.tick())
         self.transport.assert_not_called()
 
+    def test_service_members_require_open_sharing_and_a_direct_connection(self):
+        def offered(deployment=self.deployment):
+            with self.w.db() as db:
+                return cloud_learning.view(db, self.w.now, deployment=deployment)["service_members"]
+
+        self.assertEqual(offered(), [])
+        self.share()
+        self.assertCountEqual(offered(), self.w.members)
+        self.assertEqual(offered(""), [])
+        self.connection("service_write")
+        self.assertEqual(offered(), [])
+        self.connection("service_compute")
+        self.assertCountEqual(offered(), self.w.members)
+        data = self.permission()
+        data.pop("managed")
+        self.approve(data)
+        self.assertEqual(self.menu()["services"][0]["grant_id"], self.approved["id"])
+        self.revoke()
+        self.assertEqual(self.menu()["services"], [])
+        self.share(False)
+        self.assertEqual(offered(), [])
+        self.transport.assert_not_called()
+
     def test_owner_preview_pins_build_and_shared_direction(self):
         self.share()
         data = self.permission()

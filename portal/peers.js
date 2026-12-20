@@ -1,4 +1,4 @@
-import { $, node } from "./ui.js";
+import { $, node, showProgress } from "./ui.js";
 import { dollars } from "./learning.js";
 
 const stamp=at=>new Date(at*1000).toLocaleString();
@@ -114,7 +114,8 @@ function resourceReceipts({api,owner,same,visible,clear}){
     }
     clearTimeout(timer);body.replaceChildren();confirm.hidden=true;
     reload.disabled=older.disabled=newer.disabled=true;
-    status.textContent=decision?"Saving decision…":"Loading receipts…";
+    if(decision)showProgress(status,"Saving decision…","Still checking the decision…");
+    else showProgress(status,"Loading receipts…","Still loading receipts…");
     try{
       if(decision){
         if(!await authorize())return;
@@ -190,7 +191,7 @@ export function peerPanel({api,owner,library}){
     seen=user;
     clearTimeout(expiry);
     expiry=setTimeout(clear,user.expires_at*1000-Date.now());
-    status.textContent="Loading peer work…";
+    showProgress(status,"Loading peer work…","Still loading peer work…");
     totals.textContent="";body.replaceChildren();
     reload.disabled=older.disabled=newer.disabled=true;
     try{

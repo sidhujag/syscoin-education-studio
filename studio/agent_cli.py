@@ -43,7 +43,10 @@ def _parser():
     billing.add_argument("--budget-micros", type=int)
     billing.add_argument("--provider-managed", action="store_true",
                          help="Track cost without a local dollar ceiling. Provider charges still apply.")
-    for limit in ("calls", "input-rate", "output-rate"):
+    grant.add_argument("--calls", type=int, metavar="N",
+                       help="Limit model calls. Required with --budget-micros. Omit with "
+                            "--provider-managed to allow ongoing calls.")
+    for limit in ("input-rate", "output-rate"):
         grant.add_argument("--" + limit, type=int, required=True)
     revoke = commands.add_parser("forget-connection", help="Remove a sealed connection and its model grants")
     revoke.add_argument("provider")
@@ -237,7 +240,10 @@ def _dispatch(factory, a):
 
 
 def main(factory, argv):
-    args = _parser().parse_args(argv)
+    parser = _parser()
+    args = parser.parse_args(argv)
+    if args.command == "grant-model" and args.calls is None and not args.provider_managed:
+        parser.error("--budget-micros requires --calls")
     try:
         if args.cloud is not None:
             from .agent_cloud import deployment

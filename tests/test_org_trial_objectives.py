@@ -128,6 +128,19 @@ class Objectives(TestCase):
             self.f.task(db,LIMIT,brief="Use two distinct executions.",criterion=BOUND)
             self.assertEqual(org_research.board(db)[0]["trial_rule"],LIMIT)
 
+    def test_threshold_in_title_or_criterion_cannot_be_inferred_as_observation(self):
+        runs="Use two distinct executions."
+        target=dict(LIMIT,target=0.75)
+        for bound in ("Results exceeding 0.75","Both outputs must top 0.75","Results must be above 0.75"):
+            for title,criterion in ((bound,"Report the results."),("Measure",bound)):
+                with self.subTest(title=title,criterion=criterion):
+                    for rule in (None,trials.OBSERVE,dict(target,comparator="gte")):
+                        with self.assertRaises(org_evidence.TrialRuleError):
+                            org_research._requirement(title,runs,criterion,rule)
+                    self.assertEqual(org_research._requirement(title,runs,criterion,target),target)
+        self.assertEqual(org_research._requirement("Report whether outputs exceed 0.75",
+            runs,"Show even negative results.",trials.OBSERVE),trials.OBSERVE)
+
     def test_observing_a_threshold_does_not_require_meeting_it(self):
         with self.lab.write() as db:
             task=self.f.task(db,trials.OBSERVE,brief="Use at least two distinct executions.",

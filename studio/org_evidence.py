@@ -259,7 +259,8 @@ _OPTIONAL_EQUAL=re.compile(
     rf"|no {_SAME} (?:is |are )?required)\b")
 _OBSERVATION=re.compile(r"\b(?:whether|(?:report|note|check|identify|determine|see|record|describe|find out|even) if|"
                         r"(?:do(?:es)? not|don[’']t|doesn[’']t) require|without requiring|may be)\b")
-_BOUNDS={"gt":(">", "above", "greater than", "more than", "exceed", "exceeds", "over"),
+_BOUNDS={"gt":(">", "above", "greater than", "more than", "exceed", "exceeds", "exceeding",
+               "over", "top", "tops", "topping"),
          "gte":(">=", "≥", "at least", "no less than", "greater than or equal to"),
          "lt":("<", "below", "less than", "under"),
          "lte":("<=", "≤", "at most", "no more than", "less than or equal to"),
@@ -267,8 +268,9 @@ _BOUNDS={"gt":(">", "above", "greater than", "more than", "exceed", "exceeds", "
 _BOUND_OP={word:op for op,words in _BOUNDS.items() for word in words}
 _BOUND=re.compile(r"("+"|".join((r"\b" if word[0].isalpha() else "")+re.escape(word)
                   for word in _BOUND_OP)+r")\s*([+-]?(?:\d+(?:\.\d+)?|\.\d+)(?:e[+-]?\d+)?)")
-_VALUE=re.compile(rf"\b(?:{_OUTPUT}|each|both|all|every|must|shall|only if|requires?|be|are|is|scores?|"
-                  r"metrics?|targets?|limits?|thresholds?|speedup|measurements?|runs?|executions?)\s*(?:strictly\s*)?$")
+_VALUE=re.compile(rf"\b(?:{_OUTPUT}|each|both|all|every|must|shall|should|only if|requires?|be|are|is|scores?|"
+                  r"metrics?|targets?|limits?|thresholds?|speedup|measurements?|runs?|executions?)"
+                  r"(?:\s+of)?\s*(?:strictly\s*)?$")
 _UNPARSED_BOUND=re.compile(r"\b(?:threshold|(?:lower|upper) bound|(?:minimum|maximum) (?:value|result|output)|"
                            r"or (?:higher|lower|more|less|better))\b")
 _TARGET=re.compile(r"\bmust (meet|reach|exceed|miss) (?:the |their )?(?:declared )?targets?\b")
@@ -494,22 +496,26 @@ def _rule(choice,linked,approved=None,*,prior=False):
             raise TrialRuleError("Use the comparator and numeric target approved by the owner.")
     elif "target" in choice or "comparator" in choice:
         raise TrialRuleError("Choose a numeric target before supplying a comparator.")
-    # An approved brief and its success criterion are one scoring contract.
-    # Either can supply the count, the comparison, or both.
+    research=choice.get("kind")=="research"
     terms="\n".join(key(_presentation(s)) for s in (choice.get("brief",""),
                        choice.get("verify",choice.get("criterion",""))))
-    if choice.get("kind")=="research":
+    if research:
         terms=_measurement_terms(terms)
     comparisons=_comparisons(terms)
-    mandatory={"miss_target" if action=="miss" else "meet_target" for action in _TARGET.findall(comparisons)}
+    # An explicit bound in the title also binds the runs. A topic label
+    # such as "Verify replication" alone doesn't mandate a comparison.
+    checks=comparisons
+    if research and choice.get("title"):
+        title=_measurement_terms(key(_presentation(choice["title"])))
+        checks=_comparisons(title)+"\n"+comparisons
+    mandatory={"miss_target" if action=="miss" else "meet_target" for action in _TARGET.findall(checks)}
     # Ignore only the disclaimed comparison. Counts, approved selections
     # and a positive requirement elsewhere in either field still apply.
-    if _EQUAL.search(_BOUND.sub(" ",comparisons)):
+    if _EQUAL.search(_BOUND.sub(" ",checks)):
         mandatory.add("equal_output")
-    research=choice.get("kind")=="research"
     local_measurement=research and _local_research(terms)
     if local_measurement or linked or minimum or rule or (research and mandatory):
-        _check_bounds(comparisons,mandatory,approved)
+        _check_bounds(checks,mandatory,approved)
     if local_measurement and not approved and _unclear(terms,comparisons,mandatory):
         raise TrialRuleError("Choose Compute evidence and the minimum distinct runs. "
                              "Select Observe results only if differing results are acceptable.")

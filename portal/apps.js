@@ -185,7 +185,7 @@ export function createApps(host){
   frame.setAttribute("role","region");frame.ariaLabel="Apps";
   body.append(main);frame.append(top,tabs,body,bar);host.root.replaceChildren(frame);
   const stack=[],drafts=new Map(),calls=new Map(),sends=new Map(),votes=new Map();
-  const cards=new Set();
+  const cards=new Map();
   let session=0,serial=0,pinRead=0,accessRead=0,origin,expanded=false,timer,pruning=false;
   const current=()=>stack.at(-1);
   const valid=o=>!document.hidden&&(!host.current||host.current(o));
@@ -206,7 +206,7 @@ export function createApps(host){
   function clear(){
     session++;pinRead++;close();
     for(const map of [drafts,calls,sends,votes])map.clear();
-    for(const slot of cards)slot.replaceChildren();
+    for(const slot of cards.keys())slot.replaceChildren();
     cards.clear();
   }
   function resize(){
@@ -776,12 +776,11 @@ export function createApps(host){
     if(!pruning){
       pruning=true;
       queueMicrotask(()=>{
-        for(const el of cards)if(!el.isConnected)cards.delete(el);
+        for(const el of cards.keys())if(!el.isConnected)cards.delete(el);
         pruning=false;
       });
     }
-    cards.add(slot);
-    const entry=session;
+    const entry=session,observed=votes.get(c.event);
     slot.dataset.appEvent=String(c.event);
     slot.dataset.appStamp=c.stamp;
     slot.dataset.appFull=String(full);
@@ -793,42 +792,72 @@ export function createApps(host){
       box.ariaLabel=line("Shared by "+c.author,c.audience);
       box.append(hint(c.destination?.thread.startsWith("owner:")?c.audience:line(c.author,c.audience)));
     }
-    const notice=status();
+    const notice=status(),options=[],time=node("small","",when(c.updated));
     if(livePoll&&c.choices?.length){
-      const opts=div("choices"),job=votes.get(c.event);
+      const opts=div("choices");
       c.choices.forEach((title,index)=>{
-        const selected=c.choice===index;
-        const b=button("",()=>{if(!job)vote(selected?null:index);},"ap-choice");
-        b.append(node("span","",title),node("strong","",c.counts[index]));
-        b.ariaPressed=String(selected);
-        b.ariaLabel=line(title,String(c.counts[index])+" votes",selected?"Withdraw vote":"Vote");
-        // Keep the focused option in the tab order while saving. A later
-        // acknowledgement must not pull focus back from a newer draft.
-        b.ariaDisabled=String(!!job);
+        const b=button("",()=>vote(c.choice===index?null:index),"ap-choice");
+        b.append(node("span","",title),node("strong"));
         b.dataset.returnKey="vote:"+c.event+":"+index;
-        opts.append(b);
+        options.push(b);opts.append(b);
       });
       box.append(opts);
-      if(job){
-        notice.textContent=job.pending?"Saving vote…":"Vote unconfirmed. ";
-        if(!job.pending)notice.append(button("Retry same vote",()=>vote(job.body.choice),"ap-link"));
-      }else if(c.choice!=null)notice.textContent="Select your choice again to withdraw your vote.";
     }else if(livePoll)notice.textContent="Only the shared summary is available.";
-    if(!full)box.append(div("foot",node("small","",when(c.updated)),button("Open",e=>{
+    if(!full)box.append(div("foot",time,button("Open",e=>{
       if(session===entry)openCard(c,false,e.currentTarget);
     },"ap-open")));
     box.append(notice);slot.replaceChildren(box);
-    async function vote(choice){
+    cards.set(slot,renderVote);
+    renderVote();
+    // Each mounted surface owns its latest authorized projection. Finishing
+    // an operation releases its controls even if that projection changed.
+    function renderVote(attempt,item,error){
+      if(!options.length)return;
+      const same=attempt?.body.stamp===c.stamp;
+      if(same&&item){
+        if(!item.choices?.length)return card(slot,item,full);
+        let counts=item.counts;
+        if(observed===attempt&&!(item.updated>c.updated)){
+          // A peer vote can change totals without changing our stamp.
+          // Preserve that read and apply just the confirmed personal delta.
+          counts=[...c.counts];
+          if(c.choice!=null)counts[c.choice]--;
+          if(item.choice!=null)counts[item.choice]++;
+        }
+        c={...c,counts,choice:item.choice,stamp:item.stamp,updated:Math.max(c.updated||0,item.updated||0)};
+        slot.dataset.appStamp=c.stamp;time.textContent=when(c.updated);
+      }
+      const job=votes.get(c.event),changed=job&&job.body.stamp!==c.stamp;
+      for(const [index,b] of options.entries()){
+        const selected=c.choice===index;
+        b.lastChild.textContent=c.counts[index];
+        b.ariaPressed=String(selected);
+        b.ariaLabel=line(c.choices[index],String(c.counts[index])+" votes",selected?"Withdraw vote":"Vote");
+        b.ariaDisabled=String(!!job&&(job.pending||!changed));
+      }
+      notice.textContent="";
+      if(job?.pending)notice.textContent="Saving vote…";
+      else if(changed)notice.textContent="Poll changed. "+(c.choice==null?"No vote is selected.":"Your current choice is "+c.choices[c.choice]+".");
+      else if(job){
+        const retry=button("Retry same vote",()=>vote(job.body.choice,job),"ap-link");
+        retry.dataset.returnKey="retry-vote:"+c.event;
+        notice.append("Vote unconfirmed. ",retry);
+      }else if(same&&error)notice.textContent=error;
+      else if(c.choice!=null)notice.textContent="Select your choice again to withdraw your vote.";
+    }
+    async function vote(choice,retry){
       const context=host.origin(slot),stamp=c.stamp;
-      const job=votes.get(c.event)||{body:{action:"vote",event:c.event,stamp:c.stamp,choice,request_id:id()}};
-      if(entry!==session||job.pending||!valid(context))return;
+      const prior=votes.get(c.event);
+      if(entry!==session||!slot.isConnected||cards.get(slot)!==renderVote||prior?.pending||!valid(context))return;
+      if(retry?retry!==prior||retry.body.stamp!==stamp:prior?.body.stamp===stamp)return;
       if(context.readOnly){notice.textContent="This conversation is read-only.";return;}
+      const job={pending:true,body:retry?.body||{action:"vote",event:c.event,stamp,choice,request_id:id()}};
       function mounted(){
         if(valid(context))return true;
         // A discussion changes the panel epoch but leaves the channel
         // mounted. Recheck that exact source and audience before updating.
         if(!context.destination)return false;
-        for(const inline of cards){
+        for(const inline of cards.keys()){
           if(!inline.isConnected||inline.dataset.appFull==="true"||
              inline.dataset.appEvent!==String(c.event)||inline.dataset.appStamp!==stamp)continue;
           const now=host.origin(inline);
@@ -838,32 +867,28 @@ export function createApps(host){
         }
         return false;
       }
-      job.pending=true;votes.set(c.event,job);replaceCards(c);
+      votes.set(c.event,job);updateVotes(job);
       try{
         const {item}=await host.api(job.body);
         if(votes.get(c.event)!==job)return;
         votes.delete(c.event);
-        if(!mounted())return;
-        replaceCards(item,"",stamp);host.changed?.(item);
+        const authorized=mounted();
+        updateVotes(job,authorized?item:null);
+        if(authorized)host.changed?.(item);
       }catch(e){
         if(votes.get(c.event)!==job)return;
         job.pending=false;
         if(definite(e))votes.delete(c.event);
-        if(!mounted())return;
-        replaceCards(c,definite(e)?message(e):"",stamp);
+        updateVotes(job,null,definite(e)&&mounted()?message(e):"");
         if(slot.dataset.appEvent===String(c.event)&&slot.dataset.appStamp===stamp)
           recoverFocus(slot.querySelector("[role=status] button")||slot.querySelector(".ap-choice"));
       }
     }
   }
-  function replaceCards(c,error="",stamp=c.stamp){
-    for(const slot of Array.from(cards)){
+  function updateVotes(job,item,error){
+    for(const [slot,render] of cards){
       if(!slot.isConnected){cards.delete(slot);continue;}
-      if(slot.dataset.appEvent!==String(c.event)||slot.dataset.appStamp!==stamp)continue;
-      const focus=Array.from(slot.querySelectorAll(".ap-choice")).indexOf(document.activeElement);
-      card(slot,c,slot.dataset.appFull==="true");
-      if(error)slot.querySelector("[role=status]").textContent=error;
-      if(focus>=0)slot.querySelectorAll(".ap-choice")[focus]?.focus({preventScroll:true});
+      if(slot.dataset.appEvent===String(job.body.event))render(job,item,error);
     }
   }
   return {open,shared,catalog,card,refresh,active:()=>!!current(),escape,close,clear};

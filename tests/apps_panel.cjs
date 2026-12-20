@@ -878,3 +878,92 @@ for(const focus of ["json","retry","draft"])test("Refreshing a lost share preser
   assert.equal(await p.locator(".ap-json").count(),0);
   assert.equal(await retry.count(),0);
 });
+
+async function interruptedVote(t,withdraw=false){
+  const p=await mount(t,390,844,{guest:true});
+  await p.evaluate(withdraw=>{
+    const slot=document.querySelector("#chat"),first={event:39,app:"build",revision:"r1",name:"Updates",
+      provider:"Workshop",author:"Ari",mode:"live",summary:"Pick one",destination:fx.ctx.destination,
+      audience:"Release · 6 people",stamp:"s1",updated:1800000000,choices:["Monday","Thursday"],
+      counts:[+withdraw,1],choice:withdraw?0:null};
+    fx.draw=patch=>{
+      fx.shared=[{...first,...patch}];fx.panel.card(slot,structuredClone(fx.shared[0]));
+    };
+    fx.draw({});
+    fx.hook=d=>d.action==="vote"?new Promise((done,fail)=>{
+      fx.finish=outcome=>{
+        if(outcome==="lost")return fail(Error());
+        if(outcome==="denied")return fail(Object.assign(Error("Check access."),{status:409}));
+        done({item:{...first,choice:d.choice,counts:[+(d.choice===0),1],stamp:"s2",...outcome}});
+      };
+    }):null;
+  },withdraw);
+  await click(p,"Open");
+  await p.locator(".apps-host .ap-choice").first().click();
+  await p.locator("#chat").getByText("Saving vote…").waitFor();
+  await click(p,"Close Apps");
+  return p;
+}
+
+for(const order of ["first","last"])test("Peer update "+order+" keeps exact vote retry across detail refresh",async t=>{
+  const p=await interruptedVote(t),[original]=await calls(p,"vote");
+  await p.evaluate(order=>{
+    if(order==="first")fx.draw({counts:[0,2]});
+    fx.finish("lost");
+  },order);
+  if(order==="last")await p.evaluate(()=>fx.draw({counts:[0,2]}));
+  await byName(p,"Retry same vote").waitFor();
+  assert.deepEqual(await p.locator("#chat .ap-choice strong").allTextContents(),["0","2"]);
+  await click(p,"Open");
+  const retry=p.locator(".apps-host").getByText("Retry same vote");
+  await retry.waitFor();await p.evaluate(()=>fx.panel.refresh());await retry.click();
+  assert.deepEqual(await calls(p,"vote"),[original,original]);
+  await p.evaluate(()=>fx.finish({counts:[1,2]}));
+  await p.locator("#chat .ap-choice[aria-pressed=true]").waitFor();
+  assert.deepEqual(await p.locator(".ap-choice strong").allTextContents(),["1","2","1","2"]);
+});
+
+for(const withdraw of [false,true])test("A late "+(withdraw?"withdrawal":"vote")+" applies only the personal count change",async t=>{
+  const p=await interruptedVote(t,withdraw);
+  await p.evaluate(withdraw=>{fx.draw({counts:[+withdraw,3]});fx.finish({});},withdraw);
+  const opts=p.locator("#chat .ap-choice");
+  assert.deepEqual(await opts.locator("strong").allTextContents(),[withdraw?"0":"1","3"]);
+  assert.equal(await opts.first().getAttribute("aria-pressed"),String(!withdraw));
+  assert.equal(await opts.first().getAttribute("aria-disabled"),"false");
+  assert.equal((await calls(p,"vote"))[0].choice,withdraw?null:0);
+});
+
+for(const outcome of ["success","denied","lost"])test("A newer poll stays current through "+outcome,async t=>{
+  const p=await interruptedVote(t);
+  await p.evaluate(outcome=>{
+    fx.draw({stamp:"s3",choice:1,counts:[0,3]});fx.finish(outcome);
+  },outcome);
+  const opts=p.locator("#chat .ap-choice"),notice=p.locator("#chat [role=status]");
+  assert.deepEqual(await opts.locator("strong").allTextContents(),["0","3"]);
+  assert.equal(await opts.last().getAttribute("aria-pressed"),"true");
+  assert.equal(await opts.first().getAttribute("aria-disabled"),"false");
+  assert.doesNotMatch(await notice.textContent(),/Saving|Retry/);
+  if(outcome==="lost")assert.match(await notice.textContent(),/Thursday/);
+  assert.equal((await calls(p,"vote")).length,1);
+  await opts.first().click();
+  const [first,next]=await calls(p,"vote");
+  assert.equal(next.stamp,"s3");assert.notEqual(next.request_id,first.request_id);
+});
+
+test("A detached retry cannot send after a new poll or a session change",async t=>{
+  const p=await interruptedVote(t);
+  await p.evaluate(()=>fx.finish("lost"));await byName(p,"Retry same vote").waitFor();
+  await p.evaluate(()=>{
+    const old=document.querySelector("#chat [role=status] button");
+    fx.draw({stamp:"s2",audience:"Release · 7 people"});old.click();
+  });
+  assert.match(await p.locator("#chat [role=status]").textContent(),/No vote is selected/);
+  assert.equal((await calls(p,"vote")).length,1);
+  await p.locator("#chat .ap-choice").first().click();
+  await p.evaluate(()=>{
+    fx.panel.clear();fx.ctx.epoch++;fx.draw({stamp:"s9",choice:1,counts:[0,2]});fx.finish({});
+  });
+  assert.deepEqual(await p.locator("#chat .ap-choice strong").allTextContents(),["0","2"]);
+  assert.equal(await p.locator("#chat .ap-choice").last().getAttribute("aria-pressed"),"true");
+  assert.deepEqual(await p.evaluate(()=>fx.changed),[]);
+});

@@ -11,6 +11,10 @@ from . import client_expenses
 TABLES = ("agent_model_trials", "agent_model_steps")
 AWARDS = "agent_model_awards"
 _SAMPLE_LIMIT = 256
+GRANT_CHANGED = "Provider grant changed before completion."
+CONTEXT_WITHDRAWN = "Personal context was withdrawn."
+NO_ANSWER = "No final answer."
+DISCARDED = (GRANT_CHANGED, CONTEXT_WITHDRAWN)
 
 
 def installed(db):
@@ -180,17 +184,34 @@ def _failed(db, actor, goal, root, state):
     return bool(latest and latest[0] == root)
 
 
+def _discarded(db, actor, goal, ref, reason):
+    # Older billing imports replaced known failure reasons. Recover only
+    # the checkpoint for this exact call, or its still-current goal status.
+    if reason == NO_ANSWER:
+        prior = db.execute("""SELECT json_extract(value,'$') FROM checkpoints
+            WHERE goal=? AND phase='failed' AND json_extract(receipt,'$.usage_ref')=?""",
+            (goal["id"], ref)).fetchone()
+        if prior:
+            reason = prior[0]
+        elif goal["state"] == "failed" and goal["reason"] in DISCARDED:
+            current = db.execute("""SELECT usage_ref FROM agent_model_steps WHERE actor=? AND goal=?
+                AND task!='tool' ORDER BY rowid DESC LIMIT 1""", (actor, goal["id"])).fetchone()
+            return bool(current and current[0] == ref)
+    return reason in DISCARDED
+
+
 def _worker(db, actor, row, now):
     """Keep raw attempts, personal checks and permission to rank separate."""
     from . import agent_tools
     from .agent_store import digest
     goal, root = row["goal"], row["usage_ref"]
-    costs = list(db.execute("""SELECT p.cost_micros,coalesce(p.cost_micros,m.estimate,m.reserve),m.elapsed_ms
+    charges = list(db.execute("""SELECT p.cost_micros,coalesce(p.cost_micros,m.estimate,m.reserve),
+        m.elapsed_ms,m.usage_ref,m.reason
         FROM agent_model_steps s JOIN org_cost_usage u ON u.usage_ref=s.usage_ref AND u.actor=s.actor
         LEFT JOIN org_cost_receipts p ON p.charge_ref=u.charge_ref
         LEFT JOIN agent_model_runs m ON m.usage_ref=s.usage_ref
         WHERE s.actor=? AND s.goal=? AND s.root=?""", (actor, goal, root)))
-    attempt = Attempt(costs, False, False, goal)
+    attempt = Attempt([c[:3] for c in charges], False, False, goal)
     if not db.execute("SELECT 1 FROM sqlite_master WHERE name='goals'").fetchone():
         return attempt
     result = db.execute("SELECT * FROM goals WHERE id=?", (goal,)).fetchone()
@@ -201,20 +222,29 @@ def _worker(db, actor, row, now):
         AND s.usage_ref=json_extract(c.receipt,'$.usage_ref')
         WHERE c.goal=? AND c.step=? AND s.actor=? AND s.root=?""",
         (goal, result["step"] - 1, actor, root)).fetchone())
-    terminal = attempt.delivered or row["state"] == "failed" or _failed(db, actor, goal, root, result["state"])
+    discarded = any(_discarded(db, actor, result, c["usage_ref"], c["reason"]) for c in charges)
+    # A queued question leaves the goal waiting for another participant.
+    # Match its exact decision so any earlier failed step still counts.
+    question = row["task"] == "decision" and db.execute("""SELECT 1 FROM checkpoints
+        WHERE goal=? AND phase='decision' AND json_extract(receipt,'$.usage_ref')=?
+        AND json_extract(value,'$.action')='ask'""", (goal, root)).fetchone()
     check = db.execute("""SELECT c.check_id,c.question,c.expected,c.withdrawn,t.material
         FROM agent_model_trials t JOIN agent_model_checks c USING(actor,check_id)
         WHERE t.actor=? AND t.goal=? AND c.objective=?""", (actor, goal, row["objective"])).fetchone()
     if not check:
         # Ordinary ungraded work still contributes its delivery reliability,
         # including an attempted call with an unresolved receipt.
-        attempt.eligible = True
+        attempt.eligible = not question and not discarded
         return attempt
     attempt.shared, approved = award(db, actor, goal, check["check_id"])
     if check["withdrawn"]:
         attempt.personal = "withdrawn"
         return attempt
-    if not terminal:
+    if discarded:
+        attempt.personal = "inactive"
+        return attempt
+    if question or not (attempt.delivered or row["state"] == "failed" or
+                        _failed(db, actor, goal, root, result["state"])):
         attempt.personal = "pending"
         return attempt
     attempt.personal = "inactive"
@@ -274,8 +304,8 @@ def attempts(db, actor, objective, now=None):
             estimate = row["estimate"] if row["estimate"] is not None else row["reserve"]
             costs = [(cost, cost if cost is not None else estimate, row["elapsed_ms"])]
             delivered = row["state"] == "completed" and not row["proposed"]
-            active = not row["check_id"] or (row["question"] is not None and
-                                              not row["withdrawn"] and row["state"] != "unknown")
+            active = row["reason"] not in DISCARDED and (not row["check_id"] or
+                row["question"] is not None and not row["withdrawn"] and row["state"] != "unknown")
             attempt = Attempt(costs, delivered, active)
             if row["question"] and attempt.eligible:
                 passed = delivered and digest(row["text"].strip()) == row["expected"]
@@ -333,7 +363,7 @@ def evaluations(db, actor):
     for goal, check_id, withdrawn in db.execute("""SELECT t.goal,t.check_id,c.withdrawn
             FROM agent_model_trials t JOIN agent_model_checks c USING(actor,check_id)
             WHERE t.actor=?""", (actor,)):
-        row = db.execute("""SELECT r.*,s.goal FROM agent_model_steps s
+        row = db.execute("""SELECT r.*,s.goal,s.task FROM agent_model_steps s
             JOIN agent_model_runs r USING(actor,usage_ref)
             WHERE s.actor=? AND s.goal=? AND s.root=r.usage_ref ORDER BY s.rowid DESC LIMIT 1""",
             (actor, goal)).fetchone()

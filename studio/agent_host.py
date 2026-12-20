@@ -65,13 +65,16 @@ class _Job:
             self.client._guard(db)
             db.execute("""CREATE TABLE IF NOT EXISTS operator_jobs(
                 key TEXT PRIMARY KEY, request TEXT, lease TEXT, deadline INTEGER,
-                progress TEXT DEFAULT '[]', result TEXT DEFAULT '')""")
+                progress TEXT DEFAULT '[]', result TEXT DEFAULT '', target TEXT)""")
+            if "target" not in (r[1] for r in db.execute("PRAGMA table_info(operator_jobs)")):
+                db.execute("ALTER TABLE operator_jobs ADD COLUMN target TEXT")
             request = digest(self.job)
             db.execute("INSERT OR IGNORE INTO operator_jobs(key,request,deadline) VALUES(?,?,0)",
                        (self.key, request))
-            if not db.execute("""UPDATE operator_jobs SET lease=?,deadline=?
+            target = encode([self.client.reference, self.target["host"], self.target["id"]])
+            if not db.execute("""UPDATE operator_jobs SET lease=?,deadline=?,target=?
                     WHERE key=? AND request=? AND deadline<=?""",
-                    (self.lease, now + 180, self.key, request, now)).rowcount:
+                    (self.lease, now + 180, target, self.key, request, now)).rowcount:
                 return None
             return db.execute("SELECT result,progress FROM operator_jobs WHERE key=?", (self.key,)).fetchone()
 
@@ -207,21 +210,51 @@ class _Job:
             else:
                 response = self._execute(json.loads(prior["progress"]))
                 result = dict(state="succeeded" if response is not None else "failed", response=response or {})
-                # Always replay this exact result, even if capacity or placement has since changed.
+                # Persist before dispatch. The signed client rechecks the local
+                # authority even if it changed while the operation ran.
                 with self.agent.store(write=True) as db:
-                    self.client._guard(db)
+                    self.client._guard(db, settle=True)
                     if not db.execute("UPDATE operator_jobs SET result=? WHERE key=? AND lease=?",
                                       (encode(result), self.key, self.lease)).rowcount:
                         return "held"
             receipt = self.client.resource(dict(action="host_finish", **self.target, **result))
-            if receipt["id"] != self.target["id"] or receipt["state"] != result["state"]:
+            state = receipt["state"]
+            if receipt["id"] != self.target["id"] or state not in (result["state"], "withheld"):
                 return "held"
             with self.agent.store(write=True) as db:
                 db.execute("DELETE FROM operator_jobs WHERE key=? AND lease=?", (self.key, self.lease))
-            return "completed" if result["state"] == "succeeded" else "failed"
+            return "completed" if state == "succeeded" else state
         finally:
             with self.agent.store(write=True) as db:
                 db.execute("UPDATE operator_jobs SET deadline=0 WHERE key=? AND lease=?", (self.key, self.lease))
+
+
+def _confirm(client, host, jobs):
+    """An accepted finish disappears from the queue even if its reply was lost."""
+    with client.agent.store() as db:
+        if "target" not in (r[1] for r in db.execute("PRAGMA table_info(operator_jobs)")):
+            return
+        pending = db.execute("""SELECT key,target,result FROM operator_jobs
+            WHERE target IS NOT NULL AND result!='' AND deadline<=?""", (int(time.time()),)).fetchall()
+    for key, target, raw in pending:
+        reference, original, number = json.loads(target)
+        if (reference != client.reference or key != digest([client.workspace, original, number])
+                or original == host and any(job["id"] == number for job in jobs)):
+            continue
+        result = json.loads(raw)
+        try:
+            receipt = client.resource(dict(action="host_finish", host=original, id=number,
+                                          state=result["state"], outcome=digest([result["state"], result["response"]])))
+        except (ValueError, OSError):
+            yield "held"
+            continue
+        if receipt.get("id") == number and receipt.get("state") in (result["state"], "withheld"):
+            with client.agent.store(write=True) as db:
+                db.execute("DELETE FROM operator_jobs WHERE key=? AND result=? AND deadline<=?",
+                           (key, raw, int(time.time())))
+            yield "completed" if receipt["state"] == "succeeded" else receipt["state"]
+        else:
+            yield "held"
 
 
 def serve(fleet, cfg, *, transport=None):
@@ -239,7 +272,7 @@ def serve(fleet, cfg, *, transport=None):
         client = agent_resources.Client(agent, send)
         host, audience = _offer(client, cfg)
         jobs = client.resource(dict(action="host_pull", host=host))["jobs"]
-        outcomes = set()
+        outcomes = set(_confirm(client, host, jobs))
         for job in jobs:
             if job["public_key"] not in audience:
                 return "held"
@@ -247,7 +280,7 @@ def serve(fleet, cfg, *, transport=None):
                 outcomes.add(_Job(fleet, cfg, client, host, job).run())
             except Exception:
                 outcomes.add("held")
-        return next((s for s in ("held", "failed", "busy", "completed") if s in outcomes), "idle")
+        return next((s for s in ("held", "withheld", "failed", "busy", "completed") if s in outcomes), "idle")
     except Exception:
         # Worker diagnostics must never expose an inbox, identity, provider error or invitation.
         return "check host"

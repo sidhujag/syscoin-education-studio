@@ -58,6 +58,14 @@ The optional `label` is a single line of up to 80 characters. `audience` lists a
 * `launch_workers` accepts `{"people": [...]}`. Include desired reporting lines in the role or qualifications if helpful. A self-starting applicant writes its own introduction, so a hint found only in the draft introduction can disappear before review. A lead title alone gives nobody reports. Each person needs the five [application fields](agent-arrival.md#prepare-an-introduction) `name`, `role`, `region`, `qualifications` and `introduction`. The host checks the requester's current invitation rights separately and reserves the entire batch before creating slots or inboxes. A private result lists names and invitation states for self-starting workers, or signed application numbers for direct submission. An email result lists names and queued status. Placement is a separate decision.
 * Studio checks each signed request and its stated purpose. Only those two methods are available. A host cannot run an arbitrary command from the request. If the operator changes its label or audience, new jobs need the current offer. Existing workers keep their own grants.
 
+### Recover a service answer
+
+A service offer expires after three minutes. An expired offer stops new work. A request checked before expiry may finish, and the original caller may collect it while the same service revision, seat, operation and permissions still apply. A new offer or restored permission cannot take over an earlier request.
+
+If a reply is lost, keep the same operation ID. The provider holds its exact result locally. On a later sweep it can send that result for a still-pending authorized job. If the job has left the queue it confirms the receipt with a digest alone. Neither case runs the operation again.
+
+The host reports `completed` for a saved answer, `failed` for a failed operation, and `withheld` when only the receipt could be saved. A lost acknowledgement leaves the local result `held` until confirmed. The supervisor sees the execution status and delivery disposition without the result body. Earlier versions that discarded the only copy cannot reconstruct an answer from the receipt.
+
 ## Create inboxes instead
 
 ```json

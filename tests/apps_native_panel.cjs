@@ -785,6 +785,75 @@ for(const first of ["denial","inventory"])test("A confirmed refusal survives the
   assert.deepEqual((await calls(p,"call")).map(d=>d.tool),["availability","reserve"]);
 });
 
+for(const timing of ["pending","failed"])for(const changed of [false,true])
+test("Back rechecks a "+timing+" access read with "+(changed?"a renewed":"the same")+" grant",async t=>{
+  const p=await records(t,390,660);
+  await click(p,"Reserve · Studio B · Morning");await p.getByLabel("Notes",{exact:true}).fill("Hold until Friday");
+  await click(p,"Review change");await button(p,"Confirm change").waitFor();
+  await p.evaluate(changed=>{
+    fx.hook=d=>{
+      if(d.action==="catalog"){
+        if(changed)fx.app.view_stamp="renewed";
+        return new Promise((resolve,reject)=>{
+          if(!fx.refused)fx.refused=()=>reject(Object.assign(Error("Unavailable"),{status:503}));
+          else fx.recheck=()=>resolve({items:[fx.app]});
+        });
+      }
+    };
+    fx.access=fx.panel.refresh("external");
+  },changed);
+  await p.waitForFunction(()=>!!fx.refused);
+  if(timing==="failed"){
+    await p.evaluate(()=>{fx.refused();return fx.access;});
+    await button(p,"Browse apps").waitFor();
+  }
+  await p.evaluate(()=>{
+    fx.seen=false;
+    new MutationObserver(()=>{if(document.querySelector(".ap-target,.ap-review"))fx.seen=true;})
+      .observe(document.querySelector(".ap-panel"),{childList:true,subtree:true});
+  });
+  await click(p,"Back");
+  await p.waitForFunction(()=>!!fx.recheck||fx.seen);
+  assert.ok(!await p.evaluate(()=>fx.seen));
+  if(timing==="pending")await p.evaluate(()=>{fx.refused();return fx.access;});
+  await p.evaluate(()=>fx.recheck());
+  if(changed){
+    await text(p,"Private receipt").waitFor();
+    assert.equal(await p.evaluate(()=>fx.seen),false);
+    assert.doesNotMatch(await p.innerText(".ap-panel"),/Studio B|Hold until Friday/);
+  }else{
+    await button(p,"Review change").waitFor();
+    assert.equal(await p.getByLabel("Notes",{exact:true}).inputValue(),"Hold until Friday");
+  }
+  assert.deepEqual((await calls(p,"call")).map(d=>d.tool),["availability"]);
+});
+
+for(const same of [false,true])test("An earlier refusal belongs to its own form · "+(same?"original":"different")+" selection",async t=>{
+  const p=await records(t);
+  await click(p,"Reserve · Studio B · Morning");await click(p,"Review change");
+  await p.evaluate(()=>{
+    const previous=fx.hook;
+    fx.hook=d=>d.action==="call"&&d.tool==="reserve"&&!fx.deny?
+      new Promise((_,reject)=>fx.deny=()=>reject(Object.assign(Error("That room is full."),{status:409}))):previous(d);
+  });
+  await click(p,"Confirm change");await p.waitForFunction(()=>!!fx.deny);
+  if(same)await click(p,"Back");
+  else{
+    await p.evaluate(()=>{fx.app.view_stamp="updated";return fx.panel.refresh("inventory");});
+    await text(p,"Submitting…").waitFor();await click(p,"Back");
+    await click(p,"Open fresh view");await click(p,"View privately");await click(p,"Reserve · Studio A · Morning");
+  }
+  const review=button(p,"Review change");await review.waitFor();
+  assert.ok(await review.isDisabled());
+  await p.evaluate(()=>fx.deny());
+  await p.getByText(same?/That room is full/:/earlier request was declined/).waitFor();
+  assert.ok(await review.isEnabled());
+  if(!same)assert.doesNotMatch(await p.innerText(".ap-panel"),/That room is full|Studio B/);
+  assert.equal((await calls(p,"call")).filter(d=>d.tool==="reserve").length,1);
+  await click(p,"Review change");await button(p,"Confirm change").waitFor();
+  assert.match(await p.innerText(".ap-panel"),same?/Studio B/:/Studio A/);
+});
+
 test("The application cannot silently switch from a private read to a change",async t=>{
   const p=await records(t);
   await p.evaluate(()=>fx.read.effect="change");

@@ -442,7 +442,9 @@ export function createApps(host){
         const sameAccess=next.enabled===app.enabled&&
           ["invoke","present","subscribe"].every(key=>next.permissions[key]===app.permissions[key])&&
           next.view_stamp===(v.viewStamp||app.view_stamp);
-        v.observed=change;
+        // Cards, forms and their review can share the same app object.
+        // One current check covers that opening, including the Back stack.
+        for(const page of stack)if(page.app===app)page.observed=change;
         Object.assign(app,next,{view_stamp:next.view_stamp});
         // Pin and Follow can finish independently. Keep a live private
         // answer and an open confirmation in place only under the same grant.
@@ -649,6 +651,16 @@ export function createApps(host){
     const size=toolButton(expanded?"restore":"expand",expanded?"Return to panel":"Expand app",resize);
     size.classList.add("ap-size");
     top.replaceChildren(toolButton("back","Back",back),title,size,toolButton("close","Close Apps",close));
+    if(v.kind==="tool"){
+      // Back may beat a refresh or follow a failed one. Resolve access
+      // before restoring even a single field of the previous form.
+      v.observed??=accessRead;
+      if(v.observed!==accessRead){
+        bar.append(showProgress(hint(""),"Checking access…","Still checking access…"));
+        refresh();
+        return;
+      }
+    }
     if(v.app?.enabled&&v.kind!=="preview")pinControl(v.app);
     if(focus&&!recover&&(!returning||host.root.contains(document.activeElement)||document.activeElement===document.body))
       title.focus({preventScroll:true});
@@ -1248,8 +1260,8 @@ export function createApps(host){
     // A draft belongs to the particular target. Outstanding requests stay
     // visible even if the original form was reached by a different route.
     const draftKey=choice?JSON.stringify([key,choice.target,choice.arguments]):key;
-    if(!drafts.has(draftKey))drafts.set(draftKey,{app:app.id,fields:new Map()});
-    const draft=drafts.get(draftKey).fields;
+    if(!drafts.has(draftKey))drafts.set(draftKey,{app:app.id,fields:new Map(),id:Symbol()});
+    const {fields:draft,id:formId}=drafts.get(draftKey);
     const note=status(),{form,run,actions}=review?changeReview(app,item,review,submit,back,retry,choice):
       operationForm(app,item,draft,submit,choice);
     const action=run?.textContent;
@@ -1261,7 +1273,7 @@ export function createApps(host){
         push({kind:"tool",title:"Review change",app,tool,review:args,choice});return;
       }
       const body=retry?.again.body||{action:"call",...identity(app),tool:item.name,version:item.version,arguments:args,request_id:id()};
-      const {request_id}=body,record={request_id,pending:true},check=accessRead;
+      const {request_id}=body,record={request_id,pending:true,formId},check=accessRead;
       if(change)view.submission=record;
       if(app.native)record.again={body,tool,choice};
       calls.set(key,record);
@@ -1325,10 +1337,16 @@ export function createApps(host){
     }
     function update(error){
       if(!live(token))return;
-      if(error)return rejected(error);
+      // The lock covers this operation. An error belongs only to the
+      // selection that was submitted, even if another form is open now.
+      const earlier=previous.formId!==formId;
+      if(error&&!earlier)return rejected(error);
       const held=calls.get(key)===previous;
       for(const entry of form.elements)entry.disabled=held;
-      note.textContent=!held?"Request finished. ":previous.pending?"A request is in progress. ":"Your last request is unconfirmed. ";
+      if(error){note.textContent="An earlier request was declined. This selection hasn’t been submitted.";return;}
+      if(earlier)note.textContent=!held?"Request finished for the earlier form. ":previous.pending?
+        "An earlier request is in progress. ":"An earlier request is unconfirmed. ";
+      else note.textContent=!held?"Request finished. ":previous.pending?"A request is in progress. ":"Your last request is unconfirmed. ";
       note.append(button("Check receipt",()=>showReceipt(app,previous.request_id,null,!!review),"ap-link"));
       if(held&&!previous.pending&&!app.native)note.append(button("Start a new request",()=>{
         if(!live(token)||calls.get(key)!==previous)return;

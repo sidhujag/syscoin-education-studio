@@ -42,18 +42,23 @@ def configured(service, env):
         return Reader(service, reader, provider)
 
 
-def _session(reader, provider):
+def _session(reader, provider, *, supplier=None):
     from google.auth import identity_pool
     from google.auth.transport.requests import AuthorizedSession
-    # Only the daemon opens the rotating token file. The web function reads
-    # the same deployment's receipts without constructing Google credentials.
-    path=os.environ.get("VERCEL_OIDC_TOKEN_FILE","")
-    if not os.path.isabs(path) or not ACCOUNT.fullmatch(reader) or not PROVIDER.fullmatch(provider):
+    if not ACCOUNT.fullmatch(reader) or not PROVIDER.fullmatch(provider):
         raise ReaderError("identity")
+    if supplier is None:
+        # Only the original in-platform daemon uses a rotating token file.
+        path=os.environ.get("VERCEL_OIDC_TOKEN_FILE","")
+        if not os.path.isabs(path):
+            raise ReaderError("identity")
+        source={"credential_source":{"file":path,"format":{"type":"text"}}}
+    else:
+        source={"subject_token_supplier":supplier}
     credentials=identity_pool.Credentials(
         audience=provider, subject_token_type="urn:ietf:params:oauth:token-type:jwt",
         token_url="https://sts.googleapis.com/v1/token",
-        credential_source={"file":path,"format":{"type":"text"}},
+        **source,
         service_account_impersonation_url=(
             "https://iamcredentials.googleapis.com/v1/projects/-/serviceAccounts/"
             f"{reader}:generateAccessToken"), scopes=[SCOPE])
@@ -279,7 +284,7 @@ class Reader:
             params["pageToken"]=token
         raise ReaderError("limited")
 
-    def tick(self, service):
+    def tick(self, service, *, valid=None):
         from psycopg.types.json import Jsonb
         swarm=service.swarm
         claim=secrets.token_hex(16)
@@ -323,6 +328,8 @@ class Reader:
         with org_store.database(swarm.db_path,write=bool(notices)) as db:
             if not org_runtime.maintenance_allowed(db,swarm):
                 return
+            if valid is not None:
+                valid()
             current=_roster(db,self.config)
             if current!=roster:
                 state,matches="limited",{}

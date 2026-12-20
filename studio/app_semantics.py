@@ -44,9 +44,16 @@ def _local(index):
     if index is None:
         return False
     from . import org_multilingual, org_semantic
-    return (isinstance(index, org_semantic.Index)
-            and isinstance(index.encoder, org_multilingual.Multilingual)
-            and index.encoder.tag == org_multilingual.MODEL)
+    if not isinstance(index, org_semantic.Index):
+        return False
+    if not isinstance(index.encoder, org_multilingual.Multilingual):
+        try:
+            from .pg_encoder import Client
+        except ImportError:
+            return False
+        if type(index.encoder) is not Client:
+            return False
+    return index.encoder.tag == org_multilingual.MODEL
 
 
 def _vector(pair):

@@ -1,0 +1,153 @@
+"""Worker-indexed Studio memory over a fresh, restricted disposable Postgres schema."""
+import os
+from struct import pack
+from unittest import TestCase, skipUnless
+from unittest.mock import patch
+
+from studio import org_knowledge as knowledge, org_semantic as semantic, pg_workspace
+
+
+class Encoder:
+    tag = "fixed-multilingual-384"
+
+    def encode(self, texts, *, query=False):
+        def item(text):
+            x = 1 if query or "alpine" in text else .6 if "avalanche" in text else 0
+            return self.tag, pack("<ff", x, (1 - x*x)**.5).ljust(1536, b"\0")
+        return [item(text) for text in texts]
+
+
+@skipUnless(os.getenv("STUDIO_TEST_PG_URL"), "Requires disposable loopback PostgreSQL")
+class Vectors(TestCase):
+    def setUp(self):
+        from tests.pg_fixture import pg_pool
+        self.pool = self.enterContext(pg_pool())
+        with self.pool.connection() as pg:
+            if not pg.execute("SELECT to_regtype('studio_extensions.vector') IS NOT NULL").fetchone()[0]:
+                self.skipTest("Requires studio_extensions.vector")
+        self.site = self.open()
+        self.index = self.new_index()
+
+    def open(self, native=True):
+        with patch.dict(os.environ, STUDIO_INITIAL_ROSTER="demo", STUDIO_PGVECTOR=str(int(native))):
+            return pg_workspace.Workspace(self.pool, None)
+
+    def new_index(self):
+        index = semantic.Index(Encoder())
+        index.families = ("note",)
+        return index
+
+    def note(self, title, body="alpine", member="auxpow"):
+        with self.site.org_database(write=True) as db:
+            return knowledge.remember(db, sector="engineering", member_id=member, kind="note",
+                                      title=title, body=body, source="Fixture", now=102)
+
+    def ids(self, path=None, query="iceberg", **opts):
+        with (path or self.site).org_database() as db:
+            return [row["id"] for row in knowledge.search(db, query, sector="engineering",
+                    member_id="auxpow", vector=self.index.query(query), **opts)]
+
+    def rows(self):
+        with self.pool.connection() as pg:
+            return pg.execute("SELECT count(*) FROM studio_vectors").fetchone()[0]
+
+    def test_eligible_before_shortlist_and_stable_numeric_ties(self):
+        visible = [self.note(f"Glacier {i}", "avalanche") for i in range(13)]
+        # The direct limit of one scans at most ten windows on the SQLite path.
+        for i in range(12):
+            self.note(f"Private {i}", member="rpc")
+        self.assertEqual(self.index.update(self.site, 100), 25)
+        with self.site.org_database() as db:
+            pred = "n.member_id=? AND n.withdrawn_at IS NULL"
+            hits = semantic.notes(db, pred, ("auxpow",), self.index.query("iceberg"), 2)
+            self.assertEqual(list(hits), visible[-1:-3:-1])
+            self.assertEqual(db.execute("SELECT count(*) FROM org_vectors WHERE typeof(vector)='integer'").fetchone()[0], 25)
+        self.assertEqual(self.rows(), 50)
+        self.assertEqual(self.ids(ids=[visible[0],visible[-1]]), [visible[-1],visible[0]])
+
+    def test_upgrade_and_rollback_rebuild_only_derived_embeddings(self):
+        old = self.open(False)
+        first = self.note("Old")
+        self.assertEqual(self.new_index().update(old), 1)
+        self.assertEqual(self.ids(old), [first])
+        self.assertEqual(self.index.update(self.site), 1)
+        self.assertEqual(self.ids(self.open()), [first])
+        second = self.note("New")
+        self.assertEqual(self.index.update(self.site), 1)
+        # An older caller cannot interpret a native link as a local vector.
+        self.assertEqual(self.ids(old), [])
+        self.assertEqual(self.new_index().update(old), 2)
+        self.assertEqual(self.ids(old), [second, first])
+        self.assertEqual(self.new_index().update(self.site), 2)
+        self.assertEqual(self.rows(), 4)
+        self.assertEqual(self.ids(), [second, first])
+
+    def test_rolled_back_publication_and_durable_withdrawal(self):
+        key = self.note("Summit")
+        with self.assertRaisesRegex(RuntimeError, "cancel"):
+            with self.pool.connection():
+                self.assertEqual(self.index.update(self.site), 1)
+                self.assertEqual(self.ids(), [key])
+                raise RuntimeError("cancel")
+        self.assertEqual(self.ids(), [])
+        self.index = self.new_index()
+        self.index.update(self.site)
+        with self.assertRaisesRegex(RuntimeError, "cancel"):
+            with self.pool.connection():
+                with self.site.org_database(write=True) as db:
+                    db.execute("UPDATE org_notes SET withdrawn_at=104 WHERE id=?", (key,))
+                self.assertEqual(self.rows(), 0)
+                raise RuntimeError("cancel")
+        self.assertEqual(self.rows(), 2)
+        self.assertEqual(self.ids(self.open()), [key])
+        with self.site.org_database(write=True) as db:
+            db.execute("UPDATE org_notes SET withdrawn_at=105 WHERE id=?", (key,))
+        self.assertEqual(self.rows(), 0)
+        self.assertEqual(self.ids(self.open()), [])
+
+    def test_changed_source_while_encoding_and_cold_model_replacement(self):
+        key = self.note("Glacier")
+        encode = self.index.encoder.encode
+        def interrupt(texts):
+            with self.site.org_database(write=True) as db:
+                db.execute("UPDATE org_notes SET body='sleet' WHERE id=?", (key,))
+            return encode(texts)
+        with patch.object(self.index.encoder, "encode", side_effect=interrupt):
+            self.assertEqual(self.index.update(self.site), 0)
+        self.assertEqual(self.rows(), 0)
+        self.assertEqual(self.index.update(self.site), 1)
+        self.assertEqual(self.ids(), [])
+        self.note("New")
+        newer = self.new_index()
+        newer.encoder.tag = "newer"
+        self.assertEqual(newer.update(self.site), 2)
+        self.assertEqual(self.ids(), [])
+        self.index = newer
+        self.assertEqual(len(self.ids()), 1)
+
+    def test_missing_relation_keeps_lexical_read_and_withdrawal_usable(self):
+        key = self.note("Summit")
+        self.index.update(self.site)
+        with self.pool.connection() as pg:
+            pg.execute("ALTER TABLE studio_vectors RENAME TO temporarily_off")
+        self.assertEqual(self.ids(query="Summit"), [key])
+        self.assertEqual(self.ids(), [])
+        with self.site.org_database(write=True) as db:
+            db.execute("UPDATE org_notes SET withdrawn_at=123")
+        with self.pool.connection() as pg:
+            pg.execute("ALTER TABLE temporarily_off RENAME TO studio_vectors")
+        self.assertEqual(self.ids(), [])
+        self.assertEqual(self.new_index().update(self.open()), 0)
+        self.assertEqual(self.rows(), 0)
+
+    def test_long_windows_survive_restart_and_partial_index_loss(self):
+        key = self.note("Peak", "frozen "*145 + "alpine")
+        self.assertEqual(self.index.update(self.site), 1)
+        parts = self.rows()
+        self.assertGreater(parts, 3)
+        self.assertEqual(self.ids(), [key])
+        with self.pool.connection() as pg:
+            pg.execute("DELETE FROM studio_vectors WHERE part NOT IN ('title','0')")
+        self.assertEqual(self.new_index().update(self.open()), 1)
+        self.assertEqual(self.rows(), parts)
+        self.assertEqual(self.ids(), [key])

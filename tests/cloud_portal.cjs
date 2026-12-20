@@ -1006,7 +1006,7 @@ test("No first heartbeat blocks paid Start and leaves key management available i
   await p.click("#prefs");await p.click("#agent-host > summary");
   await p.waitForSelector("#worker-warning");
   assert.match(await p.textContent("#heartbeat"),/offline.*no heartbeat yet/i);
-  assert.match(await p.textContent("#worker-warning"),/Vercel daemon.*PostgreSQL/);
+  assert.match(await p.textContent("#worker-warning"),/Studio worker.*PostgreSQL.*one worker/);
   assert.equal(await p.isDisabled("#go"),true);
   assert.equal(await p.isDisabled("#confirm"),true);
   for(const selector of ["#save","#remove","#newkey","#show"])assert.equal(await p.isEnabled(selector),true);

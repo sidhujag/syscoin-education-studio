@@ -1,5 +1,6 @@
 """Ship one set of public assets. The encoder and code pack stay private."""
 from pathlib import Path
+import os
 import shutil
 import sys
 
@@ -21,7 +22,8 @@ def build():
                                   for p in output.iterdir()):
         raise SystemExit("Use a clean public output directory.")
     cloud_snapshot.package()
-    setup_org_models.main([])
+    if os.environ.get("STUDIO_REMOTE_WORKER") != "1":
+        setup_org_models.main([])
     for name in sorted(ASSETS):
         shutil.copyfile(ROOT / "portal" / name, output / name)
 

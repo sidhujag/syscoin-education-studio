@@ -94,5 +94,8 @@ class Pool:
             raise ConnectionError("Database pool closed.")
         return psycopg.connect(pool.conninfo, autocommit=True, **pool.kwargs)
 
+    def on_close(self, cleanup):
+        self._resources.callback(cleanup)
+
     def close(self):
         self._resources.close()

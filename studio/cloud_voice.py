@@ -519,7 +519,19 @@ def start(service,data,*,session_end=None):
         raise RuntimeError("The voice session could not open.") from None
 
 
-def _memory(db,who,query,now,index,shared,*,before=None,own_notes=None,evidence=None,shown=(),independent=False):
+def _query_vector(index,text):
+    """Prepare only this request's literal search outside all workspace locks."""
+    from . import client_dialogue
+    try:
+        query=store.clean(text,300,"search terms")
+        if not query.startswith("@") and client_dialogue._safe(query) and not client_dialogue.confidential(query):
+            return query,index.query(query)
+    except Exception:
+        return None  # Optional. A worker outage must not interrupt a call.
+
+
+def _memory(db,who,query,now,index,shared,*,before=None,own_notes=None,evidence=None,shown=(),independent=False,
+            prepared=None):
     query=store.clean(query,300,"search terms")
     if query.casefold().startswith(("@private","@accounts")):
         return {"matches":[]}
@@ -537,7 +549,12 @@ def _memory(db,who,query,now,index,shared,*,before=None,own_notes=None,evidence=
         dialogue,omitted=_private_view(db,who,now,query,before=before,own_notes=own_notes,evidence=evidence)
         if pointer:
             return {"matches":[],"dialogue":dialogue}
-    vector=index.query(query) if index else None
+    # The current snapshot can resolve a follow-up to a different question.
+    # Keep that history local and never wait on the worker under this lock.
+    if org_episodes.remote(index):
+        vector=prepared[1] if prepared and prepared[0]==query else None
+    else:
+        vector=index.query(query) if index else None
     if independent or shared or not org_sessions.eligible(who):
         from . import org_knowledge
         scope="shared" if independent else "conversation" if org_sessions.eligible(who) else "lessons"
@@ -574,7 +591,7 @@ def _memory(db,who,query,now,index,shared,*,before=None,own_notes=None,evidence=
     return results
 
 
-def _tool(db,call,who,now,index,task,status=None):
+def _tool(db,call,who,now,index,task,status=None,*,prepared=None):
     call_id=task.get("call_id")
     if (not isinstance(call_id,str) or not org_spoken.KEY.fullmatch(call_id)
             or not isinstance(task.get("arguments"),str)):
@@ -587,7 +604,7 @@ def _tool(db,call,who,now,index,task,status=None):
             from . import org_personal, org_private_notes
             if org_private_notes.live(db,who["id"],call,now):
                 return {"matches":[],"accounts":org_personal.handles(db,who,now,q)}
-        return _memory(db,who,q,now,index,bool(call["room"]),independent=independent)
+        return _memory(db,who,q,now,index,bool(call["room"]),independent=independent,prepared=prepared)
 
     def work(request):
         if independent:
@@ -793,6 +810,26 @@ def _voice_index():
         return _load_voice_index()
 
 
+def _prepare_search(service,ticket,meeting,index,task):
+    from .cloud_provider import _unique
+    try:
+        search=cloud_tools.Search.parse(task,[],_unique)
+        if not org_spoken.KEY.fullmatch(search.call_id):
+            return None
+        revision=service.vault.metadata()["revision"]
+        with store.database(service.swarm.db_path) as db:
+            now=int(time.time())
+            call,_=current(db,service,ticket,now,revision=revision)
+            if bool(call["room"])!=meeting or meeting and not org_attendance.allowed(db,ticket,now):
+                return None
+            if db.execute("SELECT 1 FROM org_voice_tools WHERE call=? AND digest='leave'",(call["id"],)).fetchone():
+                return None
+    except (ValueError,KeyError,TypeError,RecursionError):
+        # Let the normal update handle rejected inputs and terminal receipts.
+        return None
+    return _query_vector(index,search.query)
+
+
 def process(service,ticket,payload,*,meeting=False,terminal=False):
     if not isinstance(payload,dict) or set(payload)-{"lines","tools","seconds","responses","through","speaking"}:
         raise ValueError("Invalid call update.")
@@ -802,6 +839,11 @@ def process(service,ticket,payload,*,meeting=False,terminal=False):
     index=getattr(service.swarm,"org_index",None)
     if index is None and any(t.get("name")=="search_studio" for t in tasks):
         index=_voice_index()
+    # A preceding tool can end the call. Never speculate on a batch.
+    prepared=None
+    if (not terminal and len(tasks)==1 and tasks[0].get("name")=="search_studio"
+            and org_episodes.remote(index)):
+        prepared=_prepare_search(service,ticket,meeting,index,tasks[0])
     revision=service.vault.metadata()["revision"]
     statuses=[]
     refresh=False
@@ -894,7 +936,7 @@ def process(service,ticket,payload,*,meeting=False,terminal=False):
                         refresh=True
                     return info or {}
                 return {}
-            result=_tool(db,call,who,now,index,task,status)
+            result=_tool(db,call,who,now,index,task,status,prepared=prepared)
             if result.get("leaving"):
                 leaving=True
                 break

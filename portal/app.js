@@ -870,7 +870,7 @@ function drawHost(next,offline){
     (next.readings?.summary?" · "+next.readings.summary:""));
   $("worker-warning").hidden=!offline;
   if(offline){
-    text("worker-warning","In Vercel, open Daemons → studio-worker → Scale. Set iad1 to 1 when ready to run. Check the Vercel daemon and its connection to PostgreSQL. "+
+    text("worker-warning","Check the Studio worker and its connection to PostgreSQL. Run one worker for this release. "+
       (next.enabled?"Select Stop hosted work to prevent new calls when the worker reconnects.":"Start is unavailable until the worker reconnects."));
     $("confirm").checked=false;
   }

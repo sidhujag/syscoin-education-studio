@@ -226,10 +226,9 @@ def _personality(db, who, context, query, vector, trace):
     key = who["id"]
     traits = context["you"]["traits"]
     if vector and traits:
-        rows = db.execute("""SELECT t.id,v.part,v.vector FROM org_traits t JOIN org_vectors v
+        hits = semantic.matches(db, "trait", """SELECT t.id,v.part,v.vector AS link FROM org_traits t JOIN org_vectors v
                  ON v.family='trait' AND v.ref=t.id AND v.model=?
-                 WHERE t.member_id=? AND t.ended_by IS NULL""",(vector[0],key))
-        hits = semantic._best(rows,vector,len(traits))
+                 WHERE t.member_id=? AND t.ended_by IS NULL""",(key,),vector,len(traits))
         traits.sort(key=lambda t:hits.get(t["id"],(0,))[0],reverse=True)
         for item in traits:
             if item["id"] in hits:
@@ -240,10 +239,9 @@ def _personality(db, who, context, query, vector, trace):
         return
     similar = {}
     if vector:
-        rows = db.execute("""SELECT o.id,v.part,v.vector FROM org_outlooks o JOIN org_vectors v
+        similar = semantic.matches(db, "outlook", """SELECT o.id,v.part,v.vector AS link FROM org_outlooks o JOIN org_vectors v
                  ON v.family='outlook' AND v.ref=o.id AND v.model=?
-                 WHERE o.member_id=? AND o.body!=?""",(vector[0],key,who["outlook"]))
-        similar = semantic._best(rows,vector,5)
+                 WHERE o.member_id=? AND o.body!=?""",(key,who["outlook"]),vector,5)
     terms = set(knowledge._terms(query))
     # Exact lookup stays bounded without an encoder. The vectors reach the full history.
     from . import org_chat_cleanup

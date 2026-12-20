@@ -1,4 +1,4 @@
-"""Hosted Meet. Keep Calendar, the workspace and Live credentials on the worker."""
+"""Hosted Meet. Never give the participant host Calendar, workspace or Live credentials."""
 import asyncio
 from contextlib import AsyncExitStack, asynccontextmanager
 from functools import partial
@@ -223,8 +223,11 @@ async def _linked(service,stop,current,observed,binding,proc,lobby,api,capacity)
     try:
         if service.calendar_reader is None:
             raise ValueError()
-        calendar=await asyncio.to_thread(cloud_calendar.Calendar,service.config.owner,
-                                        service.swarm.db_path,reader=service.calendar_reader,config=service.config)
+        if create:=getattr(service.calendar_reader,"bridge_calendar",None):
+            calendar=create(binding,valid)
+        else:
+            calendar=await asyncio.to_thread(cloud_calendar.Calendar,service.config.owner,
+                                            service.swarm.db_path,reader=service.calendar_reader,config=service.config)
     except Exception:
         raise _Unavailable("calendar") from None
 
@@ -255,7 +258,8 @@ async def _linked(service,stop,current,observed,binding,proc,lobby,api,capacity)
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks,return_exceptions=True)
-        calendar.session.close()
+        if calendar.session is not None:
+            calendar.session.close()
 
 
 async def run(service,stop,current,observed):

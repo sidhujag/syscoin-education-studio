@@ -146,7 +146,7 @@ def verify(db, actor, address, *, config=None):
 class Calendar:
     _hosted=False
 
-    def __init__(self,owner,workspace,keyfile=None,*,reader=None,config=None):
+    def __init__(self,owner,workspace,keyfile=None,*,reader=None,config=None,session=None):
         self.config=config
         if reader is not None:
             # Do not share the invitation worker's mutable HTTP session. Use
@@ -154,7 +154,7 @@ class Calendar:
             from . import cloud_invitation_reader
             if keyfile is not None or reader.owner.casefold()!=owner.casefold():
                 raise ValueError("Calendar owner changed.")
-            self.session=cloud_invitation_reader._session(reader.reader,reader.provider)
+            self.session=session if session is not None else cloud_invitation_reader._session(reader.reader,reader.provider)
             self._hosted=True
         else:
             from google.auth.transport.requests import AuthorizedSession

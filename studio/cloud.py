@@ -473,7 +473,7 @@ class Service:
                 data["action"] = "group_message"
             elif data["action"] == "start":
                 if not self.presence()[1]:
-                    return error(409, "Wait for the Vercel worker to connect before starting.")
+                    return error(409, "Wait for the Studio worker to connect before starting.")
                 key = self.vault.metadata()
                 if not key["configured"]:
                     return error(409, "Save your OpenAI key first.")
@@ -726,10 +726,20 @@ def _valid_body(op, data):
 
 def configured_service():
     from . import pg_tls
+    remote = os.getenv("STUDIO_REMOTE_WORKER") == "1"
+    if remote:
+        from . import cloud_worker
+        cloud_worker.credentials()
     config = Config.env()
     pool = Pool(pg_tls.settings(os.environ))
     try:
-        return Service(config,pool)
+        service = Service(config,pool)
+        if remote:
+            from . import org_semantic, pg_encoder
+            client = pg_encoder.Client(pool, service.swarm.db_path.record_namespace, config.deployment)
+            service.swarm.org_index = org_semantic.Index(client, public=True)
+            pool.on_close(client.close)
+        return service
     except BaseException:
         pool.close()
         raise
@@ -760,6 +770,9 @@ def routes(service=None):
 
     @app.api_route("/api/studio", methods=["GET","POST"])
     async def handle(request: Request):
+        if request.query_params.get("op")=="worker":
+            from . import cloud_worker
+            return await cloud_worker.endpoint(request, get_service)
         if request.query_params.get("op")=="arrival":
             from . import cloud_assembly
             return await cloud_assembly.endpoint(request,get_service)

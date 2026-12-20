@@ -1,0 +1,199 @@
+"""Optional exact pgvector ranking, in the same transaction as a Studio snapshot.
+
+Only the workspace decides visibility. Each current document has one opaque
+integer link in org_vectors. All its windows live in Postgres. The existing
+content/withdrawal triggers remove the link before any subsequent search.
+Neither query text nor query embeddings are stored.
+"""
+from array import array
+from contextlib import ExitStack
+from functools import lru_cache
+import logging
+import sqlite3
+import sys
+
+LOG = logging.getLogger(__name__)
+FORMAT = ":pgvector-384-v1"
+PREFIX = "pgvector:"
+PART = "@windows:"
+
+
+class Snapshot(sqlite3.Connection):
+    vectors = None
+
+
+def _literal(raw):
+    from .org_semantic import _similarity
+    if not isinstance(raw, bytes) or len(raw) != 1536 or _similarity(raw, raw) < .999:
+        raise ValueError("Expected a normalized 384 component vector.")
+    # Nine significant decimal digits round-trip binary32 values.
+    return "[" + ",".join(format(x, ".9g") for x in memoryview(raw).cast("f")) + "]"
+
+
+def _binary(data):
+    # pgvector's vector_send returns dimensions, a reserved field, then network floats.
+    if len(data) != 1540 or data[:4] != b"\x01\x80\0\0":
+        raise ValueError("Unexpected vector format.")
+    values = array("f")
+    values.frombytes(data[4:])
+    if sys.byteorder == "little":
+        values.byteswap()
+    return values.tobytes()
+
+
+class Store:
+    def __init__(self, pg):
+        self.pg = pg
+
+    def prepare(self, db, reset):
+        # Only the indexing worker installs a cache. Never create an extension
+        # with the application role. The schema is owned by the DB administrator.
+        self.pg.execute("CREATE SEQUENCE IF NOT EXISTS studio_vector_id AS bigint")
+        self.pg.execute("""CREATE TABLE IF NOT EXISTS studio_vectors(
+            doc bigint NOT NULL, family text NOT NULL, source text NOT NULL,
+            model text NOT NULL, part text NOT NULL,
+            embedding studio_extensions.vector(384) NOT NULL,
+            PRIMARY KEY(doc,part))""")
+        db.execute("CREATE TABLE IF NOT EXISTS org_vector_purge(doc INTEGER PRIMARY KEY)")
+        db.execute("""CREATE TRIGGER IF NOT EXISTS org_unlink_vector AFTER DELETE ON org_vectors
+            WHEN OLD.part LIKE '@windows:%' AND typeof(OLD.vector)='integer' BEGIN
+              INSERT OR IGNORE INTO org_vector_purge VALUES(OLD.vector);
+            END""")
+        if reset:
+            self.pg.execute("DELETE FROM studio_vectors")
+        else:
+            # Repair a partial cache restore on a cold restart. A whole DB
+            # backup normally restores the links and their windows together.
+            documents = self.pg.execute("""SELECT doc,count(*) FROM studio_vectors
+                                           GROUP BY doc""")
+            saved = {doc: count for doc, count in documents}
+            for family, ref, doc, part in db.execute(
+                    "SELECT family,ref,vector,part FROM org_vectors WHERE part LIKE '@windows:%'"):
+                if part != PART + str(saved.pop(doc, 0)):
+                    db.execute("DELETE FROM org_vectors WHERE family=? AND ref=?", (family, ref))
+            if saved:
+                self.pg.execute("DELETE FROM studio_vectors WHERE doc=ANY(%s)", (list(saved),))
+
+    def publish(self, db, documents):
+        if not documents:
+            return
+        numbers = self.pg.execute(
+            "SELECT nextval('studio_vector_id') FROM generate_series(1,%s)", (len(documents),))
+        windows = []
+        for (doc,), (family, ref, parts) in zip(numbers, documents, strict=True):
+            model = parts[0][1]
+            for part, tag, vector in parts:
+                if tag != model:
+                    raise ValueError("Mixed vector models.")
+                windows.append((doc, family, str(ref), model, part, _literal(vector)))
+            # An overlapping batch or migrated format must also retire the old
+            # link. SQLite REPLACE alone does not always run delete triggers.
+            db.execute("DELETE FROM org_vectors WHERE family=? AND ref=?", (family, ref))
+            db.execute("INSERT INTO org_vectors VALUES(?,?,?,?,?)",
+                       (family, ref, PART + str(len(parts)), PREFIX + model, doc))
+        with self.pg.cursor() as cursor:
+            cursor.executemany("""INSERT INTO studio_vectors VALUES(
+                %s,%s,%s,%s,%s,%s::studio_extensions.vector)""", windows)
+
+    def flush(self, db):
+        if not db.execute("SELECT 1 FROM sqlite_master WHERE name='org_vector_purge'").fetchone():
+            return
+        pending = [r[0] for r in db.execute("SELECT doc FROM org_vector_purge")]
+        if pending:
+            try:
+                with self.pg.transaction():
+                    self.pg.execute("DELETE FROM studio_vectors WHERE doc=ANY(%s)", (pending,))
+            except Exception:
+                # A missing index cannot prevent a withdrawal. Unlinked vectors
+                # cannot participate and the next writer retries the deletion.
+                LOG.warning("Vector cleanup deferred.")
+            else:
+                db.execute("DELETE FROM org_vector_purge")
+
+    def best(self, db, family, select, args, vector, limit):
+        """Score authorized links only, then use Studio's score and tie rules."""
+        from .org_semantic import _best
+        if not vector or limit <= 0:
+            return {}
+        model, raw = vector
+        eligible = db.execute("SELECT group_concat(link) FROM (" + select + ")",
+                              (PREFIX + model, *args)).fetchone()[0]
+        if not eligible:
+            return {}
+        # No ANN index. In particular, private near-neighbors cannot exhaust
+        # the candidate count. + 0 preserves an exact scan even if a DBA adds
+        # an approximate index. Fetch only the leading windows for re-scoring.
+        @lru_cache(maxsize=512)
+        def current(ref, doc):
+            return db.execute("""SELECT 1 FROM org_vectors WHERE family=? AND ref=?
+                AND part LIKE '@windows:%' AND model=? AND vector=?""",
+                (family, ref, PREFIX + model, doc)).fetchone()
+
+        def checked(results):
+            for doc, source, part, value in results:
+                ref = source if family == "person" else int(source)
+                if current(ref, doc):
+                    yield ref, part, _binary(value)
+
+        try:
+            with self.pg.transaction(), ExitStack() as stack:
+                results = self._rank(eligible, model, family, raw, limit, stack)
+                return _best(checked(results), vector, limit)
+        except Exception:
+            # Keep the outer workspace transaction usable after a statement
+            # error. Never broaden to an unfiltered or older index.
+            LOG.warning("PostgreSQL meaning search unavailable. Using text search.")
+            return {}
+
+    def _rank(self, eligible, model, family, raw, limit, stack):
+        # Each exact scan uses the same locked eligibility set. pgvector's
+        # float32 accumulation can differ slightly from math.sumprod. Keep a
+        # conservative margin on normalized vectors at both cutoffs. A large
+        # set of near ties must not silently exclude the true highest score.
+        params = (_literal(raw), eligible, model, family)
+        scored = """SELECT doc,part,
+                (embedding OPERATOR(studio_extensions.<#>) %s::studio_extensions.vector) + 0 AS d
+                FROM studio_vectors WHERE doc=ANY(string_to_array(%s, ',')::bigint[])
+                AND model=%s AND family=%s"""
+        # The first read returns only IDs, part names and distances. For a
+        # typical query only one window per final match needs to come back.
+        leading = self.pg.execute(scored + " ORDER BY d LIMIT %s", (*params, limit * 10 + 1),
+                                  binary=True).fetchall()
+        if not leading:
+            return []
+        cutoff = -.2799
+        best = {}
+        for doc, part, distance in leading:
+            if distance > cutoff:
+                break
+            if doc not in best:
+                best[doc] = distance
+                if len(best) == limit:
+                    cutoff = min(cutoff, distance + .0001)
+        if not best:
+            return []
+        if len(leading) > limit * 10 and leading[-1][2] <= cutoff:
+            # Never truncate a band using a second rounded dot product. Even
+            # float64 SQL SUM can order ties differently from math.sumprod.
+            # Only bit-identical embeddings are guaranteed to tie. Keep each
+            # such group's best possible windows by the original tie rules.
+            # A large band of distinct vectors must not all reside in the
+            # Function's memory at once. The cursor closes before the savepoint.
+            cursor = stack.enter_context(self.pg.cursor("studio_vector_windows", binary=True))
+            cursor.itersize = 1024
+            return cursor.execute("""WITH candidates AS (""" + scored + """), ranked AS (
+                SELECT v.doc,v.source,v.part,studio_extensions.vector_send(v.embedding) AS vec,
+                  row_number() OVER (PARTITION BY studio_extensions.vector_send(v.embedding)
+                     ORDER BY CASE WHEN %s THEN NULL ELSE v.source::bigint END DESC,
+                     v.source COLLATE "C" DESC,v.part COLLATE "C" DESC) AS n
+                FROM candidates c JOIN studio_vectors v USING(doc,part)
+                WHERE c.d <= %s)
+                SELECT doc,source,part,vec FROM ranked WHERE n <= %s""",
+                (*params, family=="person", cutoff, limit*10))
+        winners = [(doc, part) for doc, part, d in leading
+                   if doc in best and d <= min(cutoff, best[doc] + .0001)]
+        docs, parts = map(list, zip(*winners))
+        return self.pg.execute("""SELECT doc,source,part,studio_extensions.vector_send(embedding)
+            FROM unnest(%s::bigint[], %s::text[]) AS targets(doc,part)
+            JOIN studio_vectors USING(doc,part) WHERE family=%s AND model=%s""",
+            (docs, parts, family, model), binary=True).fetchall()

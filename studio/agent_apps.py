@@ -23,6 +23,29 @@ def _tool(tool):
     return dict(tool=tool["name"], version=tool["version"])
 
 
+def domain(fields):
+    """The existing domain request, bound to this exact caller and serial."""
+    data = fields["data"]
+    route = data.get("protocol")
+    if (not isinstance(route, dict) or set(route) != {"channel", "command", "operation"}
+            or fields["action"] != "apps" or data.get("action") != "call"
+            or not isinstance(data.get("app"), str) or not data["app"].startswith("studio.")
+            or type(route["operation"]) is not bool or not isinstance(data.get("arguments"), dict)):
+        raise ValueError("Choose an installed Studio tool.")
+    channel, payload = route["channel"], data["arguments"]
+    if channel == "reference-search":
+        from . import agent_history
+        return agent_history._intent(fields, agent_history.selector(**payload))
+    if channel not in ("resource", "compute", "board") or "action" in payload:
+        raise ValueError("Use the original tool protocol.")
+    request = dict(payload, action=route["command"])
+    if channel == "board":
+        request["operator"] = data.get("operator")
+    if route["operation"]:
+        request["operation"] = data["request_id"]
+    return dict(fields, action=channel, data=request)
+
+
 def _destination(target, *, reply=False):
     destination = dict(thread=target["thread"], root=target.get("root", 0))
     if reply and "reply_to" in target:
@@ -68,13 +91,31 @@ class Client:
         with self._link.agent.store() as db:
             self._link._guard(db)
         result = self._link._send(dict(action=action, **fields), channel="apps")
-        if action in ("catalog", "tools") and result.get("restart"):
+        if action in ("catalog", "tools", "discover") and result.get("restart"):
             raise RestartSearch(RestartSearch.message)
         return result
 
     def catalog(self, query="", *, filter="all", cursor=0):
         """One authorized page, including pins. Reading it does not enable anything."""
         return self._send("catalog", query=query, filter=filter, cursor=cursor)
+
+    def discover(self, query, *, kinds=None, cursor=0):
+        """Find eligible Studio references and capabilities without running a tool."""
+        filters = {} if kinds is None else dict(kinds=list(kinds))
+        return self._send("discover", query=query, cursor=cursor, **filters)
+
+    def managed(self):
+        """List shared installations delegated to the current coordinator."""
+        return self._send("managed")
+
+    def install_preview(self, app, *, installed):
+        """Review the effect on the current audience without changing access."""
+        return self._send("install_preview", app=app["id"], installed=installed)
+
+    def install_change(self, preview, *, request_id):
+        """Confirm only the reviewed change. Retry an interruption with this same ID."""
+        return self._send("install_change", app=preview["item"]["id"], installed=preview["installed"],
+                          preview=preview["preview"], request_id=request_id)["receipt"]
 
     def preferences(self, app, *, enabled=None, pinned=None, subscribed=None):
         changes = dict(enabled=enabled, pinned=pinned, subscribed=subscribed)
@@ -97,13 +138,27 @@ class Client:
 
     def call(self, app, tool, arguments, *, request_id):
         """Make one explicit invocation. Recover a missing reply with receipt()."""
-        return self._send("call", **_app(app), **_tool(tool), arguments=arguments, request_id=request_id)["item"]
+        extra = {}
+        if app.get("native") and tool.get("protocol"):
+            extra["protocol"] = tool["protocol"]
+            if tool["protocol"]["channel"] == "board":
+                extra["operator"] = self._link._tag
+        return self._send("call", **_app(app), **_tool(tool), arguments=arguments,
+                          request_id=request_id, **extra)["item"]
 
     def receipt(self, app, request_id):
         return self._send("receipt", **_app(app), request_id=request_id)["item"]
 
     def results(self, app, query="", *, cursor=0):
         return self._send("results", **_app(app), query=query, cursor=cursor)
+
+    def changes(self):
+        """Current private change references for the apps this member follows."""
+        return self._send("changes")["items"]
+
+    def acknowledge(self, update):
+        """Acknowledge only this version. A later change stays unread."""
+        return self._send("acknowledge", **{k:update[k] for k in ("app","revision","stamp")})
 
     def preview(self, receipt, destination):
         """Check the actual audience without publishing or sending the result back."""

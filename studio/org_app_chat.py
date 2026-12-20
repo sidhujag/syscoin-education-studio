@@ -447,17 +447,19 @@ def dispatch(db, now, hub, actor, data):
     raise ValueError("Choose a supported chat action.")
 
 
-def decorate(db, now, hub, actor, items):
+def decorate(db, now, apps, actor, items):
     """Only annotate authorized message rows, never quotes, hints or chat previews."""
     visible = {}
     for item in items:
         item.pop("app_card", None)
         if not item.get("held") and not item.get("simulated") and item.get("body") == _BODY:
             visible[item["id"]] = item
-    if not hub or not visible:
+    if not visible:
         return
     rows = list(_rows(db, "c.event IN (SELECT value FROM json_each(?))", (store.compact(list(visible)),)))
-    view = _View(db, now, hub, actor, rows)
+    if not rows:
+        return
+    view = _View(db, now, apps.read(), actor, rows)
     for row in rows:
         item = visible[row["event"]]
         if row["actor"] == item["member_id"] and (card := view.card(row)):

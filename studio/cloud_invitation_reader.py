@@ -366,7 +366,20 @@ class Reader:
         account=_roster(db,self.config).get(actor)
         if not account:
             return None
-        status,matches=self._read(now,account[1])
+        return self._member(account,now,*self._read(now,account[1]))
+
+    def changes(self,db,now):
+        """One subscription read. Ignore poll times and data for former guests."""
+        from .agent_store import digest
+        status,matches=self._read(now)
+        if status["state"]!="checked":
+            return None
+        roster=_roster(db,self.config)
+        return digest({actor:self._member(account,now,status,matches)
+                       for actor,account in roster.items()})
+
+    @staticmethod
+    def _member(account,now,status,matches):
         if status["state"]!="checked" or account[1] not in matches:
             return {"state":"unavailable"}
         rows=sorted(item for item in matches.get(account[1],()) if item[1]>now)

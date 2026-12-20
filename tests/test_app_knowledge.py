@@ -1,0 +1,375 @@
+"""Two synthetic personal stores, an in-process signed board, and no providers."""
+import json
+from unittest import TestCase
+from unittest.mock import patch
+
+from studio import agent_apps, agent_arrival, agent_history, agent_peer_tools, agent_peer_work, agent_peers
+from studio import agent_resources, agent_wasm, app_knowledge as app, org_apps, org_arrivals, org_library_view
+from studio import org_peer_resources as resources, org_peers, org_shared_work, org_store as store
+from studio.agent_store import digest, encode
+from studio.app_native import Context
+from tests.peer_workspace import peer_workspace
+from tests.test_agent_peer_tools import BLIND, TRAIN, USE, echo
+from tests.test_peer_records import evidence, need, recipe
+
+
+class Knowledge(TestCase):
+    def setUp(self):
+        for method in ("socket.socket.connect", "socket.getaddrinfo"):
+            self.enterContext(patch(method, side_effect=AssertionError("Offline only")))
+        self.w = self.enterContext(peer_workspace(postgres=False))
+        self.sharing(True)
+        self.a, self.b = [agent_peers.Client(agent, self.w.transport) for agent in self.w.agents]
+        self.grants = [client.sync()["grant"] for client in (self.a, self.b)]
+        self.target = self.a.publish(need(), grant=self.grants[0], operation="post-request")["id"]
+
+    def sharing(self, on):
+        with self.w.db(write=True) as db:
+            org_shared_work.change(db, self.w.now, self.w.goal, on)
+
+    def tools(self, index):
+        with self.w.db() as db:
+            member = self.w.members[index]
+            row = db.execute("SELECT * FROM org_arrivals WHERE member=? ORDER BY id DESC", (member,)).fetchone()
+            c = Context(db, self.w.now, member, row=row)
+            return {tool.name: tool for tool in app.APP.offer(c)}
+
+    def owner(self, name, **args):
+        with self.w.db() as db:
+            c = Context(db, self.w.now, "owner")
+            return next(t for t in app.APP.offer(c) if t.name == name).handler(c, args).data
+
+    def call(self, index, name, request="request-0000000001", *, rollback=False, **args):
+        # Exercise the handler with an actual signed domain packet. The Apps
+        # ingress additionally checks that packet against its outer signature.
+        agent = self.w.reopen(index)
+        tool = self.tools(index)[name]
+        if tool.channel == "reference-search":
+            packet = agent_arrival._request(agent, "history", agent_history.selector(args["query"]), "")
+        else:
+            client = agent_peers.Client(agent, self.w.transport)
+            data = dict(args, action=tool.command, operator=client._tag)
+            if tool.operation:
+                data["operation"] = request
+            packet = agent_arrival._request(agent, tool.channel, data, "")
+        with self.w.db(write=True) as db:
+            row, fields, _, _ = org_arrivals.application(db, packet)
+            self.assertEqual(org_arrivals._state(db, row), "placed")
+            signed = agent_history.verify_intent(packet)[1] if tool.channel == "reference-search" else packet
+            c = Context(db, self.w.now, row["member"], row=row, signed=signed, request_id=request)
+            result = tool.handler(c, args)
+            db.execute("UPDATE org_arrivals SET serial=? WHERE id=?", (fields["serial"], row["id"]))
+            if rollback:
+                raise InterruptedError()
+            return result.data
+
+    def count(self, table):
+        with self.w.db() as db:
+            return db.execute(f"SELECT count(*) FROM {table}").fetchone()[0]
+
+    def publish(self, item, request="publish-000000001"):
+        return self.call(0, "publish_method", request, grant=self.grants[0], item=item)
+
+    def acquire(self, target, request="acquire-000000001", purpose="Check a build label."):
+        return self.call(1, "acquire_tool", request, grant=self.grants[1], target=target, purpose=purpose)
+
+    def test_same_current_public_key_private_selector_and_no_artifact_in_search(self):
+        target = self.publish(dict(recipe(self.target), format="tool", artifact=echo()))["id"]
+        key = f"tool:{target}"
+        with patch.object(org_peers.Board, "fetch", side_effect=AssertionError("No fetch")), \
+                patch.object(agent_wasm, "run", side_effect=AssertionError("No execution")):
+            card, = self.owner("search", query=key)["items"]
+            detail = self.owner("open_reference", query=key)
+            query = detail["citation"]
+            result = self.call(1, "search", query=query)
+            item, = result["tools"]
+            self.assertEqual(item["key"], card["key"])
+            self.assertEqual((item["title"], item["target"], item["version"]),
+                             (detail["title"], self.target, detail["revision"]))
+            self.assertEqual(self.call(1, "search", query=query), result)
+            earlier = self.b._send(agent_history.selector(query), channel="history")["library"]
+            self.assertEqual(item.pop("status"), detail["status"])
+            self.assertEqual(item.pop("task_key"), detail["task_key"])
+            item.pop("key")
+            self.assertEqual(earlier, result)
+        self.assertNotIn("(module", encode([card, detail, result]))
+        self.assertEqual(self.count("org_peer_use"), 2)
+        with self.w.db() as db:
+            for row in db.execute("SELECT id,request FROM org_peer_use"):
+                self.assertNotIn(query, row["request"])
+                self.assertEqual(set(json.loads(row["request"])["data"]), {"selector", "purpose"})
+                record = resources.inspect(db, self.w.now, None, row["id"])
+                agent_resources.verify(record, workspace=self.b.workspace, event=row["id"])
+
+    def test_public_owner_navigation_uses_existing_cursors_and_denies_guests(self):
+        for i in range(9):
+            self.a.publish(dict(recipe(self.target), title=f"Label guide {i}"),
+                           grant=self.grants[0], operation=f"put-{i}")
+        with self.w.db() as db:
+            original = org_library_view.page(db, self.w.now, kind="method", search="label")
+            self.assertEqual(list(app.APP.offer(Context(db, self.w.now, "human-noaccess"))), [])
+        first = self.owner("search", query="label", kind="method")
+        second = self.owner("search", query="label", kind="method", before=first["before"])
+        self.assertEqual(first["items"] + second["items"], original["items"])
+        self.assertFalse(second["before"])
+        self.assertRaises(store.Conflict, self.owner, "search", query="other", before=first["before"])
+        self.sharing(False)
+        self.assertFalse(self.tools(0))
+        self.assertRaises(store.Conflict, self.owner, "open_reference", query=first["items"][0]["key"])
+
+    def test_reserve_release_commit_rollback_and_lost_confirmation(self):
+        target = self.a.publish(need(exclusive=True), grant=self.grants[0], operation="exclusive")["id"]
+        offers = self.call(1, "opportunities")
+        self.assertTrue(any(r["id"] == target and r["exclusive"] for r in offers["items"]))
+        select = dict(grant=offers["grant"], target=target, seconds=45)
+        request = "reservation-0000001"
+        self.assertRaises(InterruptedError, self.call, 1, "claim", request, rollback=True, **select)
+        self.assertEqual(self.count("org_peer_claims"), 0)
+        read = dict(operation=request, checksum=digest(dict(action="claim", operation=request, **select)))
+        self.assertFalse(self.call(1, "method_receipt", **read)["committed"])
+        claim = self.call(1, "claim", request, **select)
+        self.assertEqual(claim, self.b.claim(operation=request, **select))
+        self.assertEqual(self.call(1, "method_receipt", **read)["result"], claim)
+        self.assertFalse(self.call(0, "method_receipt", **read)["committed"])
+        self.assertRaises(store.Conflict, self.call, 1, "method_receipt", operation=request, checksum=digest("wrong"))
+        self.assertEqual(self.count("org_peer_claims"), 1)
+        self.assertRaises(store.Conflict, self.publish, recipe(target))
+        leave = dict(grant=offers["grant"], target=target, lease=claim["lease"])
+        ended = self.b.release(operation="release-00000001", **leave)
+        self.assertEqual(self.call(1, "release", "release-00000001", **leave), ended)
+        self.assertEqual(self.call(1, "claim", request, **select), dict(id=target, state="ended"))
+        self.assertEqual(self.count("org_peer_claims"), 0)
+        self.assertEqual(self.count("org_peer_writes"), 4)
+        self.assertEqual(self.call(1, "method_receipt", **read)["result"], dict(id=target, state="ended"))
+
+    def test_cross_client_publish_replay_live_evidence_and_withdrawal(self):
+        item = recipe(self.target)
+        response = self.publish(item)
+        target = response["id"]
+        key = f"method:{target}"
+        self.assertEqual(self.a.publish(item, operation="publish-000000001", grant=self.grants[0]), response)
+        self.assertRaises(store.Conflict, self.publish, dict(item, body="Changed"))
+        self.assertEqual(self.count("org_peer_entries"), 2)
+        self.assertRaises(ValueError, self.call, 0, "report_evidence", "self-00000000001",
+                          grant=self.grants[0], item=evidence(target, "pass", "old"))
+        report = evidence(target, "pass", "first")
+        args = dict(item=report, grant=self.grants[1])
+        saved = self.b.publish(operation="report-000000001", **args)
+        self.assertEqual(self.call(1, "report_evidence", "report-000000001", **args), saved)
+        self.assertEqual(self.owner("open_reference", query=key)["status"], "checked")
+        self.assertRaises(store.Conflict, self.call, 1, "report_evidence", "new-000000000001",
+                          grant=self.grants[1], item=evidence(target, "used", "next", validation=digest("wrong")))
+        use = evidence(target, "used", "next", validation=report["receipt"])
+        self.call(1, "report_evidence", "use-000000000001", grant=self.grants[1], item=use)
+        self.assertEqual(self.owner("open_reference", query=key)["status"], "proven")
+        self.assertRaises(store.Conflict, self.call, 1, "withdraw", "remove-000000001",
+                          grant=self.grants[1], target=target)
+        self.call(1, "withdraw", "remove-000000001", grant=self.grants[1], target=saved["id"])
+        self.assertEqual(self.owner("open_reference", query=key)["status"], "untested")
+        remove = dict(grant=self.grants[0], target=target, reason="Retired")
+        result = self.call(0, "withdraw", "retire-000000001", **remove)
+        self.assertEqual(self.a.withdraw(operation="retire-000000001", **remove), result)
+        self.assertRaises(store.Conflict, self.owner, "open_reference", query=key)
+        self.assertFalse(self.call(1, "search", query=key)["contributions"])
+
+    def test_acquire_once_revalidate_after_hold_and_separate_previous_route(self):
+        target = self.publish(dict(recipe(self.target), format="tool", artifact=echo()))["id"]
+        baseline = self.b.fetch(target, grant=self.grants[1], purpose="Read the public method.")
+        self.assertEqual(self.acquire(target), baseline)
+        self.assertEqual(self.acquire(target), baseline)
+        board = dict(action="fetch", target=target, purpose="Check a build label.",
+                     operation="acquire-000000001", grant=self.grants[1])
+        self.assertEqual(self.b._send(board), baseline)
+        self.assertEqual(self.count("org_peer_use"), 2)
+        self.assertRaises(store.Conflict, self.acquire, target, purpose="Changed request.")
+        with self.w.db(write=True) as db:
+            row = resources.inspect(db, self.w.now, None, 2)
+            agent_resources.verify(row, workspace=self.b.workspace, event=2)
+            resources.restrict(db, None, self.w.now, 2, "pause", "Recheck access.")
+        self.assertNotIn("acquire_tool", self.tools(1))
+        self.assertFalse(self.call(1, "search", query=f"tool:{target}")["tools"])
+        with self.w.db(write=True) as db:
+            resources.restrict(db, None, self.w.now, 2, "restore", "Approved again.", restore=True)
+        self.assertRaises(store.Conflict, self.acquire, target)
+        self.assertEqual(self.acquire(target, request="fresh-0000000001"), baseline)
+        self.a.withdraw(target, grant=self.grants[0], operation="stop")
+        self.assertRaises(store.Conflict, self.acquire, target, request="fresh-0000000001")
+
+    def test_private_team_methods_do_not_enter_the_public_library(self):
+        target = self.a.publish(need(audience="team"), grant=self.grants[0], operation="team")["id"]
+        item = dict(recipe(target), format="tool", artifact=echo())
+        self.assertRaises(store.Conflict, self.publish, item)
+        ref = self.a.publish(item, grant=self.grants[0], operation="team-only")["id"]
+        self.assertNotIn(target, [r["id"] for r in self.call(0, "opportunities")["items"]])
+        self.assertFalse(self.call(0, "search", query=f"tool:{ref}")["tools"])
+        self.assertFalse(self.owner("search", query=f"tool:{ref}")["items"])
+        self.assertRaises(store.Conflict, self.acquire, ref)
+
+    def invoke(self, index, name, request=None, *, lose=False, **args):
+        def transport(packet):
+            reply = self.w.transport(packet)
+            if lose and packet["data"]["action"] == "call":
+                raise TimeoutError()
+            return reply
+        self.w.service.apps = self.w.service.swarm.org_apps = org_apps.Hub(native=(app.APP,))
+        agent = self.w.reopen(index)
+        with agent.store() as db:
+            transport.studio_origin = agent_arrival._link(db)["origin"]
+        client = agent_apps.Client(agent, transport)
+        catalog, = client.catalog(app.APP.id)["items"]
+        item, = client.tools(catalog, name)["items"][:1]
+        self.assertEqual(item["name"], name)
+        self.assertNotIn("inputSchema", item)
+        self.assertIn("inputSchema", client.describe(catalog, item))
+        return client.call(catalog, item, args, request_id=request or agent_apps.request_id())
+
+    def test_lost_apps_reply_recovers_only_the_exact_live_reservation(self):
+        target = self.a.publish(need(exclusive=True), grant=self.grants[0], operation="exclusive")["id"]
+        grant = self.invoke(1, "opportunities")["data"]["grant"]
+        selection = dict(grant=grant, target=target, seconds=300)
+        request = "reservation-0000001"
+        self.assertRaises(TimeoutError, self.invoke, 1, "claim", request, lose=True, **selection)
+        retry = self.invoke(1, "claim", request, **selection)
+        self.assertEqual(retry["state"], "succeeded")
+        self.assertNotIn("data", retry)
+        read = dict(operation=request, checksum=digest(dict(action="claim", operation=request, **selection)))
+        saved = self.invoke(1, "method_receipt", **read)["data"]["result"]
+        self.assertEqual(saved, self.b.claim(operation=request, **selection))
+        self.assertFalse(self.invoke(0, "method_receipt", **read)["data"]["committed"])
+        self.invoke(1, "release", grant=grant, target=target, lease=saved["lease"])
+        ended = self.invoke(1, "method_receipt", **read)["data"]["result"]
+        self.assertEqual(ended, dict(id=target, state="ended"))
+        self.assertEqual(self.count("org_peer_claims"), 0)
+        self.assertEqual(self.count("org_peer_writes"), 4)
+
+    def test_actual_personal_learning_blind_check_and_fresh_use(self):
+        author, reader = self.w.agents
+        goal = self.a.sync()["goal"]
+        with author.store(write=True) as db:
+            args = dict(objective=goal, now=self.w.now, request_id="learn")
+            learned = agent_peer_tools.create(db, author.actor, TRAIN, name="Build tag",
+                                             purpose="Extract the first label", **args)
+            artifact = agent_peer_tools.share(db, author.actor, learned["id"], learned["version"], now=self.w.now)
+        item = dict(recipe(self.target), title="Build tag", format="tool", artifact=artifact)
+        target = self.invoke(0, "publish_method", item=item, grant=self.grants[0])["data"]["id"]
+        selected, = self.invoke(1, "search", query="Build tag")["data"]["tools"]
+        self.assertEqual(selected["id"], target)
+        public = dict(grant=self.grants[1], target=target, purpose="Check a build label.")
+        request = "acquire-000000001"
+        current = self.invoke(1, "acquire_tool", request, **public)["data"]
+        self.assertNotIn("data", self.invoke(1, "acquire_tool", request, **public))
+        # Two reference grants and one distinct acquisition.
+        self.assertEqual(self.count("org_peer_use"), 3)
+        self.assertEqual(current["record"]["fingerprint"], agent_peer_tools.fingerprint(current["artifact"]))
+        with reader.store(write=True) as db:
+            binding = agent_peer_work._link(db)
+            args = dict(objective=goal, now=self.w.now)
+            check = agent_peer_tools.evaluate(db, reader.actor, current["artifact"], BLIND, request_id="check", **args)
+            self.assertEqual((check["ok"], check["passed"]), (True, 2))
+        def commitment(value):
+            return digest([binding, goal, target, value])
+        def post(result, receipt, sample, **fields):
+            proof = dict(evidence(target, result, "local"), receipt=commitment(receipt["receipt_id"]),
+                         sample=commitment(digest(sample)), cost_micros=receipt["cost_micros"], **fields)
+            self.invoke(1, "report_evidence", "evidence-00000-" + result, grant=self.grants[1], item=proof)
+        post("pass", check, BLIND)
+        self.assertRaises(store.Conflict, self.acquire, target)
+        updated = self.invoke(1, "acquire_tool", **public)["data"]
+        self.assertEqual(updated["validation"], commitment(check["receipt_id"]))
+        with self.w.reopen(1).store(write=True) as db:
+            run = agent_peer_tools.run(db, reader.actor, updated["artifact"], USE, request_id="fresh", **args)
+            self.assertTrue(run["fresh"])
+            self.assertEqual(run["value"], "tested")
+            self.assertEqual(agent_peer_tools.run(db, reader.actor, artifact, USE, request_id="fresh", **args), run)
+        post("used", run, USE, validation=commitment(run["validation_ref"]))
+        current = self.owner("open_reference", query=f"tool:{target}")
+        self.assertEqual((current["checks"], current["uses"], current["status"]), (1, 1, "proven"))
+        self.assertNotIn(USE, encode(current))
+        self.assertNotIn("gamma", encode(current))
+
+    def test_shared_notes_supersession_starter_guides_and_private_exclusion(self):
+        from studio import org_knowledge
+        with self.w.db(write=True) as db:
+            info = dict(sector="engineering", kind="note", title="Amber manual", source="Handbook", now=self.w.now)
+            public = org_knowledge.remember(db, shared=True, body="Choose chapter six.", **info)
+            private = org_knowledge.remember(db, member_id=self.w.members[1], body="Private exception.", **info)
+        rows = self.call(1, "search", query="Amber manual")["notes"]
+        key = f"knowledge:{public}"
+        self.assertEqual([r["key"] for r in rows], [key])
+        self.assertFalse(self.call(1, "search", query=f"knowledge:{private}")["notes"])
+        self.assertEqual(self.owner("open_reference", query=key)["body"], rows[0]["body"])
+        with self.w.db(write=True) as db:
+            org_knowledge.supersede(db, public, title="Amber manual", body="Choose chapter seven.",
+                                     source="Handbook", now=self.w.now)
+        self.assertFalse(self.call(1, "search", query=key)["notes"])
+        self.assertRaises(store.Conflict, self.owner, "open_reference", query=key)
+        updated, = self.call(1, "search", query="Amber manual")["notes"]
+        self.assertEqual(updated["body"], "Choose chapter seven.")
+        starter = next(r for r in self.owner("search", kind="guide")["items"] if r["key"].startswith("starter:"))
+        guide, = self.call(1, "search", query=starter["key"])["guides"]
+        self.assertEqual((guide["title"], guide["key"]), (starter["title"], starter["key"]))
+
+    def test_withdrawn_objection_and_replacement_have_distinct_versions(self):
+        first = self.publish(recipe(self.target))["id"]
+        wrong = evidence(first, "fail", "failure")
+        ref = self.call(1, "report_evidence", "challenge-0000001", grant=self.grants[1], item=wrong)["id"]
+        self.call(1, "withdraw", "retire-challenge", grant=self.grants[1], target=ref)
+        current = self.owner("open_reference", query=f"method:{first}")
+        self.assertEqual((current["status"], current["evidence"]), ("contested", []))
+        item = recipe(self.target, replaces=first)
+        self.assertRaises(ValueError, self.call, 1, "publish_method", "wrong-0000000001",
+                          grant=self.grants[1], item=item)
+        replacement = self.publish(item, request="replace-00000001")["id"]
+        self.assertFalse(self.call(1, "search", query=f"method:{first}")["contributions"])
+        updated, = self.call(1, "search", query=f"method:{replacement}")["contributions"]
+        self.assertEqual((updated["status"], updated["version"]), ("untested", 2))
+        self.assertEqual(self.count("org_peer_proofs"), 1)
+
+    def test_large_payload_stays_on_original_transfer_without_an_extra_use(self):
+        artifact = echo()
+        artifact["source"] = artifact["source"][:-1] + "(;" + "a" * 22_000 + ";))"
+        row = dict(recipe(self.target), format="tool", artifact=artifact)
+        target = self.a.publish(row, grant=self.grants[0], operation="legacy")["id"]
+        with patch.object(agent_wasm, "run", side_effect=AssertionError("Never execute on transfer")):
+            self.assertRaises(store.Conflict, self.acquire, target)
+            original = self.b.fetch(target, grant=self.grants[1], purpose="Check the method.")
+        self.assertEqual(original["artifact"], artifact)
+        self.assertEqual(self.count("org_peer_use"), 1)
+
+    def test_metadata_only_and_ten_thousand_unrelated_tasks(self):
+        from sqlite3 import SQLITE_DENY, SQLITE_OK, SQLITE_READ
+        item = dict(recipe(self.target), format="tool", artifact=echo())
+        target = self.publish(item)["id"]
+        with self.w.db(write=True) as db:
+            db.execute("""WITH RECURSIVE d(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM d WHERE i<10000)
+                INSERT INTO org_peer_entries(goal,actor,seat,name,created,kind,target,audience,circle,details,state)
+                SELECT goal,actor,seat,name,created,kind,target,audience,circle,details,state
+                FROM org_peer_entries, d WHERE id=?""", (self.target,))
+        def authorizer(action, table, *_):
+            if action == SQLITE_READ and table in ("org_peer_artifacts", "org_peer_task_events"):
+                return SQLITE_DENY
+            return SQLITE_OK
+        with self.w.db() as db:
+            db.execute("PRAGMA query_only=ON")
+            db.set_authorizer(authorizer)
+            steps = []
+            db.set_progress_handler(lambda: steps.append(1), 1000)
+            before = db.total_changes
+            c = Context(db, self.w.now, "owner")
+            offered = {t.name: t for t in app.offer(c)}
+            result = offered["search"].handler(c, {"query": "first error"}).data
+            key = f"tool:{target}"
+            self.assertEqual(result["items"][0]["key"], key)
+            self.assertEqual(offered["open_reference"].handler(c, {"query": key}).data["key"], key)
+            actor = self.w.members[1]
+            row = db.execute("SELECT * FROM org_arrivals WHERE member=?", (actor,)).fetchone()
+            worker = Context(db, self.w.now, actor, row=row)
+            with patch.object(org_peers, "Board", side_effect=AssertionError("Metadata only")):
+                items = [tool.describe() for tool in app.offer(worker)]
+                self.assertTrue(any(t["name"] == "acquire_tool" for t in items))
+                self.assertNotIn(item["title"], encode(items))
+            self.assertEqual(before, db.total_changes)
+            self.assertLess(len(steps), 60)
+        with patch.object(org_peers.org_peer_tasks, "attach", side_effect=AssertionError("No task scan")):
+            self.assertEqual(self.call(1, "search", query=key)["tools"][0]["id"], target)
+            self.assertEqual(self.acquire(target)["artifact"], echo())

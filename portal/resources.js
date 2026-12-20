@@ -517,7 +517,8 @@ export function resourcePanel({api,visible,expires,members}){
       linking?"Studio will verify every address and check existing inboxes only. No new inboxes will be created.":
       p.existing_only?"Studio checks linked inboxes. Saving a key without a file allows members to create inboxes on your plan.":
       mail?($("mail-member").value?"Only this member can use this connection. ":"Members can use this shared connection. ")+
-        "While work runs, Studio creates and checks inboxes on request. Provider limits and charges apply.":
+        (provider==="agentmail"?"For independent agents, approve an inbox in Apps → Mail. Sending needs separate permission. ":
+          "While work runs, Studio creates and checks inboxes on request. ")+"Provider limits and charges apply.":
       pod?"Check access lists pods. Rentals need balance, catalog, pod creation and termination access.":
       "Check access lists orders. Rentals need wallet, marketplace and order creation access.");
     const compute=inventory.compute;

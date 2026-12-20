@@ -53,6 +53,12 @@ def _evidence(board, row, item):
                 break
 
 
+def method_status(row):
+    """Independent operator use, local checks and objections have different weight."""
+    return ("contested" if row["contested"] else "proven" if row["uses"] else
+            "checked" if row["checks"] else "local" if row["local_checks"] else "untested")
+
+
 def _contributions(scope, kind, detail, ref):
     # This projection checks the actual author, parent and current objective.
     # It never fetches a tool or materializes unrelated tasks and invitations.
@@ -75,9 +81,7 @@ def _contributions(scope, kind, detail, ref):
         text = library._item(row, _TEXT)
         if not text:
             continue
-        status = ("contested" if row["contested"] else "proven" if row["uses"] else
-                  "checked" if row["checks"] else "local" if row["local_checks"] else "untested")
-        item = _entry(key, category, text, row["created"], status=status, task_key=f"peer:{row['target']}",
+        item = _entry(key, category, text, row["created"], status=method_status(row), task_key=f"peer:{row['target']}",
                       revision=row["version"], version=str(row["version"]))
         if detail:
             _evidence(board, row, item)
@@ -207,8 +211,9 @@ def check_citations(db, now, body, rows):
     return "\n".join(line for line in lines if line.strip() not in citations)
 
 
-def page(db, now, *, search="", kind="", before="", item=""):
+def page(db, now, *, search="", kind="", before="", item="", limit=_PAGE):
     """A cursor or saved key only selects among references still visible now."""
+    limit = store.integer(limit, 1, _PAGE, "library page size")
     if kind not in ("", "method", "tool", "note", "guide", "contested"):
         raise ValueError("Choose a library category.")
     query = library.title_key(store.clean(search, 240, "search", optional=True))
@@ -244,7 +249,7 @@ def page(db, now, *, search="", kind="", before="", item=""):
             disputed += row["status"] == "contested"
             if not start or order<start:
                 yield order, row
-    rows = nlargest(_PAGE+1, eligible(), key=lambda pair: pair[0])
-    items = [{key:row[key] for key in _CARD} for _, row in rows[:_PAGE]]
-    return dict(items=items, before=cursor(items[-1]["key"]) if len(rows)>_PAGE else "",
+    rows = nlargest(limit+1, eligible(), key=lambda pair: pair[0])
+    items = [{key:row[key] for key in _CARD} for _, row in rows[:limit]]
+    return dict(items=items, before=cursor(items[-1]["key"]) if len(rows)>limit else "",
                 total=total, disputed=disputed)

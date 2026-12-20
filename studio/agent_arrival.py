@@ -161,9 +161,13 @@ def _request(agent, action, data, invitation, origin="", *, observe=False, intro
         fields = dict(action=action, data=data, invitation=invitation, identity=agent.identity,
                       public_key=_public(key), workspace=row["workspace"], reference=row["reference"],
                       serial=row["serial"] if observe else row["serial"] + 1, nonce=token_hex(16))
-        if action == "history" or action == "poll" and "lookup" in data:
+        if (action == "history" or action == "poll" and "lookup" in data
+                or action == "apps" and data.get("action") == "discover"):
             from . import agent_history
             agent_history.sign_intent(key, fields)
+        elif action == "apps" and "protocol" in data:
+            from . import agent_apps
+            data["proof"] = _signed(key, b"request", agent_apps.domain(fields))["signature"]
         message = _signed(key, b"request", fields)
         raw = _packet(message)
         if not observe:

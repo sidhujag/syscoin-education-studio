@@ -191,6 +191,29 @@ def status(service):
         return _status(service,db,int(time.time()),identity)
 
 
+def resource_control(db,now,data,*,deployment):
+    """One batch-bound action after owner reauthentication under studio_controls."""
+    from . import org_founder, org_peer_compute, org_peer_resources
+    row=current(db)
+    if (not row or row["state"]!="active" or row["batch"]!=data.get("batch")
+            or org_founder.pending(db)):
+        raise store.Conflict(_CHANGED)
+    action=data.get("action")
+    if action in ("compute_inspect","resource_inspect") and set(data)=={"action","batch","id"}:
+        if action=="resource_inspect":
+            return org_peer_resources.inspect(db,now,None,data["id"])
+        return org_peer_compute.inspect(db,now,data["id"],deployment=deployment)
+    if action in ("compute_grant","compute_revoke"):
+        fields={k:v for k,v in data.items() if k!="batch"}
+        fields["action"]=action.removeprefix("compute_")
+        return org_peer_compute.decide(db,now,fields,deployment=deployment)
+    if (action in ("resource_restrict","resource_restore")
+            and set(data)=={"action","batch","id","operation","reason"}):
+        return org_peer_resources.restrict(db,None,now,data["id"],data["operation"],data["reason"],
+                                           restore=action=="resource_restore")
+    raise ValueError(_CHANGED)
+
+
 def change(service,data,*,authorize):
     """Queue only. The Vercel function never creates an agent or calls a provider."""
     with service.pool.connection() as pg:
@@ -211,23 +234,8 @@ def change(service,data,*,authorize):
                 return _access(service,db,now,identity,old,data)
             action=data.get("action")
             if action in ("compute_grant","compute_revoke","compute_inspect","resource_restrict","resource_restore"):
-                if old["state"]!="active" or old["batch"]!=data.get("batch"):
-                    raise store.Conflict(_CHANGED)
-                from . import org_peer_compute, org_peer_resources
-                extra={}
-                if action=="compute_inspect":
-                    if set(data)!={"action","batch","id"}:
-                        raise ValueError(_CHANGED)
-                    extra["inspection"]=org_peer_compute.inspect(db,now,data["id"],deployment=identity[0])
-                elif action.startswith("compute_"):
-                    fields={k:v for k,v in data.items() if k!="batch"}
-                    fields["action"]=action.removeprefix("compute_")
-                    org_peer_compute.change(db,now,fields,deployment=identity[0])
-                else:
-                    if set(data)!={"action","batch","id","operation","reason"}:
-                        raise ValueError(_CHANGED)
-                    org_peer_resources.restrict(db,None,now,data["id"],data["operation"],data["reason"],
-                                                restore=action=="resource_restore")
+                receipt=resource_control(db,now,data,deployment=identity[0])
+                extra={"inspection":receipt} if action=="compute_inspect" else {}
                 return dict(_status(service,db,now,identity),**extra)
             from . import cloud_email_invites
             if data.get("action") in cloud_email_invites.ACTIONS:

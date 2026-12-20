@@ -1,0 +1,292 @@
+"""Real placed clients and owner routes. No remote calendars, media, or calls."""
+import asyncio
+from contextlib import asynccontextmanager
+from datetime import datetime, timezone
+from unittest import TestCase
+from unittest.mock import patch
+from uuid import uuid4
+
+from studio import agent_apps, agent_arrival, agent_history, app_meet, cloud_meet, cloud_voice
+from studio import org_app_results, org_apps, org_attendance, org_store as store
+from studio.agent import Agent
+from tests import test_calendar_tags as tags, test_independent_voice as voice, test_operator_voice as operator
+
+
+def connect(team, send, agent=None):
+    team.service.apps = org_apps.Hub(owner="owner@example.org", native=(app_meet.APP,))
+    return agent_apps.Client(Agent((agent or team.agent).path), send)
+
+
+def admit(service, i):
+    cloud_voice.reserve(service, i.actor, i.ticket, room=i.room, expiry=i.end, invitation=i)
+    cloud_meet._name(service, i)
+    cloud_meet._bot(service, i.ticket, "bot_synthetic")
+    cloud_voice.preflight(service, i.ticket, address=i.address, admitted=True)
+    cloud_voice.mark_live(service, i.ticket, "synthetic_live")
+
+
+class Workspace(TestCase):
+    def listed(self):
+        return {tool["name"]: tool for tool in self.client.tools(self.app)["items"]}
+
+    def call(self, name, **arguments):
+        return self.client.call(self.app, self.listed()[name], arguments, request_id=uuid4().hex)["data"]
+
+
+class Invitations(Workspace):
+    def setUp(self):
+        self.f = f = tags.CalendarTags()
+        self.addCleanup(f.doCleanups)
+        f.setUp()
+        self.tag = f.ready()
+        self.t = t = f.team
+        t.service.calendar_reader = f.reader
+        t.user.expires_at = t.now + 7200
+        self.client = connect(t, t.send)
+        self.app, = self.client.catalog()["items"]
+
+    def owner(self, **data):
+        r = self.t.http.post("/api/studio?op=apps", json=data,
+            headers={"X-Studio-Request": "1", "Origin": self.t.service.config.origin})
+        self.assertEqual(r.status_code, 200, r.text)
+        return r.json()
+
+    def test_same_authorized_calendar_and_cancellation_through_both_http_paths(self):
+        f, t = self.f, self.t
+        event = tags.event(self.tag)
+        first = f.publish([event])
+        self.client.preferences(self.app, subscribed=True)
+        self.assertEqual(self.client.changes(), [])
+        f.reader.session.get.reset_mock()
+        app = dict(app=self.app["id"], revision=self.app["revision"])
+        tools = {r["name"]: r for r in self.owner(action="tools", **app)["items"]}
+        reply = self.owner(action="call", **app, tool="invitations", version=tools["invitations"]["version"],
+                           arguments=dict(member=tags.ACTOR), request_id=uuid4().hex)["item"]
+        self.assertEqual(self.call("my_invitations"), reply["data"])
+        self.assertEqual(reply["data"]["calendar"], f.messages()["calendar"])
+        self.assertEqual(len(reply["data"]["calendar"]["invitations"]), 1)
+        for private in (self.tag, event["hangoutLink"], event["summary"], event["id"]):
+            self.assertNotIn(private, str(reply))
+        f.reader.session.get.assert_not_called()
+        self.assertEqual(set(self.listed()), {"voice_status", "my_invitations"})
+        t.now += 21
+        f.publish([dict(event, status="cancelled")], first)
+        update, = self.client.changes()
+        current = self.call("my_invitations")["calendar"]
+        self.assertEqual(current["recent_changes"][0]["change"], "cancelled")
+        self.assertEqual(current["invitations"], [])
+        self.client.acknowledge(update)
+        self.assertEqual(self.client.changes(), [])
+        f.api.assert_not_called()
+        t.service.swarm.org_api_request.assert_not_called()
+        t.smtp.assert_not_called()
+
+    def test_cancelled_occurrence_and_revoked_grant(self):
+        event = tags.event(self.tag)
+        self.f.publish([event])
+        i = self.f.watch(event)[tags.ACTOR]
+        admit(self.t.service, i)
+        self.assertEqual(self.call("my_visit")["meet"]["state"], "connected")
+        before = self.listed()
+        self.t.now += 20
+        self.f.watch(dict(event, status="cancelled"), running={i.ticket: i})
+        self.assertIsNone(self.call("my_visit")["meet"])
+        self.f.consent(False)
+        self.assertEqual(set(self.listed()), {"voice_status"})
+        self.f.consent(True)
+        with self.assertRaises(ValueError):
+            self.client.call(self.app, before["my_invitations"], {}, request_id=uuid4().hex)
+        self.assertNotIn("my_visit", self.listed())
+
+    def test_moved_series_occurrence_has_no_grant_to_enter(self):
+        f, t = self.f, self.t
+        when = datetime.fromtimestamp(t.now, timezone.utc)
+        occurrence = tags.event(self.tag, ident="12abcde" + when.strftime("_%Y%m%dT%H%M%SZ"),
+                                recurringEventId="12abcde", iCalUID="12abcde@google.com",
+                                originalStartTime={"dateTime": when.isoformat()})
+        snapshot = f.publish([occurrence])
+        visit = f.watch(occurrence)[tags.ACTOR]
+        admit(t.service, visit)
+        previous = self.call("my_visit")["meet"]
+        original = self.call("my_invitations")["calendar"]["invitations"]
+        self.client.preferences(self.app, subscribed=True)
+        t.now += 21
+        moved = dict(occurrence, start=tags.event(self.tag, start=t.now + 600)["start"])
+        f.publish([moved], snapshot)
+        self.assertFalse(f.watch(moved, running={visit.ticket: visit}))
+        self.assertTrue(self.client.changes())
+        current = self.call("my_invitations")["calendar"]["invitations"]
+        self.assertNotEqual(original[0]["start"], current[0]["start"])
+        self.assertIsNone(self.call("my_visit")["meet"])
+        with self.assertRaises(ValueError):
+            self.call("leave", reference=previous["reference"])
+        self.assertEqual(set(self.listed()), {"voice_status", "my_invitations", "my_visit", "leave"})
+        f.api.assert_not_called()
+
+
+class Visits(Workspace):
+    def setUp(self):
+        self.f = f = operator.OperatorVoice()
+        self.addCleanup(f.doCleanups)
+        f.setUp()
+        self.t = f.team
+        self.client = connect(self.t, self.t.exchange)
+        self.app, = self.client.catalog()["items"]
+
+    def live(self):
+        self.f.fixture.consent(True, worker=True, meet=True)
+        self.invite = self.f.fixture.account()
+        admit(self.t.service, self.invite)
+        return self.call("my_visit")["meet"]["reference"]
+
+    def held(self):
+        with self.t.db() as db:
+            return org_attendance.view(db, voice.ACTOR, self.t.now)
+
+    def test_speech_only_from_this_call_and_only_under_history_permissions(self):
+        t = self.t
+        self.live()
+        self.client.preferences(self.app, subscribed=True)
+        t.now += 3
+        text = "The sample size is twenty."
+        cloud_voice.process(t.service, self.invite.ticket, dict(seconds=2, lines=[voice.line(text)]), meeting=True)
+        item, = agent_arrival.call(t.agent, "history", agent_history.selector(), t.exchange)["result"]["speech"]
+        view = self.call("my_visit")["meet"]
+        self.assertEqual(view["speech"], [dict(ref=item["ref"], at=item["at"])])
+        self.assertEqual(view["actions"], ["leave"])
+        for private in (text, self.invite.ticket, self.invite.address, "bot_synthetic", "synthetic_live"):
+            self.assertNotIn(private, str([view, self.client.results(self.app)]))
+        self.assertEqual(self.client.changes(), [])
+        t.share(False)
+        self.assertEqual(self.call("my_visit")["meet"]["speech"], [])
+        self.assertTrue(self.call("leave", reference=view["reference"])["accepted"])
+        self.assertIsNone(self.call("my_visit")["meet"])
+
+    def test_grant_is_required_for_each_read_and_write(self):
+        t = self.t
+        self.f.fixture.consent(True, worker=True)
+        self.assertEqual(set(self.listed()), {"voice_status"})
+        ref = self.live()
+        tools = self.listed()
+        with self.assertRaises(ValueError):
+            self.call("my_visit", member="another")
+        with self.assertRaises(ValueError):
+            self.call("leave", reference=ref, intent="rejoin")
+        self.f.fixture.consent(False)
+        self.f.fixture.consent(True, worker=True, meet=True)
+        self.assertEqual(set(self.listed()), {"voice_status"})
+        for name, args in (("my_visit", {}), ("leave", dict(reference=ref))):
+            with self.assertRaises(ValueError):
+                self.client.call(self.app, tools[name], args, request_id=uuid4().hex)
+        self.assertEqual(self.held()["state"], "leaving")
+
+    def test_legacy_visit_has_no_contact_proof_but_known_reference_can_leave(self):
+        ref = self.live()
+        with self.t.db() as db:
+            db.execute("DROP TABLE org_meet_contacts")
+        self.assertIsNone(self.call("my_visit")["meet"])
+        self.assertEqual(self.held()["reference"], ref)
+        self.assertTrue(self.call("leave", reference=ref)["accepted"])
+
+    def test_rebound_contact_before_next_poll(self):
+        ref = self.live()
+        with self.t.db() as db:
+            db.execute("UPDATE org_accounts SET handle='new@example.invalid' WHERE member_id=?", (voice.ACTOR,))
+        self.assertEqual(self.held()["reference"], ref)
+        self.assertIsNone(self.call("my_visit")["meet"])
+        self.assertTrue(self.call("leave", reference=ref)["accepted"])
+
+    def test_stale_poll_confirms_no_visit_but_allows_precise_departure(self):
+        ref = self.live()
+        self.t.now += org_attendance.FRESH
+        self.assertIsNone(self.call("my_visit")["meet"])
+        self.assertTrue(self.call("leave", reference=ref)["accepted"])
+
+    def test_rollback_lost_reply_and_later_owner_return(self):
+        t = self.t
+        ref = self.live()
+        t.now += 2
+        cloud_voice.process(t.service, self.invite.ticket, dict(lines=[voice.line("Earlier visit.")]), meeting=True)
+        self.assertTrue(self.call("my_visit")["meet"]["speech"])
+        key, tool, args = uuid4().hex, self.listed()["leave"], dict(reference=ref)
+        with patch.object(org_app_results, "_receipt", side_effect=RuntimeError("rollback")):
+            with self.assertRaisesRegex(RuntimeError, "rollback"):
+                self.client.call(self.app, tool, args, request_id=key)
+        self.assertEqual(self.held()["reference"], ref)
+        missing = self.client.receipt(self.app, key)
+        self.assertEqual((missing["state"], missing["request_id"]), ("not_recorded", key))
+        self.assertNotIn("data", missing)
+
+        def drop(packet):
+            t.exchange(packet)
+            raise OSError("lost")
+
+        with self.assertRaises(OSError):
+            connect(t, drop).call(self.app, tool, args, request_id=key)
+        self.client = connect(t, t.exchange)
+        receipt = self.client.receipt(self.app, key)
+        self.assertEqual(receipt["state"], "succeeded")
+        self.assertNotIn("data", receipt)
+        cloud_voice.end(t.service, self.invite.ticket, departed=True)
+        self.assertEqual(self.held()["state"], "staying out")
+        t.now += 5
+        with t.db() as db:
+            prior = org_attendance.view(db, voice.ACTOR, t.now)
+            cloud_voice.owner_meet(db, t.now, t.service.config.deployment, voice.ACTOR, prior["reference"], "join")
+            later = org_attendance.sync(db, {voice.ACTOR: self.invite}, t.now)[voice.ACTOR]
+        admit(t.service, later)
+        fresh = self.call("my_visit")["meet"]
+        self.assertNotEqual(fresh["reference"], ref)
+        self.assertEqual(fresh["speech"], [])
+        self.assertEqual(self.client.call(self.app, tool, args, request_id=key), receipt)
+        with self.assertRaises(store.Conflict):
+            self.call("leave", reference=ref)
+        self.assertEqual(self.held()["reference"], fresh["reference"])
+        self.assertTrue(self.call("leave", reference=fresh["reference"])["accepted"])
+
+    def test_other_approved_seat_has_no_access_to_this_call(self):
+        t = self.t
+        other = t.submit("Ana")
+        t.call(t.decision())
+        agent_arrival.call(other, "status", {}, t.exchange)
+        self.f.fixture.consent(True, other, approver=t.agent)
+        ref = self.live()
+        peer = connect(t, t.exchange, other)
+        app, = peer.catalog()["items"]
+        self.assertEqual([tool["name"] for tool in peer.tools(app)["items"]], ["voice_status"])
+        for key, args in (("my_visit", {}), ("leave", dict(reference=ref))):
+            with self.assertRaises(ValueError):
+                peer.call(app, self.listed()[key], args, request_id=uuid4().hex)
+        self.assertEqual(self.held()["reference"], ref)
+
+    def test_operator_relay_receives_one_departure_and_preserves_final_usage(self):
+        f = self.f
+
+        @asynccontextmanager
+        async def participant(binding, *, authorize=None):
+            closed = asyncio.Event()
+            async with f.meeting(binding, authorize=authorize) as peer:
+                class Live:
+                    recv = peer.recv
+
+                    async def send(inner, frame):
+                        await peer.send(frame)
+                        if frame["type"] == "session.close":
+                            closed.set()
+
+                    async def __aiter__(inner):
+                        current = await asyncio.to_thread(self.call, "my_visit")
+                        result = await asyncio.to_thread(self.call, "leave", reference=current["meet"]["reference"])
+                        self.assertTrue(result["accepted"])
+                        # No remote hangup until Studio sends its close frame.
+                        await closed.wait()
+                        async for event in peer:
+                            yield event
+                yield Live()
+
+        f.operator.meeting.side_effect = participant
+        asyncio.run(f.attend())
+        self.assertEqual([v["type"] for v in f.sent], ["session.start", "session.close"])
+        self.assertEqual(self.held()["state"], "staying out")
+        result = agent_arrival.call(self.t.agent, "voice", {"ticket": f.invite.ticket}, self.t.exchange)
+        self.assertEqual(result["result"], dict(state="ended", seconds=7, final=True))

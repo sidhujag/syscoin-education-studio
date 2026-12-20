@@ -10,7 +10,7 @@ import threading
 import time
 
 from . import cloud_calendar, cloud_meet, cloud_presentation, cloud_ssh
-from .attendee import Attendee
+from .attendee import Attendee, participants
 
 _LEASE="python3 -ISB .local/share/syscoin-studio-meet/lease.py"
 _LOCAL="127.0.0.1"
@@ -18,12 +18,6 @@ _ORIGIN="wss://studio-voice.internal:8443"
 _RECHECK=5
 _ALIVE=15
 _PROBE=180
-# Attendee edcbb5e BotEventManager.get_in_meeting_states_q_filter counts
-# even leaving and post_processing against the project concurrency limit.
-_OCCUPIED=("joining","joined_recording","joined_not_recording","waiting_room",
-           "joined_recording_paused","joining_breakout_room","leaving_breakout_room",
-           "joined_recording_permission_denied","leaving","post_processing",
-           "connecting","connected","disconnecting")
 
 
 class _Unavailable(Exception):
@@ -91,11 +85,8 @@ async def _keepalive(proc,lobby):
 
 
 def _authenticated(api):
-    # A health endpoint alone cannot verify the project. Check without reading visits.
     try:
-        page=api("?deduplication_key=studio-readiness-"+secrets.token_hex(16))
-        if page.get("results")!=[] or page.get("next"):
-            raise ValueError()
+        participants(api).check_ready()
     except Exception:
         raise _Unavailable("participant") from None
 
@@ -103,18 +94,10 @@ def _authenticated(api):
 def _openings(api,capacity,tickets):
     """Include in-flight creates and other occupants of this dedicated project."""
     try:
-        page=api("?"+"&".join("states="+state for state in _OCCUPIED))
-        rows=page["results"]
-        if not isinstance(rows,list) or any(row["state"] not in _OCCUPIED for row in rows):
+        free=participants(api).openings(capacity,tickets)
+        if type(free) is not int or not 0<=free<=capacity:
             raise ValueError()
-        if page.get("next"):
-            return 0
-        # A local reservation may not have reached Attendee yet. Count it
-        # once, even if it became visible while the request was in flight.
-        pending={"studio-"+ticket for ticket in tickets}
-        for row in rows:
-            pending.discard(row.get("deduplication_key"))
-        return max(0,capacity-len(rows)-len(pending))
+        return free
     except Exception:
         raise _Unavailable("participant") from None
 

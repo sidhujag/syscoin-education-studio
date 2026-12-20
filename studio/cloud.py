@@ -113,9 +113,12 @@ class Service:
         self.swarm.org_route_revision=lambda:self.vault.metadata()["revision"]
         from . import cloud_people
         self.identity.participant = cloud_people.resolve(self.swarm.db_path)
-        if getattr(config, "apps_file", ""):
-            from .org_apps import Hub
-            self.apps = self.swarm.org_apps = Hub(config.apps_file, owner=config.owner)
+        from .app_native import registry
+        from .org_apps import Hub
+        self.apps = Hub(getattr(config, "apps_file", ""), owner=config.owner, native=registry())
+        # The worker checks built-in subscriptions and approvals even on a
+        # workspace with no separately configured MCP service.
+        self.swarm.org_apps = self.apps
         if not org_runtime.api_model(self.swarm):
             # The persisted roster determines whether Studio must run a model.
             # A later environment edit cannot convert an existing hosted team.
@@ -312,20 +315,14 @@ class Service:
                                            voice=data["voice"],recall=data["recall"])
             return response({"preferences":updated.view()})
         if op == "messages":
-            if not re.fullmatch(r"[a-z0-9_-]{1,100}", member):
+            if not org_chat.ID.fullmatch(member):
                 return error(400, "Choose one member.")
             before = organization._cursor(data, "before")
             with org_store.database(self.swarm.db_path) as db:
                 now = int(time.time())
-                history = org_chat.history(db, now, "dm:" + member, before, owner=True)
-                from . import cloud_briefing, cloud_direct, org_attendance, org_worklog
-                from . import org_meet_chat
-                org_meet_chat.annotate(db,now,member,history["items"])
-                cloud_briefing.update_attachments(db,now,history["items"])
-                org_worklog.annotate(db,now,"dm:"+member,history["items"])
-                if apps := getattr(self, "apps", None):
-                    from . import org_app_chat
-                    org_app_chat.decorate(db, now, apps.read(), "owner", history["items"])
+                from . import cloud_briefing, cloud_direct, org_attendance
+                history,items,visible=cloud_briefing.owner_history(db,now,"dm:"+member,before,
+                    apps=getattr(self,"apps",None))
                 meet=org_attendance.view(db,member,now)
                 direct = cloud_direct.latest(db,member,now) if not before else None
                 from . import cloud_calendar, cloud_calendar_tags
@@ -336,7 +333,7 @@ class Service:
                 from . import org_perspective, org_steering
                 learning = org_perspective.changes(db, member, now)
                 task = org_steering.active(db,now,member)
-                steering = org_steering.receipts(db,[m["id"] for m in history["items"] if not m.get("held")])
+                steering = org_steering.receipts(db,visible)
                 # A busy conversation must not push the latest reports out of view.
                 reports = [dict(row) for row in db.execute("""SELECT id,title,kind,created_at
                     FROM org_events WHERE member_id=?
@@ -346,7 +343,7 @@ class Service:
                 for report in reports:
                     if report["id"] in held:
                         report["title"] = "Source on hold"
-                cloud_media.describe(self.pool,history["items"],db=db)
+                cloud_media.describe(self.pool,items,db=db)
                 from . import org_checkins, org_pods, org_arrival_mail, org_arrival_media, org_voice_access
                 # The owner can edit the profile from any page. A fresh read
                 # recovers a lost save receipt or a conflict in another tab.
@@ -360,7 +357,7 @@ class Service:
             keys = ("id","member_id","body","created_at","unread","held","kind","reply","answers","media","simulated",
                     "work","work_unavailable","meet_delivery","tasks","subject","app_card")
             return response({"member":member, **({"email":address} if address else {}), "items":[{k:item[k] for k in keys if k in item}
-                                                       for item in history["items"]],
+                                                       for item in items],
                              "before":history["before"], "reports":reports,**history["owner"],
                              **({"preferences":prefs.view(),"schedule":schedule} if prefs else {"voice":available}),
                              **({"media_previews":True} if previews else {}),
@@ -529,9 +526,11 @@ class Service:
         if not user:
             return error(401, "Sign in to Studio.")
         if op == "apps":
-            from . import cloud_apps
+            from . import app_native, cloud_apps
             try:
                 return response(cloud_apps.portal(self, session, user, data))
+            except app_native.ConfirmAccount:
+                return error(428, "Confirm your Google sign-in for this change.")
             except PermissionError:
                 return error(403, "Check your membership and app access.")
         if op in ("channel-list","channel-read","channel-post","channel-preview"):
@@ -836,13 +835,10 @@ def routes(service=None):
             data = {k:query[k] for k in ("job","before") if k in query}
             if len(data)>1:
                 return error(400, "Choose a job or a page.")
-        elif op in ("messages","peers","channel-list") and "before" in request.query_params:
-            cursors = request.query_params.getlist("before")
-            data["before"] = cursors[0] if len(cursors) == 1 else ""
-        if op=="peers" and "resource" in query:
-            if query["resource"] not in ("uses","attention"):
+        elif op in ("messages","peers","channel-list"):
+            data = {k:query[k] for k in ("before","resource") if k in query}
+            if "resource" in data and data["resource"] not in ("uses","attention"):
                 return error(400,"Choose the shared activity view.")
-            data["resource"]=query["resource"]
         try:
             if op in ("heartbeat","batch"):
                 from . import cloud_resources

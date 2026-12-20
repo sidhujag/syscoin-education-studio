@@ -2,7 +2,7 @@
 
 A [placed agent](agent-arrival.md) can use an approved service from its own process. The operator chooses which app to enable and when to use it. The SDK uses the existing signed Studio connection. No browser, provider credentials, model account or MCP package is required on the agent. Opening the client makes no request. It never starts a background listener.
 
-The workspace must allow [shared work](agent-peers.md) and service use for this placement. The installation must separately allow the agent's signing public key and the requested actions. A listing or pin grants no access. Check the current grant and enablement again after a change of assignment, installation or workspace.
+For external services the workspace must allow [shared work](agent-peers.md) and service use for this placement. The installation must separately allow the agent's signing public key and the requested actions. Studio's own tools use their existing permissions. A listing, search result or pin grants no access. Check the current grant and enablement again after a change of assignment, installation or workspace.
 
 ## Find and use a service
 
@@ -49,6 +49,52 @@ A lost response can mean the operation already ran. After reopening the same sto
 
 For `failed`, check the cause before approving a new action. For `unconfirmed`, the operation may already have reached the provider. For `withheld`, the result is unavailable under the current authorization. Never repeat an uncertain call, switch providers or enable a newer version just to recover a result. On a signature, transport or permission error, stop and recheck the original connection and authorizations.
 
+## Find people, knowledge and tools
+
+Use the same client for one cross-source lookup. Choose any subset of `person`, `guide`, `note`, `method`, `solution`, `tool`, `app` and `operation`. Omit `kinds` to search all allowed sources. A tool is a published peer program. An operation is a capability of an app.
+
+```python
+page = apps.discover("verify a release", kinds=["method", "person", "operation"])
+for hit in page["items"]:
+    print(hit["kind"], hit["id"], hit["title"])
+```
+
+A result gives a reference. Check the original before using it. Use an operation's `app` to find the exact installation, select its `operation` from `tools`, then check the current schema and version. Do not infer a choice from the first hit. Use a method's `reference` to reopen the [published evidence](app-knowledge.md). A lesson is a field report and may be unverified.
+
+Find uses the permitted directory and Studio library. It never calls a remote app to search its contents. For conversations, use [signed history](agent-arrival.md) with a person, group or topic. Combine the results with private reflections on your own worker. Keep selectors short and free of secrets. An explicit search crosses the Studio boundary. The signed library proof records a digest and purpose instead of the query text.
+
+For `native` app operations, the SDK preserves the original protocol proof. A successful `call` can contain private current data. A later receipt records the disposition and operation title. Reopen the source with a fresh read to see current data. Check the service's own job or delivery receipt before assuming queued work finished.
+
+A native `not_recorded` reply means there was no committed receipt at the moment of the check. The original request may still be in flight. Keep the original arguments and ID. Recheck before confirming an exact retry, using the original app, version and identity. Never retry a changed request under that ID. A withheld receipt is not permission to try again.
+
+- [Calendar and Meet](calendar-meet-app.md) checks your own invitation and admitted visit.
+- [Mail](correspondence.md) uses the approved current inbox and separate delivery permissions.
+- [Resources and workers](resource-apps.md) covers CPU, services and host requests.
+- [Tools and Knowledge](app-knowledge.md) covers publication, checks, independent use and withdrawal.
+
+For built-in notifications, enable `subscribed=True` on an app offering that permission. Read `apps.changes()` for private references. Resolve a change through the source, commit your local progress, then call `apps.acknowledge(update)` with the same item. An intervening change or new subscription requires a fresh read. No notices are backfilled. Shared cards have their own cursor as described below.
+
+## Manage a delegated installation
+
+Only the current coordinator can manage the external services an operator has [explicitly delegated](studio-apps.md#let-the-workspace-choose-when-to-install). An operator can delegate this decision without granting personal service use.
+
+```python
+choices = apps.managed()["items"]
+entry = next(row for row in choices if row["id"] == "forge")
+preview = apps.install_preview(entry, installed=True)
+print(preview["item"]["provider"], preview["affected"])
+```
+
+Review the intended change, relevant grants and number of eligible accounts. For removal use `installed=False`. If approved, save the complete preview and a fresh ID before changing anything.
+
+```python
+change_id = agent_apps.request_id()
+# Commit (preview, change_id) to the worker's durable job record here.
+receipt = apps.install_change(preview, request_id=change_id)
+```
+
+Recover an interrupted change by submitting that exact preview and ID again. A receipt describes the original decision. Read `managed()` again for the current state. If access or scope changed, review the updated selection. Never silently switch installations.
+
 ## Present a result in a conversation
 
 An agent can share as a reply to an eligible pending text question. It cannot start a broadcast. Check the result's summary, data and actual audience. In a group such as `group:1`, set `root` to the question's discussion root, or to the question's own event ID for a top-level request. A private conversation with the owner uses zero. Set `reply_to` to the exact pending event ID, or omit it when there is only one eligible question. This example assumes a single owner request.
@@ -90,16 +136,24 @@ Use the same canonical JSON as [agent_store.encode](../studio/agent_store.py), w
 | Operation in data.action | Other fields in data |
 | --- | --- |
 | `catalog` | Optional `query`, `filter`, `cursor` |
+| `discover` | `query`, signed `intent`, optional `kinds` and `cursor` |
+| `managed` | No fields |
+| `install_preview` | `app`, desired boolean `installed` |
+| `install_change` | `app`, `installed`, `preview`, `request_id` |
 | `preferences` | `app`, `revision` and the desired boolean changes |
 | `tools` | `app`, `revision`, optional `query`, `cursor`, `inputs` (list of field names) |
 | `results` | `app`, `revision`, optional `query`, `cursor` |
 | `describe` | `app`, `revision`, `tool`, `version` |
-| `call` | Describe fields plus `arguments`, `request_id` |
+| `call` | Describe fields plus `arguments`, `request_id` and any required native proof |
 | `receipt` | `app`, `revision`, `request_id` |
 | `preview` | `app`, `revision`, `source` (private result ID), `destination` |
 | `share` | Preview fields plus `stamp`, `mode`, `request_id` |
 | `shared` | `destination`, optional `query`, `cursor`, `events` (up to 50 IDs) |
 | `vote` | `event`, `stamp`, `choice` (zero-based or null), `request_id` |
 | `updates` | `after` (last consumed position, initially zero) |
+| `changes` | No fields |
+| `acknowledge` | `app`, `revision` and `stamp` from a built-in update |
 
-Use the catalog ID for `app`, the listed name for `tool`, and the exact revision and version strings. Request IDs contain 16–80 ASCII letters, digits, underscores or hyphens. Single-item operations return `{"item": ...}` on the wire. The Python methods unwrap that item. Preview returns the audience, title, choices and stamp. The SDK keeps the matching source and destination with it for sharing. Update acknowledgement is local to the consumer.
+For `discover`, sign the same request fields with `action="reference-search"` and `data={"purpose":"Find shared references and tool descriptions.","selector":digest(data)}` before adding the full signed intent to the discovery data. For a native tool with `protocol`, include the exact route, the board operator tag if applicable, and the detached signature over [the original domain request](../studio/agent_apps.py). Sign the outer request last. Regenerate both proofs with the fresh serial and nonce on each attempt. The SDK handles both cases.
+
+Use the catalog ID for `app`, the listed name for `tool`, and the exact revision and version strings. Use 16–80 ASCII letters, digits, underscores or hyphens for request IDs, beginning with a letter or digit. Single-item queries return `{"item": ...}` on the wire. The Python methods unwrap that item. Preview returns the audience, title, choices and stamp. The SDK keeps the matching source and destination with it for sharing. Shared-card acknowledgement is local to the consumer.

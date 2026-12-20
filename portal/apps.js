@@ -31,12 +31,23 @@ const div=(cls,...children)=>{
 const hint=text=>node("p","ap-hint",text);
 const heading=text=>node("h3","ap-title",text);
 const line=(...items)=>items.filter(Boolean).join(" · ");
+const display=value=>typeof value==="boolean"?(value?"Yes":"No"):String(value);
 const label=text=>String(text).replaceAll("_"," ").replace(/^\w/,s=>s.toUpperCase());
 const id=()=>crypto.randomUUID();
 const identity=app=>({app:app.id,revision:app.revision});
 const when=time=>time?new Date(time*1000).toLocaleString(undefined,{dateStyle:"medium",timeStyle:"short"}):"";
 const logo=name=>node("span","ap-mark",Array.from(name.trim()||"A")[0].toUpperCase());
 const stateName={succeeded:"Saved",unconfirmed:"Unconfirmed",withheld:"Withheld",failed:"Failed"};
+const findKind={person:"Person",method:"Method",tool:"Tool",guide:"Guide",note:"Note",
+  solution:"Lesson",app:"App",operation:"Operation"};
+const findKinds={people:["person"],methods:["method"],knowledge:["note","guide","tool"],
+  lessons:["solution"],apps:["app"],operations:["operation"]};
+function sourceLabel(item){
+  const evidence={contested:"Disputed",proven:"Used by another operator",checked:"Checked by another operator",
+    local:"Team checks only",untested:"Untested"};
+  return line(findKind[item.kind],item.kind==="solution"?"Unverified":evidence[item.status],
+    item.kind==="operation"?item.name:"",item.provider||item.byline);
+}
 function status(text=""){
   const el=hint(text);el.setAttribute("role","status");return el;
 }
@@ -47,6 +58,37 @@ function row(title,subtitle,run,name){
   copy.append(node("strong","",title),node("small","",subtitle));
   b.append(copy,icon("next"));return b;
 }
+// The array supplies order only. Keep the exact values in the document and
+// treat the sparkline as a visual aid, with no assumed units or time scale.
+function series(values,list){
+  const low=Math.min(...values),high=Math.max(...values);
+  const scale=Number.isFinite(high-low)?1:2; // Opposite finite extremes can overflow on subtraction.
+  const span=high/scale-low/scale;
+  const points=values.map((v,i)=>{
+    const fraction=span?(high/scale-v/scale)/span:0.5;
+    return (4+292*i/(values.length-1)).toFixed(2)+","+(8+84*fraction).toFixed(2);
+  });
+  function svg(tag,attrs,...children){
+    const el=document.createElementNS("http://www.w3.org/2000/svg",tag);
+    for(const [k,v] of Object.entries(attrs))el.setAttribute(k,v);
+    el.append(...children);return el;
+  }
+  const fill="series-"+id(),stroke={stroke:"currentColor","vector-effect":"non-scaling-stroke"};
+  const chart=svg("svg",{viewBox:"0 0 300 100",preserveAspectRatio:"none"},
+    svg("defs",{},svg("linearGradient",{id:fill,x2:0,y2:1},
+      svg("stop",{"stop-color":"currentColor","stop-opacity":0.24}),
+      svg("stop",{offset:1,"stop-color":"currentColor","stop-opacity":0}))),
+    svg("path",{...stroke,d:"M4 8H296 M4 50H296 M4 92H296","stroke-width":1,"stroke-dasharray":"2 5",opacity:0.28}),
+    svg("polygon",{points:"4,100 "+points.join(" ")+" 296,100",fill:"url(#"+fill+")"}),
+    svg("polyline",{...stroke,points:points.join(" "),"stroke-width":2}),
+    svg("path",{...stroke,d:"M"+points.at(-1)+"h0.01","stroke-width":6}));
+  const range=div("range",node("span","",high));
+  if(low!==high)range.append(node("span","",low));
+  const plot=div("plot",range,chart);
+  plot.ariaHidden="true";
+  list.role="list";list.ariaLabel=values.length+" values in order";
+  return div("series",plot,list);
+}
 function resultBody(result){
   const body=div("result",node("p","ap-answer",result.summary));
   const data=result.data;
@@ -54,22 +96,22 @@ function resultBody(result){
   // Bound the native preview even for many tiny or deeply nested values.
   // The original structured result remains available without another call.
   let remaining=200;
-  function render(value,depth=0){
+  function render(value,depth=0,inArray=false){
     if(value===null)return node("span","ap-empty","Not provided");
     if(value==="")return node("span","ap-empty","Empty text");
-    if(typeof value==="boolean")return value?"Yes":"No";
-    if(typeof value!=="object")return String(value);
+    if(typeof value!=="object")return display(value);
     const array=Array.isArray(value),entries=Object.entries(value);
     if(!entries.length)return node("span","ap-empty",array?"No items":"No fields");
     if(depth>=6||entries.length>remaining)return node("span","ap-empty","See JSON for details");
     remaining-=entries.length;
     if(array){
       const records=value.some(v=>v&&typeof v==="object");
-      const list=node("ul",records?"ap-records":"ap-items");
+      const ordered=!inArray&&value.length>=4&&value.length<=64&&entries.length===value.length&&value.every(Number.isFinite);
+      const list=node(ordered?"ol":"ul",records?"ap-records":"ap-items");
       for(const item of value){
-        const row=node("li");row.append(render(item,depth+1));list.append(row);
+        const row=node("li");row.append(render(item,depth+1,true));list.append(row);
       }
-      return list;
+      return ordered?series(value,list):list;
     }
     const values=node("dl","ap-values");
     for(const [key,item] of entries){
@@ -96,7 +138,7 @@ function resultBody(result){
 
 // Render ordinary object schemas. Omit untouched optional inputs. An enum
 // option's value is its index, so false, 0, null and strings stay distinct.
-function field(schema,required){
+function field(schema,required,native){
   if(!schema||typeof schema!=="object")return;
   const options=(schema.anyOf||schema.oneOf)?.filter(v=>v.type!=="null");
   if(options?.length===1)schema={...schema,...options[0]};
@@ -106,7 +148,7 @@ function field(schema,required){
   if(Array.isArray(choices)&&choices.length&&choices.every(v=>v===null||["string","boolean","number"].includes(typeof v))){
     const input=node("select");
     input.append(new Option(required?"Choose…":"Use default",""));
-    choices.forEach((v,i)=>input.append(new Option(String(v),String(i))));
+    choices.forEach((v,i)=>input.append(new Option(native&&kind==="boolean"?display(v):String(v),String(i))));
     const index=choices.length===1&&required?0:choices.indexOf(schema.default);
     if(index>=0)input.value=String(index);
     return {input,value:()=>input.value===""?undefined:choices[Number(input.value)]};
@@ -136,7 +178,7 @@ function operationForm(app,tool,draft,submit){
   if(tool.description)form.append(hint(tool.description));
   let supported=schema.type==="object"&&[...required].every(k=>Object.hasOwn(schema.properties||{},k));
   for(const [key,s] of Object.entries(schema.properties||{})){
-    const needed=required.has(key),entry=field(s,needed);
+    const needed=required.has(key),entry=field(s,needed,app.native);
     const title=s?.title||label(key);
     if(!entry){
       if(needed)supported=false;
@@ -159,12 +201,19 @@ function operationForm(app,tool,draft,submit){
     form.append(hint("This operation needs an input that Studio can’t display yet."));
     return {form};
   }
-  const run=button("Run privately",null,"ap-primary");
+  const change=app.native&&tool.effect==="change";
+  const run=button(change?"Review change":app.native?"View privately":"Run privately",null,"ap-primary");
   form.id="app-inputs-"+id();
   run.type="submit";run.setAttribute("form",form.id);
-  const notice=hint(controls.length?"Only these inputs go to "+app.provider+". Your chat stays here.":
-    "This sends a request with no inputs to "+app.provider+".");
-  form.append(div("consent",icon("lock"),notice));
+  if(app.native){
+    run.dataset.returnKey="native-operation";
+    if(!change)form.append(div("consent",icon("lock"),hint("Only you see the details. Studio saves a receipt.")));
+    if(tool.fresh&&!change)form.append(hint("Requires a recent sign-in."));
+  }else{
+    const notice=hint(controls.length?"Only these inputs go to "+app.provider+". Your chat stays here.":
+      "This sends a request with no inputs to "+app.provider+".");
+    form.append(div("consent",icon("lock"),notice));
+  }
   form.onsubmit=e=>{
     e.preventDefault();
     const args=Object.create(null);
@@ -174,7 +223,29 @@ function operationForm(app,tool,draft,submit){
     }
     submit(args,run);
   };
-  return {form,run};
+  // Review and confirmation occupy opposite halves of the footer. A rapid
+  // second tap in the same place cannot commit a change.
+  const actions=change?div("actions",run,hint(tool.fresh?"Requires a recent sign-in.":"Nothing changes until you confirm.")):run;
+  return {form,run,actions};
+}
+function changeReview(app,tool,args,submit,edit,retry){
+  const form=node("form","ap-box");
+  form.onsubmit=e=>e.preventDefault();
+  form.append(div("audience",hint(app.name+" · Acting as yourself"),heading(tool.title||label(tool.name))));
+  if(tool.description)form.append(hint(tool.description));
+  if(retry)form.append(hint("Studio will check the receipt again before sending the original request."));
+  const fields=node("dl","ap-values ap-review");
+  for(const [key,value] of Object.entries(args)){
+    const name=tool.inputSchema.properties[key].title||label(key);
+    const text=display(value);
+    fields.append(node("dt","",name),node("dd","",text===""?'""':text));
+  }
+  form.append(fields.childElementCount?fields:hint("This action takes no inputs."));
+  if(tool.fresh)form.append(hint("Requires a recent sign-in."));
+  const run=button(tool.effect==="read"?"View privately":"Confirm change",()=>submit(args,run),"ap-primary");
+  form.id="app-review-"+id();
+  run.setAttribute("form",form.id);
+  return {form,run,actions:div("actions",button(!retry&&fields.childElementCount?"Edit inputs":"Go back",edit),run)};
 }
 
 // One controller per authenticated shell. Closing a view retains only local
@@ -187,6 +258,8 @@ export function createApps(host){
   const stack=[],drafts=new Map(),calls=new Map(),sends=new Map(),votes=new Map();
   const cards=new Map();
   let session=0,serial=0,pinRead=0,accessRead=0,origin,expanded=false,timer,pruning=false;
+  let discovery=false;
+  const installs=new Map();
   const current=()=>stack.at(-1);
   const valid=o=>!document.hidden&&(!host.current||host.current(o));
   const live=token=>token===serial&&!!current()&&valid(origin);
@@ -204,7 +277,8 @@ export function createApps(host){
     main.replaceChildren();top.replaceChildren();tabs.replaceChildren();bar.replaceChildren();host.hide();
   }
   function clear(){
-    session++;pinRead++;close();
+    session++;pinRead++;discovery=false;close();
+    installs.clear();
     for(const map of [drafts,calls,sends,votes])map.clear();
     for(const slot of cards.keys())slot.replaceChildren();
     cards.clear();
@@ -285,6 +359,136 @@ export function createApps(host){
     delete v.result;
     paint(true);
   }
+  function manageControl(allowed){
+    if(!host.owner||current()?.kind!=="directory"||!live(serial))return;
+    const old=top.querySelector(".ap-manage");
+    if(!allowed)return old?.remove();
+    if(old)return;
+    const b=button("Manage",()=>push({kind:"managed",title:"Shared apps"}),"ap-link ap-manage");
+    b.dataset.returnKey="manage";b.title="Manage shared apps";
+    top.querySelector(".ap-size").before(b);
+  }
+  async function managed(v,token){
+    if(!host.owner)return;
+    const saved=v.receipt;
+    const [{items},page]=await Promise.all([host.api({action:"managed"}),
+      saved&&catalog({query:saved.app}).catch(()=>null)]);
+    if(!live(token))return;
+    const latest=saved&&items.find(item=>item.id===saved.app);
+    if(latest){
+      const updated=latest.installed!==saved.installed;
+      const text=saved.installed?"Install confirmed.":"Removal confirmed.";
+      const box=div("audience",status(text+(updated?" The installation has since changed.":"")),
+        heading(latest.name),hint(line(latest.provider,latest.installed?"Installed":"Not installed")));
+      main.append(box);
+      if(latest.installed&&page?.items.some(a=>a.id===latest.id))box.append(button("Open app",()=>push({
+        kind:"app",title:latest.name,app:latest.id}),"ap-link"));
+    }
+    main.append(hint(items.length?"Choose which apps are available to your workspace. Each person enables their own apps.":
+      "No shared apps are available to manage."));
+    const list=div("list");
+    for(const item of items){
+      const job=installs.get(item.id);
+      const installed=job?.body.installed??!item.installed;
+      const badge=job?(job.pending?"Saving…":"Check request"):item.installed?"Installed":"Not installed";
+      const b=row(item.name,line(badge,item.provider,item.id),()=>push({kind:"install",target:item.id,
+        installed,title:installed?"Install app":"Remove app"}),item.name);
+      b.dataset.returnKey="manage-"+item.id;
+      list.append(b);
+    }
+    main.append(list);
+  }
+
+  // Save the exact decision across a lost answer. A later install or removal
+  // can change today's state without changing the original receipt.
+  async function install(v,token){
+    if(!host.owner)return;
+    const app=v.target,installed=v.installed,previous=installs.get(app);
+    const review=()=>{
+      v.changed=true;
+      main.replaceChildren(status("This setup changed. Check the current app and review it again."),
+        button("Review shared apps",back));
+    };
+    if(v.changed&&!previous)return review();
+    let result;
+    try{result=await host.api(previous?{action:"managed"}:{action:"install_preview",app,installed});}
+    catch(error){
+      if(error?.status!==409)throw error;
+      if(live(token))review();
+      return;
+    }
+    if(!live(token))return;
+    const item=previous?result.items.find(a=>a.id===app):result.item;
+    if(item?.id!==app||(!previous&&(item.installed===installed||result.installed!==installed||!result.preview)))
+      return review();
+    // A refresh can change the audience without changing its count. Keep the
+    // first preview until Back. A pending request already has its exact body.
+    if(!previous){
+      v.preview??=result.preview;
+      if(v.preview!==result.preview)return review();
+    }
+    main.append(div("identity",logo(item.name),div("copy",node("strong","",item.name),hint(line(item.provider,app)))));
+    if(item.description)main.append(hint(item.description));
+    const notice=status(),confirm=button(installed?"Install for workspace":"Remove from workspace",save,installed?"ap-primary":"");
+    confirm.dataset.returnKey="confirm-install";
+    if(!previous){
+      const rights=item.permissions;
+      const scope=line(rights.invoke&&"Run privately",rights.present&&"Share results",rights.subscribe&&"Follow updates");
+      main.append(div("audience",heading(result.affected+" account"+(result.affected===1?"":"s")+" affected"),
+        hint(installed?"Only accounts with access can enable this app. No one is enrolled automatically.":
+        "New use stops for everyone. If reinstalled, each account must enable it again.")));
+      if(scope)main.append(hint("Allowed by existing grants · "+scope));
+    }
+    bar.append(confirm,notice);
+    function waiting(job){
+      confirm.disabled=job.pending;
+      confirm.textContent=job.pending?"Saving…":"Retry same "+(installed?"install":"removal");
+      if(job.pending)notice.textContent="Waiting for confirmation.";
+      else if(job.signIn){
+        const link=node("a","ap-btn ap-link","Confirm with Google");
+        link.href="/signin.html?confirm=1";link.target="_blank";link.rel="noopener";
+        notice.replaceChildren(link," in a new tab, then retry here.");
+      }else notice.textContent="Change unconfirmed. Retry to check or finish the original request.";
+      if(!job.pending)recoverFocus(confirm);
+    }
+    if(previous)waiting(previous);
+    async function save(){
+      if(!live(token)||confirm.disabled)return;
+      const job=installs.get(app)||{body:{action:"install_change",app,installed,preview:v.preview,request_id:id()}};
+      if(job.pending||job.body.installed!==installed)return;
+      job.pending=true;installs.set(app,job);waiting(job);
+      let receipt;
+      try{
+        ({receipt}=await host.api(job.body));
+        if(receipt?.app!==app||receipt.installed!==installed||receipt.request_id!==job.body.request_id)throw Error();
+      }catch(error){
+        if(installs.get(app)!==job)return;
+        job.pending=false;job.signIn=error?.status===428;
+        if(definite(error)&&!job.signIn){
+          installs.delete(app);
+          if(live(token)){
+            bar.replaceChildren();review();
+            if(error.status!==409)main.firstChild.textContent=message(error);
+            recoverFocus(main.querySelector("button"));
+          }
+        }else if(live(token))waiting(job);
+        if(!live(token))refreshManagement(app);
+        return;
+      }
+      if(installs.get(app)!==job)return;
+      installs.delete(app);
+      if(!installed)forget({id:app});
+      if(current()?.kind==="install"&&current().target===app)stack.pop();
+      if(current()?.kind==="managed"){
+        Object.assign(current(),{receipt,scroll:0,focus:null});
+        if(live(serial))paint();
+      }else catalog().catch(()=>{});
+    }
+  }
+  function refreshManagement(app){
+    if(live(serial)&&(current().kind==="managed"||current().kind==="install"&&current().target===app))paint();
+  }
+
   function pinControl(app){
     const pin=toolButton("pin",app.pinned?"Unpin app":"Pin app",()=>preference(app,{pinned:!app.pinned},pin));
     pin.classList.add("ap-pin");pin.ariaPressed=String(app.pinned);
@@ -306,8 +510,8 @@ export function createApps(host){
       title.focus({preventScroll:true});
     const loading=status("Loading…");
     main.append(loading);
-    const render={directory:directory,shared:directory,updates:directory,app:appPage,tool:toolPage,
-      results:history,result:receipt,preview:preview,card:detail};
+    const render={directory:directory,shared:directory,updates:directory,match:matchPage,app:appPage,tool:toolPage,
+      results:history,result:receipt,preview:preview,card:detail,managed,install};
     Promise.resolve().then(()=>live(token)&&render[v.kind](v,token)).catch(e=>{
       if(!live(token))return;
       // Tools can be offline while local results and consent still work.
@@ -334,14 +538,21 @@ export function createApps(host){
   async function catalog(params={}){
     const seq=++pinRead;
     const page=await host.api({action:"catalog",...params});
-    if(seq===pinRead)host.pins?.(page.pins||[]);
+    if(seq===pinRead){
+      if(!params.query||"discover" in page)discovery=page.discover===true;
+      host.pins?.(page.pins||[]);
+      manageControl(page.manage===true);
+    }
     return page;
   }
   function open(app=null,launcher){
     launch(app?{kind:"app",title:app.name||"App",app}:{kind:"directory",title:"Apps"},launcher);
   }
   const shared=launcher=>launch({kind:"shared",title:"Apps"},launcher);
-  const openApp=app=>push({kind:"app",title:app.name,app});
+  function openApp(app,replace=false){
+    host.rememberApp?.(app);
+    push({kind:"app",title:app.name,app},replace);
+  }
   function segment(text,value,active,click){
     const b=button(text,click,"ap-segment");
     b.ariaPressed=String(active===value);
@@ -356,22 +567,26 @@ export function createApps(host){
     input.type="search";input.placeholder=input.ariaLabel=name;input.value=v.query||"";
     input.autocomplete="off";input.maxLength=160;input.dataset.returnKey="search";
     search.append(icon("search"),input);
-    if(filters){
-      const filter=node("select");
-      filter.ariaLabel="Filter apps";
-      for(const key of filters)filter.add(new Option(label(key),key));
-      filter.value=v.filter||filters[0];filter.onchange=()=>{v.filter=filter.value;reset();};
-      search.append(filter);
+    const filter=filters&&node("select");
+    if(filter){
+      filter.onchange=()=>{v.filter=filter.value;reset();};
+      search.append(filter);filters(filter,input);
     }
     more.hidden=true;main.append(search,out,notice,more);
     let seq=0,next,loaded=0;
     const reset=()=>{v.pages=1;load();};
     input.oninput=e=>{
-      if(e.isComposing)return;
       clearTimeout(timer);seq++;v.query=input.value;
       if(local){filterRows();return;}
-      out.replaceChildren();more.hidden=true;
+      out.replaceChildren();more.hidden=true;notice.replaceChildren();
+      v.pages=1;
+      if(e.isComposing)return;
       timer=setTimeout(reset,250);
+    };
+    input.onkeydown=e=>{
+      if(e.key==="ArrowDown"&&!e.isComposing&&out.firstElementChild){
+        e.preventDefault();out.firstElementChild.focus();
+      }
     };
     search.onsubmit=e=>{e.preventDefault();if(!local)reset();};
     function filterRows(){
@@ -382,8 +597,12 @@ export function createApps(host){
     async function load(append=false){
       clearTimeout(timer);
       const number=++seq;
-      if(!append){out.replaceChildren();next=0;loaded=0;}
+      if(!append){out.replaceChildren();next=0;loaded=0;more.hidden=true;}
+      if(!local&&Array.from(v.query||"").length>160){
+        notice.textContent="Use up to 160 characters.";return;
+      }
       more.disabled=true;notice.textContent="Loading…";
+      const prior=out.childElementCount,move=append&&document.activeElement===more;
       const wait=setTimeout(()=>{
         if(live(token)&&number===seq)notice.textContent="Still loading. You can keep using chat.";
       },2000);
@@ -391,6 +610,7 @@ export function createApps(host){
         do{
           const page=await read(next);
           if(!live(token)||number!==seq)return;
+          if(filter)filters(filter,input);
           if(page.restart){
             out.replaceChildren();more.hidden=true;
             notice.replaceChildren("Search order changed. ",button("Start from the first page",reset,"ap-link"));
@@ -398,18 +618,26 @@ export function createApps(host){
           }
           for(const data of page.items){
             const el=item(data);
-            el.dataset.returnKey=String(data.id??data.event??data.request_id??data.name);
+            el.dataset.returnKey||=String(data.id??data.event??data.request_id??data.name);
             out.append(el);
+          }
+          notice.textContent=page.truncated&&page.next==null?"Try a more specific search for other matches.":page.prompt||"";
+          if(page.warming||page.partial){
+            const retry=button("Search again",()=>{input.focus();reset();},"ap-link");
+            notice.replaceChildren(page.warming?"Text results only while more matches load. ":
+              "Some matches by meaning are still unavailable. ",retry);
           }
           next=local?(page.more?page.after:null):page.next;
           loaded++;
         }while(!append&&next!=null&&loaded<(v.pages||1));
         v.pages=loaded;
         more.hidden=next==null;
-        notice.textContent=out.childElementCount?"":v.query?"No matches. Try a different search.":empty;
+        if(!out.childElementCount&&!notice.textContent)notice.textContent=v.query?"No matches. Try a different search.":empty;
         if(local)filterRows();
+        if(move&&[more,document.body].includes(document.activeElement))out.children[prior]?.focus();
       }catch(e){
         if(!live(token)||number!==seq)return;
+        if(filter&&definite(e)){out.replaceChildren();more.hidden=true;v.pages=1;append=false;}
         notice.replaceChildren(message(e)+" ",button("Try again",()=>load(append),"ap-link"));
       }finally{
         clearTimeout(wait);
@@ -417,6 +645,57 @@ export function createApps(host){
       }
     }
     return load();
+  }
+  // The same field browses the catalog until Studio advertises discovery.
+  // Followed, enabled and pinned remain personal filters on apps alone.
+  function browse(v,token){
+    const options=["enabled","pinned","subscribed"];
+    function filters(filter,input){
+      if(filter.dataset.find===String(discovery))return;
+      filter.dataset.find=String(discovery);
+      const types=host.owner?Object.keys(findKinds):["people","apps","operations"];
+      const keys=["all",...(discovery?types:[]),...options];
+      filter.replaceChildren(...keys.map(key=>new Option(label(key),key)));
+      if(!keys.includes(v.filter))v.filter="all";
+      filter.value=v.filter;
+      filter.ariaLabel=discovery?"Filter results":"Filter apps";
+      input.placeholder=input.ariaLabel=discovery?"Find in Studio":"Search apps";
+      if(discovery)input.removeAttribute("maxlength");else input.maxLength=160;
+    }
+    // Returning to discovery can skip the catalog read that grants Manage.
+    if(host.owner&&discovery&&(v.query||findKinds[v.filter]))catalog().catch(()=>{});
+    function find(query,filter,cursor){
+      const kinds=findKinds[filter];
+      const request={action:"discover",query,cursor};
+      if(kinds)request.kinds=kinds;
+      return host.api(request);
+    }
+    async function read(cursor){
+      const query=(v.query||"").trim(),filter=v.filter||"all";
+      if(discovery&&!options.includes(filter)){
+        if(query)return find(query,filter,cursor);
+        if(filter!=="all"&&filter!=="apps")
+          return {items:[],next:null,prompt:"Type a word or name to search "+filter+"."};
+      }
+      const result=await catalog({cursor,query,filter:options.includes(filter)?filter:"all"});
+      // The first catalog may finish while someone is already typing.
+      if(live(token)&&discovery&&query&&filter==="all"&&query===v.query?.trim()&&v.filter===filter)
+        return find(query,filter,0);
+      if(discovery&&!query&&filter==="all"&&!result.items.length)
+        return {...result,prompt:host.owner?"Find people, methods or lessons in Studio.":"Search for people in Studio."};
+      return result;
+    }
+    function item(hit){
+      if(!hit.kind)return row(hit.name,line(hit.provider,hit.enabled?"Enabled":"",hit.description),
+        ()=>openApp(hit),hit.name);
+      const {kind,id,app,revision,operation,version}=hit;
+      const result=row(hit.title,hit.description,()=>push({kind:"match",title:findKind[kind],
+        ref:{kind,id,app,revision,operation,version}}));
+      result.dataset.returnKey=JSON.stringify([kind,id]);
+      result.querySelector(".ap-copy").prepend(node("span","ap-kind",sourceLabel(hit)));
+      return result;
+    }
+    return list(v,token,{name:"Search apps",filters,read,item,empty:"No apps available here."});
   }
   function directory(v,token){
     const nav=div("segments");
@@ -429,23 +708,91 @@ export function createApps(host){
       push({kind:key,title:"Apps",views,...views[key]},true);
     }));
     tabs.append(nav);
-    if(v.kind==="directory"){
-      return list(v,token,{name:"Search apps",filters:["all","enabled","pinned","subscribed"],
-        read:cursor=>catalog({cursor,query:v.query||"",filter:v.filter||"all"}),
-        item:a=>row(a.name,line(a.provider,a.enabled?"Enabled":"",a.description),()=>openApp(a),a.name),
-        empty:"No apps available here."});
-    }
+    if(v.kind==="directory")return browse(v,token);
     const updates=v.kind==="updates";
+    let readUpdates;
     if(updates){
+      readUpdates=nativeUpdates(token);
       main.append(div("between",hint("Shared changes from apps you follow."),button("Refresh",()=>paint(),"ap-link")));
     }else main.append(hint(line("Shared in this chat",origin.label)));
     return list(v,token,{name:updates?"Filter loaded updates":"Search shared items",local:updates,
-      read:cursor=>host.api(updates?{action:"updates",after:cursor}:
-        {action:"shared",destination:origin.destination,query:v.query||"",cursor}),
+      read:updates?readUpdates:cursor=>host.api({action:"shared",destination:origin.destination,query:v.query||"",cursor}),
       item:c=>row(c.summary,line(c.name,c.mode==="live"?"Live":"Snapshot",c.author,c.audience),()=>openCard(c),c.name),
-      empty:updates?"Follow an app to see changes here.":"No app results have been shared here."});
+      empty:updates?"No shared updates yet.":"No app results have been shared here."});
   }
 
+  // Keep only typed identities on the stack. A search hit, a Back action
+  // or a newly visible tab must never reopen the old description on trust.
+  async function matchPage({ref},token){
+    const {kind,id}=ref,changed=()=>Object.assign(Error("This result changed or is no longer available."),{status:409});
+    async function exact(){
+      const page=await host.api({action:"discover",query:id,kinds:[kind],cursor:0});
+      const hit=page.items.find(h=>h.id===id&&h.kind===kind);
+      if(!hit||hit.app!==ref.app||hit.revision!==ref.revision||hit.operation!==ref.operation||
+        hit.version!==ref.version)throw changed();
+      return hit;
+    }
+    function action(title,go){
+      const info=status(),open=button(title,async()=>{
+        if(!live(token)||open.disabled)return;
+        open.disabled=true;info.textContent="Opening…";
+        try{
+          const warning=await go();
+          if(live(token))info.textContent=warning||"";
+        }catch(e){
+          if(!live(token))return;
+          if(definite(e)){main.replaceChildren(hint(message(e)));bar.replaceChildren();recoverFocus(top.firstChild);return;}
+          info.textContent=message(e);
+        }finally{
+          open.disabled=false;
+          if(live(token))recoverFocus(open);
+        }
+      },"ap-primary");
+      bar.append(open,info);
+    }
+    if(host.owner&&host.knowledge&&["method","solution","note","guide","tool"].includes(kind)){
+      const {item}=await host.knowledge(id);
+      if(!live(token))return;
+      if(item?.key!==id||(id.startsWith("report:")?"solution":item.kind)!==kind)throw changed();
+      main.append(node("span","ap-kind",sourceLabel({...item,kind})),heading(item.title),
+        node("p","ap-reading",item.body));
+      if(item.example)main.append(node("p","ap-reading",item.example));
+      if(item.source)main.append(hint(item.source));
+      if(host.openReference)action("Open in Knowledge",()=>host.openReference(id));
+      return;
+    }
+    const hit=await exact();
+    if(!live(token))return;
+    main.append(node("span","ap-kind",sourceLabel(hit)),heading(hit.title));
+    if(hit.description)main.append(node("p","ap-reading",hit.description));
+    if(kind==="person"&&host.owner&&host.openPerson){
+      action("Open profile",async()=>{
+        await exact();
+        if(live(token)&&(host.root.contains(document.activeElement)||document.activeElement===document.body))
+          return host.openPerson(id);
+      });
+    }
+    if(kind!=="app"&&kind!=="operation")return;
+    const operation=kind==="operation";
+    if(operation&&hit.operation!==hit.title)main.append(hint(hit.operation));
+    const title=operation?"Open operation":"Open app";
+    if(!hit.native&&hit.enabled)main.append(hint("To open, Studio requests details from "+hit.provider+". Your chat stays here."));
+    action(title,async()=>{
+      const app=await lookup(hit.app,token);
+      if(!live(token))return;
+      if(app.revision!==hit.revision||app.enabled!==hit.enabled)throw changed();
+      if(!operation)return openApp(app,true);
+      if(!app.enabled||!app.permissions.invoke)throw changed();
+      await exact();
+      if(!live(token))return;
+      const page=await host.api({action:"tools",...identity(app),query:hit.operation,cursor:0});
+      if(!live(token))return;
+      const tool=page.items.find(t=>t.name===hit.operation);
+      if(!tool?.version||(hit.version!=null&&hit.version!==tool.version))throw changed();
+      host.rememberApp?.(app);
+      push({kind:"tool",title:app.name,app,tool},true);
+    });
+  }
   async function lookup(id,token){
     const data=await catalog({query:id});
     if(!live(token))return;
@@ -453,8 +800,35 @@ export function createApps(host){
     if(!found)throw Object.assign(Error("This app is no longer available."),{status:403});
     return found;
   }
+
+  // Pull private change notices only in Updates, once per visit and only
+  // for a subscriber. Browsing the list does not acknowledge anything.
+  function nativeUpdates(token){
+    const feed=div("notices");
+    feed.hidden=true;main.append(feed);
+    return async cursor=>{
+      const page=await host.api({action:"updates",after:cursor});
+      if(cursor||!live(token)||!page.following)return page;
+      const notice=status("Checking for changes…");
+      feed.hidden=false;
+      feed.replaceChildren(div("private",icon("lock"),"Private updates"),notice);
+      try{
+        const {items}=await host.api({action:"changes"});
+        if(!live(token))return page;
+        notice.textContent=items.length?"Open an app to mark its update as seen.":"You’re up to date.";
+        for(const {app,name,revision,stamp} of items){
+          const entry=row(name,"Open app",()=>push({kind:"app",title:name,app,update:{revision,stamp}}));
+          entry.dataset.returnKey="update:"+app;feed.append(entry);
+        }
+      }catch(e){if(live(token))notice.textContent=message(e);}
+      return page;
+    };
+  }
+
   function forget(app){
-    for(const [key,value] of drafts)if(value.app===app.id)drafts.delete(key);
+    for(const [key,value] of drafts)if(value.app===app.id){
+      drafts.delete(key);delete calls.get(key)?.again;
+    }
   }
   async function preference(app,values,control){
     const token=serial,entry=session;
@@ -478,7 +852,8 @@ export function createApps(host){
         info.remove();
       }else if("subscribed" in values){
         control.textContent=item.subscribed?"Unfollow updates":"Follow updates";
-        info.textContent=item.subscribed?"Following shared updates.":"No longer following.";
+        info.textContent=!item.subscribed?"No longer following.":app.native?
+          "Following new changes privately.":"Following shared updates.";
       }else paint(true);
     }catch(e){
       if(live(token))info.textContent=message(e);
@@ -489,18 +864,21 @@ export function createApps(host){
   }
   function settings(app){
     const box=node("details","ap-settings"),access=app.permissions;
-    box.append(node("summary","","Access & updates"),hint(line(
-      access.invoke?"Run privately":"No run permission",
-      access.present?"Share permitted results":"No sharing permission"
-    )));
+    box.append(node("summary","","Access & updates"),hint(app.native?
+      access.invoke?"Private views are for you. Review each change before confirming.":"You can’t use this app right now.":line(
+        access.invoke?"Run privately":"No run permission",
+        access.present?"Share permitted results":"No sharing permission"
+      )));
     if(access.subscribe){
-      box.append(hint("Follow changes to shared items you can see. Find them under Apps → Updates."));
+      box.append(hint(app.native?"See new changes privately in Apps → Updates. Following starts now and sends no alerts.":
+        "Follow changes to shared items you can see. Find them under Apps → Updates."));
       const follow=button(app.subscribed?"Unfollow updates":"Follow updates",
         ()=>preference(app,{subscribed:!app.subscribed},follow));
       box.append(follow);
-    }else box.append(hint("Following shared updates isn’t available for this app."));
+    }else if(!app.native)box.append(hint("Following shared updates isn’t available for this app."));
     box.append(hint("Disabling turns this app off for you, removes your pin and stops updates."));
-    const disable=button("Disable app",()=>preference(app,{enabled:false},disable),"ap-link");
+    if(app.native)box.append(hint(app.off_notice||"Existing permissions and work continue. Use their original controls to revoke access or stop work."));
+    const disable=button(app.native?"Turn off for me":"Disable app",()=>preference(app,{enabled:false},disable),"ap-link");
     box.append(disable);
     return box;
   }
@@ -511,18 +889,30 @@ export function createApps(host){
       return;
     }
     const a=v.app;
+    if(v.update){
+      const {revision,stamp}=v.update;
+      delete v.update;
+      if(!a.native||a.revision!==revision||!a.enabled||!a.subscribed||!a.permissions.subscribe||!a.permissions.invoke){
+        main.append(hint("This update is no longer available. Return to Updates to check again."));
+        return;
+      }
+      host.api({action:"acknowledge",...identity(a),stamp}).catch(()=>{
+        if(live(token))main.prepend(status("This update may still be listed. Check Updates again for newer changes."));
+      });
+    }
     main.append(div("identity",logo(a.name),div("copy",node("strong","",a.provider),
-      hint(line(a.builtin?"Built into Studio":"",a.enabled?"Enabled for you":"Off for you")))));
+      hint(line(a.native?"Built-in app":a.builtin?"Built into Studio":"",a.enabled?"Enabled for you":"Off for you")))));
     if(a.description)main.append(hint(a.description));
     if(!a.enabled){
       const enable=button("Enable app",()=>preference(a,{enabled:true},enable),"ap-primary");
-      const allowed=a.permissions.invoke?(a.permissions.present?
+      const allowed=a.native?a.off_notice||"Your existing permissions still apply. Review changes before confirming.":a.permissions.invoke?(a.permissions.present?
         "You choose when to run privately and share permitted results.":"You can run privately. Sharing is unavailable."):
         "You don’t have permission to run operations.";
       main.append(div("box",heading("Enable for yourself"),hint(allowed+" Enabling won’t send anything from your chat or follow updates."),enable));
       return;
     }
-    const historyButton=button("My results",()=>push({kind:"results",title:"My results",app:a}),"ap-link");
+    const historyTitle=a.native?"My receipts":"My results";
+    const historyButton=button(historyTitle,()=>push({kind:"results",title:historyTitle,app:a}),"ap-link");
     historyButton.dataset.returnKey="results";
     main.append(div("between",a.permissions.invoke?historyButton:hint("Personal settings"),settings(a)));
     if(!a.permissions.invoke){
@@ -540,13 +930,18 @@ export function createApps(host){
         first=null;
         return host.api({action:"tools",...identity(a),query:v.query||"",cursor});
       },
-      item:tool=>row(tool.title||label(tool.name),tool.description,
-        ()=>push({kind:"tool",title:a.name,app:a,tool}))});
+      item:tool=>{
+        const entry=row(tool.title||label(tool.name),tool.description,()=>push({kind:"tool",title:a.name,app:a,tool}));
+        if(a.native)entry.querySelector(".ap-copy").prepend(node("span","ap-effect",line(
+          tool.effect==="change"?"Change":tool.effect==="read"?"Private view":"Check access",
+          tool.fresh?"Recent sign-in":"")));
+        return entry;
+      }});
   }
   function history(v,token){
     const a=v.app;
-    main.append(hint(line(a.name,a.provider,"Only you in Studio")));
-    return list(v,token,{name:"Search my results",empty:"No private results yet.",
+    main.append(hint(a.native?"These receipts show request status. Open the app for current details.":line(a.name,a.provider,"Only you in Studio")));
+    return list(v,token,{name:a.native?"Search my receipts":"Search my results",empty:a.native?"No receipts yet.":"No private results yet.",
       read:cursor=>host.api({action:"results",...identity(a),cursor,query:v.query||""}),
       item:r=>row(r.state==="succeeded"?r.summary:stateName[r.state]||"Unavailable",
         line(label(r.tool),when(r.updated)),()=>showReceipt(a,r.request_id))});
@@ -559,47 +954,82 @@ export function createApps(host){
     delete record.resume;
     resume?.(error);
   }
-  async function toolPage({app,tool},token){
+  const callKey=(app,tool)=>JSON.stringify([...scoped(app,tool),origin.destination?.thread,origin.destination?.root]);
+  const sameReceipt=(r,app,source)=>r.native===true&&r.present===false&&
+    r.app===app.id&&r.revision===app.revision&&r.request_id===source;
+  async function toolPage({app,tool,review,retry},token){
+    if(app.native&&(!app.enabled||!app.permissions.invoke)){
+      main.append(hint("This operation is no longer available to you."));return;
+    }
     const {item}=await host.api({action:"describe",...identity(app),tool:tool.name,version:tool.version});
     if(!live(token))return;
     if(tool.name!==item.name||tool.version!==item.version)throw Error();
-    const key=JSON.stringify([...scoped(app,tool),origin.destination?.thread,origin.destination?.root]);
+    const change=app.native&&item.effect==="change";
+    if((review&&!change&&!retry)||(app.native&&(!["read","change"].includes(item.effect)||
+       tool.effect!==item.effect||!!tool.fresh!==!!item.fresh))){
+      main.append(hint("This operation changed. Open it again to check its current details."));return;
+    }
+    const key=callKey(app,tool);
+    if(retry&&(calls.get(key)!==retry||retry.pending||!retry.again||retry.again.body.arguments!==review)){
+      main.append(hint("Open the original operation to check its receipt."));return;
+    }
     if(!drafts.has(key))drafts.set(key,{app:app.id,fields:new Map()});
     const draft=drafts.get(key).fields;
-    const note=status(),{form,run}=operationForm(app,item,draft,async(args,run)=>{
-      if(!live(token)||calls.has(key))return;
-      const request_id=id(),record={request_id,pending:true},check=accessRead;
+    const note=status(),{form,run,actions}=review?changeReview(app,item,review,submit,back,retry):
+      operationForm(app,item,draft,submit);
+    const action=run?.textContent;
+    if(!review)current().hasInputs=!!form.querySelector("input,select,textarea");
+    async function submit(args,run){
+      // A fresh operation requires an empty slot. A retry must still own it.
+      if(!live(token)||calls.get(key)!==retry||retry&&(!retry.again||retry.pending))return;
+      if(change&&!review){
+        push({kind:"tool",title:"Review change",app,tool,review:args});return;
+      }
+      const body=retry?.again.body||{action:"call",...identity(app),tool:item.name,version:item.version,arguments:args,request_id:id()};
+      const {request_id}=body,record={request_id,pending:true},check=accessRead;
+      if(app.native)record.again={body,tool};
       calls.set(key,record);
       for(const entry of form.elements)entry.disabled=true;
-      run.textContent="Running privately…";
-      note.textContent="You can come back to My results.";
+      run.textContent=change?"Submitting…":app.native?"Loading…":"Running privately…";
+      note.textContent=app.native?"You can check My receipts for status.":"You can come back to My results.";
       try{
-        const data=await host.api({action:"call",...identity(app),tool:item.name,version:item.version,arguments:args,request_id});
+        if(retry){
+          // A delayed original may have committed while the user reviewed it.
+          const {item:r}=await host.api({action:"receipt",...identity(app),request_id});
+          if(calls.get(key)!==record)return;
+          if(!live(token)||check!==accessRead||!record.again||r.state!=="not_recorded"||!sameReceipt(r,app,request_id)){
+            settle(record);
+            if(live(token))push({kind:"result",title:app.name,app,source:request_id,checked:check===accessRead?r:null},true);
+            return;
+          }
+        }
+        const data=await host.api(body);
         if(calls.get(key)!==record)return;
-        if(data.item.state!=="unconfirmed")calls.delete(key);
+        if(app.native?data.item.state==="succeeded":data.item.state!=="unconfirmed")calls.delete(key);
         settle(record);
-        if(live(token))showReceipt(app,request_id,check===accessRead?data.item:null);
+        if(live(token))showReceipt(app,request_id,check===accessRead?data.item:null,!!review);
       }catch(e){
         if(calls.get(key)!==record)return;
-        const denied=definite(e)&&e.status!==409;
+        const denied=!retry&&definite(e)&&(app.native||e.status!==409);
         if(denied)calls.delete(key);
         settle(record,denied?e:null);
         if(!live(token))return;
         if(denied)rejected(e);
-        else showReceipt(app,request_id,e?.status===409?null:{state:"unconfirmed"});
+        else showReceipt(app,request_id,!retry&&e?.status===409?null:{state:"unconfirmed",fresh:e?.status===428},!!review);
       }
-    });
+    }
     function rejected(e){
       for(const entry of form.elements)entry.disabled=false;
-      run.textContent="Run privately";
-      note.textContent=message(e);
-      recoverFocus(run);
+      run.textContent=action;
+      note.textContent=app.native&&e.status===428?"Confirm your sign-in in Settings. Your inputs are still here.":message(e);
+      if(review&&[403,409,428].includes(e.status))run.disabled=true;
+      recoverFocus(run.disabled?actions.firstElementChild:run);
     }
     main.append(form);
     if(!run)return;
-    bar.append(run,note);
+    bar.append(actions,note);
     const previous=calls.get(key);
-    if(previous){
+    if(previous&&!retry){
       update();
       if(previous.pending)previous.resume=update;
     }
@@ -609,29 +1039,64 @@ export function createApps(host){
       const held=calls.get(key)===previous;
       for(const entry of form.elements)entry.disabled=held;
       note.textContent=!held?"Request finished. ":previous.pending?"A request is in progress. ":"Your last request is unconfirmed. ";
-      note.append(button("Check receipt",()=>showReceipt(app,previous.request_id),"ap-link"));
-      if(held&&!previous.pending)note.append(button("Start a new request",()=>{
+      note.append(button("Check receipt",()=>showReceipt(app,previous.request_id,null,!!review),"ap-link"));
+      if(held&&!previous.pending&&!app.native)note.append(button("Start a new request",()=>{
         if(!live(token)||calls.get(key)!==previous)return;
         calls.delete(key);draft.clear();paint();
       },"ap-link"));
       if(!previous.pending)recoverFocus(note.querySelector("button"));
     }
   }
-  function showReceipt(app,source,result){
-    push({kind:"result",title:app.name,app,source,result});
+  function showReceipt(app,source,result,replace=false){
+    push({kind:"result",title:app.name,app,source,result},replace);
   }
   async function receipt(v,token){
     const {app,source}=v;
-    const r=v.result||(await host.api({action:"receipt",...identity(app),request_id:source})).item;
-    delete v.result;
+    const direct=!!v.result;
+    const r=v.result||v.checked||(await host.api({action:"receipt",...identity(app),request_id:source})).item;
+    delete v.result;delete v.checked;
     if(!live(token))return;
-    if(r.state!=="unconfirmed"){
+    if(app.native&&!direct&&!sameReceipt(r,app,source)){
+      main.append(hint("Couldn’t verify this receipt."),button("Check receipt",()=>paint(),"ap-retry"));return;
+    }
+    if(app.native&&r.state==="not_recorded"){
+      main.append(heading("No receipt yet"),hint("The original request may still arrive."));
+      const check=button("Check receipt",()=>paint(),"ap-retry");
+      bar.append(check);
+      const job=Array.from(calls.values()).find(record=>record.request_id===source);
+      if(!direct&&app.enabled&&app.permissions.invoke&&job?.again&&!job.pending){
+        const {body,tool}=job.again,key=callKey(app,tool);
+        if(calls.get(key)===job)bar.append(div("actions",button("Review again",()=>{
+          if(live(token)&&calls.get(key)===job&&job.again&&!job.pending)
+            push({kind:"tool",title:"Review request",app,tool,review:body.arguments,retry:job},true);
+        },"ap-primary"),check));
+      }
+      return;
+    }
+    if(r.state!=="unconfirmed"&&(!app.native||r.state==="succeeded")){
       for(const [key,value] of calls)if(value.request_id===source)calls.delete(key);
+    }
+    if(app.native&&r.state==="succeeded"){
+      const change=r.effect==="change";
+      main.append(div("private",icon(change?"ok":"lock"),change?"Request received":direct?"Private response":"Private receipt"),
+        hint(line(app.provider,label(r.tool),when(r.updated))));
+      if(direct)main.append(resultBody(r));
+      else main.append(heading(r.summary||(change?"Request received":"Request processed")));
+      main.append(hint(change?"This confirms the request. Check the app for current progress.":
+        direct?"Studio saves the receipt only. Open a fresh view for current details.":
+        "This receipt contains status only. Open a fresh view for current details."));
+      const open=()=>push({kind:"app",title:app.name,app:app.id});
+      const previous=stack.at(-2);
+      bar.append(!change&&["app","tool"].includes(previous?.kind)?
+        button("Open fresh view",back):button("Open app",open));
+      return;
     }
     main.append(div("private",icon("lock"),"Only you in Studio"),hint(line(app.provider,when(r.updated))));
     if(r.state!=="succeeded"){
       const copy={
-        unconfirmed:"The app may have received this request. Check the original receipt without sending it again.",
+        unconfirmed:r.fresh?"Confirm your sign-in in Settings, then check this receipt again.":
+          app.native?"Studio may have received your request. Check its receipt before taking further action.":
+          "The app may have received this request. Check the original receipt without sending it again.",
         failed:"The app couldn’t finish this request. Go back to check your inputs.",
         withheld:"This result isn’t available with your current access."
       };
@@ -646,7 +1111,9 @@ export function createApps(host){
       const share=button("Share…",()=>push({kind:"preview",title:"Review sharing",app,source}),"ap-primary");
       share.dataset.returnKey="share";actions.append(share);
     }
-    if(["app","tool"].includes(stack.at(-2)?.kind))actions.append(button("Change inputs",back));
+    const previous=stack.at(-2);
+    if(["app","tool"].includes(previous?.kind))
+      actions.append(button(previous.hasInputs?"Change inputs":"Back to operation",back));
     if(actions.childElementCount)bar.append(actions);
     if(!r.present||!app.permissions.present)main.append(hint("This result is private. Sharing isn’t available."));
     else if(!origin.destination||origin.readOnly)main.append(hint("To share, open My results from a conversation you can post in."));

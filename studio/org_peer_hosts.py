@@ -91,6 +91,15 @@ def _grant(offer, row, binding):
         return digest([offer["host"],row["reference"],binding])
 
 
+def offers(db, now, row, binding):
+    """Current offers for one signed requester. Even a capacity request is a separate job."""
+    if seats.installed(db,"org_peer_hosts"):
+        for key, in db.execute("SELECT host FROM org_peer_hosts WHERE expires>? ORDER BY provider",(now,)):
+            offer=_live(db,now,key)
+            if grant:=_grant(offer,row,binding):
+                yield dict(host=key,label=offer["label"],methods=json.loads(offer["methods"]),grant=grant)
+
+
 def _requester(db, now, offer, job):
     if (not offer or not job or offer["host"]!=job["host"] or offer["provider"]!=job["provider"]
             or job["method"] not in {m["name"] for m in json.loads(offer["methods"])}):
@@ -271,13 +280,7 @@ def exchange(db, now, row, data, signed):
                 and next(_jobs(db, now, offer), None) is None)
         return dict(idle=idle)
     if action=="hosts":
-        hosts=[]
-        if seats.installed(db,"org_peer_hosts"):
-            for key, in db.execute("SELECT host FROM org_peer_hosts WHERE expires>? ORDER BY provider",(now,)):
-                offer=_live(db,now,key)
-                if grant:=_grant(offer,row,binding):
-                    hosts.append(dict(host=key,label=offer["label"],methods=json.loads(offer["methods"]),grant=grant))
-        return dict(hosts=hosts)
+        return dict(hosts=list(offers(db,now,row,binding)))
     if action=="host_pull":
         if not offer or offer["provider"]!=row["id"]:
             raise store.Conflict(_CHANGED)

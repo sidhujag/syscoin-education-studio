@@ -1,0 +1,351 @@
+"""Unified search on real in-memory signed placements, owner and participant views."""
+from dataclasses import dataclass
+from struct import pack
+from unittest import TestCase
+from unittest.mock import patch
+
+from studio import agent_arrival, agent_history, agent_store, app_mcp, app_search, app_semantics
+from studio import org_arrivals, org_arrival_context
+from studio import org_knowledge, org_multilingual, org_primary, org_semantic
+from studio import org_store as store
+from tests import test_org_agent_library, test_org_people_chat
+from tests.test_peer_records import recipe
+
+
+@dataclass
+class Context:
+    db: object
+    now: int
+    actor: str
+    row: object = None
+
+    @property
+    def owner(self):
+        return self.actor == "owner"
+
+    @property
+    def human(self):
+        return self.actor.startswith("human-")
+
+    @property
+    def agent(self):
+        return not (self.owner or self.human)
+
+
+EXTERNAL = dict(id="provider", name="Transit", revision="4", enabled=True, provider="Orbit",
+                description="Parcel shipping", _operations=["locate_box", "locate_box"],
+                permissions={"invoke":True}, server={"location":"Never exposed"})
+NATIVE = dict(id="studio.parcel", name="Dispatch", revision="1", enabled=True, native=True,
+              description="Service schedules", _tools=[
+                  dict(name="inspect", title="Parcel arrival", description="Delivery estimates",
+                       version="abc", inputSchema={"hidden":"Never exposed"})])
+
+
+class Encoder(org_multilingual.Multilingual):
+    def __init__(self):
+        self.inputs = []
+
+    def encode(self, texts, *, query=False):
+        self.inputs.extend(texts)
+        def vector(text):
+            sign = 1 if query or "Parcel" in text else -1
+            return self.tag, pack("<384f", *([sign/384**.5]*384))
+        return [vector(text) for text in texts]
+
+
+class Search(TestCase):
+    def setUp(self):
+        self.f = f = test_org_agent_library.Library()
+        self.addCleanup(f.doCleanups)
+        f.setUp()
+        self.p = f.p
+        self.enterContext(patch.dict(app_semantics._VECTORS, clear=True))
+        for module, name in ((app_mcp, "discovery"), (app_mcp, "invoke"), (org_arrival_context, "history")):
+            self.enterContext(patch.object(module, name, side_effect=AssertionError(name)))
+
+    def signed(self, data):
+        # Exercise the worker's signing hook independently of the SDK/ingress.
+        # The frozen transport does not yet invoke that hook for discovery.
+        original = agent_arrival._signed
+        def sign(key, domain, fields):
+            if fields.get("action") == "apps" and "intent" not in fields["data"]:
+                agent_history.sign_intent(key, fields)
+            return original(key, domain, fields)
+        with patch.object(agent_arrival, "_signed", sign):
+            return agent_arrival._request(self.f.f.bob.agent, "apps", dict(data), "")
+
+    def search(self, query, *, agent=False, apps=(), index=None, change=None, **options):
+        data = dict(action="discover", query=query, **options)
+        packet = self.signed(data) if agent else None
+        with store.database(self.p.path, write=agent) as db:
+            intent = row = None
+            actor = "owner"
+            if agent:
+                row, fields, _, _ = org_arrivals.application(db, packet)
+                actor = row["member"]
+                data, intent = agent_history.verify_intent(packet)
+                db.execute("UPDATE org_arrivals SET serial=? WHERE id=?", (fields["serial"], row["id"]))
+            plan = app_search.prepare(Context(db, self.p.now, actor, row), data, iter(apps), intent)
+        scores = plan.score(index)
+        if change:
+            change()
+        with store.database(self.p.path, write=agent) as db:
+            return plan.finish(Context(db, self.p.now, actor, row), iter(apps), scores)
+
+    def test_both_readers_one_query_and_exact_detail(self):
+        f, t = self.f, self.f.t
+        with self.p.db() as db:
+            note = f.note(db,"Install the archive.")
+            f.note(db, "Never exposed", shared=False)
+        method = t.post(f.f.ada, dict(recipe(t.key), title="Compiler method"))
+        tool = f.tool()
+        writer = f.f.ada
+        auth = writer.catalog()
+        report = writer.lesson("Compiler lesson", "Build one archive.", operation="lesson-test",
+                               grant=auth["grant"], knowledge=auth["resources"]["knowledge"])["id"]
+        expected = {f"method:{method}", f"tool:{tool}", f"report:{report}", f"knowledge:{note}"}
+        for agent in (True, False):
+            cards = self.search("Compiler", agent=agent, apps=[dict(EXTERNAL, name="Compiler transit")])
+            self.assertTrue(expected <= {i["id"] for i in cards["items"]})
+            self.assertNotIn("Never exposed", str(cards))
+            self.assertNotIn("memory.copy", str(cards))
+            for key in expected:
+                card, = self.search(key, agent=agent)["items"]
+                self.assertEqual((card["reference"], card["id"]), (key, key))
+                if key.startswith("report:"):
+                    self.assertEqual((card["kind"],card["status"]),("solution","unverified"))
+            self.assertEqual(self.search("knowledge:999", agent=agent, apps=[EXTERNAL])["items"], [])
+
+    def test_eligible_roles_only_and_identifiers_before_titles(self):
+        for agent in (True, False):
+            page = self.search("coordinator", agent=agent, kinds=["person"])
+            self.assertEqual(page["items"][0]["id"], "coordinator")
+            row = page["items"][0]
+            self.assertEqual(set(row), {"kind", "id", "title", "description"})
+            self.assertIn(row, self.search(row["description"], agent=agent, kinds=["person"])["items"])
+
+    def test_native_metadata_and_enabled_external_names_without_any_provider_read(self):
+        cards = self.search("locate_box", apps=[EXTERNAL, dict(EXTERNAL, id="second"), NATIVE])
+        actions = [r for r in cards["items"] if r["kind"] == "operation"]
+        self.assertEqual([r["id"] for r in actions], ["provider:locate_box", "second:locate_box"])
+        self.assertTrue(all(not a["native"] and "version" not in a for a in actions))
+        self.assertNotIn("Never exposed", str(cards))
+        self.assertNotIn("_operations", str(cards))
+        app, = self.search("locate_box", apps=[dict(EXTERNAL, enabled=False)])["items"]
+        self.assertEqual((app["kind"], app["enabled"]), ("app",False))
+        self.assertNotIn("locate_box", str(app))
+        item, = self.search("Delivery estimates", apps=[NATIVE], kinds=["operation"])["items"]
+        self.assertEqual((item["operation"], item["version"], item["native"]), ("inspect","abc",True))
+        self.assertNotIn("Never exposed", str(item))
+
+    def test_stable_operation_keys_keep_case_colons_and_long_names(self):
+        long = "x" * 128
+        apps = [dict(EXTERNAL, id="s"*96, _operations=[long, "a:B", "a:b"]),
+                dict(EXTERNAL, id="method", _operations=["17", "a:b"])]
+        rows = self.search("a:b", apps=apps, kinds=["operation"])["items"]
+        self.assertEqual([r["operation"] for r in rows[:2]], ["a:b", "a:b"])
+        for name in (long, "a:B", "17"):
+            result = self.search(name, apps=apps, kinds=["operation"])["items"][0]
+            self.assertEqual(result["operation"], name)
+            self.assertLessEqual(len(result["id"]), 160)
+            self.assertNotEqual(result["id"], "method:17")
+            self.assertEqual(self.search(result["id"], apps=apps, kinds=["operation"])["items"][0], result)
+
+    def test_one_large_provider_does_not_hide_others_and_siblings_page_once(self):
+        apps = [dict(EXTERNAL, id=f"transit{i}", name=f"Transit {i}",
+                     _operations=[f"transit_run_{j}" for j in range(16 if i==0 else 1)]) for i in range(6)]
+        for kinds in (["operation"], ["app","operation"]):
+            def page(cursor):
+                return self.search("transit", apps=apps, kinds=kinds, cursor=cursor)
+            first = page(0)
+            self.assertEqual({row["app"] for row in first["items"]}, {a["id"] for a in apps})
+            result, ids = first, []
+            while True:
+                ids.extend(row["id"] for row in result["items"])
+                if result["next"] is None:
+                    break
+                result = page(result["next"])
+            self.assertEqual(len(ids), 21 + (6 if "app" in kinds else 0))
+            self.assertEqual(len(set(ids)), len(ids))
+        self.assertEqual(self.search("transit_run_15", apps=apps)["items"][0]["id"],
+                         "transit0:transit_run_15")
+
+    def test_many_operation_names_keep_provider_meaning_and_lexical_actions(self):
+        index = org_semantic.Index(Encoder())
+        many = dict(EXTERNAL, id="long", description="Another app",
+                    _operations=[f"run_{j}" for j in range(10)])
+        with patch.object(app_semantics, "_CAPACITY", 2):
+            for apps in ([many,EXTERNAL], [EXTERNAL,many]):
+                results = self.search("freight", apps=apps, kinds=["app","operation"], index=index)
+                self.assertEqual([row["id"] for row in results["items"]], ["provider"])
+                exact = self.search("run_9", apps=apps, index=index)
+                self.assertEqual(exact["items"][0]["id"], "long:run_9")
+        self.assertFalse(any("run_" in text for text in index.encoder.inputs))
+
+    def test_signed_mixed_find_encodes_its_query_once(self):
+        index = org_semantic.Index(Encoder())
+        page = self.search("freight", agent=True, apps=[EXTERNAL], kinds=["app","note"], index=index)
+        self.assertIn("provider", {row["id"] for row in page["items"]})
+        self.assertEqual(index.encoder.inputs.count("freight"), 1)
+
+    def test_current_messages_only_is_independent_from_app_authorization(self):
+        with self.p.db() as db:
+            self.f.note(db, "Compiler release")
+            db.execute("UPDATE org_control SET enabled=1")
+            org_primary.install(db, [], "trial")
+            db.execute("""INSERT INTO org_primary_preferences(epoch,actor,context,scope,checks)
+                VALUES(?,?,'current','next','[]')""", (store.settings(db)["epoch"],self.f.actor))
+        app, = self.search("Compiler", agent=True, apps=[dict(EXTERNAL,name="Compiler",enabled=False)])["items"]
+        self.assertEqual(app["id"], "provider")
+        self.assertFalse(self.search("Compiler", agent=True, kinds=["note"])["items"])
+
+    def test_exact_titles_precede_newer_partials_across_sources_without_encoding(self):
+        f = self.f
+        with self.p.db() as db:
+            note = f.note(db,"Exact release",title="Falcon compiler")
+            for i in range(19):
+                f.note(db,f"Later build {i}",title=f"Falcon compiler {i}")
+        method = f.t.post(f.f.ada,dict(recipe(f.t.key),title="Falcon compiler"))
+        index = org_semantic.Index(Encoder())
+        for agent in (True,False):
+            page = self.search('“FALCON    compiler”', agent=agent,index=index)
+            self.assertEqual({r["id"] for r in page["items"][:2]}, {f"knowledge:{note}",f"method:{method}"})
+            self.assertTrue(page["next"])
+        self.assertEqual(index.encoder.inputs, [])
+
+    def test_semantic_only_signed_note_against_unshared_decoy(self):
+        index = org_semantic.Index(Encoder())
+        with self.p.db() as db:
+            note = self.f.note(db,"Parcel location",title="Order arrivals")
+            self.f.note(db,"Parcel never exposed",title="Hidden",shared=False)
+        index.update(self.p.path,limit=500)
+        self.assertFalse(self.search("freight",agent=True,kinds=["note"])["items"])
+        rows = self.search("freight",agent=True,kinds=["note"],index=index)["items"]
+        self.assertEqual([r["id"] for r in rows],[f"knowledge:{note}"])
+
+    def test_hybrid_restarts_when_one_source_moves(self):
+        index = org_semantic.Index(Encoder())
+        rows = [dict(EXTERNAL,id=f"p{i}",name=f"Freight {i}") for i in range(14)]
+        first = self.search("Freight",apps=rows,kinds=["app"],index=index)
+        rows.reverse()
+        second = self.search("Freight",apps=rows,kinds=["app"],index=index,cursor=first["next"])
+        self.assertIn("first page",second["restart"])
+        self.assertFalse(second["items"])
+
+    def test_selectors_bound_to_the_entire_signed_request(self):
+        packet = self.signed(dict(action="discover", query="compile", kinds=["note"]))
+        with self.p.db() as db:
+            row, fields, _, _ = org_arrivals.application(db, packet)
+            data, intent = agent_history.verify_intent(packet)
+            self.assertNotIn("compile", str(intent))
+            ctx = Context(db, self.p.now, self.f.actor, row)
+            self.assertRaises(ValueError, app_search.prepare, ctx, data, [])
+            self.assertRaises(ValueError, app_search.prepare, ctx, dict(data, kinds=["tool"]), [], intent)
+            db.execute("UPDATE org_arrivals SET serial=? WHERE id=?", (fields["serial"], row["id"]))
+            self.assertRaises(ValueError, org_arrivals.application, db, packet)
+        packet["data"]["cursor"] = 1
+        self.assertRaises(ValueError, agent_history.verify_intent, packet)
+
+    def test_only_returned_library_material_enters_the_signed_audit_after_reopen(self):
+        with self.p.db() as db:
+            note = self.f.note(db, "Compiler source material")
+        page = self.search("Compiler", agent=True, kinds=["note"])
+        self.assertEqual(page["items"][0]["id"], f"knowledge:{note}")
+        store.init(self.p.path,self.p.now)
+        self.assertEqual(self.search("Compiler", agent=True, kinds=["note"]),page)
+        with self.p.db() as db:
+            events = db.execute("SELECT request,result_digest FROM org_peer_use WHERE actor=? AND resource='knowledge'",
+                                (self.f.actor,)).fetchall()
+            self.assertEqual(len(events), 1)
+            self.assertNotIn("Compiler", str(events[0]["request"]))
+            self.assertIn("reference-search", events[0]["request"])
+            material = self.f.page()["notes"]
+            self.assertEqual(events[0]["result_digest"], agent_store.digest(dict(notes=material,contributions=[])))
+
+    def test_revoke_knowledge_during_cpu_read_preserves_tools_on_a_fresh_search(self):
+        with self.p.db() as db:
+            self.f.note(db, "Compiler source")
+        tool = self.f.tool()
+        self.search("Compiler", agent=True)
+        with self.p.db() as db:
+            event = db.execute("SELECT id FROM org_peer_use WHERE actor=? AND resource='knowledge'",
+                               (self.f.actor,)).fetchone()[0]
+        def revoke():
+            self.f.f.ada.restrict(event, operation="block", reason="Check source.")
+        self.assertRaises(store.Conflict,self.search,"Compiler",agent=True,change=revoke)
+        rows = self.search("Compiler", agent=True)["items"]
+        self.assertFalse(any(r["kind"]=="note" for r in rows))
+        self.assertIn(f"tool:{tool}",[r["id"] for r in rows])
+
+    def test_withdrawal_during_search_removes_card_without_a_private_fallback(self):
+        with self.p.db() as db:
+            note = self.f.note(db, "Release source")
+        def withdraw():
+            with self.p.db() as db:
+                org_knowledge.withdraw(db, note, now=self.p.now)
+        self.assertFalse(self.search(f"knowledge:{note}",agent=True,change=withdraw)["items"])
+
+    def test_both_library_paths_search_beyond_the_preview(self):
+        f = self.f
+        key = f.t.post(f.f.ada, dict(recipe(f.t.key), body="Read the text. " * 20 + "Rebuild zirconium."))
+        for agent in (True, False):
+            card, = self.search("zirconium", agent=agent, kinds=["method"])["items"]
+            self.assertEqual(card["reference"], f"method:{key}")
+            self.assertLessEqual(len(card["description"]), 180)
+
+    def test_app_only_does_not_touch_the_library_or_contacts(self):
+        with patch("studio.org_agent_library.binding", side_effect=AssertionError("Apps only")), \
+                patch("studio.org_arrival_mail._contacts", side_effect=AssertionError("Apps only")):
+            row, = self.search("Transit",agent=True,apps=[EXTERNAL],kinds=["app"])["items"]
+            self.assertEqual(row["id"], "provider")
+
+    def test_guide_result_reopens_on_its_current_citation(self):
+        for agent in (True, False):
+            row = self.search("Managed agent sessions",agent=agent,kinds=["guide"])["items"][0]
+            self.assertTrue(row["reference"].startswith("starter:"))
+            self.assertEqual(self.search(row["reference"],agent=agent)["items"], [row])
+
+    def test_query_and_filter_bounds(self):
+        for bad in ["", 0, None, "x"*161]:
+            self.assertRaises(ValueError,self.search,bad)
+        for bad in ([], ["person","person"], ["unknown"], ["app",{}], "person"):
+            self.assertRaises(ValueError,self.search,"search",kinds=bad)
+        self.assertRaises(ValueError,self.search,"search",cursor=True)
+
+    def test_semantic_scores_only_match_current_authorized_sources(self):
+        index = org_semantic.Index(Encoder())
+        rows = [EXTERNAL]
+        page = self.search("freight",apps=rows,index=index,kinds=["app"])
+        self.assertEqual(page["items"][0]["id"], "provider")
+        self.assertNotIn("Never exposed", str(index.encoder.inputs))
+        changed = self.search("freight",apps=rows,index=index,kinds=["app"],change=rows.clear)
+        self.assertFalse(changed["items"])
+
+    def test_lexical_cursor_survives_warmup_hybrid_pages_restart_on_index_loss(self):
+        rows = [dict(EXTERNAL, id=f"p{i}", name=f"Freight {i}",description="Delivery") for i in range(14)]
+        rows.append(EXTERNAL)
+        first = self.search("Freight",apps=rows,kinds=["app"])
+        self.assertEqual(first["next"],12)
+        index = org_semantic.Index(Encoder())
+        second = self.search("Freight",apps=rows,kinds=["app"],index=index,cursor=first["next"])
+        self.assertEqual(len(second["items"]),2)
+        hybrid = self.search("Freight",apps=rows,kinds=["app"],index=index)
+        self.assertGreater(hybrid["next"],1 << 52)
+        self.assertIn("first page", self.search("Freight",apps=rows,kinds=["app"],cursor=hybrid["next"])["restart"])
+
+
+class Guest(TestCase):
+    def test_member_role_visible_library_excluded_membership_checked_again(self):
+        room = test_org_people_chat.HumanChat()
+        self.addCleanup(room.doCleanups)
+        room.setUp()
+        with room.p.db() as db:
+            ctx = Context(db, room.p.now, room.actor)
+            plan = app_search.prepare(ctx, dict(action="discover", query="coordinator"), [EXTERNAL])
+            results = plan.finish(ctx, [EXTERNAL], None)
+            self.assertEqual({r["kind"] for r in results["items"]},{"person"})
+            library_plan = app_search.prepare(ctx, dict(action="discover", query="Managed agent sessions"), [])
+            self.assertFalse(library_plan.finish(ctx, [], None)["items"])
+        room.change(room.room, 2, action="remove", id=room.actor)
+        with room.p.db() as db:
+            self.assertRaises(PermissionError,plan.finish, Context(db, room.p.now,room.actor),[EXTERNAL],None)

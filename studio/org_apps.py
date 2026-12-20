@@ -1,11 +1,12 @@
 """Workspace Apps directory. A listing, a grant and personal consent are separate."""
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from functools import cached_property
 import json
 import os
 from pathlib import Path
 import re
 
-from . import app_discovery, org_peer_access as seats, org_peer_resources, org_store as store
+from . import app_discovery, app_mcp, org_peer_access as seats, org_peer_resources, org_store as store
 from .agent_store import digest
 
 CHANGED = "Check the app, its current version and your access."
@@ -44,11 +45,16 @@ class Installation:
     profile: dict
     server: dict
     access: dict
+    managed: bool = False
+    coordinator: bool = False
 
     @classmethod
     def configured(cls, entry):
-        if (not isinstance(entry, dict) or set(entry) != {
+        if (not isinstance(entry, dict) or set(entry) - {"managed", "coordinator"} != {
                 "id", "name", "provider", "description", "revision", "server", "access"}):
+            raise ValueError()
+        managed, coordinator = entry.get("managed", False), entry.get("coordinator", False)
+        if type(managed) is not bool or type(coordinator) is not bool or coordinator and not managed:
             raise ValueError()
         profile = {k: entry[k] for k in ("id", "name", "provider", "description", "revision")}
         for key, value in profile.items():
@@ -59,6 +65,7 @@ class Installation:
         if (not _ID.fullmatch(entry["id"]) or not isinstance(server, dict)
                 or not isinstance(grants, dict)):
             raise ValueError()
+        app_mcp.resource_map(server)
         for principal, grant in grants.items():
             if (not _PRINCIPAL.fullmatch(principal) or not isinstance(grant, dict)
                     or grant.keys() - {"invoke", "present", "subscribe", "revision"}
@@ -71,23 +78,26 @@ class Installation:
                     raise ValueError()
             if set(grant.get("present", [])) - set(grant.get("invoke", [])):
                 raise ValueError()
-        # Version a running installation, not just its source or operation name.
-        profile["revision"] = digest([profile, server])
-        return cls(profile, server, grants)
+        # Curation authority can change independently of installed access.
+        profile["revision"] = digest([profile, server, grants] if managed else [profile, server])
+        return cls(profile, server, grants, managed, coordinator)
 
 
 class Hub:
     """Only deployment configuration can name a process, endpoint or credential."""
-    def __init__(self, path, *, owner=""):
-        self.path = Path(path)
-        if not self.path.is_absolute():
+    def __init__(self, path="", *, owner="", native=()):
+        self.path = Path(path) if path else None
+        if self.path and not self.path.is_absolute():
             raise ValueError("Use an absolute Apps configuration path.")
         self.owner = digest(["owner", owner])
+        self.native = {app.id: app for app in native}
         self._cache = None, None
 
     def read(self):
         # Cache the parsed file, never a viewer's access. Re-open at each
         # authority boundary so an atomic replacement takes effect at once.
+        if not self.path:
+            return Directory(self.owner, {}, {}, "")
         try:
             with self.path.open("rb") as source:
                 st = os.fstat(source.fileno())
@@ -103,7 +113,7 @@ class Hub:
             for row in raw["installations"]:
                 app = Installation.configured(row)
                 name = app.profile["id"]
-                if name in items:
+                if name in items or name in self.native:
                     raise ValueError()
                 items[name] = app
                 for principal in app.access:
@@ -121,13 +131,20 @@ class Hub:
 class Access:
     install: Installation
     actor: str
-    binding: str
+    scope: tuple
     allowed: dict
     prefs: dict
+    native: object = None
 
     def permits(self, kind, tool=None):
         names = self.allowed.get(kind, [])
         return bool(names) if tool is None else tool in names
+
+    @cached_property
+    def binding(self):
+        # A directory can contain thousands of unused listings. Hash the
+        # binding only to check a saved preference, grant or receipt.
+        return digest(self.scope)
 
     @property
     def enabled(self):
@@ -146,11 +163,11 @@ class Access:
 
 
 def placement(db, actor):
-    return db.execute("""SELECT id, public_key, reference FROM org_arrivals
+    return db.execute("""SELECT * FROM org_arrivals
         WHERE member=? AND state='placed' AND sponsor='' ORDER BY id DESC LIMIT 1""", (actor,)).fetchone()
 
 
-def _identity(db, now, actor, owner):
+def _identity(db, now, actor, owner, *, local=False):
     if actor == "owner":
         return actor, owner
     if actor.startswith("human-"):
@@ -162,6 +179,8 @@ def _identity(db, now, actor, owner):
         return None
     if seats.installed(db, "org_arrivals"):
         row = placement(db, actor)
+        if row and local:
+            return "agent:" + row["public_key"], digest([actor, row["reference"]])
         if row and (grant := org_peer_resources.token(db, now, actor, "services")):
             return "agent:" + row["public_key"], digest([actor, row["reference"], grant])
     return None
@@ -170,34 +189,88 @@ def _identity(db, now, actor, owner):
 _DEFAULT = dict(epoch=0, enabled=0, pinned=0, subscribed=0, floor=0)
 
 
+def availability(db, actor, name):
+    """Built-in background work also checks its original grant and identity."""
+    if seats.installed(db, "org_app_preferences"):
+        row = db.execute("SELECT enabled,epoch FROM org_app_preferences WHERE actor=? AND app=?",
+                         (actor, name)).fetchone()
+        if row:
+            return row["epoch"] if row["enabled"] else None
+    return 0
+
+
 class Directory:
     """One transaction's view, with one lookup per principal, not per card."""
     def __init__(self, owner, items, visible, stamp, *, unavailable=False):
         self.owner, self.items, self.unavailable = owner, items, unavailable
         self.visible, self._stamp = visible, stamp
         self._principals = {}
+        self.context = None
+        self.native = {}
+        self._offers = {}
+        self._installations = None
+
+    def installations(self, db):
+        if self._installations is None:
+            from . import app_directory
+            self._installations = app_directory.Installations(db, self)
+        return self._installations
+
+    def attach(self, ctx, registry):
+        # Only the authenticated Apps endpoint can resolve built-in handlers.
+        # Rendering chat cards never constructs a tool or checks a provider.
+        self.context, self.native = ctx, registry
+        self._subject = _identity(ctx.db, ctx.now, ctx.actor, self.owner, local=True)
+        return self._subject
+
+    def local(self, actor):
+        return self.context is not None and self.context.actor == actor
+
+    def _internal(self, db, now, actor, name):
+        if not self.local(actor) or not self._subject:
+            return None
+        from .app_native import Offered
+        if name not in self._offers:
+            self._offers[name] = Offered.current(self.native[name], self.context)
+        offer = self._offers[name]
+        if not offer:
+            return None
+        prefs = self.principal(db, now, actor)[1]
+        profile = offer.app.profile()
+        scope = (self._subject, name, profile["revision"])
+        row = prefs.get(name)
+        if not row or row["binding"] != digest(scope):
+            # Preserve a personal opt-out across a revision. Following changes
+            # or pinning always requires an explicit choice on this binding.
+            row = dict(_DEFAULT, enabled=row["enabled"] if row else 1)
+        allowed = dict(invoke=tuple(offer.tools), subscribe=bool(offer.app.changes))
+        return Access(Installation(profile, {}, {}), actor, scope, allowed, row, offer)
 
     def principal(self, db, now, actor):
         if actor not in self._principals:
             identity = _identity(db, now, actor, self.owner)
             rows = {}
-            if identity and seats.installed(db, "org_app_preferences"):
+            if (identity or self.local(actor)) and self.installations(db).preferences:
                 rows = {r["app"]: dict(r) for r in db.execute(
                     "SELECT * FROM org_app_preferences WHERE actor=?", (actor,))}
             self._principals[actor] = identity, rows
         return self._principals[actor]
 
     def access(self, db, now, actor, app):
-        if not isinstance(app, str) or app not in self.items:
+        if not isinstance(app, str):
             return None
-        item = self.items[app]
+        if app in self.native:
+            return self._internal(db, now, actor, app)
+        item = self.installations(db).active.get(app)
+        if not item:
+            return None
         identity, prefs = self.principal(db, now, actor)
         if not identity or identity[0] not in item.access:
             return None
         grant = item.access[identity[0]]
-        binding = digest([identity, item.profile["revision"], grant])
+        scope = (identity, item.profile["revision"], grant)
         row = prefs.get(app)
-        return Access(item, actor, binding, grant, row if row and row["binding"] == binding else _DEFAULT)
+        return Access(item, actor, scope, grant, row if row and row["binding"] == digest(scope) else _DEFAULT)
 
     def target(self, db, now, actor, data):
         access = self.access(db, now, actor, data.get("app"))
@@ -210,7 +283,8 @@ class Directory:
 
     def policy(self, db, now, actor):
         identity, prefs = self.principal(db, now, actor)
-        return digest([self._stamp, identity, prefs])
+        stamp = self.installations(db).stamp
+        return digest([self._stamp, identity, prefs] + ([stamp] if stamp else []))
 
     def subscriptions(self, db, now, actor):
         _, prefs = self.principal(db, now, actor)
@@ -218,14 +292,14 @@ class Directory:
                 if r["subscribed"] and (item := self.access(db, now, actor, app))
                 and item.enabled and item.permits("subscribe")}
 
-    def listings(self, db, now, actor, data):
+    def listings(self, db, now, actor, data, *, describe=False):
         fields(data, optional="query filter cursor")
         kind = data.get("filter", "all")
         if kind not in ("all", "pinned", "enabled", "subscribed"):
             raise ValueError("Choose an Apps filter.")
         identity, prefs = self.principal(db, now, actor)
-        require(identity)
-        names = self.visible.get(identity[0], ())
+        require(identity or self.local(actor))
+        names = self.visible.get(identity[0], ()) if identity else ()
         for app in names:
             if kind != "all" and not prefs.get(app, {}).get(kind):
                 continue
@@ -233,6 +307,26 @@ class Directory:
             profile = self.viewer(db, now, actor, app)
             if profile and (kind == "all" or profile[kind]):
                 yield dict(profile, _operations=grant.get("invoke", []))
+        if self.local(actor):
+            for name in self.native:
+                if kind in ("pinned", "subscribed") and not prefs.get(name, {}).get(kind):
+                    continue
+                access = self.access(db, now, actor, name)
+                if not access:
+                    continue
+                profile = access.profile()
+                if kind == "all" or profile[kind]:
+                    if describe and access.enabled:
+                        profile["_tools"] = access.native.listings()
+                    yield dict(profile, _operations=tuple(access.native.tools) if access.enabled else ())
+
+    def following(self, db, now, actor):
+        _, prefs = self.principal(db, now, actor)
+        for name, row in prefs.items():
+            if name in self.native and row["subscribed"]:
+                item = self.access(db, now, actor, name)
+                if item and item.enabled and item.permits("subscribe") and item.prefs["subscribed"]:
+                    yield item
 
     def catalog(self, db, now, actor, data, *, semantic=None):
         page = app_discovery.search(self.listings(db, now, actor, data), data.get("query", ""),
@@ -241,6 +335,13 @@ class Directory:
         _, prefs = self.principal(db, now, actor)
         pins = [v for app, row in prefs.items() if row["pinned"]
                 and (v := self.viewer(db, now, actor, app)) and v["pinned"]]
+        if self.local(actor):
+            page["discover"] = True
+            if any(self.following(db, now, actor)):
+                page["following"] = True
+        from . import app_directory
+        if app_directory.eligible(db, self, actor):
+            page["manage"] = True
         return dict(page, pins=pins[:12])
 
     def preferences(self, db, now, actor, data):
@@ -263,10 +364,15 @@ class Directory:
             enabled INTEGER NOT NULL, pinned INTEGER NOT NULL, subscribed INTEGER NOT NULL, floor INTEGER NOT NULL,
             PRIMARY KEY(actor,app)) WITHOUT ROWID""")
         prior = self._principals[actor][1].get(data["app"], _DEFAULT)
-        epoch = prior["epoch"] + int(prior.get("binding") != item.binding or item.enabled != bool(state["enabled"]))
+        rebound = "binding" in prior and prior["binding"] != item.binding
+        epoch = prior["epoch"] + int(rebound or item.enabled != bool(state["enabled"]))
+        if item.native and state["subscribed"] != old["subscribed"]:
+            from . import app_native
+            app_native.follow(db, replace(item, prefs=dict(state, epoch=epoch)), state["subscribed"])
         db.execute("""INSERT OR REPLACE INTO org_app_preferences VALUES(?,?,?,?,?,?,?,?)""",
                    (actor, data["app"], item.binding, epoch, state["enabled"], state["pinned"],
                     state["subscribed"], state["floor"]))
+        self.installations(db).preferences = True
         del self._principals[actor]
         return dict(item=self.viewer(db, now, actor, data["app"]))
 

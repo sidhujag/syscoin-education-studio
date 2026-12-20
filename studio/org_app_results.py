@@ -26,6 +26,14 @@ def _receipt(access, row):
     require(row and row["app"] == access.install.profile["id"] and row["binding"] == access.binding)
     result = dict(app=row["app"], revision=row["revision"], tool=row["tool"], version=row["version"],
                   request_id=row["request"], state=row["state"], updated=row["updated"])
+    if access.native:
+        # Source permissions can change independently of membership. Persist
+        # only the disposition, never private mail, a calendar or a program.
+        tool = access.native.tools.get(row["tool"])
+        if not access.enabled or not tool or tool.describe()["version"] != row["version"]:
+            result["state"] = "withheld"
+        return dict(result, native=True, present=False, summary=row["summary"],
+                    effect="change" if tool and tool.write else "read")
     if row["state"] == "succeeded":
         if not access.enabled or not access.permits("invoke", row["tool"]):
             return dict(result, state="withheld")
@@ -49,18 +57,30 @@ def _history(db, access, data):
     return dict(items=[_receipt(access, r) for r in rows[:6]], next=rows[5]["id"] if len(rows) > 6 else None)
 
 
+def _checksum(data):
+    # The detached signature changes with the signed serial on each retry.
+    return digest({k: v for k, v in data.items() if k != "proof"})
+
+
 def _duplicate(db, access, data):
     row = saved(db, access.actor, request_id(data))
     if row:
-        require(row["checksum"] == digest(data), "That request ID already names another operation.")
+        require(row["checksum"] == _checksum(data), "That request ID already names another operation.")
         return dict(item=_receipt(access, row))
 
 
-def prepare(db, access, data):
+def prepare(db, access, data, *, session=None):
     action = data["action"]
     if action == "receipt":
         fields(data, "app revision request_id")
-        return dict(item=_receipt(access, saved(db, access.actor, request_id(data))))
+        key = request_id(data)
+        row = saved(db, access.actor, key)
+        if row is None and access.native and access.enabled and access.permits("invoke"):
+            # Local effects and their receipt commit together. A missing receipt
+            # is a snapshot, not a reason to issue a second operation.
+            return dict(item=dict(app=data["app"], revision=data["revision"], request_id=key,
+                                  state="not_recorded", native=True, present=False))
+        return dict(item=_receipt(access, row))
     require(access.enabled and access.permits("invoke"), "Enable an authorized app first.")
     if action == "results":
         fields(data, "app revision", "query cursor")
@@ -74,7 +94,8 @@ def prepare(db, access, data):
                     for v in names) or len(set(names)) != len(names)):
             raise ValueError("Name up to 32 distinct input fields.")
     elif action in ("describe", "call"):
-        fields(data, "app revision tool version" + (" arguments request_id" if action == "call" else ""))
+        fields(data, "app revision tool version" + (" arguments request_id" if action == "call" else ""),
+               "protocol proof operator" if access.native and action == "call" else "")
         require(isinstance(data["tool"], str) and access.permits("invoke", data["tool"])
                 and isinstance(data["version"], str) and 0 < len(data["version"]) <= 128)
         if action == "call":
@@ -82,9 +103,31 @@ def prepare(db, access, data):
                 raise ValueError("Use a small JSON object for the app inputs.")
             if existing := _duplicate(db, access, data):
                 return existing
+            if access.native:
+                return _local(db, access, data, session)
+        elif access.native:
+            return dict(item=access.native.selected(data))
     else:
         raise ValueError("Choose a supported app action.")
     return Remote(access, data)
+
+
+def _local(db, access, data, session):
+    """Check, dispatch once and commit a status in the same workspace write."""
+    if not data["request_id"][0].isalnum():
+        raise ValueError("Begin a Studio request ID with a letter or digit.")
+    adapter = access.native
+    _install(db)
+    answer = adapter.execute(data, session)
+    tool = adapter.tools[data["tool"]]
+    saved_at = adapter.context.now
+    db.execute("""INSERT INTO org_app_results(
+        actor,request,checksum,app,revision,binding,tool,version,state,summary,updated)
+        VALUES(?,?,?,?,?,?,?,?,'succeeded',?,?)""",
+        (access.actor, data["request_id"], _checksum(data), data["app"], data["revision"], access.binding,
+         tool.name, data["version"], tool.title, saved_at))
+    receipt = _receipt(access, saved(db, access.actor, data["request_id"]))
+    return dict(item=dict(receipt, summary=answer.summary, data=answer.data))
 
 
 @dataclass(frozen=True)
@@ -92,27 +135,33 @@ class Remote:
     access: object
     data: dict
 
-    def _current(self, hub, db, now):
+    def _current(self, hub, db, now, *, original=None):
         item = hub.access(db, now, self.access.actor, self.data["app"])
-        return item and item.authority == self.access.authority and item.enabled
+        if not item or item.authority != self.access.authority or not item.enabled:
+            return False
+        return not self.access.native or (
+            item.native and item.native.listings() == original)
 
     def resolve(self, session):
         if self.data["action"] == "call":
             return self._invoke(session)
-        try:
-            items = app_mcp.discovery(self.access.install.server)
-        except Exception:
-            raise store.Conflict("The app directory is unavailable. Retry when it reconnects.") from None
-        with session.transaction() as (db, now, hub):
-            require(self._current(hub, db, now))
-        allowed = [item for item in items if self.access.permits("invoke", item["name"])]
+        if self.access.native:
+            allowed = self.access.native.listings()
+        else:
+            try:
+                items = app_mcp.discovery(self.access.install.server)
+            except Exception:
+                raise store.Conflict("The app directory is unavailable. Retry when it reconnects.") from None
+            with session.transaction() as (db, now, hub):
+                require(self._current(hub, db, now))
+            allowed = [item for item in items if self.access.permits("invoke", item["name"])]
         if self.data["action"] == "describe":
             for item in allowed:
                 if item["name"] == self.data["tool"] and item["version"] == self.data["version"]:
                     require(len(encode(item).encode()) <= 180000)
                     return dict(item=dict(item, present=self.access.permits("present", item["name"])))
             raise store.Conflict(CHANGED)
-        rows = [dict(name=item["name"], title=item["title"][:200], description=item["description"][:600],
+        rows = allowed if self.access.native else [dict(name=item["name"], title=item["title"][:200], description=item["description"][:600],
                      version=item["version"], present=self.access.permits("present", item["name"]),
                      inputSchema=item["inputSchema"])
                 for item in allowed]
@@ -120,7 +169,7 @@ class Remote:
         scores = session.scores(rows, query)
         if query.strip() and rows:
             with session.transaction() as (db, now, hub):
-                require(self._current(hub, db, now))
+                require(self._current(hub, db, now, original=allowed))
         return app_discovery.search(rows, query, self.data.get("cursor", 0),
                                     semantic=scores, inputs=self.data.get("inputs"))
 

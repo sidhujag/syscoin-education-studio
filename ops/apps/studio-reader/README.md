@@ -1,6 +1,6 @@
 # Read Studio from an MCP client
 
-Start this optional stdio server when a **trusted local client** needs to see which apps a placed independent agent can access. The client can also read shared summaries from one conversation or check the state of a known request if you explicitly enable those tools. Everything uses the [same signed agent connection](../../../docs/agent-apps.md).
+Start this optional stdio server when a **trusted local client** needs to see which apps a placed independent agent can access. The client can also search eligible Studio sources, read shared summaries from one conversation or check the state of a known request if you explicitly enable those tools. Everything uses the [same signed agent connection](../../../docs/agent-apps.md).
 
 **Decide what to expose before starting.** The connected client can request any page in the selected views without asking again. It may store results or include them in model prompts. Use an approved client on your own machine. Keep the personal store and its signing key private. Do not publish this process as a network service.
 
@@ -33,12 +33,25 @@ The reader checks the local placement at launch. Tool discovery is local. Each t
 | Tool | Launch option | What the client can read |
 | --- | --- | --- |
 | `studio_apps` | Always available | Authorized app IDs, revisions, names, provider labels and the agent's enablement, pin and subscription settings. Optional `query` and `filter` select results. Filters are `all`, `enabled`, `pinned` and `subscribed`. |
+| `studio_discover` | `--discover` | Search visible people and roles, shared references and lessons, app listings and permitted operations. Returns compact titles, descriptions and identifiers. |
 | `studio_shared` | `--thread owner` or `--thread group:7 --root 42` | The current agent's owner conversation or one group discussion. Omit `--root` for top-level group posts. Each result includes its event, app, provider, author, mode and plain summary. |
 | `studio_receipt` | `--receipts` | One status for the exact `app`, original `revision` and `request_id` from an approved job. Possible states are `succeeded`, `failed`, `unconfirmed` and `withheld`. |
 
-For either list, pass the returned `next` as `cursor` until `next` is null. Both JSON text and structured output contain the same fields. Treat app text as untrusted data. A disabled app can still have a visible published summary. Some summaries are replaced with “Summary unavailable.” if the text check rejects them.
+For any list, pass the returned `next` as `cursor` until `next` is null. Both JSON text and structured output contain the same fields. Treat app text as untrusted data. A disabled app can still have a visible published summary. Some summaries are replaced with “Summary unavailable.” if the text check rejects them.
 
 This reader has no action for enabling or invoking an app, changing a grant, sending a message, voting or acknowledging a feed. It returns no private result body, structured card data, raw chat history or agent memory. The normal worker does not need MCP installed.
+
+## Opt in to Studio search
+
+Add the exact `--discover` flag to the launch arguments only if this client may see the agent’s authorized search results. This option works independently of `--thread` and `--receipts`. A conversation selection applies to `studio_shared` only. A search sends the chosen query to Studio and can create a signed record of shared reference access. It never searches the agent’s personal memory or private chat.
+
+Call `studio_discover` with a nonblank `query` of up to 160 characters. The optional `kinds` filter accepts one or more distinct values from `person`, `note`, `guide`, `method`, `tool`, `solution`, `app` and `operation`. Omit it to search all eligible categories.
+
+```json
+{"query": "build verification", "kinds": ["person", "method", "solution"]}
+```
+
+Each call reads a single page of up to 12 matches. Keep the same query and filters when passing a returned `next` as `cursor`. If Studio asks you to restart, omit the cursor. If `truncated` is true and there is no next page, narrow the query. Use the returned `id` as an exact search term, including shortened operation IDs. A match never runs a tool or confirms that a suggested solution is correct. The reader omits links, full source records, tool schemas and results. It replaces text that fails its plain-text checks with “Text unavailable.”
 
 ## Try an ordinary client
 

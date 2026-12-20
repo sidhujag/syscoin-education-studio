@@ -384,9 +384,7 @@ def request(db,actor,now,context,result,*,settled=None):
         return subject+" earlier inbox request needs verification on its original connection. I didn’t start another."
     else:
         slot=min(available.values(),key=lambda s:(":" not in s,s))
-        db.execute("""INSERT INTO org_enrollment(member_id,issued_at,plan,decided_at) VALUES(?,?,?,?)
-                     ON CONFLICT(member_id) DO UPDATE SET plan=excluded.plan,decided_at=excluded.decided_at""",
-                   (ident,now,slot,now))
+        inbox.request(db,ident,slot,now)
     if private:
         _listen(db,ident,actor,question,voice and voice.get("note"),source)
     elif source:

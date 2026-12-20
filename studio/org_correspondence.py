@@ -1,4 +1,5 @@
 """Private, opt-in AgentMail correspondence. No network access in a workspace transaction."""
+from dataclasses import dataclass
 from hashlib import sha256
 import unicodedata
 
@@ -6,6 +7,7 @@ from . import org_capacity, org_grants as grants, org_inboxes, org_mail, org_rea
 from . import org_reference_sources as origins
 
 _DAY = store.DAY
+MAX_CONSENT = 7*_DAY
 _QUEUE = 900
 _ACTIONS = ("email_reply","email_send","meeting")
 _RECEIPTS = "id,actor,action,created,finished,status,issue,receipt,max_micros"
@@ -197,7 +199,7 @@ def edit(db,now,data):
     if action=="mail_contact" and set(data)=={"action","actor","source","name","purpose","expires_at","confirm"}:
         source=store.integer(data["source"],1,2**53-1,"inquiry")
         name,purpose=_plain(data["name"],64),_plain(data["purpose"],160)
-        end=store.integer(data["expires_at"],now+1,now+7*_DAY,"consent expiry")
+        end=store.integer(data["expires_at"],now+1,now+MAX_CONSENT,"consent expiry")
         if data["confirm"] is not True or "\n" in name+purpose or not any(c.isalpha() for c in name):
             raise ValueError("Name the contact and confirm their explicit opt-in.")
         a=_account(db,store.clean(data["actor"],128,"member"),now)
@@ -208,7 +210,7 @@ def edit(db,now,data):
         created=db.execute("""INSERT INTO org_mail_contacts(actor,account,source,origin,binding,address,
             name,purpose,confirmed_at,expires_at) VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING""",
             (a["actor"],a["pin"],source,m["origin"],m["binding"],m["sender"],name,purpose,now,
-             min(end,m["at"]+7*_DAY)))
+             min(end,m["at"]+MAX_CONSENT)))
         if created.rowcount:
             return dict(id=created.lastrowid,status="active")
     elif action in ("mail_withdraw","mail_cancel") and set(data)=={"action","id"} and installed(db):
@@ -270,19 +272,31 @@ def _start(db):
         return ctl["epoch"],pool["deployment"]
 
 
-def _options(db,a,now,*,job=None):
-    start=_start(db)
-    if not start or not grants.installed(db):
+def _options(db,a,now,*,job=None,worker=None):
+    # A previously hosted recipient can lose this path before final dispatch.
+    from . import org_arrival_mail
+    # A negative epoch can never match a hosted Start, including on rollback.
+    start=(-worker["id"],worker["deployment"]) if worker else _start(db)
+    if (not start or not grants.installed(db)
+            or worker and worker["actor"]!=a["actor"]
+            or not worker and job is not None and a["actor"] in org_arrival_mail.external(db)):
         return
     if not db.execute("""SELECT 1 FROM org_grant_members m JOIN org_grants g ON m.grant_id=g.id
             WHERE member=? AND action IN ('email_reply','email_send') AND status='active'
             AND created_at<=? AND expires_at>?""",(a["actor"],now,now)).fetchone():
         return
-    for m,action,contact in _sources(db,a,now,job["invitation"] if job else None):
+    invitation="" if worker else job["invitation"] if job else None
+    for m,action,contact in _sources(db,a,now,invitation):
+        if worker and (m["id"]<=worker["floor"] or m["at"]<=worker["opened"]):
+            continue
         target=a["target"]+(f":{contact['id']}" if contact else "")
         operation="email_send" if contact else "email_reply"
         grant=grants.find(db,now,a["actor"],operation,target)
         if not grant:
+            continue
+        if worker and (grant["team"] or not db.execute(
+                "SELECT 1 FROM org_worker_mail_grants WHERE grant_id=? AND inbox=?",
+                (grant["id"],worker["id"])).fetchone()):
             continue
         pair=_hash(sorted([a["handle"],m["sender"]]))
         ident=_hash(start,target,grant["id"],grant["revision"],action,m["origin"],m["binding"],
@@ -295,7 +309,7 @@ def _options(db,a,now,*,job=None):
             if (used>=grant["day_limit"] or spent+held+grant["max_micros"]>grant["limit_micros"]
                     or not _limit(db,m["origin"],pair,m["thread"],now)):
                 continue
-        yield dict(action=action,id=ident,source=m,contact=contact,pair=pair,grant=grant)
+        yield dict(action=action,id=ident,source=m,contact=contact,pair=pair,grant=grant,start=start)
 
 
 def _private(context):
@@ -304,18 +318,35 @@ def _private(context):
         for key in ("voice_request","voice_followup") if context.get(key))
 
 
-def offer(db,who,context,schema,now):
+def _private_member(db,who,context,worker=None):
+    from . import org_arrival_mail
     if not _private(context) or org_readers.reading(who):
-        return ""
+        return False
+    current=store.member(db,who["id"],active=False)
+    return (current["active"] and current["created_at"]==who["created_at"]
+            and not org_readers.reading(current)
+            and (not worker or worker["actor"]==current["id"])
+            and bool(worker)==(current["id"] in org_arrival_mail.external(db)))
+
+
+def _receipts(db,actor):
     if installed(db):
-        rows=[dict(r) for r in db.execute("""SELECT id,status,issue,created,finished FROM org_mail_outbox
-             WHERE actor=? ORDER BY id DESC LIMIT 4""",(who["id"],))]
-        if rows:
-            context["mail_receipts"]=rows
+        return [dict(r) for r in db.execute("""SELECT id,status,issue,created,finished FROM org_mail_outbox
+            WHERE actor=? ORDER BY id DESC LIMIT 4""",(actor,))]
+    return []
+
+
+def turn(db,who,context,now,*,worker=None):
+    """Private mail projection. Signed worker callers supply their current approval."""
+    if not _private_member(db,who,context,worker):
+        return {}
+    result={}
+    if not worker and (rows:=_receipts(db,who["id"])):
+        result["mail_receipts"]=rows
     a=_account(db,who["id"],now)
     choices=[]
     if a:
-        for o in _options(db,a,now):
+        for o in _options(db,a,now,worker=worker):
             if o["action"]=="meeting" and len(choices)>=2:
                 continue
             m,c=o["source"],o["contact"]
@@ -330,9 +361,18 @@ def offer(db,who,context,schema,now):
             choices.append(choice)
             if len(choices)>=6:
                 break
+
+    if choices:
+        result["mail_choices"]=choices
+    return result
+
+
+def offer(db,who,context,schema,now):
+    packet=turn(db,who,context,now)
+    context.update(packet)
+    choices=packet.get("mail_choices")
     if not choices:
         return ""
-    context["mail_choices"]=choices
     props=dict(action={"type":"string","enum":sorted({c["action"] for c in choices})},
                id={"type":"string","enum":[c["id"] for c in choices]},subject={"type":"string"},text={"type":"string"})
     schema["properties"]["correspondence"]={"anyOf":[{"type":"null"},
@@ -345,47 +385,112 @@ def offer(db,who,context,schema,now):
             "Studio adds disclosure. Queued and accepted do not prove delivery. Never repeat an uncertain send.")
 
 
+@dataclass(frozen=True, repr=False)
+class Draft:
+    """An inert, private preview. No addresses, grant details, claims or provider IDs."""
+    choice: str
+    action: str
+    subject: str
+    text: str
+    expires: int
+    stamp: str
+
+
+def _prepare(db,who,context,choice,now,worker=None):
+    # Only the trusted host supplies who and context. Neither a model nor
+    # a tool caller supplies a recipient, routing header, grant or operator.
+    if (not _private_member(db,who,context,worker) or not isinstance(choice,dict)
+            or set(choice)!={"action","id","subject","text"} or choice["action"] not in _ACTIONS
+            or not any(c["id"]==choice["id"] and c["action"]==choice["action"]
+                       for c in context.get("mail_choices",()))):
+        raise ValueError
+    a=_account(db,who["id"],now)
+    option=a and next((o for o in _options(db,a,now,worker=worker)
+                       if o["id"]==choice["id"] and o["action"]==choice["action"]),None)
+    if not option:
+        raise ValueError
+    subject="" if choice["action"]=="email_reply" else _plain(choice["subject"],100)
+    if "\n" in subject or not subject and choice["subject"]!="":
+        raise ValueError
+    body=_plain(choice["text"],1400)
+    citations=origins.copied(db,context,"mail",None,subject=subject,body=body)
+    body+="\n\nSent by a Syscoin Studio digital member."
+    m=option["source"]
+    if choice["action"]=="meeting":
+        current=next((item for item,_,_ in _sources(db,a,now,m["id"])),None)
+        if current!=m:
+            raise ValueError
+    proof=_hash(option["id"],subject,body)
+    return option,subject,body,citations,proof
+
+
+def _preview(who,prepared,expires):
+    option,subject,body,_,proof=prepared
+    return Draft(option["id"],option["action"],subject,body,expires,
+                 _hash("mail-draft",who["id"],who["created_at"],proof,expires))
+
+
+def draft(db,who,context,choice,now,*,worker=None):
+    """Validate without reserving an attempt. The preview never authorizes a send."""
+    return _preview(who,_prepare(db,who,context,choice,now,worker),now+90)
+
+
+def receipt(db,who,context,preview):
+    """After a lost queue acknowledgement, resolve the exact preview without sending.
+
+    The draft may already have expired. Match only the current member's
+    visible receipts. No address, message or additional receipt is released.
+    """
+    if not isinstance(preview,Draft) or not _private_member(db,who,context):
+        return
+    proof=_hash(preview.choice,preview.subject,preview.text)
+    if preview.stamp!=_hash("mail-draft",who["id"],who["created_at"],proof,preview.expires):
+        return
+    for row in _receipts(db,who["id"]):
+        if db.execute("""SELECT 1 FROM org_mail_outbox WHERE id=? AND actor=? AND action=?
+                         AND choice=? AND proof=?""",
+                      (row["id"],who["id"],preview.action,preview.choice,proof)).fetchone():
+            return row
+
+
+def submit(db,who,context,choice,now,*,preview,worker=None):
+    """Only a separate, current decision can submit its exact preview."""
+    prepared=_prepare(db,who,context,choice,now,worker)
+    if (not isinstance(preview,Draft) or not now < preview.expires <= now+90
+            or preview!=_preview(who,prepared,preview.expires)):
+        raise store.Conflict("Review this email again before submitting.")
+    return _enqueue(db,who,prepared,now)
+
+
+def _enqueue(db,who,prepared,now):
+    """One origin, one claim and one audited outbox entry in the same transaction."""
+    option,subject,body,citations,proof=prepared
+    m,c,g=option["source"],option["contact"],option["grant"]
+    actor=who["id"]
+    install(db)
+    claim=grants.claim(db,now,actor,g["action"],g["target"],m["origin"],
+                       max_micros=g["max_micros"],evidence=proof,grant_id=g["id"])
+    if not claim:
+        raise ValueError
+    epoch,deployment=option["start"]
+    key=db.execute("""INSERT INTO org_mail_outbox(actor,action,origin,pair,thread,contact,invitation,
+        choice,subject,body,proof,epoch,deployment,claim,max_micros,created,deadline,status)
+        VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'queued')""",
+        (actor,option["action"],m["origin"],option["pair"],m["thread"],c["id"] if c else None,
+         m["id"] if option["action"]=="meeting" else "",option["id"],subject,body,proof,
+         epoch,deployment,claim,g["max_micros"],now,now+_QUEUE)).lastrowid
+    origins.bind(db,"mail",key,1,citations)
+    return dict(id=key,status="queued")
+
+
 def apply(db,who,context,result,now):
+    """Legacy model decision and receipt wording. Keep the original claim path."""
     choice=result.get("correspondence")
     if choice is None:
         return
     try:
-        if (not _private(context) or org_readers.reading(who) or not isinstance(choice,dict)
-                or set(choice)!={"action","id","subject","text"} or choice["action"] not in _ACTIONS
-                or not any(c["id"]==choice["id"] and c["action"]==choice["action"]
-                           for c in context.get("mail_choices",()))):
-            raise ValueError
-        a=_account(db,who["id"],now)
-        option=a and next((o for o in _options(db,a,now)
-                           if o["id"]==choice["id"] and o["action"]==choice["action"]),None)
-        if not option:
-            raise ValueError
-        subject="" if choice["action"]=="email_reply" else _plain(choice["subject"],100)
-        if "\n" in subject or not subject and choice["subject"]!="":
-            raise ValueError
-        body=_plain(choice["text"],1400)
-        citations=origins.copied(db,context,"mail",None,subject=subject,body=body)
-        body+="\n\nSent by a Syscoin Studio digital member."
-        m,c,g=option["source"],option["contact"],option["grant"]
-        if choice["action"]=="meeting":
-            current=next((item for item,_,_ in _sources(db,a,now,m["id"])),None)
-            if current!=m:
-                raise ValueError
-        proof=_hash(option["id"],subject,body)
-        install(db)
-        claim=grants.claim(db,now,a["actor"],g["action"],g["target"],m["origin"],
-                           max_micros=g["max_micros"],evidence=proof,grant_id=g["id"])
-        if not claim:
-            raise ValueError
-        epoch,deployment=_start(db)
-        key=db.execute("""INSERT INTO org_mail_outbox(actor,action,origin,pair,thread,contact,invitation,
-            choice,subject,body,proof,epoch,deployment,claim,max_micros,created,deadline,status)
-            VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'queued')""",
-            (a["actor"],option["action"],m["origin"],option["pair"],m["thread"],c["id"] if c else None,
-             m["id"] if option["action"]=="meeting" else "",option["id"],subject,body,proof,
-             epoch,deployment,claim,g["max_micros"],now,now+_QUEUE)).lastrowid
-        origins.bind(db,"mail",key,1,citations)
-        return f"Email #{key} queued for a final permission check. Delivery is unconfirmed."
+        receipt=_enqueue(db,who,_prepare(db,who,context,choice,now),now)
+        return f"Email #{receipt['id']} queued for a final permission check. Delivery is unconfirmed."
     except ValueError:
         return store.Held("Email held. Check the current invitation or inquiry, permission and plain text.")
 

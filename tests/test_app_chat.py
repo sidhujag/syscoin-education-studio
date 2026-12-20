@@ -27,6 +27,10 @@ class Hub:
         self.data = dict(count=0, options=_LABELS)
         self.summary = _SUMMARY
 
+    def read(self):
+        # History now resolves the directory lazily, only for visible cards.
+        return self
+
     def card_source(self, db, now, actor, app, revision, source, *, published=False):
         if (app == "desk" and revision == "rev" and source == _SOURCE and actor in self.present
                 and (published or actor in self.enabled)):

@@ -1,7 +1,11 @@
 """Loopback transport to the participant container on the Meet host."""
 import json
-
+import re
+import secrets
+from abc import ABC, abstractmethod
 from http.client import HTTPConnection
+from urllib.parse import parse_qs, urlencode, urlsplit
+
 
 class Attendee:
     """Only the paired participant service. No redirects, cookies or automatic retries."""
@@ -27,3 +31,136 @@ class Attendee:
             return json.loads(raw) if raw.strip() else {}
         finally:
             conn.close()
+
+
+# Attendee edcbb5e BotEventManager.get_in_meeting_states_q_filter counts
+# even leaving and post_processing against the project concurrency limit.
+_OCCUPIED=("joining","joined_recording","joined_not_recording","waiting_room",
+           "joined_recording_paused","joining_breakout_room","leaving_breakout_room",
+           "joined_recording_permission_denied","leaving","post_processing",
+           "connecting","connected","disconnecting")
+
+
+class ParticipantProvider(ABC):
+    """One trusted participant service. The watcher owns policy and media.
+
+    A service supplies its own stable participant namespace, including on
+    reconnect. Calls must never retry a create or redirect a departure.
+    """
+    namespace = ""
+    supports_roster = False
+    supports_presentations = False
+
+    def owns(self, bot):
+        return bool(isinstance(bot, str) and bot.partition("_")[0] == self.namespace
+                    and re.fullmatch(r"[a-z0-9]+_[a-zA-Z0-9_-]+", bot))
+
+    @abstractmethod
+    def check_ready(self):
+        """Check the authenticated project or raise."""
+
+    @abstractmethod
+    def openings(self, capacity, tickets):
+        """Count remaining slots including local reservations."""
+
+    @abstractmethod
+    def create(self, *, ticket, link, name, remaining, audio, presentation):
+        """Request admission once, without recording. Return the participant ID."""
+
+    @abstractmethod
+    def status(self, bot, *, timeout=None):
+        """Return pending, joined, leaving, ended or failed."""
+
+    @abstractmethod
+    def leave(self, bot):
+        """Only ended confirms departure."""
+
+    def observations(self, bot, since):
+        """Optional caption and participant events, normalized for the existing relay."""
+        raise NotImplementedError
+
+
+def participants(api):
+    """Both the paired server and the operator command speak Attendee."""
+    return api if isinstance(api, ParticipantProvider) else AttendeeProvider(api)
+
+
+class AttendeeProvider(ParticipantProvider):
+    namespace = "bot"
+
+    def __init__(self, api):
+        self.api = api
+        self.supports_roster = getattr(api, "supports_roster", False) is True
+        self.supports_presentations = getattr(api, "supports_presentations", False) is True
+
+    def check_ready(self):
+        # A health endpoint alone cannot verify the project. Do not list visits.
+        page=self.api("?deduplication_key=studio-readiness-"+secrets.token_hex(16))
+        if page.get("results")!=[] or page.get("next"):
+            raise ValueError()
+
+    def openings(self, capacity, tickets):
+        page=self.api("?"+"&".join("states="+state for state in _OCCUPIED))
+        rows=page["results"]
+        if not isinstance(rows,list) or any(row["state"] not in _OCCUPIED for row in rows):
+            raise ValueError()
+        if page.get("next"):
+            return 0
+        pending={"studio-"+ticket for ticket in tickets}
+        for row in rows:
+            pending.discard(row.get("deduplication_key"))
+        return max(0,capacity-len(rows)-len(pending))
+
+    def create(self, *, ticket, link, name, remaining, audio, presentation):
+        from . import cloud_presentation
+        plan=dict(bot_name=name,meeting_url=link,
+                  deduplication_key="studio-"+ticket,
+                  recording_settings={"format":"none"},
+                  websocket_settings={"audio":{"url":audio,"sample_rate":24000}},
+                  automatic_leave_settings={"max_uptime_seconds":remaining,
+                      "waiting_room_timeout_seconds":min(300,remaining),
+                      "only_participant_in_meeting_timeout_seconds":120})
+        if self.supports_roster:
+            plan["recording_settings"]["record_participant_speech_start_stop_events"]=True
+        if presentation:
+            plan["websocket_settings"]["per_participant_video"]=cloud_presentation.settings(presentation)
+        return self.api("",plan)["id"]
+
+    @staticmethod
+    def _state(state):
+        if state in ("joined_recording","joined_not_recording"):
+            return "joined"
+        if state in ("post_processing","ended","data_deleted"):
+            return "ended"
+        return {"leaving":"leaving","fatal_error":"failed"}.get(state,"pending")
+
+    def status(self, bot, *, timeout=None):
+        result=self.api("/"+bot,timeout=timeout) if timeout is not None else self.api("/"+bot)
+        return self._state(result["state"])
+
+    def leave(self, bot):
+        result=self.api("/"+bot+"/leave",{}) or {}
+        return self._state(result.get("state"))
+
+    def observations(self, bot, since):
+        # Rebuild the route on the original participant even when paged.
+        path="/"+bot
+        query="?"+urlencode({"updated_after":since}) if since else ""
+        rows=self.api(path+"/transcript"+query,timeout=.7)
+        if not isinstance(rows,list):
+            raise ValueError("Missing transcript.")
+        events=[]
+        params={"after":since} if since else {}
+        for _ in range(12):
+            query="?"+urlencode(params) if params else ""
+            page=self.api(path+"/participant_events"+query,timeout=.7)
+            if not isinstance(page,dict) or not isinstance(page.get("results"),list):
+                raise ValueError("Missing participants.")
+            events.extend(page["results"])
+            if not page.get("next"):
+                return rows,events
+            cursor,=parse_qs(urlsplit(page["next"]).query)["cursor"]
+            if not cursor or len(cursor)>512:
+                raise ValueError("Invalid participant cursor.")
+            params["cursor"]=cursor
+        raise ValueError("Incomplete participant history.")

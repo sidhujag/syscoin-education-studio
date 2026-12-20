@@ -1,0 +1,321 @@
+// Real Apps shell, local routes and synthetic authorized projections only.
+const {before,after,test}=require("node:test");
+const assert=require("node:assert/strict");
+const path=require("node:path");
+const {chromium}=require("playwright-core");
+const origin="https://find.invalid";
+let browser;
+before(async()=>{browser=await chromium.launch({executablePath:process.env.CHROME_PATH});});
+after(()=>browser?.close());
+
+async function mount(t,width=390,height=844,guest=false){
+  const p=await browser.newPage({viewport:{width,height},hasTouch:width<600,offline:true,serviceWorkers:"block"});
+  p.setDefaultTimeout(3000);
+  const calls=[],errors=[],now=Math.floor(Date.now()/1000);
+  const members=[{id:"coordinator",name:"Aster",role:"Coordinator",sector:"studio"},
+    {id:"sam",name:"Sam Ray",role:"Engineering",sector:"engineering",manager_id:"coordinator"}];
+  const app={id:"north",name:"Release calendar",description:"Choose a release date.",revision:"r1",provider:"Harbor",
+    enabled:true,pinned:false,subscribed:false,permissions:{invoke:true,present:false,subscribe:false}};
+  const tool={name:"Read:Dates",title:"Read dates",version:"v1",inputSchema:{type:"object",
+    properties:{project:{type:"string",title:"Project"}}}};
+  const hit={app:app.id,name:app.name,provider:app.provider,revision:app.revision,enabled:true,native:false};
+  const rows=[{id:"sam",kind:"person",title:"Sam Ray",description:"Engineering"},
+    {id:"method:2",kind:"method",title:"Verify release files",description:"Compare the release inventory.",status:"contested"},
+    {id:"report:7",kind:"solution",title:"The first release",description:"What the team learned."},
+    {id:"guide:5:2",kind:"guide",title:"Starting a release",description:"Prepare a checklist."},
+    {id:"knowledge:4",kind:"note",title:"Release timing",description:"The review runs every week."},
+    {id:"tool:1",kind:"tool",title:"Release helper",description:"Check a build.",status:"checked"}]
+    .map(row=>row.kind==="person"?row:{...row,reference:row.id,byline:"Lin",source:"Team handbook"});
+  if(guest)rows.splice(1);
+  rows.push({...hit,id:app.id,kind:"app",title:app.name,description:app.description},
+    {...hit,id:"opaque-ID",kind:"operation",operation:tool.name,title:tool.name,description:"Find a release date."});
+  const state={rows,app,tool};
+  const channel={id:3,title:"Releases",latest:2,revision:1,updated_at:now};
+  const history=[{id:2,member_id:"sam",created_at:now,body:"Do not ship today."}];
+  async function respond(op,u,data){
+    switch(op){
+    case "session":return {role:guest?"participant":"owner",channels:guest,conversations:true,apps:true,
+      email:"person@example.invalid",expires_at:now+3600};
+    case "snapshot":return {now,members,version:1,usage:{calls:0,budget:1},enabled:false,projects:[],activity:[],cases:[]};
+    case "messages":return {member:u.get("member"),items:history};
+    case "conversations":return {channels:[channel]};
+    case "channel-list":return {id:"human-"+"7".repeat(32),name:"Janet Li",channels:[channel],members,tasks:[]};
+    case "channel-read":return {thread:"group:3",group:{...channel,members:["sam"]},names:{},items:history};
+    case "knowledge":{
+      assert.ok(!guest);
+      const key=u.get("item")||u.get("search");
+      calls.push({action:"knowledge",key});
+      const row=rows.find(r=>r.reference===key);
+      if(!row)return {item:null};
+      const item={...row,key,kind:row.kind==="solution"?"note":row.kind,body:"Current text for "+key,
+        scope:"Studio",summary:row.description,evidence:[],status:row.status||"reference",checks:0,uses:0};
+      return u.has("item")?{item}:{items:[item]};
+    }
+    case "apps":
+      calls.push(data);
+      if(state.hook){const result=await state.hook(data);if(result)return result;}
+      if(data.action==="catalog")return {items:[app],next:null,pins:[],discover:true};
+      if(data.action==="discover"){
+        const q=data.query;
+        assert.ok(q.trim()&&[...q].length<=160);
+        return {items:rows.filter(r=>(!data.kinds||data.kinds.includes(r.kind))&&
+          (r.id===q||q==="release")),next:null,truncated:false};
+      }
+      if(data.action==="tools")return {items:[{...tool,name:"wrong"},tool],next:null};
+      if(data.action==="describe")return {item:tool};
+    }
+    throw Error("Unexpected request "+op+" "+JSON.stringify(data));
+  }
+  p.on("pageerror",e=>errors.push(e.message));
+  t.after(async()=>{await p.close();assert.deepEqual(errors,[]);});
+  await p.route("**/*",async route=>{
+    try{
+      const req=route.request(),url=new URL(req.url());
+      assert.equal(url.origin,origin);
+      if(url.pathname!=="/api/studio"){
+        assert.match(url.pathname,/^\/(?:[\w-]+\.(js|css|svg))?$/);
+        return await route.fulfill({path:path.join(__dirname,"../portal",url.pathname==="/"?"index.html":url.pathname)});
+      }
+      const op=url.searchParams.get("op");
+      assert.equal(req.method(),op==="apps"?"POST":"GET");
+      const json=await respond(op,url.searchParams,req.postDataJSON());
+      await route.fulfill({json});
+    }catch(e){errors.push(e.message);await route.abort().catch(()=>{});}
+  });
+  await p.goto(origin,{waitUntil:"domcontentloaded"});
+  await p.locator(".apps-nav").waitFor({state:"attached"});
+  const panel=p.locator(".apps-host"),button=name=>panel.getByRole("button",{name,exact:true});
+  const search=panel.getByLabel("Find in Studio");
+  async function find(query="release"){
+    await search.fill(query);await search.press("Enter");
+  }
+  const pick=title=>panel.locator(".ap-row").filter({hasText:title});
+  const directory=()=>p.locator(".apps-directory").click();
+  const shot=async label=>{
+    const bounds=await panel.evaluate(el=>[el,...el.querySelectorAll(".ap-content,.ap-search,input,select,.ap-row,.ap-reading")].
+      filter(n=>n.clientWidth&&n.scrollWidth>n.clientWidth+1).map(n=>n.className));
+    assert.deepEqual(bounds,[]);
+    if(process.env.STUDIO_TEST_SHOTS)await p.screenshot({path:path.join(process.env.STUDIO_TEST_SHOTS,
+      "find-"+width+"-"+label+".png")});
+  };
+  return {p,panel,search,find,pick,button,rows,calls,state,directory,shot};
+}
+
+for(const pending of ["warming","partial"]){
+  test("Cold meaning search offers one deliberate refresh without losing the question "+pending,async t=>{
+    const {p,panel,directory,find,pick,button,search,calls,state,shot}=await mount(t,320,568);
+    let first=true;
+    state.hook=data=>{
+      if(data.action==="discover"&&first){
+        first=false;return {items:[],next:null,[pending]:true};
+      }
+    };
+    await directory();await find();await button("Search again").waitFor();
+    assert.doesNotMatch(await panel.innerText(),/No matches/);
+    await shot(pending);
+    await button("Search again").click();await pick("Sam Ray").waitFor();
+    assert.equal(await search.inputValue(),"release");
+    assert.equal(await search.evaluate(el=>el===document.activeElement),true);
+    assert.equal(await button("Search again").count(),0);
+    assert.deepEqual(calls.filter(d=>d.action==="discover").map(d=>d.query),["release","release"]);
+    assert.equal(calls.some(d=>d.action==="call"),false);
+  });
+}
+
+for(const [w,h] of [[320,568],[390,844],[568,320],[880,760],[1320,856]]){
+  test("One Find outside chat, all source types and exact Back at "+w,async t=>{
+    const {p,panel,directory,find,pick,button,search,calls,shot}=await mount(t,w,h);
+    await directory();await find();await pick("Sam Ray").waitFor();
+    assert.equal(await panel.locator(".ap-row").count(),8);
+    assert.deepEqual(calls.filter(d=>d.action==="discover"),[{action:"discover",query:"release",cursor:0}]);
+    assert.match(await pick("Verify release files").innerText(),/Disputed/);
+    assert.match(await pick("The first release").innerText(),/Unverified/);
+    assert.equal(await p.locator("#detail").isVisible(),false);
+    await shot("results");
+    const hit=pick("The first release");
+    await hit.evaluate(b=>b.scrollIntoView({block:"center"}));
+    const top=(await hit.boundingBox()).y;
+    await hit.click();
+    await panel.getByText("Current text for report:7").waitFor();await shot("lesson");
+    await button("Back").click();await hit.waitFor();
+    assert.equal(await search.inputValue(),"release");
+    assert.ok(await hit.evaluate(b=>document.activeElement===b));
+    assert.ok(Math.abs((await hit.boundingBox()).y-top)<2);
+    await pick("Verify release files").click();
+    await panel.getByText("Current text for method:2").waitFor();
+    await button("Open in Knowledge").click();
+    await p.locator("#knowledge-detail").getByText("Current text for method:2").waitFor();
+    assert.equal(calls.filter(d=>["describe","tools","call"].includes(d.action)).length,0);
+  });
+}
+
+test("External metadata stays local until explicit choice and exact schema",async t=>{
+  const {directory,find,pick,panel,calls,button}=await mount(t);
+  await directory();await find();await pick("Read:Dates").click();
+  await button("Open operation").waitFor();
+  assert.deepEqual(calls.at(-1),{action:"discover",query:"opaque-ID",cursor:0,kinds:["operation"]});
+  assert.ok(calls.every(d=>["catalog","discover"].includes(d.action)));
+  await button("Open operation").click();
+  await panel.getByLabel("Project").fill("Kit");
+  assert.deepEqual(calls.slice(-2),[{action:"tools",app:"north",revision:"r1",query:"Read:Dates",cursor:0},
+    {action:"describe",app:"north",revision:"r1",tool:"Read:Dates",version:"v1"}]);
+  await button("Back").click();await pick("Read:Dates").click();await button("Open operation").click();
+  assert.equal(await panel.getByLabel("Project").inputValue(),"Kit");
+  assert.equal(calls.filter(d=>d.action==="call").length,0);
+});
+
+test("A person opens the owner profile without sending, and respects a newer draft",async t=>{
+  const {p,directory,find,pick,button,calls}=await mount(t,1320,856);
+  await directory();await find();await pick("Sam Ray").click();
+  await button("Open profile").click();
+  await p.locator('#detail[data-side="profile"] #person-more').waitFor();
+  await p.locator("#side-close").click();
+  const draft=p.locator("#draft");
+  await draft.fill("Not ready yet.");
+  await p.locator("#send .apps-add").click();await p.locator(".apps-browse").click();
+  await find();await pick("Sam Ray").click();
+  await draft.fill("Not ready before Monday.");
+  await button("Close Apps").click();
+  assert.equal(await draft.inputValue(),"Not ready before Monday.");
+  assert.doesNotMatch(JSON.stringify(calls),/Monday|Not ready/);
+});
+
+test("A channel member can review a role without a contact or owner access",async t=>{
+  const {p,panel,directory,find,pick,button,calls}=await mount(t,1320,856,true);
+  await directory();await find();await pick("Sam Ray").click();
+  await panel.getByText("Engineering").waitFor();
+  assert.equal(await button("Open profile").count(),0);
+  await button("Back").click();await panel.getByLabel("Filter results").waitFor();
+  assert.equal(await panel.locator("option[value=knowledge]").count(),0);
+  assert.equal(calls.filter(d=>d.action==="knowledge").length,0);
+  assert.equal(await p.locator(".apps-nav").count(),1);
+});
+
+test("Expired sources cannot open cached roles, lessons or operations",async t=>{
+  const {panel,find,pick,button,directory,rows,calls}=await mount(t);
+  await directory();await find();
+  for(const title of ["The first release","Sam Ray","Read:Dates"]){
+    await pick(title).waitFor();
+    rows.splice(rows.findIndex(r=>r.title===title),1);
+    await pick(title).click();
+    await panel.getByText(/changed or is no longer available/).waitFor();
+    assert.doesNotMatch(await panel.innerText(),/Engineering|Current text|The first release|Read:Dates/);
+    await button("Back").click();
+  }
+  assert.ok(!calls.some(d=>d.action==="tools"));
+});
+
+test("New input wins over a delayed query, an opaque cursor and a ranking reset",async t=>{
+  const {panel,find,pick,button,directory,rows,calls,state,search}=await mount(t);
+  let ready,resume,reset=true;
+  const held=new Promise(r=>ready=r),cursor=2**52+12;
+  const page={items:rows.slice(0,1),next:cursor,truncated:true};
+  state.hook=data=>{
+    if(data.query==="slow")return new Promise(done=>{resume=done;ready();});
+    if(data.query!=="release"||data.kinds)return;
+    if(!data.cursor)return page;
+    return reset?{restart:"Order changed",items:[],next:null}:
+      {items:rows.slice(1,2),next:null,truncated:false};
+  };
+  await directory();await find("slow");await held;await find();
+  await button("Show more").waitFor();resume({items:rows.slice(3),next:null});
+  await button("Show more").click();
+  await button("Start from the first page").waitFor();
+  assert.equal(await panel.locator(".ap-row").count(),0);
+  reset=false;await button("Start from the first page").click();
+  await button("Show more").click();
+  await pick("Verify release files").waitFor();
+  assert.deepEqual(calls.filter(d=>d.query==="release").map(d=>d.cursor),[0,cursor,0,cursor]);
+  assert.equal(await panel.locator(".ap-row").count(),2);
+  assert.equal(await search.inputValue(),"release");
+  await panel.getByLabel("Filter results").selectOption("lessons");
+  await pick("The first release").waitFor();
+  assert.deepEqual(calls.at(-1),{action:"discover",query:"release",cursor:0,kinds:["solution"]});
+  await pick("The first release").click();await button("Back").click();
+  await pick("The first release").waitFor();
+  assert.equal(await panel.getByLabel("Filter results").inputValue(),"lessons");
+});
+
+test("Empty categories and overlong input send no universal request",async t=>{
+  const {panel,find,pick,directory,calls,search}=await mount(t);
+  await directory();await panel.getByLabel("Filter results").selectOption("methods");
+  await panel.getByText(/Type a word or name/).waitFor();
+  await find("x".repeat(161));
+  await panel.getByText(/160 characters/).waitFor();
+  assert.equal((await search.inputValue()).length,161);
+  assert.equal(calls.filter(d=>d.action==="discover").length,0);
+  await find();await pick("Verify release files").waitFor();
+  await search.press("ArrowDown");
+  assert.ok(await pick("Verify release files").evaluate(el=>el===document.activeElement));
+  await panel.getByLabel("Filter results").selectOption("pinned");
+  await pick("Release calendar").waitFor();
+  assert.deepEqual(calls.at(-1),{action:"catalog",filter:"pinned",query:"release",cursor:0});
+});
+
+for(const change of ["revision","version","name","scope"])test("Operation blocked after change in "+change,async t=>{
+  const {panel,directory,find,pick,button,rows,state,calls}=await mount(t);
+  const hit=rows.at(-1);
+  hit.version="v1";hit.native=true;
+  await directory();await find();await pick("Read:Dates").click();
+  await button("Open operation").waitFor();
+  if(change==="revision")state.app.revision="r2";
+  if(change==="version")state.tool.version="v2";
+  if(change==="name")state.tool.name="read:dates";
+  if(change==="scope")rows.pop();
+  await button("Open operation").click();
+  await panel.getByText(/changed or is no longer available/).waitFor();
+  assert.equal(calls.filter(d=>["describe","call"].includes(d.action)).length,0);
+  if(["revision","scope"].includes(change))assert.equal(calls.filter(d=>d.action==="tools").length,0);
+});
+
+test("Recent Find selection affects only the next authorized picker order",async t=>{
+  const {p,directory,find,pick,state,button,calls}=await mount(t);
+  const alternate={...state.app,id:"east",name:"Other app"};
+  let visible=true;
+  state.hook=d=>d.action==="catalog"&&!d.query?{items:visible?[alternate,state.app]:[alternate],
+    next:null,pins:[],discover:true}:null;
+  await directory();await find();await pick("Read:Dates").click();await button("Open operation").click();
+  await p.locator(".ap-form").waitFor();await button("Close Apps").click();
+  await p.locator('#people [data-member="sam"]').click();
+  const plus=p.locator("#send .apps-add"),first=p.locator(".apps-result strong").first();
+  await plus.click();await first.waitFor();assert.equal(await first.innerText(),state.app.name);
+  await p.keyboard.press("Escape");visible=false;await plus.click();await first.waitFor();
+  assert.deepEqual(await p.locator(".apps-result strong").allTextContents(),[alternate.name]);
+  assert.equal(calls.filter(d=>d.action==="tools").length,1);
+});
+
+test("No installed apps still offers Find. A revoked role cannot open a profile",async t=>{
+  const {p,panel,directory,find,pick,button,state}=await mount(t,1320,856);
+  state.hook=d=>d.action==="catalog"?{items:[],next:null,discover:true}:null;
+  await directory();await panel.getByText(/Find people/).waitFor();await find();
+  await pick("Sam Ray").click();await button("Open profile").waitFor();
+  let begin,resolve;
+  const held=new Promise(r=>begin=r);
+  state.hook=d=>d.action==="discover"?new Promise(r=>{resolve=r;begin();}):null;
+  await button("Open profile").click();await held;
+  resolve({items:[],next:null,truncated:false});
+  await panel.getByText(/changed or is no longer available/).waitFor();
+  assert.equal(await p.locator("#detail").isVisible(),false);
+});
+
+test("A late owner profile check cannot interrupt typing or discard the current chat",async t=>{
+  const {p,panel,rows,find,pick,button,state}=await mount(t,1320,856);
+  rows.push({kind:"person",id:"coordinator",title:"Aster",description:"Coordinator"});
+  await p.locator('#people [data-member="sam"]').click();
+  await p.locator("#send .apps-add").click();await p.locator(".apps-browse").click();
+  await find();await pick("Aster").click();await button("Open profile").waitFor();
+  let begin,resolve;
+  const held=new Promise(r=>begin=r);
+  state.hook=d=>d.action==="discover"?new Promise(r=>{resolve=r;begin();}):null;
+  await button("Open profile").click();await held;
+  const draft=p.locator("#draft");
+  await draft.fill("Limit to 15");
+  resolve({items:[rows.at(-1)],next:null,truncated:false});
+  await p.waitForFunction(()=>!document.querySelector(".ap-bar button")?.disabled);
+  await p.keyboard.type("00.");assert.equal(await draft.inputValue(),"Limit to 1500.");
+  state.hook=null;
+  await button("Open profile").click();
+  await panel.getByText(/Finish your draft/).waitFor();
+  assert.equal(await draft.inputValue(),"Limit to 1500.");
+  assert.equal(await p.locator("#person").innerText(),"Sam Ray");
+});

@@ -69,6 +69,24 @@ function syncApps(){
   load.then(({appShell})=>{
     if(load!==appLoad||!allowed())return;
     apps=appShell({allowed,api:data=>api("apps",data),owner:owner(),
+      knowledge:owner()&&session.conversations?key=>api("knowledge",null,"&item="+encodeURIComponent(key)):null,
+      openReference(key){
+        if(!hasRail())return "Knowledge isn’t available in this view.";
+        apps.leave();rail.reference(key);
+      },
+      openPerson(id){
+        if(!allowed()||!owner()||!roster.has(id))return "This person is no longer available.";
+        const reason=switchReason();
+        if(reason)return reason;
+        if(tools.hasDraft()||preferences.editing()||selected!==id&&chat.hasDraft())
+          return "Finish your draft or save your changes before opening a profile.";
+        if(selected!==id)inspect(id);
+        else{
+          apps.leave();
+          if($("detail").dataset.side==="discussion")tools.collapse();
+        }
+        tools.profile();
+      },
       changed(card){
         if(channelsOnly())participant?.appChanged(card);
         else if(selected)refresh();
@@ -840,7 +858,8 @@ function drawConnections(next){
   if(mail)text("mail-health",!mail.linked?"No inboxes linked. Connect a provider in Resources.":
     mail.linked+" linked · "+mail.recent+" checked in the last 5 minutes"+
       (mail.attention?" · "+mail.attention+(mail.attention===1?" needs attention":" need attention"):"")+
-      (!next.enabled||offline?" · Checks paused":""));
+      (offline?" · Checks paused":next.independent?" · Manage independent inboxes in Apps → Mail":
+        !next.enabled?" · Checks paused":""));
   text("invitation-health",invitationStatus(next.invitation_check));
   text("calendar-health",meetHealth(next.calendar?.state,next.calendar?.seen));
 }

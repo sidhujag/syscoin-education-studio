@@ -26,7 +26,7 @@ function glyph(kind){
   svg.append(path);return svg;
 }
 
-export function appShell({owner,allowed,api,target,changed}){
+export function appShell({owner,allowed,api,target,changed,knowledge,openReference,openPerson}){
   const chat=$("detail"),root=node("dialog","apps-host"),menu=node("dialog","apps-chooser");
   const nav=node("div","apps-nav"),sources=new WeakMap(),projections=new WeakMap();
   let epoch=0,retired=false,returnTo,active,picker,guest,expanded=false,leaving=false;
@@ -51,16 +51,20 @@ export function appShell({owner,allowed,api,target,changed}){
       now.revision===o.revision&&now.readOnly===o.readOnly;
   }
   const panel=createApps({root,origin,current,show,hide,pins,changed,
+    owner,knowledge,openReference,openPerson,rememberApp,
     api:data=>alive()?api(data):Promise.reject(Error("Session ended."))});
 
   // One directory and one shortcut per explicit pin. Move this same row
   // between the workspace and the active conversation's navigation.
   const directory=button("Apps",()=>panel.open(null,directory),"apps-directory");
   directory.prepend(glyph());nav.append(directory);
-  function launch(app,launcher){
+  function rememberApp(app){
     // Remember only the order, not metadata or grant decisions. The next
     // picker always starts with a newly authorized catalog.
     recent=[app.id,...recent.filter(id=>id!==app.id)].slice(0,5);
+  }
+  function launch(app,launcher){
+    rememberApp(app);
     panel.open(app,launcher);
   }
   function pins(items){

@@ -48,6 +48,7 @@ def _members(db, now):
 def snapshot(swarm, now=None, *, owner=False):
     """Return only roster and operational metadata from one integrated Studio snapshot."""
     now = int(time.time() if now is None else now)
+    app_revision = None
     if not hasattr(swarm.db_path, "org_database") and not swarm.db_path.is_file():
         raise FileNotFoundError("Studio has not been initialized.")
     with org_store.database(swarm.db_path) as db:
@@ -67,7 +68,8 @@ def snapshot(swarm, now=None, *, owner=False):
                 sharing = org_shared_work.summary(db, org_store.settings(db))["enabled"]
             tasks=org_worklog.headlines(db,now)
             inbox=org_chat.inbox(db,now)
-            if apps := getattr(swarm, "org_apps", None):
+            # Only an external service can publish a shared app card.
+            if (apps := getattr(swarm, "org_apps", None)) and getattr(apps, "path", True):
                 from . import org_app_chat
                 app_revision = org_app_chat.stamp(db, now, apps.read(), "owner", None)
             signals = cloud_presence.read(db,now)
@@ -103,7 +105,7 @@ def snapshot(swarm, now=None, *, owner=False):
             ORDER BY e.id DESC LIMIT 24""")]
     return dict(now=now, enabled=bool(control["enabled"]), version=control["version"],
                 **({"inbox":inbox} if owner else {}),
-                **({"app_revision":app_revision} if owner and apps else {}),
+                **({"app_revision":app_revision} if app_revision is not None else {}),
                 **({"shared_work":{"enabled":sharing}} if owner and outside else {}),
                 **({"departments":departments} if departments else {}),
                 **({"founder_pending":True} if owner and pending else {}),

@@ -336,6 +336,14 @@ def reserve(service, actor, ticket, *, room="", expiry=None, invitation=None, sc
              service.config.deployment,room,0 if room else None,"dm:"+actor))
         from . import org_expenses
         org_voice_access.bind(db,call.lastrowid,pin,operator=funding=="operator")
+        if pin and invitation:
+            # The attendance binding also includes the discarded Meet URL. Keep
+            # just enough to recheck this signed participant between polls.
+            from .agent_store import digest
+            db.execute("""CREATE TABLE IF NOT EXISTS org_meet_contacts(
+                call INTEGER PRIMARY KEY REFERENCES org_calls(id), proof TEXT NOT NULL)""")
+            db.execute("INSERT INTO org_meet_contacts VALUES(?,?)",
+                       (call.lastrowid,digest([ticket,invitation.address])))
         org_expenses.bind(db,now,f"voice:{call.lastrowid}","voice",actor)
         return profile,who["sector"]
 
@@ -926,20 +934,24 @@ def process(service,ticket,payload,*,meeting=False,terminal=False):
     return result
 
 
+def owner_meet(db, now, deployment, member, reference, intent):
+    """One authenticated owner action, shared by the DM and Apps."""
+    if not isinstance(member, str):
+        raise ValueError("Choose a member.")
+    store.member(db, member)
+    if intent != "leave":
+        org_voice_access.require(db, member, deployment, meeting=True)
+    result = org_attendance.request(db, member, now, reference, intent, owner=True)
+    if not result["accepted"]:
+        raise store.Conflict(result["status"])
+    return {"meet": org_attendance.view(db, member, now)}
+
+
 def route(service,data,*,session_end=None):
     if data.get("action")=="meet" and set(data)=={"action","member","reference","intent"}:
-        actor=data["member"]
-        if not isinstance(actor,str):
-            raise ValueError("Choose a member.")
         with store.database(service.swarm.db_path,write=True) as db:
-            now=int(time.time())
-            store.member(db,actor)
-            if data["intent"]!="leave":
-                org_voice_access.require(db,actor,getattr(service.config,"deployment",""),meeting=True)
-            result=org_attendance.request(db,actor,now,data["reference"],data["intent"],owner=True)
-            if not result["accepted"]:
-                raise store.Conflict(result["status"])
-            return {"meet":org_attendance.view(db,actor,now)}
+            return owner_meet(db, int(time.time()), getattr(getattr(service, "config", None), "deployment", ""),
+                              data["member"], data["reference"], data["intent"])
     if data.get("action")=="start":
         return start(service,data,session_end=session_end)
     if (data.get("action")=="end" and set(data) in ({"action","ticket"},{"action","ticket","confirmed"})

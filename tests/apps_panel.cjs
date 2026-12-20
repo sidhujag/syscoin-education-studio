@@ -967,3 +967,17 @@ test("A detached retry cannot send after a new poll or a session change",async t
   assert.equal(await p.locator("#chat .ap-choice").last().getAttribute("aria-pressed"),"true");
   assert.deepEqual(await p.evaluate(()=>fx.changed),[]);
 });
+
+test("A no-input result returns to the operation without proposing edits or a second call",async t=>{
+  const p=await mount(t,320);
+  await p.evaluate(()=>{
+    fx.tool.inputSchema={type:"object",properties:{}};
+    fx.open();
+  });
+  await click(p,"Run privately");
+  await byName(p,"Back to operation").waitFor();
+  assert.equal(await byName(p,"Change inputs").count(),0);
+  await click(p,"Back to operation");
+  await byName(p,"Run privately").waitFor();
+  assert.deepEqual((await calls(p,"call")).map(c=>c.arguments),[{}]);
+});

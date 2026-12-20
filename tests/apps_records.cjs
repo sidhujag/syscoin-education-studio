@@ -114,3 +114,47 @@ test("A summary alone needs no record or extra controls",async t=>{
   assert.equal(await p.innerText(".ap-result"),"Done");
   assert.equal(await p.locator(".ap-json,.ap-values").count(),0);
 });
+
+const samples=[12,16,9,15,18,14,19];
+for(const width of [320,390,880,1320]){
+  test("An ordered numeric field keeps every value and the original JSON at "+width,async t=>{
+    const data={latency_ms:samples,checks:7},p=await mount(t,width,{summary:"Seven observations",data});
+    const plot=p.locator(".ap-plot"),values=p.getByRole("list",{name:"7 values in order"});
+    assert.equal(await plot.getAttribute("aria-hidden"),"true");
+    assert.equal(await p.locator(".ap-values dt").first().textContent(),"Latency ms");
+    assert.deepEqual(await values.getByRole("listitem").allTextContents(),samples.map(String));
+    assert.deepEqual(await plot.locator(".ap-range span").allTextContents(),["19","9"]);
+    assert.equal(await plot.locator("polyline").evaluate(el=>el.points.length),samples.length);
+    await check(p,"series-"+width);
+    await p.locator(".ap-json summary").click();
+    assert.deepEqual(JSON.parse(await p.textContent(".ap-json pre")),data);
+    assert.deepEqual(await p.evaluate(()=>actions),["tools","describe","call"]);
+  });
+}
+test("Negative, constant, subnormal and extreme values retain finite plotted coordinates",async t=>{
+  const data={change:[-6,0,6,-3],constant:[-4,-4,-4,-4],extreme:[-Number.MAX_VALUE,0,Number.MAX_VALUE,0],
+    tiny:[0,Number.MIN_VALUE,0,Number.MIN_VALUE],count:Array.from({length:64},(_,i)=>i)};
+  const p=await mount(t,320,{summary:"Ranges",data});
+  const lines=await p.locator(".ap-plot polyline").evaluateAll(els=>els.map(e=>Array.from(e.points,v=>v.y)));
+  assert.deepEqual(lines.slice(0,4),[[92,50,8,71],[50,50,50,50],[92,50,8,50],[92,8,92,8]]);
+  assert.equal(lines[4].length,64);
+  assert.equal(await p.locator(".ap-plot").count(),5);
+  assert.doesNotMatch(await p.locator(".ap-result").innerHTML(),/NaN|Infinity/);
+  await check(p,"series-ranges-320");
+});
+test("Other shapes stay ordinary values, including strings, invalid numbers and matrix rows",async t=>{
+  const data={short:[0,1,2],long:Array(65).fill(1),mixed:[1,2,false,0],strings:[0,"1",2,3],
+    missing:[1,2,3,null],nonfinite:[1,2,3,Infinity],notNumber:[1,2,3,NaN],matrix:[samples,samples]};
+  const p=await mount(t,390,{summary:"Other inputs",data});
+  assert.equal(await p.locator(".ap-plot").count(),0);
+  assert.equal(await p.locator(".ap-items").count(),9);
+});
+test("An inline summary remains compact and the authorized detail shows the supplied series",async t=>{
+  const p=await mount(t,320,{summary:"Samples",data:{cost:samples}},{inline:true});
+  assert.equal(await p.locator(".ap-series,.ap-json").count(),0);
+  assert.deepEqual(await p.evaluate(()=>actions),[]);
+  await p.locator(".ap-open").click();await p.locator(".ap-plot").waitFor();
+  assert.deepEqual(await p.locator(".ap-series li").allTextContents(),samples.map(String));
+  assert.equal(await p.locator("#reading .ap-series").count(),0);
+  assert.deepEqual(await p.evaluate(()=>actions),["shared","catalog"]);
+});

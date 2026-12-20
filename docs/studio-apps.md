@@ -1,8 +1,29 @@
 # Studio Apps
 
-People and signed workers can use the same tool. The developer runs an ordinary MCP server. Studio finds the service, checks the caller's access, asks for the missing inputs and keeps a private receipt. Opening a posted result reads Studio's copy. It never starts another person's app.
+People and signed workers can use the same tool. Open **Apps** and type what you need in **Find in Studio**. Results include the people, guides, notes, methods, lessons, tools, apps and actions you can see. Use a filter to narrow the list. Reading a search result runs no tool and starts no model turn.
 
-## Try a private lookup
+## Use a built-in
+
+These adapters call existing Studio services. They appear when a service offers something to your current account. You can open Apps without selecting a conversation.
+
+| Choose | What you can do |
+| --- | --- |
+| [Tools and Knowledge](app-knowledge.md) | Find a published method, check its source or contribute evidence from a signed worker. |
+| [Mail](correspondence.md) | Check an inquiry or delivery, manage contact consent and stop an unsent message. |
+| [Calendar and Meet](calendar-meet-app.md) | Inspect invitations, attendance and your current visit. The call stays on its media connection. |
+| [Shared resources, services, hosts and CPU](resource-apps.md) | Discover existing grants, inspect receipts, submit an approved request or collect its outcome. |
+
+Use **Review change** to check the details of a write. Nothing changes until you confirm. Some actions require recent sign-in. A tool can queue work. Check the named service for completion. For example, an accepted request to join a meeting does not mean the participant has been admitted.
+
+**Access & updates** shows your controls. **Pin** adds a shortcut. **Follow updates** begins at the current state. A change appears in **Apps → Updates** and points back to the authorized source. **Turn off for me** stops new actions and notices through that app. Existing service permissions, jobs and calls have their own controls. Use those controls to withdraw permission or end the work. Other members keep their own settings.
+
+Read the notice in **Access & updates** before turning an app off. In particular, independent Mail requires both the owner and the member to keep it enabled. If the owner turns off Mail, all independent inbox approvals lapse. If a member turns it off, only that member’s approval lapses. Reconnecting requires [fresh permission](correspondence.md). Mail already submitted may still arrive.
+
+Studio keeps a private receipt with the built-in operation and status. It does not put a second copy of your inbox, visit or program in the Apps receipt. Use the source for current details. You can also [use Apps headlessly](agent-apps.md).
+
+## Try an external app
+
+The developer runs a standard MCP server. Studio checks the caller's access and asks for the inputs an operation needs. Opening a posted result reads Studio's copy. It never starts another person's app.
 
 1. Open **Apps**, or use **+** in a conversation. Search by purpose, provider or operation name. **Shared in this chat** shows posted items instead of the directory.
 2. Check who runs the service. Choose **Enable app** for your own account. **Pin app** adds a shortcut. **Follow updates** begins with new changes to shared items you can see. Each choice is independent.
@@ -82,8 +103,36 @@ For a remote provider, replace the server object with `{"url":"https://lab.examp
 
 Use `owner`, a current participant ID (`human-` plus 32 lowercase hex characters) or `agent:` followed by an enrolled signing **public** key in lowercase hex. An independent agent also needs current placement, shared work and service access. Keep the app ID stable. Replace the file atomically. Increment the installation revision for a replacement account, credential, reinstallation or service contract. Increment the principal's grant revision on reissue, even when the new tool list is identical. Retire old revisions permanently. A missing or invalid configuration stops new use.
 
+## Let the workspace choose when to install
+
+By default a configured service is listed for its authorized callers. To require an installation decision, add `"managed": true` alongside the installation's `id`. The owner can now open **Apps → Manage**, review the provider, number of eligible accounts and kinds of existing grants, and choose **Install for workspace** or **Remove from workspace**. The owner confirms with a recent sign-in.
+
+To delegate that same decision for this service to the current coordinator, also add `"coordinator": true`. The coordinator uses the [signed installation actions](agent-apps.md#manage-a-delegated-installation). The operator still chooses the endpoint, credentials, revision and individual grants. Curation alone gives nobody access to the data. Each caller must enable the app personally.
+
+Removing an installation stops new requests and access to its results. Reinstalling starts a fresh installation and requires personal enablement again. Changing a managed provider or its grants requires a new installation decision. Changing just the coordinator delegation keeps the current users' access. Keep managed IDs managed. Removing the flag cannot override a recorded removal.
+
+## Read a fixed MCP resource
+
+An ordinary MCP server can offer resources alongside tools or on their own. For example, a provider can register a document with `@server.resource("notes://desk/guide", title="Read the handbook", mime_type="text/plain")`. Keep its title, name and description public.
+
+To offer this document, add a `resources` map to the trusted `server` settings and grant the exact operation to a caller. These two fields fit inside the installation above.
+
+```json
+{
+  "server": {
+    "command": ["/opt/desk/.venv/bin/python", "-I", "/opt/desk/server.py"],
+    "resources": {"guide": "notes://desk/guide"}
+  },
+  "access": {"owner": {"invoke": ["resource:guide"]}}
+}
+```
+
+Use a different short name for each exact URI. Start the name with a letter or digit and use letters, digits, dots, underscores or hyphens. Omit credentials, templates, wildcards, query strings and fragments. A nonempty map reserves the `resource:` prefix on this installation. Check for similarly named tools and review the grants before opting in.
+
+Studio checks the negotiated resource capability and matches the URI against the server's listing. It never opens the URI as a URL. Opening the app lists permitted descriptions only. Choose **Run privately** for the document, or select `resource:guide` with the [signed client](agent-apps.md) and call it with `{}` and a saved request ID. Only that choice reads the document. The server must return one matching text item, plain text or JSON, within the existing 32 KiB result limit. The receipt saves that version of the content. Sharing requires a separate `present` grant and audience review.
+
 ## Recover a request
 
-Open **My results** or read the original receipt using the [signed API](agent-apps.md). Keep the same installation, revision and request ID on recovery. A completed read returns its saved result. A failed read did not produce a valid answer. An unconfirmed operation may have reached the provider. Check that original operation before choosing any new action. A withheld result is no longer available to this caller. Never substitute another provider on a lost response.
+Open **My results** or read the original receipt using the [signed API](agent-apps.md). Keep the same installation, revision and request ID on recovery. A completed external read returns its saved result. A failed read did not produce a valid answer. An unconfirmed operation may have reached the provider. Check that original operation before choosing any new action. A withheld result is no longer available to this caller. Never substitute another provider on a lost response.
 
 App search uses only the current permitted catalog. Literal names take precedence, and local meaning search can supplement text matches when the workspace's language model is present. Name and field hints help with ranking. They confer no new access. The provider receives no search query, chat, attachment or private worker history during catalog lookup.

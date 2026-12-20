@@ -74,7 +74,7 @@ def route(service, user, op, data, member):
         now = int(time.time())
         if op == "channel-list" and not member and not (set(data) - {"before"}):
             result = org_people_view.overview(db, now, who, before=data.get("before"))
-            if apps := getattr(service, "apps", None):
+            if (apps := getattr(service, "apps", None)) and getattr(apps, "path", True):
                 from . import org_app_chat
                 directory = apps.read()
                 for channel in result["channels"]:
@@ -91,9 +91,9 @@ def route(service, user, op, data, member):
             posts = {item["id"]: item for item in result["items"]}
             if "root" in result:
                 posts[result["root"]["id"]] = result["root"]
-            if apps := getattr(service, "apps", None):
+            if (apps := getattr(service, "apps", None)) and getattr(apps, "path", True):
                 from . import org_app_chat
-                org_app_chat.decorate(db, now, apps.read(), who, posts.values())
+                org_app_chat.decorate(db, now, apps, who, posts.values())
             for event, info, _ in _previews(db, path, posts):
                 posts[event].setdefault("previews", []).append(info)
         elif op == "channel-preview" and not member:

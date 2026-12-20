@@ -19,13 +19,10 @@ import time
 
 from . import (cloud_calendar, cloud_live_chat, cloud_live_screen, cloud_presentation, cloud_voice,
                org_attendance, org_invited, org_meet_chat, org_store as store, org_voice_access)
-from .attendee import Attendee
+from .attendee import Attendee, participants
 from .client_live import meeting_sdk as sdk
 
 LOG=logging.getLogger(__name__)
-_JOINED=("joined_recording","joined_not_recording")
-_GONE=("post_processing","ended","data_deleted")
-_DONE=("leaving",*_GONE)
 _DEPART=object()
 _SENTENCE_END=re.compile(r"(?<!\d)[.!?。？！]\s*$")
 
@@ -569,15 +566,14 @@ async def relay(socket,live,bot,actor,floor,record,*,confirmed=None,name=None,ca
         await _finish(drain())
 
 
-async def _status(api,path,joined):
+async def _status(api,bot,joined):
     while True:
-        current=await asyncio.to_thread(api,path)
-        state=current["state"]
-        if state=="fatal_error":
+        state=await asyncio.to_thread(api.status,bot)
+        if state=="failed":
             raise RuntimeError("The participant service reported a failure.")
-        if state in _DONE:
+        if state in ("leaving","ended"):
             return
-        if state in _JOINED:
+        if state=="joined":
             joined.set()
         elif joined.is_set():
             return
@@ -593,15 +589,14 @@ def _bot(service,ticket,bot):
         raise store.Conflict("Meet attendance changed.")
 
 
-def _leave(api,path,disruption):
+def _leave(api,bot,disruption):
     # A media stream going quiet alone says nothing about host removal.
     # Only a still-admitted participant can offer an agent a recovery choice.
     dropped=False
     if disruption:
         with contextlib.suppress(Exception):
-            dropped=api(path)["state"] in _JOINED
-    receipt=api(path+"/leave",{}) or {}
-    return dropped,receipt.get("state") in _GONE
+            dropped=api.status(bot)=="joined"
+    return dropped,api.leave(bot)=="ended"
 
 
 async def _control(service,ticket,ready=None):
@@ -639,13 +634,13 @@ def _can_view(service,api,invite,bot,authorize):
     """The attendee, workspace, owner grant and invitation must still agree at lookup."""
     from http.client import HTTPException
     try:
-        status=api("/"+bot,timeout=.8)
+        status=participants(api).status(bot,timeout=.8)
     except (OSError,HTTPException,RuntimeError):
         # A transport error isn't evidence of departure. Check the lease and
         # workspace *after* this read, even if it failed while someone left.
         status=None
     else:
-        if status.get("state") not in _JOINED:
+        if status!="joined":
             return False
     if authorize:
         authorize()
@@ -674,15 +669,16 @@ async def _watch_screen(presentation,ready):
 
 async def visit(service, api, lobby, invite, floor, *, connect=sdk, authorize=None):
     """Wait for real admission before opening a paid Live session."""
-    path=None
+    api=participants(api)
+    bot=None
     normal=False
     opened=False
     confirmed=asyncio.Event()
     departure=None
     def leave(disruption):
         nonlocal departure
-        if path and not departure:
-            departure=asyncio.create_task(asyncio.to_thread(_leave,api,path,disruption))
+        if bot and not departure:
+            departure=asyncio.create_task(asyncio.to_thread(_leave,api,bot,disruption))
     claim=asyncio.create_task(asyncio.to_thread(cloud_voice.reserve,service,invite.actor,invite.ticket,
                                               room=invite.room,expiry=invite.end,invitation=invite))
     try:
@@ -699,44 +695,33 @@ async def visit(service, api, lobby, invite, floor, *, connect=sdk, authorize=No
         if floor.limits.get(invite.ticket,invite.end)<invite.end:
             invite=replace(invite,end=floor.limits[invite.ticket])
             await asyncio.to_thread(cloud_voice.shorten,service,invite.ticket,invite.end)
-        track=getattr(api,"supports_roster",False) is True
-        video=track and getattr(api,"supports_presentations",False) is True
+        track=api.supports_roster
+        video=track and api.supports_presentations
         slot=lobby.slot() if video else contextlib.nullcontext()
         async with lobby.slot() as (address,connected),slot as incoming:
             remaining=floor.limits.get(invite.ticket,invite.end)-int(time.time())
             if remaining<=0:
                 return
-            plan=dict(meeting_url=invite.link,
-                      deduplication_key="studio-"+invite.ticket,
-                      recording_settings={"format":"none"},
-                      websocket_settings={"audio":{"url":address,"sample_rate":24000}},
-                      automatic_leave_settings={"max_uptime_seconds":remaining,
-                          "waiting_room_timeout_seconds":min(300,remaining),
-                          "only_participant_in_meeting_timeout_seconds":120})
-            if track:
-                plan["recording_settings"]["record_participant_speech_start_stop_events"]=True
-            if incoming:
-                plan["websocket_settings"]["per_participant_video"]=cloud_presentation.settings(incoming[0])
             def create_bot():
                 if authorize:
                     authorize()
-                # Apply any intervening Leave and mark possible dispatch only
-                # after the host check. A lost receipt must not cause a retry.
-                plan["bot_name"]=_name(service,invite)
-                return api("",plan)
-            async def request_admission():
-                nonlocal path
-                bot=(await asyncio.to_thread(create_bot))["id"]
-                if not re.fullmatch(r"bot_[a-zA-Z0-9_-]+",bot):
+                # Recheck Leave and mark possible dispatch only after the host check.
+                name=_name(service,invite)
+                ref=api.create(ticket=invite.ticket,link=invite.link,name=name,remaining=remaining,
+                               audio=address,presentation=incoming[0] if incoming else None)
+                if not api.owns(ref):
                     raise ValueError("Missing participant ID.")
-                path="/"+bot
+                return ref,name
+            async def request_admission():
+                nonlocal bot
+                bot,name=await asyncio.to_thread(create_bot)
                 await asyncio.to_thread(_bot,service,invite.ticket,bot)
-                return bot
+                return name
             # A cancelled coroutine cannot undo an in-flight HTTP POST. Recover
             # the issued participant ID before the outer cleanup runs.
             request=asyncio.create_task(request_admission())
             try:
-                bot=await asyncio.shield(request)
+                name=await asyncio.shield(request)
             except asyncio.CancelledError:
                 await asyncio.gather(request,return_exceptions=True)
                 raise
@@ -840,7 +825,7 @@ async def visit(service, api, lobby, invite, floor, *, connect=sdk, authorize=No
                         stream=asyncio.create_task(_watch_screen(presentation,incoming[1]))
                     try:
                         await relay(socket,live,bot,invite.actor,floor,record,confirmed=confirmed,
-                                    name=plan["bot_name"],captions=identify if track else None,
+                                    name=name,captions=identify if track else None,
                                     boundary=speakers.boundary if track else None,on_exit=leave,screens=screens,
                                     guidance=guidance)
                     finally:
@@ -851,7 +836,7 @@ async def visit(service, api, lobby, invite, floor, *, connect=sdk, authorize=No
             deadline=asyncio.timeout(max(.01,invite.end-time.time()))
             try:
                 async with deadline:
-                    await _first(_status(api,path,joined),media(),_control(service,invite.ticket,guidance.ready))
+                    await _first(_status(api,bot,joined),media(),_control(service,invite.ticket,guidance.ready))
             except TimeoutError:
                 if not deadline.expired():
                     raise
@@ -918,6 +903,7 @@ def _reconcile(service,api,now,running):
         waiting=db.execute("""SELECT a.ticket,a.bot,a.state,c.status,coalesce(c.last_ping,c.start),c.expires
                       FROM org_attendance a JOIN org_calls c ON c.ticket=a.ticket
                       WHERE a.cleanup_until>? AND (a.bot!='' OR c.status='opening')""",(now,)).fetchall()
+    api=participants(api)
     for ticket,bot,intent,status,seen,expires in waiting:
         if ticket in running:
             continue
@@ -931,16 +917,18 @@ def _reconcile(service,api,now,running):
             continue
         # A second watcher leaves healthy connections alone. A stopped one
         # may have left its participant in the room without an audio relay.
+        if not api.owns(bot):
+            # An old provider's outstanding departure is never transferable.
+            continue
         try:
-            path="/"+bot
-            state=api(path)["state"]
+            state=api.status(bot)
             dropped=False
-            if state not in _DONE:
-                dropped=status=="live" and state in _JOINED
-                state=(api(path+"/leave",{}) or {}).get("state")
+            if state not in ("leaving","ended"):
+                dropped=status=="live" and state=="joined"
+                state=api.leave(bot)
             if active:
-                cloud_voice.end(service,ticket,failed=True,disrupted=dropped,departed=state in _GONE)
-            elif state in _GONE:
+                cloud_voice.end(service,ticket,failed=True,disrupted=dropped,departed=state=="ended")
+            elif state=="ended":
                 with store.database(workspace,write=True) as db:
                     org_attendance.cleared(db,ticket,now)
         except Exception:

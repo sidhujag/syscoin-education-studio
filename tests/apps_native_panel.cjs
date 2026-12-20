@@ -1,0 +1,402 @@
+// Exercise generic built-in apps without a provider, network or real account.
+const {after,before,test}=require("node:test");
+const assert=require("node:assert/strict");
+const path=require("node:path");
+const {chromium}=require("playwright-core");
+const site="https://native.example.invalid";
+let browser;
+before(async()=>{browser=await chromium.launch({executablePath:process.env.CHROME_PATH});});
+after(()=>browser?.close());
+
+async function mount(t,width=390,height=844,guest=false){
+  const p=await browser.newPage({viewport:{width,height},hasTouch:width<600,offline:true,serviceWorkers:"block"});
+  p.setDefaultTimeout(3000);
+  const errors=[];
+  p.on("pageerror",e=>errors.push(e.message));
+  t.after(async()=>{await p.close();assert.deepEqual(errors,[]);});
+  await p.route("**/*",r=>{
+    const url=new URL(r.request().url());
+    if(url.origin===site&&url.pathname==="/")return r.fulfill({contentType:"text/html",body:
+      '<!doctype html><meta charset="utf-8"><link rel=stylesheet href="/style.css"><link rel=stylesheet href="/participants.css">'+
+      '<link rel=stylesheet href="/apps.css"><style>.apps-host{width:min(100%,420px);height:100dvh;margin:auto}'+
+      '@media(max-width:600px){.apps-host{width:100%}}</style><div id="'+(guest?"participant-home":"detail")+
+      '"><div class="apps-host" hidden></div></div>'});
+    if(url.origin===site&&/^\/(style.css|participants.css|apps.css|apps.js|ui.js)$/.test(url.pathname))
+      return r.fulfill({path:path.join(__dirname,"../portal",url.pathname)});
+    errors.push(url.href);return r.abort();
+  });
+  await p.goto(site);
+  await p.evaluate(async()=>{
+    const {createApps}=await import("/apps.js"),root=document.querySelector(".apps-host");
+    const app={id:"studio.example",revision:"v1",name:"Inventory",provider:"Studio",native:true,
+      enabled:true,pinned:false,subscribed:false,permissions:{invoke:true,present:false,subscribe:true},
+      description:"Find equipment and request a reservation."};
+    const read={name:"availability",title:"Check availability",description:"View today’s equipment list.",
+      effect:"read",version:"1",fresh:false,inputSchema:{type:"object",properties:{}}};
+    const change={name:"reserve",title:"Reserve equipment",description:"Request a booking that your team can see.",
+      effect:"change",version:"2",fresh:true,inputSchema:{type:"object",required:["item"],properties:{
+        item:{type:"string",title:"Item"},extra:{type:"integer",title:"Extra hours",minimum:0,default:0},
+        priority:{type:"boolean",title:"Priority",default:false},notes:{type:"string",title:"Notes"}}}};
+    const ctx={epoch:1,destination:{thread:"group:2",root:77},label:"Studio"};
+    const receipts=new Map(),fx=window.fx={app,ctx,read,change,tools:[read,change],calls:[],stamp:"a",receipts};
+    const api=d=>{
+      const {action,request_id}=d;
+      if(action==="catalog")return {items:[app],pins:[],following:app.subscribed};
+      if(action==="preferences"){
+        for(const k of ["enabled","pinned","subscribed"])if(k in d)app[k]=d[k];
+        if(d.subscribed)fx.seen=fx.stamp;
+        if(!app.enabled)app.pinned=app.subscribed=false;
+        return {item:app};
+      }
+      if(action==="tools")return {items:fx.tools};
+      const tool=fx.tools.find(o=>o.name===d.tool);
+      if(action==="describe")return {item:tool};
+      if(action==="call"){
+        const receipt={app:app.id,revision:app.revision,request_id,native:true,present:false,
+          effect:tool.effect,version:tool.version,tool:d.tool,updated:1800000000,state:"succeeded",
+          summary:tool.effect==="change"?"Reservation requested.":"Request processed."};
+        receipts.set(request_id,receipt);
+        return {item:{...receipt,data:{item:"Private detail",available:3}}};
+      }
+      if(action==="receipt")return {item:receipts.get(request_id)};
+      if(action==="results")return {items:[...receipts.values()]};
+      if(action==="updates")return {items:[],following:app.subscribed};
+      if(action==="changes")return {items:fx.seen===fx.stamp?[]:[
+        {app:app.id,name:app.name,revision:app.revision,stamp:fx.stamp}]};
+      if(action==="acknowledge"){
+        if(d.stamp!==fx.stamp)throw Object.assign(Error("Newer update."),{status:409});
+        fx.seen=d.stamp;return {ok:true};
+      }
+      throw Error("Unexpected "+action);
+    };
+    fx.panel=createApps({root,origin:()=>structuredClone(ctx),current:o=>o.epoch===ctx.epoch,
+      show:()=>{root.hidden=false;},hide:()=>{root.hidden=true;},
+      api:async d=>{
+        fx.calls.push(structuredClone(d));
+        const result=structuredClone(await (fx.hook?.(d)??api(d)));
+        if(d.action===fx.lost){fx.lost=null;throw Error("Lost response");}
+        return result;
+      }});
+    fx.open=()=>fx.panel.open(structuredClone(app));
+  });
+  return p;
+}
+const button=(p,name)=>p.getByRole("button",{name,exact:true});
+const click=(p,name)=>button(p,name).click();
+const calls=(p,action)=>p.evaluate(a=>fx.calls.filter(d=>d.action===a),action);
+const text=(p,name)=>p.getByText(name,{exact:true});
+async function prepare(p){
+  await p.evaluate(()=>fx.open());
+  await text(p,"Reserve equipment").click();
+  await p.getByLabel("Item",{exact:true}).fill("Microscope");
+}
+async function check(p,tag){
+  assert.deepEqual(await p.evaluate(()=>[document.documentElement,...document.querySelectorAll(
+    ".ap-scroll,.ap-content,.ap-bar,.ap-values,.ap-actions,.ap-btn")].
+    filter(el=>el.clientWidth&&el.scrollWidth>el.clientWidth+1).map(el=>el.className||el.tagName)),[]);
+  assert.ok(await p.locator(".ap-bar button:visible").evaluateAll(buttons=>buttons.every(b=>{
+    const {x,y,width,height}=b.getBoundingClientRect();
+    return height>=44&&y>=0&&y+height<=innerHeight&&b.contains(document.elementFromPoint(x+width/2,y+height/2));
+  })));
+  if(process.env.STUDIO_TEST_SHOTS)await p.screenshot({path:path.join(process.env.STUDIO_TEST_SHOTS,tag+".png")});
+}
+
+for(const [width,height] of [[320,568],[390,844],[568,320],[1320,856]]){
+  test("Review is distinct from sending and retains typed values at "+width,async t=>{
+    const p=await mount(t,width,height);
+    await p.evaluate(()=>fx.open());await text(p,"Reserve equipment").waitFor();
+    assert.deepEqual(await p.locator(".ap-effect").allTextContents(),["Private view","Change · Recent sign-in"]);
+    await check(p,"native-profile-"+width);
+    await text(p,"Reserve equipment").click();
+    const input=p.getByLabel("Item",{exact:true});
+    await input.fill("Microscope");
+    await check(p,"native-edit-"+width);
+    const box=await button(p,"Review change").boundingBox();
+    await input.press("Enter");await button(p,"Confirm change").waitFor();
+    await p.keyboard.press("Enter");
+    assert.deepEqual(await p.locator(".ap-review dd").allTextContents(),["Microscope","0","No"]);
+    assert.match(await p.innerText(".ap-content"),/your team can see/);
+    assert.ok(box.x+box.width<(await button(p,"Confirm change").boundingBox()).x);
+    await check(p,"native-review-"+width);
+    await click(p,"Edit inputs");assert.equal(await input.inputValue(),"Microscope");
+    await input.fill("Portable microscope");
+    await click(p,"Review change");await text(p,"Portable microscope").waitFor();
+    assert.deepEqual(await calls(p,"call"),[]);
+    await click(p,"Confirm change");await text(p,"Request received").waitFor();
+    assert.deepEqual((await calls(p,"call")).map(d=>d.arguments),[{item:"Portable microscope",extra:0,priority:false}]);
+    assert.match(await p.innerText(".ap-content"),/Check the app for current progress/);
+    assert.equal(await button(p,"Share…").count(),0);await check(p,"native-submitted-"+width);
+    await click(p,"Back");assert.equal(await input.inputValue(),"Portable microscope");
+    assert.equal(await button(p,"Confirm change").count(),0);
+  });
+}
+
+test("A participant sees a private view once and a status-only receipt later",async t=>{
+  const p=await mount(t,320,568,true);
+  await p.evaluate(()=>{fx.tools=[fx.read];fx.open();});
+  await click(p,"View privately");await text(p,"Private detail").waitFor();
+  await check(p,"native-private-320");
+  assert.deepEqual((await calls(p,"call"))[0].arguments,{});
+  await p.evaluate(()=>fx.panel.refresh());await text(p,"Private receipt").waitFor();
+  assert.equal(await text(p,"Private detail").count(),0);
+  await click(p,"Open fresh view");await click(p,"My receipts");
+  await text(p,"Request processed.").click();
+  await text(p,"Private receipt").waitFor();await check(p,"native-receipt-320");
+  assert.equal(await p.locator(".ap-json").count(),0);
+  assert.equal(await button(p,"Share…").count(),0);
+  await click(p,"Open app");await button(p,"View privately").waitFor();
+  assert.equal((await calls(p,"call")).length,1);
+});
+
+for(const change of [false,true])test("Lost "+(change?"change":"read")+" checks the original receipt only",async t=>{
+  const p=await mount(t);
+  await p.evaluate(()=>{fx.lost="call";});
+  if(change){await prepare(p);await click(p,"Review change");await click(p,"Confirm change");}
+  else{
+    await p.evaluate(()=>fx.open());await text(p,"Check availability").click();
+    await click(p,"View privately");
+  }
+  await text(p,"Unconfirmed").waitFor();await click(p,"Back");
+  await button(p,"Check receipt").waitFor();
+  assert.ok(await button(p,change?"Review change":"View privately").isDisabled());
+  assert.equal(await button(p,"Start a new request").count(),0);
+  await p.evaluate(()=>fx.panel.close());
+  await p.evaluate(()=>fx.open());await text(p,change?"Reserve equipment":"Check availability").click();
+  await click(p,"Check receipt");await text(p,change?"Request received":"Private receipt").waitFor();
+  assert.equal(await text(p,"Private detail").count(),0);
+  assert.equal((await calls(p,"call")).length,1);
+  assert.deepEqual((await calls(p,"receipt")).map(r=>r.request_id),(await calls(p,"call")).map(r=>r.request_id));
+});
+
+for(const status of [403,409,428])test("Rejected change "+status+" returns to the exact editable draft",async t=>{
+  const p=await mount(t,320,568);await prepare(p);await click(p,"Review change");
+  await p.evaluate(status=>{
+    fx.hook=d=>{if(d.action==="call")throw Object.assign(Error("Check the current terms."),{status});};
+  },status);
+  await click(p,"Confirm change");
+  await p.getByText(status===428?/sign-in in Settings/:/Check the current terms/).waitFor();
+  assert.ok(await button(p,"Confirm change").isDisabled());
+  await check(p,"native-rejection-"+status);
+  await click(p,"Edit inputs");
+  const input=p.getByLabel("Item",{exact:true});
+  assert.equal(await input.inputValue(),"Microscope");assert.ok(await input.isEditable());
+  assert.equal((await calls(p,"call")).length,1);assert.deepEqual(await calls(p,"receipt"),[]);
+});
+
+test("A delayed permission change cannot restore private details or submit twice",async t=>{
+  const p=await mount(t);await prepare(p);await click(p,"Review change");
+  await p.evaluate(()=>{
+    fx.hook=d=>d.action==="call"?new Promise(done=>fx.finish=()=>done({item:{
+      state:"succeeded",effect:"change",tool:d.tool,summary:"Private response",data:{name:"Hidden text"}}})):null;
+  });
+  await button(p,"Confirm change").evaluate(el=>{el.click();el.click();});
+  await button(p,"Submitting…").waitFor();
+  await p.evaluate(()=>{fx.app.permissions.invoke=false;return fx.panel.refresh();});
+  await p.getByText(/no longer available to you/).waitFor();
+  await p.evaluate(()=>fx.finish());
+  assert.doesNotMatch(await p.innerText(".ap-panel"),/Hidden text|Microscope|Request received/);
+  assert.equal((await calls(p,"call")).length,1);
+});
+
+test("The effects advertised at intake must still match at confirmation",async t=>{
+  const p=await mount(t);await prepare(p);
+  await p.evaluate(()=>{fx.change.fresh=false;});
+  await click(p,"Review change");await p.getByText(/operation changed/).waitFor();
+  assert.equal(await button(p,"Confirm change").count(),0);assert.deepEqual(await calls(p,"call"),[]);
+});
+
+test("A no-input change always needs a separate confirmation",async t=>{
+  const p=await mount(t,568,320);
+  await p.evaluate(()=>{fx.change.inputSchema=fx.read.inputSchema;fx.tools=[fx.change];fx.open();});
+  await click(p,"Review change");await text(p,"This action takes no inputs.").waitFor();
+  await click(p,"Go back");assert.deepEqual(await calls(p,"call"),[]);
+  await click(p,"Review change");await click(p,"Confirm change");await text(p,"Request received").waitFor();
+  assert.deepEqual((await calls(p,"call")).map(d=>d.arguments),[{}]);
+});
+
+test("Private notices start on follow and acknowledge only the explicitly opened stamp",async t=>{
+  const p=await mount(t,390,844);
+  await p.evaluate(()=>fx.panel.open());await click(p,"Updates");await text(p,"No shared updates yet.").waitFor();
+  assert.deepEqual(await calls(p,"changes"),[]);
+  await click(p,"Browse");await text(p,"Inventory").click();
+  await text(p,"Access & updates").click();await click(p,"Follow updates");await button(p,"Unfollow updates").waitFor();
+  await check(p,"native-settings-390");
+  await click(p,"Back");await click(p,"Updates");await text(p,"You’re up to date.").waitFor();
+  await p.evaluate(()=>{fx.stamp="b";});await click(p,"Refresh");
+  await p.locator(".ap-notices .ap-row").waitFor();
+  await check(p,"native-updates-390");assert.deepEqual(await calls(p,"acknowledge"),[]);
+  await p.evaluate(()=>{fx.stamp="c";});await p.locator(".ap-notices .ap-row").click();
+  await p.getByText(/may still be listed/).waitFor();assert.equal(await p.evaluate(()=>fx.seen),"a");
+  await click(p,"Back");await p.locator(".ap-notices .ap-row").click();
+  await text(p,"Check availability").waitFor();
+  assert.deepEqual(await calls(p,"acknowledge"),["b","c"].map(stamp=>({action:"acknowledge",app:"studio.example",revision:"v1",stamp})));
+  await text(p,"Access & updates").click();await click(p,"Unfollow updates");await button(p,"Follow updates").waitFor();
+  const reads=(await calls(p,"changes")).length;
+  await click(p,"Back");await text(p,"No shared updates yet.").waitFor();
+  assert.equal((await calls(p,"changes")).length,reads);
+  assert.deepEqual(await calls(p,"call"),[]);
+});
+
+test("A replaced installation cannot mark a notification seen or open its operations",async t=>{
+  const p=await mount(t,320,568,true);
+  await p.evaluate(()=>{fx.app.subscribed=true;fx.panel.open();});
+  await click(p,"Updates");const entry=p.locator(".ap-notices .ap-row");await entry.waitFor();
+  await p.evaluate(()=>{fx.app.revision="v2";});await entry.click();
+  await p.getByText(/update is no longer available/).waitFor();
+  assert.deepEqual(await calls(p,"acknowledge"),[]);assert.deepEqual(await calls(p,"tools"),[]);
+});
+
+test("Turning off the surface stays separate from revocation and existing work",async t=>{
+  const p=await mount(t);
+  await p.evaluate(()=>{fx.app.permissions.subscribe=false;fx.open();});
+  await text(p,"Access & updates").click();
+  assert.match(await p.innerText(".ap-settings"),/revoke access or stop work/);
+  assert.doesNotMatch(await p.innerText(".ap-settings"),/Follow updates|Mute/);
+  await click(p,"Turn off for me");await button(p,"Enable app").waitFor();
+  assert.deepEqual(await calls(p,"preferences"),[{action:"preferences",app:"studio.example",revision:"v1",enabled:false}]);
+  assert.deepEqual(await calls(p,"call"),[]);assert.deepEqual(await calls(p,"changes"),[]);
+});
+
+test("An app can explain what turning it off will stop and what must be set up again",async t=>{
+  const p=await mount(t,320,568);
+  const warning="Turning this off ends the import. Reconnect to approve a new one.";
+  await p.evaluate(value=>{fx.app.off_notice=value;fx.open();},warning);
+  await text(p,"Access & updates").click();
+  assert.match(await p.innerText(".ap-settings"),/ends the import/);
+  assert.doesNotMatch(await p.innerText(".ap-settings"),/work continue/);
+  await click(p,"Turn off for me");await button(p,"Enable app").waitFor();
+  assert.match(await p.innerText(".ap-box"),/approve a new one/);
+  assert.deepEqual(await calls(p,"call"),[]);
+});
+
+test("A native boolean reads as Yes or No and leaves literal text untouched",async t=>{
+  const p=await mount(t);await prepare(p);
+  const priority=p.getByLabel("Priority",{exact:true});
+  assert.equal(await priority.locator("option:checked").textContent(),"No");
+  await priority.selectOption({label:"Yes"});
+  await p.getByLabel("Notes",{exact:true}).fill("false");
+  await click(p,"Review change");await button(p,"Confirm change").waitFor();
+  assert.deepEqual(await p.locator(".ap-review dd").allTextContents(),["Microscope","0","Yes","false"]);
+  await click(p,"Confirm change");
+  assert.deepEqual((await calls(p,"call"))[0].arguments,{item:"Microscope",extra:0,priority:true,notes:"false"});
+});
+
+// The first request is dropped before the synthetic handler receives it.
+async function interrupted(t,change=true){
+  const p=await mount(t,320,568,!change);
+  await p.evaluate(()=>{
+    fx.absent=d=>({item:{app:d.app,revision:d.revision,request_id:d.request_id,
+      state:"not_recorded",native:true,present:false}});
+    fx.hook=d=>{
+      if(d.action==="call"&&!fx.original){fx.original=structuredClone(d);throw Error("Connection lost");}
+      if(d.action==="receipt"&&!fx.receipts.has(d.request_id))return fx.absent(d);
+    };
+  });
+  if(change){
+    await prepare(p);await click(p,"Review change");await click(p,"Confirm change");
+  }else{
+    await p.evaluate(()=>fx.open());await text(p,"Check availability").click();await click(p,"View privately");
+  }
+  await text(p,"Unconfirmed").waitFor();
+  assert.equal(await p.evaluate(()=>fx.receipts.size),0);
+  assert.equal(await button(p,"Review again").count(),0);
+  return p;
+}
+
+for(const change of [false,true])test("Only explicit review resends the missing "+(change?"change":"read")+" with its original ID",async t=>{
+  const p=await interrupted(t,change);
+  await click(p,"Check receipt");await button(p,"Review again").waitFor();
+  await check(p,change?"missing-change":"missing-read");
+  await click(p,"Back");await button(p,"Check receipt").waitFor();
+  await p.evaluate(()=>{fx.panel.close();fx.open();});
+  await text(p,change?"Reserve equipment":"Check availability").click();
+  await button(p,"Check receipt").waitFor();
+  assert.ok(await button(p,change?"Review change":"View privately").isDisabled());
+  if(change){
+    assert.ok(await p.getByLabel("Item",{exact:true}).isDisabled());
+    await p.evaluate(()=>{fx.change.inputSchema.properties.extra.default=4;});
+  }
+  await click(p,"Check receipt");
+  const box=await button(p,"Review again").boundingBox();await click(p,"Review again");
+  const action=button(p,change?"Confirm change":"View privately");
+  await action.waitFor();await p.keyboard.press("Enter");
+  assert.ok(box.x+box.width<(await action.boundingBox()).x);
+  assert.deepEqual(await p.locator(".ap-review dd").allTextContents(),change?["Microscope","0","No"]:[]);
+  assert.equal((await calls(p,"call")).length,1);
+  await check(p,change?"retry-change":"retry-read");
+  await action.evaluate(b=>{b.click();b.click();});
+  await text(p,"Private detail").waitFor();
+  const [first]=await calls(p,"call");
+  assert.deepEqual(await calls(p,"call"),[first,first]);
+  assert.deepEqual((await calls(p,"receipt")).map(d=>d.request_id),Array(3).fill(first.request_id));
+  assert.equal(await p.evaluate(()=>fx.receipts.size),1);
+  assert.deepEqual(await p.evaluate(()=>[localStorage.length,sessionStorage.length,location.search,location.hash]),[0,0,"",""]);
+});
+
+test("Late commitment while reviewing shows the status without sending again",async t=>{
+  const p=await interrupted(t);await click(p,"Check receipt");await click(p,"Review again");
+  await p.evaluate(()=>{
+    const {app,revision,request_id,tool,version}=fx.original;
+    fx.receipts.set(request_id,{app,revision,request_id,tool,version,effect:"change",state:"succeeded",
+      summary:"Reservation requested.",native:true,present:false});
+  });
+  await click(p,"Confirm change");await text(p,"Request received").waitFor();
+  assert.equal(await text(p,"Private detail").count(),0);
+  assert.equal((await calls(p,"call")).length,1);assert.equal((await calls(p,"receipt")).length,2);
+  await click(p,"Back");assert.ok(await button(p,"Review change").isEnabled());
+});
+
+for(const issue of ["revision","ID","409","403","unknown"])test("A missing receipt cannot be assumed on "+issue,async t=>{
+  const p=await interrupted(t);
+  await p.evaluate(issue=>{
+    fx.hook=d=>{
+      if(d.action!=="receipt")return;
+      if(Number(issue))throw Object.assign(Error("Check access."),{status:Number(issue)});
+      const result=fx.absent(d);
+      if(issue==="revision")result.item.revision="v2";
+      if(issue==="ID")result.item.request_id="elsewhere";
+      if(issue==="unknown")result.item.state="unconfirmed";
+      return result;
+    };
+  },issue);
+  await click(p,"Check receipt");
+  await p.getByText(/Check access|Couldn’t verify this receipt|Unconfirmed/).first().waitFor();
+  assert.equal(await button(p,"Review again").count(),0);
+  await click(p,"Back");await button(p,"Check receipt").waitFor();
+  assert.ok(await button(p,"Review change").isDisabled());assert.equal((await calls(p,"call")).length,1);
+});
+
+test("A delayed final check cannot send from a closed screen",async t=>{
+  const p=await interrupted(t);await click(p,"Check receipt");await click(p,"Review again");
+  await p.evaluate(()=>{fx.hook=d=>d.action==="receipt"?new Promise(done=>fx.end=()=>done(fx.absent(d))):null;});
+  await click(p,"Confirm change");await p.waitForFunction(()=>!!fx.end);
+  await p.evaluate(()=>{fx.panel.close();fx.open();});
+  await text(p,"Reserve equipment").click();await button(p,"Check receipt").waitFor();
+  await p.evaluate(()=>fx.end());await p.getByText(/last request is unconfirmed/).waitFor();
+  assert.equal((await calls(p,"call")).length,1);assert.ok(await button(p,"Review change").isDisabled());
+});
+
+test("A second rejected delivery stays held and cannot replace the original ID",async t=>{
+  const p=await interrupted(t);await click(p,"Check receipt");await click(p,"Review again");
+  await p.evaluate(()=>{
+    fx.hook=d=>{
+      if(d.action==="call")throw Object.assign(Error("Different request."),{status:409});
+      if(d.action==="receipt")return fx.absent(d);
+    };
+  });
+  await click(p,"Confirm change");await text(p,"Unconfirmed").waitFor();await click(p,"Back");
+  await button(p,"Check receipt").waitFor();assert.ok(await button(p,"Review change").isDisabled());
+  const [first]=await calls(p,"call");assert.deepEqual(await calls(p,"call"),[first,first]);
+});
+
+test("A changed operation or a cleared session cannot use an old review",async t=>{
+  const p=await interrupted(t);await click(p,"Check receipt");await button(p,"Review again").waitFor();
+  await p.evaluate(()=>{fx.change.version="new";});
+  await click(p,"Review again");await button(p,"Try again").waitFor();
+  assert.equal(await button(p,"Confirm change").count(),0);
+  await p.evaluate(()=>{fx.panel.clear();fx.ctx.epoch++;fx.change.version="2";fx.open();});
+  await text(p,"Reserve equipment").click();
+  assert.equal(await p.getByLabel("Item",{exact:true}).inputValue(),"");
+  assert.equal(await button(p,"Review again").count(),0);
+  assert.equal((await calls(p,"call")).length,1);
+});

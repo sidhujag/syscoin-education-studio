@@ -4,20 +4,30 @@ Only public description vectors survive a lookup. Never cache a query, a grant,
 an actor's menu or a schema. Call prepare outside workspace transactions and
 join the scores back to fresh listings before returning anything to a caller.
 """
+from atexit import register
 from collections import OrderedDict
+from contextvars import Context
 from hashlib import sha256
 from heapq import nsmallest
-from threading import Lock
+from itertools import islice
+from threading import Event, Lock, Thread
+from time import monotonic
 
 from . import app_discovery
 
 
-_CAPACITY = 16_384
+_CAPACITY = 32_768
 _BATCH = 16
 _CANDIDATES = 256
 _MIN_SCORE = .40
 _VECTORS = OrderedDict()
 _LOCK = Lock()
+_PENDING = set()
+_STOP = Event()
+_WORKER = None
+_FOREGROUND = 24
+_PRELOAD = 1024
+_SECONDS = 5
 _BITS = b"0" * 128 + b"1" * 128
 
 
@@ -61,10 +71,16 @@ def _documents(items):
             yield sha256(text.encode()).digest(), text, row
 
 
-def _load(index, texts, limit):
+def _load(index, texts, limit, *, background=False, priority=()):
     """Make bounded progress without a model call under the cache lock."""
+    if len(texts) > _CAPACITY:
+        return 0
     with _LOCK:
-        missing = [k for k in texts if k not in _VECTORS][:limit]
+        missing = list(islice((k for k in priority if k not in _VECTORS and k not in _PENDING), _FOREGROUND))
+        if len(missing) < limit:
+            rest = (k for k in texts if k not in _VECTORS and k not in priority
+                    and (background or k not in _PENDING))
+            missing.extend(islice(rest, limit - len(missing)))
     if missing:
         batch = index.encoder.encode([texts[k] for k in missing])
         added = {k: _vector(v) for k, v in zip(missing, batch, strict=True)}
@@ -73,6 +89,59 @@ def _load(index, texts, limit):
             while len(_VECTORS) > _CAPACITY:
                 _VECTORS.popitem(last=False)
     return len(missing)
+
+
+def _fill(index, public):
+    """One finite pass, yielding the shared speech model after each native batch."""
+    try:
+        deadline = monotonic() + _SECONDS
+        work = iter(public.items())
+        while batch := dict(islice(work, 8)):
+            if _STOP.wait(.004) or monotonic() >= deadline:
+                break
+            _load(index, batch, 8, background=True)
+    except Exception:
+        pass  # Retry only on a later search.
+    finally:
+        with _LOCK:
+            _PENDING.clear()
+
+
+def _profile(row):
+    return bool(row.get("app") and row.get("revision") and row.get("description"))
+
+
+def _preload(index, documents):
+    """Called under _LOCK. Only Find's authorized directory rows carry an app ID."""
+    global _WORKER
+    if _STOP.is_set():
+        return False
+    if _PENDING:
+        return any(k in _PENDING and k not in _VECTORS and _profile(row) for k, _, row in documents)
+    public = {}
+    for key, text, row in documents:
+        if key not in _VECTORS and _profile(row):
+            public[key] = text
+            if len(public) >= _PRELOAD:
+                break
+    if public:
+        # No user, request, query, schema or database handle goes to the worker.
+        worker = Thread(target=_fill, args=(index, public), name="studio-app-warm", daemon=True)
+        _PENDING.update(public)
+        try:
+            Context().run(worker.start)
+            _WORKER = worker
+            return True
+        except Exception:
+            _PENDING.clear()
+    return False
+
+
+@register
+def _stop():
+    _STOP.set()
+    if _WORKER and _WORKER.is_alive():
+        _WORKER.join(.25)
 
 
 def warm(items, index):
@@ -85,8 +154,8 @@ def warm(items, index):
     return 0
 
 
-def prepare(items, query, index):
-    """Return request-local scores, or leave normal word search unchanged."""
+def prepare(items, query, index, *, vector=None, preload=False, progress=None):
+    """Rank current rows. Find can request one app preload and supply a fresh progress dict."""
     try:
         if not isinstance(query, str) or len(query) > 160 or not query.strip() or not _local(index):
             return {}
@@ -98,13 +167,20 @@ def prepare(items, query, index):
         texts = {k: t for k, t, _ in documents}
         if not texts or len(texts) > _CAPACITY:
             return {}
-        _load(index, texts, _BATCH)
+        # Spend the foreground budget on rows that may never enter a background job.
+        # Keep the original candidate order for equal scores.
+        priority = dict.fromkeys(k for k, _, row in documents if not _profile(row)) if preload else ()
+        _load(index, texts, _BATCH, priority=priority)
         with _LOCK:
             # A partly built directory must not favor the first few providers.
             if not all(k in _VECTORS for k in texts):
+                if preload:
+                    active = _preload(index, documents)
+                    if progress is not None:
+                        progress["warming" if active else "partial"] = True
                 return {}
             known = {k: _VECTORS[k] for k in texts}
-        bits, raw = _vector(index.query(query))
+        bits, raw = _vector(vector if vector is not None else index.query(query))
         nearest = nsmallest(_CANDIDATES, known, key=lambda k: (bits ^ known[k][0]).bit_count())
         from . import org_semantic
         scores = {k: org_semantic._similarity(raw, known[k][1]) for k in nearest}

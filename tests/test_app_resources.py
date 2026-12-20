@@ -1,0 +1,572 @@
+"""Offline Apps adapters and their original signed receivers, on disposable workspaces."""
+
+from contextlib import closing
+from dataclasses import replace
+import json
+import sqlite3
+from types import SimpleNamespace
+from unittest import TestCase
+from unittest.mock import patch
+
+from studio import agent_apps, agent_arrival as wire, agent_hiring, agent_peer_compute, agent_resources
+from studio import app_resources, org_apps, org_arrivals, org_peer_compute as cpu, org_peer_resources
+from studio import cloud, cloud_apps, cloud_assembly
+from studio import org_shared_work, org_store
+from studio.agent_store import digest
+from studio.app_native import ConfirmAccount, Context
+from tests import test_agent_host, test_peer_compute as sample, test_peer_resources, test_peer_services
+from tests.test_agent_arrival import PROFILE
+from tests.test_agent_hiring import NOW
+
+
+def menu(ctx):
+    return {f"{app.id}.{tool.name}": tool for app in app_resources.APPS for tool in app.offer(ctx)}
+
+
+def member(db, now, deployment, agent):
+    row = db.execute("SELECT * FROM org_arrivals WHERE identity=? AND state='placed'", (agent.identity,)).fetchone()
+    return Context(db, now, row["member"], deployment=deployment, row=row)
+
+
+def directory(ctx):
+    registry = org_apps.Hub(native=app_resources.APPS)
+    view = registry.read()
+    view.attach(ctx, registry.native)
+    return view
+
+
+def selected(ctx, name):
+    app, command = name.split(".")
+    access = directory(ctx).access(ctx.db, ctx.now, ctx.actor, "studio." + app)
+    if not access or not access.enabled or not access.permits("invoke", command):
+        raise org_store.Conflict("This tool is unavailable.")
+    return access.native, access.native.tools[command].describe()
+
+
+def signed(db, now, deployment, agent, name, *, key="", **args):
+    """Use the real connector. Compare its signed operation on an isolated legacy copy."""
+    ctx = member(db, now, deployment, agent)
+    offer, tool = selected(ctx, name)
+
+    def transport(request):
+        row, fields, request_id, signer = org_arrivals.application(db, request)
+        packet = dict(agent_apps.domain(fields), signature=fields["data"]["proof"])
+        with closing(sqlite3.connect(":memory:")) as original:
+            original.row_factory = sqlite3.Row
+            original.deserialize(db.serialize())
+            try:
+                receipt = org_arrivals.exchange(original, now, packet, handler=True, deployment=deployment)
+                expected = wire._verify(packet["workspace"], b"reply", receipt)["result"]
+            except ValueError as exc:
+                expected = type(exc)
+        current, _ = selected(replace(ctx, row=row), name)
+        try:
+            result = current.execute(fields["data"], SimpleNamespace(fields=fields)).data
+        except ValueError as exc:
+            if type(exc) is expected:
+                raise
+            raise AssertionError("Only the native tool refused this request.") from exc
+        if expected != result:
+            raise AssertionError("The native and legacy receipts differ.")
+        db.execute("UPDATE org_arrivals SET serial=? WHERE id=?", (fields["serial"], row["id"]))
+        return org_arrivals.reply(row, "placed", request_id, signer, dict(item=result))
+
+    with agent.store() as local:
+        transport.studio_origin = wire._link(local)["origin"]
+    return agent_apps.Client(agent, transport).call(offer.app.profile(), tool, args,
+                                                    request_id=key or agent_apps.request_id())
+
+
+def tools(client, name):
+    app = next(a for a in client.catalog()["items"] if a["id"] == "studio." + name)
+    return app, {t["name"]: t for t in client.tools(app)["items"]}
+
+
+class Resources(TestCase):
+    setUp = test_peer_resources.Resources.setUp
+    tearDown = test_peer_resources.Resources.tearDown
+    read = test_peer_resources.Resources.read
+
+    def run_as(self, agent, name, **args):
+        f = self.f
+        with f.db(True) as db:
+            return signed(db, f.now, f.service.config.deployment, agent, name, **args)
+
+    def owner(self, name, *, key="", **args):
+        f = self.f
+        with f.db(True) as db:
+            ctx = Context(db, f.now, "owner", deployment=f.service.config.deployment, request_id=key)
+            offer, tool = selected(ctx, name)
+            spec = offer.tools[tool["name"]]
+            self.assertFalse(spec.channel)
+            if spec.write or name.endswith(".inspect"):
+                self.assertTrue(spec.fresh and spec.controls and offer.app.controls)
+            data = dict(tool=spec.name, version=tool["version"], arguments=args,
+                        request_id=key or agent_apps.request_id())
+            return offer.execute(data, SimpleNamespace(controls=True, fresh=lambda: True)).data
+
+    def test_discovery_no_effects_or_role_fallback(self):
+        f = self.f
+        with f.db() as db:
+            ctx = member(db, f.now, f.service.config.deployment, self.agent)
+            db.execute("PRAGMA query_only=ON")
+            before = db.total_changes
+            tools = menu(ctx)
+            self.assertIn("studio.resources.catalog", tools)
+            self.assertIn("studio.compute.status", tools)
+            self.assertNotIn("studio.compute.submit", tools)
+            self.assertNotIn("studio.resources.restrict", tools)
+            self.assertNotIn("studio.services.request", tools)
+            self.assertNotIn("studio.hosts.request", tools)
+            self.assertFalse(menu(replace(ctx, row=None)))
+            self.assertFalse(menu(replace(ctx, row=None, actor="human-guest")))
+            self.assertFalse(menu(replace(ctx, row=dict(ctx.row, sponsor="hosted"))))
+            self.assertFalse(menu(replace(ctx, actor="coordinator")))
+            self.assertFalse(any(t.command.startswith("host_") and t.command != "host_result"
+                                 for t in tools.values()))
+            self.assertEqual(db.total_changes, before)
+            self.assertFalse(cpu.installed(db))
+
+    def test_owner_controls_require_fresh_session_and_control_lock(self):
+        event = self.read()["use"]
+        with self.f.db(True) as db:
+            ctx = Context(db, self.f.now, "owner", deployment=self.f.service.config.deployment)
+            offer, tool = selected(ctx, "resources.restrict")
+            args = dict(batch=self.batch, id=event, reason="Check stale sources")
+            data = dict(tool=tool["name"], version=tool["version"], arguments=args,
+                        request_id=agent_apps.request_id())
+            with self.assertRaises(ConfirmAccount):
+                offer.execute(data, SimpleNamespace(controls=True, fresh=lambda: False))
+            with self.assertRaises(org_store.Conflict):
+                offer.execute(data, SimpleNamespace(controls=False, fresh=lambda: True))
+            self.assertTrue(org_peer_resources.allowed(db, self.f.now, self.member, "knowledge"))
+
+    def test_personal_disable_is_separate_from_cpu_quota_and_permission(self):
+        self.allow_cpu()
+        with self.f.db(True) as db:
+            ctx = member(db, self.f.now, self.f.service.config.deployment, self.agent)
+            initial = directory(ctx).access(db, self.f.now, self.member, "studio.compute")
+            target = dict(action="preferences", app="studio.compute", revision=initial.profile()["revision"])
+            directory(ctx).preferences(db, self.f.now, self.member, dict(target, enabled=False))
+            with self.assertRaises(org_store.Conflict):
+                selected(ctx, "compute.submit")
+            self.assertFalse(directory(ctx).access(db, self.f.now, self.member, "studio.compute").enabled)
+            directory(ctx).preferences(db, self.f.now, self.member, dict(target, enabled=True))
+        self.assertEqual(self.run_as(self.agent, "compute.status")["grants"][0]["used"], 0)
+
+    def test_receipt_inspection_hold_and_owner_restore(self):
+        token = self.run_as(self.agent, "resources.catalog")["resources"]["knowledge"]
+        event = self.read(token)["use"]
+        page = self.owner("resources.uses")
+        self.assertEqual(page, test_peer_resources.Resources.board(self))
+        signed_page = self.run_as(self.f.agent, "resources.uses")
+        self.assertEqual(page["events"], signed_page["events"])
+        checked = self.run_as(self.f.agent, "resources.inspect", id=event)
+        agent_resources.verify(checked, workspace=self.reader.workspace, event=event)
+        self.assertEqual(checked, self.owner("resources.inspect", batch=page["batch"], id=event))
+        hold = dict(id=event, key="review-receipt-01", reason="Check stale sources")
+        receipt = self.run_as(self.f.agent, "resources.restrict", **hold)
+        self.assertEqual(self.manager.restrict(event, operation=hold["key"], reason=hold["reason"]), receipt)
+        with self.assertRaises(ValueError):
+            self.read(token)
+        restore = dict(id=event, reason="Corrected the sources", key="restore-access-01")
+        with self.assertRaises(org_store.Conflict):
+            self.owner("resources.restore", batch="old", **restore)
+        first = self.owner("resources.restore", batch=self.batch, **restore)
+        self.assertEqual(self.owner("resources.restore", batch=self.batch, **restore), first)
+        self.assertNotEqual(token, self.reader.catalog()["resources"]["knowledge"])
+        with self.assertRaises(ValueError):
+            self.read(token)
+        self.owner("resources.restrict", batch=self.batch, **dict(hold, id=self.read()["use"]))
+        self.assertNotIn("knowledge", self.reader.catalog()["resources"])
+        with self.f.db() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM org_peer_rulings").fetchone()[0], 3)
+
+    def test_manager_decision_receipt_after_pause(self):
+        self.read()
+        grant = self.manager.catalog()["grant"]
+        page = self.run_as(self.f.agent, "resources.review", grant=grant)
+        target, = page["offered"]
+        choice = dict(grant=grant, target=target, stamp=page["offered"][target], reason="Excessive use")
+        key = "resolve-event-01"
+        result = self.run_as(self.f.agent, "resources.decision", key=key, **choice)
+        self.assertEqual(result, {"state": "restricted"})
+        with self.f.db(True) as db:
+            org_shared_work.change(db, self.f.now, org_store.settings(db)["goal"], False)
+        checksum = digest(dict(choice, action="supervise", operation=key))
+        reply = self.run_as(self.f.agent, "resources.receipt", operation=key, checksum=checksum)
+        self.assertEqual(reply, dict(committed=True, result=result))
+        with self.f.db() as db:
+            ctx = member(db, self.f.now, "test", self.f.agent)
+            self.assertEqual(set(menu(ctx)), {"studio.resources.receipt"})
+
+    def test_signed_restriction_and_fresh_owner_restore_on_apps(self):
+        f = self.f
+        f.service.apps = org_apps.Hub(native=app_resources.APPS)
+        f.user.expires_at = f.now + 200
+        self.enterContext(patch.object(cloud_apps, "time", SimpleNamespace(time=lambda: f.now)))
+        event = self.read()["use"]
+        client = agent_apps.Client(f.agent, f.send)
+        app, ops = tools(client, "resources")
+        view = client.call(app, ops["inspect"], dict(id=event), request_id=agent_apps.request_id())["data"]
+        self.assertEqual(view, self.manager.inspect(event))
+        key = agent_apps.request_id()
+        body = dict(id=event, reason="Check the cited documents")
+        ruling = client.call(app, ops["restrict"], body, request_id=key)["data"]
+        self.assertEqual(self.manager.restrict(event, operation=key, reason=body["reason"]), ruling)
+        self.assertNotIn("knowledge", self.reader.catalog()["resources"])
+        with f.db() as db:
+            owner, operation = selected(Context(db, f.now, "owner"), "resources.restore")
+        data = dict(action="call", app=owner.app.id, revision=owner.app.profile()["revision"],
+                    tool="restore", version=operation["version"], request_id=agent_apps.request_id(),
+                    arguments=dict(batch=self.batch, id=event, reason="Checked the sources"))
+        reply = cloud.Service.handle(f.service, "apps", data, "owner", "", "")
+        self.assertEqual(json.loads(reply.body)["item"]["data"]["action"], "restore")
+        self.assertIn("knowledge", self.reader.catalog()["resources"])
+
+    def allow_cpu(self):
+        with self.f.db(True) as db:
+            sample.sample(db, self.f.now)
+        current = self.owner("compute.overview")
+        who = next(a for a in current["actors"] if a["actor"] == self.member)
+        self.assertEqual(current["hosts"], self.f.api()["compute"]["hosts"])
+        terms = dict(member=self.member, scope=who["scope"], slot=sample.SLOT, revision=1, limit=1,
+                     minutes=20, batch=current["batch"], key="owner-permit-001")
+        with self.assertRaises(org_store.Conflict):
+            self.owner("compute.grant", **dict(terms, scope="0" * 64))
+        grant = self.owner("compute.grant", **terms)
+        self.assertEqual(self.owner("compute.grant", **terms), grant)
+        token = self.run_as(self.agent, "compute.status")["grants"][0]
+        self.assertEqual(token["id"], grant["id"])
+        return token
+
+    def test_cpu_one_reservation_one_execution_same_attestation(self):
+        token = self.allow_cpu()
+        args = dict(grant=token["grant"], program=sample.PROGRAM, purpose=sample.PURPOSE, key="sample-request-01")
+        queued = self.run_as(self.agent, "compute.submit", **args)
+        self.assertEqual(queued, self.run_as(self.agent, "compute.submit", **args))
+        status = self.run_as(self.agent, "compute.status")
+        self.assertEqual((status["grants"][0]["used"], status["jobs"]), (1, [queued]))
+        report = self.run_as(self.f.agent, "compute.overview")
+        self.assertNotIn(sample.PROGRAM, str(report))
+        self.assertNotIn(token["grant"], str(report))
+        f = self.f
+        with f.db(True) as db:
+            deployment = f.service.config.deployment
+            item = cpu.claim(db, f.now, sample.SLOT, 1, sample.IMAGE, deployment=deployment)
+            self.assertTrue(cpu.preflight(db, f.now, sample.SLOT, 1, item, deployment=deployment))
+            self.assertFalse(cpu.preflight(db, f.now, sample.SLOT, 1, item, deployment=deployment))
+            self.assertTrue(cpu.finish(db, f.now, sample.SLOT, 1, item, "[10,4]"))
+        job = queued["id"]
+        done = self.run_as(self.agent, "compute.pull", grant=token["grant"], id=job)
+        inspected = self.owner("compute.inspect", batch=self.batch, id=job)
+        self.assertEqual(self.run_as(f.agent, "compute.inspect", id=job), inspected)
+        self.assertEqual(f.api(dict(action="compute_inspect", batch=self.batch, id=job))["inspection"], inspected)
+        self.assertEqual(done["proof"], inspected["proof"])
+        facts = agent_peer_compute.verify(inspected, workspace=self.reader.workspace, job=job)
+        self.assertEqual((facts["output"], facts["operation"]), ("[10,4]", args["key"]))
+
+    def test_cpu_owner_revoke_cancels_before_claim(self):
+        token = self.allow_cpu()
+        self.run_as(self.agent, "compute.submit", key="sample-request-01", grant=token["grant"],
+                    program=sample.PROGRAM, purpose=sample.PURPOSE)
+        args = dict(batch=self.batch, id=token["id"], key="owner-revoke-001")
+        proof = self.owner("compute.revoke", **args)
+        self.assertEqual(proof["state"], "revoked")
+        self.assertEqual(self.owner("compute.revoke", **args), proof)
+        self.assertEqual(self.owner("compute.overview")["jobs"][0]["state"], "cancelled")
+        self.assertEqual(self.run_as(self.agent, "compute.status")["grants"], [])
+
+    def test_cpu_supervisor_revokes_only_current_permission(self):
+        grant = self.allow_cpu()
+        args = dict(id=grant["id"], key="manager-revoke-01", reason="Capacity pressure")
+        result = self.run_as(self.f.agent, "compute.revoke", **args)
+        self.assertEqual(result, self.run_as(self.f.agent, "compute.revoke", **args))
+        self.assertEqual(result["request"]["data"]["operation"], args["key"])
+        self.assertEqual(self.run_as(self.agent, "compute.status")["grants"], [])
+
+    def test_portal_and_signed_apps_cpu_recover_exact_operation(self):
+        f, service = self.f, self.f.service
+        service.apps = org_apps.Hub(native=app_resources.APPS)
+        f.user.expires_at = f.now + 200
+        self.enterContext(patch.object(cloud_apps, "time", SimpleNamespace(time=lambda: f.now)))
+        with f.db(True) as db:
+            sample.sample(db, f.now)
+
+        def owner(action, **data):
+            answer = cloud.Service.handle(service, "apps", dict(action=action, **data), "owner", "", "")
+            self.assertEqual(answer.status_code, 200)
+            return json.loads(answer.body)
+
+        app = next(a for a in owner("catalog")["items"] if a["id"] == "studio.compute")
+        target = dict(app=app["id"], revision=app["revision"])
+        ops = {t["name"]: t["version"] for t in owner("tools", **target)["items"]}
+
+        def apply(tool, key, **args):
+            return owner("call", **target, tool=tool, version=ops[tool],
+                         arguments=args, request_id=key)["item"]
+
+        report = apply("overview", agent_apps.request_id())["data"]
+        seat = next(a for a in report["actors"] if a["actor"] == self.member)
+        terms = dict(batch=report["batch"], member=self.member, scope=seat["scope"], slot=sample.SLOT,
+                     revision=1, limit=1, minutes=20)
+        consent, request = agent_apps.request_id(), agent_apps.request_id()
+        grant = apply("grant", consent, **terms)["data"]
+        service.identity.validate.assert_any_call("owner", fresh=True)
+        self.assertEqual(apply("grant", consent, **terms), owner("receipt", **target, request_id=consent)["item"])
+        client = agent_apps.Client(self.agent, f.send)
+        cpu_app, ops_cpu = tools(client, "compute")
+        status = client.call(cpu_app, ops_cpu["status"], {}, request_id=agent_apps.request_id())["data"]
+        token, = status["grants"]
+        self.assertEqual(token["id"], grant["id"])
+        program = dict(purpose=sample.PURPOSE, grant=token["grant"], program=sample.PROGRAM)
+
+        def lose_after_commit(packet):
+            f.send(packet)
+            raise TimeoutError()
+
+        with self.assertRaises(TimeoutError):
+            agent_apps.Client(self.agent, lose_after_commit).call(cpu_app, ops_cpu["submit"], program,
+                                                                  request_id=request)
+        cold = agent_apps.Client(self.agent, f.send)
+        receipt = cold.receipt(cpu_app, request)
+        self.assertEqual(receipt["state"], "succeeded")
+        self.assertNotIn("data", receipt)
+        self.assertEqual(cold.call(cpu_app, ops_cpu["submit"], program, request_id=request), receipt)
+        status = cold.call(cpu_app, ops_cpu["status"], {}, request_id=agent_apps.request_id())["data"]
+        job, = status["jobs"]
+        self.assertEqual((job["state"], status["grants"][0]["used"]), ("queued", 1))
+        inspected = apply("inspect", agent_apps.request_id(), batch=report["batch"], id=job["id"])["data"]
+        self.assertEqual(inspected["request"]["data"]["operation"], request)
+        self.assertEqual(inspected["request"]["action"], "compute")
+        self.assertEqual(inspected, f.api(dict(action="compute_inspect", batch=self.batch, id=job["id"]))["inspection"])
+        with f.db() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM org_peer_cpu_jobs").fetchone()[0], 1)
+            self.assertEqual(db.execute("SELECT count(*) FROM org_peer_cpu_grants").fetchone()[0], 1)
+            self.assertEqual(db.execute("SELECT count(*) FROM org_app_results WHERE data!='null'").fetchone()[0], 0)
+
+
+class Services(TestCase):
+    def setUp(self):
+        self.s = s = test_peer_services.SignedServices()
+        self.addCleanup(s.doCleanups)
+        s.setUp()
+        s.share()
+        s.approve()
+
+    def call(self, name, **args):
+        s = self.s
+        with s.w.db(write=True) as db:
+            return signed(db, s.w.now, s.deployment, s.w.reopen(0), "services." + name, **args)
+
+    def plan(self):
+        page = self.call("list")
+        self.assertEqual(page, self.s.menu())
+        service, = page["services"]
+        args = dict(grant=page["grant"], grant_id=service["grant_id"], revision=service["revision"],
+                    target=service["target"], method="check", arguments=dict(id="private-input"),
+                    purpose="Verify the release candidate.")
+        preview = self.call("preview", **args)
+        self.assertEqual(preview["max_micros"], 80)
+        self.assertEqual(self.s.usage(), (0, 0, 0))
+        self.s.transport.assert_not_called()
+        return dict(args, digest=preview["digest"], key="service-request-001")
+
+    def test_preview_charge_once_and_collect_after_reopen(self):
+        s, args = self.s, self.plan()
+        first = self.call("request", **args)
+        self.assertEqual(first, self.call("request", **args))
+        self.assertEqual(s.usage(), (0, 80, 1))
+        s.transport.assert_not_called()
+        self.assertTrue(s.tick())
+        self.assertFalse(s.tick())
+        done = self.call("result", grant=args["grant"], operation=args["key"])
+        self.assertEqual(done["response"], {"state": "worker-only"})
+        self.assertEqual(s.usage(), (25, 0, 1))
+        s.transport.assert_called_once()
+        with s.w.db() as db:
+            event, = org_peer_resources.overview(db, s.parent, s.w.now)["events"]
+            view = org_peer_resources.inspect(db, s.w.now, s.parent, event["id"])
+            self.assertEqual(view["service"]["receipt"], done["receipt"])
+            for private in ("private-input", "worker-only", test_peer_services._KEY):
+                self.assertNotIn(private, str(view))
+        s.revoke()
+        receipt = self.call("result", grant=args["grant"], operation=args["key"])
+        self.assertNotIn("response", receipt)
+        self.assertEqual(receipt["receipt"], done["receipt"])
+
+    def test_precommit_rollback_then_withdrawal_does_not_dispatch(self):
+        s, args = self.s, self.plan()
+        with self.assertRaises(InterruptedError), s.w.db(write=True) as db:
+            signed(db, s.w.now, s.deployment, s.w.reopen(0), "services.request", **args)
+            raise InterruptedError()
+        self.assertEqual(s.usage(), (0, 0, 0))
+        self.assertEqual(self.call("request", **args)["state"], "queued")
+        s.revoke()
+        self.assertTrue(s.tick())  # The worker records a hold without calling the service.
+        self.assertEqual(self.call("result", grant=args["grant"], operation=args["key"])["state"], "held")
+        self.assertEqual(s.usage(), (0, 0, 1))
+        self.assertFalse(s.tick())
+        s.transport.assert_not_called()
+
+    def test_unknown_after_dispatch_keeps_reservation_without_resend(self):
+        s, args = self.s, self.plan()
+        self.call("request", **args)
+        s.transport.side_effect = test_peer_services.PowerLoss
+        with self.assertRaises(test_peer_services.PowerLoss):
+            s.tick()
+        s.w.now += 121
+        self.assertTrue(s.tick())
+        self.assertEqual(self.call("request", **args)["state"], "unknown")
+        with self.assertRaises(org_store.Conflict):
+            self.call("request", **dict(args, purpose="Reusing an earlier operation"))
+        self.assertEqual(self.call("result", grant=args["grant"], operation=args["key"])["state"], "unknown")
+        self.assertFalse(s.tick())
+        self.assertEqual(s.usage(), (0, 80, 1))
+        s.transport.assert_called_once()
+
+    def test_replaced_plan_denied_on_both_paths(self):
+        args = self.plan()
+        with self.assertRaises(org_store.Conflict):
+            self.call("request", **dict(args, arguments=dict(id="changed-input")))
+        self.assertEqual(self.s.usage(), (0, 0, 0))
+        self.s.transport.assert_not_called()
+
+    def test_apps_sdk_preview_and_recovery_charge_once(self):
+        s = self.s
+        s.w.service.apps = org_apps.Hub(native=app_resources.APPS)
+        self.enterContext(patch.object(cloud_apps, "time", SimpleNamespace(time=lambda: s.w.now)))
+        client = agent_apps.Client(s.w.reopen(0), s.w.transport)
+        app, ops = tools(client, "services")
+        page = client.call(app, ops["list"], {}, request_id=agent_apps.request_id())["data"]
+        service, = page["services"]
+        args = dict(grant=page["grant"], grant_id=service["grant_id"], revision=service["revision"],
+                    target=service["target"], method="check", arguments=dict(id="private-input"),
+                    purpose="Verify the release candidate.")
+        estimate = client.call(app, ops["preview"], args, request_id=agent_apps.request_id())["data"]
+        self.assertEqual(s.usage(), (0, 0, 0))
+        key = agent_apps.request_id()
+        plan = dict(args, digest=estimate["digest"])
+        request = client.call(app, ops["request"], plan, request_id=key)["data"]
+        cold = agent_apps.Client(s.w.reopen(0), s.w.transport)
+        self.assertEqual(cold.call(app, ops["request"], plan, request_id=key), cold.receipt(app, key))
+        self.assertEqual(s.usage(), (0, 80, 1))
+        s.transport.assert_not_called()
+        self.assertTrue(s.tick())
+        lookup = dict(operation=key, grant=page["grant"])
+        result = cold.call(app, ops["result"], lookup, request_id=agent_apps.request_id())["data"]
+        self.assertEqual(result, s.call(dict(lookup, action="result")))
+        self.assertEqual((result["id"], result["state"], s.usage()), (request["id"], "succeeded", (25, 0, 1)))
+        s.transport.assert_called_once()
+
+
+class Hosts(TestCase):
+    def setUp(self):
+        self.h = h = test_agent_host.Host()
+        self.addCleanup(h.doCleanups)
+        h.setUp()
+        h.second_host()
+        self.assertEqual(h.sweep(), "idle")
+
+    def call(self, name, **args):
+        with self.h.f.db() as db:
+            return signed(db, NOW, "fixture", self.h.f.agent, "hosts." + name, **args)
+
+    def test_capacity_then_launch_from_two_real_signers(self):
+        h = self.h
+        host, = self.call("list")["hosts"]
+        self.assertEqual([host], h.hosts())
+        self.assertEqual(h.sweep(), "idle")
+        ref = dict(grant=host["grant"], host=host["host"])
+        for method, args in (("capacity", {}), ("launch_workers", dict(people=[PROFILE]))):
+            key = "request-host-" + method
+            fields = dict(ref, key=key, method=method, arguments=args, purpose="Check release reproducibility.")
+            queued = self.call("request", **fields)
+            self.assertEqual(queued["state"], "queued")
+            self.assertEqual(self.call("request", **fields), queued)
+            self.assertEqual(agent_hiring.summary(h.provider, h.cfg)["used"], 0)
+            self.assertEqual(h.sweep(), "completed")
+            receipt = self.call("result", **ref, operation=key)
+            self.assertEqual(h.result(dict(ref, operation=key)), receipt)
+            if method == "capacity":
+                self.assertEqual(receipt["response"]["remaining"], 2)
+            else:
+                person, = receipt["response"]["people"]
+                self.assertEqual(person["name"], PROFILE["name"])
+                self.assertEqual(agent_hiring.summary(h.provider, h.cfg)["used"], 1)
+                self.assertEqual(receipt, self.call("request", **fields))
+                self.assertEqual(h.sweep(), "idle")
+        with h.f.db() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM org_peer_host_jobs").fetchone()[0], 2)
+            self.assertEqual(db.execute("SELECT count(*) FROM org_arrivals WHERE state='submitted'").fetchone()[0], 1)
+        h.f.request.assert_not_called()
+
+    def test_expired_offer_still_returns_completed_receipt_but_no_new_work(self):
+        h = self.h
+        host, = self.call("list")["hosts"]
+        args = dict(grant=host["grant"], host=host["host"])
+        key = "sample-capacity-01"
+        self.call("request", **args, key=key, method="capacity", arguments={}, purpose="Check space")
+        self.assertEqual(h.sweep(), "completed")
+        with h.f.db() as db:
+            ctx = member(db, NOW + 181, "fixture", h.f.agent)
+            self.assertNotIn("studio.hosts.request", menu(ctx))
+            answer = signed(db, NOW + 181, "fixture", h.f.agent, "hosts.result", **args, operation=key)
+            self.assertEqual(answer["response"]["remaining"], 2)
+            self.assertEqual(db.execute("SELECT count(*) FROM org_peer_host_jobs").fetchone()[0], 1)
+
+    def test_signed_host_launch_and_lost_reply_use_one_operator_slot(self):
+        h = self.h
+        service = SimpleNamespace(swarm=SimpleNamespace(db_path=h.f.path), apps=org_apps.Hub(native=app_resources.APPS),
+                                  config=SimpleNamespace(deployment="fixture"))
+        self.enterContext(patch.object(cloud_apps, "time", SimpleNamespace(time=lambda: NOW)))
+
+        def send(packet):
+            return cloud_assembly.exchange(service, packet)
+
+        def lose(packet):
+            send(packet)
+            raise TimeoutError()
+
+        lose.studio_origin = send.studio_origin = h.cfg.origin
+        client = agent_apps.Client(h.f.agent, send)
+        app, ops = tools(client, "hosts")
+        listed = client.call(app, ops["list"], {}, request_id=agent_apps.request_id())["data"]
+        host, = listed["hosts"]
+        self.assertEqual(h.sweep(), "idle")
+        key = agent_apps.request_id()
+        ref = dict(host=host["host"], grant=host["grant"])
+        request = dict(ref, method="launch_workers", purpose="Verify builds", arguments=dict(people=[PROFILE]))
+        with self.assertRaises(TimeoutError):
+            agent_apps.Client(h.f.agent, lose).call(app, ops["request"], request, request_id=key)
+        self.assertEqual(client.call(app, ops["request"], request, request_id=key), client.receipt(app, key))
+        self.assertEqual(h.sweep(), "completed")
+        self.assertEqual(h.sweep(), "idle")
+        lookup = dict(ref, operation=key)
+        result = client.call(app, ops["result"], lookup, request_id=agent_apps.request_id())["data"]
+        self.assertEqual(result, h.result(lookup))
+        self.assertEqual((result["state"], agent_hiring.summary(h.provider, h.cfg)["used"]), ("succeeded", 1))
+        with h.f.db() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM org_peer_host_jobs").fetchone()[0], 1)
+            self.assertEqual(db.execute("SELECT count(*) FROM org_arrivals WHERE state='submitted'").fetchone()[0], 1)
+
+    def test_restrict_then_restore_requires_new_offer_and_no_launch(self):
+        h = self.h
+        host, = self.call("list")["hosts"]
+        args = dict(grant=host["grant"], host=host["host"], key="launch-request-01",
+                    method="launch_workers", arguments=dict(people=[PROFILE]), purpose="Check release")
+        self.call("request", **args)
+        with h.f.db() as db:
+            event, = org_peer_resources.overview(db, None, NOW)["events"]
+            org_peer_resources.restrict(db, None, NOW, event["id"], "hold", "Review available resources")
+            ctx = member(db, NOW, "fixture", h.f.agent)
+            self.assertIsNone(directory(ctx).access(db, NOW, ctx.actor, "studio.hosts"))
+            self.assertIsNotNone(directory(ctx).access(db, NOW, ctx.actor, "studio.compute"))
+            self.assertIsNotNone(directory(ctx).access(db, NOW, ctx.actor, "studio.resources"))
+            org_peer_resources.restrict(db, None, NOW, event["id"], "clear", "Reviewed", restore=True)
+        self.assertEqual(h.sweep(), "idle")
+        newer, = self.call("list")["hosts"]
+        self.assertNotEqual(newer["grant"], host["grant"])
+        with self.assertRaises(org_store.Conflict):
+            self.call("request", **args)
+        self.assertEqual(agent_hiring.summary(h.provider, h.cfg)["used"], 0)

@@ -25,13 +25,17 @@ _CANONICAL = {word: term for term, words in _ALIASES.items() for word in words}
 _REQUEST = {"view", "lookup", "up", "get", "fetch", "give", "need", "want", "my", "s"}
 _BOUNDARY = re.compile(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z]{2})")
 _PUBLIC = ("id", "app", "name", "provider", "title", "description", "summary", "revision", "version",
-           "enabled", "pinned", "subscribed", "present", "builtin")
+           "enabled", "pinned", "subscribed", "present", "builtin", "native", "effect", "fresh")
 
 
 def _public(item):
     # Tool schemas are fetched separately, after a particular version is
     # selected. Never pass through provider extensions or lists of grants.
     result = {k: item[k] for k in _PUBLIC if type(item.get(k)) in (str, bool)}
+    if result.get("native") and "protocol" in item:
+        result["protocol"] = item["protocol"]
+    if result.get("native") and item.get("off_notice"):
+        result["off_notice"] = item["off_notice"]
     flags = item.get("permissions")
     if isinstance(flags, dict):
         result["permissions"] = {k: flags[k] for k in ("invoke", "present", "subscribe")
@@ -60,7 +64,7 @@ def _analyse(ident, name, title, provider, description):
 
 # Cache only short public metadata, never queries, grants, versions or rows.
 # Each request must supply every item the viewer may see now.
-_index = lru_cache(maxsize=16384)(_analyse)
+_index = lru_cache(maxsize=32768)(_analyse)
 
 
 def exact(items, query):
@@ -94,7 +98,10 @@ def _rank(items, query, semantic, inputs):
     matches = []
     for item in items:
         ident, name, title = item.get("id") or "", item.get("name") or "", item.get("title") or ""
-        fields = (ident, name, title, item.get("provider") or "", item.get("description") or item.get("summary") or "")
+        # Unified Find also uses the app name as its display title. Share
+        # the same label tokens with the directory in either representation.
+        fields = (ident, name, "" if title == name else title, item.get("provider") or "",
+                  item.get("description") or item.get("summary") or "")
         analyse = _index if sum(map(len, fields)) <= 512 else _analyse
         headings, labels, all_terms = analyse(*fields)
         # A literal operation name beats another operation using it as a

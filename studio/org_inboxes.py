@@ -77,6 +77,15 @@ def options(db,actor):
     return {name:slot for slot, in rows if (name:=provider_name(slot))}
 
 
+def request(db, ident, slot, now):
+    """Queue an authorized choice on the same member-specific connection."""
+    if slot not in options(db, ident).values():
+        raise Conflict("Choose a currently available inbox connection.")
+    db.execute("""INSERT INTO org_enrollment(member_id,issued_at,plan,decided_at) VALUES(?,?,?,?)
+                 ON CONFLICT(member_id) DO UPDATE SET plan=excluded.plan,decided_at=excluded.decided_at""",
+               (ident,now,slot,now))
+
+
 def _read(credentials, row, *, check=None):
     provider = row["provider"]
     if row["channel"]=="email" and ":" in provider and provider.partition(":")[2]!=row["member_id"]:
@@ -285,7 +294,7 @@ def _save(db, row, items, now):
                (now,key,key))
 
 
-def _automatic_read(db, now, providers):
+def _automatic_read(db, now, providers, only=None):
     """Check before opening a write transaction and again when taking the read lease."""
     from . import org_correspondence
     # A live outbound preflight already owns this inbox until its short
@@ -295,24 +304,27 @@ def _automatic_read(db, now, providers):
         AND o.deadline>:now)""" if org_correspondence.installed(db) else ""
     return db.execute(f"""SELECT a.* FROM org_accounts a JOIN org_members m ON m.id=a.member_id
         WHERE m.active AND a.key_ref!='' AND a.deadline<=:now AND a.next_at<=:now
+        AND (:only IS NULL OR (a.member_id=:only AND a.channel='email'))
         AND (:providers IS NULL OR a.provider IN (SELECT value FROM json_each(:providers)))
-        {idle} ORDER BY a.next_at,a.rowid LIMIT 1""",dict(now=now,providers=providers)).fetchone()
+        {idle} ORDER BY a.next_at,a.rowid LIMIT 1""",dict(now=now,providers=providers,only=only)).fetchone()
 
 
-def refresh(path, *, actor=None, clock=time.time, credentials=None, providers=None, stopping=None, authorized=None):
+def refresh(path, *, actor=None, clock=time.time, credentials=None, providers=None, stopping=None, authorized=None, only=None):
     """One provider read, outside the transaction. A stale receipt cannot change the member."""
     now = int(clock())
     from .org_store import compact
     manual = actor is not None
+    if only is not None and (manual or not authorized):
+        raise ValueError("An independent poll needs one current approval.")
     available = compact(list(providers)) if providers is not None else None
     def allowed(db,ctl):
         # Manual checks have their own authorization. Hosted automatic checks
         # must still belong to the pinned worker at each provider boundary.
-        return manual or (ctl["enabled"] and (authorized is None or authorized(db)))
+        return manual or ((ctl["enabled"] or only is not None) and (authorized is None or authorized(db)))
 
     if not manual:
         with database(path) as db:
-            if not allowed(db,settings(db)) or not _automatic_read(db,now,available):
+            if not allowed(db,settings(db)) or not _automatic_read(db,now,available,only):
                 return False
     lease = secrets.token_hex(12)
     with database(path,write=True) as db:
@@ -326,7 +338,7 @@ def refresh(path, *, actor=None, clock=time.time, credentials=None, providers=No
             if row["deadline"]>now:
                 raise Conflict("Inbox check already running.")
         elif allowed(db,ctl):
-            row = _automatic_read(db,now,available)
+            row = _automatic_read(db,now,available,only)
             if not row:
                 return False
         else:

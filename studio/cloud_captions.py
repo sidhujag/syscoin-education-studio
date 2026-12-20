@@ -7,9 +7,9 @@ from collections import Counter, defaultdict
 from datetime import datetime, timezone
 import re
 import unicodedata
-from urllib.parse import parse_qs, urlencode, urlsplit
 
 from . import org_store as store
+from .attendee import participants
 
 
 def _label(value):
@@ -31,8 +31,8 @@ def _words(text):
 
 class Captions:
     def __init__(self,api,bot,epoch_ms):
-        self.api=api
-        self.path="/"+bot
+        self.api=participants(api)
+        self.bot=bot
         self.epoch=epoch_ms
         self.captions={}
         self.events={}
@@ -47,25 +47,8 @@ class Captions:
         """Fetch with overlap. Always rebuild the route on the original bot, even when paged."""
         since=None if self.watermark is None else datetime.fromtimestamp(
             (self.watermark-15000)/1000,tz=timezone.utc).isoformat()
-        query="?"+urlencode({"updated_after":since}) if since else ""
-        rows=self.api(self.path+"/transcript"+query,timeout=.7)
-        if not isinstance(rows,list):
-            raise ValueError("Missing transcript.")
-        events=[]
-        params={"after":since} if since else {}
-        for _ in range(12):
-            query="?"+urlencode(params) if params else ""
-            page=self.api(self.path+"/participant_events"+query,timeout=.7)
-            if not isinstance(page,dict) or not isinstance(page.get("results"),list):
-                raise ValueError("Missing participants.")
-            events.extend(page["results"])
-            if not page.get("next"):
-                return rows,events,now
-            cursor,=parse_qs(urlsplit(page["next"]).query)["cursor"]
-            if not cursor or len(cursor)>512:
-                raise ValueError("Invalid participant cursor.")
-            params["cursor"]=cursor
-        raise ValueError("Incomplete participant history.")
+        rows,events=self.api.observations(self.bot,since)
+        return rows,events,now
 
     def ingest(self,rows,events,now):
         for row in rows:

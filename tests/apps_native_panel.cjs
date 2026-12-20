@@ -895,6 +895,35 @@ test((shortcut?"Next page":"A late form description")+" waits for "+(changed?"re
   assert.equal((await calls(p,"catalog")).length,1);
 });
 
+for(const path of ["reopen","switch","replace"])test("A pending check stays in the original app view · "+path,async t=>{
+  const p=await records(t,390,690);
+  await p.evaluate(()=>{
+    fx.hook=d=>{
+      if(d.action==="catalog"&&d.query===fx.app.id&&!fx.release)
+        return new Promise((_,reject)=>fx.release=()=>reject(Object.assign(Error("Closed view"),{status:403})));
+      if(d.action==="tools")return {items:[fx.read]};
+      if(d.action==="describe"&&!fx.schema)
+        return new Promise(resolve=>fx.schema=()=>resolve({item:fx.read}));
+    };
+  });
+  await click(p,"Next page · More studios");await p.waitForFunction(()=>!!fx.schema);
+  await p.evaluate(()=>{fx.old=fx.panel.refresh("old");fx.schema();});
+  if(path!=="replace")await click(p,"Close Apps");
+  await p.evaluate(same=>{
+    const item=structuredClone(fx.app);
+    if(!same)Object.assign(item,{id:"studio.lockers",name:"Lockers"});
+    fx.panel.open(item);
+  },path==="reopen");
+  const query=p.getByLabel("Cursor",{exact:true});
+  await query.fill("25");await query.focus();
+  await p.evaluate(()=>{fx.release();return fx.old;});
+  assert.equal(await query.inputValue(),"25");
+  assert.ok(await query.evaluate(el=>el===document.activeElement));
+  assert.doesNotMatch(await p.innerText(".ap-panel"),/Closed view/);
+  assert.deepEqual((await calls(p,"call")).map(d=>d.arguments),[{}]);
+  assert.equal((await calls(p,"catalog")).length,1);
+});
+
 test("The application cannot silently switch from a private read to a change",async t=>{
   const p=await records(t);
   await p.evaluate(()=>fx.read.effect="change");

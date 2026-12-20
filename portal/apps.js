@@ -331,6 +331,7 @@ export function createApps(host){
   }
   function close(){
     if(!stack.length)return;
+    finishCheck(true);
     serial++;clearTimeout(timer);stack.length=0;origin=null;reloadSearch=null;
     document.removeEventListener("visibilitychange",visibility);
     main.replaceChildren();top.replaceChildren();tabs.replaceChildren();bar.replaceChildren();host.hide();
@@ -353,6 +354,7 @@ export function createApps(host){
   function launch(view,launcher){
     origin=host.origin(launcher);
     if(!valid(origin))return;
+    finishCheck(true);
     stack.length=0;expanded=false;frame.classList.remove("ap-wide");
     host.show(false,launcher);
     document.addEventListener("visibilitychange",visibility);
@@ -389,6 +391,13 @@ export function createApps(host){
     if(valid(origin))refresh();
     else close();
   }
+  function finishCheck(abandoned=false){
+    if(!checking)return;
+    // A new opening must neither wait for a previous catalog request nor
+    // apply its reply, even when the user reopens the same installation.
+    if(abandoned)accessRead++;
+    checking.finish();checking=null;
+  }
   async function refresh(revision,refreshPins=false){
     // Concurrent snapshots replace one another. A private response waits for
     // the newest check, even when an older request has not finished yet.
@@ -396,7 +405,7 @@ export function createApps(host){
     if(!checking){
       let finish;
       const settled=new Promise(resolve=>{finish=resolve;});
-      checking={settled,finish};
+      checking={settled,finish,app:current()?.app};
     }
     try{
       const read=checkAccess(revision,change);
@@ -404,7 +413,7 @@ export function createApps(host){
       if(refreshPins&&before===pinRead)catalog().catch(()=>{});
       await read;
     }finally{
-      if(change===accessRead){checking.finish();checking=null;}
+      if(change===accessRead)finishCheck();
     }
   }
   async function currentAccess(token,recheck=false){
@@ -642,6 +651,7 @@ export function createApps(host){
   function paint(returning=false,focus=true){
     if(current()?.expired)return back();
     const token=++serial,v=current();
+    if(checking&&checking.app!==v.app)finishCheck(true);
     if(!valid(origin))return;
     const recover=focus&&!returning&&v.kind==="result"&&document.activeElement===document.body;
     clearTimeout(timer);reloadSearch=null;main.replaceChildren();bar.replaceChildren();tabs.replaceChildren();body.scrollTop=0;

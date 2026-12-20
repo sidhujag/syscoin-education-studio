@@ -3,7 +3,7 @@ import json
 from unittest import TestCase
 from unittest.mock import patch
 
-from studio import agent_decisions, agent_models, agent_tools, agent_wasm, org_store
+from studio import agent_decisions, agent_discovery, agent_local, agent_models, agent_tools, agent_wasm, org_store
 from studio.agent import Agent
 from tests import test_agent_decisions as fixture, test_agent_discovery as shared
 from tests.test_agent_tools import copy_tool
@@ -67,6 +67,67 @@ class Records(TestCase):
             goal = self.agent.goal("Return the full report about build 8.", args=packet, tool="echo", exact=True)
             answer = self.agent.run(goal=goal, steps=3, decide=structured, route=fixture.LLAMA if structured else "")
             self.assertEqual(answer["text"], packet)
+
+    def test_alphabetic_ids_and_unlabelled_single_record(self):
+        cases = [
+            ("Read the target for run Blue.", "run Red: target[amd64].", None),
+            ("Read the target for run Blue.", "run Bluejay: target[amd64].", None),
+            ("Read the target for run Blue.", "job Red: target[amd64].", None),
+            ("Read the target for run Blue.", "run Red: target[amd64]. run Blue: target[arm64].", "arm64"),
+            ("Read the target.", "run Red: target[amd64].", "amd64"),
+            ("Read the target for run Blue.", "target[arm64].", "arm64"),
+        ]
+        for question, packet, expected in cases:
+            with self.subTest(question=question, packet=packet):
+                goal = self.agent.goal(question, args=packet, tool="auto", exact=True)
+                result = Agent(self.agent.path).run(goal=goal, steps=3)
+                self.assertEqual(result["state"], "help" if expected is None else "completed", result)
+                self.assertEqual(result.get("text"), expected)
+
+    def test_next_heading_of_any_kind_never_supplies_the_field(self):
+        before = "build 7: target[first]. "
+        after = " shipment Red: target[wrong]."
+        for exact in (False, True):
+            for key in ("args", "text"):
+                for middle in (self.chosen, "build 8: status[waiting]."):
+                    with self.subTest(exact=exact, key=key, middle=middle):
+                        goal = self.agent.goal("Read the target for build 8.", tool="auto",
+                                               exact=exact, **{key: before + middle + after})
+                        if middle == self.chosen:
+                            result = self.agent.run(goal=goal, steps=3)
+                            self.assertEqual(result["text"], "arm64")
+                        else:
+                            with patch.object(agent_wasm, "run", side_effect=AssertionError("Other record")):
+                                self.assertEqual(self.agent.run(goal=goal, steps=3)["state"], "help")
+
+    def test_previously_accepted_wrong_record_holds_before_use_and_before_delivery(self):
+        for steps in (1, 2):
+            goal = self.agent.goal("Read the target for run Blue.", text="run Red: target[old].",
+                                   tool="auto", exact=True)
+            # Simulate a plan saved when a lone alphabetic ID was not checked.
+            with patch.object(agent_discovery, "record_input", side_effect=lambda q, v: v):
+                self.assertEqual(self.agent.run(goal=goal, steps=steps)["state"], "ready")
+            with patch.object(agent_wasm, "run", side_effect=AssertionError("Unexpected dispatch")):
+                self.assertEqual(Agent(self.agent.path).run(goal=goal, steps=2)["state"], "help")
+
+    def test_old_argument_plan_resumes_only_with_an_unchanged_record_boundary(self):
+        operation = agent_local.Personal.operation
+
+        def earlier(driver, step, result):
+            plan = operation(driver, step, result)
+            plan["select_record"] = True
+            return plan
+
+        for kind in ("run", "batch"):
+            packet = f"run Red: target[old]. run Blue: target[current]. {kind} 5: status[waiting]."
+            goal = self.agent.goal("Read the target for run Blue.", args=packet, tool="auto", exact=True)
+            with patch.object(agent_local.Personal, "operation", earlier):
+                self.assertEqual(self.agent.run(goal=goal)["next"], "tool")
+            answer = Agent(self.agent.path).run(goal=goal, steps=2)
+            if kind == "run":
+                self.assertEqual(answer["text"], "current")
+            else:
+                self.assertEqual(answer["state"], "help")
 
     def test_structured_brief_cannot_override_record_or_guess_one(self):
         for question, separator, line, expected in (
@@ -201,3 +262,42 @@ class Providers(TestCase):
         goal = t.agent.goal("Return the full report about run 23.", args=packet,
                             tool="echo", shared=True, exact=True, contacts={})
         self.assertEqual(t.agent.run(goal=goal, steps=3)["text"], packet)
+
+    def test_shared_reader_stops_at_a_different_heading_and_never_borrows_a_field(self):
+        t = self.t
+        provider = next(c for c in self.options.values() if c["actor"] == "auxpow")
+        chosen = "run Blue: crate[driver]."
+        for structured in (False, True):
+            for middle in (chosen, "run Blue: status[waiting].", "run Red: crate[other]."):
+                with self.subTest(structured=structured, middle=middle), \
+                        patch.object(t.reader, "use_shared", wraps=t.reader.use_shared) as invoke:
+                    packet = middle if "Red" in middle else middle + " shipment 3: crate[private]."
+                    source = {"args": packet} if structured else {"text": packet}
+                    goal = t.agent.goal("Read the crate name for run Blue.", tool=provider["id"],
+                                        shared=True, contacts={}, exact=True, **source)
+                    if structured:
+                        t.h.reply("use:1")
+                    plan = t.decision(goal) if structured else t.agent.run(goal=goal)
+                    if middle != chosen:
+                        self.assertEqual(plan["state"], "help", plan)
+                        invoke.assert_not_called()
+                        continue
+                    self.assertEqual(plan["state"], "ready")
+                    t.reopen()
+                    self.assertEqual(t.agent.run(goal=goal, steps=2)["text"], "driver")
+                    invoke.assert_called_once()
+                    self.assertEqual(invoke.call_args.args[2], chosen)
+
+    def test_shared_reader_stays_bounded_even_when_no_record_contains_the_field(self):
+        t = self.t
+        provider = next(c for c in self.options.values() if c["actor"] == "auxpow")
+        row = "run Blue: state[queued]."
+        packet = "run Red: status[waiting]. " + row + " job White: priority[first]."
+        goal = t.agent.goal("Which crate failed on run Blue?", text=packet, tool=provider["id"],
+                            shared=True, contacts={}, exact=True)
+        with patch.object(t.reader, "use_shared", wraps=t.reader.use_shared) as invoke:
+            result = t.agent.run(goal=goal, steps=3)
+            self.assertIn(result["state"], ("help", "failed"))
+            if invoke.called:
+                invoke.assert_called_once()
+                self.assertEqual(invoke.call_args.args[2], row)

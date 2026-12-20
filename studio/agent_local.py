@@ -125,7 +125,7 @@ def _candidate(db, row, actor, agent=None, *, offer=False):
 def _check_tool(db, row, agent, pin):
     if pin and pin.get("shared"):
         try:
-            connection = agent_discovery.current(db, agent, row, pin)
+            checked = agent_discovery.current(db, agent, row, pin)
         except WorkspaceOffline as exc:
             # Only a coordinator can poll a reserved exact delivery. A fresh
             # read there cannot call a model or run the tool a second time.
@@ -135,22 +135,25 @@ def _check_tool(db, row, agent, pin):
                         "SELECT 1 FROM reserved_goals WHERE goal=?", (row["id"],)).fetchone()):
                 raise _Wait("ready", str(exc)) from None
             raise _Wait("held", str(exc), catalog_offline=True) from None
-        if not connection:
+        if not checked:
             raise _Wait("help", "This Studio method is no longer current or connected. Reconnect or replan.")
-        return connection
-    if not pin or _candidate(db, row, agent.actor) != pin:
+        return checked
+    card = pin and _candidate(db, row, agent.actor, offer=True)
+    if not card or agent_discovery.pin(card) != pin:
         raise _Wait("help", "The source tool changed. Replan using the current version.")
+    return None, card.get("select_record", False)
 
 
 def _observation(db, row, agent):
     # Even a confirmed result must still belong to the effective tool when
     # reusing a summary receipt or committing after a concurrent rollback.
-    last = db.execute("""SELECT value,receipt FROM checkpoints
+    last = db.execute("""SELECT step,value,receipt FROM checkpoints
         WHERE goal=? AND phase='tool' ORDER BY step DESC LIMIT 1""", (row["id"],)).fetchone()
     if last is None:
         raise _Wait("help", "No tool observation is available. Inspect the history and replan.")
     pin = json.loads(last["receipt"]).get("tool")
-    _check_tool(db, row, agent, pin)
+    _, select_record = _check_tool(db, row, agent, pin)
+    _planned_input(row, checkpoint(db, row["id"], last["step"] - 1), select_record)
     value = json.loads(last["value"])
     if value is None or isinstance(value, str) and not value.strip() or value in ([], {}):
         raise _Wait("help", "The tool found no usable evidence. Replan with a different input or tool.")
@@ -163,11 +166,26 @@ class _Wait(Exception):
         self.details = details
 
 
-def _record(question, source):
-    selected = agent_discovery.record_input(question, source)
+def _record(question, source, *, legacy=False):
+    selected = agent_discovery.record_input(question, source, legacy=legacy)
     if selected is None:
         raise _Wait("help", agent_discovery.RECORD_HELP)
     return selected
+
+
+def _planned_input(row, plan, select_record):
+    """Check saved lines and argument plans before execution and before delivery."""
+    argument = json.loads(row["arguments"])
+    value = plan["plan"] if argument is None else argument
+    saved = plan.get("select_record")
+    if argument is not None and saved:
+        # A boolean marks plans saved before every heading ended a record.
+        return _record(row["objective"], argument, legacy=saved is True)
+    if saved or select_record:
+        source = row["brief"] if argument is None else argument
+        if _record(row["objective"], source) != value:
+            raise _Wait("help", "The selected record changed. Review the input and replan.")
+    return value
 
 
 class Personal:
@@ -289,7 +307,7 @@ class Personal:
         if self.candidate:
             plan = dict(tool=self.candidate, plan=result)
             if self.select_record:
-                plan["select_record"] = True
+                plan["select_record"] = "heading"
             return plan
 
     def observe(self, step):
@@ -298,12 +316,8 @@ class Personal:
             row = self._current(db, step)
             plan = checkpoint(db, self.goal, row["step"] - 1)
             tool = plan["tool"]
-            connection = _check_tool(db, row, self.agent, tool)
-            value = json.loads(row["arguments"])
-            if value is None:
-                value = plan["plan"]
-            elif plan.get("select_record"):
-                value = _record(row["objective"], value)
+            connection, select_record = _check_tool(db, row, self.agent, tool)
+            value = _planned_input(row, plan, select_record)
             if not connection:
                 try:
                     record = agent_tools.execute(db, self.agent.actor, tool["id"], tool["version"], value,

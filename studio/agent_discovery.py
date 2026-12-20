@@ -158,7 +158,7 @@ _ALIASES = {"id": "identifier", "arch": "architecture", "cpu": "processor", "pkg
             "crate": "package"}
 
 
-def record_input(question, source):
+def record_input(question, source, *, legacy=False):
     """Keep a named record verbatim. Repeated fields without a unique selection need clarification."""
     if not isinstance(source, str):
         return source
@@ -177,10 +177,12 @@ def record_input(question, source):
     pairs = set(zip(tokens, tokens[1:]))
     matches = [i for i, head in enumerate(heads) if (head[1].casefold(), head[2].casefold()) in pairs]
     if len(heads) == 1 and not matches and not repeated(source):
-        # A single supplied record is normally sufficient, except when the
-        # question identifies a different record of that kind.
+        # Accept a single record when no ID was requested. A named reference
+        # can have a word as its ID, or can refer to a different kind entirely.
         kind = heads[0][1].casefold()
-        return None if any(k == kind and re.search(r"\d", v) for k, v in pairs) else source
+        named = any(prep in ("for", "from", "on", "in") and _concepts(noun) and _concepts(ident)
+                    for prep, noun, ident in zip(tokens, tokens[1:], tokens[2:]))
+        return None if named or any(k == kind for k, _ in pairs) else source
     if len(matches) != 1:
         return None
     index, = matches
@@ -188,11 +190,27 @@ def record_input(question, source):
     if any(other is not head and other[1].casefold() == head[1].casefold()
            and other[2].casefold() in tokens for other in heads):
         return None
-    end = next((h.start() for h in heads[index + 1:] if h[1].casefold() == head[1].casefold()), len(source))
+    # A differently named record is still a boundary. A reader may receive
+    # the selected record, never the neighbouring job or its fields.
+    if legacy and index + 1 < len(heads) and heads[index + 1][1].casefold() != head[1].casefold():
+        # Earlier argument plans ran to the next header of the same kind.
+        # Never replay an existing operation with a different argument.
+        return None
+    end = heads[index + 1].start() if index + 1 < len(heads) else len(source)
     record = source[head.start():end].rstrip()
     # Shared authorizations cover one line. Never drop a continuation or
     # choose the first of two values on the same record.
-    return None if len(record.splitlines()) > 1 or repeated(record) else record
+    if not source[head.end():end].strip() or len(record.splitlines()) > 1 or repeated(record):
+        return None
+    if record != source:
+        subject = _subject(goal)
+        wanted = _concepts(subject)
+        present, _ = _record_keys(source, wanted)
+        if present:
+            available, _ = _record_keys(record, wanted)
+            if not available or (_COMPOUND.search(subject) and not present <= available):
+                return None
+    return record
 
 
 def _subject(text):
@@ -333,17 +351,34 @@ def _compatible(cards, row, value, kind):
         yield card
 
 
+def _record_fields(goal, source):
+    selected = record_input(goal, source)
+    if selected == source:
+        return source, None
+    # A reader can advertise a field anywhere in the packet, or the question
+    # can request it even when no record contains it. Keep examples private.
+    keys = _concepts(" ".join(re.findall(_LABEL, source)))
+    requested = "?" in goal or _REQUEST.search(goal) or _OUTPUT_TYPE.search(goal)
+    return selected, (keys, _concepts(_subject(goal)) if requested else set())
+
+
+def _reader(card, fields, label=""):
+    if fields is None:
+        return False
+    if "operation" not in card:
+        return bool(label)
+    keys, wanted = fields
+    declared = _concepts(_subject(card["purpose"]))
+    return bool(keys & (_concepts(card["name"]) | declared) or wanted & declared)
+
+
 def rank(cards, row, value=None, *, db=None):
     """Use the same compatibility, relevance and tie rules when volunteering and running."""
     learning = row["phase"] == "learn"
     goal = row["objective"].strip().casefold()
     objective = _terms(goal)
     source = row["brief"] if value is None else value
-    selected = source if learning else record_input(goal, source)
-    resolve = selected != source
-    # Shared readers can advertise a field anywhere in the packet, even
-    # when the requested record lacks it. Their examples remain private.
-    keys_present = _concepts(" ".join(re.findall(_LABEL, source))) if resolve else set()
+    selected, fields = (source, None) if learning else _record_fields(goal, source)
     if selected is not None:
         # Format hints and key collisions must concern this record alone.
         source = selected
@@ -374,8 +409,7 @@ def rank(cards, row, value=None, *, db=None):
         label = _label(db, card, records) if not learning else ""
         if label is None:
             continue
-        if resolve and (label or "operation" in card and keys_present &
-                        (_concepts(name) | _concepts(_subject(card["purpose"])))):
+        if _reader(card, fields, label):
             card = dict(card, select_record=True)
         if automatic:
             # A word shared by two distinct record keys cannot substitute
@@ -418,7 +452,11 @@ def pin(card):
 
 
 def current(db, agent, row, selected):
-    """Pass the verified connection through to dispatch. A switch cannot redirect the call."""
-    methods, connection = _shared(db, agent, row, json.loads(row["arguments"]), pinned=True)
-    if any(pin(card) == selected for card in methods):
-        return connection
+    """Recheck the pinned provider and its record scope in one catalogue read."""
+    value = json.loads(row["arguments"])
+    methods, connection = _shared(db, agent, row, value, pinned=True)
+    for card in methods:
+        if pin(card) == selected:
+            source = row["brief"] if value is None else value
+            _, fields = _record_fields(row["objective"].casefold(), source)
+            return connection, _reader(card, fields)

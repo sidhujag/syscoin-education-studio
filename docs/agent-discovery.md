@@ -37,6 +37,8 @@ The worker checks the method name and declared purpose for the requested output,
 
 On a record such as `region[East] billing_region[West]`, “Read the region” and “Read the billing region” ask for different fields. A personal extractor learned from examples might search for the first literal `region[`. If the billing field comes first, discovery can detect that the match falls inside a longer key and withhold even a named extractor. Teach the method with examples that include a consistent separator before the key, then check it on both field orders.
 
+The worker matches abbreviations across the whole field name. With `order_id[F203] previous_order_id[A502]`, “order identifier” selects `order_id`. If its reader is withdrawn, the worker asks for help. If the record has separate `id` and `identifier` keys, use the exact spelling of the one you want.
+
 This is a limited language match. For an unfamiliar synonym, a negative instruction or a remaining tie, the ordinary worker can return `help` before spending a call. Review the method and use `a.replan(goal, tool="Exact name")`, or start a fresh goal with labelled examples. For a shared method the reader can match its public description and contract. Discovery omits the contributor's examples and the reviewer's test cases.
 
 ## Ask only approved contacts

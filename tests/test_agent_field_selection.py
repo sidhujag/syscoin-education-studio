@@ -156,6 +156,47 @@ class RequestedField(TestCase):
         self.assertNotIn("use:1", str(self.h.llama.request.call_args))
         self.assertEqual(self.run_goal("Read the billing_region", packet)["text"], "West")
 
+    def test_alias_preserves_the_whole_key_after_withdrawal_and_restart(self):
+        def teach(name, key, values=("D37", "S28")):
+            examples = [dict(input=f"{lead} {key}[{value}]{end}", output=value)
+                        for (lead, end), value in zip((("a", "!"), ("b", "?")), values)]
+            reader = self.agent.synthesize(name, examples, purpose="Read the " + key, objective=name)
+            self.assertTrue(reader["ok"], reader)
+            return reader
+
+        primary = teach("Primary", "order_id")
+        teach("Previous", "previous_order_id")
+        question = "Read the order identifier"
+        packets = ("purchase order_id[F203] previous_order_id[A502]",
+                   "purchase previous_order_id[A502] order_id[F203]")
+        for packet in packets:
+            self.assertEqual(self.run_goal(question, packet)["text"], "F203")
+            self.assertEqual(self.run_goal("Read the previous order identifier", packet)["text"], "A502")
+        with self.agent.store(write=True) as db:
+            agent_tools.withdraw(db, self.agent.actor, primary["id"], primary["version"],
+                                 now=agent_local.now(), reason="Retire the primary reader")
+        self.agent = Agent(self.agent.path)
+        with patch.object(agent_wasm, "run", side_effect=AssertionError("Read the previous field")):
+            for packet in ("purchase previous_order_id[A502]", *packets):
+                for request in (question, question + " and previous order ID",
+                                "Read the previous order identifier and order identifier"):
+                    self.assertEqual(self.run_goal(request, packet, exact=False)["state"], "help")
+                goal = self.agent.goal(question, args=packet)
+                with self.agent.store() as db:
+                    row = db.execute("SELECT * FROM goals WHERE id=?", (goal,)).fetchone()
+                    self.assertEqual(agent_decisions._methods(db, self.agent.actor, row, packet), {})
+        teach("Primary", "order_id", ("K63", "M94"))
+        self.assertEqual(self.run_goal(question, packet)["text"], "F203")
+
+    def test_distinct_literal_labels_that_share_an_alias_remain_distinct(self):
+        self.parser("Code", "id", "Read the ID")
+        packet = "id[East] identifier[West]"
+        self.assertEqual(self.run_goal("Read the identifier", packet)["state"], "help")
+        self.assertEqual(self.run_goal("Read the ID", packet)["text"], "East")
+        self.parser("Long form", "identifier", "Read the identifier")
+        self.assertEqual(self.run_goal("Read the identifier", packet)["text"], "West")
+        self.assertEqual(self.run_goal("Return the ID and identifier", packet)["state"], "help")
+
     def test_literal_suffix_collision_is_held_even_for_an_explicit_tool(self):
         reader = self.parser("Port", "port", "Read the port")
         for key in ("home_port", "home.port", "home-port"):
@@ -198,6 +239,28 @@ class RequestedField(TestCase):
 
 
 class Descriptions(TestCase):
+    def test_public_descriptions_use_the_same_field_aliases_as_requests(self):
+        for base, alternate in (("id", "identifier"), ("processor", "CPU"), ("pkg", "crate"),
+                                ("transaction_id", "tx identifier"), ("pow", "proof of work")):
+            with self.subTest(base=base):
+                card = dict(id="C", name="Reader", purpose="Read the previous order " + alternate,
+                            contract=dict(input="string", output="string"), operation="approved-C")
+                request = dict(phase="plan", tool="auto", objective="Read the order " + alternate,
+                               brief=f"order_{base}[A12] previous_order_{base}[B30]")
+                self.assertEqual(agent_discovery.rank([card], request), [])
+                request["objective"] = "Read the previous order " + base
+                self.assertEqual([c["id"] for _, c in agent_discovery.rank([card], request)], ["C"])
+
+    def test_ambiguous_abbreviation_does_not_choose_between_two_distinct_keys(self):
+        cards = [dict(id=key, name="Reader", purpose="Read " + key,
+                      contract=dict(input="string", output="string"), operation="approved-" + key)
+                 for key in ("crate", "pkg")]
+        request = dict(phase="plan", tool="auto", objective="Read the package", brief="pkg[R] crate[S]")
+        self.assertEqual(agent_discovery.rank(cards, request), [])
+        for literal in ("crate", "pkg"):
+            request["objective"] = "Read " + literal
+            self.assertEqual([c["id"] for _, c in agent_discovery.rank(cards, request)], [literal])
+
     def test_public_descriptions_respect_whole_field_names_without_private_examples(self):
         cards = [dict(id="C", name="Reader", purpose="Read the origin address",
                       contract=dict(input="string", output="string"), operation="approved-C")]

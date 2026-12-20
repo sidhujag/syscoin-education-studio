@@ -182,19 +182,52 @@ def _label(db, card, records):
     return ""
 
 
+def _key_parts(text):
+    """Match aliases in order while retaining the original field spelling."""
+    return tuple((words, _ALIASES.get(term, term)) for words, term in client_terms._phrases(text))
+
+
+def _record_keys(source, wanted):
+    explicit, keys = set(), {}
+    if wanted and isinstance(source, str):
+        for key in set(re.findall(_LABEL, source)):
+            if overlap := _concepts(key) & wanted:
+                explicit.update(overlap)
+                parts = _key_parts(key)
+                canonical = tuple(term for _, term in parts)
+                literal = tuple(word for words, _ in parts for word in words)
+                keys.setdefault(canonical, set()).add(literal)
+                # A missing base key cannot be filled by its qualified sibling.
+                # Its empty entry is populated if the real field occurs later.
+                for i in range(1, len(canonical)):
+                    if canonical[i] in overlap:
+                        keys.setdefault(canonical[i:], set())
+    return explicit, keys
+
+
 def _named_keys(text, keys):
     """Prefer a qualified key at this position. A separate mention still counts."""
     if not keys:
         return set()
-    words = client_terms._words(text)
+    parts = _key_parts(text)
+    words = tuple(term for _, term in parts)
     sizes = sorted({len(key) for key in keys}, reverse=True)
     found = set()
     i = 0
     while i < len(words):
         for size in sizes:
-            key = tuple(words[i:i + size])
-            if key in keys:
-                found.add(key)
+            key = words[i:i + size]
+            if len(key) == size and key in keys:
+                # A record can have distinct literal keys for the same concept.
+                # Only a literal mention can disambiguate those keys.
+                spellings = keys[key]
+                literal = tuple(word for phrase, _ in parts[i:i + size] for word in phrase)
+                if literal in spellings:
+                    found.add(literal)
+                elif len(spellings) == 1:
+                    found.update(spellings)
+                else:
+                    return None
                 i += size
                 break
         else:
@@ -276,14 +309,10 @@ def rank(cards, row, value=None, *, db=None):
             return []
         subject = _subject(_OUTPUT_TYPE.sub("", goal))
         wanted = _concepts(subject)
-        explicit = set()
-        keys = set()
-        if wanted and isinstance(source, str):
-            for key in set(re.findall(_LABEL, source)):
-                if overlap := _concepts(key) & wanted:
-                    explicit.update(overlap)
-                    keys.add(tuple(client_terms._words(key)))
+        explicit, keys = _record_keys(source, wanted)
         named = _named_keys(subject, keys)
+        if named is None:
+            return []
         # A literal title is also a catalogue search. Preserve other related
         # suggestions in the structured menu, after the exact title.
         catalogue = not requested and any(c["name"].strip().casefold() == goal for c in cards)
@@ -299,8 +328,10 @@ def rank(cards, row, value=None, *, db=None):
             # for the requested field, even if its parser has been retired.
             if named:
                 supplied = ({tuple(client_terms._words(label))} if label else
-                            _named_keys(_subject(card["purpose"]), keys) or _named_keys(name, keys))
-                if supplied and not named <= supplied:
+                            _named_keys(_subject(card["purpose"]), keys))
+                if supplied == set():
+                    supplied = _named_keys(name, keys)
+                if supplied is None or (supplied and not named <= supplied):
                     continue
             title = not requested and not _COMPOUND.search(goal) and re.search(
                 r"(?<!\w)" + re.escape(name) + r"(?!\w)", goal)

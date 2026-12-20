@@ -387,30 +387,49 @@ export function createApps(host){
     if(valid(origin))refresh();
     else close();
   }
-  function refresh(revision){
-    checking=checkAccess(revision);
-    return checking;
+  async function refresh(revision,refreshPins=false){
+    // Concurrent snapshots replace one another. A private response waits for
+    // the newest check, even when an older request has not finished yet.
+    const change=++accessRead,before=pinRead;
+    if(!checking){
+      let finish;
+      const settled=new Promise(resolve=>{finish=resolve;});
+      checking={settled,finish};
+    }
+    try{
+      const read=checkAccess(revision,change);
+      // A targeted catalog read already refreshes the navigation pins.
+      if(refreshPins&&before===pinRead)catalog().catch(()=>{});
+      await read;
+    }finally{
+      if(change===accessRead){checking.finish();checking=null;}
+    }
   }
-  async function checkAccess(revision){
-    const v=current(),token=serial,change=++accessRead;
-    if(!live(token))return;
-    // A built-in private result can already reflect this exact change.
-    // Other revisions require a current access check. Hidden views are empty.
-    if(revision&&revision===v.applied&&main.childElementCount)return;
+  async function checkAccess(revision,change){
+    let v=current();
+    if(!live(serial))return;
+    // Older servers supply only the workspace revision. It can excuse one
+    // matching notification, never a later change back to the same value.
+    const applied=v.applied;
+    delete v.applied;
+    if(!v.viewStamp&&revision&&revision===applied&&main.childElementCount)return;
     // Don't rebuild an active editor (or contact its provider) just because
     // someone voted elsewhere. Recheck installation and access first.
-    const receipt=v.kind==="result"&&v.app?.native;
-    if(v.app?.id&&(["app","tool"].includes(v.kind)||receipt)){
-      const app=v.app;
+    if(v.app?.id){
+      // Back can move from receipts to the same app during the read.
+      // Follow that app object within this opening only.
+      const app=v.app,context=origin;
+      const relevant=()=>change===accessRead&&origin===context&&current()?.app===app&&live(serial);
       try{
         let next,before;
         do{
           // A delayed pin or follow acknowledgement can overlap a check
           // after a lost response. Settle from a fresh read, never a replay.
           before=settingsChange;
-          next=await lookup(app.id,token);
-          if(change!==accessRead||!live(token))return;
+          next=await lookup(app.id);
+          if(!relevant())return;
         }while(before!==settingsChange);
+        v=current();
         if(next.revision!==app.revision)throw Object.assign(Error("This installation changed. Open it again from Apps."),{status:409});
         const sameAccess=next.enabled===app.enabled&&
           ["invoke","present","subscribe"].every(key=>next.permissions[key]===app.permissions[key])&&
@@ -419,24 +438,24 @@ export function createApps(host){
         Object.assign(app,next,{view_stamp:next.view_stamp});
         // Pin and Follow can finish independently. Keep a live private
         // answer and an open confirmation in place only under the same grant.
-        if(sameAccess&&(!receipt||v.viewStamp)&&main.childElementCount){
+        if(sameAccess&&main.childElementCount){
           syncPreferences(app);
-          return;
+          if(v.kind==="app"||v.kind==="tool"||v.viewStamp)return;
         }
-        reloadSearch=null;
-        if(!app.enabled||!sameAccess)forget(app);
+        if(!app.enabled||!sameAccess){reloadSearch=null;forget(app);}
         if(v.kind==="tool"&&(!app.enabled||!app.permissions.invoke))return back();
       }catch(e){
-        if(change!==accessRead||!live(token))return;
+        if(!relevant())return;
         if(definite(e))forget(app);
-        serial++;bar.replaceChildren();top.querySelector(".ap-pin")?.remove();
+        serial++;bar.replaceChildren();
+        top.querySelectorAll(".ap-pin,.ap-pin+[role=status]").forEach(node=>node.remove());
         main.replaceChildren(hint(message(e)),button("Browse apps",()=>push({kind:"directory",title:"Apps"},true)));
         return;
       }
     }
     if(reloadSearch?.())return;
     if(main.childElementCount)remember();
-    delete v.result;delete v.viewStamp;delete v.applied;
+    delete v.result;delete v.viewStamp;
     paint(true);
   }
   function manageControl(allowed){
@@ -590,6 +609,7 @@ export function createApps(host){
     }
   }
   function paint(returning=false,focus=true){
+    if(current()?.expired)return back();
     const token=++serial,v=current();
     if(!valid(origin))return;
     const recover=focus&&!returning&&v.kind==="result"&&document.activeElement===document.body;
@@ -898,7 +918,7 @@ export function createApps(host){
     if(!hit.native&&hit.enabled)main.append(hint("To open, Studio requests details from "+hit.provider+". Your chat stays here."));
     action(title,async()=>{
       if(!operation){
-        const app=await lookup(hit.app,token);
+        const app=await lookup(hit.app);
         if(!live(token))return;
         if(app.revision!==hit.revision||app.enabled!==hit.enabled)throw changed();
         return openApp(app,true);
@@ -917,9 +937,8 @@ export function createApps(host){
       push({kind:"tool",title:app.name,app,tool,prepared:item},true);
     });
   }
-  async function lookup(id,token){
+  async function lookup(id){
     const data=await catalog({query:id});
-    if(!live(token))return;
     const found=data.items.find(item=>item.id===id);
     if(!found)throw Object.assign(Error("This app is no longer available."),{status:403});
     return found;
@@ -960,6 +979,18 @@ export function createApps(host){
   function forget(app){
     for(const [key,value] of drafts)if(value.app===app.id)drafts.delete(key);
     for(const job of calls.values())if(job.again?.body.app===app.id)delete job.again;
+    // A selection and its confirmation belong to the grant that supplied
+    // them. Back may reopen a receipt, never either form under a new grant.
+    for(const view of stack){
+      if(view.app?.id!==app.id)continue;
+      if(view.kind==="result"){
+        delete view.result;delete view.checked;delete view.viewStamp;delete view.applied;
+      }
+      if(view.choice||view.review){
+        delete view.choice;delete view.review;delete view.retry;
+        view.expired=true;
+      }
+    }
   }
   async function preference(app,values,control){
     const token=serial,entry=session;
@@ -982,16 +1013,17 @@ export function createApps(host){
       const {item}=await host.api({action:"preferences",...identity(app),...values});
       if(entry!==session)return;
       settingsChange++;
-      if(!item.enabled)forget(app);
-      catalog().catch(()=>{});
       if("enabled" in values)host.changed?.(null);
-      if(!live(token)||observed!==current().observed){
-        if(current()?.app?.id===app.id)await refresh();
-        if(!live(token))return;
-        if(!matches()){
-          info.textContent="This setting changed again. The current setting is shown.";
-          reveal();return;
-        }
+      const reconcile=!live(token)||observed!==current().observed;
+      if(reconcile&&current()?.app?.id===app.id)await refresh(undefined,true);
+      else{
+        if(!item.enabled)forget(app);
+        catalog().catch(()=>{});
+      }
+      if(!live(token))return;
+      if(reconcile&&!matches()){
+        info.textContent="This setting changed again. The current setting is shown.";
+        reveal();return;
       }
       if("pinned" in values){
         app.pinned=item.pinned;
@@ -1003,7 +1035,7 @@ export function createApps(host){
         info.textContent=!item.subscribed?"No longer following.":app.native?
           "Following new changes privately.":"Following shared updates.";
       }else{
-        Object.assign(app,item);
+        if(!reconcile)Object.assign(app,item);
         paint(true);
       }
     }catch(e){
@@ -1012,7 +1044,7 @@ export function createApps(host){
       // the current state, including disabled apps, without a second write.
       if(!definite(e)){
         if(live(token)){info.textContent="Checking the current setting…";reveal();}
-        if(current()?.app?.id===app.id)await refresh();
+        if(current()?.app?.id===app.id)await refresh(undefined,true);
         else catalog().catch(()=>{});
         if("enabled" in values)host.changed?.(null);
         if(live(token)&&matches()){
@@ -1068,8 +1100,8 @@ export function createApps(host){
   }
   async function appPage(v,token){
     if(typeof v.app==="string"){
-      const app=await lookup(v.app,token);
-      if(app){v.app=app;v.title=app.name;paint();}
+      const app=await lookup(v.app);
+      if(live(token)){v.app=app;v.title=app.name;paint();}
       return;
     }
     const a=v.app;
@@ -1217,7 +1249,9 @@ export function createApps(host){
         const stamp=app.native&&host.owner&&data.view_stamp;
         // If a setting changed in flight, finish the existing access check
         // before exposing the one-time answer. Never run the operation twice.
-        if(stamp&&check!==accessRead&&live(token))await checking;
+        if(stamp&&check!==accessRead){
+          while(checking&&live(token))await checking.settled;
+        }
         if(!live(token))return;
         const currentRead=check===accessRead||(stamp?current().observed===accessRead&&app.view_stamp===stamp:
           applied&&host.revision?.()===applied);
@@ -1478,7 +1512,7 @@ export function createApps(host){
     // A focused result can be pinned directly. Read permitted catalog
     // metadata only here. Rendering the timeline never visits an app.
     let app;
-    try{app=await lookup(c.app,token);}
+    try{app=await lookup(c.app);}
     catch(e){if(live(token))main.append(hint(message(e)));return;}
     if(!live(token)||app.revision!==c.revision||!app.enabled||!app.permissions.invoke)return;
     pinControl(app);

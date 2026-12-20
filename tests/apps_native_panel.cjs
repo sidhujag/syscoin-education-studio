@@ -662,6 +662,20 @@ test("A stale choice cannot open the new form or cause a change",async t=>{
   assert.equal((await calls(p,"call")).length,1);
 });
 
+for(const review of [false,true])test("Re-enabling cannot keep a selected target in "+(review?"review":"a draft"),async t=>{
+  const p=await records(t);
+  await click(p,"Reserve · Studio B · Morning");
+  await p.getByLabel("Notes",{exact:true}).fill("Quiet room");
+  if(review)await click(p,"Review change");
+  await p.evaluate(()=>{fx.app.subscribed=true;return fx.panel.refresh("follow");});
+  assert.match(await p.locator(".ap-content").innerText(),/Studio B/);
+  await p.evaluate(()=>{fx.app.view_stamp="fresh grant";return fx.panel.refresh("off and on");});
+  await text(p,"Private receipt").waitFor();
+  assert.doesNotMatch(await p.innerText(".ap-panel"),/Quiet room|Studio B|Confirm change/);
+  await click(p,"Back");await button(p,"View privately").waitFor();
+  assert.equal((await calls(p,"call")).length,1);
+});
+
 test("The application cannot silently switch from a private read to a change",async t=>{
   const p=await records(t);
   await p.evaluate(()=>fx.read.effect="change");
@@ -889,11 +903,14 @@ test("A failed turn-off remains visible after a delayed Follow confirmation",asy
   assert.ok(await button(p,"Confirm turn off").isEnabled());
 });
 
-for(const revoke of [false,true])test("An answer waits for a pending "+(revoke?"renewal":"pin")+" check",async t=>{
+for(const order of ["pin","renewal","older first","newer first","renewal last"])
+test("A private answer waits for the current access check · "+order,async t=>{
   const p=await mount(t);
+  const revoke=order.startsWith("renewal"),overlap=order.includes(" ");
   await p.evaluate(()=>{
     fx.app.view_stamp="original";
     fx.tools=[fx.read];
+    fx.waiting=[];
     fx.hook=d=>{
       if(d.action==="call"){
         const r={app:d.app,revision:d.revision,request_id:d.request_id,native:true,present:false,
@@ -902,7 +919,10 @@ for(const revoke of [false,true])test("An answer waits for a pending "+(revoke?"
         return new Promise(resolve=>fx.complete=()=>resolve({
           item:{...r,data:{name:"Private inventory"}},view_stamp:"original"}));
       }
-      if(d.action==="catalog")return new Promise(resolve=>fx.verify=()=>resolve({items:[fx.app]}));
+      if(d.action==="catalog"){
+        const item=structuredClone(fx.app);
+        return new Promise(resolve=>fx.waiting.push(()=>resolve({items:[item]})));
+      }
     };
     fx.open();
   });
@@ -912,16 +932,101 @@ for(const revoke of [false,true])test("An answer waits for a pending "+(revoke?"
     if(revoke)fx.app.view_stamp="new grant";
     fx.checking=fx.panel.refresh("changed");
     fx.complete();
-  },revoke);
-  await p.waitForFunction(()=>!!fx.verify);
+  },revoke&&!overlap);
+  await p.waitForFunction(()=>fx.waiting.length===1);
   assert.equal(await text(p,"Private inventory").count(),0);
-  await p.evaluate(()=>{fx.verify();return fx.checking;});
+  if(overlap){
+    await p.evaluate(revoke=>{
+      fx.app.subscribed=true;
+      if(revoke)fx.app.view_stamp="new grant";
+      fx.newest=fx.panel.refresh("follow");
+    },revoke);
+    if(order!=="newer first"){
+      await p.evaluate(()=>{fx.waiting[0]();return fx.checking;});
+      assert.equal((await calls(p,"receipt")).length,0);
+      assert.equal(await text(p,"Private inventory").count(),0);
+    }
+    await p.evaluate(()=>{fx.waiting[1]();return fx.newest;});
+  }else await p.evaluate(()=>{fx.waiting[0]();return fx.checking;});
   await button(p,"Unpin app").waitFor();
   if(revoke){
     await button(p,"View privately").waitFor();
     assert.equal(await text(p,"Private inventory").count(),0);
   }else await text(p,"Private inventory").waitFor();
   assert.equal((await calls(p,"call")).length,1);
+  assert.equal((await calls(p,"catalog")).length,overlap?2:1);
+  assert.equal((await calls(p,"receipt")).length,0);
+});
+
+test("A returning preference revision updates the pin without replaying a private request",async t=>{
+  const p=await mount(t);
+  await p.evaluate(()=>{
+    Object.assign(fx.app,{pinned:true,view_stamp:"stable"});
+    fx.tools=[fx.read];
+    fx.hook=d=>d.action==="call"?{item:{state:"succeeded",native:true,effect:"read",
+      data:{name:"Current inventory"}},app_revision:"pinned",view_stamp:"stable"}:null;
+    fx.open();
+  });
+  await click(p,"View privately");await text(p,"Current inventory").waitFor();
+  for(const pinned of [false,true]){
+    await p.evaluate(value=>{fx.app.pinned=value;return fx.panel.refresh(value?"pinned":"off",true);},pinned);
+    assert.equal(await p.locator(".ap-pin").getAttribute("aria-pressed"),String(pinned));
+    assert.ok(await text(p,"Current inventory").isVisible());
+  }
+  assert.equal((await calls(p,"catalog")).length,2);
+  assert.equal((await calls(p,"call")).length,1);
+  assert.equal((await calls(p,"receipt")).length,0);
+});
+
+for(const lost of [false,true])test("Receipts reflect a late "+(lost?"Follow with no response":"Pin")+" on Back",async t=>{
+  const p=await mount(t,320,432);
+  await p.evaluate(lost=>{
+    fx.hook=d=>{
+      if(d.action!=="preferences")return;
+      fx.app[lost?"subscribed":"pinned"]=true;
+      return new Promise((resolve,reject)=>fx.release=()=>lost?reject(Error()):resolve({item:fx.app}));
+    };
+    fx.open();
+  },lost);
+  if(lost)await text(p,"Access & updates").click();
+  await click(p,lost?"Follow updates":"Pin app");await p.waitForFunction(()=>!!fx.release);
+  await click(p,"My receipts");
+  const search=p.getByLabel("Search my receipts");
+  await search.fill("delivery");
+  await search.evaluate(el=>{window.original=el;el.setSelectionRange(2,5);fx.release();});
+  await p.waitForFunction(()=>fx.calls.some(d=>d.action==="catalog"&&d.query));
+  await p.evaluate(()=>fx.panel.refresh("latest"));
+  assert.ok(await search.evaluate(el=>el===original&&el===document.activeElement&&el.selectionStart===2&&el.selectionEnd===5));
+  if(!lost)await button(p,"Unpin app").waitFor();
+  await click(p,"Back");
+  if(lost)await text(p,"Access & updates").click();
+  await button(p,lost?"Unfollow updates":"Unpin app").waitFor();
+  assert.equal((await calls(p,"preferences")).length,1);
+});
+
+test("A failed pin readback retires the pending status",async t=>{
+  const p=await mount(t,320,432);
+  await p.evaluate(()=>{
+    fx.open();
+    fx.hook=d=>{if(["preferences","catalog"].includes(d.action))throw Error("Offline");};
+  });
+  await click(p,"Pin app");await button(p,"Browse apps").waitFor();
+  assert.equal(await p.locator(".ap-top [role=status]").count(),0);
+  assert.equal((await calls(p,"preferences")).length,1);
+});
+
+test("Back during a receipt lookup keeps the same app's pending preferences",async t=>{
+  const p=await mount(t);
+  await p.evaluate(()=>fx.open());await click(p,"My receipts");
+  await p.evaluate(()=>{
+    fx.hook=d=>d.action==="catalog"?new Promise(resolve=>fx.release=()=>resolve({items:[fx.app]})):null;
+    Object.assign(fx.app,{pinned:true,subscribed:true});
+    fx.checking=fx.panel.refresh("other tab");
+  });
+  await click(p,"Back");await text(p,"Access & updates").click();
+  await p.evaluate(()=>{fx.release();return fx.checking;});
+  assert.equal(await p.locator(".ap-pin").getAttribute("aria-pressed"),"true");
+  assert.equal(await p.locator(".ap-follow").innerText(),"Unfollow updates");
   assert.equal((await calls(p,"catalog")).length,1);
 });
 

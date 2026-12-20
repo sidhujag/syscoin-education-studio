@@ -338,8 +338,8 @@ export function appShell({owner,allowed,api,target,changed,knowledge,openReferen
       revision=value;
       check();
       if(stale){
-        panel.refresh(value);
-        if(picker)picker.refresh();else panel.catalog().catch(()=>{});
+        panel.refresh(value,!picker);
+        picker?.refresh();
       }
       return stale;
     },

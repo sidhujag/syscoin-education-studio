@@ -46,6 +46,12 @@
   text-overflow:ellipsis;white-space:nowrap;overflow:hidden;
 }
 :is(#participant-home,#detail,.ap-panel) .ap-top h2.ap-heading:focus{outline:none}
+@container app (min-height:421px){
+  :is(#participant-home,#detail,.ap-panel) .ap-top h2{
+    display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;
+    white-space:normal;overflow-wrap:anywhere;
+  }
+}
 .ap-scroll{min-height:0;overflow:auto;overscroll-behavior:contain;scrollbar-width:thin;scroll-padding-block:12px}
 .ap-tabs:not(:empty){padding:13px 13px 0;margin:auto;width:min(100%,580px)}
 .ap-bar:not(:empty){

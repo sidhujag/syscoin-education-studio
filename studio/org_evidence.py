@@ -263,6 +263,7 @@ _QUESTION=re.compile(r"^\s*(?:are|is|was|were|did|does|do|has|have|had)\b(?!\s+(
 _SENTENCE=re.compile(r"(\.(?!\d)|[!?;\n])")
 _OBLIGATION=re.compile(r"\b(?:must|shall|should|require[ds]?|only if|need to|have to)\b")
 _QUANTITY=rf"(?:{_OUTPUT}|each|both|all|every|scores?|metrics?|targets?|limits?|thresholds?|speedup|measurements?|runs?|executions?)"
+_MEASURED_TERM=re.compile(rf"\b{_QUANTITY}\b")
 _SUBJECT=re.compile(rf"^(?:(?:the|measured|recorded) )*{_QUANTITY}\b")
 _INTRO=re.compile(r"(?:(?:the|a|an|each|every|both|all|same|two|their|current|measured|recorded)\b\s*)*")
 _LABELLED=re.compile(r"^[\w -]{1,64}:")
@@ -376,7 +377,11 @@ def _separate_comparison(previous,line):
         if limit[1][0] in "<>=≥≤":
             return not (_VALUE.search(content) or content.endswith((" was"," were")))
         return limit[1]!="exactly" and bool(_AGREEMENT.search(content))
-    return bool(_SUBJECT.match(line))
+    if not _SUBJECT.match(line):
+        return False
+    # A subject can itself cross the line break. Use the same grammar as
+    # the evidence check so “output values” still names one measurement.
+    return not any(m.start()<len(content)<m.end() for m in _MEASURED_TERM.finditer(content+" "+line))
 
 
 def _objective(*fields):

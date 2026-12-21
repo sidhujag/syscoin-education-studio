@@ -97,6 +97,9 @@ def assignment(db,job,scope=None):
         scope=scope or org_research.binding(db,job["id"])
         if scope and scope.get("trial_approved"):
             brief+="\nApproved compute evidence\n"+org_evidence.describe(scope["trial_rule"])
+        if scope and scope.get("benchmark_minimums"):
+            brief+="\nMinimum distinct runs by benchmark\n"+", ".join(
+                f"{name} × {count}" for name,count in scope["benchmark_minimums"].items())
     data=dict(targets=json.loads(row["targets"]),brief=brief)
     if trials:=org_evidence.trials(db,job["id"]):
         data["compute_trials"]=trials

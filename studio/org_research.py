@@ -148,12 +148,11 @@ def _live(db,row):
 
 def _scope_rule(row):
     saved=json.loads(row["trial_rule"]) if "trial_rule" in row.keys() else {}
-    if "trial_approved" in row.keys() and row["trial_approved"]:
-        return _requirement(row["title"],row["brief"],row["criterion"],saved)
-    # Old open scopes may have omitted a condition from the public brief.
-    # Show the effective requirement without rewriting that version.
+    # The saved total on an older scope can be smaller than the sum of its
+    # per-benchmark counts. Recheck the actual runs against both requirements.
+    approved=org_evidence.trial_rule(saved) if "trial_approved" in row.keys() and row["trial_approved"] else None
     terms=dict(kind="research",title=row["title"],brief=row["brief"],criterion=row["criterion"],**saved)
-    return org_evidence._rule(terms,bool(saved),prior=True)
+    return org_evidence._rule(terms,bool(saved),approved,prior=True)
 
 
 def _with_rule(item,row):
@@ -165,6 +164,8 @@ def _with_rule(item,row):
         item["trial_rule_error"]="Compute evidence needs owner clarification."
     if rule:
         item["trial_rule"]=rule
+        if counts:=org_evidence.benchmark_minimums(row):
+            item["benchmark_minimums"]=counts
         if "trial_approved" in row.keys() and row["trial_approved"]:
             item["trial_approved"]=True
     return item
@@ -214,6 +215,10 @@ def _decide(db,now,reviewer,actor,data):
             raise store.Conflict("Update the public assignment to reflect the narrower scope.")
     # A brief-only amendment can add requirements. Replacing an approved
     # measurement still requires an explicit change to the criterion.
+    if action=="amend" and criterion==row["criterion"] and brief!=row["brief"]:
+        counts=org_evidence.benchmark_minimums(dict(title=row["title"],brief=brief,criterion=criterion))
+        if any(counts.get(k,0)<v for k,v in org_evidence.benchmark_minimums(row).items()):
+            raise org_evidence.TrialRuleError("Amend the success criterion to remove a required benchmark or run.")
     approved=bool(row["trial_approved"])
     if action=="decline":
         rule=json.loads(row["trial_rule"])
@@ -305,7 +310,7 @@ def attach(db,who,context,task):
         task["required"].append(field)
     return (" To accept research_assignment, use kind=research, copy scope_id, scope_revision, brief and "
             "criterion (as verify) exactly. Choose one test per required subject. Additional subjects are "
-            "allowed. Keep any approved trial_rule and link the required distinct executions. "
+            "allowed. Keep the trial_rule and link the required distinct executions for each benchmark. "
             "Never relabel this assignment as a review, check or browser task. For unrelated work "
             "or a manager-authorized retry set both scope fields to zero.")
 

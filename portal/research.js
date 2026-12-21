@@ -16,7 +16,7 @@ function decimal(value){
 }
 
 // The same assigned version appears at intake, on the board and on the task receipt.
-export function researchEvidence(parent,{trial_rule:rule,trial_rule_error:error,trial_approved}){
+export function researchEvidence(parent,{trial_rule:rule,trial_rule_error:error,trial_approved,benchmark_minimums}){
   if(error)parent.append(node("small","research-hold","Evidence on hold · "+error));
   if(!rule){
     if(!error)parent.append(node("small","","No compute runs required by this scope."));
@@ -29,6 +29,8 @@ export function researchEvidence(parent,{trial_rule:rule,trial_rule_error:error,
   const prefix=error?"Recorded requirement · ":trial_approved?"Owner selected · ":"";
   parent.append(node("p","research-evidence",prefix+"Minimum distinct executions · "+rule.minimum_executions+
     " · "+(condition[rule.trial_check]||"Review the measurement requirement.")));
+  const runs=Object.entries(benchmark_minimums||{}).map(([name,count])=>name+" × "+count);
+  if(runs.length)parent.append(node("p","research-evidence","Required runs by benchmark · "+runs.join(", ")));
 }
 
 function evidenceEditor(fields,item,amend){

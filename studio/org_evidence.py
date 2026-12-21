@@ -214,14 +214,15 @@ _NUMBERS={word:i for sequence in ("one two three four five six seven eight nine 
           for i,word in enumerate(sequence.split(),1)}
 _NUMBERS.update(both=2,ambos=2,ambas=2)
 _COUNT=r"(?:\d{1,3}|"+'|'.join(_NUMBERS)+r")"
+_FIXTURE_NAMES="|".join(map(re.escape,org_compute.MEASUREMENTS))
 _REQUIRES=re.compile(rf"\b({_COUNT})\s+"
     r"(?:(?:distinct|successful|separate|fresh|completed|different|independent|unique|linked|submitted|measured|compute|cpu|gpu|local|studio)\s+){0,5}"
+    rf"(?:(?:{_FIXTURE_NAMES})\s+)?"
     r"(?:executions?|trials?|(?:benchmark )?runs?|reruns?|invocations?|measurements?|"
     r"repetitions?|replications?|experiments?|ejecuci[oó]n(?:es)?|pruebas?)\b")
-_TIMES=re.compile(rf"\b(?:twice|thrice|({_COUNT}) times)\b")
+_TIMES=re.compile(rf"\b(?:once|twice|thrice|({_COUNT}) times)\b")
 _EXECUTIONS=re.compile(r"\b(?:executions?|runs?|ejecuci[oó]n(?:es)?)\b\s*(?:ids?\s*)?[:=]?\s*"
     r"((?:#\s*)?\d+(?:\s*(?:,\s*(?:and\s+)?|and\s+|y\s+|&\s*)(?:#\s*)?\d+)*)\b(?![.]\d)")
-_FIXTURE_NAMES="|".join(map(re.escape,org_compute.MEASUREMENTS))
 _LOCAL=re.compile(rf"\b(?:compute pool|{_FIXTURE_NAMES}|(?:execution|run) (?:ids?|receipts?|outputs?)|linked trials?"
                   r"|(?:linked|measured|observed|submitted|distinct|fresh|successful|compare|verify) (?:the )?(?:executions?|runs?))\b"
                   r"|\bruns?\s*#")
@@ -278,8 +279,10 @@ _BOUNDS={"gt":(">", "above", "greater than", "more than", "exceed", "exceeds", "
 _BOUND_OP={word:op for op,words in _BOUNDS.items() for word in words}
 _BOUND=re.compile(r"("+"|".join((r"\b" if word[0].isalpha() else "")+re.escape(word)
                   for word in _BOUND_OP)+r")\s*([+-]?(?:\d+(?:\.\d+)?|\.\d+)(?:e[+-]?\d+)?)")
-_VALUE=re.compile(rf"\b(?:{_QUANTITY}|must|shall|should|only if|requires?|be|are|is)"
+_VALUE=re.compile(rf"\b(?:{_QUANTITY}|must|shall|should|only if|requires?|be|are|is|stay|remain)"
                   r"(?:\s+of)?\s*(?:strictly\s*)?$")
+_BOUND_UNIT=re.compile(r"\s*(×|%|(?:x|cases?|ms|milliseconds?|s|seconds?)\b)")
+_RANGE=re.compile(r"\b(?:between|(?:in )?(?:the )?range)\b")
 _UNPARSED_BOUND=re.compile(r"\b(?:threshold|(?:lower|upper) bound|(?:minimum|maximum) (?:value|result|output)|"
                            r"or (?:higher|lower|more|less|better))\b")
 _TARGET=re.compile(r"\bmust (meet|reach|exceed|miss) (?:the |their )?(?:declared )?targets?\b")
@@ -399,6 +402,7 @@ def _objective(*fields):
             # An observation on a preceding line cannot excuse another
             # obligation. A sentence may itself wrap between any two words.
             if (start or heading or raw.lstrip().startswith("•") or label
+                    or (_REQUEST.match(line) and _FIXTURE.search(line) and _FIXTURE.search(blocks[-1]))
                     or _separate_comparison(blocks[-1],line)
                     or _OBLIGATION.search(_CLAUSE.split(line,1)[0])):
                 blocks.append(line)
@@ -408,7 +412,40 @@ def _objective(*fields):
     return "\n".join(blocks)
 
 
-def _matching_fixtures(choice,runs):
+def _counts(text):
+    return [_NUMBERS[c] if c in _NUMBERS else int(c) for c in _REQUIRES.findall(text)]
+
+
+def _benchmarks(text):
+    return set(_FIXTURE.findall(text)) | {name for name,(metric,_) in org_compute.MEASUREMENTS.items()
+                                          if key(metric) in text}
+
+
+def _benchmark_minimums(terms):
+    """Resolve local counts per named fixture. Repeating a requirement does not add samples."""
+    required={}
+    for sentence in _SENTENCE.split(terms)[::2]:
+        names=_benchmarks(sentence)
+        if not names:
+            continue
+        # A shared count ("run A and B twice each") applies to both.
+        if len(names)>1 and len(counts:=_counts(sentence))==1:
+            before=sentence[:_REQUIRES.search(sentence).start()]
+            if _benchmarks(before)==names or re.search(r"\beach\b",sentence):
+                for name in sorted(names):
+                    required[name]=max(required.get(name,1),counts[0])
+                continue
+        for clause in _CLAUSE.split(sentence)[::2]:
+            for name in sorted(_benchmarks(clause)):
+                required[name]=max([required.get(name,1),*_counts(clause)])
+    return required
+
+
+def benchmark_minimums(row):
+    return _benchmark_minimums(_measurement_terms(_objective(row["title"],row["brief"],row["criterion"])))
+
+
+def _matching_fixtures(choice,runs,rule):
     """Bind every trial to the objective, independently of its score or outcome."""
     if choice.get("kind") not in ("research","review"):
         return True
@@ -422,15 +459,15 @@ def _matching_fixtures(choice,runs):
         text=_objective(*fields)
         return _measurement_terms(text) if choice.get("kind")=="research" else text
 
-    def names(text):
-        return set(_FIXTURE.findall(text)) | {name for name,(metric,_) in org_compute.MEASUREMENTS.items()
-                                              if key(metric) in text}
-
     fields=[choice.get(k,"") for k in ("brief","verify","criterion")]
     fields.extend([scope.get("title",""),*scope.get("subjects",())])
     approved=objective_text(fields)
     actual={run.get("benchmark") for run in runs}
-    if (required:=names(approved)) and required!=actual:
+    # A shared scalar or output comparison cannot compare unrelated units.
+    if rule.get("trial_check") in ("target","equal_output") and len({
+            (run.get("metric"),run.get("unit")) for run in runs})>1:
+        return False
+    if (required:=_benchmarks(approved)) and required!=actual:
         return False
     fields=[choice.get("title","")]
     if choice.get("kind")=="review":
@@ -438,10 +475,19 @@ def _matching_fixtures(choice,runs):
     for test in choice.get("targets",()):
         fields.extend([test.get("subject",""),test["test"]])
     objective=approved+"\n"+objective_text(fields)
-    if (required:=names(objective)) and required!=actual:
+    minimums=_benchmark_minimums(objective)
+    if minimums and minimums.keys()!=actual:
         return False
+    for name,count in minimums.items():
+        if len({r["execution_id"] for r in runs if r.get("benchmark")==name})<count:
+            return False
     codes=set(_CODE.findall(objective))
     labels=_FIELD.findall(objective)
+    if rule.get("trial_check")=="target":
+        checks=key(_comparisons(objective))
+        for bound in _BOUND.finditer(checks):
+            if unit:=_BOUND_UNIT.match(checks,bound.end()):
+                labels.append(("unit",{"×":"x","case":"cases"}.get(unit[1],unit[1])))
     for run in runs:
         if codes and codes!={run["code_sha256"]}:
             return False
@@ -472,8 +518,14 @@ def _measurement_terms(text):
     # Keep earlier requirements and the other side of a conjunction.
     parts=[_NO_REPEAT.split(part,1)[0] for part in _CLAUSE.split(text)]
     for i in range(0,len(parts),2):
-        if _LOCAL_ACTION.search(parts[i]) or _REPRODUCE.search(parts[i]):
-            parts[i]=_TIMES.sub(lambda m:(m[1] or ("two" if m[0]=="twice" else "three"))+" runs",parts[i])
+        clause=parts[i]
+        # Naming a benchmark in a paper does not require a local run.
+        if (_PUBLISHED.search(clause) and _FIXTURE.search(clause) and not _REQUEST.search(clause)
+                and not _LOCAL_ACTION.search(clause) and not re.search(r"\b(?:fresh|local|locally|studio)\b",clause)):
+            parts[i]=" "
+        elif _LOCAL_ACTION.search(clause) or _REPRODUCE.search(clause):
+            counts={"once":"one","twice":"two","thrice":"three"}
+            parts[i]=_TIMES.sub(lambda m:(m[1] or counts[m[0]])+" runs",clause)
     affirmative="".join(parts)
     repeat=False
     for i in range(0,len(parts),2):
@@ -539,6 +591,11 @@ def _check_bounds(comparisons,mandatory,approved):
             if (not approved or approved["trial_check"]!="target" or approved["comparator"]!=_BOUND_OP[match[1]]
                     or Decimal(str(approved["target"]))!=target):
                 raise TrialRuleError("Select Numeric target and match the comparator and target in the assignment.")
+        span=_RANGE.search(clause)
+        if span and re.search(r"\d",clause[span.end():]):
+            prefix=clause[:span.start()].strip()
+            if not prefix or _VALUE.search(prefix) or _OBLIGATION.search(prefix) or _MEASURED_TERM.search(prefix):
+                raise TrialRuleError("Split a range into two assignments with one bound each.")
         if _UNPARSED_BOUND.search(clause) and re.search(r"(?<![\w-])\d",_BOUND.sub(" ",clause)):
             raise TrialRuleError("State one explicit comparison, such as ‘Each value must be above 0.5.’")
 
@@ -578,12 +635,14 @@ def _rule(choice,linked,approved=None,*,prior=False):
     if research:
         terms=_measurement_terms(terms)
     comparisons=_comparisons(terms)
-    # An explicit bound in the title also binds the runs. A topic label
-    # such as "Verify replication" alone doesn't mandate a comparison.
+    # Include instructions in the title, without turning a descriptive
+    # heading ("Verify replication") into a request for local execution.
     checks=comparisons
     if research and choice.get("title"):
         title=_measurement_terms(_objective(choice["title"]))
         checks=_comparisons(title)+"\n"+comparisons
+        if _REQUIRES.search(title) or re.search(r"\b(?:run|execute|reproduce|replicate|repeat)\b",title):
+            terms=title+"\n"+terms
     # Fold wrapped phrases only after separating questions from requirements.
     # Keep the per-line check too. A bare bound may start on its own line.
     folded=key(checks)
@@ -600,7 +659,7 @@ def _rule(choice,linked,approved=None,*,prior=False):
     if local_measurement and not approved and _unclear(terms,comparisons,mandatory):
         raise TrialRuleError("Choose Compute evidence and the minimum distinct runs. "
                              "Select Observe results only if differing results are acceptable.")
-    text=key(" ".join([choice.get("title",""),terms,
+    text=key(" ".join(["" if research else choice.get("title",""),terms,
                        *(t["test"] for t in choice.get("targets",()))]))
     # A count in a paper or a test suite is not a local compute request.
     # Preserve older local mandates, including a higher minimum in the brief.
@@ -622,9 +681,12 @@ def _rule(choice,linked,approved=None,*,prior=False):
         if len(mandatory)>1 or (rule and rule not in mandatory):
             raise TrialRuleError("Keep the measurement required by the brief and success criterion.")
         rule=mandatory.pop()
-    for count in _REQUIRES.findall(text):
-        minimum=max(minimum,_NUMBERS[count] if count in _NUMBERS else int(count))
-    minimum=max(minimum,2 if rule=="equal_output" else 1)
+    fixtures=_benchmark_minimums(terms)
+    if rule in ("target","equal_output") and len({org_compute.MEASUREMENTS[name] for name in fixtures})>1:
+        raise TrialRuleError("Use separate assignments for measurements with different units.")
+    # Different benchmarks require different executions. A higher overall
+    # minimum still applies, even when both individual counts are met.
+    minimum=max(minimum,sum(fixtures.values()),2 if rule=="equal_output" else 1,*_counts(text))
     if minimum>8 or (selected and selected<minimum and not prior):
         raise TrialRuleError("Keep the required number of distinct runs, up to eight.")
     result=dict(minimum_executions=minimum,trial_check=rule or "observe")
@@ -665,8 +727,9 @@ def prepare(db,context,choice):
     if rule.get("trial_check") in ("meet_target","miss_target") and any(
             run.get("outcome") not in ("positive","negative") for run in runs):
         raise TrialRuleError("Link benchmark results that have a declared target.")
-    if not _matching_fixtures(objective,runs) or (choice.get("followup") and not _matching_fixtures(choice,runs)):
-        raise store.Conflict("Link each run to the requested benchmark, program, metric and unit.")
+    if (not _matching_fixtures(objective,runs,rule)
+            or (choice.get("followup") and not _matching_fixtures(choice,runs,rule))):
+        raise store.Conflict("Link enough distinct runs for each requested benchmark, program, metric and unit.")
     # Older callers cannot distinguish unbound compute claims from unrelated
     # work. Return their result for inspection without granting experience.
     binding=(not offered or "evidence_jobs" in choice,pins)
@@ -923,7 +986,7 @@ def satisfied(item):
         rule=_rule(item,bool(runs),item.get("research_scope",{}).get("trial_rule"))
     except ValueError:
         return False
-    if not _measured(rule,runs) or not _matching_fixtures(item,runs):
+    if not _measured(rule,runs) or not _matching_fixtures(item,runs,rule):
         return False
     result=key(item["result"])
     quoted=set()
@@ -1063,11 +1126,11 @@ def route_held(db,job):
 
 
 def _trial_indexed(db):
-    # Earlier workspaces froze the selected comparison but did not check
-    # the approved subject. Revalidate them even before the first write.
+    # Earlier workspaces checked only the total. Revalidate the objective
+    # and its execution counts even before the first write.
     return db.execute("""SELECT count(*) FROM sqlite_master WHERE type='trigger'
         AND name IN ('org_freeze_trial_rule_v4','org_freeze_research_trial_v1',
-                     'org_freeze_research_objective')""").fetchone()[0]==3
+                     'org_freeze_research_objective','org_freeze_trial_objective')""").fetchone()[0]==4
 
 
 def legacy_trial_holds(db,job=None):
@@ -1099,7 +1162,7 @@ def legacy_trial_holds(db,job=None):
                 continue
             runs=trials(db,ident)
             if (current(db,ident) and len(runs)>=rule["minimum_executions"]
-                    and _matching_fixtures(objective,runs) and (queued or _measured(rule,runs))):
+                    and _matching_fixtures(objective,runs,rule) and (queued or _measured(rule,runs))):
                 continue
         except ValueError:
             pass
@@ -1133,6 +1196,11 @@ def upgrade_claims(db):
     db.executemany(hold.format("?"),((job,) for job in legacy_trial_holds(db)))
     db.execute(f"""CREATE TRIGGER IF NOT EXISTS org_freeze_trial_rule_v4 AFTER UPDATE OF trial_rule ON org_task_provenance
         WHEN NEW.trial_rule IS NOT OLD.trial_rule BEGIN {hold.format("NEW.job")}; END""")
+    db.execute(f"""CREATE TRIGGER IF NOT EXISTS org_freeze_trial_objective
+        AFTER UPDATE OF title,brief,verify ON org_sessions
+        WHEN OLD.kind='research' AND (NEW.title IS NOT OLD.title OR NEW.brief IS NOT OLD.brief OR NEW.verify IS NOT OLD.verify)
+          AND EXISTS(SELECT 1 FROM org_task_provenance WHERE job=NEW.id)
+        BEGIN {hold.format("NEW.id")}; END""")
     for name,columns in (("trial_v1","trial_rule,trial_approved"),("objective","title,brief,criterion,subjects")):
         changed=" OR ".join(f"NEW.{col} IS NOT OLD.{col}" for col in columns.split(","))
         db.execute(f"""CREATE TRIGGER IF NOT EXISTS org_freeze_research_{name}

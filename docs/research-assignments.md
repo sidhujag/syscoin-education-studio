@@ -22,9 +22,11 @@ For example, to require both recorded speeds to be at least 1.5×, choose **Nume
 
 Name a required Studio benchmark in the approved assignment, for example `lookup-v1` (lookup speedup, x) or `zksys-rpc-v1` (offline zkSYS RPC cases matched, cases). For a particular program, copy its full receipt digest into the brief as `Code SHA-256: …`. You can specify `Metric: lookup speedup.` and `Unit: x.` using the exact public receipt labels. Every linked execution must apply to that objective, including on a retry.
 
-For “each output must be above 0.5”, choose **Numeric target** with > 0.5. To ask whether the outputs exceeded that value, choose **Observe results** and phrase it as a question. A single assignment supports one check. If the brief requires matching outputs and a numeric bound, separate those checks before launch. An earlier vote that lacked the necessary evidence stays in the history with its charges and no longer counts toward verified credit.
+A run instruction in the title also counts. “Run lookup-v1 twice. Run zksys-rpc-v1 twice.” requires at least four distinct executions, two of each. A third RPC run cannot substitute for a missing lookup run. Choose **Observe results** or check each benchmark’s own target when the metrics have different units. Use separate assignments for numeric targets in different units.
 
-**Follow the brief** also supports existing assignments with clearly stated compute requirements. Studio recognizes explicit counts and common comparison terms in the brief and criterion. An unclear local replication request can require an owner choice. Check the saved requirement because Studio cannot interpret every paraphrase. To change an approved comparison or lower its minimum, amend the success criterion, explain why and update any conflicting instructions. To return to a literature review, choose **Follow the brief** when making that amendment.
+For “each output must be above 0.5”, choose **Numeric target** with > 0.5. To ask whether the outputs exceeded that value, choose **Observe results** and phrase it as a question. A single assignment supports one check. If the brief requires both matching outputs and a numeric bound, or an interval with two bounds, separate those checks before launch. An earlier vote that lacked the necessary evidence stays in the history with its charges and no longer counts toward verified credit.
+
+**Follow the brief** also supports existing assignments with clearly stated compute requirements. Studio recognizes explicit counts and common comparison terms in the title, brief and criterion. An unclear local replication request can require an owner choice. Check the saved requirement because Studio cannot interpret every paraphrase. To change an approved comparison or lower its minimum, amend the success criterion, explain why and update any conflicting instructions. To return to a literature review, choose **Follow the brief** when making that amendment.
 
 ## Independent proposals
 
@@ -61,6 +63,8 @@ The owner sends `POST /api/studio?op=research-scope` using the normal authentica
 | `amend` | `scope_id`, `scope_revision`, `reason`, `subjects`, `brief`, `criterion` |
 | `decline` | `scope_id`, `scope_revision`, `reason` |
 
+When the assignment names specific benchmarks, the saved scope reports `benchmark_minimums` alongside `trial_rule`. Studio derives those counts from the approved instructions. Change the success criterion when reducing a benchmark’s minimum.
+
 On `assign`, `confirm` or `amend`, the owner can add `trial_rule`. For example, the following object sets a numeric minimum on every run.
 
 ```json
@@ -84,7 +88,7 @@ Before the first write, read-only views also recheck older compute claims agains
 Use the project's Python environment for these offline checks from the repository root. The migration test reopens a disposable workspace with a prior milestone, runs the installer twice, verifies reassessment and earns a fresh credit. The worker and browser tests use synthetic provider receipts.
 
 ```sh
-python3 -B -m unittest tests.test_org_trial_approval tests.test_org_trial_rules tests.test_org_research_scope tests.test_org_research_routes tests.test_org_quality tests.test_org_evidence tests.test_cloud_session_outcomes
+python3 -B -m unittest tests.test_org_trial_counts tests.test_org_trial_approval tests.test_org_trial_rules tests.test_org_research_scope tests.test_org_research_routes tests.test_org_quality tests.test_org_evidence tests.test_cloud_session_outcomes
 python3 -B -m unittest tests.test_cloud_portal_requests.PortalRequests.test_owner_research_scope_is_versioned_before_any_session_is_enabled
 node --test --test-name-pattern='Research assignment|Research proposal' tests/cloud_portal.cjs
 ```

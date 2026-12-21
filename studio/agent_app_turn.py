@@ -157,6 +157,10 @@ class Turn:
     def _form(self, selected):
         if selected["action"] == "resolve":
             app, tool = self.client.resolve(selected["hit"])
+        elif selected["action"] == "shared_form":
+            app, tool = self.client.form(selected["card"])
+            # The publisher or audience could have changed during schema discovery.
+            self.client.current_form(selected["card"])
         else:
             app = selected["app"]
             tool = self.client.describe(app, selected["tool"])
@@ -250,12 +254,15 @@ class Turn:
         if selected.get("evidence"):
             self.evidence = selected["evidence"]
             return _answer(result["text"])
-        if selected.get("action") not in ("resolve", "describe"):
+        if selected.get("action") not in ("resolve", "describe", "shared_form"):
             return result
         result = self._decide("form", lambda: self._form(selected))
         plan = result.get("proposal") or {}
         if plan.get("action") != "call":
             return result
+        if selected["action"] == "shared_form":
+            # A later poll submits under this worker's own current approval.
+            self.client.current_form(selected["card"])
         app = plan["app"]
         for step in ("read", "next"):
             self.evidence.append(dict(app=app["id"], revision=app["revision"],

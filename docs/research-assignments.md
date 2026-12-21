@@ -22,7 +22,9 @@ For example, to require both recorded speeds to be at least 1.5×, choose **Nume
 
 Name a required Studio benchmark in the approved assignment, for example `lookup-v1` (lookup speedup, x) or `zksys-rpc-v1` (offline zkSYS RPC cases matched, cases). For a particular program, copy its full receipt digest into the brief as `Code SHA-256: …`. You can specify `Metric: lookup speedup.` and `Unit: x.` using the exact public receipt labels. Every linked execution must apply to that objective, including on a retry.
 
-A run instruction in the title also counts. “Run lookup-v1 twice. Run zksys-rpc-v1 twice.” requires at least four distinct executions, two of each. A third RPC run cannot substitute for a missing lookup run. Choose **Observe results** or check each benchmark’s own target when the metrics have different units. Use separate assignments for numeric targets in different units.
+A run instruction in the title also counts. “Run lookup-v1 twice. Run zksys-rpc-v1 twice.” requires at least four distinct executions, two of each. A third RPC run cannot substitute for a missing lookup run. You can name the benchmarks in the brief and put “Two runs per benchmark” in the title or criterion. “Four runs in total” alone allows a different split, with at least one run for each named benchmark. For an extra round, state the final minimum for each benchmark.
+
+Choose **Observe results** or check each benchmark’s own target when the metrics have different units. Use separate assignments for numeric targets in different units.
 
 For “each output must be above 0.5”, choose **Numeric target** with > 0.5. To ask whether the outputs exceeded that value, choose **Observe results** and phrase it as a question. A single assignment supports one check. If the brief requires both matching outputs and a numeric bound, or an interval with two bounds, separate those checks before launch. An earlier vote that lacked the necessary evidence stays in the history with its charges and no longer counts toward verified credit.
 

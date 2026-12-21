@@ -205,3 +205,69 @@ class Counts(TestCase):
                 else:
                     with self.subTest(suffix=suffix),self.assertRaises(store.Conflict):
                         org_evidence.prepare(db,current,task)
+
+    def test_distributed_count_follows_names_across_approved_fields(self):
+        names="lookup-v1 and zksys-rpc-v1"
+        for title,brief,criterion in (
+                ("Compare",f"Run {names}.","Two executions of each benchmark."),
+                (names,"Use two runs per benchmark.",""),
+                ("Two executions per benchmark",f"Run {names}.",""),
+                ("Run both benchmarks twice each",f"Run {names}.",""),
+                ("Compare",f"Repeat {names} twice each.",""),
+                ("Compare",f"Repeat both benchmarks: {names}.","Two runs each."),
+                ("Compare",f"Run {names}. Run each benchmark twice.",""),
+                ("Compare",f"Run {names}.","Require two runs per benchmark."),
+                ("Run each twice.","Compare the measurements.",names),
+                ("Compare","Run each benchmark twice: "+names,""),
+                ("Compare",f"Run {names} once each. Repeat both a second time.",""),
+                ("Compare",f"Run {names}. Both need two distinct executions.",""),
+                ("Compare",f"Run {names} twice each, four runs total.",""),
+                ("Compare","Use two runs of lookup-v1, and two of zksys-rpc-v1.","")):
+            terms=dict(title=title,brief=brief,criterion=criterion+" "+TARGETS)
+            with self.subTest(terms=terms):
+                self.assertEqual(org_research._requirement(**terms),FOUR)
+                self.assertEqual(org_evidence.benchmark_minimums(terms),COUNTS)
+
+    def test_total_is_separate_from_each_count_and_ambiguous_repeats_need_clarification(self):
+        parts="one run of lookup-v1 and three runs of zksys-rpc-v1"
+        for brief,total in (("Use four runs in total: "+parts,4),("Use "+parts+". Six runs overall.",6)):
+            with self.subTest(brief=brief):
+                terms=dict(title="Compare",brief=brief,criterion=TARGETS)
+                self.assertEqual(org_research._requirement(**terms),dict(FOUR,minimum_executions=total))
+                self.assertEqual(org_evidence.benchmark_minimums(terms),{"lookup-v1":1,rpc.NAME:3})
+        for phrase in ("Repeat both.","Run each again.","Repeat one of the benchmarks.",
+                       "Repeat each once more.","Use two additional trials of each.",
+                       "Repeat both once.","Repeat each benchmark twice."):
+            with self.subTest(phrase=phrase),self.assertRaises(org_evidence.TrialRuleError):
+                org_research._requirement("Compare",PAIR+" "+phrase,TARGETS,FOUR)
+        self.assertEqual(org_research._requirement("Review the published lookup-v1 results.",
+            "Summarize the authors’ measurements.","Read the paper only."),{})
+        self.assertEqual(org_research._requirement("Review","Read the paper on lookup-v1 and zksys-rpc-v1.",
+            "Summarize the two executions reported by the authors."),{})
+
+    def test_overall_total_and_asymmetric_requirements_survive_punctuation(self):
+        for brief,expected,total in (
+                ("Use four total runs across lookup-v1 and zksys-rpc-v1.",(1,1),4),
+                ("Run lookup-v1 twice; zksys-rpc-v1 three times.",(2,3),5),
+                ("Run lookup-v1 twice & zksys-rpc-v1 three times.",(2,3),5),
+                ("Run lookup-v1 twice, then zksys-rpc-v1 three times.",(2,3),5),
+                ("Run lookup-v1 twice. Repeat zksys-rpc-v1 three times.",(2,3),5),
+                ("Run lookup-v1 and zksys-rpc-v1. Two per benchmark.",(2,2),4)):
+            terms=dict(title="Compare",brief=brief,criterion=TARGETS)
+            with self.subTest(brief=brief):
+                self.assertEqual(org_evidence.benchmark_minimums(terms),dict(zip(COUNTS,expected)))
+                self.assertEqual(org_research._requirement(**terms)["minimum_executions"],total)
+
+    def test_split_requirement_cannot_be_fulfilled_by_an_extra_rpc_run(self):
+        with self.lab.write() as db:
+            task=self.c.f.task(db,FOUR,brief="Run lookup-v1 and zksys-rpc-v1.",
+                               criterion="Two executions of each benchmark. "+TARGETS)
+            context=self.samples(db)
+            with self.assertRaises(store.Conflict):
+                self.lab.trial_task(db,context,[1,4,5,6],**task)
+            self.assertEqual(org_sessions.reserved(db,q.NOW+10),0)
+            job=self.lab.trial_task(db,context,[1,3,4,5],**task)
+            self.assertEqual(self.lab.fixture.review(db,self.finish(db,job)),"met")
+        store.init(self.lab.db,q.NOW+30)
+        with store.database(self.lab.db) as db:
+            self.assertEqual(self.c.f.f.standing(db),(1,0,70000,1,70000))

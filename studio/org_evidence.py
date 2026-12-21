@@ -216,11 +216,16 @@ _NUMBERS.update(both=2,ambos=2,ambas=2)
 _COUNT=r"(?:\d{1,3}|"+'|'.join(_NUMBERS)+r")"
 _FIXTURE_NAMES="|".join(map(re.escape,org_compute.MEASUREMENTS))
 _REQUIRES=re.compile(rf"\b({_COUNT})\s+"
-    r"(?:(?:distinct|successful|separate|fresh|completed|different|independent|unique|linked|submitted|measured|compute|cpu|gpu|local|studio)\s+){0,5}"
+    r"(?:(?:distinct|successful|separate|fresh|completed|different|independent|unique|linked|submitted|measured|compute|cpu|gpu|local|studio|total|overall|combined)\s+){0,5}"
     rf"(?:(?:{_FIXTURE_NAMES})\s+)?"
     r"(?:executions?|trials?|(?:benchmark )?runs?|reruns?|invocations?|measurements?|"
     r"repetitions?|replications?|experiments?|ejecuci[oó]n(?:es)?|pruebas?)\b")
-_TIMES=re.compile(rf"\b(?:once|twice|thrice|({_COUNT}) times)\b")
+_TIMES=re.compile(rf"\b(?:once|twice|thrice|({_COUNT}) times|second time|third time)\b")
+_PER=r"per (?:benchmark|fixture|program|metric)"
+_DISTRIBUTED=re.compile(rf"\b(?:each|both|{_PER})\b")
+_SHORT_COUNT=re.compile(rf"\b({_COUNT}) (?=(?:(?:of|for) (?:{_FIXTURE_NAMES}|each)|{_PER})\b)")
+_TOTAL_BEFORE=re.compile(r"\b(?:total(?: of)?|totall?ing|overall|altogether) $")
+_TOTAL_AFTER=re.compile(r" (?:in )?(?:total|overall|combined|altogether)\b")
 _EXECUTIONS=re.compile(r"\b(?:executions?|runs?|ejecuci[oó]n(?:es)?)\b\s*(?:ids?\s*)?[:=]?\s*"
     r"((?:#\s*)?\d+(?:\s*(?:,\s*(?:and\s+)?|and\s+|y\s+|&\s*)(?:#\s*)?\d+)*)\b(?![.]\d)")
 _LOCAL=re.compile(rf"\b(?:compute pool|{_FIXTURE_NAMES}|(?:execution|run) (?:ids?|receipts?|outputs?)|linked trials?"
@@ -422,22 +427,34 @@ def _benchmarks(text):
 
 
 def _benchmark_minimums(terms):
-    """Resolve local counts per named fixture. Repeating a requirement does not add samples."""
-    required={}
+    """Keep overall, shared and individually named minima distinct across approved fields."""
+    required=dict.fromkeys(sorted(_benchmarks(terms)),1)
+    if not required:
+        return {}
+    # The overall test already enforces totals. Do not attach the total to
+    # the nearest name in a breakdown ("four in total: one of A, three of B").
+    def local(match):
+        if (re.search(r"\b(?:total|overall|combined)\b",match[0])
+                or _TOTAL_BEFORE.search(match.string,0,match.start())
+                or _TOTAL_AFTER.match(match.string,match.end())):
+            return " "
+        return match[0]
+
+    terms=_REQUIRES.sub(local,re.sub(r"[—–&+]",",",terms))
     for sentence in _SENTENCE.split(terms)[::2]:
         names=_benchmarks(sentence)
-        if not names:
-            continue
-        # A shared count ("run A and B twice each") applies to both.
-        if len(names)>1 and len(counts:=_counts(sentence))==1:
-            before=sentence[:_REQUIRES.search(sentence).start()]
-            if _benchmarks(before)==names or re.search(r"\beach\b",sentence):
-                for name in sorted(names):
-                    required[name]=max(required.get(name,1),counts[0])
+        if len(counts:=_counts(sentence))==1:
+            match=_REQUIRES.search(sentence)
+            before=sentence[:match.start()]
+            # "Both runs" is a count. "Both need two runs" distributes it.
+            if (_DISTRIBUTED.search(before+" "+sentence[match.end():])
+                    or (len(names)>1 and _benchmarks(before)==names)):
+                for name in names or required:
+                    required[name]=max(required[name],counts[0])
                 continue
         for clause in _CLAUSE.split(sentence)[::2]:
-            for name in sorted(_benchmarks(clause)):
-                required[name]=max([required.get(name,1),*_counts(clause)])
+            for name in _benchmarks(clause):
+                required[name]=max([required[name],*_counts(clause)])
     return required
 
 
@@ -482,7 +499,9 @@ def _matching_fixtures(choice,runs,rule):
         if len({r["execution_id"] for r in runs if r.get("benchmark")==name})<count:
             return False
     codes=set(_CODE.findall(objective))
-    labels=_FIELD.findall(objective)
+    # "per benchmark: A, B" introduces a list, unlike a single "Benchmark: A" label.
+    labels=[m.groups() for m in _FIELD.finditer(objective)
+            if not (_FIXTURE.match(m[2]) and re.search(r"\b(?:each|per) $",objective[:m.start()]))]
     if rule.get("trial_check")=="target":
         checks=key(_comparisons(objective))
         for bound in _BOUND.finditer(checks):
@@ -516,16 +535,24 @@ def _measurement_terms(text):
     # A prohibition may repeat the quantity it excludes. Remove that
     # instruction before either pass, including the cross-field fallback.
     # Keep earlier requirements and the other side of a conjunction.
+    def reported(part):
+        return (_PUBLISHED.search(part) and _FIXTURE.search(part) and not _REQUEST.search(part)
+                and not _LOCAL_ACTION.search(part) and not re.search(r"\b(?:fresh|local|locally|studio)\b",part))
+
+    # Remove a published list as a whole before separating its names at "and".
+    text="".join(" " if reported(part) else part for part in _SENTENCE.split(text))
     parts=[_NO_REPEAT.split(part,1)[0] for part in _CLAUSE.split(text)]
     for i in range(0,len(parts),2):
         clause=parts[i]
         # Naming a benchmark in a paper does not require a local run.
-        if (_PUBLISHED.search(clause) and _FIXTURE.search(clause) and not _REQUEST.search(clause)
-                and not _LOCAL_ACTION.search(clause) and not re.search(r"\b(?:fresh|local|locally|studio)\b",clause)):
+        if reported(clause):
             parts[i]=" "
-        elif _LOCAL_ACTION.search(clause) or _REPRODUCE.search(clause):
-            counts={"once":"one","twice":"two","thrice":"three"}
-            parts[i]=_TIMES.sub(lambda m:(m[1] or counts[m[0]])+" runs",clause)
+        elif _LOCAL_ACTION.search(clause) or _REPRODUCE.search(clause) or _DISTRIBUTED.search(clause):
+            counts={"once":"one","twice":"two","thrice":"three","second time":"two","third time":"three"}
+            clause=_SHORT_COUNT.sub(r"\1 runs ",clause)
+            # Retain "a second time" so a specified final count remains
+            # distinguishable from an instruction to add another round.
+            parts[i]=_TIMES.sub(lambda m:f"{m[0]} {m[1] or counts[m[0]]} runs",clause)
     affirmative="".join(parts)
     repeat=False
     for i in range(0,len(parts),2):
@@ -641,7 +668,8 @@ def _rule(choice,linked,approved=None,*,prior=False):
     if research and choice.get("title"):
         title=_measurement_terms(_objective(choice["title"]))
         checks=_comparisons(title)+"\n"+comparisons
-        if _REQUIRES.search(title) or re.search(r"\b(?:run|execute|reproduce|replicate|repeat)\b",title):
+        if (_REQUIRES.search(terms) or _REQUIRES.search(title)
+                or re.search(r"\b(?:run|execute|reproduce|replicate|repeat)\b",title)):
             terms=title+"\n"+terms
     # Fold wrapped phrases only after separating questions from requirements.
     # Keep the per-line check too. A bare bound may start on its own line.
@@ -682,6 +710,23 @@ def _rule(choice,linked,approved=None,*,prior=False):
             raise TrialRuleError("Keep the measurement required by the brief and success criterion.")
         rule=mandatory.pop()
     fixtures=_benchmark_minimums(terms)
+    if len(fixtures)>1:
+        # A repeat request can introduce the assignment. An extra round
+        # without a final per-benchmark count is not a restated minimum.
+        extra=re.search(r"\bruns? (?:more|again)\b|\b(?:further|extra|additional|another|more) "
+                        r"(?:runs?|trials?|executions?|times?)\b",terms)
+        for repeat in re.finditer(r"\b(?:repeat|re-?run|again)\b",terms):
+            prior=terms[:repeat.start()]
+            request=_SENTENCE.split(terms[repeat.end():],1)[0]
+            earlier=_benchmarks(prior)
+            named=_benchmarks(request)
+            if earlier and _REQUIRES.search(prior) and (not named or earlier & named):
+                if not re.search(r"\b(?:second|third) time\b",request):
+                    extra=True
+            elif not _REQUIRES.search(request) and min(fixtures.values())<2:
+                extra=True
+        if extra:
+            raise TrialRuleError("Specify the minimum number of runs for each benchmark.")
     if rule in ("target","equal_output") and len({org_compute.MEASUREMENTS[name] for name in fixtures})>1:
         raise TrialRuleError("Use separate assignments for measurements with different units.")
     # Different benchmarks require different executions. A higher overall

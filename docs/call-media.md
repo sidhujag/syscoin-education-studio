@@ -47,12 +47,12 @@ Upgrade the Studio gateway and call worker together before upgrading independent
 
 No footage ships with Studio. These optional assets need no additional provider. Start with a clean build copy and include only reviewed, original synthetic material cleared for public distribution. Never imitate a real person. The build service can receive matching files even if unselected. Published portal assets are public.
 
-Choose one format per portrait from `p01` through `p16`. Check that the performance matches the assigned portrait. Neither format provides phoneme synchronization.
+Choose one format per portrait from `p01` through `p16`. Check that the performance matches the assigned portrait. Movement follows the agent’s speech approximately. Neither format matches individual phonemes. The camera uses only the agent’s playback signal for these cues. It keeps no audio and requires no access to the caller’s camera.
 
 | Selection | Files under `portal/` |
 | --- | --- |
 | `STUDIO_MOTION_PORTRAITS` | Both `motion/pNN-listening.webm` and `motion/pNN-speaking.webm`. Speech switches between loops. |
-| `STUDIO_ARTICULATED_PORTRAITS` | `motion/pNN-articulation.webm`. Four aligned 16:9 views in a two-by-two grid, from resting to most open in reading order. Voice level selects the view. |
+| `STUDIO_ARTICULATED_PORTRAITS` | `motion/pNN-articulation.webm`. Four synchronized 16:9 views in a two-by-two grid. In reading order the mouth is at rest, slightly open, spread or wide open. Studio estimates the closest shape from short samples of the agent’s outgoing speech. |
 | `STUDIO_PRESENTATION_CLIPS` | `clips/<name>.webm`. Up to 12 names matching `[a-z][a-z0-9-]{0,39}`. Each clip may run up to 80 seconds. |
 
 Check silence, duration and playback in the target browser. Use unique comma-separated keys without spaces. Leave unused variables unset. Use the same selections for the portal build, Studio API, Meet build and worker. Run the Meet build only for a paired video host.

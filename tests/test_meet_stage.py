@@ -157,6 +157,21 @@ class Visit(IsolatedAsyncioTestCase):
                 await asyncio.sleep(.01)
             self.assertEqual(audio.frames,[receipts.FRAME]*2)
 
+    def test_playout_uses_the_current_sound_at_different_volumes(self):
+        from math import pi, sin
+        from struct import pack
+
+        pose = meet.cloud_meet_stage.speech_pose
+        self.assertEqual(pose(b""), 0)
+        self.assertEqual(pose(bytes(2400)), 0)
+        # Two simultaneous tones approximate three different vowel sounds.
+        for want, low, high, mix in ((1,260,910,.33), (2,260,2420,.28), (3,750,1450,.44)):
+            for gain in (1400,9200):
+                samples = (sin(2*pi*low*i/24000) + mix*sin(2*pi*high*i/24000) for i in range(1200))
+                pcm = pack("<1200h", *(round(s*gain) for s in samples))
+                self.assertEqual(pose(pcm), want)
+                self.assertEqual(pose(bytes(2400)), 0)
+
     def test_pcm_uses_the_queue_not_the_quiet_tail_and_never_replays_on_stop(self):
         stage = meet.cloud_meet_stage.Stage(None, None, None)
         clock = SimpleNamespace(monotonic=lambda:10, time=lambda:100)

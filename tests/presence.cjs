@@ -305,7 +305,7 @@ test("Articulation · reject foreign or cross-identity sheets and retain a usabl
 async function player(p){
   await p.evaluate(async()=>{
     window.synth=new AudioContext();
-    const tone=synth.createOscillator(),sink=synth.createMediaStreamDestination();
+    const tone=window.testTone=synth.createOscillator(),sink=synth.createMediaStreamDestination();
     window.gain=synth.createGain();
     tone.connect(gain).connect(sink);
     gain.gain.value=.3;
@@ -372,6 +372,34 @@ test("Private playout · measure the remote stream only, follow mute and pause a
   await p.waitForFunction(()=>pose()===3);
   await p.evaluate(()=>{stream.getAudioTracks()[0].enabled=false;});
   await p.waitForFunction(()=>pose()===0);
+  await p.evaluate(()=>{view.stop();player.pause();return synth.close();});
+});
+
+test("Private playout · different sounds change the mouth at constant volume",async t=>{
+  const p=await sheet(t);
+  await player(p);
+  await p.evaluate(async()=>{
+    window.overtone=synth.createOscillator();
+    window.mix=synth.createGain();
+    overtone.connect(mix).connect(gain);
+    gain.gain.value=0;
+    overtone.start();
+    await player.play();
+  });
+  assert.equal(await p.evaluate(()=>start(source,{portrait:"p01",audio:player})),"ready");
+  for(const volume of [.04,.27]){
+    for(const [want,low,high,ratio] of [[1,260,910,.33],[2,260,2420,.28],[3,750,1450,.44]]){
+      await p.evaluate(([a,b,r,g])=>{
+        testTone.frequency.value=a;
+        overtone.frequency.value=b;
+        mix.gain.value=r;
+        gain.gain.value=g;
+      },[low,high,ratio,volume]);
+      await p.waitForFunction(n=>pose()===n,want,{timeout:4000});
+      await p.evaluate(()=>gain.gain.value=0);
+      await p.waitForFunction(()=>pose()===0,null,{timeout:4000});
+    }
+  }
   await p.evaluate(()=>{view.stop();player.pause();return synth.close();});
 });
 

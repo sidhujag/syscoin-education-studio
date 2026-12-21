@@ -14,6 +14,43 @@ from .attendee import AttendeeProvider, STAGE_ORIGIN
 LOG = logging.getLogger(__name__)
 
 
+def speech_pose(pcm):
+    """A coarse mouth shape for the current 24 kHz mono playout window."""
+    count = len(pcm) // 2
+    if not count:
+        return 0
+    energy = sum(x*x for x, in struct.iter_unpack("<h", pcm))
+    rms = (energy / count)**.5 / 32768
+    if rms < .01:
+        return 0
+    level = 3 if rms >= .14 else 2 if rms >= .05 else 1
+
+    # Match the browser. Average to 8 kHz, then compare the energy in
+    # first and second differences. No samples survive this window.
+    if count < 240:
+        return level
+    power = slope = bend = last = delta = 0
+    for i, (a, b, c) in enumerate(struct.iter_unpack("<hhh", memoryview(pcm)[:count//3*6])):
+        value = a + b + c
+        step = value - last
+        power += value * value
+        if i:
+            slope += step * step
+        if i > 1:
+            bend += (step - delta)**2
+        last, delta = value, step
+    # A pure tone has nearly equal ratios. Use its amplitude instead.
+    if not slope:
+        return level
+    brightness = slope / power
+    upper = bend / slope
+    if upper <= brightness + .04:
+        return level
+    if upper > .9 + .5 * brightness:
+        return 2
+    return 3 if brightness > .13 else 1
+
+
 @contextlib.asynccontextmanager
 async def open_stage(api, lobby, invite):
     # Only the paired participant appliance has this renderer. Keep ordinary
@@ -113,9 +150,7 @@ class Stage:
             at = start + offset / 48000
             if at > now + 10 or len(self.levels) >= 200:
                 break
-            chunk = frame[offset:offset+2400]
-            rms = (sum(x*x for x, in struct.iter_unpack("<h", chunk)) / (len(chunk)//2))**.5 / 32768
-            level = 3 if rms >= .14 else 2 if rms >= .05 else 1 if rms >= .01 else 0
+            level = speech_pose(frame[offset:offset+2400])
             # Coalesce shorter deltas into ~50 ms windows.
             if self.levels and at - self.levels[-1][0] < .049:
                 at, prior = self.levels.pop()

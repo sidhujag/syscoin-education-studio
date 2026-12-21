@@ -8,6 +8,35 @@ function localAsset(path,kind){
   throw Error("Call visuals must be local");
 }
 
+// Estimate the speaker's mouth shape independently of playback volume.
+// Match speech_pose in cloud_meet_stage using short windows near 8 kHz.
+function speechPose(samples,rate){
+  let energy=0;
+  for(const x of samples)energy+=x*x;
+  const rms=Math.sqrt(energy/samples.length);
+  if(rms<.01)return 0;
+  const level=rms>=.14?3:rms>=.05?2:1;
+  const stride=Math.max(1,Math.round(rate/8000));
+  if(samples.length<rate/100)return level;
+  let power=0,slope=0,bend=0,last=0,delta=0;
+  for(let i=0;i+stride<=samples.length;i+=stride){
+    let value=0;
+    for(let j=i;j<i+stride;j++)value+=samples[j];
+    const step=value-last;
+    power+=value*value;
+    if(i)slope+=step*step;
+    if(i>stride)bend+=(step-delta)**2;
+    last=value;delta=step;
+  }
+  // A narrow tone only carries a gain cue. With speech, stronger high
+  // frequencies suggest spread lips, lower ones a more rounded vowel.
+  if(!slope)return level;
+  const brightness=slope/power, upper=bend/slope;
+  if(upper<=brightness+.04)return level;
+  if(upper>.9+.5*brightness)return 2;
+  return brightness>.13?3:1;
+}
+
 // Tap the existing remote stream only. The player retains its own audio path.
 // No clone, recorder, local input, connection to a speaker or retained samples.
 function playoutMeter(audio,onLevel,onFailure){
@@ -37,11 +66,9 @@ function playoutMeter(audio,onLevel,onFailure){
         input.connect(analyser);
       }
       analyser.getFloatTimeDomainData(samples);
-      let sum=0;
-      for(const value of samples)sum+=value*value;
+      const pose=speechPose(samples,context.sampleRate);
       samples.fill(0);
-      const level=Math.sqrt(sum/samples.length);
-      onLevel(level>=.14?3:level>=.05?2:level>=.01?1:0);
+      onLevel(pose);
     }catch{onFailure();}
   }
   const timer=setInterval(sample,40);
@@ -142,7 +169,7 @@ export function createPresence({portrait,image,source,audio,onChange=()=>{}}){
     if(!articulated||state==="stopped"||state==="error"||position===value||
         !Number.isInteger(value)||value<0||value>3)return;
     position=value;
-    // An amplitude change can fall between video frames. Use the new
+    // A speech cue can fall between video frames. Use the new
     // position at exactly the same point in the performance, without seeking.
     if(state==="ready"&&clips[0].readyState>=2){
       try{paintPosition(clips[0]);}catch{failed();}

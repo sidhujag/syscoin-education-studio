@@ -95,6 +95,32 @@ class MailChanges(TestCase):
         self.assertEqual([m for m in large if m not in after], [small[0]])
         self.assertFalse(self.w.posts)
 
+    def test_worker_choices_do_not_query_once_per_eligible_message(self):
+        w = self.w
+        w.grant()
+
+        def available():
+            with w.f.db() as db:
+                ctx = app_native.Context(db, w.f.now, "coordinator", service=w.s,
+                    row=org_apps.placement(db,"coordinator"), deployment=w.s.config.deployment)
+                queries = []
+                db.set_trace_callback(queries.append)
+                page = mail._choices(ctx, {}).data
+                db.set_trace_callback(None)
+                self.assertEqual(len(page["items"]), 6)
+                self.assertTrue(page["next"])
+                return page["total"], len(queries)
+
+        batch = [{} for _ in range(20)]
+        self.case.arrive(*batch)
+        small, initial = available()
+        for _ in range(5):
+            self.case.arrive(*batch)
+        large, later = available()
+        self.assertEqual((small, large), (21, 121))  # includes the initial inquiry
+        self.assertLessEqual(later, initial + 5)
+        self.assertFalse(w.posts)
+
     def test_exact_seven_day_boundary_and_same_second_order(self):
         w = self.w
         self.case.ui.follow(self.case.link("stop_inbox"), confirm=True)

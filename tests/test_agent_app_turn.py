@@ -276,6 +276,32 @@ class AppTurn(TestCase):
         self.assertFalse(self.answers())
         self.assertEqual((self.actions().count("call"), len(self.prompts)), (1, 4))
 
+    def test_http_transport_conflict_at_delivery_does_not_block_a_later_question(self):
+        from types import SimpleNamespace
+        self.inventory()
+
+        def changed(req):
+            if req["action"] == "deliver":
+                self.add_note("Cargo lift schedule")
+                error = RuntimeError("Conflict")
+                error.response = SimpleNamespace(status_code=409)
+                raise error
+            return self.f.exchange(req)
+
+        self.assertEqual(self.wake(send=changed), "check slot")
+        self.assertEqual(self.wake(), "held")
+        self.assertFalse(self.answers())
+        self.ask("What is two plus two?")
+        self.inputs = [("answer", "Four.")]
+        self.assertEqual(self.wake(), "completed")
+        self.assertEqual(self.answers(), ["Four."])
+        self.assertEqual(self.actions().count("call"), 1)
+
+        def broken(req):
+            raise RuntimeError("unexpected")
+        with self.assertRaisesRegex(RuntimeError, "unexpected"):
+            self.wake(send=broken)
+
     def test_unrelated_withdrawal_preserves_the_answer_and_the_exact_receipt(self):
         self.inventory()
         def changed(req):

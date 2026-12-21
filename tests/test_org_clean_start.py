@@ -294,8 +294,8 @@ class CleanStart(unittest.TestCase):
                 self.held()
         db.execute("UPDATE org_mail_outbox SET status='accepted'")
         new = self.fresh()
-        self.assertFalse(org_correspondence._limit(new,"source","pair","thread",NOW))
-        self.assertTrue(org_correspondence._limit(new,"new","pair","thread",NOW))
+        keys=[("source","pair","thread"),("new","pair","thread")]
+        self.assertEqual(org_correspondence._within_limits(new, keys, NOW),{"new"})
 
     def test_inbox_choice_is_queued_even_before_dispatch(self):
         db = self.old

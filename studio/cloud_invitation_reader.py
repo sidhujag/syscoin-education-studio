@@ -217,8 +217,18 @@ def _changes(events,previous,current,now):
                           change="cancelled" if cancelled else "no longer listed",observed=_stamp(now))
             notices.append((-observed,start,end,title,token,item))
         if notices:
-            keep={token:item for *_,token,item in sorted(notices)[:6]}
+            notices.sort()
+            keep={token:item for *_,token,item in notices[:6]}
             current.setdefault("_changes",{})[key]=keep
+            # Only six private changes are retained. Preserve the fact that
+            # others were omitted until their one-hour window ends, including
+            # on the next poll when their contents are no longer available.
+            limited=previous.get("_changes_limited",{}).get(key,0)
+            if len(notices)>6:
+                newest_omitted=-notices[6][0]
+                limited=max(limited,newest_omitted+3600)
+            if limited>now:
+                current.setdefault("_changes_limited",{})[key]=limited
             if any(prior.get(token)!=item for token,item in keep.items()):
                 notify.add(key)
     return notify
@@ -389,7 +399,9 @@ class Reader:
         # Both subscriptions fingerprint the whole authorized projection, without
         # changing the six-row display or including private event identifiers.
         more=dict(total=len(rows),truncated=True) if len(rows)>6 else {}
-        if following and more:
+        if matches.get("_changes_limited",{}).get(account[1],0)>now:
+            more["recent_changes_truncated"]=True
+        if following and len(rows)>6:
             from .agent_store import digest
             more["remaining"]=digest([(start,end,title,local.get(f"{start}/{end}"))
                                       for start,end,title in rows[6:]])

@@ -77,8 +77,9 @@ class MailReading(TestCase):
     def test_seventh_reviewed_reply_can_be_queued_once_with_exact_content(self):
         w = self.w
         args = self.reviewed_before_poll(6)
-        with self.assertRaises(ValueError):
-            w.worker("draft", **{k: args[k] for k in ("id", "action", "text")})
+        later = w.worker("draft", **{k: args[k] for k in ("id", "action", "text")})["data"]
+        self.assertNotEqual(later["draft"], args["draft"])
+        self.assertFalse(w.posts)
         with self.assertRaises(ValueError):
             w.worker("submit", **dict(args, text="Change to bay 2."))
         w.submit(args)
@@ -87,6 +88,43 @@ class MailReading(TestCase):
         with w.f.db() as db:
             self.assertEqual(db.execute("SELECT count(*) FROM org_grant_claims").fetchone()[0], 1)
             self.assertEqual(db.execute("SELECT count(*) FROM org_mail_outbox").fetchone()[0], 1)
+        self.assertFalse(w.posts)
+
+    def test_named_contact_on_a_later_page_can_be_reviewed_and_revalidated(self):
+        w = self.w
+        contact = w.call("confirm_contact", id=w.option("confirm_contact")["id"], name="Dana",
+                         purpose="Review a draft", hours=1, confirm=True)
+        w.grant()
+        w.grant("email_send")
+        self.arrive(*(dict(subject=f"New letter {i}") for i in range(13)))
+        panel = w.worker("choices")
+        rows, pages = [], []
+        while True:
+            page = panel["data"]
+            pages.append(page)
+            rows.extend(page["items"])
+            if not page["next"]:
+                break
+            self.assertEqual(len(page["items"]), 6)
+            self.assertEqual(panel["actions"][0]["arguments"]["cursor"], page["next"])
+            panel = w.worker("choices", cursor=page["next"])
+        self.assertEqual(len(pages), 3)
+        self.assertEqual(len({r["id"] for r in rows}), page["total"])
+        self.assertEqual(len(rows), page["total"])
+        choice, = [c for c in page["items"] if c["action"] == "email_send"]
+        self.assertEqual(choice["name"], "Dana")
+        args = dict(id=choice["id"], action=choice["action"], subject="Review", text="Please check.")
+        draft = w.worker("draft", **args)["data"]
+        client, read = guided(w.f, "studio.mail", "Which contacts are available?")
+        proof = read("choices", cursor=pages[1]["next"])
+        client.check_answer([proof])
+        w.call("withdraw", id=contact["id"], confirm=True)
+        for call in (lambda: client.check_answer([proof]),
+                     lambda: w.worker("choices", cursor=pages[0]["next"]),
+                     lambda: w.worker("draft", **args),
+                     lambda: w.worker("submit", **args, draft=draft["draft"], confirm=True)):
+            with self.assertRaises(ValueError):
+                call()
         self.assertFalse(w.posts)
 
     def test_seventh_reviewed_reply_does_not_survive_revocation(self):

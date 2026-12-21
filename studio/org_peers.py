@@ -72,13 +72,7 @@ class Board:
         # parents and all evidence, including negative or withdrawn checks.
         params = dict(goal=scope.goal)
         branch = ""
-        if opportunities is not None and references:
-            # A private answer may cite a handful of still-open public
-            # requests. Load those roots and their live claims only.
-            params["roots"] = store.compact(opportunities)
-            branch = """AND e.kind='opportunity' AND e.audience='studio' AND e.circle='{}'
-                AND e.id IN (SELECT value FROM json_each(:roots))"""
-        elif opportunities is not None:
+        if opportunities is not None:
             if not scope.owner:
                 raise ValueError("Only owner summaries can select task branches.")
             params["roots"] = store.compact(opportunities)

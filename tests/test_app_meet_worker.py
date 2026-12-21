@@ -140,6 +140,24 @@ class Invitations(Workspace):
         t.service.swarm.org_api_request.assert_not_called()
         t.smtp.assert_not_called()
 
+    def test_excess_cancellations_are_labelled_without_retaining_an_extra_title(self):
+        f, t = self.f, self.t
+        events = [tags.event(self.tag, ident=f"abcde0{i}", start=t.now+3600*(i+1)) for i in range(7)]
+        snapshot = f.publish(events)
+        cancelled = [dict(e, status="cancelled") for e in events]
+        for _ in range(2):
+            t.now += 20
+            snapshot = f.publish(cancelled, snapshot)
+            self.assertEqual(len(next(iter(snapshot["_changes"].values()))), 6)
+            answer = self.client.call(self.app, self.listed()["my_invitations"], {}, request_id=uuid4().hex)
+            self.assertIn("omitted", answer["summary"])
+            self.assertTrue(answer["data"]["calendar"]["recent_changes_truncated"])
+        t.now += 3600
+        f.publish(cancelled, snapshot)
+        data = self.call("my_invitations")["calendar"]
+        self.assertNotIn("recent_changes_truncated", data)
+        self.assertNotIn("recent_changes", data)
+
     def test_cancelled_occurrence_and_revoked_grant(self):
         event = tags.event(self.tag)
         self.f.publish([event])

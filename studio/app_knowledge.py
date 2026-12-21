@@ -132,16 +132,25 @@ def _public_target(scope, target, action):
     raise store.Conflict("Select the current public opportunity, method or evidence.")
 
 
-def _opportunity(row):
-    return {k: row[k] for k in ("id", "title", "body", "expected", "exclusive", "state", "until")}
+def _opportunities(result):
+    # Use the same filtered snapshot for the initial read and both reply checks.
+    # The next cursor can change even if all visible items are unchanged.
+    fields = ("id", "title", "body", "expected", "exclusive", "state", "until")
+    items = [{k: row[k] for k in fields} for row in result["records"]
+             if row["kind"] == "opportunity" and row["audience"] == "studio"
+             and row["state"] in ("open", "claimed") and not row.get("oversight")]
+    page = dict(grant=result["grant"], items=items, before=result["before"])
+    while len(items) > 1 and len(encode(page).encode()) > 22_000:
+        items.pop()
+        page["before"] = items[-1]["id"]
+    return page
 
 
 def _opportunities_current(c, sources):
-    if not sources:
-        return True
-    board = org_peers.Board(_worker(c), references=True, opportunities=[key for key, _ in sources])
-    return all(digest(_opportunity(board.get(key, kind="opportunity", states=("open", "claimed")))) == stamp
-               for key, stamp in sources)
+    if not isinstance(sources, dict):
+        return False
+    result = org_peers.Board(_worker(c)).page(sources["before"])
+    return digest(_opportunities(result)) == sources["page"]
 
 
 def _board(name, c, args):
@@ -180,20 +189,15 @@ def _board(name, c, args):
                 result["result"] = dict(id=old["id"], state="ended")
         return _reply("Original board receipt." if old else "No matching write.", result)
     if command == "sync":
-        items = [_opportunity(row) for row in result["records"]
-                 if row["kind"] == "opportunity" and row["audience"] == "studio"
-                 and row["state"] in ("open", "claimed") and not row.get("oversight")]
-        page = dict(grant=result["grant"], items=items, before=result["before"])
-        while len(items) > 1 and len(encode(page).encode()) > 22_000:
-            items.pop()
-            page["before"] = items[-1]["id"]
+        page = _opportunities(result)
+        items = page["items"]
         actions = []
         if page["before"]:
             actions.append(Action("opportunities", "Next page", "Earlier public method requests",
                                   dict(args, before=page["before"])))
         dates = ("until",) if any(row["until"] > 0 for row in items) else ()
         return _reply(f"Public requests on this page · {len(items)}", page, actions=actions, timestamps=dates,
-                      sources=tuple((row["id"], digest(row)) for row in items))
+                      sources=dict(before=args.get("before", 0), page=digest(page)))
     if command == "fetch":
         return _reply("Public tool retrieved. Check it locally before use.", result)
     if command == "claim" and org_peers.Board(scope).claims.get(result["id"]) != result["lease"]:

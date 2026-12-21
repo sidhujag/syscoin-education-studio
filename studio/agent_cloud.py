@@ -111,6 +111,14 @@ class Fleet:
                             result[name] = standby
             except (OSError, ValueError, StoreError):
                 result[name] = "check slot"
+            except Exception as error:
+                # Injected HTTP clients can raise their own status exception.
+                # Like the built-in HTTPS transport, never accept an unsigned
+                # denial as a receipt or let it stop the rest of the fleet.
+                status = getattr(getattr(error, "response", None), "status_code", None)
+                if not (peers or {}).get(name) or type(status) is not int or not 400 <= status <= 599:
+                    raise
+                result[name] = "check slot"
         return result
 
 

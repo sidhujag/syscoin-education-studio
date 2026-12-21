@@ -67,6 +67,8 @@ def _calendar(member, name, calendar, *, owner=False):
         if count > shown:
             text += f" (showing {shown})"
         text += f" · {changes} recent change{'s' if changes != 1 else ''}"
+        if calendar.get("recent_changes_truncated"):
+            text += " shown · earlier changes omitted"
         # Calendar titles and times never identify or authorize a visit.
         if owner:
             actions = (_check(member, name),)

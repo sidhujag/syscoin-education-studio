@@ -1,5 +1,6 @@
 """Private, opt-in AgentMail correspondence. No network access in a workspace transaction."""
 from dataclasses import dataclass
+from functools import cache
 from hashlib import sha256
 import unicodedata
 
@@ -254,17 +255,20 @@ def _sources(db,a,now,invitation=None):
                 yield m,"email_send",contact
 
 
-def _limit(db,origin,pair,thread,now):
-    if not installed(db):
-        return True
+def _within_limits(db,keys,now):
+    """Screen one private projection in one statement, including choices beyond the first page."""
+    if not keys or not installed(db):
+        return {k[0] for k in keys}
     # Both directions share the pair. Count outstanding reservations and use the
     # grant's dispatch time for submissions, even if a receipt is late or lost.
-    return not _known(db,origin) and db.execute("""SELECT
-        (SELECT count(*) FROM org_mail_outbox o LEFT JOIN org_grant_claims c ON c.id=o.claim
-         WHERE o.pair=? AND o.status!='cancelled'
-           AND (o.status IN ('queued','checking','sending') OR c.id IS NULL OR c.started>?))<2
-        AND (SELECT count(*) FROM org_mail_outbox WHERE thread=? AND status!='cancelled')<2""",
-        (pair,now-_DAY,thread)).fetchone()[0]
+    return {r[0] for r in db.execute("""SELECT json_extract(k.value,'$[0]') FROM json_each(?) k
+        WHERE NOT EXISTS(SELECT 1 FROM org_mail_outbox WHERE origin=json_extract(k.value,'$[0]'))
+        AND (SELECT count(*) FROM org_mail_outbox o LEFT JOIN org_grant_claims c ON c.id=o.claim
+             WHERE o.pair=json_extract(k.value,'$[1]') AND o.status!='cancelled'
+               AND (o.status IN ('queued','checking','sending') OR c.id IS NULL OR c.started>?))<2
+        AND (SELECT count(*) FROM org_mail_outbox
+             WHERE thread=json_extract(k.value,'$[2]') AND status!='cancelled')<2""",
+        (store.compact(keys),now-_DAY))}
 
 
 def _start(db):
@@ -287,31 +291,41 @@ def _options(db,a,now,*,job=None,worker=None):
             WHERE member=? AND action IN ('email_reply','email_send') AND status='active'
             AND created_at<=? AND expires_at>?""",(a["actor"],now,now)).fetchone():
         return
+    @cache
+    def permission(operation,target):
+        grant=grants.find(db,now,a["actor"],operation,target)
+        if not grant:
+            return
+        if worker and (grant["team"] or not db.execute(
+                "SELECT 1 FROM org_worker_mail_grants WHERE grant_id=? AND inbox=?",
+                (grant["id"],worker["id"])).fetchone()):
+            return
+        if not job:
+            spent,held,used=grants._usage(db,now,grant["id"])
+            if used>=grant["day_limit"] or spent+held+grant["max_micros"]>grant["limit_micros"]:
+                return
+        return grant
+
     invitation="" if worker else job["invitation"] if job else None
+    choices=[]
     for m,action,contact in _sources(db,a,now,invitation):
         if worker and (m["id"]<=worker["floor"] or m["at"]<=worker["opened"]):
             continue
         target=a["target"]+(f":{contact['id']}" if contact else "")
-        operation="email_send" if contact else "email_reply"
-        grant=grants.find(db,now,a["actor"],operation,target)
+        grant=permission("email_send" if contact else "email_reply",target)
         if not grant:
-            continue
-        if worker and (grant["team"] or not db.execute(
-                "SELECT 1 FROM org_worker_mail_grants WHERE grant_id=? AND inbox=?",
-                (grant["id"],worker["id"])).fetchone()):
             continue
         pair=_hash(sorted([a["handle"],m["sender"]]))
         ident=_hash(start,target,grant["id"],grant["revision"],action,m["origin"],m["binding"],
                     m["sender"],m["thread"],m["id"])[:24]
-        if job:
-            if ident!=job["choice"] or action!=job["action"] or m["origin"]!=job["origin"]:
-                continue
-        else:
-            spent,held,used=grants._usage(db,now,grant["id"])
-            if (used>=grant["day_limit"] or spent+held+grant["max_micros"]>grant["limit_micros"]
-                    or not _limit(db,m["origin"],pair,m["thread"],now)):
-                continue
-        yield dict(action=action,id=ident,source=m,contact=contact,pair=pair,grant=grant,start=start)
+        if job and (ident!=job["choice"] or action!=job["action"] or m["origin"]!=job["origin"]):
+            continue
+        choices.append(dict(action=action,id=ident,source=m,contact=contact,pair=pair,grant=grant,start=start))
+    if job:
+        yield from choices
+        return
+    eligible=_within_limits(db,[(o["source"]["origin"],o["pair"],o["source"]["thread"]) for o in choices],now)
+    yield from (o for o in choices if o["source"]["origin"] in eligible)
 
 
 def _private(context):
@@ -344,7 +358,7 @@ def inquiry(m):
                 question=org_mail._EMAIL.sub("[address]",m["body"])[:480])
 
 
-def turn(db,who,context,now,*,worker=None,selected=None):
+def turn(db,who,context,now,*,worker=None,selected=None,limit=6):
     """Private mail projection. Signed worker callers supply their current approval."""
     if not _private_member(db,who,context,worker):
         return {}
@@ -368,7 +382,7 @@ def turn(db,who,context,now,*,worker=None,selected=None):
             else:
                 choice.update(inquiry(m))
             choices.append(choice)
-            if selected is not None or len(choices)>=6:
+            if selected is not None or limit is not None and len(choices)>=limit:
                 break
 
     if choices:

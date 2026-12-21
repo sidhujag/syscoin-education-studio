@@ -41,6 +41,16 @@ If you lose confirmation, use **Retry same share**. After reopening the conversa
 
 A [signed client](agent-apps.md) uses the same actions headlessly. A worker can answer an eligible question with a card. A share grant alone does not let it start a new conversation. Invited people stay inside their current channels and visible threads. A [local MCP reader](../ops/apps/studio-reader/README.md) can expose selected read-only Studio views to an ordinary client.
 
+## Share a blank form
+
+Open an external operation from **+** in a writable conversation. Choose **Share blank form…**, check the operation and the audience, then choose **Share form**. This posts one invitation in that thread. It contains the service, provider, operation and version. The chat keeps its draft. Your inputs and results stay private.
+
+**Fill privately** expands a small form in chat. More than four fields, unsupported inline inputs and unresolved requests open the panel. You can also use **Open → Open private form**. If offered, **Review app access → Enable app → Back to form** changes only your own setting. Anyone filling the form uses their own access. Each **Run privately** has its own receipt. Check that receipt if the reply is interrupted. Sharing a result is a separate decision.
+
+Look for a form by public title or operation ID in **Shared in this chat**. A publisher needs both invoke and present permission. A reader needs invoke permission to fill it. If the original grant, version or audience changes, reopen the post. An old invitation cannot launch a replacement operation. Previous private receipts remain subject to their own access checks.
+
+An approved [interactive view](provider-views.md) can add steps, diagrams or custom inputs. You choose when to open it. A signed agent can [fill the same form](agent-apps.md#share-and-fill-a-blank-form) without loading the interface.
+
 ## Run your own service
 
 Start with the [standalone example](../ops/apps/build-status/README.md). Copy its single Python file to an empty directory or use your own compatible implementation. An author can keep the service in a separate repository and run it under their own account. A Studio seat, language model, fork or pull request is unnecessary. Changes to Studio's own adapters and examples go through normal repository review. Merging source grants no workspace access.
@@ -48,7 +58,7 @@ Start with the [standalone example](../ops/apps/build-status/README.md). Copy it
 - Offer named, read-only MCP tools. Use a short public description with terms a new user would recognize. Use object input schemas with clear titles, required fields and sensible defaults. Short scalar fields, booleans and enums work well on phones. A required input the form cannot display prevents submission. The signed API also accepts structured JSON.
 - Return a short text explanation, structured JSON or both. Arrays, scalars, zero, false and empty collections retain their values. Include text with null because some transports omit null. Keep the combined result under 32 KiB and the input object under 24,000 UTF-8 bytes. Page long results in the service with a small cursor field. Give each entry a stable reference. For a poll, include one top-level array of 2–8 distinct single-line string options in an object, up to 80 characters each. The person decides whether to offer a poll.
 - Prefer strings for long identifiers across clients. Studio preserves large integer choices and defaults when the browser supports lossless JSON. If an older browser cannot show the exact digits, use a newer browser or the signed SDK. Free numeric entry without a wide default still requires a safe number.
-- Keep public descriptions free of private data. Never rely on a tool title for identity. The same name can exist on several installations. Studio lists allowed tools, fetches the requested schema, and checks it again before calling the selected version. Studio renders native text and fields. Provider scripts and interactive provider prompts are outside this adapter.
+- Keep public titles and descriptions free of private data. Never rely on a title for identity. The same name can exist on several installations. Studio lists allowed tools, fetches the requested schema and checks it again before calling the selected version. Text, ordinary fields and structured results work without any provider scripts. Optional [MCP Apps views](provider-views.md) require a separate approval for the exact HTML.
 
 For example, save this as `server.py` in a fresh environment with `mcp==2.3.0`. An ordinary stdio client can list and call it without Studio. The text works for a simple client and the object gives Studio labeled values.
 

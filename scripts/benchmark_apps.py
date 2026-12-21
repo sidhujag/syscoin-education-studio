@@ -133,6 +133,7 @@ def measure(method, size, rounds):
         for query, target in cases:
             if method == "apps":
                 app_discovery._index.cache_clear()
+                app_discovery._operation_terms.cache_clear()
             start = perf_counter()
             found = search(query)
             cold.append(_ms(start))

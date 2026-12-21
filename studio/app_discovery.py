@@ -69,6 +69,19 @@ def _analyse(ident="", name="", title="", provider="", description=""):
 # Cache only bounded public text, never queries, grants, versions or rows.
 # Each request must supply every item the viewer may see now.
 _index = lru_cache(maxsize=32768)(_analyse)
+# Many operation names can share a single description. Keep their small
+# token sets separate so a scan cannot evict every expensive description.
+_operation_terms = lru_cache(maxsize=32768)(_terms)
+_EXPANSIONS = frozenset(_CANONICAL.values()) | frozenset(client_terms._CONCEPTS)
+
+
+def _literal(query, subjects, tail):
+    """A necessary substring for a single plain term, never a ranking shortcut."""
+    if (query == tail and query.isascii() and query.isalnum() and subjects == {query}
+            and not any(alias.casefold().startswith(query) for alias in _EXPANSIONS)):
+        # Plural stemming can turn "cities" into "city".
+        return query.removesuffix("y")
+    return ""
 
 
 def _long_terms(fields, size):
@@ -109,6 +122,7 @@ def _rank(items, query, semantic, inputs):
     tail = words[-1] if words and len(words[-1]) >= 2 else ""
     if semantic:
         from .app_semantics import key
+    needle = "" if semantic else _literal(lower, subjects, tail)
     matches = []
     for item in items:
         ident, name, title = item.get("id") or "", item.get("name") or "", item.get("title") or ""
@@ -116,6 +130,11 @@ def _rank(items, query, semantic, inputs):
         # the same label tokens with the directory in either representation.
         fields = (ident, name, "" if title == name else title, item.get("provider") or "",
                   item.get("description") or item.get("summary") or "")
+        operations = item.get("_operations", ())
+        # Keep all partial and secondary hits, including later pages. Accent
+        # folding and synonyms still take the full path through the ranker.
+        if needle and all(s.isascii() and needle not in s.lower() for s in (*fields, *operations)):
+            continue
         # Unified Find also passes people and workspace references. Keep
         # that text local to this request.
         public = item.get("kind") in (None, "app", "operation")
@@ -135,11 +154,11 @@ def _rank(items, query, semantic, inputs):
         found = subjects & all_terms
         # Authorized names let a user find the provider by operation without
         # contacting each one or transferring their schemas to the client.
-        for operation in item.get("_operations", ()):
+        for operation in operations:
             exact = max(exact, int(query == operation))
             folded = max(folded, int(lower == operation.casefold()))
             prefix = prefix or operation.casefold().startswith(lower)
-            terms = _index(operation)[1] if public and len(operation) <= 128 else _terms(operation)
+            terms = _operation_terms(operation) if public and len(operation) <= 128 else _terms(operation)
             found = found | (subjects & terms)
         # While typing a final word, prefer a partial label over a match
         # on unrelated boilerplate. Never infer a match from a verb alone.

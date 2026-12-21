@@ -101,6 +101,7 @@ async function mount(t,role="owner",width=390,access="on"){
         if(body.action==="view_check"&&!app.enabled)
           return await route.fulfill({status:409,json:{error:"Check access."}});
         json=application(body);
+        if(state.conflictAfter===body.action)return await route.fulfill({status:409,json:{error:"Check the original receipt."}});
         if(state.drop===body.action){state.drop=null;return await route.abort();}
         break;
       }
@@ -234,6 +235,27 @@ test("A temporary form check failure keeps the draft ready for an explicit retry
   await p.getByText("Only you in Studio",{exact:true}).waitFor();
   assert.equal(log("call").length,1);
   assert.deepEqual(log("call")[0].arguments,{build:"735",stage:"Test"});
+});
+test("A conversation closed at the form check blocks both actions",async t=>{
+  const {p,row,state,tool,log}=await mount(t,"participant",390);
+  Object.assign(tool,{provider_view:true,provider_stamp:"b".repeat(32)});
+  await edit(row);state.fail="shared";state.status=409;
+  await button(row,"Run privately").click();
+  await p.getByText("Unavailable",{exact:true}).waitFor();
+  const form=p.locator(".ap-panel .ap-form");
+  assert.equal(await button(p,"Run privately").isDisabled(),true);
+  assert.equal(await button(p,"Open interactive view").count(),0);
+  await form.locator("input").press("Enter");
+  assert.equal(log("shared").length,1);
+  assert.deepEqual(log("view"),[]);assert.deepEqual(log("call"),[]);
+});
+test("A conflict after sending the request still checks the original receipt",async t=>{
+  const {p,row,state,log}=await mount(t);
+  await edit(row);state.conflictAfter="call";
+  await button(row,"Run privately").click();
+  await p.locator(".ap-answer").waitFor();
+  assert.equal(log("call").length,1);
+  assert.equal(log("receipt")[0].request_id,log("call")[0].request_id);
 });
 test("A form withdrawn during submission releases the request and keeps the private draft out of chat",async t=>{
   const {p,row,card,state,log}=await mount(t,"participant",390);
@@ -537,14 +559,28 @@ test("A provider request with a lost response opens the right receipt",async t=>
   const {p,log,frame,state,start}=await interactive(t,"participant",390);
   state.drop="call";
   await start();await frame.locator("#ask").click();
-  await button(p,"Run privately").click();
+  await button(p,"Run privately").press("Enter");
   await frame.getByText(/-32001 .*unconfirmed/).waitFor();
   assert.ok(await p.locator(".ap-view-slot").evaluate(el=>el.inert&&Number(getComputedStyle(el).opacity)<1));
-  assert.equal(await button(p,"Check receipt").isEnabled(),true);
-  await button(p,"Check receipt").click();
+  assert.ok(await button(p,"Check receipt").evaluate(el=>el===document.activeElement));
+  await p.keyboard.press("Enter");
   await p.locator(".ap-answer").waitFor();
   assert.equal(log("call").length,1);assert.equal(log("receipt")[0].request_id,log("call")[0].request_id);
   assert.equal(state.frames,1);
+});
+test("A delayed private receipt keeps a newer chat edit focused",async t=>{
+  const {p,log,frame,state,start}=await interactive(t);
+  await start();await frame.locator("#ask").click();
+  let release;
+  state.wait="call";state.drop="call";state.gate=new Promise(ok=>{release=ok;});t.after(release);
+  const pending=p.waitForRequest(r=>r.url().endsWith("?op=apps")&&r.postDataJSON().action==="call");
+  await button(p,"Run privately").press("Enter");await pending;
+  const draft=p.locator("#draft");
+  await draft.fill("Do deploy.");await draft.evaluate(el=>el.setSelectionRange(2,2));
+  release();await button(p,"Check receipt").waitFor();
+  await frame.getByText(/-32001 .*unconfirmed/).waitFor();
+  await p.keyboard.type(" not");assert.equal(await draft.inputValue(),"Do not deploy.");
+  assert.equal(log("call").length,1);assert.deepEqual(log("receipt"),[]);
 });
 for(const [stateName,text] of [["failed","Failed: The operation failed."],
   ["withheld","-32002 This result is unavailable with your current access."],

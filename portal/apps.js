@@ -1548,7 +1548,9 @@ export function createApps(host){
       for(const entry of form.elements)entry.disabled=false;
       run.textContent=action;
       note.textContent=app.native&&e.status===428?"Confirm your sign-in in Settings. Your inputs are still here.":message(e);
-      if(invite&&e.status===410){
+      // A 409 from the shared read means the conversation closed. A 409
+      // after dispatch follows the receipt path above instead.
+      if(invite&&[409,410].includes(e.status)){
         run.disabled=true;
         form.querySelector(".ap-view-link")?.remove();
       }else if(review&&[403,409,428].includes(e.status))run.disabled=true;

@@ -195,8 +195,14 @@ export function present({main,bar,resource,tool,source,active,submit,receipt,exi
       const edit=button("Go back",()=>finish(null));
       const run=button("Run privately",async()=>{
         if(!live()||run.disabled)return;
+        // Disabling a focused button sends focus to the document body.
+        // Keep it on the status unless the user moves on while waiting.
+        showProgress(banner,"Sending…","Still waiting. Check My results if you leave.",{announce:false});
+        if(document.activeElement===run){
+          banner.tabIndex=-1;
+          banner.focus({preventScroll:true});
+        }
         edit.disabled=run.disabled=true;
-        showProgress(banner,"Sending…","Still waiting. Check My results if you leave.");
         const result=await submit(args);
         if(!live())return;
         finish(result);
@@ -225,7 +231,11 @@ export function present({main,bar,resource,tool,source,active,submit,receipt,exi
           }
           // A lost reply may already have a committed result. Retain the
           // original request ID in Studio and prevent a second submission.
-          if(!saved&&!refused){slot.inert=true;blocked=true;}
+          if(!saved&&!refused){
+            slot.inert=true;
+            slot.querySelector("iframe")?.setAttribute("tabindex","-1");
+            blocked=true;
+          }
         }
         if(restore&&!outcome?.requestId)slot.querySelector("iframe")?.focus({preventScroll:true});
         resolve(outcome);

@@ -91,9 +91,9 @@ _URL=re.compile(r'https://[^\s<>"\]]+')
 _TITLE=r"""(?:[ \t]+(?:"[^"]*"|'[^']*'))?"""
 _SPANS=re.compile(_URL.pattern+_TITLE+r"""|(?<![\w*`])(\*{1,3}|_{1,3}|`{1,3}|["'])(?!\s)"""
                   r"""((?:(?!\1).)+)(?<!\s)\1(?![\w*`])""")
-# A quoted source can wrap across lines. Formatting spans elsewhere keep
-# their ordinary single-line boundaries.
-_SOURCE_SPANS=re.compile(_SPANS.pattern,re.S)
+# A block quotation can be indented or have its marks on separate
+# lines. Its speaker owns all the rows up to the matching close.
+_SOURCE_SPANS=re.compile(_URL.pattern+_TITLE+r"""|(?<!\w)(["'])((?:(?!\1(?!\w)).)+)\1(?!\w)""",re.S)
 # Tokenize references before folding prose. Parentheses inside a page name
 # belong to the URL, while grouping punctuation around citations does not.
 _PART=r'(?:[^\s<>"()\[\]]|\([^\s<>"()]*\))'
@@ -446,7 +446,7 @@ def _blocks(fields,research,sources=None):
         # Quoted observations stay with the speaker for the entire span.
         # Keep them available for explicit reuse, without turning any of
         # their individual sentences into instructions for this assignment.
-        if m[1] not in ('"',"'"):
+        if not m[1]:
             return m[0]
         lead=_SENTENCE.split(key(m.string[:m.start()]))[-1]
         if not _ATTRIBUTION.search(lead) or _REQUEST.search(lead) or _OBLIGATION.search(lead):

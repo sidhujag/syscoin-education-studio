@@ -428,6 +428,9 @@ class Counts(TestCase):
 
     def test_a_quotation_has_one_speaker_across_sentence_and_action_boundaries(self):
         for quote in ("lookup-v1: 1 trial\nzksys-rpc-v1: 3 trials.",
+                      "\nlookup-v1: 1 trial\nzksys-rpc-v1: 3 trials\n",
+                      " \n  lookup-v1: 1 trial\n  zksys-rpc-v1: 3 trials.",
+                      "\u00a0lookup-v1: 1 trial\nzksys-rpc-v1: 3 trials.\u00a0",
                       "zksys-rpc-v1: 3 trials\n\nlookup-v1: 1 trial.",
                       "1) lookup-v1: 1 trial.\n2) zksys-rpc-v1: 3 distinct\ntrials.",
                       "lookup-v1 × 1\nzksys-rpc-v1 × 3",

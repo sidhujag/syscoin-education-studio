@@ -15,6 +15,17 @@ OPENER = r"""["'\s]*[=:({\[<]["'\s]*"""
 LABEL = r"(?<![\w.-])([\w.-]{1,64})" + OPENER
 
 
+def _end(left, right):
+    """The matching close already ends a labelled value, even at sentence end."""
+    # Training examples can all end with the same punctuation. Waiting
+    # for that punctuation after the closing bracket would copy siblings.
+    if right and re.search(LABEL + "$", left):
+        close = {"[":"]", "(":")", "{":"}", "<":">", '"':'"', "'":"'"}.get(left.rstrip()[-1])
+        if close and right.lstrip().startswith(close):
+            return right[:right.index(close) + 1]
+    return right
+
+
 def _slice(sources, values, fields=()):
     """Construct two byte predicates that agree on every demonstration."""
     if len(set(values)) < 2 or not all(values):
@@ -40,7 +51,7 @@ def _slice(sources, values, fields=()):
     if len(left) > 32:
         match = re.search(LABEL + "$", left)
         left = match[0] if match and len(match[0]) > 32 else left[-32:]
-    right = commonprefix(tails)
+    right = _end(left, commonprefix(tails))
     if (not left and any(a for a, _ in pairs)) or (not right and any(b for _, b in pairs)):
         return None
     if any((left and left in a[:-len(left)]) or (right and right in v)
@@ -200,6 +211,10 @@ def reader(manifest, *, synthesized=False):
         if synthesized:
             raise ValueError("Recheck the learned field boundaries before automatic selection.")
         return
+    # An imported executable may still seek beyond a field's closing
+    # delimiter. It needs fresh examples before automatic selection.
+    if any(_end(left, right) != right for left, right in slices):
+        raise ValueError("Recheck the learned field boundaries before automatic selection.")
     # Unlabelled slices still contribute to the result. A known label
     # covers only its own slice, even when it is the sole recognizable key.
     if len(matches) > 1 and len(matches) > len(fields):

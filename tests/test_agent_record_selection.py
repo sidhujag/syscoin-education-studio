@@ -665,10 +665,25 @@ class FormattedReaders(shared.Connected):
                     self.assertFalse(agent_discovery.ambiguous_input(reader,base,goal))
                     self.assertTrue(agent_discovery.ambiguous_input(reader,base+f" Correction—the {other} is gold.",goal))
 
+    def test_prose_aliases_share_separators_without_rewriting_record_ids(self):
+        for separator in (" ", "-", "_", ".", "/", "\u00ad", "‑", "–", "—", " - ", "\u2009"):
+            for name, expected in (("test network", "testnet"), ("json rpc", "rpc"),
+                                   ("smart contract", "smart contract")):
+                label = name.replace(" ", separator)
+                with self.subTest(label=label):
+                    self.assertEqual(agent_discovery._prose(label), expected)
+        record = "job A‑1: status[ok]"
+        self.assertIsNone(agent_discovery.record_input("Read the status for job A-1.", record))
+        self.assertEqual(agent_discovery.record_input("Read the status for job A‑1.", record), record)
+
     def test_units_do_not_turn_a_correction_into_a_new_record(self):
         prompt = "Read the package weight for shipment A."
         record = "shipment A: the package weight is 24 kg. Correction: package weight is 21 kg."
-        self.assertEqual(agent_discovery.record_input(prompt, record + " job 2: unrelated"), record)
+        for prefix in ("Correction:", "Correction at 14:30:", "At 09:15, correction:"):
+            note = record.replace("Correction:", prefix)
+            self.assertEqual(agent_discovery.record_input(prompt, note + " job 2: unrelated"), note)
+        for tail in (" job 14:30 kg.", " Updated 14:30, package weight is 20 kg."):
+            self.assertIsNone(agent_discovery.record_input(prompt, record + tail))
         examples = [dict(input=f"the package weight is {v} kg.", output=v) for v in ("20","22")]
         reader = agent_synthesis.reader(agent_synthesis.proposal("Weight",examples))
         self.assertTrue(agent_discovery.ambiguous_input(reader,record,prompt))
@@ -833,6 +848,27 @@ class FormattedReaders(shared.Connected):
                                            args=earlier+" "+selected, shared=remote, exact=True, contacts={})
                     with patch.object(self.reader, "use_shared", side_effect=AssertionError("Wrong key")):
                         self.assertEqual(self.agent.run(goal=task, steps=3)["state"], "help")
+
+    def test_common_sentence_ending_never_extends_the_field_to_a_sibling(self):
+        def examples(a, b):
+            return [dict(input=f"p build.id[{a}].", output=a),
+                    dict(input=f"q:build.id[{b}].", output=b)]
+        for remote in (True,False):
+            with self.subTest(shared=remote):
+                self.compare("Build log", "Read build id", "Read the build.id for job 2.",
+                             "job 1: build.id[B12].", "job 2: build.id[B68] build_id[C22].",
+                             "job 2: build_id[C22].", "B68", examples, remote=remote)
+
+    def test_only_the_programs_that_stop_at_a_field_boundary_can_autorun(self):
+        for start, stop in (("[","]"),("(",")"),("{","}"),("<",">"),('="','"')):
+            with self.subTest(opener=start):
+                cases = [dict(input=f"{prefix}field{start}{x}{stop}.", output=x)
+                         for prefix,x in (("A ","north"),("B:","south"))]
+                release = agent_synthesis.proposal("Field",cases)
+                self.assertEqual(agent_synthesis.reader(release)["field"],"field")
+                long = agent_synthesis._compile([("field"+start,stop+".")],field=True)
+                with self.assertRaises(ValueError):
+                    agent_synthesis.reader(dict(release,source=long))
 
     def test_a_missing_field_cannot_be_supplied_by_a_longer_key(self):
         def examples(a, b):

@@ -158,11 +158,14 @@ _COMPOUND = re.compile(r"[|,+]|" + _word("and|or|with"))
 _OPENER = agent_synthesis.OPENER
 _LABEL = agent_synthesis.LABEL
 _PREPOSITIONS = ("for", "from", "on", "in", "of", "about")
-_REFERENT = re.compile(r"\b(?:" + "|".join(_PREPOSITIONS) + r")\s+(?:the\s+)?([\w.-]+)(?:\s+#?([\w.-]+))?"
+_DASHES = r"\u00ad\u2010-\u2015\u2212-"
+_ID_CHAR = rf"[\w.{_DASHES}]"
+_REFERENT = re.compile(r"\b(?:" + "|".join(_PREPOSITIONS) + rf")\s+(?:the\s+)?([\w.-]+)(?:\s+#?({_ID_CHAR}+))?"
                       rf"(?=$|[,;:]|\s+(?:\w+\s+)*{_REQUEST.pattern})")
 # A sentence ending in a quantity ("24 kg. Correction: ...") is
 # still part of the same record. Dots and dashes join tokens internally.
-_HEADER = re.compile(r"(?<![\w.-])([\w.-]{0,63}\w)[ \t]+#?([\w.-]{1,64})[ \t]*:")
+_HEADER = re.compile(r"(?<![\w.-])([\w.-]{0,63}\w)[ \t]+#?" + rf"({_ID_CHAR}{{1,64}})[ \t]*:")
+_CLOCK = re.compile(r"(?:[01]?\d|2[0-3]):[0-5]\d(?!\d)")
 RECORD_HELP = "Choose one record. Name its identifier or provide just that record as the tool input."
 _FILLER = {"failed", "failing", "fail", "field", "value", "only", "output", "result"}
 _ALIASES = {"id": "identifier", "arch": "architecture", "cpu": "processor", "pkg": "package",
@@ -181,10 +184,13 @@ def record_input(question, source, *, legacy=False):
 
     # A line may contain several records. Match complete header tokens, never
     # a substring of another identifier or a value inside a field.
-    heads = list(_HEADER.finditer(source))
+    # An explicit time in a note belongs to that note. Preserve its
+    # text, including any correction that comes after the minutes.
+    heads = [h for h in _HEADER.finditer(source)
+             if not (h[1].casefold() == "at" and _CLOCK.match(source, h.start(2)))]
     if not heads:
         return None if repeated(source) else source
-    tokens = [word.rstrip(".") for word in re.findall(r"[\w.-]+", _OUTPUT_TYPE.sub("", goal))]
+    tokens = [word.rstrip(".") for word in re.findall(_ID_CHAR + "+", _OUTPUT_TYPE.sub("", goal))]
     # Record references are literal. Neither the kind nor the ID should
     # lose words ignored by the field search, e.g. the A in "for run A".
     descriptions = {"record", *(head[1].casefold() for head in heads)}
@@ -233,6 +239,10 @@ def record_input(question, source, *, legacy=False):
     if legacy and index + 1 < len(heads) and heads[index + 1][1].casefold() != head[1].casefold():
         # Earlier argument plans ran to the next header of the same kind.
         # Never replay an existing operation with a different argument.
+        return None
+    # Without a time preposition a bare "14:30" could also be record
+    # 14 with a value of 30. Neither truncate nor forward a possible sibling.
+    if index + 1 < len(heads) and _CLOCK.match(source, heads[index + 1].start(2)):
         return None
     end = heads[index + 1].start() if index + 1 < len(heads) else len(source)
     record = source[head.start():end].rstrip()
@@ -370,7 +380,7 @@ _PROSE_TERMS.update(_ALIASES)
 # A multiword alias can use punctuation between its terms. Do not
 # discard punctuation outside those names or between literal fields.
 _PROSE_ALIAS = re.compile(_word("|".join(
-    r"(?: |[._-]+)".join(map(re.escape, name.split()))
+    rf"[ ._/{_DASHES}]+".join(map(re.escape, name.split()))
     for name in sorted(_PROSE_TERMS, key=len, reverse=True))))
 
 
@@ -379,7 +389,7 @@ def _prose(value):
     # same aliases as discovery. The executable still needs its exact opening.
     value = re.sub(r"\s+", " ", value.casefold())
     value = re.sub(r"(?<=\w)['’]s(?= )", "", value)
-    return _PROSE_ALIAS.sub(lambda m: _PROSE_TERMS[re.sub(r"[._-]+", " ", m[0])], value)
+    return _PROSE_ALIAS.sub(lambda m: _PROSE_TERMS[" ".join(client_terms._words(m[0]))], value)
 
 
 def _record_subject(head, goal):

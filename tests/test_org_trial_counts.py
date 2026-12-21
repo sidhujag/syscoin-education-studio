@@ -136,6 +136,26 @@ class Counts(TestCase):
                             with self.assertRaises(org_evidence.TrialRuleError):
                                 org_research._requirement("Compare",brief,TARGETS,FOUR)
 
+    def test_only_splitting_executions_changes_the_per_benchmark_floor(self):
+        brief=f"Run at least three trials of {rpc.NAME} and include lookup-v1"
+        for instruction in ("split the costs equally", "split the writing equally between two reviewers",
+                            "divide the project evenly", "share the results equally",
+                            "distribute the four tasks evenly", "expenses are evenly split"):
+            with self.subTest(instruction=instruction):
+                terms=dict(title="Compare",brief=f"{brief}, then {instruction}.",criterion=TARGETS)
+                self.assertEqual(org_research._requirement(**terms,rule=FOUR),FOUR)
+                self.assertEqual(org_evidence.benchmark_minimums(terms,4),{"lookup-v1":1,rpc.NAME:3})
+
+    def test_a_local_quantity_is_not_the_aggregate_for_a_later_split(self):
+        for named in (f"at least three trials of {rpc.NAME}", f"{rpc.NAME} × 3",
+                      f"three {rpc.NAME} runs", f"{rpc.NAME} three times"):
+            for join in (", then ", ". "):
+                for instruction in ("split the runs evenly", "divide all four equally", "split evenly"):
+                    with self.subTest(named=named,join=join,instruction=instruction):
+                        brief=f"Run {named} and include lookup-v1{join}{instruction}."
+                        with self.assertRaises(org_evidence.TrialRuleError):
+                            org_research._requirement("Compare",brief,TARGETS,FOUR)
+
     def test_equal_split_keeps_each_named_quantity_and_can_infer_the_total(self):
         for brief in ("Run lookup-v1 twice and zksys-rpc-v1 twice, split evenly.",
                       "Run lookup-v1 × 2, zksys-rpc-v1 × 2. Split evenly.",

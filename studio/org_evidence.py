@@ -227,8 +227,9 @@ _TOTAL=r"(?:in )?(?:total|overall|combined|altogether)"
 _SHORT_COUNT=re.compile(rf"(?<![\w.+-])({_COUNT}) (?=(?:(?:of|for) (?:{_FIXTURE_NAMES}|each)|{_SHARE}|{_TOTAL}|{_FIXTURE_NAMES})\b)")
 _MULTIPLIER=re.compile(rf"\b({_FIXTURE_NAMES})\s*(?:×|x(?=\s*\d))\s*(?:({_COUNT})\b(?!\.\d))?")
 _DIVIDE=re.compile(rf"\b(?:split|divided?|distributed?|allocated?|shared?)\b"
-                   rf"(?: (?:all|the|these|those))*(?: ({_COUNT})\b(?!\.\d))?")
+                   rf"(?: of)?(?: (?:all|the|these|those)\b)*(?: ({_COUNT})\b(?!\.\d))?")
 _EVEN=re.compile(r"\b(?:equally|evenly|(?:equal|even) split)\b")
+_RUN_OBJECT=re.compile(rf"(?:{_RUN_DETAIL}{_RUN_KIND}(?: {_TOTAL})?|{_TOTAL}|them|of them)")
 _SHARE_EACH=re.compile(rf"\b{_SHARE}\b")
 _UNCLEAR_SHARE=re.compile(rf"\b(?:{_COUNT}(?:[./–-]| (?:or|to) ){_COUNT}|several|a few|multiple|many)"
                           rf"(?: (?:runs?|trials?|executions?))? (?:{_SHARE})\b")
@@ -463,6 +464,28 @@ def _aggregate(match):
             or _TOTAL_AFTER.match(match.string,match.end()))
 
 
+def _run_split(sentence):
+    """Interpret equal distribution of executions, not other work in the brief."""
+    for phrase in re.split(r",|\b(?:then|but)\b",sentence):
+        if not _EVEN.search(phrase):
+            continue
+        # Keep the object of the verb. A recipient after 'between' or
+        # 'across' is not the quantity being divided.
+        phrase=re.sub(r"\b(?:equally|evenly)\s*","",phrase).strip()
+        for split in _DIVIDE.finditer(phrase):
+            obj=re.split(r"\b(?:between|among|across)\b",phrase[split.end():],maxsplit=1)[0].strip()
+            if obj:
+                if _RUN_OBJECT.fullmatch(obj):
+                    return split
+                continue
+            # Ellipsis ("Split evenly") or a passive subject ("four runs
+            # evenly split"). An unrelated subject supplies no run count.
+            subject=phrase[:split.start()].strip()
+            if (not subject or _benchmarks(subject) or re.search(rf"\b{_RUN_KIND}",subject)
+                    or re.fullmatch(r"(?:use )?(?:an? )?(?:equal|even)",subject)):
+                return split
+
+
 def _benchmark_minimums(terms,minimum=0):
     """Keep overall, shared and individually named minima distinct across approved fields."""
     required=dict.fromkeys(sorted(_benchmarks(terms)),1)
@@ -477,7 +500,7 @@ def _benchmark_minimums(terms,minimum=0):
     for sentence in _SENTENCE.split(terms)[::2]:
         # The object and its modifiers can come in any order between
         # “split” and “evenly”. Resolve quantities separately from intent.
-        split=len(required)>1 and _EVEN.search(sentence) and _DIVIDE.search(sentence)
+        split=len(required)>1 and _run_split(sentence)
         counts=_counts(sentence)
         if split:
             even=True
@@ -498,7 +521,9 @@ def _benchmark_minimums(terms,minimum=0):
             before=sentence[:match.start()]
             # A single group quantity is the total. Explicitly named rows
             # and “per benchmark” quantities still bind each subject.
-            if (split and len(names)!=1 and not _SHARE_EACH.search(sentence)
+            bound=_benchmarks(match[0]) or re.match(
+                rf"\s+(?:of|for|on) (?:the )?(?:{_FIXTURE_NAMES})\b",sentence[match.end():])
+            if (split and not bound and len(names)!=1 and not _SHARE_EACH.search(sentence)
                     and (not _benchmarks(before) or _benchmarks(before)==names)):
                 overall=True
                 continue

@@ -208,20 +208,23 @@ def reader(manifest, *, synthesized=False):
         names = {"field": fields[0]} if len(fields) == 1 else {"fields": fields}
     # A prose or custom opener is not a declared field. Pin the literal
     # search the program performs without putting its text in discovery.
-    # Shared punctuation from the preceding column (e.g. "] ") is
-    # not part of the word that must be unique on the selected record.
-    openings = dict.fromkeys(re.sub(r"^\W+", "", left) for (left, _), match in zip(slices, matches)
-                             if not match and re.search(r"\w", left))
+    # Keep the final phrase. The learned context may also include a
+    # clipped header or punctuation from a preceding column.
+    openings = {}
+    for (left, _), match in zip(slices, matches):
+        if not match and re.search(r"\w", left):
+            phrase = re.split(r"[:;!?\n](?=\W*\w)", left)[-1]
+            openings[re.sub(r"^\W+", "", phrase)] = None
     if openings:
         names["openings"] = [[len(s), sha256(s.encode()).hexdigest()] for s in openings]
     return dict(version=1, scope="record", bounded=bounded, **names)
 
 
-def opening_positions(text, size, tag):
+def opening_offset(text, size, tag):
     """Match the compiled opening without using the tool name or goal as a proxy."""
     for i in range(len(text) - size + 1):
         if sha256(text[i:i+size].encode()).hexdigest() == tag:
-            yield i
+            return i
 
 
 def proposal(name, examples, *, purpose=None):

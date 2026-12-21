@@ -363,9 +363,8 @@ def ambiguous_input(reader, text):
     """A literal search will use its first occurrence, even inside a different key."""
     if not reader or not isinstance(text, str):
         return False
-    for opening in reader.get("openings", ()):
-        positions = agent_synthesis.opening_positions(text, *opening)
-        first = next(positions, None)
+    for size, tag in reader.get("openings", ()):
+        first = agent_synthesis.opening_offset(text, size, tag)
         if first is None or (first and re.match(r"[\w.-]", text[first - 1])):
             return True
         # A qualifier in the same phrase can change the meaning. Allow
@@ -373,10 +372,16 @@ def ambiguous_input(reader, text):
         prefix = text[:first]
         if re.search(r"\w[ \t]+$", prefix):
             head = _HEADER.match(prefix)
-            if not head or not re.fullmatch(re.escape(head[1]) + r"(?:['’]s)?",
-                                            prefix[head.end():].strip(), re.I):
-                return True
-        if any(not re.match(r"[\w.-]", text[i - 1]) for i in positions):
+            subject = prefix[head.end():] if head else prefix
+            if subject.strip().casefold() not in ("the", "its"):
+                if not head or not re.fullmatch(r"(?:the )?" + re.escape(head[1]) + r"(?:['’]s)?",
+                                                subject.strip(), re.I):
+                    return True
+        # Execution is byte-exact. When testing uniqueness, a second
+        # sentence can capitalize the same phrase or vary the spacing.
+        parts = re.split(r"(\s+)", text[first:first+size])
+        phrase = "".join(r"\s+" if part.isspace() else re.escape(part) for part in parts)
+        if len(re.findall(r"(?<![\w.-])" + phrase, text, re.I)) != 1:
             return True
     return False
 

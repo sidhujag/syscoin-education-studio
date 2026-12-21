@@ -460,6 +460,11 @@ class FormattedReaders(shared.Connected):
                          first, second, first, "confirmed", examples, remote=remote)
 
             self.check_ambiguous(remote, "status is cancelled.", "status is confirmed.", "previous ")
+            for subject in ("the", "its", "the booking’s"):
+                source = f"booking 2: {subject} status is confirmed."
+                key = self.agent.goal("Read the status for booking 2.", tool="auto", args=source,
+                                      shared=remote, exact=True, contacts={})
+                self.assertEqual(self.agent.run(goal=key, steps=3).get("text"), "confirmed")
 
     def check_ambiguous(self, remote, old, current, prefix):
         for line in (prefix + old, prefix + old + " " + current, old + " " + current):
@@ -492,7 +497,9 @@ class FormattedReaders(shared.Connected):
             self.compare("Identifier", "Read the identifier", question, first, second, first, "new",
                          examples, remote=remote)
             for body in ("barcode is old.", "barcode is old. code is new.",
-                         "code is old. code is new.", "updated, previous code is old."):
+                         "code is old. code is new.", "updated, previous code is old.",
+                         "code is old. Code is new.", "code is old. Update — CODE  IS new.",
+                         "code is old. Actually, code\tis new."):
                 with self.subTest(body=body, shared=remote):
                     goal = self.agent.goal(question, tool="Identifier", args=first+" shipment B: "+body,
                                            exact=True, shared=remote, contacts={})

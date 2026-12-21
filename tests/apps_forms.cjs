@@ -696,6 +696,42 @@ for(const [role,width] of [["owner",1320],["participant",320]]){
     assert.equal(await receipt.count(),0);
     assert.equal(log("call").length,1);assert.deepEqual(log("receipt"),[]);
   });
+  for(const stage of ["catalog","describe"]){
+    test(role+" retains provider settlement while Back waits for "+stage,async t=>{
+      const {p,frame,log,start,state}=await interactive(t,role,width,true);
+      await start();await frame.locator("#ask").click();
+      const operation=name=>r=>r.url().endsWith("?op=apps")&&r.postDataJSON()?.action===name;
+      const hold=name=>{
+        state.wait=name;
+        let release;
+        state.gate=new Promise(ok=>{release=ok;});t.after(release);
+        return release;
+      };
+      const finish=hold("call"),sending=p.waitForRequest(operation("call"));
+      await button(p,"Run privately").click();
+      const call=await sending;
+      await visibility(p,true);await visibility(p,false);
+      const receipt=button(p,"Check receipt");
+      await receipt.waitFor();assert.ok(await receipt.isDisabled());
+      const resume=hold(stage),reading=p.waitForRequest(operation(stage));
+      await button(p,"Back to Studio").click();await reading;
+      const refused=role==="participant";
+      if(refused){state.fail="call";state.status=410;}
+      const done=p.waitForEvent("requestfinished",r=>r===call);
+      finish();await done;
+      await p.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+      resume();
+      if(refused){
+        await p.getByText(/earlier request was declined/i).waitFor();
+        assert.equal(await receipt.count(),0);
+        assert.deepEqual(log("receipt"),[]);
+      }else{
+        await receipt.click();await p.locator(".ap-answer").waitFor();
+        assert.deepEqual(log("receipt").map(r=>r.request_id),[call.postDataJSON().request_id]);
+      }
+      assert.equal(log("call").length,1);
+    });
+  }
   for(const verifyFirst of [false,true]){
     test(role+" keeps a refused request out of receipts after a tab switch, check first="+verifyFirst,async t=>{
       const {p,frame,log,start,state}=await interactive(t,role,width,true);

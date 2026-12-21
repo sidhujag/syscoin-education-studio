@@ -508,7 +508,13 @@ export function createApps(host){
     const from=stack.pop();
     // A provider view checks its own operation. Its prior page can still
     // hold old preferences, even the opposite value of Enabled.
-    if(from.kind==="provider"&&current()?.app?.id)current().checkReturn=true;
+    if(from.kind==="provider"&&current()?.app?.id){
+      const page=current();
+      page.checkReturn=true;
+      // The operation can finish and release its lock while the catalog
+      // or form reloads. Keep its receipt on this return path only.
+      page.returned=from.submission;
+    }
     paint(true);
   }
   function escape(){
@@ -1595,7 +1601,9 @@ export function createApps(host){
     }
     if(!run)return;
     bar.append(actions,note);
-    const previous=calls.get(key);
+    const returned=current().returned;
+    delete current().returned;
+    const previous=calls.get(key)??(returned?.key===key&&returned);
     if(previous&&!retry){
       update();
       if(previous.pending)previous.resume=update;
@@ -1613,7 +1621,10 @@ export function createApps(host){
       if(error&&!earlier)return rejected(error);
       const held=calls.get(key)===previous;
       for(const entry of form.elements)entry.disabled=held;
-      if(error){note.textContent="An earlier request was declined. This selection hasn’t been submitted.";return;}
+      if(error||previous.refusal){
+        note.textContent="An earlier request was declined. This selection hasn’t been submitted.";
+        return;
+      }
       if(earlier)note.textContent=!held?"Request finished for the earlier form. ":previous.pending?
         "An earlier request is in progress. ":"An earlier request is unconfirmed. ";
       else note.textContent=!held?"Request finished. ":previous.pending?"A request is in progress. ":"Your last request is unconfirmed. ";
@@ -1846,7 +1857,7 @@ export function createApps(host){
       if(!liveView())return;
       if(v.interrupted!==before)return {suspended:true};
       if(calls.has(key))return {requestId:calls.get(key).request_id};
-      const requestId=id(),record={request_id:requestId,pending:true};
+      const requestId=id(),record={key,request_id:requestId,pending:true};
       // Tab visibility destroys the frame, but the current opening still
       // follows this exact operation through a response, refusal or loss.
       v.submission=record;

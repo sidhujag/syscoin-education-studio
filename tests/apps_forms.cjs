@@ -60,6 +60,7 @@ async function mount(t,role="owner",width=390,access="on"){
       const item={request_id:b.request_id,state:"succeeded",summary:"Build "+b.arguments.build+" passed.",
         present:true,app:b.app,revision:b.revision,tool:b.tool,version:b.version,data:{days:7},updated:now};
       if(state.html)Object.assign(item,{provider_view:true,provider_stamp:"a".repeat(32)});
+      if(state.outcome)Object.assign(item,{state:state.outcome,summary:undefined,data:undefined});
       results.set(b.request_id,item);return {item};
     }
     case "receipt":return {item:results.get(b.request_id)};
@@ -96,7 +97,7 @@ async function mount(t,role="owner",width=390,access="on"){
         if(state.wait===body.action)await state.gate;
         if(body.form_ref&&(!card.can_fill||card.stamp!==body.form_ref.stamp))
           return await route.fulfill({status:410,json:{error:"This form changed. Reopen it from the chat."}});
-        if(state.fail===body.action)return await route.fulfill({status:503,json:{error:"Unavailable"}});
+        if(state.fail===body.action)return await route.fulfill({status:state.status||503,json:{error:"Unavailable"}});
         if(body.action==="view_check"&&!app.enabled)
           return await route.fulfill({status:409,json:{error:"Check access."}});
         json=application(body);
@@ -266,6 +267,42 @@ test("Schema delay never steals the composer or submits a draft",async t=>{
   await p.keyboard.type(" not");assert.equal(await draft.inputValue(),"Do not deploy.");
   assert.deepEqual(log("call"),[]);
 });
+for(const [role,width,kind] of [["owner",1320,"large"],["participant",320,"large"],
+  ["owner",320,"unsupported"],["participant",1320,"pending"]]){
+  test("Delayed "+kind+" form preserves "+role+" typing and opens only on request",async t=>{
+    const {p,row,state,log,tool}=await mount(t,role,width);
+    if(kind==="large")for(const key of ["os","date","release"])tool.inputSchema.properties[key]={type:"string"};
+    if(kind==="unsupported")tool.inputSchema.properties.build={type:"object"};
+    if(kind==="pending"){
+      await edit(row);state.drop="call";await button(row,"Run privately").click();
+      await button(p,"Check receipt").waitFor();
+      await button(p,"Close Apps").click();
+    }
+    let release;
+    state.wait="describe";state.gate=new Promise(ok=>{release=ok;});t.after(release);
+    const read=p.waitForRequest(r=>r.url().endsWith("?op=apps")&&r.postDataJSON().action==="describe");
+    const fill=button(row,"Fill privately");
+    await fill.click();await read;
+    await fill.evaluate(b=>b.click()); // Another activation during the same check
+    await p.clock.fastForward(2100);await row.getByText(/Still checking/).waitFor();
+    const draft=p.locator(role==="owner"?"#draft":".ph-main textarea");
+    await draft.fill("Do deploy.");await draft.evaluate(el=>el.setSelectionRange(2,2));
+    release();
+    const again=button(row,"Open private form");
+    await again.waitFor();
+    await p.keyboard.type(" not");
+    assert.deepEqual(await draft.evaluate(el=>[el===document.activeElement,el.value,el.selectionStart]),
+      [true,"Do not deploy.",6]);
+    assert.equal(log("describe").length,kind==="pending"?2:1);
+    await again.click();
+    if(kind==="pending")await button(p,"Check receipt").waitFor();
+    else if(kind==="unsupported")await p.locator(".ap-panel").getByText(/can’t display yet/).waitFor();
+    else await p.locator(".ap-panel .ap-field input").first().waitFor();
+    assert.equal(log("call").length,kind==="pending"?1:0);
+    assert.deepEqual(log("receipt"),[]);
+    assert.deepEqual(log("share"),[]);
+  });
+}
 test("A large form uses the same exact operation directly in the panel",async t=>{
   const {p,row,log,tool}=await mount(t,"participant",320);
   for(const key of ["os","date","release"])tool.inputSchema.properties[key]={type:"string"};
@@ -403,7 +440,8 @@ const viewFixture=`<!doctype html>
    }else if(msg.method==="ui/notifications/tool-result"){
      output.textContent+=" "+body.content[0].text;
    }else if(msg.id===2){
-     output.textContent=msg.error?"Cancelled":msg.result.content[0].text;
+     output.textContent=msg.error?.code===-32000?"Cancelled":msg.error?
+       msg.error.code+" "+msg.error.message:(msg.result.isError?"Failed: ":"")+msg.result.content[0].text;
    }else if(msg.id===3)output.textContent=String(msg.error?.code);
  });
  ask.onclick=()=>send({id:2,method:"tools/call",params:{name:schema.name,
@@ -482,10 +520,44 @@ test("A provider request with a lost response opens the right receipt",async t=>
   const {p,log,frame,state,start}=await interactive(t,"participant",390);
   state.drop="call";
   await start();await frame.locator("#ask").click();
-  await button(p,"Run privately").click();await button(p,"Check receipt").click();
+  await button(p,"Run privately").click();
+  await frame.getByText(/-32001 .*unconfirmed/).waitFor();
+  await button(p,"Check receipt").click();
   await p.locator(".ap-answer").waitFor();
   assert.equal(log("call").length,1);assert.equal(log("receipt")[0].request_id,log("call")[0].request_id);
   assert.equal(state.frames,1);
+});
+for(const [stateName,text] of [["failed","Failed: The operation failed."],
+  ["withheld","-32002 This result is unavailable with your current access."],
+  ["rejected","-32003 Studio declined this request. Check the form."],
+  ["unconfirmed","-32001 The outcome is unconfirmed. Check the private receipt in Studio."]]){
+  test("The provider sees the correct "+stateName+" outcome after approval",async t=>{
+    const {p,log,frame,state,start}=await interactive(t);
+    if(stateName==="rejected"){state.fail="call";state.status=400;}
+    else state.outcome=stateName;
+    await start();await frame.locator("#ask").click();await button(p,"Run privately").click();
+    await frame.getByText(text,{exact:true}).waitFor();
+    assert.equal(await button(p,"Check receipt").count(),stateName==="rejected"?0:1);
+    assert.equal(log("call").length,1);
+    assert.deepEqual(log("receipt"),[]);
+    assert.deepEqual(log("share"),[]);
+  });
+}
+test("A numeric schema the provider cannot display points back to the exact form",async t=>{
+  const {p,tool,state,log}=await mount(t);
+  state.html=viewFixture;
+  Object.assign(tool,{provider_view:true,provider_stamp:"b".repeat(32)});
+  tool.inputSchema.properties.build={type:"integer",enum:[JSON.rawJSON("9007199254740992"),JSON.rawJSON("9007199254740993")]};
+  await pick(p,true);
+  const build=p.getByLabel("Build",{exact:true});
+  await build.selectOption({label:"9007199254740993"});
+  await button(p,"Open interactive view").click();
+  await p.getByText(/standard Studio form to keep the exact values/).waitFor();
+  assert.equal(state.frames,undefined);
+  assert.equal(await button(p,"Open again").count(),0);
+  await button(p,"Back to Studio").click();
+  assert.equal(await build.locator(":checked").innerText(),"9007199254740993");
+  assert.deepEqual(log("call"),[]);
 });
 test("A provider view cannot call another tool or supply an inexact integer",async t=>{
   const {p,frame,log,start}=await interactive(t);

@@ -25,15 +25,18 @@ function valid(value,depth=0,seen=new WeakSet()){
 function result(item){
   const payload={content:[{type:"text",text:item.summary}]};
   if(item.data!=null)payload.structuredContent=item.data;
-  if(!valid(payload))throw Error("Use the Studio result to see exact values.");
-  return payload;
+  return valid(payload)?payload:null;
 }
 
 function mountView(slot,{resource,tool,title,request,active,ready,failed}){
-  const preview=Object.hasOwn(resource,"summary")?result(resource):null;
+  const saved=Object.hasOwn(resource,"summary"),preview=saved?result(resource):null;
   // Only an explicitly opened private form can propose one of its own calls.
   const schema=tool&&{name:tool.name,title:tool.title||tool.name,inputSchema:tool.inputSchema};
-  if(schema&&!valid(schema))throw Error("Use the Studio form to keep exact inputs.");
+  if((schema&&!valid(schema))||(saved&&!preview)){
+    failed(schema?"Use the standard Studio form to keep the exact values.":
+      "Return to the Studio result to see the exact values.");
+    return ()=>{};
+  }
   const frame=document.createElement("iframe");
   frame.className="ap-view-frame";
   frame.title=title;
@@ -112,10 +115,19 @@ function mountView(slot,{resource,tool,title,request,active,ready,failed}){
       return deny(-32602,"Use valid JSON inputs with exact values.");
     waiting=true;
     try{
-      const receipt=await request(args);
+      const outcome=await request(args);
       if(!live())return;
-      if(receipt)answer(result(receipt));
-      else deny(-32000,"Studio did not approve this request.");
+      if(outcome===null)return deny(-32000,"The user went back without sending.");
+      if(outcome?.refused)return deny(-32003,"Studio declined this request. Check the form.");
+      const item=outcome?.item;
+      if(item?.state==="succeeded"){
+        const payload=result(item);
+        return payload?answer(payload):deny(-32001,"Check the private result in Studio for exact values.");
+      }
+      if(item?.state==="failed")
+        return answer({isError:true,content:[{type:"text",text:"The operation failed."}]});
+      if(item?.state==="withheld")return deny(-32002,"This result is unavailable with your current access.");
+      deny(-32001,"The outcome is unconfirmed. Check the private receipt in Studio.");
     }catch{
       if(live())deny(-32001,"Check the private result in Studio before trying again.");
     }finally{waiting=false;}
@@ -160,9 +172,9 @@ export function present({main,bar,resource,tool,source,active,submit,receipt,exi
     note.remove();
     slot.classList.add("ap-view-ready");
   }
-  function failed(){
+  function failed(reason){
     slot.remove();
-    note.textContent="The interactive view didn’t open. The standard view is still available.";
+    note.textContent=reason||"The interactive view didn’t open. The standard view is still available.";
     bar.replaceChildren(button("Back to Studio",exit));
   }
   const close=mountView(slot,{resource,tool,title:"App from "+source,request,active:live,ready:done,failed});
@@ -202,7 +214,8 @@ export function present({main,bar,resource,tool,source,active,submit,receipt,exi
           const {item,requestId,refused}=outcome;
           const saved=item?.state==="succeeded";
           const status=saved?"Saved to My results":refused?"Request declined. Check the form.":
-            item?.state==="failed"?"Request failed.":"Check the receipt before trying again.";
+            item?.state==="failed"?"Request failed.":item?.state==="withheld"?
+            "This result is unavailable with your current access.":"Check the receipt before trying again.";
           banner.textContent=status;
           bar.append(banner);
           if(requestId){
@@ -210,12 +223,12 @@ export function present({main,bar,resource,tool,source,active,submit,receipt,exi
             bar.append(open);
             if(restore)open.focus({preventScroll:true});
           }
-          if(saved)return resolve(item);
-          // Never invite an automatic second submission after a lost receipt.
-          if(!refused){slot.inert=true;blocked=true;resolve(null);return;}
+          // A lost reply may already have a committed result. Retain the
+          // original request ID in Studio and prevent a second submission.
+          if(!saved&&!refused){slot.inert=true;blocked=true;}
         }
-        if(restore)slot.querySelector("iframe")?.focus({preventScroll:true});
-        resolve(null);
+        if(restore&&!outcome?.requestId)slot.querySelector("iframe")?.focus({preventScroll:true});
+        resolve(outcome);
       }
     });
   }

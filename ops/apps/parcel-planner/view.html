@@ -90,7 +90,7 @@ progress::-moz-progress-bar{background:currentColor}
           <label>Width<input name="width_cm" inputmode="numeric" autocomplete="off" required><span>cm</span></label>
           <label>Height<input name="height_cm" inputmode="numeric" autocomplete="off" required><span>cm</span></label>
         </div>
-        <div class="actions"><button class="primary" id="next">Next <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M1 8h13m-6-6 6 6-6 6"/></svg></button></div>
+        <div class="actions"><button type="button" class="primary" id="next">Next <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M1 8h13m-6-6 6 6-6 6"/></svg></button></div>
       </section>
       <section id="scale" hidden>
         <h1 tabindex="-1">Weigh the parcel</h1>
@@ -99,7 +99,7 @@ progress::-moz-progress-bar{background:currentColor}
           <label>Weight with packaging<input name="weight_g" inputmode="numeric" autocomplete="off" required><span>g</span></label>
         </div>
         <p>Compare three billing rules. No carrier prices or bookings.</p>
-        <div class="actions"><button id="back">Back</button><button class="primary" id="compare">Compare</button></div>
+        <div class="actions"><button type="button" id="back">Back</button><button type="button" class="primary" id="compare">Compare</button></div>
       </section>
     </fieldset>
   </div>
@@ -112,7 +112,7 @@ progress::-moz-progress-bar{background:currentColor}
     <div>
       <div id="tip" aria-live="polite"></div>
       <p>Divide volume by the divisor. Round the larger of that weight and the packed weight up in 0.5 kg steps.</p>
-      <button id="again" hidden></button>
+      <button type="button" id="again" hidden></button>
     </div>
   </section>
   <p id="notice" role="status">Connecting to the host…</p>
@@ -226,6 +226,7 @@ function show(reply) {
   }
   rules.forEach((rule,index) => {
     const button = document.createElement("button");
+    button.type = "button";
     const bar = document.createElement("progress");
     bar.max = Math.max(...rules.map(r => r.billed_g));
     bar.value = rule.billed_g;
@@ -276,7 +277,8 @@ function receive(event) {
     pending = null;
     get("steps").disabled = false;
     if (msg.error || !msg.result || msg.result.isError) {
-      notice("Comparison declined or unavailable. Your entries are unchanged.");
+      const reason = msg.error?.message || msg.result?.content?.find(item => item.type === "text")?.text;
+      notice((reason || "No comparison is available.") + " Your entries are unchanged.");
       get("compare").focus();
     } else show(msg.result);
   }

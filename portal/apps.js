@@ -1987,13 +1987,17 @@ export function createApps(host){
       box.querySelector(".ap-inline")?.remove();
     }
     async function fill(){
+      if(toggle.ariaDisabled==="true")return;
       if(toggle.ariaExpanded==="true")return hide();
       if(current()?.invite?.event===c.event)close();
       const context=host.origin(toggle),start=serial;
       const active=()=>toggle.isConnected&&valid(context)&&serial===start;
       if(!active()||context.destination?.thread!==c.destination.thread)return;
-      toggle.disabled=true;
-      notice.textContent="Checking form…";
+      // Keep a real focus target during the read. Disabling the button
+      // would move focus to the body, indistinguishable from leaving it.
+      toggle.focus({preventScroll:true});
+      toggle.ariaDisabled="true";
+      progressInStatus(notice,"Checking form…","Still checking this form…");
       try{
         const {app,item}=await host.api({action:"describe",app:c.app,revision:c.revision,tool:c.tool,
           version:c.version,...formRef(c)});
@@ -2005,8 +2009,14 @@ export function createApps(host){
         const key=callKey(app,item,context.destination);
         const view={kind:"tool",title:app.name,app,tool:item,prepared:item,invite:c};
         notice.textContent="";
-        // Larger forms and unresolved calls use the full panel directly.
-        if(calls.has(key)||Object.keys(item.inputSchema?.properties||{}).length>4)return launch(view,toggle);
+        function fullForm(){
+          if(document.activeElement===toggle)return launch(view,toggle);
+          // Opening a panel would interrupt the user's next edit. A new
+          // click checks the current post again before showing the form.
+          toggle.textContent="Open private form";
+          notice.textContent="This form opens in the Apps panel.";
+        }
+        if(calls.has(key)||Object.keys(item.inputSchema?.properties||{}).length>4)return fullForm();
         const draft=draftFor(app,key,null,c);
         const {form,run}=operationForm(app,item,draft.fields,args=>{
           if(!form.isConnected)return;
@@ -2016,7 +2026,7 @@ export function createApps(host){
           }
           launch({...view,inlineArgs:args},toggle);
         });
-        if(!run)return launch(view,toggle);
+        if(!run)return fullForm();
         toggle.ariaExpanded="true";toggle.textContent="Hide form";
         form.addEventListener("focusout",e=>{
           const field=e.target;
@@ -2024,14 +2034,14 @@ export function createApps(host){
           draft.caret=field.selectionStart!=null?[field.selectionStart,field.selectionEnd,field.selectionDirection]:null;
         });
         box.append(div("inline",form,run));
-        if(document.activeElement===document.body||document.activeElement===toggle){
+        if(document.activeElement===toggle){
           const prior=Array.from(form.elements).find(el=>draft.focus&&el.dataset.returnKey===draft.focus);
           (prior||form.querySelector("input,select")||toggle).focus();
           if(prior&&draft.caret&&prior.selectionStart!=null)prior.setSelectionRange(...draft.caret);
         }
       }catch(e){if(active())notice.textContent=message(e);}
       finally{
-        toggle.disabled=false;
+        toggle.removeAttribute("aria-disabled");
         if(!active())notice.textContent="";
       }
     }

@@ -27,8 +27,29 @@ Studio supports a self-contained subset of the [MCP Apps 2026-01-26 specificatio
 1. Expose an ordinary read tool with an object input schema, a useful description, a text fallback and structured output where appropriate. Advertise resources. Link the operation using `_meta.ui.resourceUri`. For a form use the default visibility or include both `model` and `app`. Keep every essential operation usable independently of the view.
 2. On `resources/read` return a single complete part at that URI with MIME type `text/html;profile=mcp-app`. Supply text or a base64 blob up to 512 KiB decoded. Bundle CSS and JavaScript into that document. The host accepts no extra domains, device permissions or external content requests.
 3. Initialize over JSON-RPC using `ui/initialize` and `ui/notifications/initialized`. The host reports an inline container, resize updates and a dark theme. Wait for `ui/notifications/tool-input` with empty arguments. A saved answer also receives `ui/notifications/tool-result`.
-4. Check the host capabilities. The private form can list and request only its own tool via `tools/list` and `tools/call`. Allow time for the user's review. Keep a pending request pending until it settles. Use strings for identifiers outside JavaScript's safe integer range. For exact large numeric fields or results use the standard Studio view or signed client.
+4. Check `hostCapabilities.serverTools` before showing actions. With that capability, the private form can list and request only its own tool via `tools/list` and `tools/call`. Allow time for the user's review. Keep a pending request pending until it settles. Use strings for identifiers outside JavaScript's safe integer range. For exact large numeric fields or results use the standard Studio view or signed client.
 5. Handle a decline or unavailable result without retrying automatically. The host does not expose chat posting, model sampling, arbitrary link opening, general resource access or automatic calls. The provider owns its own steps and keyboard focus. The user controls panel size and closure.
+
+### Forms and buttons
+
+The sandbox blocks native form submission, even before a `submit` handler can call `preventDefault()`. Use a labeled `<button type="button">` and a click listener. Native buttons also activate from the keyboard with Enter or Space. Check each step with `reportValidity()` before moving on. Keep the last step editable if the user goes back.
+
+```js
+next.addEventListener("click", () => {
+  if (form.reportValidity()) showReview()
+})
+```
+
+### After a request
+
+With a successful response, read the tool result as usual. On a tool failure, check `result.isError` and show its text. Studio also distinguishes the following JSON-RPC errors. Never resubmit automatically.
+
+| Code | What happened | What to show |
+| --- | --- | --- |
+| `-32000` | The user chose **Go back** before sending. | Return to the fields with their edits. |
+| `-32001` | The view could not confirm the outcome or display an exact result. | Direct the user to the original private receipt. The operation may have completed. |
+| `-32002` | Current access no longer permits this result. | Return to Studio to check access. |
+| `-32003` | Studio rejected the request. | Let the user check the form. |
 
 ## Serving the portal
 

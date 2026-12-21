@@ -215,7 +215,7 @@ _NUMBERS={word:i for sequence in ("one two three four five six seven eight nine 
 _NUMBERS.update(both=2,ambos=2,ambas=2)
 _COUNT=r"(?:\d{1,3}|"+'|'.join(_NUMBERS)+r")"
 _FIXTURE_NAMES="|".join(map(re.escape,org_compute.MEASUREMENTS))
-_RUN_KIND=(r"(?:executions?|trials?|(?:benchmark )?runs?|reruns?|invocations?|measurements?|"
+_RUN_KIND=(r"(?:executions?|trials?|(?:benchmark\s+)?runs?|reruns?|invocations?|measurements?|"
            r"repetitions?|replications?|experiments?|ejecuci[oó]n(?:es)?|pruebas?)\b")
 _RUN_DETAIL=(r"(?:(?:distinct|successful|separate|fresh|completed|different|independent|unique|linked|submitted|"
              r"measured|compute|cpu|gpu|local|studio|total|overall|combined)\s+){0,5}")
@@ -740,10 +740,11 @@ def _measurement_terms(text):
         return m[0]
 
     def directive(part):
-        # A counted noun (“one run”) is not an imperative.
+        # Neither the noun nor the modifiers in a reported quantity
+        # ("one fresh local run") are a new instruction.
         action=_REQUIRES.sub(" ",part)
         return (_REQUEST.search(action) or _LOCAL_ACTION.search(action)
-                or re.search(r"\b(?:fresh|local|locally|studio)\b",part))
+                or re.search(r"\b(?:fresh|local|locally|studio)\b",action))
 
     # A citation can identify the subjects of a later instruction. Store
     # its names separately from any quantities the authors reported.

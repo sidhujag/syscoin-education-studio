@@ -334,7 +334,8 @@ class Counts(TestCase):
                 self.assertEqual(org_evidence.benchmark_minimums(override,4),COUNTS)
 
     def test_wraps_within_a_table_do_not_change_an_adoption_or_a_fresh_local_count(self):
-        for columns in (("×", "1"), ("x", "1"), (":", "1", "run"), (":", "at", "least", "1", "run")):
+        for columns in (("×", "1"), ("x", "1"), (":", "1", "run"), (":", "at", "least", "1", "run"),
+                        (":", "1", "benchmark", "run"), (":", "1", "local", "run")):
             for gap in (" ", "\n", "\n\n"):
                 first=gap.join(("lookup-v1", *columns))
                 for lead in ("The paper lists ", "The paper lists:\n- "):
@@ -348,9 +349,9 @@ class Counts(TestCase):
                             self.assertEqual(org_evidence.benchmark_minimums(terms,4),expected)
 
     def test_rows_with_named_counts_stay_with_the_source_that_reported_them(self):
-        for lead,gap in (("\n","\n"),("\n\n- ","\n- "),("\n- ","\n\n- "),("\n\n","\n\n"),
-                         (" ","\n\n"),(" ","\n\n- ")):
-            brief=f"The authors reported:{lead}lookup-v1: 1 run.{gap}zksys-rpc-v1: 3 distinct\nruns."
+        for lead,gap,detail in (("\n","\n","distinct"),("\n\n- ","\n- ","local"),("\n- ","\n\n- ","studio"),
+                                ("\n\n","\n\n","independent"),(" ","\n\n","fresh"),(" ","\n\n- ","distinct")):
+            brief=f"The authors reported:{lead}lookup-v1: 1 run.{gap}zksys-rpc-v1: 3 {detail}\nruns."
             with self.subTest(brief=brief):
                 self.assertEqual(org_research._requirement("Compare",brief,"Cite these results."),{})
                 for directive,expected in (("Reproduce those counts locally.",{"lookup-v1":1,rpc.NAME:3}),

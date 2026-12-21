@@ -1,0 +1,292 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Parcel planner</title>
+<style>
+:root{color-scheme:light;--paper:#fff;--ink:#173735;--muted:#536c68;--line:#c9d8d4;--accent:#096457;--on:#fff;--soft:#ecf5f0;--bar:#7f9e96}
+:root.dark{color-scheme:dark;--paper:#152422;--ink:#eef8f3;--muted:#b3c6c1;--line:#435f59;--accent:#8be1c7;--on:#11332c;--soft:#213a35;--bar:#6f9187}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+body{margin:0;background:var(--paper);color:var(--ink);font:15px/1.45 system-ui,sans-serif;font-variant-numeric:tabular-nums}
+main{max-width:780px;padding:clamp(12px,4vw,26px);margin:auto}
+header,.actions,.fields,.rail{display:flex;align-items:center;gap:10px}
+header{font-weight:700;letter-spacing:-.3px;margin-bottom:18px}
+#stage{margin-left:auto;color:var(--muted);font-size:12px;letter-spacing:0;font-weight:550}
+h1{font-size:clamp(21px,5vw,28px);letter-spacing:-.8px;line-height:1.15;margin:0;outline:none}
+p{font-size:14px;color:var(--muted);margin:7px 0 0}
+button,input{font:inherit;color:inherit;min-width:0;border:1px solid var(--line);background:var(--paper);border-radius:10px;min-height:44px}
+button{cursor:pointer;font-weight:620;touch-action:manipulation;padding:9px 12px}
+:focus-visible{outline:3px solid var(--accent);outline-offset:2px}
+button:disabled{opacity:.65;cursor:default}
+.primary{background:var(--accent);color:var(--on);border-color:transparent;flex:1}
+.actions{margin-top:18px}
+.actions svg{margin-left:7px;vertical-align:-3px}
+#art{display:grid;place-items:center;border-radius:16px;background:var(--soft);margin-bottom:20px}
+#art svg{width:100%;height:clamp(112px,25vh,164px);max-width:300px}
+fieldset{border:0;margin:0;padding:0;min-width:0}
+.fields{margin-top:18px}
+label{position:relative;font-size:13px;font-weight:600;flex:1;min-width:0}
+label span{position:absolute;right:10px;bottom:13px;color:var(--muted);font-weight:450}
+input{display:block;width:100%;height:46px;margin-top:5px;padding:0 30px 0 10px;font-weight:520;font-size:16px}
+input[aria-invalid=true]{border-color:currentColor}
+#notice{color:var(--ink);font-size:14px}
+#notice:empty{display:none}
+#results h1{margin-bottom:6px}
+.rail{justify-content:space-between;margin:18px 0 5px;color:var(--muted);font-size:12px}
+#bars button{display:grid;grid-template-columns:46px 1fr auto;gap:10px;align-items:center;width:100%;text-align:left;margin-bottom:5px}
+progress{appearance:none;width:100%;height:9px;border:none;border-radius:4px;background:var(--line);color:var(--bar);overflow:hidden}
+progress::-webkit-progress-bar{background:var(--line)}
+progress::-webkit-progress-value{background:currentColor;border-radius:4px}
+progress::-moz-progress-bar{background:currentColor}
+#bars [aria-pressed=true]{background:var(--soft);border-color:var(--accent);color:var(--accent)}
+[aria-pressed=true] progress{color:var(--accent)}
+#tip{margin:14px 0 0}
+#tip strong{font-size:16px}
+#again{margin-top:16px;width:100%}
+@media(hover:hover){button:enabled:hover{border-color:var(--accent);background:var(--soft)}button.primary:hover{background:var(--accent);filter:brightness(1.1)}}
+@media(min-width:560px){
+  #entry,#results{display:grid;grid-template-columns:1fr 1.35fr;align-items:center;gap:clamp(18px,4vw,36px)}
+  #art{align-self:stretch;margin:0}#art svg{height:auto}
+  #results{grid-template-columns:1.35fr 1fr}.rail{margin-top:14px}
+}
+@media(max-width:300px){.fields{gap:6px}input{padding:0 23px 0 7px}label span{right:5px;font-size:12px}#bars button{padding:7px}}
+@media(max-height:405px){main{padding-block:10px}header{margin-bottom:10px}.fields,.actions,#tip,#again{margin-top:10px}}
+@media(max-height:405px) and (max-width:559px){#art{display:none}}
+</style>
+<main>
+  <header>
+    <svg width="25" height="25" viewBox="0 0 28 28" aria-hidden="true" fill="none" stroke="currentColor" stroke-linejoin="round" stroke-width="2">
+      <path d="M2 8 14 2 26 8V21L14 27 2 21Z" fill="#eeab61" stroke="#643b20"/>
+      <path d="M2 8 14 14 26 8M14 14V27M8 5 20 11V16" stroke="#643b20"/>
+    </svg>
+    Parcel planner <span id="stage"></span>
+  </header>
+  <div id="entry">
+    <div id="art" aria-hidden="true">
+      <svg viewBox="0 0 270 154" fill="none">
+        <path d="m32 103 94 46 110-54-94-42z" fill="currentColor" opacity=".07"/>
+        <g stroke="#713f21" stroke-width="1.4" stroke-linejoin="round">
+          <path d="m57 47 90-32 67 27-88 35z" fill="#ffcf88"/>
+          <path d="m57 47 69 30v60l-69-34z" fill="#e6934b"/>
+          <path d="m126 77 88-35v57l-88 38z" fill="#f6b65f"/>
+          <path d="m89 35 11-4 69 29v19l-5-2-5 6-3-2V65z" fill="#fff0be"/>
+        </g>
+        <path d="m69 74 39 18v24L69 98z" fill="#fff6d9"/>
+        <path d="m75 83 25 12m-25-5 16 8m-16-3 9 5" stroke="#72432a" stroke-width="2"/>
+        <path d="m185 98 15-7m-12 2v-10m-3 4 3-4 3 2m6 4V79m-3 5 3-5 3 2" stroke="#6a3c1c" stroke-width="1.8"/>
+        <g stroke="currentColor" opacity=".65" stroke-linecap="round">
+          <path d="M43 48v19m0 19v18m-4-56h8m-8 56h8m12-69 26-10m21-7 30-11m-79 24 4 8m73-36 4 8m22-3 17 7m19 8 18 7m-56-18 4-8m50 30 4-8"/>
+        </g>
+        <g fill="currentColor" font-size="12" font-weight="600"><text x="39" y="81">H</text><text x="92" y="26">L</text><text x="181" y="22">W</text></g>
+      </svg>
+    </div>
+    <fieldset id="steps" disabled>
+      <section id="box">
+        <h1 tabindex="-1">Measure the box</h1>
+        <p>Use the outside dimensions, rounded up to whole centimeters.</p>
+        <div class="fields">
+          <label>Length<input name="length_cm" inputmode="numeric" autocomplete="off" required><span>cm</span></label>
+          <label>Width<input name="width_cm" inputmode="numeric" autocomplete="off" required><span>cm</span></label>
+          <label>Height<input name="height_cm" inputmode="numeric" autocomplete="off" required><span>cm</span></label>
+        </div>
+        <div class="actions"><button type="button" class="primary" id="next">Next <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M1 8h13m-6-6 6 6-6 6"/></svg></button></div>
+      </section>
+      <section id="scale" hidden>
+        <h1 tabindex="-1">Weigh the parcel</h1>
+        <p id="dimensions"></p>
+        <div class="fields">
+          <label>Weight with packaging<input name="weight_g" inputmode="numeric" autocomplete="off" required><span>g</span></label>
+        </div>
+        <p>Compare three billing rules. No carrier prices or bookings.</p>
+        <div class="actions"><button type="button" id="back">Back</button><button type="button" class="primary" id="compare">Compare</button></div>
+      </section>
+    </fieldset>
+  </div>
+  <section id="results" hidden>
+    <div>
+      <h1 tabindex="-1">Billable weight</h1>
+      <div class="rail"><span>Pick a divisor (cm³/kg)</span><span>Weight</span></div>
+      <div id="bars"></div>
+    </div>
+    <div>
+      <div id="tip" aria-live="polite"></div>
+      <p>Divide volume by the divisor. Round the larger of that weight and the packed weight up in 0.5 kg steps.</p>
+      <button type="button" id="again" hidden></button>
+    </div>
+  </section>
+  <p id="notice" role="status">Connecting to the host…</p>
+</main>
+<script>
+"use strict";
+const get = id => document.getElementById(id);
+const version = "2026-01-26";
+// Keep the cursor in the same step when the host changes from a dialog to a panel.
+let lastField;
+document.addEventListener("focusin", event => {
+  lastField = event.target.matches("input") ? event.target : null;
+});
+addEventListener("focus", () => {
+  if (document.activeElement === document.body) lastField?.focus({preventScroll:true});
+});
+const kg = grams => grams / 1000 + " kg";
+let origin = "*", sequence = 1, timer, pending = null, ready = false, canCall = false, edited = false;
+const send = message => parent.postMessage({jsonrpc:"2.0", ...message}, origin);
+function reveal(element) {
+  const extra = element.getBoundingClientRect().bottom + 10 - innerHeight;
+  if (extra > 0) window.scrollBy(0, extra);
+}
+function notice(text) {
+  const status = get("notice");
+  status.textContent = text;
+  if (text) reveal(status);
+}
+const theme = context => {
+  if (context?.theme) document.documentElement.classList.toggle("dark", context.theme === "dark");
+};
+function step(second) {
+  notice("");
+  get("results").hidden = true;
+  get("entry").hidden = false;
+  get("box").hidden = second;
+  get("scale").hidden = !second;
+  get("stage").textContent = second ? "2 of 2" : "1 of 2";
+  get(second ? "scale" : "box").querySelector("input").focus();
+}
+function read(section, max, unit) {
+  const fields = {};
+  for (const input of get(section).querySelectorAll("input")) {
+    const text = input.value.trim();
+    if (!/^\d+$/.test(text) || +text < 1 || +text > max) {
+      input.setAttribute("aria-invalid","true");
+      notice("Use a whole number from 1 to " + max.toLocaleString("en") + " " + unit + ".");
+      input.focus();
+      return;
+    }
+    fields[input.name] = +text;
+  }
+  return fields;
+}
+get("steps").oninput = event => {
+  edited = true;
+  event.target.removeAttribute("aria-invalid");
+  notice("");
+};
+get("next").onclick = () => {
+  const box = read("box", 200, "cm");
+  if (!box) return;
+  get("dimensions").textContent = Object.values(box).join(" × ") + " cm";
+  step(true);
+};
+get("back").onclick = () => step(false);
+get("again").onclick = () => step(false);
+get("compare").onclick = () => {
+  if (!ready || !canCall || pending !== null) return;
+  const weight = read("scale", 100000, "g");
+  if (!weight) return;
+  const box = read("box", 200, "cm");
+  if (!box) return;
+  edited = true;
+  pending = ++sequence;
+  get("steps").disabled = true;
+  notice("Waiting for the host…");
+  timer = setTimeout(() => {
+    // A person can still be reviewing the inputs. Only a response or
+    // cancellation settles the request, even after a long pause.
+    notice("Still waiting. Finish the review or check the result in the host.");
+  }, 3000);
+  send({id:pending,method:"tools/call",params:{name:"compare_parcels",arguments:{...box,...weight}}});
+};
+function show(reply) {
+  const rules = reply?.structuredContent?.rules;
+  if (!Array.isArray(rules) || rules.length !== 3 || !rules.every((r,i) =>
+    r?.divisor === 4000 + 1000*i && Number.isSafeInteger(r.billed_g) && r.billed_g > 0 &&
+    r.billed_g <= 2000000 && r.billed_g % 500 === 0 && (r.trim_cm3 === null ||
+      (Number.isInteger(r.trim_cm3) && r.trim_cm3 > 0 && r.trim_cm3 <= r.divisor/2 && r.billed_g > 500)))) {
+    notice("This result can’t be displayed. Read the tool’s text summary.");
+    return;
+  }
+  notice("");
+  get("entry").hidden = true;
+  get("results").hidden = false;
+  get("stage").textContent = "Comparison";
+  get("again").hidden = !canCall;
+  get("again").textContent = edited ? "Edit parcel" : "New parcel";
+  const bars = get("bars");
+  bars.replaceChildren();
+  function choose(index) {
+    const rule = rules[index];
+    for (const b of bars.children) b.setAttribute("aria-pressed", String(b === bars.children[index]));
+    const heading = document.createElement("strong");
+    heading.textContent = "At " + rule.divisor.toLocaleString("en") + " cm³/kg";
+    const tip = document.createElement("p");
+    tip.textContent = rule.trim_cm3 === null ? "Packed weight sets the floor. A smaller box alone won’t help."
+      : "Cut the volume by " + rule.trim_cm3.toLocaleString("en") + " cm³ to reach " + kg(rule.billed_g - 500) + ".";
+    get("tip").replaceChildren(heading,tip);
+  }
+  rules.forEach((rule,index) => {
+    const button = document.createElement("button");
+    button.type = "button";
+    const bar = document.createElement("progress");
+    bar.max = Math.max(...rules.map(r => r.billed_g));
+    bar.value = rule.billed_g;
+    bar.setAttribute("aria-hidden","true");
+    button.setAttribute("aria-label", rule.divisor + " cm³/kg, " + kg(rule.billed_g));
+    button.append(rule.divisor.toLocaleString("en"), bar, kg(rule.billed_g));
+    button.onclick = () => {
+      choose(index);
+      reveal(get("tip"));
+    };
+    bars.append(button);
+  });
+  choose(1);
+  if (edited) get("results").querySelector("h1").focus();
+}
+function receive(event) {
+  const msg = event.data;
+  if (event.source !== parent || (origin !== "*" && event.origin !== origin) || msg?.jsonrpc !== "2.0") return;
+  if (msg.method === "ui/resource-teardown") {
+    clearTimeout(timer);
+    if (msg.id != null) send({id:msg.id,result:{}});
+    window.removeEventListener("message", receive);
+    document.body.replaceChildren();
+  } else if (!ready) {
+    if (msg.method || msg.id !== 1) return;
+    const init = msg.result;
+    if (init?.protocolVersion !== version || msg.error) return notice("This host can’t open the planner. Use the text tool.");
+    if (event.origin !== "null") origin = event.origin;
+    ready = true;
+    theme(init.hostContext);
+    const tools = init.hostCapabilities?.serverTools;
+    canCall = !!tools && typeof tools === "object" && !Array.isArray(tools);
+    get("steps").disabled = !canCall;
+    get("stage").textContent = "1 of 2";
+    notice(canCall ? "" : "This view is read-only. Use the tool to compare a parcel.");
+    send({method:"ui/notifications/initialized",params:{}});
+  } else if (msg.method === "ui/notifications/host-context-changed") {
+    theme(msg.params);
+  } else if (msg.method === "ping" && msg.id != null) {
+    send({id:msg.id,result:{}});
+  } else if (msg.method === "ui/notifications/tool-cancelled" && !edited) {
+    notice("Comparison cancelled.");
+  } else if (msg.method === "ui/notifications/tool-result" && !edited) {
+    if (msg.params?.isError) return notice("No comparison is available.");
+    show(msg.params);
+  } else if (pending !== null && ((!msg.method && msg.id === pending) || msg.method === "ui/notifications/tool-cancelled")) {
+    clearTimeout(timer);
+    pending = null;
+    get("steps").disabled = false;
+    if (msg.error || !msg.result || msg.result.isError) {
+      const reason = msg.error?.message || msg.result?.content?.find(item => item.type === "text")?.text;
+      notice((reason || "No comparison is available.") + " Your entries are unchanged.");
+      get("compare").focus();
+    } else show(msg.result);
+  }
+}
+if (parent === window) notice("Open Parcel planner in an MCP Apps host.");
+else {
+  window.addEventListener("message", receive);
+  send({id:1,method:"ui/initialize",params:{protocolVersion:version,appInfo:{name:"parcel-planner",version:"1.0.0"},appCapabilities:{availableDisplayModes:["inline"]}}});
+}
+</script>
+</html>

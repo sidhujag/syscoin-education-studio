@@ -124,6 +124,16 @@ def _stamp(link, msg, epoch, choice, generation):
                    choice["route"], choice["effort"], generation])
 
 
+def original(db, actor, link, msg, epoch):
+    """Recover the original model even if the first call never reached reservation."""
+    for choice in db.execute("""SELECT r.stamp,g.route,g.generation,e.value AS effort
+            FROM arrival_reads r, agent_model_grants g, json_each(g.efforts) e
+            WHERE r.reference=? AND r.event=? AND g.actor=? AND g.private""",
+            (link["reference"], msg["id"], actor)):
+        if _stamp(link, msg, epoch, choice, choice["generation"]) == choice["stamp"]:
+            return choice["route"], choice["effort"]
+
+
 def reserve(db, link, msg, epoch, choice, generation):
     """Pin the turn in the same transaction as the first mailbox selection."""
     db.execute("""CREATE TABLE IF NOT EXISTS arrival_reads(
@@ -155,7 +165,7 @@ def advance(agent, transport, turn, msg, options, choice, *, resources=False, pr
         return dict(state=state,event=event)
 
     def current(db, target=None):
-        selected = ai.choose(db,agent.actor,**options,for_decision=True)
+        selected = ai.choose(db,agent.actor,**options,match_structure=True)
         if not selected["available"] or not selected["structured"] or target not in (None, selected["route"]):
             return False
         row = db.execute("""SELECT workspace,reference,member,p.epoch,g.generation FROM arrival_link

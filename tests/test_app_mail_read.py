@@ -51,6 +51,60 @@ class MailReading(TestCase):
     def search(self, **args):
         return self.w.worker("search_inbox", **args)["data"]["items"]
 
+    def reviewed_before_poll(self, count):
+        w = self.w
+        self.allow()
+        self.arrive(dict(subject="Cedarwood", text="Where should the parcel go?"))
+        w.grant()
+        tick = w.f.now
+        w.f.now += 120
+        choice = next(i for i in w.worker("choices")["data"]["items"] if i.get("title") == "Cedarwood")
+        args = dict(id=choice["id"], action=choice["action"], text="Bay 6.")
+        draft = w.worker("draft", **args)["data"]
+        w.f.now = tick  # arrive polls at tick + 121, one second after review
+        self.arrive(*(dict(subject=f"Later {i}") for i in range(count)))
+        store.init(w.f.path, w.f.now)
+        items = w.worker("choices")["data"]["items"]
+        self.assertEqual(len(items), 6)
+        self.assertEqual(any(i["id"] == args["id"] for i in items), count == 5)
+        self.assertEqual(draft["expires"] - w.f.now, 89)
+        return dict(args, draft=draft["draft"], confirm=True)
+
+    def test_reviewed_reply_still_among_six_suggestions(self):
+        self.w.submit(self.reviewed_before_poll(5))
+        self.assertFalse(self.w.posts)
+
+    def test_seventh_reviewed_reply_can_be_queued_once_with_exact_content(self):
+        w = self.w
+        args = self.reviewed_before_poll(6)
+        with self.assertRaises(ValueError):
+            w.worker("draft", **{k: args[k] for k in ("id", "action", "text")})
+        with self.assertRaises(ValueError):
+            w.worker("submit", **dict(args, text="Change to bay 2."))
+        w.submit(args)
+        self.assertEqual(w.worker("submit", reqid=w.request, **args)["state"], "succeeded")
+        self.assertRaises(ValueError, w.worker, "submit", **args)
+        with w.f.db() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM org_grant_claims").fetchone()[0], 1)
+            self.assertEqual(db.execute("SELECT count(*) FROM org_mail_outbox").fetchone()[0], 1)
+        self.assertFalse(w.posts)
+
+    def test_seventh_reviewed_reply_does_not_survive_revocation(self):
+        w = self.w
+        args = self.reviewed_before_poll(6)
+        client = w.client()
+        app, = client.catalog()["items"]
+        submit = self.tools()["submit"]
+        with w.f.db(True) as db:
+            cloud_learning.decide(db, w.f.now, dict(action="revoke", id=w.grant_id,
+                                  request_id=uuid4().hex, revision=1), deployment="build")
+        self.assertNotIn("submit", self.tools())
+        with self.assertRaises(ValueError):
+            client.call(app, submit, args, request_id=uuid4().hex)
+        with w.f.db() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM org_grant_claims").fetchone()[0], 0)
+        self.assertFalse(w.posts)
+
     def test_answer_rechecks_the_filtered_page_and_the_exact_record_separately(self):
         self.allow()
         self.arrive(dict(subject="Spring edition", text="Please check the index."))

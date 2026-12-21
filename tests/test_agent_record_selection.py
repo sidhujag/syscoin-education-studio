@@ -332,3 +332,84 @@ class Providers(TestCase):
             if invoke.called:
                 invoke.assert_called_once()
                 self.assertEqual(invoke.call_args.args[2], row)
+
+
+@fixture.ENGINE
+class QualifiedFields(shared.Connected):
+    question = "Read the target for build 8."
+    shadowed = "build 8: previous_target[x86] target[arm64]."
+    other = "build 7: previous_target[old] target[other]."
+
+    def setUp(self):
+        super().setUp()
+
+        def examples(a, b):
+            return [dict(input=f"a target[{a}]!", output=a), dict(input=f"b:target[{b}]?", output=b)]
+
+        options = dict(objective="Target", purpose="Read hardware identifier")
+        training = examples("armv7", "amd64")
+        self.assertTrue(self.agent.synthesize("Target", training, **options)["ok"])
+        with org_store.database(self.team, write=True) as db:
+            tool = agent_tools.synthesize(db, "auxpow", "Target", training, request_id="train",
+                                          now=self.now, **options)
+            pair = tool["id"], tool["version"]
+            reviewer = agent_tools.submit(db, "auxpow", *pair, now=self.now)
+            checked = agent_tools.evaluate(db, reviewer, *pair, examples("riscv", "mips"),
+                                           objective="Target", request_id="review", now=self.now)
+            self.assertTrue(checked["ok"])
+            agent_tools.approve(db, reviewer, *pair, now=self.now, reason="Checked.")
+        self.shared_id = tool["id"]
+
+    def test_qualified_sibling_cannot_answer_for_either_provider_after_reopen(self):
+        for remote in (True, False):
+            for exact in (True, False):
+                for selected in (self.shadowed, "build 8: target[arm64] previous_target[x86].",
+                                 "build 8: previous_target[x86]."):
+                    for pair in ((self.other, selected), (selected, self.other)):
+                        with self.subTest(remote=remote, exact=exact, first=pair[0], selected=selected):
+                            goal = self.agent.goal(self.question, tool=self.shared_id if remote else "auto",
+                                                   shared=remote, exact=exact, args=" ".join(pair), contacts={})
+                            with patch.object(self.reader, "use_shared", wraps=self.reader.use_shared) as sent:
+                                first = self.agent.run(goal=goal)
+                                self.reopen()
+                                result = self.agent.run(goal=goal, steps=2) if first["state"] == "ready" else first
+                            if selected.startswith("build 8: target"):
+                                self.assertEqual(result.get("text"), "arm64", result)
+                                if remote:
+                                    sent.assert_called_once()
+                                    self.assertEqual(sent.call_args.args[2], selected)
+                            else:
+                                self.assertEqual(result["state"], "help", result)
+                                sent.assert_not_called()
+
+    def test_ambiguous_shared_reader_is_not_offered_even_if_personal_copy_is_held(self):
+        goal = self.agent.goal(self.question, args=self.other + "\n" + self.shadowed,
+                               shared=True, tool="auto", contacts={})
+        self.h.reply("clarify", "Please provide the target by itself.")
+        result = self.decision(goal)
+        self.assertEqual((result["state"], result["action"]), ("help", "clarify"))
+        sent = str(self.h.llama.request.call_args)
+        for hidden in ("use:1", "armv7", "riscv", "previous_target"):
+            self.assertNotIn(hidden, sent)
+
+    def test_old_shared_plan_and_observation_hold_without_another_dispatch(self):
+        for steps in (1, 2):
+            goal = self.agent.goal(self.question, shared=True, exact=True, tool=self.shared_id, text=self.shadowed)
+            with patch.object(agent_discovery, "_shared_collision", return_value=False):
+                self.assertEqual(self.agent.run(goal=goal, steps=steps)["state"], "ready")
+            self.reopen()
+            with patch.object(self.reader, "use_shared", side_effect=AssertionError("Unexpected invocation")):
+                self.assertEqual(self.agent.run(goal=goal, steps=2)["state"], "help")
+
+    def test_other_field_names_punctuation_and_document_readers(self):
+        card = dict(operation="approved", id="F", name="Lookup", purpose="Read the order identifier",
+                    contract=dict(input="string", output="string"))
+        request = dict(phase="plan", objective="Read the order ID", tool="auto")
+        for key in ("prior_order_id", "older.order_id", "last-order_id"):
+            for current in ("order_id[A]", "order_id[ A]", "order_id=A"):
+                packet = f"{key}[B] {current}"
+                self.assertFalse(agent_discovery.rank([card], request, packet), packet)
+            safe = f"order_id[A] {key}[B]"
+            self.assertTrue(agent_discovery.rank([card], request, safe), safe)
+        echo = dict(card, name="Echo", purpose="Return the supplied value as plain text.")
+        self.assertTrue(agent_discovery.rank([echo], dict(request, tool="Echo"), "prior_order_id[B] order_id[A]"))

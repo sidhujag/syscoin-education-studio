@@ -390,6 +390,31 @@ class AppChat(TestCase):
         self.assertRaises(store.Conflict, self.prepare, self.agent, choice)
         self.assertEqual(self.shared("owner", self.dm)[0]["event"], result["item"]["event"])
 
+    def test_enable_hint_only_for_permitted_snapshot_with_details(self):
+        self.post("owner", self.main, mode="snapshot")
+        self.hub.enabled.remove(self.guest)
+        card, = self.shared(self.guest, self.main)
+        self.assertIs(card.get("can_enable"), True)
+        self.assertNotIn("data", card)
+        self.hub.invoke.remove(self.guest)
+        denied, = self.shared(self.guest, self.main)
+        self.assertNotIn("data", denied)
+        self.assertNotIn("can_enable", denied)
+        self.assertNotEqual(denied["stamp"], card["stamp"])
+        self.hub.invoke.add(self.guest)
+        self.hub.enabled.add(self.guest)
+        opened, = self.shared(self.guest, self.main)
+        self.assertEqual(opened["data"], self.hub.data)
+        self.assertNotIn("can_enable", opened)
+
+    def test_text_only_snapshot_never_promises_unavailable_details(self):
+        self.hub.data = None
+        self.post("owner", self.main, mode="snapshot")
+        self.hub.enabled.remove(self.guest)
+        card, = self.shared(self.guest, self.main)
+        self.assertNotIn("can_enable", card)
+        self.assertNotIn("data", card)
+
     def test_grant_recheck_and_plain_fallback(self):
         share = self.prepare("owner", self.main)
         self.hub.summary = "A different receipt"
@@ -533,3 +558,66 @@ class AppChat(TestCase):
         for fields in (dict(cursor=True), dict(events=[False]), dict(events=list(range(1, 52))),
                        dict(events="1"), dict(query=1)):
             self.assertRaises(ValueError, self.shared, "owner", self.main, **fields)
+
+    def test_publication_receipt_returns_only_to_its_current_author_and_destination(self):
+        for actor in ("owner", self.guest):
+            with self.subTest(actor=actor):
+                fields = dict(app="desk", revision="rev", source=_SOURCE, destination=self.main)
+                def preview():
+                    return self.call(actor, "preview", **fields)
+                first = preview()
+                self.assertNotIn("previous", first)
+                self.assertEqual(first["post_id"], preview()["post_id"])
+                post = self.post(actor, self.main, request=first["post_id"])
+                self.vote(actor, post, 0)
+                store.init(self.p.path, now=self.p.now)
+                second = preview()
+                self.assertEqual(second["previous"], dict(mode="live", request_id=first["post_id"]))
+                self.assertNotEqual(second["post_id"], first["post_id"])
+                self.assertEqual(self.post(actor, self.main, request=first["post_id"])["event"], post["event"])
+                another = self.post(actor, self.main, request=second["post_id"], mode="snapshot")
+                self.assertNotEqual(another["event"], post["event"])
+                self.assertEqual(preview()["previous"], dict(mode="snapshot", request_id=second["post_id"]))
+                self.assertNotIn("previous", self.call(actor, "preview", **dict(fields,
+                    destination=dict(self.main, root=post["event"]))))
+        self.assertNotIn("previous", self.call("owner", "preview", **dict(fields, destination=self.dm)))
+        self.assertEqual(len(self.shared("owner", self.main)), 4)
+
+    def test_changed_audience_requires_a_new_publication_review(self):
+        fields = dict(app="desk", revision="rev", source=_SOURCE, destination=self.main)
+        first = self.call("owner", "preview", **fields)
+        earlier = self.prepare("owner", self.main, request=first["post_id"])
+        self.call("owner", "share", **earlier)
+        self.room.add(self.room.room, 2, "Jo Lane", "jo@example.org")
+        changed = self.call("owner", "preview", **fields)
+        self.assertEqual(changed["previous"], dict(mode="live"))
+        self.assertNotEqual(changed["post_id"], first["post_id"])
+        self.assertRaises(store.Conflict, self.call, "owner", "share", **dict(earlier, request_id=changed["post_id"]))
+        self.assertEqual(len(self.shared("owner", self.main)), 1)
+
+    def test_two_open_previews_converge_and_an_edited_source_needs_review(self):
+        fields = dict(app="desk", revision="rev", source=_SOURCE, destination=self.main)
+        def preview():
+            return self.call("owner", "preview", **fields)
+        first, second = preview(), preview()
+        def share(view, mode="snapshot"):
+            return self.call("owner", "share", **fields, mode=mode, stamp=view["stamp"], request_id=view["post_id"])
+        with ThreadPoolExecutor(2) as pool:
+            a, b = pool.map(share, [first, second])
+        self.assertEqual(a, b)
+        self.assertRaises(store.Conflict, share, second, "live")
+        self.assertEqual(len(self.shared("owner", self.main)), 1)
+        self.hub.summary = "Revised build result"
+        changed = preview()
+        self.assertEqual(changed["previous"], dict(mode="snapshot"))
+        self.assertNotEqual(changed["post_id"], first["post_id"])
+        self.assertRaises(store.Conflict, share, first)
+
+    def test_checking_a_missing_post_never_creates_it(self):
+        post = self.prepare("owner", self.main)
+        self.assertRaises(store.Conflict, self.call, "owner", "share", **post, check_only=True)
+        self.assertEqual(self.shared("owner", self.main), [])
+        original = self.call("owner", "share", **post)
+        self.assertEqual(self.call("owner", "share", **post, check_only=True), original)
+        self.assertRaises(store.Conflict, self.call, "owner", "share", **dict(post, mode="snapshot"), check_only=True)
+        self.assertRaises(ValueError, self.call, "owner", "share", **post, check_only=False)

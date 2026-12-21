@@ -2,7 +2,7 @@
 from dataclasses import dataclass
 import json
 
-from . import app_discovery, app_mcp, org_peer_access as seats, org_store as store
+from . import app_discovery, app_mcp, org_app_chat, org_app_forms, org_app_views, org_peer_access as seats, org_store as store
 from .agent_store import digest, encode
 from .org_apps import CHANGED, fields, request_id, require
 
@@ -32,7 +32,7 @@ def _bind_sources(db, row, event, answer):
                (row["id"], event, encode(refs)))
 
 
-def check_sources(db, access, row, event):
+def check_sources(db, access, row, event, *, query=None):
     """Authority to open an app can survive the withdrawal of a particular item."""
     adapter = access.native
     verify = adapter.tools[row["tool"]].recheck
@@ -40,7 +40,8 @@ def check_sources(db, access, row, event):
         require(seats.installed(db, "org_app_sources"))
         proof = db.execute("SELECT refs FROM org_app_sources WHERE receipt=? AND event=?",
                            (row["id"], event)).fetchone()
-        require(proof and verify(adapter.context, json.loads(proof[0])))
+        selector = {} if query is None else dict(query=query)
+        require(proof and verify(adapter.context, json.loads(proof[0]), **selector))
 
 
 def _receipt(access, row):
@@ -65,6 +66,9 @@ def _receipt(access, row):
             return dict(result, state="withheld")
         result.update(summary=row["summary"], data=json.loads(row["data"]),
                       present=access.permits("present", row["tool"]))
+        if result["data"] is not None:
+            org_app_views.offer(access, result, row["tool"], row["version"],
+                                ["receipt", row["request"], row["summary"], row["data"]])
     return result
 
 
@@ -140,9 +144,11 @@ def prepare(db, access, data, *, session=None):
             # A directory reference identifies an operation, never an authorization.
             # Remote names are listed without contacting their providers for versions.
             fields(data, "app revision tool reference", "version")
+        elif action == "call":
+            fields(data, "app revision tool version arguments request_id",
+                   "protocol proof operator" if access.native else "provider_stamp form_ref")
         else:
-            fields(data, "app revision tool version" + (" arguments request_id" if action == "call" else ""),
-                   "protocol proof operator" if access.native and action == "call" else "")
+            fields(data, "app revision tool version", "" if access.native else "form_ref")
         require(isinstance(data["tool"], str) and access.permits("invoke", data["tool"]))
         if action == "resolve":
             from .app_search import _operation_id
@@ -150,6 +156,8 @@ def prepare(db, access, data, *, session=None):
         if "version" in data or access.native:
             require(isinstance(data.get("version"), str) and 0 < len(data["version"]) <= 128)
         if action == "call":
+            if "provider_stamp" in data:
+                org_app_views.check_form(access, data, session)
             if not isinstance(data["arguments"], dict) or len(encode(data["arguments"]).encode()) > 24000:
                 raise ValueError("Use a small JSON object for the app inputs.")
             if existing := _duplicate(db, access, data):
@@ -164,6 +172,10 @@ def prepare(db, access, data, *, session=None):
 
 
 def _schema(access, data, item):
+    if item.pop("interactive", False) is True:
+        org_app_views.offer(access, item, item["name"], item["version"])
+    if "form_ref" in data:
+        return dict(app=access.profile(), item=dict(item, form_ref=data["form_ref"]))
     if data["action"] == "resolve":
         return dict(app=access.profile(), item=item)
     return dict(item=item)
@@ -208,6 +220,7 @@ class Remote:
     def resolve(self, session):
         if self.data["action"] == "call":
             return self._invoke(session)
+        signer = None
         if self.access.native:
             allowed = self.access.native.listings()
         else:
@@ -217,12 +230,15 @@ class Remote:
                 raise store.Conflict("The app directory is unavailable. Retry when it reconnects.") from None
             with session.transaction() as (db, now, hub):
                 require(self._current(hub, db, now))
+                org_app_chat.check_form(db, now, hub, self.access.actor, self.data)
+                signer = org_app_forms.signer(db, self.access)
             allowed = [item for item in items if self.access.permits("invoke", item["name"])]
         if self.data["action"] in ("resolve", "describe"):
             for item in allowed:
                 if item["name"] == self.data["tool"] and item["version"] == self.data.get("version", item["version"]):
                     require(len(encode(item).encode()) <= 180000)
                     item = dict(item, present=self.access.permits("present", item["name"]))
+                    org_app_forms.offer(self.access, signer, item)
                     return _schema(self.access, self.data, item)
             raise store.Conflict(CHANGED)
         rows = allowed if self.access.native else [dict(name=item["name"], title=item["title"][:200], description=item["description"][:600],
@@ -237,6 +253,8 @@ class Remote:
             with session.transaction() as (db, now, hub):
                 require(self._current(hub, db, now, original=allowed))
         page = app_discovery.search(rows, query, cursor, semantic=scores, inputs=self.data.get("inputs"))
+        for item in page["items"]:
+            org_app_forms.offer(self.access, signer, item)
         if progress:
             page.update(progress)
         return page
@@ -251,10 +269,13 @@ class Remote:
             nonlocal duplicate, reserved
             with session.transaction(write=True) as (db, now, hub):
                 require(self._current(hub, db, now))
+                if "provider_stamp" in data:
+                    org_app_views.check_form(hub.target(db, now, access.actor, data), data, session)
                 _install(db)
                 duplicate = _duplicate(db, access, data)
                 if duplicate:
                     return False
+                org_app_chat.check_form(db, now, hub, access.actor, data)
                 db.execute("""INSERT INTO org_app_results(
                     actor,request,checksum,app,revision,binding,tool,version,state,updated)
                     VALUES(?,?,?,?,?,?,?,?,'unconfirmed',?)""",
@@ -265,8 +286,9 @@ class Remote:
 
         payload = {}
         try:
+            options = {"from_view": True} if "provider_stamp" in data else {}
             payload = app_mcp.invoke(access.install.server, data["tool"], data["version"],
-                                     data["arguments"], before_call=reserve)
+                                     data["arguments"], before_call=reserve, **options)
             state = "succeeded"
         except app_mcp.Rejected:
             state = "failed"

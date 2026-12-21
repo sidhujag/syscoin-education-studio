@@ -225,9 +225,13 @@ export function appShell({owner,allowed,api,target,changed,knowledge,openReferen
     const focus=root.contains(document.activeElement)?document.activeElement:null;
     preserve(()=>{
       root.close();
-      (host||document.body).append(root);
+      // A modal can enter the top layer from its own conversation. Keep its
+      // parent stable so resizing never reloads an open provider document.
+      const parent=active.destination&&(guest?.space||chat.open&&chat)||document.body;
+      if(root.parentNode!==parent)parent.append(root);
       if(modal)root.showModal();else root.show();
       focus?.focus({preventScroll:true});
+      if(focus?.contentWindow)focus.contentWindow.postMessage({jsonrpc:"2.0",method:"ui/notifications/sandbox-focus"},"*");
       position();
     });
   }

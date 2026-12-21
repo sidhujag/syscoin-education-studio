@@ -144,6 +144,98 @@ test("No Apps setting leaves chat, media and network alone",async t=>{
   assert.equal(assets.some(path=>path.includes("apps")),false);assert.deepEqual(requests,[]);
 });
 
+// Test real JSON on both sides of the browser boundary. Parsing either body
+// as a JS number in the harness would hide a request for the wrong build.
+for(const [first,second] of [["9007199254740992","9007199254740993"],
+                            ["939126185500000000","939126185500000001"],
+                            ["-9223372036854775807","-9223372036854775808"]]){
+  test("Build selection and saved output keep the full ID "+second,async t=>{
+    const {p,dm,state,pick,requests}=await mount(t,{width:320});
+    const large=JSON.rawJSON(second),both=[JSON.rawJSON(first),large],sent=[];
+    p.on("request",req=>{
+      if(req.url().endsWith("?op=apps")&&req.postDataJSON().action==="call")sent.push(req.postData());
+    });
+    let result;
+    state.hook=d=>{
+      if(d.action==="describe")return {item:{name:"check",version:"v1",present:true,
+        inputSchema:{type:"object",required:["build","compare"],properties:{
+          build:{type:"integer",title:"Build",enum:both,default:large},
+          compare:{type:"integer",const:JSON.rawJSON(first)},baseline:{type:"integer",default:large}}}}};
+      if(d.action==="call"){
+        result={request_id:d.request_id,state:"succeeded",summary:"Build failed.",present:true,
+          app:d.app,revision:d.revision,tool:d.tool,version:d.version,updated:1800000000,
+          data:{build:large,recent:both,text:second}};
+        return {item:result};
+      }
+      if(d.action==="receipt")return {item:result};
+      if(d.action==="preview")return {title:result.summary,choices:[],stamp:"ok",audience:"Sam"};
+    };
+    await dm();await pick();
+    const field=p.getByLabel("Build",{exact:true});
+    assert.deepEqual(await field.locator("option").allTextContents(),["Choose…",first,second]);
+    assert.equal(await field.inputValue(),"1");
+    assert.equal(await p.getByLabel("Baseline",{exact:true}).inputValue(),second);
+    await field.selectOption({index:1});await field.selectOption({index:2});
+    await button(p,"Run privately").click();await p.locator(".ap-answer").waitFor();
+    assert.equal(sent.length,1);
+    assert.ok(sent[0].includes('"arguments":{"build":'+second+',"compare":'+first+',"baseline":'+second+'}'));
+    for(const preview of [false,true]){
+      if(preview)await button(p,"Share…").click();
+      await p.getByText("View JSON",{exact:true}).click();
+      assert.equal(await p.locator(".ap-json pre").textContent(),JSON.stringify(result.data,null,2));
+      assert.equal(await p.locator(".ap-values dd").first().textContent(),second);
+    }
+    assert.equal(requests.filter(d=>d.action==="call").length,1);
+    assert.equal(requests.some(d=>d.action==="share"),false);
+    assert.equal(await fits(p),true);
+  });
+}
+
+test("If a client cannot keep full digits an optional enum cannot silently pick a different build",async t=>{
+  const {p,dm,state,pick,requests}=await mount(t);
+  await p.evaluate(()=>{JSON.rawJSON=undefined;});
+  state.hook=d=>d.action==="describe"?{item:{name:"check",version:"v1",present:true,
+    inputSchema:{type:"object",properties:{build:{type:"number",enum:[
+      JSON.rawJSON("9007199254740992"),JSON.rawJSON("9007199254740993")]}}}}}:null;
+  await dm();await pick();
+  assert.match(await p.locator(".ap-form").innerText(),/exact/i);
+  assert.equal(await button(p,"Run privately").count(),0);
+  assert.equal(requests.some(d=>d.action==="call"),false);
+});
+
+for(const [limitation,name] of [
+  ["no raw JSON","Older browsers keep a text receipt but cannot show or share rounded result IDs"],
+  ["no raw recognition","A parser without raw value recognition cannot show or share rounded result IDs"],
+  ["no original token","A parser without source tokens cannot show or share rounded result IDs"]
+])test(name,async t=>{
+  const {p,dm,state,pick,run,requests}=await mount(t);
+  await p.evaluate(limitation=>{
+    if(limitation==="no raw JSON")JSON.rawJSON=undefined;
+    else if(limitation==="no raw recognition")JSON.isRawJSON=undefined;
+    else{
+      const parse=JSON.parse;
+      JSON.parse=(text,revive)=>parse(text,revive?(key,value)=>revive(key,value):undefined);
+    }
+  },limitation);
+  let item;
+  state.hook=d=>{
+    if(d.action==="call"){
+      item={app:d.app,revision:d.revision,tool:d.tool,request_id:d.request_id,
+        state:"succeeded",present:true,summary:"Build failed.",data:{latest:[JSON.rawJSON("9007199254740993")]}};
+      return {item};
+    }
+    if(d.action==="receipt")return {item};
+  };
+  await dm();await pick();await run();
+  await p.getByText("Build failed.",{exact:true}).waitFor();
+  const message=await p.locator(".ap-result").innerText();
+  assert.match(message,/exact digits/);
+  assert.doesNotMatch(message,/9007199254740992/);
+  assert.equal(await p.locator(".ap-json").count(),0);
+  assert.equal(await button(p,"Share…").count(),0);
+  assert.equal(requests.filter(d=>d.action==="call").length,1);
+});
+
 test("Directory has no implied destination and only explicit pins add a shortcut",async t=>{
   const {p,dm,run,writes,requests}=await mount(t);
   await shot(p,"owner-directory-entry");
@@ -296,6 +388,194 @@ for(const [role,width] of [["participant",320],["participant",390],["viewer",880
     assert.deepEqual(writes,[]);assert.ok(await fits(p));
   });
 }
+
+test("A participant can review personal access from a summary and go back to the snapshot",async t=>{
+  const {p,requests,state,card,app,writes}=await mount(t,{role:"participant",width:320,height:690});
+  app.enabled=false;
+  for(const key of ["choices","choice","counts"])delete card[key];
+  Object.assign(card,{mode:"snapshot",summary:"Build 735 passed.",can_enable:true});
+  const draft=p.locator(".ph-main textarea");
+  await draft.fill("I’ll check.");
+  state.hook=body=>{
+    if(body.action==="preferences"){
+      assert.equal(body.enabled,true);
+      assert.equal(body.from_event,card.event);
+      app.enabled=true;
+      delete card.can_enable;
+      card.data={checks:24};card.stamp="s2";
+      return {item:app};
+    }
+  };
+  const before=requests.length;
+  await p.locator(".ph-main .ap-open").click();
+  await button(p,"Review app access").waitFor();
+  await shot(p,"guest-summary-access-320");
+  assert.deepEqual(requests.slice(before).map(d=>d.action),["shared"]);
+  await button(p,"Review app access").click();
+  await button(p,"Enable app").waitFor();
+  assert.equal(requests.some(d=>["preferences","call","tools"].includes(d.action)),false);
+  await button(p,"Enable app").click();
+  await p.getByText(/Enabled for you/).waitFor();
+  await shot(p,"guest-return-320");
+  await button(p,"Back to snapshot").click();
+  await p.locator(".apps-host").getByText("24",{exact:true}).waitFor();
+  await shot(p,"guest-enabled-320");
+  assert.equal(await button(p,"Review app access").count(),0);
+  assert.equal(requests.filter(d=>d.action==="preferences").length,1);
+  assert.equal(requests.some(d=>["tools","describe","call","share","vote"].includes(d.action)),false);
+  assert.equal(await fits(p),true);
+  await button(p,"Close Apps").click();
+  assert.equal(await draft.inputValue(),"I’ll check.");
+  assert.deepEqual(writes,[]);
+});
+
+for(const outcome of ["success","access changed","enabled elsewhere"])test("A lost Enable request waits for a manual retry and checks the current choice: "+outcome,async t=>{
+  const {p,app,card,requests}=await mount(t,{role:"participant",width:320,height:568});
+  app.enabled=false;
+  const {counts,choices,choice}=card;
+  for(const key of ["choices","choice","counts"])delete card[key];
+  card.can_enable=true;
+  await p.locator(".ph-main .ap-open").click();
+  await button(p,"Review app access").click();
+  const saves=[];
+  let finish;
+  const retry=new Promise(resolve=>{finish=resolve;});
+  await p.route("**/api/studio?op=apps",async route=>{
+    const body=route.request().postDataJSON();
+    if(body.action!=="preferences")return route.fallback();
+    saves.push(body);
+    if(saves.length===1)return route.abort();
+    await retry;
+    if(outcome==="access changed")return route.fulfill({status:409,
+      json:{error:"Reopen this conversation to check the message and audience."}});
+    app.enabled=true;
+    delete card.can_enable;
+    Object.assign(card,{counts,choices,choice,data:{times:choices},stamp:"s2"});
+    if(outcome==="enabled elsewhere")return route.fulfill({status:409,
+      json:{error:"The workspace changed. Refresh before trying again."}});
+    await route.fulfill({json:{item:app}});
+  });
+  await button(p,"Enable app").click();
+  const notice=p.getByRole("status").filter({hasText:"This app is still off. Try again."});
+  await notice.waitFor();
+  await shot(p,"guest-enable-retry-320");
+  assert.equal(saves.length,1);
+  assert.equal(await fits(p),true);
+  await button(p,"Enable app").click();
+  try{
+    await p.getByRole("status").filter({hasText:/saving/i}).waitFor();
+    assert.equal(await notice.count(),0);
+    assert.equal(await button(p,"Enable app").isDisabled(),true);
+  }finally{finish();}
+  if(outcome==="access changed"){
+    await p.getByText("Reopen this conversation to check the message and audience.",{exact:true}).waitFor();
+    assert.equal(app.enabled,false);
+    await button(p,"Back to post").waitFor();
+    await shot(p,"guest-enable-declined-320");
+  }else{
+    await button(p,"Back to poll").waitFor();
+    const panel=p.locator(".apps-host");
+    assert.match(await panel.innerText(),/Enabled for you/);
+    assert.doesNotMatch(await panel.innerText(),/Off for you|Refresh before trying again/);
+    if(outcome==="enabled elsewhere")await shot(p,"guest-enabled-elsewhere-320");
+  }
+  assert.equal(await button(p,"Enable app").count(),0);
+  assert.equal(await notice.count(),0);
+  assert.deepEqual(saves.map(body=>body.from_event),[card.event,card.event]);
+  assert.equal(requests.some(d=>!["catalog","shared"].includes(d.action)),false);
+});
+
+test("Reviewing access to a live poll recovers a lost enable response without contacting the provider",async t=>{
+  const {p,card,app,requests}=await mount(t,{role:"participant",width:390});
+  app.enabled=false;
+  const {counts,choices,choice}=card;
+  for(const key of ["choices","choice","counts"])delete card[key];
+  card.can_enable=true;
+  await p.locator(".ph-main .ap-open").click();
+  await button(p,"Review app access").click();
+  await button(p,"Enable app").waitFor();
+  const saves=[];
+  await p.route("**/api/studio?op=apps",async route=>{
+    const body=route.request().postDataJSON();
+    if(body.action!=="preferences")return route.fallback();
+    saves.push(body);app.enabled=true;delete card.can_enable;
+    Object.assign(card,{counts,choices,choice,data:{times:choices},stamp:"s2"});
+    return route.abort();
+  });
+  await button(p,"Enable app").click();
+  await button(p,"Back to poll").click();
+  await p.locator(".apps-host .ap-choice").first().waitFor();
+  assert.equal(saves.length,1);
+  assert.equal(saves[0].from_event,card.event);
+  assert.equal(requests.some(d=>!["catalog","shared"].includes(d.action)),false);
+});
+
+for(const change of ["previous revision","different operation","removed post"]){
+  test("Reviewing access to a "+change+" cannot prompt to enable its replacement",async t=>{
+    const {p,requests,card,app}=await mount(t,{role:"participant"});
+    app.enabled=false;
+    for(const key of ["choices","choice","counts"])delete card[key];
+    Object.assign(card,{mode:"snapshot",can_enable:true});
+    await p.locator(".ph-main .ap-open").click();
+    await button(p,"Review app access").waitFor();
+    if(change==="previous revision")app.revision="r2";
+    if(change==="different operation")delete card.can_enable;
+    if(change==="removed post")card.event++;
+    await button(p,"Review app access").click();
+    await p.getByText("Access to this shared result has changed.",{exact:true}).waitFor();
+    assert.equal(await button(p,"Enable app").count(),0);
+    assert.equal(requests.some(d=>["preferences","tools","call"].includes(d.action)),false);
+  });
+}
+
+for(const role of ["owner","participant"]){
+  test("A late app access lookup leaves the "+role+" draft and caret alone",async t=>{
+    const {p,dm,card,app,requests}=await mount(t,{role,width:1320});
+    if(role==="owner")await dm();
+    app.enabled=false;
+    for(const key of ["choices","choice","counts"])delete card[key];
+    Object.assign(card,{mode:"snapshot",can_enable:true});
+    const area=role==="owner"?"#messages":".ph-main";
+    const draft=p.locator(role==="owner"?"#draft":".ph-main textarea");
+    await draft.fill("Do deploy.");
+    let release;
+    const wait=new Promise(done=>{release=done;});
+    t.after(release);
+    await p.route("**/api/studio?op=apps",async route=>{
+      const body=route.request().postDataJSON();
+      if(body.action==="catalog"&&body.query===app.id)await wait;
+      return route.fallback();
+    });
+    await p.locator(area+" .ap-open").last().click();
+    await button(p,"Review app access").click();
+    await p.clock.fastForward(2300);
+    await p.getByText("Still loading…",{exact:true}).waitFor();
+    await draft.focus();await draft.evaluate(el=>el.setSelectionRange(2,2));
+    await p.keyboard.type(" n");release();
+    await button(p,"Enable app").waitFor();
+    await p.keyboard.type("ot");
+    assert.equal(await draft.inputValue(),"Do not deploy.");
+    assert.equal(await draft.evaluate(el=>el===document.activeElement&&el.selectionStart),6);
+    assert.equal(requests.some(d=>!["catalog","shared"].includes(d.action)),false);
+  });
+}
+
+test("A human author label stays on one line in a narrow channel",async t=>{
+  const {p,human,history}=await mount(t,{width:320,height:690});
+  human.name="Sam Miller";
+  history.at(-1).app_card.audience="#Infrastructure · 3 people";
+  history.at(-1).app_card.destination={thread:"group:8",root:0};
+  Object.assign(history.at(-2),{member_id:human.id,subject:"Human participant: "+human.name});
+  await p.locator("#show-chats").tap();await p.locator('#chat-rail [data-thread="group:8"]').tap();
+  const label=p.locator('#messages [data-message="38"] .message-head small');
+  await label.waitFor();
+  await shot(p,"human-name-320");
+  assert.equal(await label.evaluate(el=>{
+    const range=document.createRange();range.selectNodeContents(el);
+    return range.getClientRects().length;
+  }),1);
+  assert.equal(await fits(p),true);
+});
 
 test("An independent text-only DM keeps Apps separate from media and owner controls",async t=>{
   const {p,dm,writes,requests}=await mount(t,{independent:true});
@@ -606,3 +886,65 @@ test("Late app loading observes the first "+(removed?"withdrawal":"tally")+" in 
   assert.equal(requests.filter(r=>r.action==="shared").length,2);
   assert.deepEqual(writes,[]);
 });
+
+for(const [width,loss] of [[320,"first save"],[390,"none"],[1320,"catalog"]]){
+  test("A removed app grant offers Back to post after 409 at "+width,async t=>{
+    const {p,app,card,requests,writes}=await mount(t,{role:"participant",width,height:width<600?480:680});
+    app.enabled=false;
+    for(const key of ["choices","choice","counts"])delete card[key];
+    card.can_enable=true;
+    const panel=p.locator(".apps-host");
+    const draft=p.locator(".ph-main textarea");await draft.fill("Keep this draft");
+    const press=b=>width<600?b.tap():b.click();
+    await press(p.locator(".ph-main .ap-open"));
+    await press(button(p,"Review app access"));
+    await button(p,"Enable app").waitFor();
+    const refusal="Reopen this conversation to check the message and audience.";
+    const saves=[];
+    let reads=0;
+    await p.route("**/api/studio?op=apps",async route=>{
+      const body=route.request().postDataJSON();
+      if(body.action==="preferences"){
+        saves.push(body);
+        if(loss==="first save"&&saves.length===1)return route.abort();
+        delete card.can_enable;
+        return route.fulfill({status:409,json:{error:refusal}});
+      }
+      if(body.action==="catalog"&&!card.can_enable&&body.query===app.id){
+        if(++reads===1&&loss==="catalog")return route.fulfill({status:503,json:{error:"Offline"}});
+        return route.fulfill({json:{items:[],pins:[],next:null}});
+      }
+      return route.fallback();
+    });
+    await press(button(p,"Enable app"));
+    if(loss==="first save"){
+      await panel.getByText("This app is still off. Try again.",{exact:true}).waitFor();
+      assert.equal(saves.length,1);
+      await press(button(p,"Enable app"));
+    }
+    if(loss==="catalog"){
+      await button(p,"Try again").waitFor();
+      assert.equal(await button(p,"Back to post").count(),0);
+      await press(button(p,"Try again"));
+    }
+    const back=button(p,"Back to post");
+    await back.waitFor();
+    assert.deepEqual(await panel.getByRole("status").allInnerTexts(),[refusal]);
+    assert.doesNotMatch(await panel.innerText(),/Try again|Enable app|Off for you|Enabled for you/i);
+    assert.equal(await fits(p),true);
+    assert.ok(await back.evaluate(b=>{
+      const r=b.getBoundingClientRect();
+      return b.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));
+    }));
+    await press(back);
+    await panel.locator(".ap-card").waitFor();
+    assert.doesNotMatch(await panel.innerText(),/Review app access|Open app privately|Monday|Thursday/);
+    assert.equal(reads,loss==="catalog"?2:1);
+    assert.deepEqual(saves,Array(loss==="first save"?2:1).fill({
+      action:"preferences",app:app.id,revision:app.revision,enabled:true,from_event:card.event}));
+    assert.ok(requests.every(r=>["catalog","shared"].includes(r.action)));
+    await press(button(p,"Close Apps"));
+    assert.equal(await draft.inputValue(),"Keep this draft");
+    assert.deepEqual(writes,[]);
+  });
+}

@@ -4,6 +4,15 @@ import json
 from .agent_store import digest, encode
 
 
+def requests(stamp):
+    """The same signed turn IDs drive compaction and private delivery accounting."""
+    from . import agent_app_turn
+    answer, action = "mail-answer:" + stamp, "mail-tool:" + stamp
+    requests = ("mail-choose:" + stamp, answer, action,
+                "mail-result-" + digest(answer), "mail-result-" + digest(action))
+    return requests + agent_app_turn.requests(stamp)
+
+
 def compact(db, reference, event, reply, source, checksum):
     """Run in the transaction which pins a signed answer to its original outbox entry."""
     if (type(event) is not int or type(reply) is not int or not 0 < event < reply < 2**63
@@ -23,11 +32,7 @@ def compact(db, reference, event, reply, source, checksum):
     # source and evidence digests, including for older workers reading this DB.
     db.execute("UPDATE arrival_reads SET blocked=1 WHERE reference=? AND event=? AND NOT blocked",
                (reference, event))
-    answer, action = "mail-answer:" + stamp, "mail-tool:" + stamp
-    requests = ("mail-choose:" + stamp, answer, action,
-                "mail-result-" + digest(answer), "mail-result-" + digest(action))
     from . import agent_app_turn
-    requests += agent_app_turn.requests(stamp)
     if db.execute("SELECT 1 FROM sqlite_master WHERE name='arrival_app_runs'").fetchone():
         # The exact signed reply permanently closes this turn. Its temporary
         # operation claims and confirmation codes can be discarded together.
@@ -35,7 +40,7 @@ def compact(db, reference, event, reply, source, checksum):
                        (("app-" + digest([stamp, step]),) for step in agent_app_turn.EFFECTS))
     rows = db.execute("""SELECT request_id,proposed FROM agent_model_runs
         WHERE actor=? AND request_id IN (SELECT value FROM json_each(?)) AND scope='private'
-          AND state='completed' AND ended IS NOT NULL AND text!=''""", (actor, encode(requests))).fetchall()
+          AND state='completed' AND ended IS NOT NULL AND text!=''""", (actor, encode(requests(stamp)))).fetchall()
     for request, proposed in rows:
         proposal = json.loads(proposed) if proposed else None
         receipt = None

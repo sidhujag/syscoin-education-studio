@@ -69,6 +69,47 @@ class Invitations(Workspace):
             client.check_answer([invitations])
         f.reader.session.get.assert_not_called()
 
+    def test_follow_counts_and_changed_time_outside_six_displayed_invitations(self):
+        f, t = self.f, self.t
+        app = dict(app=self.app["id"], revision=self.app["revision"])
+        tool = next(v for v in self.owner(action="tools", **app)["items"] if v["name"] == "invitations")
+        events = [tags.event(self.tag, ident=f"0abcde{i}", start=t.now + 3600 * (i + 1)) for i in range(7)]
+        snapshot = f.publish(events[:6])
+        self.owner(action="preferences", **app, subscribed=True)
+        self.client.preferences(self.app, subscribed=True)
+        first = self.call("my_invitations")["calendar"]["invitations"]
+        self.assertEqual(len(first), 6)
+        previous = None
+        for last in (events[6], tags.event(self.tag, ident="0abcde6", start=t.now + 8 * 3600)):
+            t.now += 22
+            snapshot = f.publish(events[:6] + [last], snapshot)
+            f.reader.session.get.reset_mock()
+            o = self.owner(action="call", **app, tool="invitations", version=tool["version"],
+                           arguments=dict(member=tags.ACTOR), request_id=uuid4().hex)["item"]
+            w = self.client.call(self.app, self.listed()["my_invitations"], {}, request_id=uuid4().hex)
+            self.assertEqual(w["data"], o["data"])
+            self.assertEqual(o["data"]["calendar"]["invitations"], first)
+            self.assertEqual(o["data"]["calendar"]["total"], 7)
+            self.assertTrue(o["data"]["calendar"]["truncated"])
+            self.assertNotIn("remaining", o["data"]["calendar"])
+            if previous is not None:
+                self.assertEqual(o["data"], previous)
+            previous = o["data"]
+            for item in (o, w):
+                self.assertIn("7 invitations", item["summary"])
+                self.assertIn("6", item["summary"])
+            update, = self.owner(action="changes")["items"]
+            private, = self.client.changes()
+            self.owner(action="acknowledge", **app, stamp=update["stamp"])
+            self.client.acknowledge(private)
+            f.reader.session.get.assert_not_called()
+            t.now += 22
+            snapshot = f.publish(events[:6] + [last], snapshot)
+            self.assertEqual(self.owner(action="changes")["items"], [])
+            self.assertEqual(self.client.changes(), [])
+        f.api.assert_not_called()
+        t.smtp.assert_not_called()
+
     def test_same_authorized_calendar_and_cancellation_through_both_http_paths(self):
         f, t = self.f, self.t
         event = tags.event(self.tag)

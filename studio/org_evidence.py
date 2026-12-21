@@ -214,26 +214,40 @@ _NUMBERS={word:i for sequence in ("one two three four five six seven eight nine 
           for i,word in enumerate(sequence.split(),1)}
 _NUMBERS.update(both=2,ambos=2,ambas=2)
 _COUNT=r"(?:\d{1,3}|"+'|'.join(_NUMBERS)+r")"
+_FIXTURE_NAMES="|".join(map(re.escape,org_compute.MEASUREMENTS))
 _REQUIRES=re.compile(rf"\b({_COUNT})\s+"
-    r"(?:(?:distinct|successful|separate|fresh|completed|different|independent|unique|linked|submitted|measured|compute|cpu|gpu|local|studio)\s+){0,5}"
+    r"(?:(?:distinct|successful|separate|fresh|completed|different|independent|unique|linked|submitted|measured|compute|cpu|gpu|local|studio|total|overall|combined)\s+){0,5}"
+    rf"(?:(?:{_FIXTURE_NAMES})\s+)?"
     r"(?:executions?|trials?|(?:benchmark )?runs?|reruns?|invocations?|measurements?|"
     r"repetitions?|replications?|experiments?|ejecuci[oó]n(?:es)?|pruebas?)\b")
-_TIMES=re.compile(rf"\b(?:twice|thrice|({_COUNT}) times)\b")
+_TIMES=re.compile(rf"\b(?:once|twice|thrice|({_COUNT}) times|second time|third time)\b")
+_SHARE=r"(?:each|apiece|per(?: (?:benchmark|fixture|program|metric)|(?=\s*(?:$|[.,;:!?)—–]))))"
+_DISTRIBUTED=re.compile(rf"\b(?:both|{_SHARE})\b")
+_TOTAL=r"(?:in )?(?:total|overall|combined|altogether)"
+_SHORT_COUNT=re.compile(rf"(?<![\w.+-])({_COUNT}) (?=(?:(?:of|for) (?:{_FIXTURE_NAMES}|each)|{_SHARE}|{_TOTAL})\b)")
+_UNCLEAR_SHARE=re.compile(rf"\b(?:{_COUNT}(?:[./–-]| (?:or|to) ){_COUNT}|several|a few|multiple|many)"
+                          rf"(?: (?:runs?|trials?|executions?))? (?:{_SHARE})\b")
+_TOTAL_BEFORE=re.compile(r"\b(?:total(?: of)?|totall?ing|overall|altogether) $")
+_TOTAL_AFTER=re.compile(rf" {_TOTAL}\b")
 _EXECUTIONS=re.compile(r"\b(?:executions?|runs?|ejecuci[oó]n(?:es)?)\b\s*(?:ids?\s*)?[:=]?\s*"
     r"((?:#\s*)?\d+(?:\s*(?:,\s*(?:and\s+)?|and\s+|y\s+|&\s*)(?:#\s*)?\d+)*)\b(?![.]\d)")
-_FIXTURE_NAMES="|".join(map(re.escape,org_compute.MEASUREMENTS))
 _LOCAL=re.compile(rf"\b(?:compute pool|{_FIXTURE_NAMES}|(?:execution|run) (?:ids?|receipts?|outputs?)|linked trials?"
                   r"|(?:linked|measured|observed|submitted|distinct|fresh|successful|compare|verify) (?:the )?(?:executions?|runs?))\b"
                   r"|\bruns?\s*#")
 _NOUN=re.compile(r"\b(?:executions?|ejecuci[oó]n(?:es)?)\b")
 _PUBLIC_SOURCE=r"(?:the |a |its |their )?(?:(?:published |public )?(?:paper|study|authors?)|(?:published |public )report|literature)\b"
-_REPORTED_BEFORE=re.compile(r"\b(?:paper|study|report|authors?|published account)(?:'s? | of | (?:describ(?:e|es|ed)|"
-                            r"(?:report|document|list|record)(?:s|ed)?) (?:the )?)$")
+_ATTRIBUTION=re.compile(rf"\b(?:{_PUBLIC_SOURCE}|the report|published results?)\b")
+_REPORT_VERB=r"(?:describ(?:e|es|ed)|(?:report|document|list|record)(?:s|ed)?)"
+_REPORTED_BEFORE=re.compile(rf"\b(?:paper|study|report|authors?|published account)(?:'s? | of | {_REPORT_VERB} (?:the )?)$")
+_REPORTED_NEXT=re.compile(rf"^\s*(?:it|they) {_REPORT_VERB}\b")
 _REPORTED_AFTER=re.compile(
     rf" (?:as )?(?:(?:reported|documented|described|listed|recorded) )?(?:in|by|from) {_PUBLIC_SOURCE}")
 # A decimal point belongs to the threshold, not the sentence boundary.
 _CLAUSE=re.compile(r"(\.(?!\d)|[!?;,\n]|\b(?:and|but|then)\b)")
 _REPEAT=r"(?:reproduce|replicate|re-?run|repeat)"
+_COUNT_OBJECT=re.compile(r" (?:the |those |these |that |this |their |its )?(?:[\w-]+['’]s? )?"
+                         r"(?:same |reported |published |original )?(?:per-benchmark |benchmark |run |trial |execution )?"
+                         r"(?:counts|split|allocation|distribution)\b")
 _REPRODUCE=re.compile(rf"\b(?:{_REPEAT}|locally|compute pool|{_FIXTURE_NAMES}|(?:local|studio) (?:compute|runs?|trials?)"
                       r"|(?:execution|run) (?:ids?|receipts?))\b")
 _NO_REPEAT=re.compile(rf"\b(?:do not|don['’]t|never) (?:{_REPEAT}|run|use (?:the )?(?:studio )?compute pool)\b")
@@ -278,8 +292,10 @@ _BOUNDS={"gt":(">", "above", "greater than", "more than", "exceed", "exceeds", "
 _BOUND_OP={word:op for op,words in _BOUNDS.items() for word in words}
 _BOUND=re.compile(r"("+"|".join((r"\b" if word[0].isalpha() else "")+re.escape(word)
                   for word in _BOUND_OP)+r")\s*([+-]?(?:\d+(?:\.\d+)?|\.\d+)(?:e[+-]?\d+)?)")
-_VALUE=re.compile(rf"\b(?:{_QUANTITY}|must|shall|should|only if|requires?|be|are|is)"
+_VALUE=re.compile(rf"\b(?:{_QUANTITY}|must|shall|should|only if|requires?|be|are|is|stay|remain)"
                   r"(?:\s+of)?\s*(?:strictly\s*)?$")
+_BOUND_UNIT=re.compile(r"\s*(×|%|(?:x|cases?|ms|milliseconds?|s|seconds?)\b)")
+_RANGE=re.compile(r"\b(?:between|(?:in )?(?:the )?range)\b")
 _UNPARSED_BOUND=re.compile(r"\b(?:threshold|(?:lower|upper) bound|(?:minimum|maximum) (?:value|result|output)|"
                            r"or (?:higher|lower|more|less|better))\b")
 _TARGET=re.compile(r"\bmust (meet|reach|exceed|miss) (?:the |their )?(?:declared )?targets?\b")
@@ -384,11 +400,24 @@ def _separate_comparison(previous,line):
     return not any(m.start()<len(content)<m.end() for m in _MEASURED_TERM.finditer(content+" "+line))
 
 
-def _objective(*fields):
+def _objective(*fields,research=True):
     """Keep lists, labels and independent requirements apart. Unwrap ordinary prose."""
+    def quoted(m):
+        # An imperative quoted from a source is about that source. Quoting
+        # the owner's own requirement, or asking to reproduce it, still binds.
+        if m[1] in ('"',"'") and _REQUEST.search(_REQUIRES.sub(" ",key(m[2]))):
+            lead=_SENTENCE.split(key(m.string[:m.start()]))[-1]
+            if _ATTRIBUTION.search(lead) and not (_REQUEST.search(lead) or _OBLIGATION.search(lead)):
+                # Preserve only the public subjects, so a separate local
+                # instruction can still refer to them.
+                return " ".join(sorted(_benchmarks(key(m[2]))))
+        return m[0]
+
     blocks=[]
     for field in fields:
         start=True
+        if research:
+            field=_SPANS.sub(quoted,field.translate(_QUOTES))
         for raw in _presentation(field).splitlines():
             heading=_ITEM.match(raw)
             line=key(raw[heading.end():] if heading else raw.lstrip(" \t•"))
@@ -399,6 +428,7 @@ def _objective(*fields):
             # An observation on a preceding line cannot excuse another
             # obligation. A sentence may itself wrap between any two words.
             if (start or heading or raw.lstrip().startswith("•") or label
+                    or (_REQUEST.match(line) and _FIXTURE.search(line) and _FIXTURE.search(blocks[-1]))
                     or _separate_comparison(blocks[-1],line)
                     or _OBLIGATION.search(_CLAUSE.split(line,1)[0])):
                 blocks.append(line)
@@ -408,7 +438,54 @@ def _objective(*fields):
     return "\n".join(blocks)
 
 
-def _matching_fixtures(choice,runs):
+def _counts(text):
+    return [_NUMBERS[c] if c in _NUMBERS else int(c) for c in _REQUIRES.findall(text)]
+
+
+def _benchmarks(text):
+    return set(_FIXTURE.findall(text)) | {name for name,(metric,_) in org_compute.MEASUREMENTS.items()
+                                          if key(metric) in text}
+
+
+def _aggregate(match):
+    return (re.search(r"\b(?:total|overall|combined)\b",match[0])
+            or _TOTAL_BEFORE.search(match.string,0,match.start())
+            or _TOTAL_AFTER.match(match.string,match.end()))
+
+
+def _benchmark_minimums(terms):
+    """Keep overall, shared and individually named minima distinct across approved fields."""
+    required=dict.fromkeys(sorted(_benchmarks(terms)),1)
+    if not required:
+        return {}
+    # The overall check enforces totals independently of any breakdown.
+    terms=_REQUIRES.sub(lambda m:" " if _aggregate(m) else m[0],re.sub(r"[—–&+]",",",terms))
+    for sentence in _SENTENCE.split(terms)[::2]:
+        names=_benchmarks(sentence)
+        if len(counts:=_counts(sentence))==1:
+            match=_REQUIRES.search(sentence)
+            before=sentence[:match.start()]
+            # "Both runs" is a count. "Both need two runs" distributes it.
+            if (len(required)==1 or _DISTRIBUTED.search(before+" "+sentence[match.end():])
+                    or (len(names)>1 and _benchmarks(before)==names)):
+                for name in names or required:
+                    required[name]=max(required[name],counts[0])
+                continue
+        for clause in _CLAUSE.split(sentence)[::2]:
+            # A common floor can coexist with a stronger named minimum.
+            names=_benchmarks(clause)
+            if not names and _DISTRIBUTED.search(_REQUIRES.sub(" ",clause)):
+                names=required
+            for name in names:
+                required[name]=max([required[name],*_counts(clause)])
+    return required
+
+
+def benchmark_minimums(row):
+    return _benchmark_minimums(_measurement_terms(_objective(row["title"],row["brief"],row["criterion"])))
+
+
+def _matching_fixtures(choice,runs,rule):
     """Bind every trial to the objective, independently of its score or outcome."""
     if choice.get("kind") not in ("research","review"):
         return True
@@ -419,18 +496,19 @@ def _matching_fixtures(choice,runs):
         return True
 
     def objective_text(fields):
-        text=_objective(*fields)
-        return _measurement_terms(text) if choice.get("kind")=="research" else text
+        research=choice.get("kind")=="research"
+        text=_objective(*fields,research=research)
+        return _measurement_terms(text) if research else text
 
-    def names(text):
-        return set(_FIXTURE.findall(text)) | {name for name,(metric,_) in org_compute.MEASUREMENTS.items()
-                                              if key(metric) in text}
-
-    fields=[choice.get(k,"") for k in ("brief","verify","criterion")]
-    fields.extend([scope.get("title",""),*scope.get("subjects",())])
+    fields=[scope.get("title",""),*(choice.get(k,"") for k in ("brief","verify","criterion"))]
+    fields.extend(scope.get("subjects",()))
     approved=objective_text(fields)
     actual={run.get("benchmark") for run in runs}
-    if (required:=names(approved)) and required!=actual:
+    # A shared scalar or output comparison cannot compare unrelated units.
+    if rule.get("trial_check") in ("target","equal_output") and len({
+            (run.get("metric"),run.get("unit")) for run in runs})>1:
+        return False
+    if (required:=_benchmarks(approved)) and required!=actual:
         return False
     fields=[choice.get("title","")]
     if choice.get("kind")=="review":
@@ -438,10 +516,21 @@ def _matching_fixtures(choice,runs):
     for test in choice.get("targets",()):
         fields.extend([test.get("subject",""),test["test"]])
     objective=approved+"\n"+objective_text(fields)
-    if (required:=names(objective)) and required!=actual:
+    minimums=_benchmark_minimums(objective)
+    if minimums and minimums.keys()!=actual:
         return False
+    for name,count in minimums.items():
+        if len({r["execution_id"] for r in runs if r.get("benchmark")==name})<count:
+            return False
     codes=set(_CODE.findall(objective))
-    labels=_FIELD.findall(objective)
+    # "per benchmark: A, B" introduces a list, unlike a single "Benchmark: A" label.
+    labels=[m.groups() for m in _FIELD.finditer(objective)
+            if not (_FIXTURE.match(m[2]) and re.search(r"\b(?:each|per) $",objective[:m.start()]))]
+    if rule.get("trial_check")=="target":
+        checks=key(_comparisons(objective))
+        for bound in _BOUND.finditer(checks):
+            if unit:=_BOUND_UNIT.match(checks,bound.end()):
+                labels.append(("unit",{"×":"x","case":"cases"}.get(unit[1],unit[1])))
     for run in runs:
         if codes and codes!={run["code_sha256"]}:
             return False
@@ -458,22 +547,109 @@ def _matching_fixtures(choice,runs):
     return True
 
 
+def _published_counts(text,cited,request):
+    """Resolve a reference using the same count rules as a direct instruction."""
+    terms=request.string
+    totals=_counts(terms)
+    if totals:
+        # A new local quantity takes precedence. Only an explicit reference
+        # to the split can restate its total without replacing the split.
+        if not _COUNT_OBJECT.match(terms,request.end()) or not all(map(_aggregate,_REQUIRES.finditer(terms))):
+            return ""
+    # A shared count and its subjects can occur in separate sentences.
+    selected=_benchmarks(terms)
+    amounts=_benchmark_minimums(text+"\n"+"\n".join(sorted(cited or selected)))
+    if selected:
+        amounts={name:n for name,n in amounts.items() if name in selected}
+    parts=[f"{n} runs of {name}" for name,n in amounts.items()]
+    minimum=sum(amounts.values())
+    # A total for the full study cannot be assigned to just one subject.
+    if not selected or cited<=selected:
+        total=max(_counts(text),default=0)
+        if total>minimum:
+            parts.append(f"{total} runs total")
+            minimum=total
+    return ", ".join(parts) if all(n==minimum for n in totals) else ""
+
+
 def _measurement_terms(text):
     """Separate published observations from the measurements we must make."""
+    def supply_noun(m):
+        # “Five total, two each” omits the noun. “Five total runs” already has one.
+        return m[0] if _REQUIRES.match(m.string,m.start()) else m[0]+"runs "
+
+    def times(clause):
+        counts={"once":"one","twice":"two","thrice":"three","second time":"two","third time":"three"}
+        # Retain "a second time" so a specified final count remains
+        # distinguishable from an instruction to add another round.
+        return _TIMES.sub(lambda m:f"{m[0]} {m[1] or counts[m[0]]} runs",clause)
+
     def count(m):
         if _REPORTED_BEFORE.search(m.string,0,m.start()) or _REPORTED_AFTER.match(m.string,m.end()):
             return " "
         return m[0]
 
-    # Attribute each count independently. A local reproduction request
-    # can refer to a paper while a separate clause describes other work.
-    # A prohibition may repeat the quantity it excludes. Remove that
-    # instruction before either pass, including the cross-field fallback.
-    # Keep earlier requirements and the other side of a conjunction.
-    parts=[_NO_REPEAT.split(part,1)[0] for part in _CLAUSE.split(text)]
+    def directive(part):
+        # A counted noun (“one run”) is not an imperative.
+        action=_REQUIRES.sub(" ",part)
+        return (_REQUEST.search(action) or _LOCAL_ACTION.search(action)
+                or re.search(r"\b(?:fresh|local|locally|studio)\b",part))
+
+    # A citation can identify the subjects of a later instruction. Store
+    # its names separately from any quantities the authors reported.
+    cited=set()
+    published=[]
+    def reported(part,following=False):
+        source=_ATTRIBUTION.search(_CLAUSE.split(part,1)[0])
+        continuation=following and _REPORTED_NEXT.match(part)
+        attribution=continuation or source or _PUBLISHED.search(part)
+        if not attribution:
+            return False
+        names=_benchmarks(part)
+        shared=(source or continuation) and _DISTRIBUTED.search(part)
+        if not (names or shared or continuation):
+            return False
+        # “At least two ... to check the study” is a local lower bound.
+        # “The study reports at least two ...” bounds the published count.
+        if directive(part) or re.search(r"\b(?:at least|minimum)\b",part[:attribution.start()]):
+            return False
+        cited.update(names)
+        part=times(_SHORT_COUNT.sub(supply_noun,part))
+        if _REQUIRES.search(part):
+            published.append(part)
+        return True
+
+    # Process lists before separating names at "and". A direct continuation
+    # ("It reports ...") inherits the attribution of the preceding sentence.
+    sentences=_SENTENCE.split(text)
+    source=False
+    for i in range(0,len(sentences),2):
+        if sentences[i].strip():
+            # Keep a published list intact up to the next directive.
+            clauses=_CLAUSE.split(sentences[i])
+            end=next((j for j in range(2,len(clauses),2) if directive(clauses[j])),len(clauses))
+            source=reported("".join(clauses[:end]),source)
+            if source:
+                sentences[i]=" "+"".join(clauses[end:])
+                source=end==len(clauses)
+    # Prohibitions can restate the excluded quantity, so remove them before
+    # either the direct count or cross-field reproduction check.
+    parts=[_NO_REPEAT.split(part,1)[0] for part in _CLAUSE.split("".join(sentences))]
+    # "Two each" needs a measurement context. A general request for
+    # citations or examples can use the very same shorthand.
+    active="".join(parts)
+    shorthand=((cited and _REPRODUCE.search(active)) or _benchmarks(active) or _LOCAL.search(active)
+               or _LOCAL_ACTION.search(active) or _MEASUREMENTS.search(active) or re.search(r"\bbenchmarks?\b",active))
     for i in range(0,len(parts),2):
-        if _LOCAL_ACTION.search(parts[i]) or _REPRODUCE.search(parts[i]):
-            parts[i]=_TIMES.sub(lambda m:(m[1] or ("two" if m[0]=="twice" else "three"))+" runs",parts[i])
+        clause=parts[i]
+        # Naming a benchmark in a paper does not require a local run.
+        if reported(clause):
+            parts[i]=" "
+            continue
+        if shorthand:
+            parts[i]=clause=_SHORT_COUNT.sub(supply_noun,clause)
+        if _LOCAL_ACTION.search(clause) or _REPRODUCE.search(clause) or _DISTRIBUTED.search(clause):
+            parts[i]=times(clause)
     affirmative="".join(parts)
     repeat=False
     for i in range(0,len(parts),2):
@@ -492,7 +668,17 @@ def _measurement_terms(text):
     terms="".join(parts)
     # The count and the request can be in different approved fields.
     if repeat and not _REQUIRES.search(terms):
-        return affirmative
+        terms=affirmative
+    if published and (request:=re.search(rf"\b{_REPEAT}\b",terms)):
+        # Bind the amounts to this request, not an additional round.
+        if amounts:=_published_counts("\n".join(published),cited,request):
+            stop=_SENTENCE.search(terms,request.end())
+            end=stop.start() if stop else len(terms)
+            terms=terms[:end]+", "+amounts+terms[end:]
+    # Explicitly selected benchmarks take priority. With a local instruction
+    # but no fresh names, use the subjects from the approved source material.
+    if cited and not _benchmarks(terms) and (_local_research(terms) or _REPRODUCE.search(terms)):
+        terms+="\n"+"\n".join(sorted(cited))
     return terms
 
 
@@ -539,6 +725,11 @@ def _check_bounds(comparisons,mandatory,approved):
             if (not approved or approved["trial_check"]!="target" or approved["comparator"]!=_BOUND_OP[match[1]]
                     or Decimal(str(approved["target"]))!=target):
                 raise TrialRuleError("Select Numeric target and match the comparator and target in the assignment.")
+        span=_RANGE.search(clause)
+        if span and re.search(r"\d",clause[span.end():]):
+            prefix=clause[:span.start()].strip()
+            if not prefix or _VALUE.search(prefix) or _OBLIGATION.search(prefix) or _MEASURED_TERM.search(prefix):
+                raise TrialRuleError("Split a range into two assignments with one bound each.")
         if _UNPARSED_BOUND.search(clause) and re.search(r"(?<![\w-])\d",_BOUND.sub(" ",clause)):
             raise TrialRuleError("State one explicit comparison, such as ‘Each value must be above 0.5.’")
 
@@ -574,16 +765,28 @@ def _rule(choice,linked,approved=None,*,prior=False):
     elif "target" in choice or "comparator" in choice:
         raise TrialRuleError("Choose a numeric target before supplying a comparator.")
     research=choice.get("kind")=="research"
-    terms=_objective(choice.get("brief",""),choice.get("verify",choice.get("criterion","")))
-    if research:
-        terms=_measurement_terms(terms)
-    comparisons=_comparisons(terms)
-    # An explicit bound in the title also binds the runs. A topic label
-    # such as "Verify replication" alone doesn't mandate a comparison.
-    checks=comparisons
-    if research and choice.get("title"):
-        title=_measurement_terms(_objective(choice["title"]))
-        checks=_comparisons(title)+"\n"+comparisons
+    body=_objective(choice.get("brief",""),choice.get("verify",choice.get("criterion","")),research=research)
+    terms=_measurement_terms(body) if research else body
+    comparisons=checks=_comparisons(terms)
+    title=choice.get("title","")
+    owner=(choice.get("research_scope") or {}).get("title",title)
+    if research and (title or owner):
+        # Resolve references in the approved text. A worker's own heading
+        # can add checks, but cannot reinterpret the owner's instructions.
+        def instruction(title,text):
+            return (_REQUIRES.search(text) or _UNCLEAR_SHARE.search(text)
+                    or re.search(r"\b(?:run|execute|reproduce|replicate|repeat)\b",title))
+        approved_title=_objective(owner)
+        combined=_measurement_terms(approved_title+"\n"+body)
+        checks=_comparisons(combined)
+        if instruction(approved_title,combined):
+            terms=combined
+        if title and title!=owner:
+            worker_title=_objective(title)
+            extra=_measurement_terms(worker_title)
+            checks+="\n"+_comparisons(extra)
+            if instruction(worker_title,extra):
+                terms+="\n"+extra
     # Fold wrapped phrases only after separating questions from requirements.
     # Keep the per-line check too. A bare bound may start on its own line.
     folded=key(checks)
@@ -592,6 +795,8 @@ def _rule(choice,linked,approved=None,*,prior=False):
     # and a positive requirement elsewhere in either field still apply.
     if _EQUAL.search(_BOUND.sub(" ",folded)):
         mandatory.add("equal_output")
+    if research and _benchmarks(terms) and _UNCLEAR_SHARE.search(terms):
+        raise TrialRuleError("Specify the minimum number of runs for each benchmark.")
     local_measurement=research and _local_research(terms)
     if local_measurement or linked or minimum or rule or (research and mandatory):
         _check_bounds(checks,mandatory,approved)
@@ -600,7 +805,7 @@ def _rule(choice,linked,approved=None,*,prior=False):
     if local_measurement and not approved and _unclear(terms,comparisons,mandatory):
         raise TrialRuleError("Choose Compute evidence and the minimum distinct runs. "
                              "Select Observe results only if differing results are acceptable.")
-    text=key(" ".join([choice.get("title",""),terms,
+    text=key(" ".join(["" if research else choice.get("title",""),terms,
                        *(t["test"] for t in choice.get("targets",()))]))
     # A count in a paper or a test suite is not a local compute request.
     # Preserve older local mandates, including a higher minimum in the brief.
@@ -622,9 +827,29 @@ def _rule(choice,linked,approved=None,*,prior=False):
         if len(mandatory)>1 or (rule and rule not in mandatory):
             raise TrialRuleError("Keep the measurement required by the brief and success criterion.")
         rule=mandatory.pop()
-    for count in _REQUIRES.findall(text):
-        minimum=max(minimum,_NUMBERS[count] if count in _NUMBERS else int(count))
-    minimum=max(minimum,2 if rule=="equal_output" else 1)
+    fixtures=_benchmark_minimums(terms)
+    if len(fixtures)>1:
+        # A repeat request can introduce the assignment. An extra round
+        # without a final per-benchmark count is not a restated minimum.
+        extra=re.search(r"\bruns? (?:more|again)\b|\b(?:further|extra|additional|another|more) "
+                        r"(?:runs?|trials?|executions?|times?)\b",terms)
+        for repeat in re.finditer(r"\b(?:repeat|re-?run|again)\b",terms):
+            prior=terms[:repeat.start()]
+            request=_SENTENCE.split(terms[repeat.end():],1)[0]
+            earlier=_benchmarks(prior)
+            named=_benchmarks(request)
+            if earlier and _REQUIRES.search(prior) and (not named or earlier & named):
+                if not re.search(r"\b(?:second|third) time\b",request):
+                    extra=True
+            elif not _REQUIRES.search(request) and min(fixtures.values())<2:
+                extra=True
+        if extra:
+            raise TrialRuleError("Specify the minimum number of runs for each benchmark.")
+    if rule in ("target","equal_output") and len({org_compute.MEASUREMENTS[name] for name in fixtures})>1:
+        raise TrialRuleError("Use separate assignments for measurements with different units.")
+    # Different benchmarks require different executions. A higher overall
+    # minimum still applies, even when both individual counts are met.
+    minimum=max(minimum,sum(fixtures.values()),2 if rule=="equal_output" else 1,*_counts(text))
     if minimum>8 or (selected and selected<minimum and not prior):
         raise TrialRuleError("Keep the required number of distinct runs, up to eight.")
     result=dict(minimum_executions=minimum,trial_check=rule or "observe")
@@ -656,7 +881,8 @@ def prepare(db,context,choice):
     if (not isinstance(requests,list) or len(requests)>8 or any(type(i) is not int or i not in offered for i in requests)
             or (pins:=_resolve(db,requests,offered)) is None):
         raise store.Conflict("Choose distinct, completed compute trials that are still available.")
-    rule=_rule(choice,bool(pins),approved)
+    selected=dict(choice,research_scope=objective.get("research_scope",{}))
+    rule=_rule(selected,bool(pins),approved)
     if len(pins)<rule.get("minimum_executions",0):
         raise store.Conflict("Link enough distinct, completed executions to satisfy the test.")
     runs=[org_compute.evidence(db,execution) for _,execution,_,_ in pins]
@@ -665,8 +891,9 @@ def prepare(db,context,choice):
     if rule.get("trial_check") in ("meet_target","miss_target") and any(
             run.get("outcome") not in ("positive","negative") for run in runs):
         raise TrialRuleError("Link benchmark results that have a declared target.")
-    if not _matching_fixtures(objective,runs) or (choice.get("followup") and not _matching_fixtures(choice,runs)):
-        raise store.Conflict("Link each run to the requested benchmark, program, metric and unit.")
+    if (not _matching_fixtures(objective,runs,rule)
+            or (choice.get("followup") and not _matching_fixtures(selected,runs,rule))):
+        raise store.Conflict("Link enough distinct runs for each requested benchmark, program, metric and unit.")
     # Older callers cannot distinguish unbound compute claims from unrelated
     # work. Return their result for inspection without granting experience.
     binding=(not offered or "evidence_jobs" in choice,pins)
@@ -923,7 +1150,7 @@ def satisfied(item):
         rule=_rule(item,bool(runs),item.get("research_scope",{}).get("trial_rule"))
     except ValueError:
         return False
-    if not _measured(rule,runs) or not _matching_fixtures(item,runs):
+    if not _measured(rule,runs) or not _matching_fixtures(item,runs,rule):
         return False
     result=key(item["result"])
     quoted=set()
@@ -1063,11 +1290,11 @@ def route_held(db,job):
 
 
 def _trial_indexed(db):
-    # Earlier workspaces froze the selected comparison but did not check
-    # the approved subject. Revalidate them even before the first write.
+    # Earlier workspaces checked only the total. Revalidate the objective
+    # and its execution counts even before the first write.
     return db.execute("""SELECT count(*) FROM sqlite_master WHERE type='trigger'
         AND name IN ('org_freeze_trial_rule_v4','org_freeze_research_trial_v1',
-                     'org_freeze_research_objective')""").fetchone()[0]==3
+                     'org_freeze_research_objective','org_freeze_trial_objective')""").fetchone()[0]==4
 
 
 def legacy_trial_holds(db,job=None):
@@ -1099,7 +1326,7 @@ def legacy_trial_holds(db,job=None):
                 continue
             runs=trials(db,ident)
             if (current(db,ident) and len(runs)>=rule["minimum_executions"]
-                    and _matching_fixtures(objective,runs) and (queued or _measured(rule,runs))):
+                    and _matching_fixtures(objective,runs,rule) and (queued or _measured(rule,runs))):
                 continue
         except ValueError:
             pass
@@ -1133,6 +1360,11 @@ def upgrade_claims(db):
     db.executemany(hold.format("?"),((job,) for job in legacy_trial_holds(db)))
     db.execute(f"""CREATE TRIGGER IF NOT EXISTS org_freeze_trial_rule_v4 AFTER UPDATE OF trial_rule ON org_task_provenance
         WHEN NEW.trial_rule IS NOT OLD.trial_rule BEGIN {hold.format("NEW.job")}; END""")
+    db.execute(f"""CREATE TRIGGER IF NOT EXISTS org_freeze_trial_objective
+        AFTER UPDATE OF title,brief,verify ON org_sessions
+        WHEN OLD.kind='research' AND (NEW.title IS NOT OLD.title OR NEW.brief IS NOT OLD.brief OR NEW.verify IS NOT OLD.verify)
+          AND EXISTS(SELECT 1 FROM org_task_provenance WHERE job=NEW.id)
+        BEGIN {hold.format("NEW.id")}; END""")
     for name,columns in (("trial_v1","trial_rule,trial_approved"),("objective","title,brief,criterion,subjects")):
         changed=" OR ".join(f"NEW.{col} IS NOT OLD.{col}" for col in columns.split(","))
         db.execute(f"""CREATE TRIGGER IF NOT EXISTS org_freeze_research_{name}

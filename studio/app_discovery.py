@@ -60,15 +60,25 @@ def _terms(value):
     return frozenset(_concept(term) for term in client_terms._terms(_BOUNDARY.sub(" ", value), index=True))
 
 
-def _analyse(ident, name, title, provider, description):
+def _analyse(ident="", name="", title="", provider="", description=""):
     headings = (ident.casefold(), name.casefold(), title.casefold(), provider.casefold())
-    labels = _terms(" ".join((ident, name, title, provider)))
-    return headings, labels, labels | _terms(description)
+    labels = _terms(" ".join((ident, name, title, provider))) if any(headings) else frozenset()
+    return headings, labels, (labels | _terms(description) if description else labels)
 
 
-# Cache only short public metadata, never queries, grants, versions or rows.
+# Cache only bounded public text, never queries, grants, versions or rows.
 # Each request must supply every item the viewer may see now.
 _index = lru_cache(maxsize=32768)(_analyse)
+
+
+def _long_terms(fields, size):
+    # Apps and tool previews allow 600 description characters alone. Share
+    # repeated bodies across different labels under the same entry limit.
+    body = fields[-1]
+    analyse = _index if size - len(body) <= 512 else _analyse
+    headings, labels, _ = analyse(*fields[:-1])
+    terms = _index(description=body)[2] if len(body) <= 600 else _terms(body)
+    return headings, labels, labels | terms
 
 
 def exact(items, query):
@@ -106,13 +116,22 @@ def _rank(items, query, semantic, inputs):
         # the same label tokens with the directory in either representation.
         fields = (ident, name, "" if title == name else title, item.get("provider") or "",
                   item.get("description") or item.get("summary") or "")
-        analyse = _index if sum(map(len, fields)) <= 512 else _analyse
-        headings, labels, all_terms = analyse(*fields)
+        # Unified Find also passes people and workspace references. Keep
+        # that text local to this request.
+        public = item.get("kind") in (None, "app", "operation")
+        if not public:
+            headings, labels, all_terms = _analyse(*fields)
+        elif (size := sum(map(len, fields))) <= 512:
+            headings, labels, all_terms = _index(*fields)
+        else:
+            headings, labels, all_terms = _long_terms(fields, size)
         # A literal operation name beats another operation using it as a
         # display title. Keep case-sensitive MCP identifiers intact.
         exact = 3 if query == ident else 2 if query == name else int(query == title)
-        folded = 3 if lower == headings[0] else 2 if lower == headings[1] else int(lower == headings[2])
-        prefix = any(label.startswith(lower) for label in headings)
+        lower_id, lower_name, lower_title, provider = headings
+        folded = 3 if lower == lower_id else 2 if lower == lower_name else int(lower == lower_title)
+        prefix = (lower_id.startswith(lower) or lower_name.startswith(lower)
+                  or lower_title.startswith(lower) or provider.startswith(lower))
         found = subjects & all_terms
         # Authorized names let a user find the provider by operation without
         # contacting each one or transferring their schemas to the client.
@@ -120,7 +139,8 @@ def _rank(items, query, semantic, inputs):
             exact = max(exact, int(query == operation))
             folded = max(folded, int(lower == operation.casefold()))
             prefix = prefix or operation.casefold().startswith(lower)
-            found = found | (subjects & _index(operation, "", "", "", "")[1])
+            terms = _index(operation)[1] if public and len(operation) <= 128 else _terms(operation)
+            found = found | (subjects & terms)
         # While typing a final word, prefer a partial label over a match
         # on unrelated boilerplate. Never infer a match from a verb alone.
         partial = bool(tail and tail not in found and tail in subjects and

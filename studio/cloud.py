@@ -527,11 +527,13 @@ class Service:
         if not user:
             return error(401, "Sign in to Studio.")
         if op == "apps":
-            from . import app_native, cloud_apps
+            from . import app_native, cloud_apps, org_app_chat
             try:
                 return response(cloud_apps.portal(self, session, user, data))
             except app_native.ConfirmAccount:
                 return error(428, "Confirm your Google sign-in for this change.")
+            except org_app_chat.FormChanged:
+                return error(410, "This form changed. Reopen it from the chat.")
             except PermissionError:
                 return error(403, "Check your membership and app access.")
         if op in ("channel-list","channel-read","channel-post","channel-preview"):

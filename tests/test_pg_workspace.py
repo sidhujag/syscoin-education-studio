@@ -64,6 +64,32 @@ class PostgresWorkspaceTest(TestCase):
             blocks = pg.execute("SELECT ordinal,revision,payload FROM studio_block ORDER BY ordinal").fetchall()
             return head, blocks
 
+    def test_form_captions_on_an_existing_workspace_upgrade_only_on_commit(self):
+        from studio import org_app_forms, org_peer_access
+        first = self.workspace()
+        with first.org_database(write=True) as db:
+            db.execute("DROP TABLE org_app_form_key")
+        prior = self.snapshot()
+        def installed(db):
+            return org_peer_access.installed(db, "org_app_form_key")
+        with self.workspace(separate=True).org_database() as db:
+            self.assertFalse(installed(db))
+        with self.assertRaisesRegex(RuntimeError, "abort"):
+            with first.org_database(write=True) as db:
+                self.assertTrue(installed(db))
+                raise RuntimeError("abort")
+        self.assertEqual(prior, self.snapshot())
+        access = SimpleNamespace(permits=lambda _: True)
+        with first.org_database(write=True) as db:
+            key = org_app_forms.signer(db, access)
+            self.assertTrue(key)
+        upgraded = self.snapshot()
+        self.assertEqual(upgraded[0][0], prior[0][0]+1)
+        for write in (False, True):
+            with self.workspace(separate=True).org_database(write=write) as db:
+                self.assertTrue(org_app_forms.signer(db, access) == key)
+        self.assertEqual(upgraded, self.snapshot())
+
     def test_mail_and_voice_upgrade_keeps_the_team_and_runs_once(self):
         from studio import org_spoken
         first=self.workspace()

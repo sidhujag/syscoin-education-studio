@@ -3,7 +3,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 import time
 
-from . import app_discovery, app_native, org_app_chat, org_app_results, org_arrivals, org_store as store
+from . import app_discovery, app_native, org_app_chat, org_app_results, org_app_views, org_arrivals, org_store as store
 from .agent_store import digest
 from .org_apps import owner_preferences_stamp, placement, request_id, require
 
@@ -49,6 +49,8 @@ def _action(db, now, hub, actor, data, session=None):
     if hub.unavailable and not hub.native:
         raise store.Conflict("Check the Apps connection.")
     action = data.get("action")
+    if action in ("view", "view_check"):
+        return org_app_views.prepare(db, now, hub, actor, data, session)
     if action in ("managed", "install_preview", "install_change"):
         from . import app_directory
         return app_directory.dispatch(db, now, hub, actor, data, session)
@@ -80,7 +82,11 @@ def _action(db, now, hub, actor, data, session=None):
         if action == "updates" and any(hub.following(db, now, actor)):
             page["following"] = True
         return page
-    return org_app_results.prepare(db, hub.target(db, now, actor, data), data, session=session)
+    result = org_app_results.prepare(db, hub.target(db, now, actor, data), data, session=session)
+    if isinstance(result, org_app_results.Remote):
+        # Already committed operations can still recover their own receipt.
+        org_app_chat.check_form(db, now, hub, actor, data)
+    return result
 
 
 def _pending(db, now, row, question):
@@ -110,15 +116,18 @@ def _check(db, now, hub, actor, evidence, event):
         return
     require(isinstance(evidence, list) and 1 <= len(evidence) <= 2)
     for item in evidence:
-        require(isinstance(item, dict) and set(item) == {"app", "revision", "request_id", "approval"})
+        require(isinstance(item, dict) and set(item) - {"query"} == {"app", "revision", "request_id", "approval"})
         access = hub.target(db, now, actor, item)
         require(access.enabled and digest(access.authority) == item["approval"])
         row = org_app_results.saved(db, actor, request_id(item))
         receipt = org_app_results._receipt(access, row)
         require(receipt["state"] == "succeeded" and
                 (receipt.get("effect") == "read" if access.native else receipt["present"]))
+        if "query" in item:
+            require(access.native and access.native.tools[row["tool"]].channel == "reference-search"
+                    and isinstance(item["query"], str))
         if access.native:
-            org_app_results.check_sources(db, access, row, event)
+            org_app_results.check_sources(db, access, row, event, query=item.get("query"))
 
 
 def check_delivery(service, db, now, row, msg, evidence):
@@ -239,7 +248,7 @@ class _Session:
             yield db, now, hub
 
     def resolve(self, result):
-        if isinstance(result, (_Lookup, _Find, org_app_results.Remote)):
+        if isinstance(result, (_Lookup, _Find, org_app_results.Remote, org_app_views.View)):
             result = result.resolve(self)
         if self.approval:
             result["item"] = dict(result["item"], approval=self.approval)

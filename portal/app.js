@@ -482,7 +482,7 @@ function portalStream(){
     current.onmessage=async event=>{
       if(current!==socket)return;
       try{
-        const data=JSON.parse(event.data);
+        const data=readJSON(event.data);
         if(data.type==="ready"&&!welcomed){
           welcomed=true;
           const reply=await send({op:"session"});
@@ -572,6 +572,16 @@ function currentSession(user,superseded=false){
   }
   return true;
 }
+// Preserve the original integer token across the Apps form, API request,
+// receipt and shared chat card. A JS Number cannot identify adjacent int64s.
+function readJSON(text){
+  if(!/\d{16}/.test(text))return JSON.parse(text);
+  return JSON.parse(text,(_,value,context)=>{
+    if(typeof value==="number"&&!Number.isSafeInteger(value)&&context?.source&&
+       /^-?\d+$/.test(context.source)&&JSON.rawJSON&&JSON.isRawJSON)return JSON.rawJSON(context.source);
+    return value;
+  });
+}
 async function api(op, body, query="", keepalive=false,signal){
   const timeout=AbortSignal.timeout(op==="prepare-profiles"?90000:op==="resource"&&body?.action==="prepare_cpu"?135000:op==="reply"?50000:18000);
   const sent=!keepalive&&!signal&&stream.request(op,body,query);
@@ -585,7 +595,8 @@ async function api(op, body, query="", keepalive=false,signal){
     hideKey();managed.lock();models.reset();pool.reset();hosting.reset();learning.lock();$("reauth").hidden=false;
     notice("You’re signed in. Confirm with Google for this change.");
   }
-  const item=sent?res.data:await res.json();
+  const item=sent?res.data:["apps","messages","conversation","channel-read"].includes(op)?
+    readJSON(await res.text()):await res.json();
   if(res.status<200||res.status>=300) throw Object.assign(Error(item.error||"Request failed."),{status:res.status,code:item.code});
   return item;
 }

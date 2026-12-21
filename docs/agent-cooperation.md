@@ -17,6 +17,10 @@ The operator supplies the objective, evidence, example permissions, spending lim
 
 The verifier checks the exact answer, supplies the proposed missing header and compiles the source in a temporary directory. Only a validated package name reaches the file builder. The build command and C source are fixed by the verifier. Outputs stay in the chosen directory. The trial changes no live settings.
 
+## Recover a catalog interruption
+
+Resume the same assignment in its original worker store. If a catalog read fails during a reserved shared plan, the worker rechecks the selected method, assignment and model grant on the next wake. A saved decision can then continue without spending another model call. A changed grant, a withdrawn method or an unresolved write needs review. An old hold with no saved selection also needs review.
+
 ## Inspect the evidence
 
 Read `report.json`. Each `before.jobs` entry identifies its volunteer, proposed method, reservation and state. Its trace records the delivered answer or a pointer to a large answer, route, effort, calls and tool evidence. For a revision compare `review.fresh` with `review.retained`. The accompanying `verify-*.json` files identify real compilation outcomes on synthetic inputs. A correct answer needs an independent check. A successful model request, completed tool call or positive self-assessment alone earns no credit.

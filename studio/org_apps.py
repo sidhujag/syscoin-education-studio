@@ -1,5 +1,5 @@
 """Workspace Apps directory. A listing, a grant and personal consent are separate."""
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from functools import cached_property
 import json
 import os
@@ -48,6 +48,7 @@ class Installation:
     access: dict
     managed: bool = False
     coordinator: bool = False
+    views: dict = field(default_factory=dict, repr=False)
 
     @classmethod
     def configured(cls, entry):
@@ -71,6 +72,7 @@ class Installation:
             app_mcp.resource_map(server)
         except ValueError:
             raise ConfigError("server.resources needs short aliases and unique fixed URIs.") from None
+        views = app_mcp.view_map(server)
         for index, (principal, grant) in enumerate(grants.items()):
             if (not _PRINCIPAL.fullmatch(principal) or not isinstance(grant, dict)
                     or grant.keys() - {"invoke", "present", "subscribe", "revision"}
@@ -85,7 +87,7 @@ class Installation:
                 raise ConfigError(f"access[{index}].present must include only operations listed in invoke.")
         # Curation authority can change independently of installed access.
         profile["revision"] = digest([profile, server, grants] if managed else [profile, server])
-        return cls(profile, server, grants, managed, coordinator)
+        return cls(profile, server, grants, managed, coordinator, views)
 
 
 class Hub:
@@ -240,6 +242,7 @@ class Directory:
         self.owner, self.items, self.unavailable = owner, items, unavailable
         self.visible, self._stamp = visible, stamp
         self._principals = {}
+        self.view_sources = {}
         self.context = None
         self.native = {}
         self._offers = {}
@@ -379,11 +382,15 @@ class Directory:
         return dict(page, pins=pins[:12])
 
     def preferences(self, db, now, actor, data):
-        fields(data, "app revision", "enabled pinned subscribed")
+        fields(data, "app revision", "enabled pinned subscribed from_event")
         item = self.target(db, now, actor, data)
         patch = {k: data[k] for k in ("enabled", "pinned", "subscribed") if k in data}
         if not patch or not all(type(v) is bool for v in patch.values()):
             raise ValueError("Choose which personal setting to change.")
+        if "from_event" in data:
+            from . import org_app_chat
+            require(patch == {"enabled": True})
+            org_app_chat.check_enable(db, now, self, actor, data)
         old = item.prefs
         state = dict(old, **patch)
         if not state["enabled"]:
@@ -411,13 +418,32 @@ class Directory:
         return dict(item=self.viewer(db, now, actor, data["app"]))
 
     def card_source(self, db, now, actor, app, revision, source, *, published=False):
-        from . import org_app_results
+        from . import org_app_forms, org_app_results
         access = self.access(db, now, actor, app)
         if not access or access.install.profile["revision"] != revision or not (published or access.enabled):
             return None
+        if source.startswith("form:"):
+            # A blank form points at an exact operation. No provider read,
+            # inputs, private receipt or capability travels with it.
+            if access.native or not access.enabled:
+                return None
+            match = org_app_forms.parse(db, access, source, published)
+            if not match:
+                return None
+            version, tool, title = match
+            if (not tool.isprintable() or not tool.strip() or not access.permits("invoke", tool)
+                    or not access.permits("present", tool)):
+                return None
+            profile = access.install.profile
+            return dict(form=True, name=profile["name"], provider=profile["provider"], tool=tool,
+                        version=version, summary=title or "Form · " + tool, authority=access.authority)
         row = org_app_results.saved(db, actor, source)
         if (row and row["binding"] == access.binding and row["app"] == app and row["state"] == "succeeded"
                 and access.permits("present", row["tool"])):
+            # Retain the checked receipt version for this read only. Neither the
+            # render permission nor the provider resource belongs in the published result.
+            if published and access.enabled and row["tool"] in access.install.views:
+                self.view_sources[actor, source] = (access.authority, row["version"])
             profile = access.install.profile
             return dict(name=profile["name"], provider=profile["provider"], tool=row["tool"],
                         summary=row["summary"], data=json.loads(row["data"]), updated=row["updated"])

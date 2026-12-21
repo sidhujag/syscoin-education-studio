@@ -1034,6 +1034,7 @@ body:has(#activity.awaiting-knowledge:not([hidden])) #show-chats[hidden]::before
 .message-post .message-head strong{color:var(--fg);font-weight:600;font-size:14px}
 .message-post .message-head time{font-size:12px}
 .message-post .message-head time:not(.routed){white-space:nowrap;flex:none}
+.message-post .message-head small{white-space:nowrap}
 .message-post .message-head button{flex:none;order:0;margin-block:-2px}
 .message-post .thread-open{grid-column:2;grid-row:1;margin:0;align-self:center;min-height:24px;padding-block:0}
 .message-post .thread-open::before{color:var(--muted)}
@@ -1054,6 +1055,11 @@ body:has(#activity.awaiting-knowledge:not([hidden])) #show-chats[hidden]::before
  .message-post .thread-open::before{font-size:19px}
  .message-post .message-head{gap:5px}
  .message-post .message-head time{font-size:11px}
+}
+@container conversation (max-width:380px){
+ .message-post .message-head:has(>small){display:grid;grid-template-columns:auto minmax(0,1fr);grid-auto-flow:column;row-gap:0}
+ .message-post .message-head:has(>small) strong{grid-column:1/3}
+ .message-post .message-head:has(>small) button{grid-row:1/3}
 }
 @media(hover:none){
  .message-post .message-head button:first-of-type{margin-left:auto}

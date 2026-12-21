@@ -9,7 +9,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from studio import app_mcp
+from studio import app_mcp, org_store
 
 
 _SDK = unittest.skipUnless(find_spec("mcp") and find_spec("httpx2"), "Install the hosted MCP dependencies")
@@ -269,3 +269,94 @@ class Remote(unittest.TestCase):
         with self.assertRaises(app_mcp.Rejected):
             self._invoke(version)
         self.assertEqual(len(self.calls), 3)
+
+    def test_structured_json_values_with_matching_output_schema(self):
+        for kind, data in (("array", [735, 736]), ("array", []), ("object", {}),
+                           ("boolean", False), ("boolean", True), ("integer", 0), ("number", 2.5),
+                           ("string", "yellow"), ("string", ""), ("null", None)):
+            with self.subTest(data=data):
+                self.pages = [[_tool("lookup", outputSchema={"type": kind})]]
+                self.message = {"result": {"content": [], "structuredContent": data}}
+                result = self._invoke(self._version())
+                self.assertEqual(json.dumps(result["data"]), json.dumps(data))
+                if data is None:
+                    self.assertEqual(result["summary"], "The app returned JSON null.")
+
+    def test_no_supported_output_and_unsafe_or_oversized_values(self):
+        version = self._version()
+        image = {"type": "image", "mimeType": "image/png", "data": "AQID"}
+        results = ({"content": [image]}, {"content": []}, {"content": [{"type": "text", "text": " "}]},
+                   {"content": [], "structuredContent": ["example-only"]},
+                   {"content": [], "structuredContent": "é" * 16384})
+        for index, result in enumerate(results):
+            with self.subTest(index=index), self.assertRaises(app_mcp.Rejected):
+                self.message = {"result": result}
+                self._invoke(version)
+
+    def _app(self):
+        from tests.test_studio_apps import Apps, CALL
+
+        invoke, discovery = app_mcp.invoke, app_mcp.discovery
+        ui = Apps()
+        self.addCleanup(ui.doCleanups)
+        ui.setUp()
+        ui.entry["server"] = self.peer
+        ui.install()
+        ui.transport.side_effect, ui.discovery.side_effect = invoke, discovery
+        self.pages = [[_tool(CALL["tool"])]]
+        target = ui.open()
+        app, = ui.client.catalog()["items"]
+        ui.client.preferences(app, enabled=True)
+        tool, = ui.client.tools(app)["items"]
+        return ui, target, app, tool
+
+    def test_unusable_result_and_interrupted_transport_have_distinct_durable_receipts(self):
+        import httpx2
+
+        ui, _, app, tool = self._app()
+        image = {"type": "image", "mimeType": "image/png", "data": "AQID"}
+        cases = (("failed", {"result": {"content": [image]}}), ("unconfirmed", lambda req: httpx2.Response(503)))
+        for index, (state, response) in enumerate(cases, 1):
+            self.message = response
+            request = "lab_no_text_request_" + state
+            answer = ui.client.call(app, tool, {"id": 3}, request_id=request)
+            self.assertEqual(answer["state"], state)
+            self.assertNotIn("data", answer)
+            org_store.init(ui.p.path, now=ui.p.now)
+            self.assertEqual(ui.client.call(app, tool, {"id": 3}, request_id=request), answer)
+            self.assertEqual(len(self.calls), index)
+
+    def test_json_receipts_and_snapshot_survive_reopen_without_reissuing(self):
+        ui, target, app, tool = self._app()
+        samples = (("Unavailable", False), ("None left", 0), ("Blank", ""), ("No rows", []),
+                   ("No fields", {}), ("Directions", ["East", "West"]), ("Missing", None), ("", None))
+        for index, (text, data) in enumerate(samples):
+            with self.subTest(text=text):
+                summary = text or "The app returned JSON null."
+                content = [{"type": "text", "text": text}] if text else []
+                self.message = {"result": {"content": content, "structuredContent": data}}
+                request = f"lab_value_request_{index}"
+                args = {"id": 3}
+                call = dict(action="call", **target, tool=tool["name"], request_id=request,
+                            arguments=args, version=tool["version"])
+                worker = ui.client.call(app, tool, args, request_id=request)
+                owner = ui.api(call)["item"]
+                org_store.init(ui.p.path, now=ui.p.now)
+                self.assertEqual(ui.client.receipt(app, request), worker)
+                self.assertEqual(ui.client.call(app, tool, args, request_id=request), worker)
+                self.assertEqual(ui.api(call)["item"], owner)
+                for item in (owner, worker):
+                    self.assertEqual((item["state"], item["summary"]), ("succeeded", summary))
+                    self.assertEqual(json.dumps(item["data"]), json.dumps(data))
+                fields = dict(source=request, destination=ui.dest, **target)
+                preview = ui.api(dict(action="preview", **fields))
+                self.assertEqual(preview["choices"], [])
+                share = dict(action="share", request_id=request + "_share", stamp=preview["stamp"], **fields)
+                self.assertRaises(ValueError, ui.api, dict(share, mode="live"))
+                card = ui.api(dict(share, mode="snapshot"))["item"]
+                self.assertEqual(card["summary"], summary)
+                if data is not None:
+                    self.assertEqual(json.dumps(card["data"]), json.dumps(data))
+                    copies = ui.client.shared(ui.dest, events=[card["event"]])["items"]
+                    self.assertEqual(json.dumps(copies[0]["data"]), json.dumps(data))
+                self.assertEqual(len(self.calls), 2 * (index + 1))

@@ -150,7 +150,8 @@ _REQUEST = re.compile(r"\b(?:what|which|return|extract|read|find|give|report|sho
 _CONTEXT = re.compile(r"[?!;]|\b(?:from|for|in|on|using|given|when|where|did|does)\b")
 _OUTPUT_TYPE = re.compile(r"\bas (?:an? )?(integer|boolean|string|strings|list of strings|text)\b")
 _COMPOUND = re.compile(r"\b(?:and|or|with)\b|[|,+]")
-_LABEL = r"""(?<![\w.-])([\w.-]{1,64})["'\s]*[=:({\[<]["'\s]*"""
+_OPENER = r"""["'\s]*[=:({\[<]["'\s]*"""
+_LABEL = r"(?<![\w.-])([\w.-]{1,64})" + _OPENER
 _HEADER = re.compile(r"(?<![\w.-])([\w.-]{1,64})[ \t]+#?([\w.-]{1,64})[ \t]*:")
 RECORD_HELP = "Choose one record. Name its identifier or provide just that record as the tool input."
 _FILLER = {"failed", "failing", "fail", "field", "value", "only", "output", "result"}
@@ -251,6 +252,11 @@ def _concepts(text):
     return {_ALIASES.get(t, t) for t in client_terms._terms(text) if t not in _FILLER}
 
 
+def _embedded(record, marker):
+    start = record.find(marker)
+    return start > 0 and bool(re.match(r"[\w.-]", record[start - 1]))
+
+
 def _label(db, card, records):
     """Return a demonstrated key, an empty string for unknown, or None for a known collision."""
     if (db is None or "operation" in card
@@ -264,8 +270,7 @@ def _label(db, card, records):
         # parser cannot safely read "id[" if it lands inside "order_id[".
         if version["origin"] == "examples-v1" and match.start(1) == 0:
             for record in records:
-                start = record.find(bounds[0])
-                if start > 0 and re.match(r"[\w.-]", record[start - 1]):
+                if _embedded(record, bounds[0]):
                     return None
         return match[1]
     return ""
@@ -322,6 +327,33 @@ def _named_keys(text, keys):
         else:
             i += 1
     return found
+
+
+def _shared_collision(card, goal, record):
+    """A shared reader may use a literal slice. Its private examples cannot prove a separator here."""
+    if ("operation" not in card or not isinstance(record, str)
+            or card["contract"] != dict(input="string", output="string")):
+        return False
+    # A field mentioned in the question alone does not turn a document tool into a reader.
+    name, purpose = card["name"], _subject(card["purpose"])
+    _, keys = _record_keys(record, _concepts(name) | _concepts(purpose))
+    for description in (_subject(goal), name, purpose):
+        named = _named_keys(description, keys)
+        if named is None:
+            return True
+        if named:
+            break
+    else:
+        return False
+    # Check the first literal match for each possible opening delimiter.
+    # The parser may include padding after the delimiter or stop just before it.
+    for key in set(re.findall(_LABEL, record)):
+        if tuple(client_terms._words(key)) not in named:
+            continue
+        for marker in set(re.findall(re.escape(key) + _OPENER, record, re.I)):
+            if _embedded(record, marker) or _embedded(record, marker.rstrip("\"' \t\n\r")):
+                return True
+    return False
 
 
 def _field_score(card, goal, wanted, label, explicit, evidence):
@@ -435,7 +467,7 @@ def rank(cards, row, value=None, *, db=None):
     for card in cards:
         name = card["name"].strip().casefold()
         label = _label(db, card, records) if not learning else ""
-        if label is None:
+        if label is None or _shared_collision(card, goal, selected):
             continue
         if _reader(card, fields, label):
             card = dict(card, select_record=True)
@@ -486,5 +518,7 @@ def current(db, agent, row, selected):
     for card in methods:
         if pin(card) == selected:
             source = row["brief"] if value is None else value
-            _, fields = _record_fields(row["objective"].casefold(), source)
-            return connection, _reader(card, fields)
+            goal = row["objective"].casefold()
+            record, fields = _record_fields(goal, source)
+            if not _shared_collision(card, goal, record):
+                return connection, _reader(card, fields)

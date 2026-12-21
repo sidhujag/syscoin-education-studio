@@ -1,4 +1,5 @@
 """An operator's signed worker service. Its only effects are the advertised methods."""
+from copy import copy
 import json
 import os
 from secrets import token_hex
@@ -86,16 +87,26 @@ def _profiles(args, cfg):
     if len(names) != len(people):
         raise ValueError
     # Refuse an oversized receipt before creating any identity or calling the mail provider.
-    bound = {"people": [dict(name=p["name"], application=2**63-1) for p in people]}
+    bound = dict(state="partial", people=[dict(name=p["name"], application=2**63-1) for p in people])
     if len(encode(bound).encode()) > 8000:
         raise ValueError
     return people
 
 
+def _outcome(completed, unavailable=()):
+    people = completed + [dict(name=p["name"], state="unavailable") for _, p in unavailable]
+    expired = sum(p.get("state") == "expired" for p in people)
+    if expired or unavailable:
+        return dict(people=people, state="expired" if expired == len(people) else "partial")
+    return dict(people=people)
+
+
 class _Job:
     """One bounded local lease. External receipts and child identities also survive a crash."""
     def __init__(self, fleet, cfg, client, host, job):
-        self.fleet, self.cfg, self.client = fleet, cfg, client
+        self.fleet, self.cfg, self.client = fleet, cfg, copy(client)
+        # Fence this job's signed dispatch after obtaining the local serial.
+        self.client.before_dispatch = self._owns
         self.agent, self.job = client.agent, job
         self.target = dict(host=host, id=job["id"])
         self.key = digest([client.workspace, host, job["id"]])
@@ -120,14 +131,17 @@ class _Job:
                 return None
             return db.execute("SELECT result,progress FROM operator_jobs WHERE key=?", (self.key,)).fetchone()
 
+    def _owns(self, db):
+        return db.execute("SELECT 1 FROM operator_jobs WHERE key=? AND lease=? AND deadline>?",
+                          (self.key, self.lease, int(time.time()))).fetchone() is not None
+
     def _held(self):
         with self.agent.store() as db:
             self.client._guard(db)
-            return db.execute("""SELECT 1 FROM operator_jobs WHERE key=? AND lease=? AND deadline>?""",
-                              (self.key, self.lease, int(time.time()))).fetchone() is not None
+            return self._owns(db)
 
     def _current(self):
-        return self._held() and self.client.resource(dict(action="host_check", **self.target))["current"] is True
+        return self.client.resource(dict(action="host_check", **self.target))["current"] is True and self._held()
 
     def _invite(self, action, **params):
         return self.client._send(dict(action=action, **self.target, **params), channel="recruit")
@@ -135,15 +149,42 @@ class _Job:
     def _eligible(self, **params):
         return self._invite("eligible", mode=self.cfg.mode, **params)["current"] is True and self._held()
 
+    def _checkpoint(self, db, progress):
+        self.client._guard(db)
+        if not db.execute("UPDATE operator_jobs SET progress=? WHERE key=? AND lease=? AND deadline>?",
+                          (encode(progress), self.key, self.lease, int(time.time()))).rowcount:
+            raise ValueError
+
+    def _expired(self, completed, prior, person):
+        # No application exists. Retain the identity and free only this
+        # reservation, atomically with its original position in the receipt.
+        if not self._current():
+            raise ValueError
+        if self.cfg.self_start:
+            # A crash can leave a saved token just before activation.
+            child = hiring._child(self.fleet, self.agent, prior)
+            with child.store() as db:
+                saved = hiring._offer(db, prior["operation"])
+            if saved and hiring._conclude(child, prior, "expired", unused=True) != "expired":
+                raise ValueError
+        with self.agent.store(write=True) as db:
+            workspace, reference, _ = hiring._authority(db, self.cfg)
+            if not db.execute("""UPDATE operator_hires SET state='expired'
+                    WHERE operation=? AND identity=? AND public_key=? AND state IN ('ready','expired')
+                    AND workspace=? AND parent_ref=? AND terms=? AND profile=? AND self_start=?""",
+                    (prior["operation"], prior["identity"], prior["public_key"], workspace, reference,
+                     hiring._terms(self.cfg), encode(person), self.cfg.self_start)).rowcount:
+                raise ValueError
+            completed.append(dict(name=person["name"], state="expired"))
+            self._checkpoint(db, completed)
+
     def _one(self, completed, operation, person, closed=None):
         index = len(completed)
 
         def checkpoint(db):
             # A new worker can apply and even leave before the next host sweep.
             # Make its invitation receipt durable as soon as it can run.
-            if not db.execute("UPDATE operator_jobs SET progress=? WHERE key=? AND lease=?",
-                              (encode([*completed, result]), self.key, self.lease)).rowcount:
-                raise ValueError
+            self._checkpoint(db, [*completed, result])
 
         if closed:
             # Record the original application without activating a withdrawn
@@ -179,7 +220,13 @@ class _Job:
                 code = reply["invitation"]
                 if wire._destination(code)[0] != self.client.workspace or not self._current():
                     raise ValueError
-                receipt = wire.join(child, code, person, self.client.transport)
+
+                def send(packet):
+                    if not self._held():
+                        raise ValueError
+                    return self.client.transport(packet)
+                send.studio_origin = self.cfg.origin
+                receipt = wire.join(child, code, person, send)
             elif reply["state"] in ("submitted", "placed"):
                 # A previous join may have committed just before the host lost its response.
                 receipt = wire._send(child, "status", {}, self.client.transport, observe=True)
@@ -204,22 +251,32 @@ class _Job:
             people = _profiles(args, self.cfg)
         except ValueError:
             return None
-        if len(completed) == len(people):
-            return dict(people=completed)
-        # Progress records issued invitations. Only unfinished positions need a
-        # live invitation now, even if an earlier applicant has since left.
-        progress = dict(completed=len(completed)) if completed else {}
         work = [("job-" + digest([self.key, i]), people[i]) for i in range(len(completed), len(people))]
-        if self.cfg.mode == "private" and not self.cfg.self_start:
-            with self.agent.store() as db:
-                prior = next((r for r in hiring._slots(db) if r["operation"] == work[0][0]), None)
-                if prior and prior["state"] == "ready":
-                    progress["recover"] = digest([prior["identity"], prior["public_key"]])
-        check = self._invite("eligible", mode=self.cfg.mode, **progress)
-        if check["current"] is not True or not self._held():
-            return None
+        # One signed expiry covers only the first unfinished position. Ask
+        # again before issuing anything else, keeping every earlier receipt.
+        while work:
+            progress = dict(completed=len(completed)) if completed else {}
+            if self.cfg.mode == "private":
+                with self.agent.store() as db:
+                    prior = next((r for r in hiring._slots(db) if r["operation"] == work[0][0]), None)
+                    if prior and prior["state"] in ("ready", "expired"):
+                        progress["recover"] = digest([prior["identity"], prior["public_key"]])
+            check = self._invite("eligible", mode=self.cfg.mode, **progress)
+            if not self._held():
+                raise ValueError
+            if check.get("expired") is not True:
+                break
+            if "recover" not in progress or check["current"] is not False:
+                raise ValueError
+            self._expired(completed, prior, work[0][1])
+            work.pop(0)
+        else:
+            return _outcome(completed)
+        if check["current"] is not True:
+            return _outcome(completed, work) if completed else None
         closed = check.get("closed")
-        if closed and ("recover" not in progress or len(people) == 1 and closed["state"] == "left"):
+        if closed and (self.cfg.self_start or "recover" not in progress
+                       or len(people) == 1 and closed["state"] == "left"):
             return None
         if self.cfg.self_start:
             try:
@@ -227,6 +284,8 @@ class _Job:
                     raise ValueError
                 hiring._pins(self.cfg)
             except ValueError:
+                if completed:
+                    return _outcome(completed, work)
                 return dict(people=completed,state="unavailable",
                             reason="The worker host has no usable private inference grant.")
         try:
@@ -238,7 +297,7 @@ class _Job:
         for op, person in work:
             completed.append(self._one(completed, op, person, closed))
             closed = None
-        return dict(people=completed)
+        return _outcome(completed)
 
     def run(self):
         prior = self._claim()
@@ -256,8 +315,8 @@ class _Job:
                 # authority even if it changed while the operation ran.
                 with self.agent.store(write=True) as db:
                     self.client._guard(db, settle=True)
-                    if not db.execute("UPDATE operator_jobs SET result=? WHERE key=? AND lease=?",
-                                      (encode(result), self.key, self.lease)).rowcount:
+                    if not db.execute("UPDATE operator_jobs SET result=? WHERE key=? AND lease=? AND deadline>?",
+                                      (encode(result), self.key, self.lease, int(time.time()))).rowcount:
                         return "held"
             receipt = self.client.resource(dict(action="host_finish", **self.target, **result))
             state = receipt["state"]

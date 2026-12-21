@@ -50,18 +50,18 @@
 .apps-host.apps-expanded:modal{width:100vw;height:100dvh;border:0;border-radius:0;margin:0;inset:0}
 .apps-host[open]:not(:modal){position:static;width:100%;height:100%;margin:0;
  min-height:0;border:0;border-left:1px solid #293632;border-radius:0}
-#participant-home .ph-space>.apps-host[open]{flex:0 0 clamp(340px,33vw,480px)}
-#detail[open]:not(.view-only):has(>.apps-host[open]){
+#participant-home .ph-space>.apps-host[open]:not(:modal){flex:0 0 clamp(340px,33vw,480px)}
+#detail[open]:not(.view-only):has(>.apps-host[open]:not(:modal)){
  display:grid;grid-template-columns:minmax(0,1fr) clamp(340px,33vw,480px);
  grid-template-areas:"head app" "body app";grid-template-rows:auto minmax(0,1fr);
  position:fixed;inset:0;margin:0;width:100vw;height:100dvh;max-width:100vw;max-height:100dvh;border-radius:0;border:0}
-#detail[open].with-rail:not(.view-only):has(>.apps-host[open]){
+#detail[open].with-rail:not(.view-only):has(>.apps-host[open]:not(:modal)){
  grid-template-columns:var(--rail-width) minmax(0,1fr) clamp(340px,33vw,480px);
  grid-template-areas:"rail head app" "rail body app"}
-#detail:has(>.apps-host[open])>.chat-head{grid-area:head}
-#detail:has(>.apps-host[open])>#chat-body{grid-area:body}
-#detail>.apps-host{grid-area:app}
-#detail[open]:not(.view-only):has(>.apps-host[open]) :is(.chat-size,#expand-chat){display:none}
+#detail:has(>.apps-host[open]:not(:modal))>.chat-head{grid-area:head}
+#detail:has(>.apps-host[open]:not(:modal))>#chat-body{grid-area:body}
+#detail>.apps-host:not(:modal){grid-area:app}
+#detail[open]:not(.view-only):has(>.apps-host[open]:not(:modal)) :is(.chat-size,#expand-chat){display:none}
 @media(max-width:999px),(max-height:520px){
  .apps-host:modal{width:100vw;height:100dvh;border:0;border-radius:0;margin:0;inset:0}
 }

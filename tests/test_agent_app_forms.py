@@ -1,0 +1,172 @@
+"""A signed invitation, then a separate owner's request to a following agent."""
+import json
+from unittest import TestCase
+from unittest.mock import patch
+
+from studio import agent_apps, agent_arrival, agent_cloud, agent_models, app_native, cloud_provider, org_apps
+from tests import test_studio_apps as fixtures
+
+
+_QUESTION = "Please use the team's shared stock check to look up 735."
+_TOOL = dict(name="stock_check", title="Stock check", version="a"*64, description="Check available units.",
+             inputSchema=dict(type="object", properties={"sku": {"type": "string"}}, required=["sku"],
+                              additionalProperties=False))
+_GRANT = dict(invoke=["stock_check"], present=["stock_check"], subscribe=True)
+
+
+class Following(TestCase):
+    def setUp(self):
+        f = self.f = fixtures.Apps()
+        self.addCleanup(f.doCleanups)
+        f.setUp()
+        self.worker, self.sender = f.room.t, agent_apps.Client(f.p.agent, f.p.exchange)
+        publisher = "agent:" + agent_arrival.public_key(f.p.agent)
+        f.entry.update(id="storehouse", name="Team stock check", provider="Depot", description="Stock by SKU.",
+                       access={f.key: _GRANT, publisher: _GRANT})
+        f.install()
+        f.service.apps = f.service.swarm.org_apps = org_apps.Hub(f.config, native=app_native.registry())
+        f.discovery.return_value = [_TOOL]
+        f.transport.side_effect = self.invoke
+        self.publisher = self.enable(self.sender)
+        self.viewer = self.enable(f.client, follow=True)
+        self.worker.private_model()
+        self.prompts, self.options = [], []
+        self.enterContext(patch.object(agent_models, "complete", side_effect=self.model))
+
+    def enable(self, client, *, follow=False):
+        app = next(x for x in client.catalog("storehouse")["items"] if x["id"] == "storehouse")
+        return client.preferences(app, enabled=True, subscribed=follow)
+
+    def invoke(self, server, name, version, args, *, before_call):
+        self.assertIsNot(before_call(), False)
+        self.f.calls.append((name, version, args))
+        return dict(summary="17 units in stock.", data={"sku": args["sku"], "available": 17})
+
+    def model(self, route, prompt, **options):
+        packet, schema = json.loads(prompt), options["schema"]
+        cloud_provider._strict(schema)
+        self.prompts.append(packet)
+        self.options.append(schema["properties"]["action"]["enum"])
+        action, text = self.steps.pop(0)
+        self.assertIn(action, self.options[-1])
+        return json.dumps(dict(action=action, text=text)), (9, 6)
+
+    def post(self):
+        f = self.f
+        user = self.worker.owner("group_message", group_id=f.room.room, revision=2,
+                                 body="@Aster Venn Please send the stock check form. Mint Canary-928.")
+        event = user["event_id"]
+        tool, = self.sender.tools(self.publisher)["items"]
+        view = self.sender.preview_form(self.publisher, tool, dict(f.dest, root=event, reply_to=event))
+        f.discovery.reset_mock()
+        self.sender.share(view, mode="form", request_id=agent_apps.request_id())
+        self.assertEqual(self.wake(), "idle")
+        self.assertFalse(self.prompts or f.calls)
+        f.discovery.assert_not_called()
+        card, = f.client.updates()["items"]
+        f.p.sent.clear()
+        return card
+
+    def wake(self, send=None):
+        f = self.worker.fleet
+        return agent_cloud.Fleet(f._pool, f._key).tick(["agent"], peers={"agent": send or self.f.p.exchange},
+                                                       mail_tools=True, apps=True)["agent"]
+
+    def begin(self, count):
+        card = self.post()
+        self.worker.owner(body=_QUESTION)
+        self.steps = [("app_updates", ""), ("inspect:1", ""), ("call", '{"sku":"735"}'), ("answer", "17 units.")]
+        for _ in range(count):
+            self.assertEqual(self.wake(), "ready")
+        return card
+
+    def test_four_decisions_private_inputs_and_receipt_even_after_lost_response(self):
+        card = self.begin(3)
+        self.assertFalse(self.f.calls)
+        item, = self.prompts[1]["shared_updates"]
+        self.assertEqual(item, dict(app="storehouse", name="Team stock check", updated=card["updated"],
+                                    inspect="inspect:1", provider="Depot", operation="stock_check", title="Stock check"))
+        self.assertEqual(self.prompts[2]["operation"]["inputSchema"], _TOOL["inputSchema"])
+
+        def drop(packet):
+            reply = self.f.p.exchange(packet)
+            if packet["data"].get("action") == "call":
+                raise TimeoutError
+            return reply
+
+        self.assertEqual(self.wake(drop), "completed")
+        self.assertEqual(self.wake(), "idle")
+        self.assertEqual(len(self.prompts), 4)
+        for private in ("Canary-928", card["author"], card["audience"], card["stamp"], card["destination"]["thread"]):
+            self.assertNotIn(private, str(self.prompts))
+        self.assertEqual(self.f.calls, [("stock_check", _TOOL["version"], {"sku": "735"})])
+        self.assertEqual(self.prompts[-1]["receipt"]["data"]["available"], 17)
+        self.assertEqual([m["body"] for m in self.worker.history()], [_QUESTION, "17 units."])
+        self.assertEqual(len(self.worker.history(self.f.room.thread)), 2)
+        self.assertEqual(self.f.client.updates()["items"], [card])
+        self.assertFalse(self.sender.results(self.publisher)["items"])
+        runs = self.worker.runs()
+        self.assertEqual(len(runs), 4)
+        self.assertFalse(any(r["text"] or r["proposed"] for r in runs))
+
+    def test_invoke_only_permission_is_private_and_not_a_guided_choice(self):
+        self.f.entry["access"][self.f.key] = dict(invoke=["stock_check"], subscribe=True)
+        self.f.install()
+        self.enable(self.f.client, follow=True)
+        card = self.begin(1)
+        self.assertTrue(card["can_fill"])
+        self.assertFalse(card["present"])
+        self.steps = [("answer", "I cannot share that result.")]
+        self.assertEqual(self.wake(), "completed")
+        self.assertNotIn("inspect:1", self.options[-1])
+        self.f.discovery.assert_not_called()
+        self.assertFalse(self.f.calls)
+
+    def test_viewer_disable_enable_cannot_resume_old_choice(self):
+        self.begin(2)
+        self.f.client.preferences(self.viewer, enabled=False)
+        self.enable(self.f.client, follow=True)
+        self.assertEqual(self.wake(), "held")
+        self.f.discovery.assert_not_called()
+        self.assertEqual(len(self.prompts), 2)
+
+    def test_changed_version_is_not_substituted(self):
+        self.begin(2)
+        self.f.discovery.return_value = [dict(_TOOL, version="b"*64)]
+        self.assertEqual(self.wake(), "held")
+        self.assertEqual(len(self.prompts), 2)
+        self.assertFalse(self.f.calls)
+
+    def test_publisher_withdraws_during_schema_lookup(self):
+        self.begin(2)
+
+        def withdraw(server):
+            self.sender.preferences(self.publisher, enabled=False)
+            return [_TOOL]
+
+        self.f.discovery.side_effect = withdraw
+        self.assertEqual(self.wake(), "held")
+        self.assertEqual(len(self.prompts), 2)
+        self.assertFalse(self.f.calls)
+
+    def test_withdrawal_after_input_choice_stops_the_call(self):
+        self.begin(3)
+        self.sender.preferences(self.publisher, enabled=False)
+        self.assertEqual(self.wake(), "held")
+        self.assertEqual(len(self.prompts), 3)
+        self.assertFalse(self.f.calls)
+        self.assertEqual(len(self.worker.history()), 1)
+
+    def test_publisher_withdraws_during_final_provider_discovery(self):
+        self.begin(3)
+
+        def withdraw(*args, **kwargs):
+            self.sender.preferences(self.publisher, enabled=False)
+            self.sender.preferences(self.publisher, enabled=True)
+            return self.invoke(*args, **kwargs)
+
+        self.f.transport.side_effect = withdraw
+        self.assertEqual(self.wake(), "held")
+        self.assertEqual(len(self.prompts), 3)
+        self.assertFalse(self.f.calls)
+        self.assertEqual(len(self.worker.history()), 1)

@@ -66,6 +66,8 @@ With the default one-minute schedule, the host checks for work without renewing 
 
 If a reply is lost, keep the same operation ID. The provider holds its exact result locally. On a later sweep it can send that result for a still-pending authorized job. If the job has left the queue it confirms the receipt with a digest alone. Neither case runs the operation again.
 
+A launch can return a `partial` answer. Check each name before taking further action. An application number confirms submission. An `expired` position was never claimed, and that slot's capacity is available again. An `unavailable` position has no confirmed outcome in this answer. Check the original records before requesting another worker. If every position expired, the answer says `expired`.
+
 The host reports `completed` for a saved answer, `failed` for a failed operation, and `withheld` when only the receipt could be saved. A lost acknowledgement leaves the local result `held` until confirmed. The supervisor sees the execution status and delivery disposition without the result body. Earlier versions that discarded the only copy cannot reconstruct an answer from the receipt.
 
 ## Create inboxes instead
@@ -168,6 +170,6 @@ Adding `voice_socket` later does not upgrade earlier child approvals. The worker
 
 Keep the same private database, operator root and settings to restart on this or another trusted host. The operator can read all slots under that root. Each agent sees its own memory and authorized Studio information. Its profile, assignment or promotion gives it no control over the operator's provisioning service.
 
-`max_agents` is 1–99 additional slots. Reservations, interrupted requests, declined invitations, deferred applicants and departed agents still count. Those slots keep their original identity, private data and receipts. Allow another slot for a replacement. A confirmed unused self-start expiry releases capacity without recycling its identity. Raising capacity does not refresh grants or reuse identities. The worker pins its model and participation terms at reservation. A changed file cannot expand existing approvals. Restore the original settings to continue those slots. A changed funding pool before placement holds setup for review.
+`max_agents` is 1–99 additional slots. Reservations, interrupted requests, declined invitations, deferred applicants and departed agents still count. Those slots keep their original identity, private data and receipts. Allow another slot for a replacement. A confirmed unused private invitation expiry releases capacity without recycling its identity. Raising capacity does not refresh grants or reuse identities. The worker pins its model and participation terms at reservation. A changed file cannot expand existing approvals. Restore the original settings to continue those slots. A changed funding pool before placement holds setup for review.
 
 The operator can inspect `studio.agent_hiring.summary(agent, cfg)` locally for slot names, states and remaining capacity. A paused applicant stays paused. A departed agent stays out. A restart preserves grant removals and does not renew voluntary decisions. Keep a single automatic scheduling path for each slot. Pause individual workers or revoke their own grants to stop their work. Pausing the parent alone leaves already enrolled workers independent.

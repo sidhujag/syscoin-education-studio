@@ -122,6 +122,12 @@ def _candidate(db, row, actor, agent=None, *, offer=False):
     return options[0][1] if offer else candidate
 
 
+def _reserved_exact(db, goal):
+    from . import agent_store
+    return (agent_store._reservations(db) and agent_discovery.exact(db, goal)
+            and db.execute("SELECT 1 FROM reserved_goals WHERE goal=?", (goal,)).fetchone())
+
+
 def _check_tool(db, row, agent, pin):
     if pin and pin.get("shared"):
         try:
@@ -129,14 +135,12 @@ def _check_tool(db, row, agent, pin):
         except WorkspaceOffline as exc:
             # Only a coordinator can poll a reserved exact delivery. A fresh
             # read there cannot call a model or run the tool a second time.
-            from . import agent_store
-            if (row["phase"] == "summarize" and agent_discovery.exact(db, row["id"])
-                    and agent_store._reservations(db) and db.execute(
-                        "SELECT 1 FROM reserved_goals WHERE goal=?", (row["id"],)).fetchone()):
+            if row["phase"] == "summarize" and _reserved_exact(db, row["id"]):
                 raise _Wait("ready", str(exc)) from None
             raise _Wait("held", str(exc), catalog_offline=True) from None
         if not checked:
-            raise _Wait("help", "This Studio method is no longer current or connected. Reconnect or replan.")
+            state = "held" if row["phase"] == "plan" and _reserved_exact(db, row["id"]) else "help"
+            raise _Wait(state, "This Studio method is no longer current or connected. Reconnect or replan.")
         return checked
     card = pin and _candidate(db, row, agent.actor, offer=True)
     if not card or agent_discovery.pin(card) != pin:
@@ -197,6 +201,32 @@ class Personal:
         self.candidate = None
         self.select_record = False
         self.reply = None
+        self.plan_grant = None
+
+    def _plan(self, db, row):
+        from . import agent_relay
+        # A temporary read failure does not reopen discovery. Keep even an
+        # unspent choice on this device, tied to its original grant and step.
+        if agent_relay._present(db, "goal_plan_checks"):
+            saved = db.execute("SELECT * FROM goal_plan_checks WHERE goal=? AND step=?",
+                               (self.goal, row["step"])).fetchone()
+            if saved:
+                self.plan_grant = (saved["route"], saved["effort"], saved["generation"])
+                if self.plan_grant[:2] != (self.route, self.effort):
+                    raise _Wait("held", "Use the original route and effort to recheck this plan.")
+                self.candidate = json.loads(saved["tool"])
+                _, self.select_record = _check_tool(db, row, self.agent, self.candidate)
+                return
+        card = _candidate(db, row, self.agent.actor, self.agent, offer=True)
+        if card is None:
+            raise _Wait("help", "No single matching tool. Author one or choose its exact name.")
+        self.candidate = agent_discovery.pin(card)
+        self.select_record = card.get("select_record", False)
+        if self.route and self.candidate.get("shared") and _reserved_exact(db, self.goal):
+            grant = db.execute("SELECT generation FROM agent_model_grants WHERE actor=? AND route=?",
+                               (self.agent.actor, self.route)).fetchone()
+            if grant:
+                self.plan_grant = (self.route, self.effort, grant[0])
 
     def _verify_reply(self):
         # A connector can block or trigger another worker. Release this
@@ -239,6 +269,10 @@ class Personal:
         if row["phase"] == "summarize":
             self.observed = _observation(db, row, self.agent)
         elif self.candidate:
+            if self.plan_grant and not db.execute("""SELECT 1 FROM agent_model_grants
+                    WHERE actor=? AND route=? AND generation=?""",
+                    (self.agent.actor, self.plan_grant[0], self.plan_grant[2])).fetchone():
+                raise _Wait("held", "The original planning grant changed.")
             _check_tool(db, row, self.agent, self.candidate)
         return row
 
@@ -251,11 +285,7 @@ class Personal:
                 return (value if isinstance(value, str) else encode(value),
                         dict(delivery="exact", usage_ref=usage["usage_ref"]))
             if row["phase"] == "plan":
-                card = _candidate(db, row, self.agent.actor, self.agent, offer=True)
-                if card is None:
-                    raise _Wait("help", "No single matching tool. Author one or choose its exact name.")
-                self.candidate = agent_discovery.pin(card)
-                self.select_record = card.get("select_record", False)
+                self._plan(db, row)
             prompt = _prompt(db, row)
             pin = digest(self.candidate) if self.candidate else None
             argument = json.loads(row["arguments"])
@@ -318,6 +348,8 @@ class Personal:
             tool = plan["tool"]
             connection, select_record = _check_tool(db, row, self.agent, tool)
             value = _planned_input(row, plan, select_record)
+            if self.selection and not self.selection(db, row):
+                raise _Wait("held", "The original assignment is no longer active.")
             if not connection:
                 try:
                     record = agent_tools.execute(db, self.agent.actor, tool["id"], tool["version"], value,
@@ -349,6 +381,11 @@ class Personal:
         self._verify_reply()
         with self.agent.store(write=True) as db:
             row = self._current(db, step)
+            if self.plan_grant:
+                from . import agent_relay
+                if agent_relay._present(db, "goal_plan_checks"):
+                    db.execute("DELETE FROM goal_plan_checks WHERE goal=?", (self.goal,))
+                self.plan_grant = None
             db.execute("INSERT INTO checkpoints VALUES(?,?,?,?,?,?)",
                        (self.goal, row["step"], row["phase"], encode(value), encode(receipt), now()))
             db.execute("""UPDATE goals SET step=step+1, phase=?, state=?, reason='', result=?
@@ -476,9 +513,17 @@ def run(agent, *, goal, route, effort, steps, selection=None):
         with agent.store(write=True) as db:
             # Do not silently replace an unspent explicit route after an outage.
             state = wait.state
-            if (wait.details.pop("catalog_offline", False) and (driver.route or driver.effort)
-                    and not agent_discovery.exact(db, driver.goal)):
-                state = "route_check"
+            if wait.details.pop("catalog_offline", False):
+                if driver.plan_grant:
+                    db.execute("""CREATE TABLE IF NOT EXISTS goal_plan_checks(
+                        goal TEXT PRIMARY KEY REFERENCES goals(id), step INTEGER, tool TEXT,
+                        route TEXT, effort TEXT, generation TEXT)""")
+                    db.execute("""INSERT OR REPLACE INTO goal_plan_checks
+                        SELECT id,step,?,?,?,? FROM goals WHERE lease=? AND phase='plan'""",
+                        (encode(driver.candidate), *driver.plan_grant, lease))
+                    state = "route_check"
+                elif (driver.route or driver.effort) and not agent_discovery.exact(db, driver.goal):
+                    state = "route_check"
             db.execute("UPDATE goals SET state=?,reason=? WHERE lease=?", (state, wait.reason, lease))
             if wait.state == "failed" and "tool_receipt" not in wait.details:
                 wait.details.update(route_notice(db, agent.actor, row["id"]))

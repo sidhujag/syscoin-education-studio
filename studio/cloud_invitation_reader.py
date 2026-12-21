@@ -369,11 +369,11 @@ class Reader:
                                   for _,end,_ in matches.get(key,()))
         return status
 
-    def member(self,db,actor,now):
+    def member(self,db,actor,now,*,following=False):
         account=_roster(db,self.config).get(actor)
         if not account:
             return None
-        return self._member(account,now,*self._read(now,account[1]))
+        return self._member(account,now,*self._read(now,account[1]),following=following)
 
     def changes(self,db,now):
         """One subscription read. Ignore poll times and data for former guests."""
@@ -382,17 +382,24 @@ class Reader:
         if status["state"]!="checked":
             return None
         roster=_roster(db,self.config)
-        return digest({actor:self._member(account,now,status,matches)
+        return digest({actor:self._member(account,now,status,matches,following=True)
                        for actor,account in roster.items()})
 
     @staticmethod
-    def _member(account,now,status,matches):
+    def _member(account,now,status,matches,*,following=False):
         if status["state"]!="checked" or account[1] not in matches:
             return {"state":"unavailable"}
         rows=sorted(item for item in matches.get(account[1],()) if item[1]>now)
         local=matches.get("_local",{}).get(account[1],{})
         changes=list(matches.get("_changes",{}).get(account[1],{}).values())
-        return dict(state="checked",**({"recent_changes":sorted(changes,key=lambda c:c["start"])} if changes else {}),
+        # Both subscriptions fingerprint the whole authorized projection, without
+        # changing the six-row display or including private event identifiers.
+        more=dict(total=len(rows),truncated=True) if len(rows)>6 else {}
+        if following and more:
+            from .agent_store import digest
+            more["remaining"]=digest([(start,end,title,local.get(f"{start}/{end}"))
+                                      for start,end,title in rows[6:]])
+        return dict(state="checked",**more,**({"recent_changes":sorted(changes,key=lambda c:c["start"])} if changes else {}),
                     **({"meet_connector":status.get("meet_connector","unknown")} if rows else {}),invitations=[
             dict(title=title,start=_stamp(start),end=_stamp(end),**local.get(f"{start}/{end}",{}))
             for start,end,title in rows[:6]])

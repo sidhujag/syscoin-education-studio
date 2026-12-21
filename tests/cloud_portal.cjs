@@ -8683,6 +8683,28 @@ for(const width of [320,1180])test("Research assignment · clarify evidence, ret
   assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
 });
 
+for(const width of [320,1180])test("Research shows the required split before review at "+width,async t=>{
+  const {p,user,open,handlers,posts}=await portal(t,{width});
+  user.briefing=true;
+  const item={scope_id:2,scope_revision:1,author:"dev-1",decision:"assign",reviewer:"owner",
+    title:"Compare fixtures",brief:"Run lookup-v1 twice. Run zksys-rpc-v1 twice.",
+    criterion:"All runs must meet their targets.",subjects:["Replication"],trial_approved:true,
+    trial_rule:{trial_check:"meet_target",minimum_executions:4},
+    benchmark_minimums:{"lookup-v1":2,"zksys-rpc-v1":2}};
+  handlers.briefing=()=>({items:[],threads:[],retired:[],research:[item]});
+  await open("/#activity");
+  const board=p.locator("#research-scopes");
+  await board.locator("summary").click();
+  await board.getByText(/Minimum distinct executions · 4/).waitFor();
+  const split="Required runs by benchmark · lookup-v1 × 2, zksys-rpc-v1 × 2";
+  const row=board.getByText(split,{exact:true});
+  await row.waitFor({timeout:1800});
+  assert.ok(await row.evaluate(n=>n.scrollWidth<=n.clientWidth+1));
+  await board.getByText("Amend scope").click();
+  await p.locator(".research-editor").getByText(split,{exact:true}).waitFor();
+  assert.equal(posts.length,0);
+});
+
 for(const width of [320,1180])test("Research amendment · an inferred observation needs a deliberate choice at "+width,async t=>{
   const {p,user,open,handlers,posts}=await portal(t,{width});
   user.briefing=true;

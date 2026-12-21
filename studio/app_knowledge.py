@@ -57,9 +57,18 @@ def _worker(c):
     return scope
 
 
-def _references_current(c, sources):
-    # Reopen the exact rows, without a topic search or a new use receipt.
-    # New unrelated matches must not retire a still-current source.
+def _references_current(c, sources, *, query=None):
+    if isinstance(sources, dict):
+        # A negative result or a count can change without any previous row changing.
+        # Rebuild only the signed, read-only projection. Never record a second use.
+        if query is None:
+            return False
+        selector = agent_history.selector(query)
+        return (digest(selector) == sources["selector"] and
+                digest(library.page(c.db, c.now, c.actor, selector["query"])) == sources["page"])
+    # Earlier receipts can still establish exact positive references, never an empty page.
+    if not sources:
+        return False
     scope, grants = library._access(c.db, c.now, c.actor)
     for key, stamp in sources:
         page = library.cited(c.db, c.now, c.actor, scope, grants, key)
@@ -83,21 +92,22 @@ def _search(c, args):
     # Derive navigation keys after recording the unchanged history projection.
     actions = []
     selected = library.citation(query.removeprefix("@guides:"))
-    sources = []
+    sources = dict(selector=c.signed["data"]["selector"], page=digest(page), keys=[])
     for group in ("notes", "guides", "contributions", "tools", "lessons"):
         for i, row in enumerate(page.get(group, ())):
             key = library.reference_key(group, row)
-            sources.append((key, digest(row)))
+            sources["keys"].append(key)
             row["key"] = key
             if group in ("contributions", "tools"):
                 row.update(status=org_library_view.method_status(row), task_key=f"peer:{row['target']}")
             if row["key"] != selected:
                 actions.append(Action("search", "Recheck reference", _target(row), dict(query=row["key"]),
                                       row=i, group=group))
-    summary = f"References found · {len(sources)}"
+    count = len(sources["keys"])
+    summary = f"References found · {count}"
     if page["truncated"]:
-        summary = f"Showing {len(sources)} references. Narrow the search for more matches."
-    return _reply(summary, page, actions=actions, sources=tuple(sources))
+        summary = f"Showing {count} references. Narrow the search for more matches."
+    return _reply(summary, page, actions=actions, sources=sources)
 
 
 def _public_target(scope, target, action):

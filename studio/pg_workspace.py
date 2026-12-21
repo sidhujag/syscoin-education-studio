@@ -8,9 +8,7 @@ is held over a model request. This is deliberately a single-workspace design.
 """
 from contextlib import closing, contextmanager, nullcontext
 from hashlib import sha256
-from pathlib import Path
 from secrets import token_hex
-from tempfile import TemporaryDirectory
 from threading import Lock
 import logging
 import os
@@ -37,15 +35,8 @@ def _initial_image(sources):
 
 
 def _bootstrap(sources, *, founder_only=False, pending_founder=False):
-    # Only ever create the empty seed here. No owner messages, keys or existing
-    # state touch the filesystem, even at cold start.
-    with TemporaryDirectory() as tmp:
-        path = Path(tmp) / "empty.sqlite"
-        org_store.init(path, founder_only=founder_only, pending_founder=pending_founder)
-        with closing(sqlite3.connect(path)) as db:
-            if db.execute("PRAGMA journal_mode=DELETE").fetchone()[0] != "delete":
-                raise RuntimeError("Cannot initialize Studio.")
-            return db.serialize()
+    # Even a new seed now contains the private workspace caption key.
+    return org_store.init(":memory:", founder_only=founder_only, pending_founder=pending_founder)
 
 
 def _persist(pg, prior, image, revision, *, prior_digest=None):
@@ -236,7 +227,8 @@ class Workspace:
             db.execute("BEGIN")
             if write:
                 org_guide_catalog.upgrade(db)
-                from . import org_discussions, org_repairs
+                from . import org_app_forms, org_discussions, org_repairs
+                org_app_forms.install(db)
                 org_discussions.upgrade(db)
                 # Qualify legacy repair receipts once on the first committed
                 # writer. The serialized read-only path remains untouched.

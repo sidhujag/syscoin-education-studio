@@ -157,6 +157,8 @@ class Turn:
     def _form(self, selected):
         if selected["action"] == "resolve":
             app, tool = self.client.resolve(selected["hit"])
+        elif selected["action"] == "shared_form":
+            app, tool = self.client.form(selected["card"])
         else:
             app = selected["app"]
             tool = self.client.describe(app, selected["tool"])
@@ -250,16 +252,24 @@ class Turn:
         if selected.get("evidence"):
             self.evidence = selected["evidence"]
             return _answer(result["text"])
-        if selected.get("action") not in ("resolve", "describe"):
+        if selected.get("action") not in ("resolve", "describe", "shared_form"):
             return result
         result = self._decide("form", lambda: self._form(selected))
         plan = result.get("proposal") or {}
         if plan.get("action") != "call":
             return result
+        if selected["action"] == "shared_form":
+            # Keep the exact invitation on resumed plans as well. Studio
+            # checks it under the same lock as the operation reservation.
+            if not plan["tool"].get("form_ref"):
+                raise ValueError("Reopen the current shared form.")
         app = plan["app"]
         for step in ("read", "next"):
             self.evidence.append(dict(app=app["id"], revision=app["revision"],
                                       request_id="app-" + digest([self.key, step]), approval=plan["tool"]["approval"]))
+            if app["native"] and plan["tool"].get("protocol", {}).get("channel") == "reference-search":
+                # Return the original selector for local rechecks. Studio stores only its digest.
+                self.evidence[-1]["query"] = plan["arguments"]["query"]
             with ExitStack() as running:
                 result = self._decide(step, lambda: self._read(step, plan, running))
             if result.get("state") != "completed":

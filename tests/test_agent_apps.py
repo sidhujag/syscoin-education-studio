@@ -328,7 +328,9 @@ class SignedApps(TestCase):
         app, tool = self.choose()
         other, = self.client.catalog("spare")["items"]
         other = self.client.preferences(other, enabled=True)
-        self.assertEqual(self.client.tools(other)["items"], [tool])
+        other_tool, = self.client.tools(other)["items"]
+        self.assertNotEqual(other_tool["form_source"], tool["form_source"])
+        self.assertEqual(other_tool, dict(tool, form_source=other_tool["form_source"]))
         ids = [agent_apps.request_id() for _ in range(8)]
         for key in ids:
             self.client.call(app, tool, {"build": "735"}, request_id=key)

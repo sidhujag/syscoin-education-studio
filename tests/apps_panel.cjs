@@ -439,6 +439,22 @@ test("Disable in another tab clears an open form and rechecks without contacting
   assert.equal(await p.getByLabel("Build",{exact:true}).inputValue(),"");
 });
 
+for(const [width,guest] of [[320,false],[1320,true]]){
+  test("An app with one operation keeps its settings and private results at "+width,async t=>{
+    const p=await mount(t,width,844,{guest});
+    await p.evaluate(()=>fx.open());await fill(p);
+    const access=p.getByText("Access & updates",{exact:true});
+    await access.click();await byName(p,"Disable app").waitFor();
+    await access.click();await click(p,"My results");
+    await p.getByText("No private results yet.").waitFor();
+    await click(p,"Back");await byName(p,"Run privately").waitFor();
+    assert.equal(await p.getByLabel("Build",{exact:true}).inputValue(),"735");
+    assert.equal(await byName(p,"My results").count(),1);
+    assert.equal(await access.count(),1);
+    assert.deepEqual(await calls(p,"call"),[]);assert.deepEqual(await calls(p,"preferences"),[]);
+  });
+}
+
 test("A provider outage leaves local results and personal controls reachable",async t=>{
   const p=await mount(t);
   await p.evaluate(()=>{fx.hook=d=>{if(d.action==="tools")throw Object.assign(Error("offline"),{status:409});};fx.open();});
@@ -980,4 +996,111 @@ test("A no-input result returns to the operation without proposing edits or a se
   await click(p,"Back to operation");
   await byName(p,"Run privately").waitFor();
   assert.deepEqual((await calls(p,"call")).map(c=>c.arguments),[{}]);
+});
+
+for(const guest of [false,true])test("Shared installation stays visible in chat, updates, voting and details for "+(guest?"participant":"owner"),async t=>{
+  const p=await mount(t,guest?320:1180,568,{guest});
+  await p.evaluate(()=>{
+    const apps=["staging","production"].map(id=>({...fx.app,id}));
+    fx.hook=d=>{
+      if(d.action==="catalog")return {items:apps.filter(a=>!d.query||a.id===d.query),next:null,pins:[]};
+      if(d.action==="shared"&&d.events)return {items:fx.shared.filter(c=>d.events.includes(c.event)),next:null};
+    };
+    for(const [index,app] of apps.entries()){
+      const card={event:17+index,app:app.id,name:app.name,provider:app.provider,revision:app.revision,
+        mode:"live",author:"Ari",audience:"Release · 6 members",destination:fx.ctx.destination,summary:"Build passed.",
+        stamp:"v"+index,choices:["Tuesday","Thursday"],counts:[0,0],choice:null,updated:1800000000};
+      const slot=document.createElement("div");
+      fx.shared.push(card);document.querySelector("#chat").append(slot);fx.panel.card(slot,structuredClone(card));
+    }
+  });
+  const inline=p.locator("#chat .ap-card");
+  for(const [i,id] of ["staging","production"].entries()){
+    const card=inline.nth(i);
+    assert.match(await card.innerText(),new RegExp("Workshop · "+id));
+    assert.equal(await card.locator(".ap-open").getAttribute("aria-description"),"Workshop · "+id);
+    assert.match(await card.locator(".ap-choice").first().getAttribute("aria-label"),new RegExp(id));
+    await card.locator(".ap-open").click();
+    const full=p.locator(".ap-panel .ap-card");await full.waitFor();
+    assert.match(await full.innerText(),new RegExp(id));
+    assert.match(await full.ariaSnapshot(),new RegExp(id));
+    assert.equal(await byName(p,"Open app privately").getAttribute("aria-description"),"Workshop · "+id);
+    await click(p,"Close Apps");
+  }
+  await p.evaluate(()=>fx.panel.shared());
+  for(const view of ["Shared","Updates"]){
+    await click(p,view);
+    const rows=p.locator(".ap-row");await rows.nth(1).waitFor();
+    assert.match(await rows.nth(0).innerText(),/Workshop · staging/);
+    assert.match(await rows.nth(1).innerText(),/Workshop · production/);
+  }
+  await p.getByLabel("Filter shared updates").fill("production");
+  assert.equal(await p.locator(".ap-row:visible").count(),1);
+  await click(p,"Close Apps");
+  const choice=inline.nth(1).locator(".ap-choice").first();
+  await choice.click();await p.locator("#chat .ap-choice[aria-pressed=true]").waitFor();
+  assert.match(await choice.getAttribute("aria-label"),/production/);
+  assert.deepEqual((await calls(p,"vote")).map(d=>d.event),[18]);
+  assert.deepEqual(await calls(p,"call"),[]);
+});
+
+for(const changed of [false,true])test("Fresh panel checks a previous share before another post, changed audience "+changed,async t=>{
+  const p=await mount(t,320,568,{guest:changed});
+  await p.evaluate(changed=>{
+    fx.hook=d=>d.action==="preview"?{stamp:"now",audience:"Release · 5 members",choices:["Tuesday","Friday"],
+      title:fx.records.get(d.source).summary,post_id:"separate_post_001",previous:{mode:"live",
+      ...(!changed&&{request_id:"original_post_001"})}}:null;
+    fx.open();
+  },changed);
+  await fill(p);await click(p,"Run privately");await click(p,"Share…");
+  await p.locator(".ap-confirmation button").waitFor();
+  const check=byName(p,"Check previous share"),more=byName(p,"Review a separate post");
+  assert.ok(await more.isVisible());assert.equal(await check.isEnabled(),!changed);
+  assert.equal((await calls(p,"share")).length,0);
+  if(!changed){
+    await check.click();await p.getByText("Shared in chat").waitFor();
+    const [original]=await calls(p,"share");
+    assert.equal(original.request_id,"original_post_001");assert.equal(original.mode,"live");
+    assert.equal(original.check_only,true);
+    await click(p,"Back");await click(p,"Share…");
+  }
+  await more.click();await byName(p,"Share snapshot").waitFor();
+  assert.equal((await calls(p,"share")).length,+!changed);
+  await click(p,"Share snapshot");await p.getByText("Shared in chat").waitFor();
+  const posts=await calls(p,"share");
+  assert.equal(posts.length,changed?1:2);
+  assert.equal(posts.at(-1).request_id,"separate_post_001");assert.equal(posts.at(-1).stamp,"now");
+  assert.ok(!("check_only" in posts.at(-1)));
+  assert.equal(await p.evaluate(()=>localStorage.length+sessionStorage.length),0);
+});
+
+for(const touch of [true,false])test("Short failed action keeps the receipt reachable by "+(touch?"touch":"keyboard"),async t=>{
+  const p=await mount(t,320,252);
+  await p.evaluate(()=>{
+    // A failed call can complete while focus is still on the panel heading.
+    fx.hook=d=>{if(d.action==="call"){document.querySelector(".ap-heading").focus();throw Error("offline");}};
+    fx.open();
+  });
+  await fill(p);
+  const run=byName(p,"Run privately");
+  if(touch)await run.tap();else await run.press("Enter");
+  const check=byName(p,"Check receipt");await check.waitFor();
+  assert.ok(await check.evaluate(el=>{
+    const r=el.getBoundingClientRect();
+    return el===document.activeElement&&el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));
+  }));
+  assert.equal((await calls(p,"call")).length,1);
+});
+
+test("A late unconfirmed receipt does not move focus out of chat",async t=>{
+  const p=await mount(t,1180);
+  await p.evaluate(()=>{
+    const draft=document.createElement("input");draft.id="draft";document.querySelector("#chat").append(draft);
+    fx.hook=d=>d.action==="call"?new Promise((_,fail)=>fx.fail=()=>fail(Error("offline"))):null;
+    fx.open();
+  });
+  await fill(p);await click(p,"Run privately");
+  await p.waitForFunction(()=>!!fx.fail);await p.locator("#draft").fill("Keep");
+  await p.evaluate(()=>fx.fail());await byName(p,"Check receipt").waitFor();
+  await p.keyboard.type(" this");assert.equal(await p.locator("#draft").inputValue(),"Keep this");
 });

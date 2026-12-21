@@ -121,6 +121,55 @@ class Directory(TestCase):
         self.assertEqual(names([dict(long, description="Weather alerts.")], "rainfall"), [])
 
 
+class PublicText(TestCase):
+    def setUp(self):
+        from studio import app_discovery
+        self.index = app_discovery._index
+        self.index.cache_clear()
+        self.addCleanup(self.index.cache_clear)
+
+    def test_long_body_is_tokenized_once_across_labels_queries_and_pages(self):
+        from unittest.mock import patch
+        from studio import client_terms
+
+        body = ("Available build reports. " * 24)[:592] + " tarifas"
+        rows = [dict(id=f"r{i}", name=f"Archive {i}", description=body) for i in range(15)]
+        with patch.object(client_terms, "_terms", wraps=client_terms._terms) as terms:
+            first = search(rows, "fees")
+            self.assertEqual(first, dict(items=rows[:12], next=12))
+            self.assertEqual(search(rows, "fees", first["next"]), dict(items=rows[12:], next=None))
+            self.assertEqual(search(rows, "r14")["items"], rows[-1:])
+            self.assertEqual(sum(call.args[0] == body for call in terms.call_args_list), 1)
+        changed = dict(rows[0], description=body[:-7] + "coastal")
+        self.assertFalse(search([changed], "fees")["items"])
+        self.assertEqual(search([changed], "coastal")["items"], [changed])
+
+    def test_public_text_survives_only_with_fresh_authority_and_current_flags(self):
+        public = dict(name="Tides", description="Reports. " * 60 + "Coastal forecast.")
+        raw = dict(public, revision="r1", enabled=True, permissions={"invoke": True},
+                   _operations=["harbor"], inputSchema={"properties": {"private": {}}})
+        self.assertEqual(names([raw], "harbor"), ["Tides"])
+        count = self.index.cache_info().currsize
+        self.assertFalse(search([], "forecast")["items"])
+        current = dict(public, revision="r2", enabled=False, permissions={"invoke": False})
+        self.assertFalse(search([current], "harbor")["items"])
+        self.assertEqual(search([current], "forecast", inputs=["private"])["items"], [current])
+        self.assertFalse(search([raw], "private")["items"])
+        self.assertEqual(self.index.cache_info().currsize, count)
+
+    def test_private_rows_and_oversized_bodies_never_enter_public_cache(self):
+        for kind in ("person", "note", "guide", "method", "tool", "solution"):
+            for length in (1, 76):
+                row = dict(kind=kind, name="Local", title="Orchid", description="Review " * length + "weather")
+                self.assertEqual(names([row], "weather"), ["Local"])
+        self.assertEqual(self.index.cache_info().currsize, 0)
+        for i in range(10):
+            row = dict(name="Archive", description="x" * 601 + f" tail{i}")
+            self.assertEqual(names([row], f"tail{i}"), ["Archive"])
+        self.assertLessEqual(self.index.cache_info().currsize, 1)
+        self.assertLessEqual(self.index.cache_info().maxsize, 32768)
+
+
 class Hybrid(TestCase):
     def setUp(self):
         from struct import pack

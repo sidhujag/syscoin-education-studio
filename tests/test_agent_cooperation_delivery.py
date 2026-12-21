@@ -3,10 +3,11 @@ from importlib.util import find_spec
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
+import time
 from unittest import TestCase, skipUnless
 from unittest.mock import patch
 
-from studio import agent_models, agent_relay, agent_wasm, org_store
+from studio import agent_discovery, agent_inference, agent_models, agent_relay, agent_tools, agent_wasm, org_store
 from studio.agent import Agent
 from studio.agent_connector import Studio
 from studio.agent_mission import Mission
@@ -59,6 +60,141 @@ class Delivery(TestCase):
         with reader.store() as db:
             self.assertEqual(db.execute("SELECT count(*) FROM org_cost_usage WHERE usage_ref=?", (ref,))
                              .fetchone()[0], 1)
+
+    def planning_outage(self, read):
+        current = agent_discovery.current
+        pins = []
+
+        def interrupt(db, worker, row, selected):
+            if worker.actor == "protocol" and row["phase"] == "plan":
+                pins.append(selected)
+                if len(pins) == read:
+                    with patch.object(worker._studio, "methods", side_effect=TimeoutError):
+                        return current(db, worker, row, selected)
+            return current(db, worker, row, selected)
+
+        with patch.object(agent_discovery, "current", interrupt):
+            held = advance(self.reopen, stop="held")
+        self.assertEqual(len(pins), read)
+        self.assertEqual((held["available"], held["peak_bound"]), (0, 2))
+        worker = self.reopen().people["protocol"].agent
+        with worker.store() as db:
+            runs = list(db.execute("SELECT usage_ref FROM agent_model_runs"))
+        self.assertEqual(len(runs), read - 1)
+        self.assertEqual(Agent(worker.path).run()["state"], "idle")
+        return held, pins[-1], runs[0][0] if runs else None
+
+    def recovered_plan(self, read):
+        held, pin, ref = self.planning_outage(read)
+        active = held["active"]
+        offline = self.reopen()
+        with patch.object(offline.people["protocol"].agent._studio, "methods", side_effect=TimeoutError):
+            self.assertEqual(offline.tick()["state"], "held")
+        self.assertEqual(offline.board.inspect()["active"], active)
+        self.assert_recovered(held)
+        report = self.reopen().board.inspect()
+        job, = (j for j in report["jobs"] if j["operation"] == active["operation"])
+        self.assertEqual(report["peak_bound"], held["peak_bound"])
+        self.assertEqual(job["goal"], active["goal"])
+        call, = job["trace"]["calls"]
+        self.assertEqual(f"apply:{call['effort']}:{call['route']}", active["method"])
+        self.assertEqual(job["trace"]["tool"]["tool"], pin)
+        if ref:
+            self.assertEqual(call["usage_ref"], ref)
+
+    def test_catalog_offline_before_planning(self):
+        self.recovered_plan(1)
+
+    def test_catalog_offline_after_the_model_receipt(self):
+        self.recovered_plan(2)
+
+    def test_reconnecting_does_not_substitute_a_newly_available_local_tool(self):
+        held, pin, _ = self.planning_outage(1)
+        trial = self.reopen()
+        reader = trial.people["protocol"].agent
+        reader.synthesize(trial.objective, trial.people["auxpow"].examples["initial"], objective=trial.objective)
+        self.assert_recovered(held)
+        job = self.reopen().board.inspect()["jobs"][-1]
+        self.assertEqual(job["trace"]["tool"]["tool"], pin)
+
+    def test_new_model_grant_cannot_take_over_the_interrupted_plan(self):
+        held, _, _ = self.planning_outage(1)
+        agent = self.reopen().people["protocol"].agent
+        route = held["active"]["method"].split(":", 2)[2]
+        with agent.store(write=True) as db:
+            agent_inference.revoke(db, agent.actor, route)
+            agent_inference.grant(db, agent.actor, route=route, payer="other")
+        for _ in range(3):
+            self.assertEqual(self.reopen().tick()["state"], "held")
+        self.assertEqual(self.reopen().board.inspect()["active"], held["active"])
+        with agent.store() as db:
+            self.assertFalse(db.execute("SELECT 1 FROM agent_model_runs").fetchone())
+
+    def test_withdrawal_cannot_trigger_an_alternative_after_reconnection(self):
+        held, pin, _ = self.planning_outage(1)
+        with org_store.database(self.home / "studio.db", write=True) as db:
+            agent_tools.withdraw(db, "auxpow", pin["id"], pin["version"], now=int(time.time()), reason="Obsolete")
+        with patch.object(agent_models, "complete", side_effect=AssertionError("Replaced plan")), \
+                patch.object(Studio, "use_shared", side_effect=AssertionError("Withdrawn method")):
+            for _ in range(3):
+                self.assertEqual(self.reopen().tick()["state"], "held")
+        self.assertEqual(self.reopen().board.inspect()["active"], held["active"])
+
+    def test_withdrawn_job_cannot_spend_the_reserved_call_on_reconnection(self):
+        held, _, _ = self.planning_outage(1)
+        self.reopen().board.withdraw(held["active"]["operation"], "Do not continue")
+        with patch.object(agent_models, "complete", side_effect=AssertionError("Withdrawn request")) as model:
+            self.assertEqual(self.reopen().tick()["state"], "held")
+        model.assert_not_called()
+
+    def cancel_during_read(self, tool):
+        held, _, _ = self.planning_outage(1)
+        if tool:
+            self.assertEqual(self.reopen().tick()["state"], "ready")
+        trial = self.reopen()
+        studio = trial.people["protocol"].agent._studio
+        methods = studio.methods
+
+        def cancel(binding):
+            cards = methods(binding)
+            trial.board.withdraw(held["active"]["operation"], "Do not continue")
+            return cards
+
+        with patch.object(studio, "methods", cancel), patch.object(agent_models, "complete") as model, \
+                patch.object(studio, "use_shared") as execute:
+            self.assertEqual(trial.tick()["state"], "held")
+        model.assert_not_called()
+        execute.assert_not_called()
+        self.assertEqual(self.reopen().tick()["state"], "held")
+
+    def test_withdraw_job_while_rechecking_before_model(self):
+        self.cancel_during_read(False)
+
+    def test_withdraw_job_while_rechecking_before_tool(self):
+        self.cancel_during_read(True)
+
+    def test_withdrawn_grant_keeps_the_original_receipt_without_using_the_tool(self):
+        held, _, ref = self.planning_outage(2)
+        agent = self.reopen().people["protocol"].agent
+        route = held["active"]["method"].split(":", 2)[2]
+        with agent.store(write=True) as db:
+            agent_inference.revoke(db, agent.actor, route)
+        with patch.object(Studio, "use_shared") as tool:
+            for _ in range(3):
+                self.assertEqual(self.reopen().tick()["state"], "held")
+        tool.assert_not_called()
+        with agent.store() as db:
+            self.assertEqual([r[0] for r in db.execute("SELECT usage_ref FROM agent_model_runs")], [ref])
+
+    def test_model_outcome_unknown_on_reconnect_does_not_reopen_the_request(self):
+        held, _, _ = self.planning_outage(1)
+        with patch.object(agent_models, "complete", side_effect=TimeoutError) as model:
+            for _ in range(3):
+                self.assertEqual(self.reopen().tick()["state"], "unknown")
+        model.assert_called_once()
+        self.assertEqual(self.reopen().board.inspect()["active"], held["active"])
+        with org_store.database(self.home / "studio.db") as db:
+            self.assertFalse(db.execute("SELECT 1 FROM agent_tool_runs WHERE phase='run'").fetchone())
 
     def shared_outage(self, accepted):
         invoke = Studio.use_shared

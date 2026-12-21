@@ -11,7 +11,8 @@ import re
 from . import agent_wasm as wasm
 
 
-OPENER = r"""["'\s]*[=:({\[<]["'\s]*"""
+# Assignment and enclosure are independent ("field=[…]", "field: (…)").
+OPENER = r"""["'\s]*(?:[=:](?:\s*[({\[<])?|[({\[<])["'\s]*"""
 LABEL = r"(?<![\w.-])([\w.-]{1,64})" + OPENER
 
 
@@ -121,23 +122,42 @@ _RUN = '(func (export "run") (param $n i32) (result i32)'
 
 # Match structural delimiters first, then trim demonstrated whitespace
 # within those bounds. Never seek padding across a closing delimiter.
+def _space_width():
+    """Emit one UTF-8 White_Space predicate for both edges of a slice."""
+    lines = ["(func $padding (param $p i32) (param $size i32) (param $back i32) (result i32)",
+             " (local $v i32)"]
+    # For the trailing edge p is one past the end. Only peek inside
+    # the selected value, at the start or at p minus the encoded width.
+    groups = (" \t\n\v\f\r", "\u0085\u00a0",
+              "\u1680"+''.join(map(chr, range(0x2000, 0x200b)))+"\u2028\u2029\u202f\u205f\u3000")
+    for width, group in enumerate(groups, 1):
+        address = f"(i32.sub (local.get $p) (i32.mul (local.get $back) (i32.const {width})))"
+        if width == 3:
+            # The input and output halves share a single 64 KiB page.
+            value = f"(i32.and (i32.load {address}) (i32.const 16777215))"
+        else:
+            value = f"(i32.load{8*width}_u {address})"
+        lines.append(f" (if (i32.ge_u (local.get $size) (i32.const {width})) (then (local.set $v {value})")
+        for char in group:
+            encoded = int.from_bytes(char.encode(), "little")
+            lines.append(f"  (if (i32.eq (local.get $v) (i32.const {encoded})) (then (return (i32.const {width}))))")
+        lines.append(" ))")
+    return "\n".join(lines + [" (i32.const 0))"])
+
+
 _TRIM_LEFT = """(block $started
  (loop $leading
-  (br_if $started (i32.eqz (local.get $size)))
-  (local.set $last (i32.load8_u (local.get $a)))
-  (br_if $started (i32.and (i32.ne (local.get $last) (i32.const 32))
-                           (i32.gt_u (i32.sub (local.get $last) (i32.const 9)) (i32.const 4))))
-  (local.set $a (i32.add (local.get $a) (i32.const 1)))
-  (local.set $size (i32.sub (local.get $size) (i32.const 1)))
+  (local.set $last (call $padding (local.get $a) (local.get $size) (i32.const 0)))
+  (br_if $started (i32.eqz (local.get $last)))
+  (local.set $a (i32.add (local.get $a) (local.get $last)))
+  (local.set $size (i32.sub (local.get $size) (local.get $last)))
   (br $leading)))"""
 _TRIM = """(block $trimmed
  (loop $trim
-  (br_if $trimmed (i32.eqz (local.get $size)))
-  (local.set $size (i32.sub (local.get $size) (i32.const 1)))
-  (local.set $last (i32.load8_u (i32.add (local.get $a) (local.get $size))))
-  (br_if $trim (i32.eq (local.get $last) (i32.const 32)))
-  (br_if $trim (i32.le_u (i32.sub (local.get $last) (i32.const 9)) (i32.const 4)))
-  (local.set $size (i32.add (local.get $size) (i32.const 1)))))"""
+  (local.set $last (call $padding (i32.add (local.get $a) (local.get $size)) (local.get $size) (i32.const 1)))
+  (br_if $trimmed (i32.eqz (local.get $last)))
+  (local.set $size (i32.sub (local.get $size) (local.get $last)))
+  (br $trim)))"""
 
 
 def _padded(left, right):
@@ -177,6 +197,8 @@ def _compile(program, *, field=False):
             code.append(_TRIM)
         code.extend(("(memory.copy (local.get $w) (local.get $a) (local.get $size))",
                      "(local.set $w (i32.add (local.get $w) (local.get $size)))"))
+    if _TRIM_LEFT in code or _TRIM in code:
+        routines.insert(0, _space_width())
     return "\n".join(['(module (memory (export "memory") 1 1)', *routines,
                       _RUN,
                       '(local $a i32) (local $size i32) (local $w i32)' +

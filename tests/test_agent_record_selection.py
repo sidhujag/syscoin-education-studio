@@ -682,6 +682,8 @@ class FormattedReaders(shared.Connected):
         for prefix in ("Correction:", "Correction at 14:30:", "At 09:15, correction:",
                        "Correction at 2:30 PM:", "Correction at 14:30:00 UTC:",
                        "Correction at 2:30 PM UTC:", "Correction at 8:20:45 AM PDT:",
+                       "Correction at 9:08\u202fAM EST:", "9:08\u00a0am Eastern Time: Correction,",
+                       "14:30:02.500 UTC: Correction,", "At 8:00 local time: Correction,",
                        "14:30:00 UTC: Correction,", "2:30 PM: Correction,",
                        "At 5:09 am UTC+5: Correction,", "At 09:09:09 UTC+05:30: Correction,"):
             note = record.replace("Correction:", prefix)
@@ -885,10 +887,26 @@ class FormattedReaders(shared.Connected):
                     self.assertTrue(agent_discovery.ambiguous_input(reader, f"ref{start} A23" + sibling))
                     self.assertFalse(agent_discovery.ambiguous_input(reader, f"ref{start}A23{stop}" + sibling))
                 if stop == '"':
-                    self.assertTrue(agent_discovery.ambiguous_input(reader, 'ref="A23, "other": "R15"'))
+                    for key in ("other", "other label", "other label 2"):
+                        self.assertTrue(agent_discovery.ambiguous_input(reader, f'ref="A23, "{key}": "R15"'))
+                        self.assertFalse(agent_discovery.ambiguous_input(reader, f'ref="A23", "{key}": "R15"'))
 
     def test_padding_before_a_close_cannot_select_a_different_field(self):
         self.check_padding("[", "]")
+
+    def test_assignment_and_enclosure_select_one_value_with_pasted_spacing(self):
+        for opening,closing in (("=[","]"),(" : [","]"),("={","}"),("=(",")")):
+            with self.subTest(opening=opening):
+                cases = [dict(input=f"{p}ref{opening} {v} {closing}.", output=v)
+                         for p,v in (("p ","A21"),("q:","B38"))]
+                release = agent_synthesis.proposal("Reference", cases)
+                self.assertEqual(agent_synthesis.reader(release)["field"],"ref")
+                self.assertEqual(agent_synthesis.reader(release, synthesized=True),
+                                 agent_synthesis.reader(release))
+                values = [f"ref{opening}{gap}K09{gap}{closing} owner{opening} J28 {closing}."
+                          for gap in ("", "\t", "\u00a0", "\u202f", "\u2002", "\u3000")]
+                results = agent_wasm.run(release["source"],release["contract"],values)["cases"]
+                self.assertEqual([r.get("value") for r in results], ["K09"]*len(values))
 
     def test_padding_before_a_quote_cannot_select_a_different_field(self):
         self.check_padding('="', '"')

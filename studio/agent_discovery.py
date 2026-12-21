@@ -165,8 +165,14 @@ _REFERENT = re.compile(r"\b(?:" + "|".join(_PREPOSITIONS) + rf")\s+(?:the\s+)?([
 # A sentence ending in a quantity ("24 kg. Correction: ...") is
 # still part of the same record. Dots and dashes join tokens internally.
 _HEADER = re.compile(r"(?<![\w.-])([\w.-]{0,63}\w)[ \t]+#?" + rf"({_ID_CHAR}{{1,64}})[ \t]*:")
-_CLOCK = re.compile(r"(?<!\w)((?:[01]?\d|2[0-3]):)[0-5]\d(?::[0-5]\d)?(?!\d)"
-                    r"(?:[ \t]*(?:am|pm)\b)?(?:[ \t]*(?:utc|gmt)?[+-]\d{1,2}(?::?[0-5]\d)?\b)?", re.I)
+# A pasted time may include fractional seconds, a day period and a
+# spelled-out zone. Mask only this span, preserving all source offsets.
+_CLOCK = re.compile(
+    r"(?<!\w)((?:[01]?\d|2[0-3]):)[0-5]\d(?::[0-5]\d(?:[.,]\d+)?)?(?!\d)"
+    r"(?:[^\S\r\n]*(?:am|pm)\b)?"
+    r"(?:(?:[^\S\r\n]+[^\W\d_]+){1,4}[^\S\r\n]+time\b)?"
+    r"(?:[^\S\r\n]*(?:utc|gmt)?[+-]\d{1,2}(?::?[0-5]\d)?\b)?"
+    r"(?:[^\S\r\n]+(?-i:[A-Z]{2,5})(?=[,:;.]))?:?", re.I)
 RECORD_HELP = "Choose one record. Name its identifier or provide just that record as the tool input."
 _FILLER = {"failed", "failing", "fail", "field", "value", "only", "output", "result"}
 _ALIASES = {"id": "identifier", "arch": "architecture", "cpu": "processor", "pkg": "package",
@@ -181,7 +187,7 @@ def record_input(question, source, *, legacy=False):
 
     def repeated(text):
         # Repeated hours or offsets are not duplicate field labels.
-        keys = re.findall(_LABEL, _CLOCK.sub(" ", text.casefold()))
+        keys = re.findall(_LABEL, _CLOCK.sub(" ", text).casefold())
         return len(keys) != len(set(keys))
 
     # A line may contain several records. Match complete header tokens, never
@@ -506,8 +512,7 @@ def ambiguous_input(reader, text, goal="", *, declared=None):
             opening = label[0].rstrip()[-1]
             if (not value.strip() or opening in value
                     or any(agent_synthesis._close(m[0]) for m in re.finditer(_LABEL, value + close))
-                    or opening == close and re.match(r"[\w.-]+[" + close + r"]\s*[:=]", text[end+1:])
-                    or any(c.isspace() and not c.isascii() for c in (value[0], value[-1]))):
+                    or opening == close and re.match(r"[^" + close + r"\r\n]+" + close + r"\s*[:=]", text[end+1:])):
                 return True
     for size, tag in reader.get("openings", ()):
         first = agent_synthesis.opening_offset(text, size, tag)

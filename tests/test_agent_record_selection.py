@@ -472,6 +472,22 @@ class FormattedReaders(shared.Connected):
                     with patch.object(self.reader, "use_shared", side_effect=AssertionError("Wrong output")):
                         self.assertEqual(self.agent.run(goal=goal, steps=3)["state"], "help")
 
+    def test_inferred_architecture_does_not_select_a_reader_that_also_returns_status(self):
+        def examples(a, b):
+            return [dict(input=f"target[{a}] status[ok].", output=f"{a} | ok"),
+                    dict(input=f"status[red] target[{b}].", output=f"{b} | red")]
+        source = "build 7: target[msp] status[old]."
+        selected = "build 8: target[arm64] status[red]."
+        for remote in (True, False):
+            self.compare("Hardware", None, "Report target and status for build 8.",
+                         source, selected, "build 8: target[riscv].", "arm64 | red", examples, remote=remote)
+            for question in (Records.question, "Return only the architecture for build 8."):
+                with self.subTest(shared=remote, question=question):
+                    key = self.agent.goal(question, tool="auto", args=source+" "+selected, exact=True,
+                                          shared=remote, contacts={})
+                    with patch.object(self.reader, "use_shared", side_effect=AssertionError("Wrong output")):
+                        self.assertEqual(self.agent.run(goal=key, steps=3)["state"], "help")
+
     def test_example_key_cannot_vouch_for_an_executable_that_reads_only_a_suffix(self):
         label = "current_successful_build_architecture_id"
         examples = [dict(input=f"a {label}[north]!", output="north"),
@@ -484,6 +500,25 @@ class FormattedReaders(shared.Connected):
         with self.agent.store() as db:
             card, = agent_tools.discover(db, self.agent.actor, "Architecture")
         self.assertTrue(card["manual_only"])
+        from studio.agent_connector import Studio
+        author = Agent.create(self.h.root / "transfer", "Flint")
+        host = Studio(self.team, "protocol", clock=lambda: self.now)
+        host.authorize(author, kinds=["tool"], expires=self.now+60)
+        author.connect(host)
+        with patch.object(agent_synthesis, "proposal", return_value=method):
+            old = author.synthesize("Architecture", examples, objective="Architecture")
+        author.share("tool", old["id"], version=old["version"])
+        transfer, = author.sync()
+        pair = transfer["id"], transfer["version"]
+        reviewer = transfer["reviewer"]
+        with org_store.database(self.team, write=True) as db:
+            independent = [dict(input=f"{label}[mips]", output="mips"),
+                           dict(input=f"{label}[riscv]", output="riscv")]
+            self.assertTrue(agent_tools.evaluate(db, reviewer, *pair, independent, objective="Architecture",
+                                                request_id="review", now=self.now)["ok"])
+            agent_tools.approve(db, reviewer, *pair, now=self.now, reason="Fresh tests passed.")
+        released, = self.agent.search("Architecture")
+        self.assertTrue(released["manual_only"])
         row = f"build 8: prior_successful_build_architecture_id[east] {label}[west]."
         goal = self.agent.goal(f"Report the {label} for build 8.", args=row, tool="auto", exact=True)
         self.assertEqual(self.agent.run(goal=goal, steps=3)["state"], "help")

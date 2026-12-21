@@ -609,7 +609,10 @@ def _card(row, manifest, shared):
                 name=row["name"], purpose=manifest["purpose"], contract=manifest["contract"],
                 abi=manifest["abi"], shared=shared, capabilities=manifest["capabilities"])
     try:
-        reader = agent_synthesis.reader(manifest, synthesized=row["origin"] == "examples-v1")
+        # A probe can restrict automation after transfer. Only a matching
+        # executable can establish which fields the reader actually uses.
+        learned = row["origin"] == "examples-v1" or agent_synthesis.has_probe(manifest["tests"])
+        reader = agent_synthesis.reader(manifest, synthesized=learned)
     except ValueError:
         # Keep the release visible for review without inferring that its
         # executable checks the same field boundaries as its examples.

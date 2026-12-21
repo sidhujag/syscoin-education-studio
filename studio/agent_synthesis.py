@@ -129,6 +129,15 @@ def _compile(program, *, field=False):
                       '(i32.sub (local.get $w) (i32.const 32768))))'])
 
 
+def _probe(examples):
+    return "probe" + wasm.digest(examples)[:8]
+
+
+def has_probe(tests):
+    """A generated variation test travels with the artifact through import."""
+    return len(tests) >= 3 and isinstance(tests[-1]["input"], str) and _probe(tests[:-1]) in tests[-1]["input"]
+
+
 def reader(manifest, *, synthesized=False):
     """Publish only the labels read by a verified generated program."""
     if manifest["contract"] != {"input": "string", "output": "string"}:
@@ -165,7 +174,7 @@ def proposal(name, examples, *, purpose=None):
         sources.append(wasm.encode(case["input"], "string"))
         targets.append(wasm.encode(case["output"], "string", output=True))
     program, tokens, variable = _induce(sources, targets)
-    marker = "probe" + wasm.digest(examples)[:8]
+    marker = _probe(examples)
     extra = dict(input=sources[0].replace(variable, marker, 1),
                  output="".join(marker if t == variable else t for t in tokens))
     return dict(name=name, purpose=purpose or f"Extract {name} from text",

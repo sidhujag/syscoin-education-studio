@@ -499,9 +499,14 @@ def rank(cards, row, value=None, *, db=None):
                 continue
             # A word shared by two distinct record keys cannot substitute
             # for the requested field, even if its parser has been retired.
+            if len(labels) > 1 and not named and not catalogue:
+                # Inferring one field cannot establish a compound request.
+                # Opaque source keys may have a matching declared output.
+                declared = _subject(card["purpose"])
+                if not (_COMPOUND.search(subject) and _COMPOUND.search(declared)
+                        and wanted == _concepts(declared)):
+                    continue
             if named and labels:
-                # A verified reader emits every selected field. A generic
-                # description cannot make a compound answer a single value.
                 if named != {tuple(client_terms._words(label)) for label in labels}:
                     continue
             elif named:

@@ -553,9 +553,12 @@ class FormattedReaders(shared.Connected):
                     self.assertFalse(agent_discovery.ambiguous_input(reader, original+" The payment status is due."))
                     for update in ("its status", "STATUS", "the status", "the booking's status",
                                    "the booking’s status", "the booking status"):
-                        for dash in ("—", "-"):
-                            text = f"{original} Correction {dash} {update} is closed."
+                        for dash in (" — ", " - ", "—"):
+                            text = f"{original} Correction{dash}{update} is closed."
                             self.assertTrue(agent_discovery.ambiguous_input(reader, text))
+            for noun in ("the booking 2", "booking 2's", "booking #2’s"):
+                text = f"booking 2: {phrase}closed. Correction, {noun} status is open."
+                self.assertTrue(agent_discovery.ambiguous_input(reader, text))
             for extra in ("", " The room status is open.", " The payment status is due."):
                 self.assertTrue(agent_discovery.ambiguous_input(reader, "room 2: " + phrase + "closed." + extra))
 
@@ -566,6 +569,29 @@ class FormattedReaders(shared.Connected):
         text = "order 2: the tax code is green. The shipping code is pink."
         self.assertTrue(agent_discovery.ambiguous_input(reader, text, "Read the code for order 2."))
         self.assertFalse(agent_discovery.ambiguous_input(reader, text, "Read the tax code for order 2."))
+
+    def test_read_the_complete_requested_field_inside_a_record(self):
+        for owner in ("", "order ", "order’s "):
+            for field, other in (("tax code", "shipping code"), ("shipping postal code", "shipping code"),
+                                 ("previous code", "code")):
+                phrase = f"{owner}{field} is "
+                cases = [dict(input=f"order {i}: {phrase}{word}.", output=word)
+                         for i, word in enumerate(("red", "blue"))]
+                reader = agent_synthesis.reader(agent_synthesis.proposal("Code", cases))
+                text = f"order 2: {phrase}green. The shipping code is yellow."
+                with self.subTest(owner=owner, field=field):
+                    for request, hold in ((field, False), (other, True)):
+                        goal = f"Read the {request} for order 2."
+                        self.assertEqual(agent_discovery.ambiguous_input(reader, text, goal), hold)
+
+    def test_an_unheaded_note_can_distinguish_two_named_fields(self):
+        for field in ("tax code", "the order’s tax code", "shipping postal code"):
+            cases = [dict(input=f"{field} is {word}.", output=word) for word in ("blue", "red")]
+            reader = agent_synthesis.reader(agent_synthesis.proposal("Shipping", cases))
+            text = f"{field} is green. The shipping code is yellow."
+            query = "tax code" if "tax" in field else field
+            self.assertFalse(agent_discovery.ambiguous_input(reader, text, f"Read the {query}."))
+            self.assertTrue(agent_discovery.ambiguous_input(reader, text, "Read the shipping code."))
 
     def test_every_slice_is_checked_before_using_a_saved_line(self):
         cases = [dict(input=f"part[{a}] state~{b};", output=f"{a} | {b}")

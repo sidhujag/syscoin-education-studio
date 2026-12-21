@@ -359,20 +359,40 @@ def _named_keys(text, keys):
     return found
 
 
+def _prose(value):
+    # Only comparison ignores presentation and possessives. The
+    # executable must still find its exact opening.
+    value = re.sub(r"\s+", " ", value.casefold())
+    return re.sub(r"(?<=\w)['’]s(?= )", "", value)
+
+
+def _different_field(phrase, goal, owner):
+    """Require the compound field, even if the tool title matches."""
+    label = _prose(phrase)
+    if owner:
+        label = re.sub(rf"^{owner}\s+", "", label, flags=re.I)
+    # A learned opening can also be a verb phrase. Only check a noun
+    # phrase with a visible field separator.
+    named = re.match(r"([\w.-]+(?:\s+[\w.-]+)+?)(?:\s+(?:is|was|are|were)\b|[^\w\s.-])", label)
+    if not named:
+        return False
+    wanted = _prose(_subject(goal))
+    words = named[1].split()
+    # Without a heading the first word may itself identify the subject.
+    # Its omission cannot change the rest of the requested phrase.
+    if not owner and _concepts(wanted) == _concepts(" ".join(words[1:])):
+        words = words[1:]
+    return not re.search(_word(r"\s+".join(map(re.escape, words))), wanted)
+
+
 def _ambiguous_field(field, text, subject):
     """Compare references, keeping distinct qualified fields apart."""
-    def prose(value):
-        # Only comparison ignores presentation and possessives. The
-        # executable has already located its exact opening.
-        value = re.sub(r"\s+", " ", value.casefold())
-        return re.sub(r"(?<=\w)['’]s(?= )", "", value)
-
-    field, text = prose(field), prose(text)
+    field, text = _prose(field), _prose(text)
     ends = {m.end() for m in re.finditer(r"(?<![\w.-])" + re.escape(field), text)}
     # A correction can drop a subject ("booking status is" becomes
     # "its status is"). Count the same reference just once. "The shipping
     # code is" does not supply a second occurrence of "the tax code is".
-    boundary = rf"(?:^|[^\w\s] |\b(?:{subject}) )"
+    boundary = rf"(?:^|[^\w\s.-] ?|[.-] |\b(?:{subject}) )"
     while len(field.split()) > 2:
         field = field.partition(" ")[2]
         ends.update(m.end() for m in re.finditer(boundary + re.escape(field), text, re.I))
@@ -391,9 +411,11 @@ def ambiguous_input(reader, text, goal=""):
         # elsewhere, separate its field from shared punctuation, a clipped
         # header or a determiner the examples happened to have in common.
         head = _HEADER.match(text)
+        owner = None
         subject = r"the|its"
         if head:
-            subject = rf"(?:the\s+)?{re.escape(head[1])}(?:['’]s)?|{subject}"
+            owner = rf"{re.escape(head[1])}(?:\s+#?{re.escape(head[2])})?(?:['’]s)?"
+            subject = rf"(?:the\s+)?{owner}|{subject}"
         phrase = re.split(r"[:;!?\n](?=\W*\w)", text[first:first+size])[-1]
         phrase = re.sub(r"^\W*(?:(?:the|its)\s+(?=\w))?", "", phrase, flags=re.I)
         # Training across different subjects can leave an opening
@@ -405,13 +427,8 @@ def ambiguous_input(reader, text, goal=""):
         # A complete owner in the selector is still a qualifier. Compare
         # it to the record instead of trusting the examples' subject.
         field = re.sub(r"^.*?['’]s\s+(?=\w)", "", phrase, flags=re.I)
-        if head and field == phrase:
-            # A noun can qualify a field without a possessive. It must
-            # identify the record or be part of the requested field.
-            qualifier = re.match(r"([\w.-]+)\s+(?=\w+\s+\w)", phrase)
-            if qualifier and qualifier[1].casefold() != head[1].casefold():
-                if qualifier[1].casefold() not in _subject(goal).split():
-                    return True
+        if (head or goal) and _different_field(phrase, goal, owner):
+            return True
         first = end - len(field if head else phrase)
         if first and re.match(r"[\w.-]", text[first - 1]):
             return True

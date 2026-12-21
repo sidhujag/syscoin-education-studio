@@ -1,5 +1,5 @@
 """Workspace Apps directory. A listing, a grant and personal consent are separate."""
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from functools import cached_property
 import json
 import os
@@ -48,6 +48,7 @@ class Installation:
     access: dict
     managed: bool = False
     coordinator: bool = False
+    views: dict = field(default_factory=dict, repr=False)
 
     @classmethod
     def configured(cls, entry):
@@ -71,6 +72,7 @@ class Installation:
             app_mcp.resource_map(server)
         except ValueError:
             raise ConfigError("server.resources needs short aliases and unique fixed URIs.") from None
+        views = app_mcp.view_map(server)
         for index, (principal, grant) in enumerate(grants.items()):
             if (not _PRINCIPAL.fullmatch(principal) or not isinstance(grant, dict)
                     or grant.keys() - {"invoke", "present", "subscribe", "revision"}
@@ -85,7 +87,7 @@ class Installation:
                 raise ConfigError(f"access[{index}].present must include only operations listed in invoke.")
         # Curation authority can change independently of installed access.
         profile["revision"] = digest([profile, server, grants] if managed else [profile, server])
-        return cls(profile, server, grants, managed, coordinator)
+        return cls(profile, server, grants, managed, coordinator, views)
 
 
 class Hub:
@@ -240,6 +242,7 @@ class Directory:
         self.owner, self.items, self.unavailable = owner, items, unavailable
         self.visible, self._stamp = visible, stamp
         self._principals = {}
+        self.view_sources = {}
         self.context = None
         self.native = {}
         self._offers = {}
@@ -422,6 +425,10 @@ class Directory:
         row = org_app_results.saved(db, actor, source)
         if (row and row["binding"] == access.binding and row["app"] == app and row["state"] == "succeeded"
                 and access.permits("present", row["tool"])):
+            # Retain the checked receipt version for this read only. Neither the
+            # render permission nor the provider resource belongs in the published result.
+            if published and access.enabled and row["tool"] in access.install.views:
+                self.view_sources[actor, source] = (access.authority, row["version"])
             profile = access.install.profile
             return dict(name=profile["name"], provider=profile["provider"], tool=row["tool"],
                         summary=row["summary"], data=json.loads(row["data"]), updated=row["updated"])

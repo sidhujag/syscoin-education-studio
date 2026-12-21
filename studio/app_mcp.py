@@ -1,11 +1,16 @@
 """One approved read on a fresh MCP connection. The host owns grants and receipts."""
 import asyncio
+import base64
 from contextlib import AsyncExitStack, contextmanager
 import hashlib
 import json
 import os
 import re
 from urllib.parse import urlsplit
+
+
+_VIEW_MIME = "text/html;profile=mcp-app"
+_VIEW_BYTES = 512 * 1024
 
 
 class Rejected(ValueError):
@@ -16,9 +21,34 @@ class ConfigError(Rejected):
     """Safe installation diagnostic. Only static labels and numeric positions."""
 
 
+def view_map(server):
+    """Pin each view to one tool and one immutable, local-to-MCP resource."""
+    entries = server.get("views", {})
+    if not isinstance(entries, dict):
+        raise ConfigError("server.views must be an object keyed by tool name.")
+    approved, pins = {}, {}
+    for index, (name, entry) in enumerate(entries.items()):
+        field = f"server.views[{index}]"
+        if (not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9_.-]{1,128}", name)
+                or not isinstance(entry, dict) or set(entry) != {"uri", "sha256"}):
+            raise ConfigError(f"{field} needs a tool name, uri and sha256.")
+        uri, digest = entry["uri"], entry["sha256"]
+        if (not isinstance(uri, str) or len(uri) > 1024
+                or not re.fullmatch(r"ui://[A-Za-z0-9_.~-]+(?:/[A-Za-z0-9_.~-]+)*", uri)
+                or any(part in (".", "..") for part in uri[5:].split("/"))):
+            raise ConfigError(f"{field}.uri needs a fixed ui:// resource.")
+        if not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest):
+            raise ConfigError(f"{field}.sha256 needs 64 lowercase hexadecimal digits.")
+        if pins.setdefault(uri, digest) != digest:
+            raise ConfigError(f"{field}.sha256 must match the other pin for this resource.")
+        approved[name] = dict(uri=uri, sha256=digest)
+    return approved
+
+
 def endpoint(server, *, preflight=False):
     """Validate one transport without connecting. HTTPS has no local command."""
-    fields = server.keys() - {"resources"}
+    view_map(server)
+    fields = server.keys() - {"resources", "views"}
     if fields == {"command"}:
         command = server["command"]
         if not isinstance(command, list) or not command or not all(isinstance(s, str) for s in command):
@@ -82,6 +112,11 @@ class _Provider:
     refused = False
 
     async def _status(self, response):
+        # Suppress redirect targets (logged by the SDK) and prevent a 3xx
+        # body from being mistaken for a successful JSON or event stream.
+        if response.is_redirect:
+            response.headers.pop("location", None)
+            response.headers.pop("content-type", None)
         # The SDK maps a bare HTTP refusal and an ambiguous 5xx to the
         # same INTERNAL_ERROR. Keep the actual disposition for this POST.
         if response.request.method == "POST":
@@ -130,7 +165,13 @@ class _Provider:
                 headers=headers, trust_env=False, max_redirects=0, timeout=10,
                 event_hooks={"response": [self._status]}))
             transport = streamable_http_client(server["url"], http_client=http)
-        return await stack.enter_async_context(Client(transport, cache=None, read_timeout_seconds=10))
+        extensions = None
+        if server.get("views"):
+            from mcp.client import advertise
+
+            extensions = [advertise("io.modelcontextprotocol/ui", {"mimeTypes": [_VIEW_MIME]})]
+        return await stack.enter_async_context(Client(transport, cache=None, extensions=extensions,
+                                                      read_timeout_seconds=10))
 
 
 def _visible(entry):
@@ -168,7 +209,15 @@ async def _pages(listing):
         cursors.add(cursor)
 
 
-async def _tools(client, approved):
+def _linked(tool, pin):
+    meta = tool.meta or {}
+    ui = meta.get("ui")
+    return (isinstance(ui, dict) and ui.get("resourceUri") == pin["uri"]
+            and ui.get("visibility", ["model", "app"]) in (["model"], ["app", "model"], ["model", "app"])
+            and meta.get("ui/resourceUri", pin["uri"]) == pin["uri"])
+
+
+async def _tools(client, approved, views, *, reading=False):
     tools, names = [], set()
     async for page in _pages(client.list_tools):
         for tool in page.tools:
@@ -178,8 +227,17 @@ async def _tools(client, approved):
                 raise Rejected("App operation names must be unique.")
             names.add(tool.name)
             item = _describe(tool)
-            if item:
-                tools.append(item)
+            if not item:
+                continue
+            # The version identifies the operation. The optional UI binding
+            # is independent and checked again on each read and form call.
+            pin = views.get(tool.name)
+            if pin and _linked(tool, pin):
+                if "app" in tool.meta["ui"].get("visibility", ["model", "app"]):
+                    item["interactive"] = True
+            elif reading:
+                continue
+            tools.append(item)
     return tools
 
 
@@ -303,8 +361,47 @@ async def _call(client, item, arguments, resource):
     return {"summary": text or "This result has no text preview.", "data": data}
 
 
-async def _run(server, request=None):
+async def _view(client, pin):
+    from mcp import types
+    from pydantic import TypeAdapter
+
+    # A single SDK request, with no input challenge retries. Preserve the wire
+    # keys because the SDK's text/blob union silently drops a second payload.
+    request = types.ReadResourceRequest(params=types.ReadResourceRequestParams(uri=pin["uri"]))
+    result = await client.session.send_request(request, TypeAdapter(dict))
+    parts = result.get("contents")
+    if (result.get("resultType", "complete") != "complete" or not isinstance(parts, list)
+            or len(parts) != 1 or not isinstance(parts[0], dict)):
+        raise Rejected("Expected one completed app view.")
+    part, = parts
+    value = part.get("text", part.get("blob"))
+    if (part.get("uri") != pin["uri"] or part.get("mimeType") != _VIEW_MIME or not isinstance(value, str)
+            or ("text" in part and "blob" in part)):
+        raise Rejected("Expected the approved app view.")
+    ui = (part.get("_meta") or {}).get("ui", {})
+    if (not isinstance(ui, dict) or ui.get("domain") or ui.get("permissions")
+            or not isinstance(ui.get("csp", {}), dict) or any(ui.get("csp", {}).values())):
+        raise Rejected("Use a self-contained app view.")
+    try:
+        if len(value) > 4 * ((_VIEW_BYTES + 2) // 3):
+            raise ValueError
+        body = value.encode() if "text" in part else base64.b64decode(value, validate=True)
+        if len(body) > _VIEW_BYTES or hashlib.sha256(body).hexdigest() != pin["sha256"]:
+            raise ValueError
+        html = body.decode()
+        if not html.strip() or "\0" in html:
+            raise ValueError
+    except ValueError:
+        raise Rejected("The app view does not match the approved HTML.") from None
+    return html
+
+
+async def _run(server, request=None, *, reading=False, form=False):
     approved = resource_map(server)
+    views = view_map(server)
+    if reading or form:
+        if not isinstance(request[0], str) or request[0] not in views:
+            raise Rejected("This operation has no approved app view.")
     async with asyncio.timeout(20):
         stack = AsyncExitStack()
         provider = _Provider()
@@ -313,8 +410,11 @@ async def _run(server, request=None):
                 client = await provider.connect(stack, server)
                 caps, tools, reads = client.server_capabilities, [], {}
                 resource = bool(approved) and request is not None and request[0].startswith("resource:")
+                if (reading or form) and caps.resources is None:
+                    raise Rejected("The app has no view resources.")
                 if caps.tools is not None and not resource:
-                    tools = await _tools(client, approved)
+                    tools = await _tools(client, approved, views if caps.resources is not None else {},
+                                         reading=reading)
                 if approved and caps.resources is not None and (request is None or resource):
                     tools.extend(await _resources(client, approved, reads))
                 provider.public(tools)
@@ -322,12 +422,15 @@ async def _run(server, request=None):
                 return tools
             name, version, arguments, before_call = request
             item = next((t for t in tools if t["name"] == name and t["version"] == version), None)
-            if not item:
+            if not item or (form and not item.get("interactive")):
                 raise Rejected("The app operation changed. Choose it again.")
-            _validate(item, arguments)
+            if not reading:
+                _validate(item, arguments)
             if before_call() is False:
                 raise Rejected("App access changed.")
             with provider.exchange():
+                if reading:
+                    return provider.public(await _view(client, views[name]))
                 value = provider.public(await _call(client, item, arguments, reads.get(name)))
                 if len(_encode(value)) > 32 * 1024:
                     raise Rejected("The app result is too large.")
@@ -341,9 +444,14 @@ def discovery(server: dict) -> list[dict]:
     return asyncio.run(_run(server))
 
 
-def invoke(server, name, version, arguments, *, before_call) -> dict:
+def read_view(server, name, version, *, before_read, form=False) -> str:
+    """Read reviewed HTML for an authorized result, never call its tool."""
+    return asyncio.run(_run(server, (name, version, None, before_read), reading=True, form=form))
+
+
+def invoke(server, name, version, arguments, *, before_call, from_view=False) -> dict:
     """Pin a snapshot of the inputs through validation, authorization and send."""
     snapshot = json.loads(_encode(arguments))
     if snapshot != arguments:
         raise Rejected("Supply JSON arguments.")
-    return asyncio.run(_run(server, (name, version, snapshot, before_call)))
+    return asyncio.run(_run(server, (name, version, snapshot, before_call), form=from_view))

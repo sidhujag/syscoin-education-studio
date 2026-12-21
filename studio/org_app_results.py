@@ -2,7 +2,7 @@
 from dataclasses import dataclass
 import json
 
-from . import app_discovery, app_mcp, org_peer_access as seats, org_store as store
+from . import app_discovery, app_mcp, org_app_views, org_peer_access as seats, org_store as store
 from .agent_store import digest, encode
 from .org_apps import CHANGED, fields, request_id, require
 
@@ -66,6 +66,9 @@ def _receipt(access, row):
             return dict(result, state="withheld")
         result.update(summary=row["summary"], data=json.loads(row["data"]),
                       present=access.permits("present", row["tool"]))
+        if result["data"] is not None:
+            org_app_views.offer(access, result, row["tool"], row["version"],
+                                ["receipt", row["request"], row["summary"], row["data"]])
     return result
 
 
@@ -141,9 +144,11 @@ def prepare(db, access, data, *, session=None):
             # A directory reference identifies an operation, never an authorization.
             # Remote names are listed without contacting their providers for versions.
             fields(data, "app revision tool reference", "version")
+        elif action == "call":
+            fields(data, "app revision tool version arguments request_id",
+                   "protocol proof operator" if access.native else "provider_stamp")
         else:
-            fields(data, "app revision tool version" + (" arguments request_id" if action == "call" else ""),
-                   "protocol proof operator" if access.native and action == "call" else "")
+            fields(data, "app revision tool version")
         require(isinstance(data["tool"], str) and access.permits("invoke", data["tool"]))
         if action == "resolve":
             from .app_search import _operation_id
@@ -151,6 +156,8 @@ def prepare(db, access, data, *, session=None):
         if "version" in data or access.native:
             require(isinstance(data.get("version"), str) and 0 < len(data["version"]) <= 128)
         if action == "call":
+            if "provider_stamp" in data:
+                org_app_views.check_form(access, data, session)
             if not isinstance(data["arguments"], dict) or len(encode(data["arguments"]).encode()) > 24000:
                 raise ValueError("Use a small JSON object for the app inputs.")
             if existing := _duplicate(db, access, data):
@@ -165,6 +172,8 @@ def prepare(db, access, data, *, session=None):
 
 
 def _schema(access, data, item):
+    if item.pop("interactive", False) is True:
+        org_app_views.offer(access, item, item["name"], item["version"])
     if data["action"] == "resolve":
         return dict(app=access.profile(), item=item)
     return dict(item=item)
@@ -252,6 +261,8 @@ class Remote:
             nonlocal duplicate, reserved
             with session.transaction(write=True) as (db, now, hub):
                 require(self._current(hub, db, now))
+                if "provider_stamp" in data:
+                    org_app_views.check_form(hub.target(db, now, access.actor, data), data, session)
                 _install(db)
                 duplicate = _duplicate(db, access, data)
                 if duplicate:
@@ -266,8 +277,9 @@ class Remote:
 
         payload = {}
         try:
+            options = {"from_view": True} if "provider_stamp" in data else {}
             payload = app_mcp.invoke(access.install.server, data["tool"], data["version"],
-                                     data["arguments"], before_call=reserve)
+                                     data["arguments"], before_call=reserve, **options)
             state = "succeeded"
         except app_mcp.Rejected:
             state = "failed"

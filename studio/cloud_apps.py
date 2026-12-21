@@ -3,7 +3,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 import time
 
-from . import app_discovery, app_native, org_app_chat, org_app_results, org_arrivals, org_store as store
+from . import app_discovery, app_native, org_app_chat, org_app_results, org_app_views, org_arrivals, org_store as store
 from .agent_store import digest
 from .org_apps import owner_preferences_stamp, placement, request_id, require
 
@@ -49,6 +49,8 @@ def _action(db, now, hub, actor, data, session=None):
     if hub.unavailable and not hub.native:
         raise store.Conflict("Check the Apps connection.")
     action = data.get("action")
+    if action in ("view", "view_check"):
+        return org_app_views.prepare(db, now, hub, actor, data, session)
     if action in ("managed", "install_preview", "install_change"):
         from . import app_directory
         return app_directory.dispatch(db, now, hub, actor, data, session)
@@ -242,7 +244,7 @@ class _Session:
             yield db, now, hub
 
     def resolve(self, result):
-        if isinstance(result, (_Lookup, _Find, org_app_results.Remote)):
+        if isinstance(result, (_Lookup, _Find, org_app_results.Remote, org_app_views.View)):
             result = result.resolve(self)
         if self.approval:
             result["item"] = dict(result["item"], approval=self.approval)

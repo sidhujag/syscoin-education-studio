@@ -341,6 +341,9 @@ class _View:
         # A different voter changing their mind need not invalidate my own intent.
         access = "disabled" if card.get("can_enable") else full
         card["stamp"] = digest([actor, event, audience.revision, row["checksum"], access, own])
+        if full and not self.agent and "data" in card and card["mode"] != "form":
+            from . import org_app_views
+            org_app_views.shared(self, row, card)
         return card
 
     def exact(self, event):

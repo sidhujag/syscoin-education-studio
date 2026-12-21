@@ -290,7 +290,9 @@ def use(agent, transport, entry, purpose, arguments, operation, *, current, owne
                 return dict(state="held")
             agent_store._check(data)
             note = f"Request {job} completed."
-            if launch and isinstance(data, dict):
+            if launch:
+                if not isinstance(data, dict):
+                    return dict(state="held")
                 if data.get("state")=="partial":
                     note = f"Partial result for request {job}. Check each person before taking further action."
                 elif data.get("state")=="expired":

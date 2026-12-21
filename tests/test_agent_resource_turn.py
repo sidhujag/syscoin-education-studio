@@ -204,6 +204,27 @@ class Resources(TestCase):
         self.assertIn("failed", reply)
         self.assertNotIn("joined", reply)
 
+    def test_lost_access_after_host_launch_cannot_fabricate_a_success(self):
+        self.h.second_host()
+        self.h.sweep()
+        self.method = "launch_workers"
+        self.args = {"people": [hosts.PROFILE, team.OTHER]}
+        self.result = "Both workers joined the team."
+        self.ask("Invite both reviewers.")
+        self.assertEqual(self.wake(), "ready")
+        self.assertEqual(self.wake(), "waiting")
+        self.assertEqual(self.h.sweep(), "completed")
+        self.h.cfg = self.f.load(parent="provider", audience=[])
+        self.h.sweep()
+        self.assertEqual(self.wake(), "completed")
+        self.assertEqual(self.wake(), "idle")
+        self.assertEqual(self.model.call_count, 2)
+        reply, = self.answers()
+        self.assertIn("couldn't confirm", reply)
+        self.assertNotIn("joined", reply)
+        self.assertNotIn("application #", reply)
+        self.assertEqual(sum(r["data"].get("action") == "host_request" for r in self.f.sent), 1)
+
     def test_queued_invitations_and_screened_names_reach_owner_once_without_reinference(self):
         self.h.second_host()
         self.h.cfg = self.f.load(team.EMAIL, parent=self.h.cfg.parent, max_agents=2,

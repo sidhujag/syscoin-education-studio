@@ -426,6 +426,18 @@ class Counts(TestCase):
                     row=dict(title="Compare",brief=brief,criterion=ask+" "+TARGETS)
                     self.assertEqual(org_evidence.benchmark_minimums(row,4),counts)
 
+    def test_owner_counts_before_a_quoted_source_need_no_terminal_punctuation(self):
+        instruction = "Run two fresh trials of each benchmark locally"
+        for source in ("The paper states", "The authors reported", "The study\nlists"):
+            for quote in ("lookup-v1: 1 trial\nzksys-rpc-v1: 3 trials",
+                          "We ran one trial of lookup-v1.\nWe ran three trials of zksys-rpc-v1."):
+                for boundary in ("\n", "\n\n", "\r\n \t\r\n", ".\n"):
+                    brief = f"{instruction}{boundary}{source}:\n“\n{quote}\n”"
+                    row = dict(title="Compare", brief=brief, criterion=TARGETS)
+                    with self.subTest(brief=brief):
+                        self.assertEqual(org_research._requirement(**row), FOUR)
+                        self.assertEqual(org_evidence.benchmark_minimums(row, 4), COUNTS)
+
     def test_a_quotation_has_one_speaker_across_sentence_and_action_boundaries(self):
         for quote in ("lookup-v1: 1 trial\nzksys-rpc-v1: 3 trials.",
                       "\nlookup-v1: 1 trial\nzksys-rpc-v1: 3 trials\n",

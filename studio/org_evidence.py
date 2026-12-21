@@ -448,8 +448,16 @@ def _blocks(fields,research,sources=None):
         # their individual sentences into instructions for this assignment.
         if not m[1]:
             return m[0]
-        lead=_SENTENCE.split(key(m.string[:m.start()]))[-1]
-        if not _ATTRIBUTION.search(lead) or _REQUEST.search(lead) or _OBLIGATION.search(lead):
+        # Find the speaker in the current paragraph. A direct attribution
+        # may wrap and may follow a separate instruction on the same page.
+        before=m.string[:m.start()].rstrip()
+        lead=_SENTENCE.split(key(re.split(r"\n\s*\n",before)[-1]))[-1]
+        speaker=_ATTRIBUTION.search(lead)
+        if not speaker:
+            return m[0]
+        if lead.endswith(":") or _REPORTING.match(lead,speaker.end()):
+            lead=lead[speaker.end():]
+        if _REQUEST.search(lead) or _OBLIGATION.search(lead):
             return m[0]
         # Use the same row boundaries and wrapped quantities as a table
         # written directly in the brief. This entire block has one speaker.

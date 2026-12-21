@@ -429,6 +429,38 @@ test("A participant can review personal access from a summary and go back to the
   assert.deepEqual(writes,[]);
 });
 
+test("A lost Enable request explains that access stayed off and waits for an explicit retry",async t=>{
+  const {p,app,card,requests}=await mount(t,{role:"participant",width:320,height:568});
+  app.enabled=false;
+  const {counts,choices,choice}=card;
+  for(const key of ["choices","choice","counts"])delete card[key];
+  card.can_enable=true;
+  await p.locator(".ph-main .ap-open").click();
+  await button(p,"Review app access").click();
+  const saves=[];
+  await p.route("**/api/studio?op=apps",async route=>{
+    const body=route.request().postDataJSON();
+    if(body.action!=="preferences")return route.fallback();
+    saves.push(body);
+    if(saves.length===1)return route.abort();
+    app.enabled=true;
+    delete card.can_enable;
+    Object.assign(card,{counts,choices,choice,data:{times:choices},stamp:"s2"});
+    await route.fulfill({json:{item:app}});
+  });
+  await button(p,"Enable app").click();
+  const notice=p.getByRole("status").filter({hasText:"This app is still off. Try again."});
+  await notice.waitFor();
+  await shot(p,"guest-enable-retry-320");
+  assert.equal(saves.length,1);
+  assert.equal(await fits(p),true);
+  await button(p,"Enable app").click();
+  await button(p,"Back to poll").waitFor();
+  assert.equal(await notice.count(),0);
+  assert.deepEqual(saves.map(body=>body.from_event),[card.event,card.event]);
+  assert.equal(requests.some(d=>!["catalog","shared"].includes(d.action)),false);
+});
+
 test("Reviewing access to a live poll recovers a lost enable response without contacting the provider",async t=>{
   const {p,card,app,requests}=await mount(t,{role:"participant",width:390});
   app.enabled=false;

@@ -8,6 +8,8 @@ The list is the scoring contract. Studio compares structured subject names. It c
 
 For a literature review, leave **Compute evidence** on **Follow the brief**. Attribute published measurements to their source. “Summarize the two executions described by the authors” requires a citation. “Repeat those two executions in the Studio compute pool” requires two local receipts.
 
+If a report names `lookup-v1` and `zksys-rpc-v1`, “Reproduce two runs per benchmark locally” requires two of each, even when the authors ran five of each. To reproduce a subset, name it in the local instruction, for example “Run only lookup-v1 twice locally.” Check the saved split before launching.
+
 For local work, choose the check and **Minimum distinct runs** (one to eight) when assigning, confirming or amending research. Studio shows the saved requirement on the assignment and in the review. It checks every linked result, even if the researcher links more than the minimum.
 
 | Compute evidence | When the measurement passes |

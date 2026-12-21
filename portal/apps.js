@@ -1223,6 +1223,9 @@ export function createApps(host){
       // the current state, including disabled apps, without a second write.
       if(!definite(e)){
         if(live(token)){info.textContent="Checking the current setting…";reveal();}
+        // Rechecking a shared post rebuilds its access panel. Carry the
+        // notice only to that review, and show it only if still disabled.
+        if(fromCard&&values.enabled&&current()?.fromCard===fromCard)current().checkEnable=true;
         if(current()?.app?.id===app.id)await currentAccess(token,true);
         else catalog().catch(()=>{});
         if("enabled" in values)host.changed?.(null);
@@ -1311,6 +1314,8 @@ export function createApps(host){
     }
     main.append(div("identity",logo(a.name),div("copy",node("strong","",a.provider),
       hint(line(a.native?"Built-in app":a.builtin?"Built into Studio":a.id,a.enabled?"Enabled for you":"Off for you")))));
+    const checkEnable=v.checkEnable;
+    delete v.checkEnable;
     if(a.enabled&&v.fromCard){
       // Reviewing a shared post doesn't need a provider connection.
       main.append(button(v.fromCard.mode==="live"?"Back to poll":"Back to snapshot",back,"ap-primary"));
@@ -1324,7 +1329,10 @@ export function createApps(host){
       const allowed=a.native?native:a.permissions.invoke?(a.permissions.present?
         "You choose when to run privately and share permitted results.":"You can run privately. Sharing is unavailable."):
         "You don’t have permission to run operations.";
-      main.append(div("box",heading("Enable for yourself"),hint(allowed+" Enabling won’t send anything from your chat or follow updates."),enable));
+      const box=div("box",heading("Enable for yourself"),hint(allowed+" Enabling won’t send anything from your chat or follow updates."));
+      if(checkEnable)box.append(status("This app is still off. Try again."));
+      box.append(enable);
+      main.append(box);
       return;
     }
     const historyTitle=a.native?"My receipts":"My results";

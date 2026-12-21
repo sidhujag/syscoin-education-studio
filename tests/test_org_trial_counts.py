@@ -342,3 +342,65 @@ class Counts(TestCase):
             store.init(self.lab.db,q.NOW+delta)
             with store.database(self.lab.db) as db:
                 self.assertEqual(self.c.f.f.standing(db),(1,0,70000,1,70000))
+
+    NAMES="lookup-v1 and zksys-rpc-v1"
+    SOURCE=f"Read the authors’ published report on {NAMES}."
+    LOCAL="Reproduce two runs per benchmark locally."
+
+    def test_only_local_counts_bind_the_referenced_benchmarks(self):
+        for source in (self.SOURCE, f"Read the paper on {self.NAMES}. It describes five runs per benchmark.",
+                       f"The paper reports five runs each for {self.NAMES}.",
+                       "Read the paper on lookup speedup and offline zkSYS RPC cases matched."):
+            with self.subTest(source=source):
+                self.assertEqual(org_research._requirement("Citations",source,
+                    "Cite the two runs per benchmark reported by the authors."),{})
+            for title,brief,criterion in (
+                    ("Compare",source,self.LOCAL+" "+TARGETS),
+                    (self.LOCAL,source,TARGETS),
+                    (source,self.LOCAL,TARGETS),
+                    ("Compare",self.LOCAL,source+" "+TARGETS),
+                    ("Compare",source,"Reproduce those two benchmarks locally, two runs apiece. "+TARGETS)):
+                row=dict(title=title,brief=brief,criterion=criterion)
+                with self.subTest(row=row):
+                    self.assertEqual(org_research._requirement(**row),FOUR)
+                    self.assertEqual(org_evidence.benchmark_minimums(row),COUNTS)
+
+    def test_explicit_local_selection_overrides_the_list_in_the_paper(self):
+        for name in COUNTS:
+            criterion=f"Run {name} twice locally. "+TARGETS
+            row=dict(title="Compare",brief=self.SOURCE,criterion=criterion)
+            with self.subTest(name=name):
+                self.assertEqual(org_evidence.benchmark_minimums(row),{name:2})
+                self.assertEqual(org_research._requirement(**row)["minimum_executions"],2)
+
+    def test_owner_reads_the_same_split_as_the_worker_and_reviewer(self):
+        with self.lab.write() as db:
+            task=self.c.f.task(db,FOUR,brief=self.SOURCE,criterion=self.LOCAL+" "+TARGETS)
+            self.assertEqual(org_research.board(db)[0].get("benchmark_minimums"),COUNTS)
+            context=self.samples(db)
+            self.assertEqual(context["research_assignment"]["benchmark_minimums"],COUNTS)
+            with self.assertRaises(store.Conflict):
+                self.lab.trial_task(db,context,[1,4,5,6],**task)
+            self.assertEqual(org_sessions.reserved(db,q.NOW+10),0)
+            job=self.lab.trial_task(db,context,[1,3,4,5],**task)
+            vote=self.finish(db,job)
+            item,=self.lab.fixture.offer(db,self.lab.boss)[0]["quality_inbox"]
+            self.assertEqual(item["research_scope"]["benchmark_minimums"],COUNTS)
+            self.assertEqual(self.lab.fixture.review(db,vote),"met")
+        store.init(self.lab.db,q.NOW+30)
+        with store.database(self.lab.db) as db:
+            self.assertEqual(self.c.f.f.standing(db),(1,0,70000,1,70000))
+
+    def test_retitling_does_not_broaden_a_local_subset_from_a_paper(self):
+        with self.lab.write() as db:
+            task=self.c.f.task(db,original.MEET,title="Run only lookup-v1 locally",brief=self.SOURCE,
+                               criterion="Two runs per benchmark. "+TARGETS)
+            context=self.samples(db)
+            self.assertEqual(context["research_assignment"]["benchmark_minimums"],{"lookup-v1":2})
+            with self.assertRaises(store.Conflict):
+                self.lab.trial_task(db,context,[4,5],title="Review measurements",**task)
+            job=self.lab.trial_task(db,context,[1,3],title="Review measurements",**task)
+            self.assertEqual(self.lab.fixture.review(db,self.finish(db,job)),"met")
+        store.init(self.lab.db,q.NOW+30)
+        with store.database(self.lab.db) as db:
+            self.assertEqual(self.c.f.f.standing(db),(1,0,70000,1,70000))

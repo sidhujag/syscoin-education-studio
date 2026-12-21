@@ -405,6 +405,71 @@ class PortableReader(shared.Connected):
 
 
 @fixture.ENGINE
+class FormattedReaders(shared.Connected):
+    def compare(self, title, purpose, question, source, key, missing, expected, samples, *, remote):
+        if remote:
+            with org_store.database(self.team, write=True) as db:
+                tool = agent_tools.synthesize(db, "auxpow", title, samples("aaa", "bbb"), now=self.now,
+                                              purpose=purpose, objective=title, request_id="train")
+                pair = tool["id"], tool["version"]
+                reviewer = agent_tools.submit(db, "auxpow", *pair, now=self.now)
+                checked = agent_tools.evaluate(db, reviewer, *pair, samples("ccc", "ddd"),
+                                               objective=title, request_id="review", now=self.now)
+                self.assertTrue(checked["ok"])
+                agent_tools.approve(db, reviewer, *pair, now=self.now, reason="Checked.")
+        else:
+            result = self.agent.synthesize(title, samples("aaa", "bbb"), objective=title, purpose=purpose)
+            self.assertTrue(result["ok"])
+        for packet in (source + " " + key, key + " " + source, missing):
+            with self.subTest(title=title, remote=remote, packet=packet):
+                goal = self.agent.goal(question, tool="auto", args=packet, exact=True, shared=remote, contacts={})
+                step = self.agent.run(goal=goal)
+                self.reopen()
+                with patch.object(self.reader, "use_shared", wraps=self.reader.use_shared) as sent:
+                    if packet == missing:
+                        self.assertEqual(step["state"], "help")
+                        sent.assert_not_called()
+                        continue
+                    self.assertEqual(step["state"], "ready")
+                    answer = self.agent.run(goal=goal, steps=2)
+                    self.assertEqual(answer.get("text"), expected, answer)
+                    if remote:
+                        self.assertEqual(sent.call_args.args[2], key)
+
+    def test_shared_and_personal_captions_do_not_disable_field_boundaries(self):
+        def examples(a, b):
+            return [dict(input=f"a target[{a}]!", output="Architecture: " + a),
+                    dict(input=f"b:target[{b}]?", output="Architecture: " + b)]
+        for remote in (True, False):
+            self.compare("Architecture", "Read the architecture", Records.question, Records.earlier,
+                         "build 8: previous_target[x86] target[arm64].", "build 8: previous_target[x86].",
+                         "Architecture: arm64", examples, remote=remote)
+
+    def test_all_fields_in_a_compound_answer_belong_to_the_selected_record(self):
+        def examples(a, b):
+            return [dict(input=f"lot[{a}] destination[west].", output=f"{a} | west"),
+                    dict(input=f"p:destination[east] lot[{b}]!", output=f"{b} | east")]
+        for remote in (True, False):
+            self.compare("Dispatch", "Read lot and destination", "Report the lot and destination for shipment 2.",
+                         "shipment 1: lot[first] destination[Rome].",
+                         "shipment 2: previous_lot[old] lot[new] previous_destination[Rome] destination[Tokyo].",
+                         "shipment 2: previous_lot[old] destination[Tokyo].", "new | Tokyo", examples,
+                         remote=remote)
+
+    def test_field_width_includes_the_whole_key_before_the_delimiter(self):
+        for size in (31, 32, 37, 64):
+            label = "field_" + "a" * (size - 6)
+            examples = [dict(input=f"a {label}[north]!", output="north"),
+                        dict(input=f"b:{label}[south]?", output="south")]
+            name = f"Source {size}"
+            method = agent_synthesis.proposal(name, examples)
+            self.assertEqual(agent_synthesis.reader(method)["field"], label)
+            self.assertTrue(self.agent.author(method, objective=name)["ok"])
+            goal = self.agent.goal(name, args=f"{label}[west]", tool=name, exact=True)
+            self.assertEqual(self.agent.run(goal=goal, steps=3)["text"], "west")
+
+
+@fixture.ENGINE
 class QualifiedFields(shared.Connected):
     question = "Read the target for build 8."
     shadowed = "build 8: previous_target[x86] target[arm64]."

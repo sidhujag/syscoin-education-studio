@@ -257,13 +257,17 @@ def _embedded(record, marker):
     return start > 0 and bool(re.match(r"[\w.-]", record[start - 1]))
 
 
-def _label(db, card, records):
-    """Return a demonstrated key, an empty string for unknown, or None for a known collision."""
+def _reader_keys(reader):
+    return reader["fields"] if "fields" in reader else [reader["field"]]
+
+
+def _labels(db, card, records):
+    """Return demonstrated keys, an empty list for unknown, or None for a known collision."""
     if reader := card.get("reader"):
-        return reader["field"]
+        return _reader_keys(reader)
     if (db is None or "operation" in card
             or card["contract"] != dict(input="string", output="string")):
-        return ""
+        return []
     version, manifest = agent_tools._version(db, card["id"], card["version"])
     cases = manifest["tests"]
     bounds = agent_synthesis._slice([case["input"] for case in cases], [case["output"] for case in cases])
@@ -274,8 +278,8 @@ def _label(db, card, records):
             for record in records:
                 if _embedded(record, bounds[0]):
                     return None
-        return match[1]
-    return ""
+        return [match[1]]
+    return []
 
 
 def _key_parts(text):
@@ -336,13 +340,13 @@ def _shared_collision(card, goal, record):
     if not isinstance(record, str) or card["contract"] != dict(input="string", output="string"):
         return False
     if reader := card.get("reader"):
-        field = reader["field"]
-        keys = re.findall(_LABEL, record)
-        if keys and field not in keys:
+        fields = _reader_keys(reader)
+        keys = set(re.findall(_LABEL, record))
+        if keys and not keys.issuperset(fields):
             return True
         # A literal-only executable cannot skip an earlier qualified field.
-        return not reader["bounded"] and any(_embedded(record, m) for m in
-                                            re.findall(re.escape(field) + _OPENER, record))
+        return not reader["bounded"] and any(_embedded(record, m) for field in fields
+                                             for m in re.findall(re.escape(field) + _OPENER, record))
     if "operation" not in card:
         return False
     # A field mentioned in the question alone does not turn a document tool into a reader.
@@ -485,16 +489,16 @@ def rank(cards, row, value=None, *, db=None):
     matches = []
     for card in cards:
         name = card["name"].strip().casefold()
-        label = _label(db, card, records) if not learning else ""
-        if label is None or _shared_collision(card, goal, selected):
+        labels = _labels(db, card, records) if not learning else []
+        if labels is None or _shared_collision(card, goal, selected):
             continue
-        if _reader(card, fields, label):
+        if _reader(card, fields, labels):
             card = dict(card, select_record=True)
         if automatic:
             # A word shared by two distinct record keys cannot substitute
             # for the requested field, even if its parser has been retired.
             if named:
-                supplied = ({tuple(client_terms._words(label))} if label else
+                supplied = ({tuple(client_terms._words(label)) for label in labels} if labels else
                             _named_keys(_subject(card["purpose"]), keys))
                 if supplied == set():
                     supplied = _named_keys(name, keys)
@@ -508,7 +512,7 @@ def rank(cards, row, value=None, *, db=None):
                     continue
                 score = (name == goal, overlap, 0, 0)
             else:
-                field = _field_score(card, goal, wanted, _concepts(label), explicit, evidence)
+                field = _field_score(card, goal, wanted, _concepts(" ".join(labels)), explicit, evidence)
                 if field is None and name != goal:
                     continue
                 score = (name == goal, *(field or (0, 0, 0)))

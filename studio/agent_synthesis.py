@@ -31,9 +31,14 @@ def _slice(sources, values, fields=()):
                 continue
             head = head.rsplit(other, 1)[-1]
             tail = tail.split(other, 1)[0]
-        heads.append(head[-32:][::-1])
+        heads.append(head[::-1])
         tails.append(tail[:8])
     left = commonprefix(heads)[::-1]
+    # A bounded delimiter must not start partway through a field name.
+    # Keep the compact context for other kinds of text extraction.
+    if len(left) > 32:
+        match = re.search(LABEL + "$", left)
+        left = match[0] if match and len(match[0]) > 32 else left[-32:]
     right = commonprefix(tails)
     if (not left and any(a for a, _ in pairs)) or (not right and any(b for _, b in pairs)):
         return None
@@ -105,7 +110,7 @@ def _compile(program, *, field=False):
         left, right = step
         if left:
             symbol = f"$s{len(routines)}"
-            routines.append(_seek(symbol, left, field=field))
+            routines.append(_seek(symbol, left, field=field and re.fullmatch(LABEL, left)))
             code.append(f"(local.set $a (i32.add (call {symbol} (i32.const 0) (local.get $n)) "
                         f"(i32.const {len(left.encode())})))")
         else:
@@ -124,27 +129,27 @@ def _compile(program, *, field=False):
                       '(i32.sub (local.get $w) (i32.const 32768))))'])
 
 
-def _field(program):
-    return (len(program) == 1 and isinstance(program[0], tuple)
-            and re.fullmatch(LABEL, program[0][0]) is not None)
-
-
 def reader(manifest):
-    """Reveal just a field and its scope, derived from a verified single-slice program."""
+    """Publish only the labels read by a verified generated program."""
     if manifest["contract"] != {"input": "string", "output": "string"}:
         return
     tests = manifest["tests"]
-    bounds = _slice([t["input"] for t in tests], [t["output"] for t in tests])
-    if not bounds or not (match := re.search(LABEL + "$", bounds[0])):
+    try:
+        program, _, _ = _induce([t["input"] for t in tests], [t["output"] for t in tests])
+    except ValueError:
         return
-    # A transfer can have any origin or public title. Neither the declared
-    # purpose nor coincidentally matching examples establish the executable.
-    field = _field([bounds])
-    if manifest["source"] != _compile([bounds], field=field):
-        if not field or manifest["source"] != _compile([bounds]):
-            return
-        field = False
-    return dict(version=1, scope="record", field=match[1], bounded=field or match.start() > 0)
+    # Captions and separators do not turn a record reader into a document
+    # tool. Check every slice, not just the first varying part of the output.
+    matches = [re.search(LABEL + "$", step[0]) for step in program if isinstance(step, tuple)]
+    fields = list(dict.fromkeys(m[1] for m in matches if m))
+    if not fields:
+        return
+    # Never infer the behavior of arbitrary code from a title or examples.
+    bounded = manifest["source"] == _compile(program, field=True)
+    if not bounded and manifest["source"] != _compile(program):
+        return
+    names = {"field": fields[0]} if len(fields) == 1 else {"fields": fields}
+    return dict(version=1, scope="record", bounded=bounded, **names)
 
 
 def proposal(name, examples, *, purpose=None):
@@ -162,5 +167,5 @@ def proposal(name, examples, *, purpose=None):
     extra = dict(input=sources[0].replace(variable, marker, 1),
                  output="".join(marker if t == variable else t for t in tokens))
     return dict(name=name, purpose=purpose or f"Extract {name} from text",
-                source=_compile(program, field=_field(program)), capabilities=[], dependencies=[],
+                source=_compile(program, field=True), capabilities=[], dependencies=[],
                 contract=dict(input="string", output="string"), tests=[*examples, extra])

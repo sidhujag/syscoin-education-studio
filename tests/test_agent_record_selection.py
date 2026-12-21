@@ -680,7 +680,10 @@ class FormattedReaders(shared.Connected):
         prompt = "Read the package weight for shipment A."
         record = "shipment A: the package weight is 24 kg. Correction: package weight is 21 kg."
         for prefix in ("Correction:", "Correction at 14:30:", "At 09:15, correction:",
-                       "Correction at 2:30 PM:", "Correction at 14:30:00 UTC:"):
+                       "Correction at 2:30 PM:", "Correction at 14:30:00 UTC:",
+                       "Correction at 2:30 PM UTC:", "Correction at 8:20:45 AM PDT:",
+                       "14:30:00 UTC: Correction,", "2:30 PM: Correction,",
+                       "At 5:09 am UTC+5: Correction,", "At 09:09:09 UTC+05:30: Correction,"):
             note = record.replace("Correction:", prefix)
             self.assertEqual(agent_discovery.record_input(prompt, note + " job 2: unrelated"), note)
         for tail in (" job 14:30 kg.", " Updated 14:30, package weight is 20 kg."):
@@ -878,9 +881,11 @@ class FormattedReaders(shared.Connected):
             reader = agent_synthesis.reader(release, synthesized=True)
             self.assertEqual(reader, agent_synthesis.reader(release))
             with self.subTest(opening=start):
-                sibling = f" owner{start} R15 {stop}."
-                self.assertTrue(agent_discovery.ambiguous_input(reader, f"ref{start} A23" + sibling))
-                self.assertFalse(agent_discovery.ambiguous_input(reader, f"ref{start}A23{stop}" + sibling))
+                for sibling in (f" owner{start} R15 {stop}.", f" owner={start[-1]}R15{stop}."):
+                    self.assertTrue(agent_discovery.ambiguous_input(reader, f"ref{start} A23" + sibling))
+                    self.assertFalse(agent_discovery.ambiguous_input(reader, f"ref{start}A23{stop}" + sibling))
+                if stop == '"':
+                    self.assertTrue(agent_discovery.ambiguous_input(reader, 'ref="A23, "other": "R15"'))
 
     def test_padding_before_a_close_cannot_select_a_different_field(self):
         self.check_padding("[", "]")

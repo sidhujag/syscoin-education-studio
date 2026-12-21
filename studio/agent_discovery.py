@@ -165,8 +165,8 @@ _REFERENT = re.compile(r"\b(?:" + "|".join(_PREPOSITIONS) + rf")\s+(?:the\s+)?([
 # A sentence ending in a quantity ("24 kg. Correction: ...") is
 # still part of the same record. Dots and dashes join tokens internally.
 _HEADER = re.compile(r"(?<![\w.-])([\w.-]{0,63}\w)[ \t]+#?" + rf"({_ID_CHAR}{{1,64}})[ \t]*:")
-_CLOCK = re.compile(r"(?:[01]?\d|2[0-3]):[0-5]\d(?::[0-5]\d)?(?!\d)")
-_TIME_NOTE = re.compile(r"\bat\s+" + _CLOCK.pattern, re.I)
+_CLOCK = re.compile(r"(?<!\w)((?:[01]?\d|2[0-3]):)[0-5]\d(?::[0-5]\d)?(?!\d)"
+                    r"(?:[ \t]*(?:am|pm)\b)?(?:[ \t]*(?:utc|gmt)?[+-]\d{1,2}(?::?[0-5]\d)?\b)?", re.I)
 RECORD_HELP = "Choose one record. Name its identifier or provide just that record as the tool input."
 _FILLER = {"failed", "failing", "fail", "field", "value", "only", "output", "result"}
 _ALIASES = {"id": "identifier", "arch": "architecture", "cpu": "processor", "pkg": "package",
@@ -180,17 +180,18 @@ def record_input(question, source, *, legacy=False):
     goal = question.casefold()
 
     def repeated(text):
-        keys = re.findall(_LABEL, text.casefold())
+        # Repeated hours or offsets are not duplicate field labels.
+        keys = re.findall(_LABEL, _CLOCK.sub(" ", text.casefold()))
         return len(keys) != len(set(keys))
 
     # A line may contain several records. Match complete header tokens, never
     # a substring of another identifier or a value inside a field.
-    # An explicit time in a note belongs to that note. Preserve its
-    # text, including any correction that comes after the minutes.
-    # Mask the whole time for header detection, so neither "at 14:"
-    # nor "30 UTC:" can split the record. Offsets still index source.
-    headings = _TIME_NOTE.sub(lambda m: "\0" * len(m[0]), source)
-    heads = list(_HEADER.finditer(headings))
+    # No header starts inside a time ("30 PM:", "PM UTC:"). Preserve
+    # the first colon to detect ambiguous record IDs like "job 14:30".
+    # Offsets still index the original, unmodified source.
+    headings = _CLOCK.sub(lambda m: m[1] + "\0" * (len(m[0]) - len(m[1])), source)
+    heads = [h for h in _HEADER.finditer(headings)
+             if not (h[1].casefold() == "at" and _CLOCK.match(source, h.start(2)))]
     if not heads:
         return None if repeated(source) else source
     tokens = [word.rstrip(".") for word in re.findall(_ID_CHAR + "+", _OUTPUT_TYPE.sub("", goal))]
@@ -500,8 +501,13 @@ def ambiguous_input(reader, text, goal="", *, declared=None):
             if end < 0:
                 return True
             value = text[label.end():end]
-            if (not value.strip() or any(agent_synthesis._close(m[0]) for m in re.finditer(_LABEL, value + close))
-                    or value[-1].isspace() and not value[-1].isascii()):
+            # A second opener would take the first closer. Quoted
+            # siblings may instead lend us their opening quote.
+            opening = label[0].rstrip()[-1]
+            if (not value.strip() or opening in value
+                    or any(agent_synthesis._close(m[0]) for m in re.finditer(_LABEL, value + close))
+                    or opening == close and re.match(r"[\w.-]+[" + close + r"]\s*[:=]", text[end+1:])
+                    or any(c.isspace() and not c.isascii() for c in (value[0], value[-1]))):
                 return True
     for size, tag in reader.get("openings", ()):
         first = agent_synthesis.opening_offset(text, size, tag)

@@ -1576,16 +1576,18 @@ export function createApps(host){
         else showReceipt(app,request_id,!retry&&e?.status===409?null:{state:"unconfirmed",fresh:e?.status===428},!!review);
       }
     }
+    function closeInvitation(){
+      run.disabled=true;
+      form.querySelector(".ap-view-link")?.remove();
+    }
     function rejected(e){
       for(const entry of form.elements)entry.disabled=false;
       run.textContent=action;
       note.textContent=app.native&&e.status===428?"Confirm your sign-in in Settings. Your inputs are still here.":message(e);
       // A 409 from the shared read means the conversation closed. A 409
       // after dispatch follows the receipt path above instead.
-      if(invite&&[409,410].includes(e.status)){
-        run.disabled=true;
-        form.querySelector(".ap-view-link")?.remove();
-      }else if(review&&[403,409,428].includes(e.status))run.disabled=true;
+      if(invite&&[409,410].includes(e.status))closeInvitation();
+      else if(review&&[403,409,428].includes(e.status))run.disabled=true;
       recoverFocus(run.disabled?actions.firstElementChild:run);
     }
     // The form now owns progress during an inline run. A single-operation
@@ -1622,7 +1624,10 @@ export function createApps(host){
       const held=calls.get(key)===previous;
       for(const entry of form.elements)entry.disabled=held;
       if(error||previous.refusal){
-        note.textContent="An earlier request was declined. This selection hasn’t been submitted.";
+        if(invite&&previous.closed?.event===invite.event&&previous.closed.stamp===invite.stamp){
+          closeInvitation();
+          note.textContent="An earlier request was declined. This form changed. Reopen it from the chat.";
+        }else note.textContent="An earlier request was declined. This selection hasn’t been submitted.";
         return;
       }
       if(earlier)note.textContent=!held?"Request finished for the earlier form. ":previous.pending?
@@ -1876,6 +1881,7 @@ export function createApps(host){
         if(calls.get(key)!==record)return;
         const refused=definite(e)&&e.status!==409;
         if(refused)calls.delete(key);
+        if(invite&&e.status===410)record.closed={event:invite.event,stamp:invite.stamp};
         settle(record,refused?e:null);
         if(invite&&e.status===410&&liveView()){
           providerStopped(v,message(e));return;

@@ -723,6 +723,8 @@ for(const [role,width] of [["owner",1320],["participant",320]]){
       resume();
       if(refused){
         await p.getByText(/earlier request was declined/i).waitFor();
+        assert.ok(await button(p,"Run privately").isDisabled());
+        assert.equal(await button(p,"Open interactive view").count(),0);
         assert.equal(await receipt.count(),0);
         assert.deepEqual(log("receipt"),[]);
       }else{

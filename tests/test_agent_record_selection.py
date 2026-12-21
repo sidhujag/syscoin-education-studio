@@ -613,7 +613,8 @@ class FormattedReaders(shared.Connected):
         examples = [dict(input=opening + v + ".", output=v) for v in ("red", "blue")]
         reader = agent_synthesis.reader(agent_synthesis.proposal("Status", examples))
         text = opening + "pending."
-        for prompt in ("Delivery A9: read the delivery status.", "What is the delivery status for delivery #A9?"):
+        for prompt in ("Delivery A9: read the delivery status.", "What is the delivery status for delivery #A9?",
+                       "For delivery A9, read the delivery status.", "For delivery A9, what is the delivery status?"):
             with self.subTest(prompt=prompt):
                 self.assertFalse(agent_discovery.ambiguous_input(reader, text, prompt))
                 update = text + " Correction—delivery A9 status is ready."
@@ -627,16 +628,28 @@ class FormattedReaders(shared.Connected):
                                     objective="Platform and fare", purpose="Read the platform")
         self.assertTrue(tool["ok"])
         for other in ("", " The fare is twelve."):
-            for field in ("fare", "platform and fare", "platform"):
+            for field in ("Read the fare", "Read the platform and fare", "Fare", "Read the platform"):
                 with self.subTest(field=field, other=other):
-                    request = f"Read the {field} for route 9."
+                    request = f"{field} for route 9."
                     value = "route 9: the platform is seven." + other
                     goal = self.agent.goal(request, tool="auto", args=value, exact=True)
                     result = self.agent.run(goal=goal, steps=3)
-                    if field == "platform":
+                    if field == "Read the platform":
                         self.assertEqual(result.get("text"), "seven", result)
                     else:
                         self.assertEqual(result["state"], "help", result)
+
+    def test_a_declared_alias_cannot_shadow_a_more_specific_field(self):
+        examples = [dict(input=f"project {i}: target is {v}.", output=v)
+                    for i, v in enumerate(("red", "blue"))]
+        reader = agent_synthesis.reader(agent_synthesis.proposal("Target address", examples))
+        goal = "Read the target address for project 7."
+        for sibling, hold in (("", False), ("The target directory is src.", False),
+                              ("The target address is home.", True), ("The address is home.", True)):
+            with self.subTest(sibling=sibling):
+                value = "project 7: target is main. " + sibling
+                self.assertEqual(agent_discovery.ambiguous_input(reader, value, goal,
+                                                                declared="Read the target address"), hold)
 
     def test_an_explicit_field_can_start_in_the_second_sentence(self):
         for name in ("rental", "payment"):
@@ -648,6 +661,8 @@ class FormattedReaders(shared.Connected):
                 with self.subTest(text=text):
                     self.assertFalse(agent_discovery.ambiguous_input(reader, text, f"Read the {name} status."))
                     self.assertTrue(agent_discovery.ambiguous_input(reader, text, "Read the status."))
+                    prompt = f"{other} 7: Read the {name} status."
+                    self.assertFalse(agent_discovery.ambiguous_input(reader, text, prompt))
 
     def test_missing_and_extra_qualifiers_are_checked_before_using_a_reader(self):
         for head, field in (("", "tax code"), ("order 25: ", "order's tax code")):

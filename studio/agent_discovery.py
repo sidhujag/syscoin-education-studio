@@ -158,7 +158,7 @@ _COMPOUND = re.compile(r"[|,+]|" + _word("and|or|with"))
 _OPENER = agent_synthesis.OPENER
 _LABEL = agent_synthesis.LABEL
 _PREPOSITIONS = ("for", "from", "on", "in", "of", "about")
-_REFERENT = re.compile(r"\b(?:" + "|".join(_PREPOSITIONS) + r")\s+(?:the\s+)?([\w.-]+)(?:\s+#?([\w.-]+))?$")
+_REFERENT = re.compile(r"\b(?:" + "|".join(_PREPOSITIONS) + r")\s+(?:the\s+)?([\w.-]+)(?:\s+#?([\w.-]+))?(?=$|[,;:])")
 _HEADER = re.compile(r"(?<![\w.-])([\w.-]{1,64})[ \t]+#?([\w.-]{1,64})[ \t]*:")
 RECORD_HELP = "Choose one record. Name its identifier or provide just that record as the tool input."
 _FILLER = {"failed", "failing", "fail", "field", "value", "only", "output", "result"}
@@ -412,10 +412,12 @@ def _different_field(phrase, goal, owner, text, declared, compound):
     # Allow a declared meaning for an opaque label, but never infer one
     # from a tool title or ignore another explicit field in the record.
     requested = _concepts(wanted)
-    if requested <= _concepts(field) or not (_REQUEST.search(goal.casefold()) or "?" in goal):
+    missing = requested - _concepts(field)
+    if not missing:
         return False
-    if not match and any(re.search(_word(re.escape(word)) + r"(?:\s+(?:is|was|are|were)\b|\s*[:=])",
-                                   _prose(text)) for word in requested):
+    evidence = _prose(text)
+    if any(re.search(_word(re.escape(word)) + r"(?:\s+(?:is|was|are|were)\b|\s*[:=])", evidence)
+           for word in missing):
         return True
     return declared is not None and not requested <= _concepts(_subject(declared))
 
@@ -430,9 +432,12 @@ def _ambiguous_field(field, text, subject):
     # A correction can drop a subject ("booking status is" becomes
     # "its status is"). Count the same reference just once. "The shipping
     # code is" does not supply a second occurrence of "the tax code is".
-    boundary = rf"(?:^|[^\w\s.-] ?|[.-] |\b(?:{subject}) )"
     while len(field.split()) > 2:
-        field = field.partition(" ")[2]
+        qualifier, _, field = field.partition(" ")
+        # The record's name can replace itself in a correction, not an
+        # unrelated qualifier such as "payment" in "payment status".
+        aliases = subject if re.fullmatch(subject, qualifier, re.I) else "the|its"
+        boundary = rf"(?:^|[^\w\s.-] ?|[.-] |\b(?:{aliases}) )"
         ends.update(m.end() for m in re.finditer(boundary + re.escape(field), text, re.I))
     return len(ends) != 1
 

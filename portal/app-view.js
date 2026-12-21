@@ -158,7 +158,7 @@ function details(args,tool){
 
 // All approval controls live in Studio, outside the provider's document.
 // The caller owns the request ID, deduplication and private receipt.
-export function present({main,bar,resource,tool,source,active,submit,receipt,exit}){
+export function present({main,bar,resource,tool,source,active,submit,recheck,receipt,exit}){
   const identity=node("div","ap-view-identity");
   const context=hint(tool?"Private form · Review in Studio before sending.":"Saved result · Only you see this view.");
   identity.append(caption(source),context);
@@ -167,7 +167,7 @@ export function present({main,bar,resource,tool,source,active,submit,receipt,exi
   const banner=node("div","ap-view-banner");
   banner.setAttribute("role","status");
   main.append(identity,note,slot);
-  let respond,closed=false,answer=tool?null:resource.summary;
+  let respond,closed=false,suspended=false,answer=tool?null:resource.summary;
   const summary=node("div","ap-view-summary");
   const live=()=>!closed&&active();
   function done(){
@@ -191,8 +191,46 @@ export function present({main,bar,resource,tool,source,active,submit,receipt,exi
   }
   document.addEventListener("focusin",protectEditor);
   protectEditor();
+  function suspend(){
+    if(!live()||suspended)return;
+    suspended=true;
+    // Keep the private frame mounted but out of layout. An unrelated
+    // snapshot must never restore these inputs or dispatch a request.
+    main.classList.add("ap-view-paused");
+    const controls=Array.from(bar.childNodes);
+    const notice=node("div","ap-view-summary ap-recheck");
+    const message=hint("");
+    message.setAttribute("role","status");
+    notice.append(caption("Form paused"),message);
+    main.append(notice);
+    const retry=button("Try again",async()=>{
+      if(!live()||retry.disabled)return;
+      retry.disabled=true;
+      showProgress(message,"Checking access…","Still checking access. Nothing will be sent.",{announce:false});
+      const checked=await recheck();
+      if(!live())return;
+      if(!checked){wait();return;}
+      suspended=false;
+      main.classList.remove("ap-view-paused");
+      notice.remove();
+      bar.replaceChildren(...controls);
+      protectEditor();
+      if(document.activeElement===document.body){
+        const target=main.querySelector(".ap-view-review strong")||bar.querySelector("button")||
+          main.querySelector(".ap-view-summary button")||slot.querySelector("iframe");
+        target?.focus({preventScroll:true});
+      }
+    },"ap-primary");
+    function wait(){
+      message.textContent="Couldn’t check access. Your edits are still here. Try again to check access without sending.";
+      retry.disabled=false;
+    }
+    bar.replaceChildren(button("Back to Studio",exit),retry);
+    wait();
+    if(document.activeElement===document.body)retry.focus({preventScroll:true});
+  }
   function request(args){
-    if(slot.hidden)return;
+    if(slot.hidden||suspended)return;
     return new Promise(resolve=>{
       respond=resolve;
       const focused=slot.contains(document.activeElement);
@@ -206,7 +244,7 @@ export function present({main,bar,resource,tool,source,active,submit,receipt,exi
       main.append(review);
       const edit=button("Go back",()=>finish(null));
       const run=button("Run privately",async()=>{
-        if(!live()||run.disabled)return;
+        if(!live()||run.disabled||suspended)return;
         // Disabling a focused button sends focus to the document body.
         // Keep it on the status unless the user moves on while waiting.
         showProgress(banner,"Sending…","Still waiting. Check My results if you leave.",{announce:false});
@@ -217,6 +255,12 @@ export function present({main,bar,resource,tool,source,active,submit,receipt,exi
         edit.disabled=run.disabled=true;
         const result=await submit(args);
         if(!live())return;
+        if(result?.suspended){
+          edit.disabled=run.disabled=false;
+          banner.replaceChildren();
+          suspend();
+          return;
+        }
         finish(result);
       },"ap-primary");
       const actions=node("div","ap-actions");
@@ -275,11 +319,12 @@ export function present({main,bar,resource,tool,source,active,submit,receipt,exi
     }));
     main.append(summary);
   }
-  return ()=>{
+  function stop(){
     closed=true;
     document.removeEventListener("focusin",protectEditor);
     respond?.(null);
     close();
-    main.classList.remove("ap-view");
-  };
+    main.classList.remove("ap-view","ap-view-paused");
+  }
+  return {close:stop,suspend};
 }

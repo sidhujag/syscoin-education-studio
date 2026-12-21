@@ -80,7 +80,7 @@
   border:1px solid var(--ap-line);visibility:hidden;
 }
 .ap-view-ready{visibility:visible}
-.ap-view-slot[hidden]{display:none}
+.ap-view-slot[hidden],.ap-view-paused>:not(.ap-recheck,.ap-view-identity){display:none}
 .ap-view-summary{
   width:min(100%,480px);margin:auto;padding:18px;display:grid;gap:10px;
   border:1px solid var(--ap-line);border-radius:12px;

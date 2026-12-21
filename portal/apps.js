@@ -434,7 +434,7 @@ export function createApps(host){
   const stack=[],drafts=new Map(),calls=new Map(),sends=new Map(),votes=new Map();
   const cards=new Map();
   let session=0,serial=0,pinRead=0,accessRead=0,origin,expanded=false,timer,pruning=false;
-  let discovery=false,reloadSearch,settingsChange=0,checking,closeProvider;
+  let discovery=false,reloadSearch,settingsChange=0,checking,providerView;
   const installs=new Map();
   const current=()=>stack.at(-1);
   const valid=o=>!document.hidden&&(!host.current||host.current(o));
@@ -551,16 +551,30 @@ export function createApps(host){
     if(!live(serial))return;
     if(v.kind==="provider"){
       const token=serial;
-      if(!v.opened){
+      if(!v.opened&&!v.requestId){
         if(!main.childElementCount)providerStopped(v,"Open the interactive view again to continue.",true);
         return;
       }
+      if(!v.opened&&!main.childElementCount)
+        main.append(showProgress(hint(""),"Checking access…","Still checking. Your request won’t be sent again."));
       try{
         const check=await host.api({action:"view_check",...v.ref});
-        if(check?.current!==true)throw Error();
+        if(change!==accessRead||!live(token))return;
+        if(check?.current!==true)throw Object.assign(Error(),{status:410});
+        v.verified=change;
+        if(!v.opened)providerReceipt(v);
       }catch(e){
-        if(change===accessRead&&live(token))providerStopped(v,definite(e)?
-          "Access changed. Return to Studio for the current item.":"Couldn’t check access. The view was closed.",!definite(e));
+        if(change!==accessRead||!live(token))return;
+        if(definite(e)){
+          delete v.requestId;
+          providerStopped(v,"Access changed. Return to Studio for the current item.");
+        }else if(v.invite&&providerView&&!calls.get(callKey(v.provider,v.tool))?.pending){
+          v.interrupted=change;
+          providerView.suspend();
+        }else if(v.requestId){
+          providerStopped(v,"Couldn’t check access. Your request won’t be sent again.");
+          bar.append(button("Try again",()=>refresh()));
+        }else providerStopped(v,"Couldn’t check access. The view was closed.",true);
       }
       return;
     }
@@ -1725,8 +1739,8 @@ export function createApps(host){
   }
 
   function stopProvider(){
-    closeProvider?.();
-    closeProvider=null;
+    providerView?.close();
+    providerView=null;
     main.classList.remove("ap-view");
   }
   function offerProvider(container,app,entry,target,tool,invite){
@@ -1750,12 +1764,23 @@ export function createApps(host){
     bar.replaceChildren(button("Back to Studio",back));
     if(retry)bar.append(button("Open again",()=>paint()));
   }
+  function providerReceipt(v){
+    if(bar.querySelector("[data-provider-receipt]"))return;
+    const source=v.requestId;
+    const open=button("Check receipt",()=>showReceipt(v.provider,source,null,true),"ap-primary");
+    open.dataset.providerReceipt="";
+    main.replaceChildren(div("identity",logo(v.provider.name),div("copy",node("strong","",appSource(v.provider)),
+      hint(v.tool.title||label(v.tool.name)))),heading("Private request"),
+      status("Check the receipt to see whether this request finished. This won’t run it again."));
+    bar.replaceChildren(button("Back to Studio",back),open);
+  }
   async function providerPage(v,token){
     const {provider:app,ref,tool,invite}=v,liveView=()=>live(token);
     const key=tool&&callKey(app,tool);
     const receipt=request_id=>showReceipt(app,request_id,null,true);
     const waiting=key&&calls.get(key);
     if(waiting){
+      v.requestId=waiting.request_id;
       main.append(status("This operation has an outstanding request."));
       bar.append(button("Check receipt",()=>receipt(waiting.request_id)));
       return;
@@ -1768,24 +1793,35 @@ export function createApps(host){
       if(!liveView())return;
       if(resource.app!==app.id||resource.revision!==app.revision||!resource.html||
          (tool&&(resource.tool!==tool.name||resource.version!==tool.version)))throw Error();
-      closeProvider=renderer.present({main,bar,resource,tool,source:appSource(app),active:liveView,submit,receipt,exit:back});
+      const recheck=async()=>{
+        await currentAccess(token,true);
+        return liveView()&&v.verified===accessRead;
+      };
+      providerView=renderer.present({main,bar,resource,tool,source:appSource(app),active:liveView,submit,recheck,receipt,exit:back});
     }catch(e){
       if(liveView())providerStopped(v,definite(e)?message(e):
         "Couldn’t open the interactive view. You can still use Studio.",!definite(e));
     }
     async function submit(args){
       if(!tool||!liveView())return;
+      const before=v.interrupted;
       if(invite){
         try{await checkForm(invite);}
-        catch{
-          if(liveView())providerStopped(v,"Check the current form in chat before continuing.");
+        catch(e){
+          if(!liveView())return;
+          if(!definite(e))return {suspended:true};
+          providerStopped(v,"Check the current form in chat before continuing.");
           return;
         }
       }
       if(checking)await currentAccess(token);
       if(!liveView())return;
+      if(v.interrupted!==before)return {suspended:true};
       if(calls.has(key))return {requestId:calls.get(key).request_id};
       const requestId=id(),record={request_id:requestId,pending:true};
+      // Keep the sent ID on this opening after the operation lock settles.
+      // Hiding a tab destroys the private frame, including its own controls.
+      v.requestId=requestId;
       calls.set(key,record);
       try{
         const {item}=await host.api({action:"call",...ref,arguments:args,request_id:requestId});
@@ -1800,7 +1836,7 @@ export function createApps(host){
       }catch(e){
         if(calls.get(key)!==record)return;
         const refused=definite(e)&&e.status!==409;
-        if(refused)calls.delete(key);
+        if(refused){calls.delete(key);delete v.requestId;}
         settle(record,refused?e:null);
         if(invite&&e.status===410&&liveView()){
           providerStopped(v,message(e));return;

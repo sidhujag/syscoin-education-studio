@@ -221,8 +221,9 @@ _RUN_DETAIL=(r"(?:(?:distinct|successful|separate|fresh|completed|different|inde
              r"measured|compute|cpu|gpu|local|studio|total|overall|combined)\s+){0,5}")
 _REQUIRES=re.compile(rf"\b({_COUNT})\s+{_RUN_DETAIL}(?:(?:{_FIXTURE_NAMES})\s+)?{_RUN_KIND}")
 _TIMES=re.compile(rf"\b(?:once|twice|thrice|({_COUNT}) times|second time|third time)\b")
-_SHARE=r"(?:each|apiece|per(?: (?:benchmark|fixture|program|metric)|(?=\s*(?:$|[.,;:!?)—–]))))"
-_DISTRIBUTED=re.compile(rf"\b(?:both|{_SHARE})\b")
+_UNIT_NAME=r"(?:benchmark|fixture|program|metric)"
+_SHARE=rf"(?:each|apiece|per(?: {_UNIT_NAME}|(?=\s*(?:$|[.,;:!?)—–]))))"
+_DISTRIBUTED=re.compile(rf"\b(?:both|all {_UNIT_NAME}s|every {_UNIT_NAME}|{_SHARE})\b")
 _TOTAL=r"(?:in )?(?:total|overall|combined|altogether)"
 _SHORT_COUNT=re.compile(rf"(?<![\w.+-])({_COUNT}) (?=(?:(?:of|for) (?:{_FIXTURE_NAMES}|each)|{_SHARE}|{_TOTAL}|{_FIXTURE_NAMES})\b)")
 _MULTIPLIER=re.compile(rf"\b({_FIXTURE_NAMES})\s*(?:×|x(?=\s*\d))\s*(?:({_COUNT})\b(?!\.\d))?")
@@ -538,16 +539,16 @@ def _benchmark_minimums(terms,minimum=0):
             # A conjunction inside the subject joins benchmarks, not actions.
             lead=re.sub(rf"\band (?=(?:the )?(?:{_FIXTURE_NAMES})\b)", " ", before)
             subject=_CLAUSE.split(lead)[-1]
-            scope=subject+" "+_CLAUSE.split(sentence[end:],1)[0]
-            # Repeating the named actions twice still requires two of
-            # each. An equal split can never reduce that explicit minimum.
-            separate=_SHARE_EACH.search(scope) or _TIMES.search(subject)
-            if (even and not bound and len(names)!=1 and not separate
+            tail=_CLAUSE.split(sentence[end:],1)[0]
+            # Both subjects can require a minimum. After the quantity,
+            # "between both benchmarks" only names the recipients.
+            separate=_DISTRIBUTED.search(subject) or _SHARE_EACH.search(tail)
+            if (even and not bound and len(names)!=1 and not separate and not _TIMES.search(subject)
                     and (not _benchmarks(before) or _benchmarks(before)==names)):
                 overall=True
                 continue
             # "Both runs" is a count. "Both need two runs" distributes it.
-            if (len(required)==1 or _DISTRIBUTED.search(scope)
+            if (len(required)==1 or separate
                     or (len(names)>1 and _benchmarks(before)==names)):
                 for name in names or required:
                     required[name]=max(required[name],remaining[0])

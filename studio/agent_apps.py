@@ -210,8 +210,38 @@ class Client:
                       destination=_destination(destination, reply=True))
         return {**self._send("preview", **fields), **fields}
 
+    def preview_form(self, app, tool, destination):
+        """Review sharing a blank operation. Send no schema, inputs or provider data."""
+        name, version = tool["name"], tool["version"]
+        if (app.get("native") or not isinstance(name, str) or not name.strip() or len(name) > 128
+                or not name.isprintable() or not isinstance(version, str) or not re.fullmatch("[a-f0-9]{64}", version)):
+            raise ValueError("Choose a current external app operation.")
+        fields = dict(**_app(app), source=f"form:{version}:{name}", destination=_destination(destination, reply=True))
+        return {**self._send("preview", **fields), **fields}
+
+    def current_form(self, card):
+        """Check this viewer's exact shared form without opening a provider."""
+        fields = ("event", "mode", "app", "revision", "tool", "version", "stamp")
+        if (isinstance(card, dict) and card.get("mode") == "form" and set(fields) <= card.keys()
+                and isinstance(card.get("destination"), dict) and "thread" in card["destination"]):
+            items = self.shared(card["destination"], events=[card["event"]])["items"]
+            if len(items) == 1 and items[0].get("can_fill") and all(
+                    items[0].get(key) == card[key] for key in fields):
+                return items[0]
+        raise ValueError("Reopen the current form and check your own app access.")
+
+    def form(self, card):
+        """Open the viewer's private descriptor. Only a separate call() submits inputs."""
+        current = self.current_form(card)
+        app = dict(id=current["app"], revision=current["revision"], name=current["name"],
+                   provider=current["provider"], enabled=True)
+        tool = self.describe(app, dict(name=current["tool"], version=current["version"]))
+        if tool["name"] != current["tool"] or tool["version"] != current["version"]:
+            raise ValueError("Check the current operation and its version.")
+        return app, tool
+
     def share(self, preview, *, mode, request_id):
-        """Publish the reviewed result as a snapshot or a live choice."""
+        """Publish the reviewed snapshot, live choice or blank form."""
         return self._send("share", app=preview["app"], revision=preview["revision"], source=preview["source"],
                           destination=_destination(preview["destination"], reply=True), stamp=preview["stamp"],
                           mode=mode, request_id=request_id)["item"]

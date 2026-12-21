@@ -1,7 +1,7 @@
 """An app share is a native chat post. Only its neutral caption enters normal mail.
 
 The caller authenticates the actor and owns the workspace transaction. A card
-is a pointer to one published receipt, never another copy of a private result.
+points to a published receipt or a blank form, never a copy of private inputs.
 """
 import re
 
@@ -12,6 +12,7 @@ from .agent_store import digest
 
 
 _BODY = "Shared an app result."
+_FORM_BODY = "Shared an app form."
 _CLOSED = "Reopen this conversation to check the message and audience."
 _ONWARD = "Choose a question without an onward reply."
 _REQUEST = re.compile("[A-Za-z0-9_-]{16,80}")
@@ -20,7 +21,7 @@ _PAGE_BYTES = 210_000  # Allow room for the signed envelope, not just JSON chara
 
 
 def request_filter(db):
-    """A shared result is passive. Never infer intent from its chat caption."""
+    """App shares are passive. Never infer intent from its chat caption."""
     if org_peer_access.installed(db, "org_app_cards"):
         return " AND NOT EXISTS (SELECT 1 FROM org_app_cards c WHERE c.event=e.id)"
     return ""
@@ -181,7 +182,7 @@ class _View:
         branch = {k for k in keys if audience.roots.roots[k] == audience.root}
         return audience.branch.visible(branch) - org_channel_media.marked(db, branch)
 
-    def question(self, audience, target):
+    def question(self, audience, target, body):
         """Independent members can answer a request, never broadcast to the room."""
         db, now, actor = self.db, self.now, self.actor
         applicant = db.execute("""SELECT * FROM org_arrivals WHERE state='placed' AND sponsor=''
@@ -193,7 +194,7 @@ class _View:
                 raise store.Conflict("Choose a single pending, chat-only owner question.")
             raise store.Conflict("Choose one pending text question addressed to you in this thread, with no onward reply.")
         msg = pending[0]
-        return applicant, dict(event=msg["id"], source=msg["source"], body=_BODY)
+        return applicant, dict(event=msg["id"], source=msg["source"], body=body)
 
     def preview(self, data):
         destination = data["destination"]
@@ -205,20 +206,25 @@ class _View:
         if org_founder.pending(self.db) or audience.count < 2:
             raise store.Conflict(_CLOSED)
         app, revision, key = data["app"], data["revision"], data["source"]
-        if (not all(isinstance(v, str) and 0 < len(v) <= 128 for v in (app, revision, key))
-                or not _REQUEST.fullmatch(key)):
-            raise ValueError("Choose a completed result.")
+        if (not all(isinstance(v, str) and 0 < len(v) <= 128 for v in (app, revision))
+                or not isinstance(key, str) or not (_REQUEST.fullmatch(key) or key.startswith("form:"))):
+            raise ValueError("Choose a completed result or a blank app form.")
         source = self.hub.card_source(self.db, self.now, self.actor, app, revision, key)
         if not source:
             raise store.Conflict("Check the result and sharing permission.")
-        reply = self.question(audience, target) if self.agent else None
+        body = _FORM_BODY if source.get("form") else _BODY
+        reply = self.question(audience, target, body) if self.agent else None
         label = audience.label
         if reply:
+            if source.get("form") and not self.in_history(audience, [reply[1]["event"]]):
+                raise store.Conflict(_CLOSED)
             label += f" · Answer to message #{reply[1]['event']}"
         checksum = digest(source)
         stamp = digest([self.actor, app, revision, key, checksum, data["destination"], label,
                         audience.revision, audience.after, reply and reply[1]])
         view = dict(audience=label, stamp=stamp, choices=_choices(source.get("data")), title=source["summary"])
+        if source.get("form"):
+            view["form"] = True
         return view, audience, reply, checksum
 
     def publication(self, data):
@@ -230,7 +236,7 @@ class _View:
             AND c.thread=? AND c.root=?""", (self.actor, data["app"], data["revision"], data["source"],
                                             audience.thread, audience.root), "ORDER BY c.event DESC LIMIT 1"), None)
         last = None
-        if row and self.visible(audience, row):
+        if row and (not view.get("form") or row["checksum"] == checksum) and self.visible(audience, row):
             last = row["event"]
             # The first receipt created the card. Later receipts include votes.
             post = self.db.execute("""SELECT request,checksum FROM org_app_posts
@@ -248,8 +254,12 @@ class _View:
         view, audience, reply, checksum = self.preview(data)
         if data["stamp"] != view["stamp"]:
             raise store.Conflict("Review the current result and audience before sharing.")
-        if data["mode"] not in ("snapshot", "live") or data["mode"] == "live" and not view["choices"]:
+        if view.get("form"):
+            if data["mode"] != "form":
+                raise ValueError("Share this operation only as a blank form.")
+        elif data["mode"] not in ("snapshot", "live") or data["mode"] == "live" and not view["choices"]:
             raise ValueError("Choose a snapshot or a live vote with available options.")
+        body = _FORM_BODY if view.get("form") else _BODY
         db, now, actor = self.db, self.now, self.actor
         parent = audience.root or None
         last = db.execute("SELECT coalesce(max(id),0) FROM org_events").fetchone()[0]
@@ -263,9 +273,10 @@ class _View:
                 raise store.Conflict(_ONWARD)
         elif audience.dm:
             # The owner is sharing for reference, not asking for a worker turn.
-            event = store.event(db, now, actor, "message", "Shared result", _BODY, peer=audience.thread[6:])
+            title = "Shared form" if view.get("form") else "Shared result"
+            event = store.event(db, now, actor, "message", title, body, peer=audience.thread[6:])
         else:
-            post = dict(group_id=audience.room, revision=audience.revision, body=_BODY)
+            post = dict(group_id=audience.room, revision=audience.revision, body=body)
             if parent:
                 post["reply_to"] = parent
             if actor == "owner":
@@ -281,6 +292,15 @@ class _View:
             data["app"], data["revision"], data["source"], checksum, data["mode"], now))
         return event
 
+    def in_history(self, audience, ids):
+        """Signed members need the same visible parent for preview and delivery."""
+        db, now, actor = self.db, self.now, self.actor
+        params = dict(placed=self.placed, now=now, actor=actor, search=False, direct="dm:" + actor,
+                      thread=audience.native, direction="both", author="", before=_MAX,
+                      exclude=0, ids=store.compact(ids))
+        return set(ids) == {m["id"] for m in org_agent_history._items(
+            db, now, params, org_agent_history._names(db), ())}
+
     def visible(self, audience, row):
         db, now, actor = self.db, self.now, self.actor
         event, author = row["event"], row["actor"]
@@ -288,12 +308,7 @@ class _View:
             return False
         ids = [event, row["parent"]] if row["parent"] else [event]
         if self.agent:
-            params = dict(placed=self.placed, now=now, actor=actor, search=False, direct="dm:" + actor,
-                          thread=audience.native, direction="both", author="", before=_MAX,
-                          exclude=0, ids=store.compact(ids))
-            current = {m["id"] for m in org_agent_history._items(
-                db, now, params, org_agent_history._names(db), ())}
-            if set(ids) != current:
+            if not self.in_history(audience, ids):
                 return False
         elif audience.dm:
             if set(ids) - self.direct.keys():
@@ -322,7 +337,13 @@ class _View:
                     provider=source["provider"], tool=source["tool"], summary=source["summary"],
                     author=audience.names[author], destination=dict(thread=audience.thread, root=audience.root),
                     audience=audience.label, mode=row["mode"], updated=row["updated"])
-        if eligible and source.get("data") is not None:
+        if source.get("form"):
+            card["version"] = source["version"]
+            if full:
+                card.update(can_fill=True, present=viewer["permissions"]["present"])
+            elif eligible:
+                card["can_enable"] = True
+        elif eligible and source.get("data") is not None:
             if full:
                 card["data"] = source["data"]
             else:
@@ -340,6 +361,8 @@ class _View:
             card.update(choices=choices, counts=counts, choice=selected)
         # A different voter changing their mind need not invalidate my own intent.
         access = "disabled" if card.get("can_enable") else full
+        if card.get("can_fill"):
+            access = self.hub.access(db, now, actor, app).authority
         card["stamp"] = digest([actor, event, audience.revision, row["checksum"], access, own])
         if full and not self.agent and "data" in card and card["mode"] != "form":
             from . import org_app_views
@@ -397,12 +420,12 @@ def _rows(db, condition, args, order=""):
         yield from db.execute(f"""SELECT c.* FROM org_app_cards c
             CROSS JOIN org_chat_log l ON l.event_id=c.event AND NOT l.inferred
             CROSS JOIN org_events e ON e.id=c.event AND e.member_id=c.actor AND e.reply_to IS c.parent
-            WHERE ({condition}) AND e.body=? AND e.work_id IS NULL
+            WHERE ({condition}) AND e.body=CASE WHEN c.mode='form' THEN ? ELSE ? END AND e.work_id IS NULL
             AND ((c.thread=l.thread AND e.kind='group' AND e.peer_id IS NULL)
                  OR (l.thread='dm:'||substr(c.thread,7) AND c.thread LIKE 'owner:%'
                      AND ((c.actor='owner' AND e.kind='message' AND e.peer_id=substr(c.thread,7))
                           OR (c.actor=substr(c.thread,7) AND e.kind='progress' AND e.peer_id IS NULL))))
-            {order}""", (*args, _BODY))
+            {order}""", (*args, _FORM_BODY, _BODY))
 
 
 def _page(view, data):
@@ -498,7 +521,7 @@ def decorate(db, now, apps, actor, items):
     visible = {}
     for item in items:
         item.pop("app_card", None)
-        if not item.get("held") and not item.get("simulated") and item.get("body") == _BODY:
+        if not item.get("held") and not item.get("simulated") and item.get("body") in (_BODY, _FORM_BODY):
             visible[item["id"]] = item
     if not visible:
         return

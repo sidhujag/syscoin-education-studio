@@ -83,10 +83,10 @@ def _number(token):
     if not math.isfinite(number):
         raise ValueError
     exact = Decimal(token)
-    if number.is_integer() and exact == exact.to_integral_value():
-        # Retain the usual 735.0 representation. For large integral values
-        # the nearest float can belong to a different record, even in an enum.
-        return number if exact == number else int(exact)
+    # Beyond the safe integer range, even a binary-exact float can be
+    # serialized with different decimal digits. Send the original integer.
+    if abs(number) >= 2**53 and exact == exact.to_integral_value():
+        return int(exact)
     if Decimal(str(number)) != exact:
         raise ValueError
     return number

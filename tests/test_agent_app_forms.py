@@ -105,6 +105,16 @@ class Following(TestCase):
         call, = self.f.calls
         self.assertEqual(call[-1], {"sku": current})
 
+    def test_large_integral_ids_keep_their_digits_through_json_serialization(self):
+        from decimal import Decimal
+        from studio.agent_app_tools import arguments
+        for token in ("939126185500000128.0", "-9.39126185500000128e17", "9007199254740993.0",
+                      "939126185500000100.0", "1e23", "1e24"):
+            with self.subTest(token=token):
+                parsed = arguments('{"nested":[%s]}' % token, {})
+                wire = json.loads(json.dumps(parsed), parse_float=Decimal)
+                self.assertEqual(wire["nested"], [Decimal(token)])
+
     def test_decimal_arguments_cannot_silently_round_nested_selectors_or_fractions(self):
         from studio.agent_app_tools import arguments
         schema = {"properties": {"sku": {"type": "integer"}}}

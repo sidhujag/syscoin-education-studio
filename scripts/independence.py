@@ -217,6 +217,10 @@ def _diagnose(person, log, *, shared, exact=True, scheduled=False):
     answer = person.run(steps=3) if scheduled else person.run(goal=goal, steps=3)
     _check(answer.get("goal") == goal, "The worker advanced a different goal.")
     history = {item["phase"]: item for item in person.inspect()["checkpoints"] if item["goal"] == goal}
+    if not history and answer.get("state") == "help":
+        # Discovery may rule out every parser before planning. There is no
+        # attempt, charge or usage reference to invent for an abstention.
+        return dict(answer=answer, plan=None, inferences=[], source=None, receipt=None)
     plan = history["plan"]
     execution = history.get("tool")
     recorded = execution["receipt"] if execution else answer.get("tool_receipt")
@@ -254,12 +258,13 @@ def _arm(root, cases, *, use_peer, exact):
     rows = [dict(id=case["id"], **_diagnose(person, case["log"], shared=use_peer,
                                              exact=exact, scheduled=True)) for case in cases]
     invoices = [r for row in rows for r in row["inferences"]]
-    executions = [row["receipt"] for row in rows]
+    executions = [row["receipt"] for row in rows if row["receipt"]]
     ledger = person.inspect()["costs"][GOAL]
     _check(ledger["attempts"] == len(invoices) + len(executions)
            and ledger["unknown"] == len(executions), "Worker usage disagrees with its ledger.")
     totals = dict(model_calls=len(invoices), tool_runs=len(executions),
-                  summary_calls=len(invoices)-len(rows),
+                  summary_calls=len(invoices)-len(executions),
+                  no_method=sum(row["plan"] is None for row in rows),
                   token_counts={k: sum(r["tokens"][k] for r in invoices)
                                 for k in ("input_tokens", "output_tokens")},
                   tool_fuel=sum(r.get("fuel", 0) for r in executions),

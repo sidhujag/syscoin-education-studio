@@ -473,14 +473,15 @@ def _run_split(sentence):
         # 'across' is not the quantity being divided.
         phrase=re.sub(r"\b(?:equally|evenly)\s*","",phrase).strip()
         for split in _DIVIDE.finditer(phrase):
-            obj=re.split(r"\b(?:between|among|across)\b",phrase[split.end():],maxsplit=1)[0].strip()
+            obj=re.split(r"\b(?:between|among|across|and)\b",phrase[split.end():],maxsplit=1)[0].strip()
             if obj:
                 if _RUN_OBJECT.fullmatch(obj):
                     return split
                 continue
             # Ellipsis ("Split evenly") or a passive subject ("four runs
             # evenly split"). An unrelated subject supplies no run count.
-            subject=phrase[:split.start()].strip()
+            # In "the cost of the runs", only "cost" is being split.
+            subject=re.split(r"\b(?:of|from|for|with|on|by)\b",phrase[:split.start()],maxsplit=1)[0].strip()
             if (not subject or _benchmarks(subject) or re.search(rf"\b{_RUN_KIND}",subject)
                     or re.fullmatch(r"(?:use )?(?:an? )?(?:equal|even)",subject)):
                 return split
@@ -521,14 +522,23 @@ def _benchmark_minimums(terms,minimum=0):
             before=sentence[:match.start()]
             # A single group quantity is the total. Explicitly named rows
             # and “per benchmark” quantities still bind each subject.
-            bound=_benchmarks(match[0]) or re.match(
-                rf"\s+(?:of|for|on) (?:the )?(?:{_FIXTURE_NAMES})\b",sentence[match.end():])
+            # "Four trials of A and B" names the group. "Three trials of A
+            # and include B" assigns the quantity to A alone.
+            group=re.match(rf"\s+(?:of|for|on) (?:the )?(?:{_FIXTURE_NAMES})\b"
+                           rf"(?: and (?:the )?(?:{_FIXTURE_NAMES})\b)*",sentence[match.end():])
+            bound=_benchmarks(match[0]) or (group and len(_benchmarks(group[0]))==1)
             if (split and not bound and len(names)!=1 and not _SHARE_EACH.search(sentence)
                     and (not _benchmarks(before) or _benchmarks(before)==names)):
                 overall=True
                 continue
             # "Both runs" is a count. "Both need two runs" distributes it.
-            if (len(required)==1 or _DISTRIBUTED.search(before+" "+sentence[match.end():])
+            # A later instruction can refer to "each" of some other
+            # resource. It does not redistribute a named quantity.
+            scope=before+" "+sentence[match.end():]
+            if bound:
+                clause=next(part for part in _CLAUSE.split(sentence)[::2] if _REQUIRES.search(part))
+                scope=_REQUIRES.sub(" ",clause)
+            if (len(required)==1 or _DISTRIBUTED.search(scope)
                     or (len(names)>1 and _benchmarks(before)==names)):
                 for name in names or required:
                     required[name]=max(required[name],remaining[0])

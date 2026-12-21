@@ -84,6 +84,7 @@ class Counts(TestCase):
         for brief in ("Run four trials: lookup-v1 twice and zksys-rpc-v1 twice.",
                       "Run four trials, two lookup-v1 and two zksys-rpc-v1.",
                       "Perform four distinct runs, split equally between lookup-v1 and zksys-rpc-v1.",
+                      "Run four trials of lookup-v1 and zksys-rpc-v1, split evenly.",
                       "Use four runs split evenly between lookup-v1 and zksys-rpc-v1.",
                       "Run lookup-v1 and zksys-rpc-v1. Four runs total, evenly split.",
                       "Run lookup-v1 and zksys-rpc-v1. Four runs equally divided.",
@@ -140,11 +141,24 @@ class Counts(TestCase):
         brief=f"Run at least three trials of {rpc.NAME} and include lookup-v1"
         for instruction in ("split the costs equally", "split the writing equally between two reviewers",
                             "divide the project evenly", "share the results equally",
-                            "distribute the four tasks evenly", "expenses are evenly split"):
+                            "distribute the four tasks evenly", "expenses are evenly split",
+                            "the costs of the trials are split equally", "the work for each run is divided equally"):
             with self.subTest(instruction=instruction):
                 terms=dict(title="Compare",brief=f"{brief}, then {instruction}.",criterion=TARGETS)
                 self.assertEqual(org_research._requirement(**terms,rule=FOUR),FOUR)
                 self.assertEqual(org_evidence.benchmark_minimums(terms,4),{"lookup-v1":1,rpc.NAME:3})
+
+    def test_the_distribution_and_the_next_instruction_have_separate_objects(self):
+        for instruction,even in (("Split the runs evenly",True),
+                                 ("The trials will be split equally between both benchmarks",True),
+                                 ("The costs of the trials will be split equally between both teams",False)):
+            for end in (" and report the results.",", then report the results.",". Report the results."):
+                terms=dict(title="Compare",brief=f"Run lookup-v1 and {rpc.NAME}. Four runs total.",
+                           criterion=instruction+end+" "+TARGETS)
+                with self.subTest(**terms):
+                    self.assertEqual(org_research._requirement(**terms,rule=FOUR),FOUR)
+                    self.assertEqual(org_evidence.benchmark_minimums(terms,4),
+                                     COUNTS if even else dict.fromkeys(COUNTS,1))
 
     def test_a_local_quantity_is_not_the_aggregate_for_a_later_split(self):
         for named in (f"at least three trials of {rpc.NAME}", f"{rpc.NAME} × 3",

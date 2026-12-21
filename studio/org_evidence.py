@@ -231,7 +231,7 @@ _DIVIDE=re.compile(rf"\b(?:split|divided?|distributed?|allocated?|shared?)\b"
                    rf"(?: of)?(?: (?:all|the|these|those)\b)*(?: ({_COUNT})\b(?!\.\d))?")
 _EVEN=re.compile(r"\b(?:equally|evenly|(?:equal|even) split)\b")
 _RUN_OBJECT=re.compile(rf"(?:{_RUN_DETAIL}{_RUN_KIND}(?: {_TOTAL})?|{_TOTAL}|them|of them)")
-_SHARE_EACH=re.compile(rf"\b{_SHARE}\b")
+_RECIPIENTS=r"(?:between|among|across)"
 _UNCLEAR_SHARE=re.compile(rf"\b(?:{_COUNT}(?:[./–-]| (?:or|to) ){_COUNT}|several|a few|multiple|many)"
                           rf"(?: (?:runs?|trials?|executions?))? (?:{_SHARE})\b")
 _TOTAL_BEFORE=re.compile(r"\b(?:total(?: of)?|totall?ing|overall|altogether) $")
@@ -474,7 +474,7 @@ def _run_split(sentence):
         # 'across' is not the quantity being divided.
         phrase=re.sub(r"\b(?:equally|evenly)\s*","",phrase).strip()
         for split in _DIVIDE.finditer(phrase):
-            obj=re.split(r"\b(?:between|among|across|and)\b",phrase[split.end():],maxsplit=1)[0].strip()
+            obj=re.split(rf"\b(?:{_RECIPIENTS}|and)\b",phrase[split.end():],maxsplit=1)[0].strip()
             if obj:
                 if _RUN_OBJECT.fullmatch(obj):
                     return split
@@ -540,9 +540,11 @@ def _benchmark_minimums(terms,minimum=0):
             lead=re.sub(rf"\band (?=(?:the )?(?:{_FIXTURE_NAMES})\b)", " ", before)
             subject=_CLAUSE.split(lead)[-1]
             tail=_CLAUSE.split(sentence[end:],1)[0]
-            # Both subjects can require a minimum. After the quantity,
-            # "between both benchmarks" only names the recipients.
-            separate=_DISTRIBUTED.search(subject) or _SHARE_EACH.search(tail)
+            # A per-subject floor can precede or follow the number.
+            # Recipients of a single total ("split across ...") do not
+            # multiply it, even when the recipient list says "every".
+            scope=re.split(rf"\b{_RECIPIENTS}\b",subject+" "+tail,maxsplit=1)[0]
+            separate=_DISTRIBUTED.search(scope)
             if (even and not bound and len(names)!=1 and not separate and not _TIMES.search(subject)
                     and (not _benchmarks(before) or _benchmarks(before)==names)):
                 overall=True

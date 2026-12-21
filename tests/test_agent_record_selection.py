@@ -654,7 +654,8 @@ class FormattedReaders(shared.Connected):
                                                                 declared="Read the target address"), hold)
 
     def test_short_and_long_names_identify_the_same_field_in_a_correction(self):
-        for full,short in (("identifier","ID"), ("architecture","arch"), ("package","pkg")):
+        for full,short in (("identifier","ID"), ("architecture","arch"), ("package","pkg"),
+                           ("JSON-RPC port","JSON RPC port"), ("test-network status","testnet status")):
             for first,other in ((full,short),(short,full)):
                 with self.subTest(first=first, other=other):
                     examples = [dict(input=f"the {first} is {v}.", output=v) for v in ("blue","red")]
@@ -663,6 +664,14 @@ class FormattedReaders(shared.Connected):
                     goal = f"Read the {other} for project 7."
                     self.assertFalse(agent_discovery.ambiguous_input(reader,base,goal))
                     self.assertTrue(agent_discovery.ambiguous_input(reader,base+f" Correction—the {other} is gold.",goal))
+
+    def test_units_do_not_turn_a_correction_into_a_new_record(self):
+        prompt = "Read the package weight for shipment A."
+        record = "shipment A: the package weight is 24 kg. Correction: package weight is 21 kg."
+        self.assertEqual(agent_discovery.record_input(prompt, record + " job 2: unrelated"), record)
+        examples = [dict(input=f"the package weight is {v} kg.", output=v) for v in ("20","22")]
+        reader = agent_synthesis.reader(agent_synthesis.proposal("Weight",examples))
+        self.assertTrue(agent_discovery.ambiguous_input(reader,record,prompt))
 
     def test_declared_compound_names_remain_distinct_from_the_learned_opening(self):
         examples = [dict(input=f"the mark is {v}.", output=v) for v in ("red","blue")]

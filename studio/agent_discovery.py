@@ -160,7 +160,9 @@ _LABEL = agent_synthesis.LABEL
 _PREPOSITIONS = ("for", "from", "on", "in", "of", "about")
 _REFERENT = re.compile(r"\b(?:" + "|".join(_PREPOSITIONS) + r")\s+(?:the\s+)?([\w.-]+)(?:\s+#?([\w.-]+))?"
                       rf"(?=$|[,;:]|\s+(?:\w+\s+)*{_REQUEST.pattern})")
-_HEADER = re.compile(r"(?<![\w.-])([\w.-]{1,64})[ \t]+#?([\w.-]{1,64})[ \t]*:")
+# A sentence ending in a quantity ("24 kg. Correction: ...") is
+# still part of the same record. Dots and dashes join tokens internally.
+_HEADER = re.compile(r"(?<![\w.-])([\w.-]{0,63}\w)[ \t]+#?([\w.-]{1,64})[ \t]*:")
 RECORD_HELP = "Choose one record. Name its identifier or provide just that record as the tool input."
 _FILLER = {"failed", "failing", "fail", "field", "value", "only", "output", "result"}
 _ALIASES = {"id": "identifier", "arch": "architecture", "cpu": "processor", "pkg": "package",
@@ -365,7 +367,11 @@ def _named_keys(text, keys):
 # selection stay exact. Only prose comparisons expand the aliases.
 _PROSE_TERMS = {" ".join(words): term.casefold() for words, term in client_terms._ALIASES.items()}
 _PROSE_TERMS.update(_ALIASES)
-_PROSE_ALIAS = re.compile(_word("|".join(map(re.escape, sorted(_PROSE_TERMS, key=len, reverse=True)))))
+# A multiword alias can use punctuation between its terms. Do not
+# discard punctuation outside those names or between literal fields.
+_PROSE_ALIAS = re.compile(_word("|".join(
+    r"(?: |[._-]+)".join(map(re.escape, name.split()))
+    for name in sorted(_PROSE_TERMS, key=len, reverse=True))))
 
 
 def _prose(value):
@@ -373,7 +379,7 @@ def _prose(value):
     # same aliases as discovery. The executable still needs its exact opening.
     value = re.sub(r"\s+", " ", value.casefold())
     value = re.sub(r"(?<=\w)['’]s(?= )", "", value)
-    return _PROSE_ALIAS.sub(lambda m: _PROSE_TERMS[m[0]], value)
+    return _PROSE_ALIAS.sub(lambda m: _PROSE_TERMS[re.sub(r"[._-]+", " ", m[0])], value)
 
 
 def _record_subject(head, goal):

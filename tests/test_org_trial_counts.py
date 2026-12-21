@@ -426,6 +426,25 @@ class Counts(TestCase):
                     row=dict(title="Compare",brief=brief,criterion=ask+" "+TARGETS)
                     self.assertEqual(org_evidence.benchmark_minimums(row,4),counts)
 
+    def test_a_quotation_has_one_speaker_across_sentence_and_action_boundaries(self):
+        for quote in ("We ran one trial of lookup-v1. We also ran three trials of zksys-rpc-v1.",
+                      "One run of lookup-v1. Next, three runs of zksys-rpc-v1.",
+                      "We ran one trial of lookup-v1.\nWe also ran three trials of zksys-rpc-v1.",
+                      "We ran one trial of lookup-v1 and we needed to run three trials of zksys-rpc-v1."):
+            for source in ("The paper states", "The authors reported"):
+                brief=f"{source}: “{quote}”"
+                with self.subTest(brief=brief):
+                    self.assertEqual(org_research._requirement("Compare",brief,"Cite their findings."),{})
+                    extended=brief+" For each, schedule and then run two local trials."
+                    self.assertEqual(org_research._requirement("Compare",extended,TARGETS),FOUR)
+                    self.assertEqual(org_evidence.benchmark_minimums(dict(
+                        title="Compare",brief=extended,criterion=TARGETS),4),COUNTS)
+                    for ask,counts in (("Reproduce those counts locally.",{"lookup-v1":1,rpc.NAME:3}),
+                                       ("Run two trials per program locally.",COUNTS)):
+                        row=dict(title="Compare",brief=brief,criterion=ask+" "+TARGETS)
+                        self.assertEqual(org_research._requirement(**row),FOUR)
+                        self.assertEqual(org_evidence.benchmark_minimums(row,4),counts)
+
     def test_rows_with_named_counts_stay_with_the_source_that_reported_them(self):
         for lead,gap,detail in (("\n","\n","distinct"),("\n\n- ","\n- ","local"),("\n- ","\n\n- ","studio"),
                                 ("\n\n","\n\n","independent"),(" ","\n\n","fresh"),(" ","\n\n- ","distinct")):

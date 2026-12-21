@@ -91,6 +91,9 @@ _URL=re.compile(r'https://[^\s<>"\]]+')
 _TITLE=r"""(?:[ \t]+(?:"[^"]*"|'[^']*'))?"""
 _SPANS=re.compile(_URL.pattern+_TITLE+r"""|(?<![\w*`])(\*{1,3}|_{1,3}|`{1,3}|["'])(?!\s)"""
                   r"""((?:(?!\1).)+)(?<!\s)\1(?![\w*`])""")
+# A quoted source can wrap across lines. Formatting spans elsewhere keep
+# their ordinary single-line boundaries.
+_SOURCE_SPANS=re.compile(_SPANS.pattern,re.S)
 # Tokenize references before folding prose. Parentheses inside a page name
 # belong to the URL, while grouping punctuation around citations does not.
 _PART=r'(?:[^\s<>"()\[\]]|\([^\s<>"()]*\))'
@@ -432,22 +435,20 @@ def _separate_comparison(previous,line):
 
 def _objective(*fields,research=True):
     """Keep lists, labels and independent requirements apart. Unwrap ordinary prose."""
+    sources=[]
     def quoted(m):
-        # An imperative quoted from a source is about that source. Quoting
-        # the owner's own requirement, or asking to reproduce it, still binds.
+        # Quoted observations stay with the speaker for the entire span.
+        # Keep them available for explicit reuse, without turning any of
+        # their individual sentences into instructions for this assignment.
         if m[1] not in ('"',"'"):
             return m[0]
         lead=_SENTENCE.split(key(m.string[:m.start()]))[-1]
         if not _ATTRIBUTION.search(lead) or _REQUEST.search(lead) or _OBLIGATION.search(lead):
             return m[0]
-        quote=key(m[2])
-        # First person in an attributed statement refers to the source,
-        # including after a conjunction. Keep its quantities available
-        # to an explicit request for reproduction.
-        quote=re.sub(r"\b(?:we|i)\b","they",quote)
-        if _REQUEST.search(_REQUIRES.sub(" ",quote).partition(" to ")[0]):
-            return " ".join(sorted(_benchmarks(quote)))
-        return quote
+        sources.append(key(_presentation(m[2])))
+        # A line wrap can be folded back into the previous sentence.
+        # Keep a hard boundary so a following instruction belongs to us.
+        return ". "
 
     def introduces_list(text):
         return text.endswith(":") or (_ATTRIBUTION.search(text)
@@ -459,7 +460,7 @@ def _objective(*fields,research=True):
         start=True
         listing=False
         if research:
-            field=_SPANS.sub(quoted,field.translate(_QUOTES))
+            field=_SOURCE_SPANS.sub(quoted,field.translate(_QUOTES))
         field=_presentation(field)
         if research:
             field=_TABLE_ENTRY.sub(lambda m:" ".join(m[0].split()),field)
@@ -493,7 +494,8 @@ def _objective(*fields,research=True):
                 times=_MULTIPLIER.match(row)
                 if not row.endswith((" was"," were"," is"," are"," been")):
                     start=start or bool(_REQUIRES.search(row) or times and times[2])
-    return "\n".join(blocks)
+    text="\n".join(blocks)
+    return _measurement_terms(text,sources) if research else text
 
 
 def _counts(text):
@@ -635,7 +637,7 @@ def _benchmark_minimums(terms,minimum=0):
 
 
 def benchmark_minimums(row,minimum=0):
-    terms=_measurement_terms(_objective(row["title"],row["brief"],row["criterion"]))
+    terms=_objective(row["title"],row["brief"],row["criterion"])
     return _benchmark_minimums(terms,minimum)
 
 
@@ -651,8 +653,7 @@ def _matching_fixtures(choice,runs,rule):
 
     def objective_text(fields):
         research=choice.get("kind")=="research"
-        text=_objective(*fields,research=research)
-        return _measurement_terms(text) if research else text
+        return _objective(*fields,research=research)
 
     fields=[scope.get("title",""),*(choice.get(k,"") for k in ("brief","verify","criterion"))]
     fields.extend(scope.get("subjects",()))
@@ -744,7 +745,7 @@ def _join_modifier(terms):
     return _ACTIONS.sub(coordinated,terms)
 
 
-def _measurement_terms(text):
+def _measurement_terms(text,sources=()):
     """Separate published observations from the measurements we must make."""
     def supply_noun(m):
         # “Five total, two each” omits the noun. “Five total runs” already has one.
@@ -794,6 +795,10 @@ def _measurement_terms(text):
     # its names separately from any quantities the authors reported.
     cited=set()
     published=[]
+    for quote in sources:
+        cited.update(_benchmarks(quote))
+        published.append(times(_SHORT_COUNT.sub(supply_noun,quote)))
+
     def reported(part,following=False):
         first=_CLAUSE.split(part,1)[0]
         source=_ATTRIBUTION.search(first)
@@ -985,8 +990,8 @@ def _rule(choice,linked,approved=None,*,prior=False):
     elif "target" in choice or "comparator" in choice:
         raise TrialRuleError("Choose a numeric target before supplying a comparator.")
     research=choice.get("kind")=="research"
-    body=_objective(choice.get("brief",""),choice.get("verify",choice.get("criterion","")),research=research)
-    terms=_measurement_terms(body) if research else body
+    fields=(choice.get("brief",""),choice.get("verify",choice.get("criterion","")))
+    terms=_objective(*fields,research=research)
     comparisons=checks=_comparisons(terms)
     title=choice.get("title","")
     owner=(choice.get("research_scope") or {}).get("title",title)
@@ -996,16 +1001,14 @@ def _rule(choice,linked,approved=None,*,prior=False):
         def instruction(title,text):
             return (_REQUIRES.search(text) or _UNCLEAR_SHARE.search(text)
                     or re.search(r"\b(?:run|execute|reproduce|replicate|repeat)\b",title))
-        approved_title=_objective(owner)
-        combined=_measurement_terms(approved_title+"\n"+body)
+        combined=_objective(owner,*fields)
         checks=_comparisons(combined)
-        if instruction(approved_title,combined):
+        if instruction(key(owner),combined):
             terms=combined
         if title and title!=owner:
-            worker_title=_objective(title)
-            extra=_measurement_terms(worker_title)
+            extra=_objective(title)
             checks+="\n"+_comparisons(extra)
-            if instruction(worker_title,extra):
+            if instruction(key(title),extra):
                 terms+="\n"+extra
     # Fold wrapped phrases only after separating questions from requirements.
     # Keep the per-line check too. A bare bound may start on its own line.

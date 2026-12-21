@@ -274,7 +274,8 @@ def _numeric(value):
     """Match decimal JSON steps exactly without changing the wire value."""
     if isinstance(value, float):
         from fractions import Fraction
-        return int(value) if value.is_integer() else Fraction(str(value))
+        exact = Fraction(str(value))
+        return exact.numerator if exact.denominator == 1 else exact
     if isinstance(value, dict):
         return {key: _numeric(v) for key, v in value.items()}
     if isinstance(value, list):

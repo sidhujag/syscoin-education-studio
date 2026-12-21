@@ -294,6 +294,24 @@ class Remote(unittest.TestCase):
                 self._invoke(version, args)
         self.assertEqual((len(self.starts), len(self.calls)), (4, 4))
 
+    def test_exponential_json_obeys_the_same_input_and_output_step_as_its_integer(self):
+        tool = self.pages[0][0]
+        for divisor, valid, invalid in ((0.3, 3e24, 1e24), (10, 1e23, 11)):
+            contract = {"type": "object", "properties": {"size": {"type": "integer", "multipleOf": divisor}}}
+            tool["inputSchema"] = tool["outputSchema"] = contract
+            version = self._version()
+            before = len(self.calls)
+            for value in (invalid, 10**24 if divisor == 0.3 else 11.0):
+                with self.assertRaises(app_mcp.Rejected):
+                    self._invoke(version, {"size": value})
+            self.assertEqual(len(self.calls), before)
+            self.message = {"result": {"content": [], "structuredContent": {"size": valid}}}
+            self.assertEqual(self._invoke(version, {"size": valid})["data"], {"size": valid})
+            self.message["result"]["structuredContent"]["size"] = invalid
+            with self.assertRaises(app_mcp.Rejected):
+                self._invoke(version, {"size": valid})
+            self.assertEqual(len(self.calls), before + 2)
+
     def test_output_validation_resolves_only_local_definitions_and_distinguishes_null(self):
         tool = self.pages[0][0]
         tool["outputSchema"] = {"$ref": "https://outside.invalid/schema"}

@@ -1,6 +1,8 @@
 """Portable, model-independent decisions for a private Studio Apps turn."""
 from dataclasses import dataclass
+from decimal import Decimal
 import json
+import math
 
 from . import agent_store, client_dialogue, model
 from .agent_decisions import Choices
@@ -75,10 +77,25 @@ def readable(tool):
             and not tool.get("protocol", {}).get("operation"))
 
 
+def _number(token):
+    """Preserve exact IDs and refuse decimal inputs the wire would round."""
+    number = float(token)
+    if not math.isfinite(number):
+        raise ValueError
+    exact = Decimal(token)
+    if number.is_integer() and exact == exact.to_integral_value():
+        # Retain the usual 735.0 representation. For large integral values
+        # the nearest float can belong to a different record, even in an enum.
+        return number if exact == number else int(exact)
+    if Decimal(str(number)) != exact:
+        raise ValueError
+    return number
+
+
 def arguments(text, schema):
     from .client_provider import _unique
     try:
-        args = json.loads(text, object_pairs_hook=_unique)
+        args = json.loads(text, object_pairs_hook=_unique, parse_float=_number)
         if not isinstance(args, dict) or len(encode(args).encode()) > 22000:
             raise ValueError
         agent_store._check(args)
@@ -101,7 +118,7 @@ def arguments(text, schema):
                     and not model._matches(value, {k: spec[k] for k in ("type", "enum") if k in spec})):
                 raise ValueError
         return args
-    except (TypeError, ValueError, RecursionError):
+    except (ArithmeticError, TypeError, ValueError, RecursionError):
         raise ValueError("Check the selected operation inputs.") from None
 
 

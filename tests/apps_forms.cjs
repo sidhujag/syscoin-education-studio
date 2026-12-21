@@ -223,6 +223,22 @@ test("A changed invitation refuses old input at submission",async t=>{
   assert.deepEqual(log("view"),[]);
   assert.equal(log("describe").length,1);
 });
+for(const stage of ["shared","call"]){
+  test("The inline form shows one specific progress indicator while waiting for "+stage,async t=>{
+    const {p,row,state,log}=await mount(t,"participant",320);
+    await edit(row);
+    let release;
+    state.wait=stage;state.gate=new Promise(ok=>{release=ok;});t.after(release);
+    const pending=p.waitForRequest(r=>r.url().endsWith("?op=apps")&&r.postDataJSON().action===stage);
+    await button(row,"Run privately").click();await pending;
+    await p.clock.fastForward(2200);
+    const progress=p.locator(".ap-panel .still-loading");
+    assert.deepEqual(await progress.allTextContents(),[stage==="shared"?
+      "Still checking this form…":"Still waiting. You can check My results."]);
+    release();await p.getByText("Only you in Studio",{exact:true}).waitFor();
+    assert.equal(log("call").length,1);
+  });
+}
 test("A temporary form check failure keeps the draft ready for an explicit retry",async t=>{
   const {p,row,state,log}=await mount(t,"participant",320);
   await edit(row);state.fail="shared";
@@ -481,6 +497,9 @@ const viewFixture=`<!doctype html>
    }else if(msg.id===2){
      output.textContent=msg.error?.code===-32000?"Cancelled":msg.error?
        msg.error.code+" "+msg.error.message:(msg.result.isError?"Failed: ":"")+msg.result.content[0].text;
+     // A view may move focus to its own result to announce the outcome.
+     output.tabIndex=-1;
+     output.focus();
    }else if(msg.id===3)output.textContent=String(msg.error?.code);
  });
  ask.onclick=()=>send({id:2,method:"tools/call",params:{name:schema.name,
@@ -555,13 +574,40 @@ for(const [role,width] of [["owner",1320],["participant",320]]){
     assert.equal(log("view").length,1);assert.deepEqual(log("call"),[]);
   });
 }
+for(const role of ["owner","participant"]){
+  test(role+" can switch between chat and an app that focuses its first field",async t=>{
+    const {p,log,state,frame,open}=await interactive(t,role,1320);
+    state.html=state.html.replace("ask.disabled=!schema;","ask.disabled=!schema;document.querySelector('input').focus();");
+    let release;
+    state.wait="view";state.gate=new Promise(ok=>{release=ok;});t.after(release);
+    const request=p.waitForRequest(r=>r.url().endsWith("?op=apps")&&r.postDataJSON().action==="view");
+    await open.click();await request;
+    const draft=p.locator(role==="owner"?"#draft":".ph-main textarea");
+    await draft.fill("Do deploy.");await draft.evaluate(el=>el.setSelectionRange(2,2));
+    release();await frame.locator("#ask:enabled").waitFor({state:"attached"});
+    await p.keyboard.type(" not");assert.equal(await draft.inputValue(),"Do not deploy.");
+    const resume=button(p,"Return to app");
+    await resume.click();assert.equal(await frame.locator("input").inputValue(),"735");
+    await frame.locator("input").fill("748");
+    await draft.focus();await draft.evaluate(el=>el.setSelectionRange(7,13));
+    await frame.locator("input").evaluate(el=>el.focus());
+    await p.keyboard.type("publish");
+    assert.equal(await draft.inputValue(),"Do not publish.");
+    await resume.press("Enter");
+    assert.equal(await frame.locator("input").inputValue(),"748");
+    assert.equal(state.frames,1);assert.equal(log("view").length,1);
+    assert.deepEqual(log("call"),[]);assert.deepEqual(log("receipt"),[]);
+  });
+}
 test("A provider request with a lost response opens the right receipt",async t=>{
   const {p,log,frame,state,start}=await interactive(t,"participant",390);
   state.drop="call";
   await start();await frame.locator("#ask").click();
   await button(p,"Run privately").press("Enter");
-  await frame.getByText(/-32001 .*unconfirmed/).waitFor();
-  assert.ok(await p.locator(".ap-view-slot").evaluate(el=>el.inert&&Number(getComputedStyle(el).opacity)<1));
+  await frame.getByText(/-32001 .*unconfirmed/).waitFor({state:"attached"});
+  assert.ok(await p.locator(".ap-view-slot").evaluate(el=>el.inert&&getComputedStyle(el).display==="none"));
+  assert.equal(await p.getByText("No confirmation yet").isVisible(),true);
+  assert.equal(await button(p,"Return to app").count(),0);
   assert.ok(await button(p,"Check receipt").evaluate(el=>el===document.activeElement));
   await p.keyboard.press("Enter");
   await p.locator(".ap-answer").waitFor();
@@ -578,10 +624,43 @@ test("A delayed private receipt keeps a newer chat edit focused",async t=>{
   const draft=p.locator("#draft");
   await draft.fill("Do deploy.");await draft.evaluate(el=>el.setSelectionRange(2,2));
   release();await button(p,"Check receipt").waitFor();
-  await frame.getByText(/-32001 .*unconfirmed/).waitFor();
+  await frame.getByText(/-32001 .*unconfirmed/).waitFor({state:"attached"});
   await p.keyboard.type(" not");assert.equal(await draft.inputValue(),"Do not deploy.");
   assert.equal(log("call").length,1);assert.deepEqual(log("receipt"),[]);
 });
+for(const [role,outcome] of [["owner","saved"],["participant","saved"],["participant","lost"],["owner","refused"]]){
+  test(role+" editing during a "+outcome+" reply keeps the selection and the next keystrokes",async t=>{
+    const {p,log,frame,state,start}=await interactive(t,role,1320);
+    await start();await frame.locator("input").fill("836");await frame.locator("#ask").click();
+    let release;
+    state.wait="call";state.gate=new Promise(ok=>{release=ok;});t.after(release);
+    if(outcome==="lost")state.drop="call";
+    if(outcome==="refused"){state.fail="call";state.status=400;}
+    const pending=p.waitForRequest(r=>r.url().endsWith("?op=apps")&&r.postDataJSON().action==="call");
+    await button(p,"Run privately").press("Enter");await pending;
+    const draft=p.locator(role==="owner"?"#draft":".ph-main textarea");
+    await draft.fill("Keep note private.");await draft.evaluate(el=>el.setSelectionRange(5,9));
+    release();
+    const expected=outcome==="lost"?/-32001 .*unconfirmed/:outcome==="refused"?/^-32003/:/Build 836 passed/;
+    await frame.getByText(expected).waitFor({state:"attached"});
+    await p.locator(".ap-view-summary").waitFor();
+    assert.deepEqual(await draft.evaluate(el=>[el===document.activeElement,el.selectionStart,el.selectionEnd]),[true,5,9]);
+    await p.keyboard.type("text");
+    assert.deepEqual(await draft.evaluate(el=>[el.value,el.selectionStart,el.selectionEnd]),["Keep text private.",9,9]);
+    if(outcome==="lost"){
+      assert.equal(await button(p,"Return to app").count(),0);
+      await button(p,"Check receipt").click();await p.locator(".ap-answer").waitFor();
+      assert.equal(log("receipt")[0].request_id,log("call")[0].request_id);
+    }else{
+      await button(p,"Return to app").click();
+      await frame.getByText(expected).waitFor();
+      assert.equal(await frame.locator("input").inputValue(),"836");
+      assert.deepEqual(log("receipt"),[]);
+    }
+    assert.equal(state.frames,1);assert.equal(log("call").length,1);
+    assert.equal(await draft.inputValue(),"Keep text private.");
+  });
+}
 for(const [stateName,text] of [["failed","Failed: The operation failed."],
   ["withheld","-32002 This result is unavailable with your current access."],
   ["rejected","-32003 Studio declined this request. Check the form."],
@@ -591,10 +670,10 @@ for(const [stateName,text] of [["failed","Failed: The operation failed."],
     if(stateName==="rejected"){state.fail="call";state.status=400;}
     else state.outcome=stateName;
     await start();await frame.locator("#ask").click();await button(p,"Run privately").click();
-    await frame.getByText(text,{exact:true}).waitFor();
     const active=stateName==="rejected";
+    await frame.getByText(text,{exact:true}).waitFor({state:active?"visible":"attached"});
     assert.deepEqual(await p.locator(".ap-view-slot").evaluate(el=>
-      [!el.inert,getComputedStyle(el).opacity==="1"]),[active,active]);
+      [!el.inert,getComputedStyle(el).display!=="none"]),[active,active]);
     assert.equal(await button(p,"Check receipt").count(),stateName==="rejected"?0:1);
     assert.equal(log("call").length,1);
     assert.deepEqual(log("receipt"),[]);

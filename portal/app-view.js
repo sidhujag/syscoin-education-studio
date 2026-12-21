@@ -160,27 +160,39 @@ function details(args,tool){
 // The caller owns the request ID, deduplication and private receipt.
 export function present({main,bar,resource,tool,source,active,submit,receipt,exit}){
   const identity=node("div","ap-view-identity");
-  identity.append(caption(source),hint(tool?"Private form · Review in Studio before sending.":"Saved result · Only you see this view."));
+  const context=hint(tool?"Private form · Review in Studio before sending.":"Saved result · Only you see this view.");
+  identity.append(caption(source),context);
   const slot=node("div","ap-view-slot"),note=hint("");
   showProgress(note,"Opening interactive view…","Still opening the view…");
   const banner=node("div","ap-view-banner");
   banner.setAttribute("role","status");
   main.append(identity,note,slot);
-  let respond,closed=false,blocked=false;
+  let respond,closed=false,answer=tool?null:resource.summary;
+  const summary=node("div","ap-view-summary");
   const live=()=>!closed&&active();
   function done(){
     note.remove();
     slot.classList.add("ap-view-ready");
   }
   function failed(reason){
-    slot.remove();
+    summary.remove();slot.remove();
     note.textContent=reason||"The interactive view didn’t open. The standard view is still available.";
     bar.replaceChildren(button("Back to Studio",exit));
   }
   const close=mountView(slot,{resource,tool,title:"App from "+source,request,active:live,ready:done,failed});
   main.classList.add("ap-view");
+  // An input in a nested document can focus itself even when the host
+  // frame is inert. Keep the document mounted but out of layout while
+  // someone edits elsewhere, including during startup and late replies.
+  function protectEditor(){
+    const field=document.activeElement;
+    if(live()&&slot.isConnected&&!slot.hidden&&field?.matches("input,textarea,select,[contenteditable=true]")&&
+       !main.contains(field)&&!bar.contains(field))pause();
+  }
+  document.addEventListener("focusin",protectEditor);
+  protectEditor();
   function request(args){
-    if(blocked)return;
+    if(slot.hidden)return;
     return new Promise(resolve=>{
       respond=resolve;
       const focused=slot.contains(document.activeElement);
@@ -214,14 +226,16 @@ export function present({main,bar,resource,tool,source,active,submit,receipt,exi
       function finish(outcome){
         if(!live()||!respond)return;
         respond=null;
-        const restore=bar.contains(document.activeElement)||review.contains(document.activeElement);
-        review.remove();slot.hidden=false;bar.replaceChildren();
+        const focus=document.activeElement;
+        const restore=bar.contains(focus)||review.contains(focus);
+        const moved=focus&&focus!==document.body&&!restore;
+        review.remove();bar.replaceChildren();
         if(outcome){
           const {item,requestId,refused}=outcome;
           const saved=item?.state==="succeeded";
           const status=saved?"Saved to My results":refused?"Request declined. Check the form.":
-            item?.state==="failed"?"Request failed.":item?.state==="withheld"?
-            "This result is unavailable with your current access.":"Check the receipt before trying again.";
+            item?.state==="failed"?"Request failed":item?.state==="withheld"?
+            "Result unavailable":"No confirmation yet";
           banner.textContent=status;
           bar.append(banner);
           if(requestId){
@@ -229,21 +243,41 @@ export function present({main,bar,resource,tool,source,active,submit,receipt,exi
             bar.append(open);
             if(restore)open.focus({preventScroll:true});
           }
-          // A lost reply may already have a committed result. Retain the
-          // original request ID in Studio and prevent a second submission.
-          if(!saved&&!refused){
-            slot.inert=true;
-            slot.querySelector("iframe")?.setAttribute("tabindex","-1");
-            blocked=true;
-          }
-        }
+          // Always deliver the provider's reply. After an uncertain response
+          // only the original receipt can settle this operation.
+          answer=saved?item.summary:null;
+          const blocked=!saved&&!refused;
+          if(blocked||moved)pause(blocked,item?.state);
+          else slot.hidden=false;
+        }else slot.hidden=false;
         if(restore&&!outcome?.requestId)slot.querySelector("iframe")?.focus({preventScroll:true});
         resolve(outcome);
       }
     });
   }
+  function pause(blocked=false,state){
+    slot.hidden=true;
+    slot.inert=blocked;
+    if(blocked)slot.querySelector("iframe")?.setAttribute("tabindex","-1");
+    const before=context.textContent;
+    if(tool)context.textContent="Private request · "+(tool.title||tool.name);
+    const title=blocked?banner:caption(answer?"Result ready":"Private form");
+    const text=answer||(!blocked?"Return to the app to continue without losing your place.":
+      state==="withheld"?"Studio can’t show this result with your current access.":
+      state==="failed"?"You can open the receipt to review the outcome.":
+      "The request may have finished. Checking its receipt won’t send it again.");
+    summary.replaceChildren(title,node("p","",text));
+    if(!blocked)summary.append(button("Return to app",()=>{
+      summary.remove();
+      context.textContent=before;
+      slot.hidden=false;
+      slot.querySelector("iframe")?.focus({preventScroll:true});
+    }));
+    main.append(summary);
+  }
   return ()=>{
     closed=true;
+    document.removeEventListener("focusin",protectEditor);
     respond?.(null);
     close();
     main.classList.remove("ap-view");

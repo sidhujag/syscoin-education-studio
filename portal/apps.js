@@ -1487,7 +1487,7 @@ export function createApps(host){
       if(invite){
         if(run.disabled)return;
         for(const entry of form.elements)entry.disabled=true;
-        note.textContent="Checking form…";
+        progressInStatus(note,"Checking form…","Still checking this form…");
         try{await checkForm(invite);}
         catch(e){
           if(live(token))rejected(e);
@@ -1556,8 +1556,10 @@ export function createApps(host){
       }else if(review&&[403,409,428].includes(e.status))run.disabled=true;
       recoverFocus(run.disabled?actions.firstElementChild:run);
     }
-    if(invite)main.append(hint(line(item.name,appSource(app))));
-    main.append(form);
+    // An inline run can keep this page pending after the form is already
+    // visible. Its status now covers both the access check and the call.
+    main.replaceChildren(form);
+    if(invite)form.before(hint(line(item.name,appSource(app))));
     if(!app.native)offerProvider(form,app,item,{tool:item.name,version:item.version},item,view.invite);
     if(!app.native&&app.enabled&&app.permissions.invoke&&app.permissions.present&&item.present&&
        origin.destination&&!origin.readOnly){

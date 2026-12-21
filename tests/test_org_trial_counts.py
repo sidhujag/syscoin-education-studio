@@ -398,7 +398,12 @@ class Counts(TestCase):
                 self.assertEqual(org_research._requirement("Compare",source+".","Cite the results."),{})
                 row=dict(title="Compare",brief=source+".",criterion="Reproduce those counts locally. "+TARGETS)
                 self.assertEqual(org_evidence.benchmark_minimums(row,4),{"lookup-v1":1,rpc.NAME:3})
-            for action in ("run and record", "execute and then verify", "collect, verify, and submit"):
+            quoted='The authors reported: “We ran one trial of lookup-v1 and '+past+' three trials of '+rpc.NAME+'.”'
+            row=dict(title="Compare",brief=quoted,criterion="Reproduce those counts locally. "+TARGETS)
+            self.assertEqual(org_evidence.benchmark_minimums(row,4),{"lookup-v1":1,rpc.NAME:3})
+            for action in ("run and record", "execute and then verify", "collect, verify, and submit",
+                           "schedule and run", "run then record", "run locally and record",
+                           "we intend to run and record"):
                 with self.subTest(action=action,past=past):
                     brief=source+", so for each benchmark, "+action+" two distinct trials."
                     row=dict(title="Compare",brief=brief,criterion=TARGETS)

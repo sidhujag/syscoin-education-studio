@@ -225,8 +225,9 @@ _UNIT_NAME=r"(?:benchmark|fixture|program|metric)"
 _SHARE=rf"(?:each|apiece|per(?: {_UNIT_NAME}|(?=\s*(?:$|[.,;:!?)—–]))))"
 _DISTRIBUTED=re.compile(rf"\b(?:both|all {_UNIT_NAME}s|every {_UNIT_NAME}|{_SHARE})\b")
 _SUBJECT_JOIN=re.compile(rf"\band (?=(?:the )?(?:{_FIXTURE_NAMES})\b)")
+_LEADING=r"(?:\b(?:for|on|in) |(?:^|[.!?;,]|\b(?:then|but|and)\b) *)"
 _COUNT_MODIFIER=re.compile(
-    rf"((?:\b(?:for|on|in) |(?:^|[.!?;,]|\b(?:then|but|and)\b) *){_DISTRIBUTED.pattern}"
+    rf"({_LEADING}{_DISTRIBUTED.pattern}"
     rf"(?: {_UNIT_NAME}s?| of [^.!?;,\n]+)?) *,\s*",re.M)
 _TOTAL=r"(?:in )?(?:total|overall|combined|altogether)"
 _SHORT_COUNT=re.compile(rf"(?<![\w.+-])({_COUNT}) (?=(?:(?:of|for) (?:{_FIXTURE_NAMES}|each)|{_SHARE}|{_TOTAL}|{_FIXTURE_NAMES})\b)")
@@ -322,9 +323,10 @@ _UNPARSED_BOUND=re.compile(r"\b(?:threshold|(?:lower|upper) bound|(?:minimum|max
 _TARGET=re.compile(r"\bmust (meet|reach|exceed|miss) (?:the |their )?(?:declared )?targets?\b")
 _REQUEST=re.compile(r"\b(?:use|require|perform|collect|conduct|submit|obtain|carry out|run|link|launch|"
                     r"execute|provide|include|needs?|measure|complete|compare|record|verify|confirm|repeat|reproduce|replicate)\b")
-# Before a quantity, coordinated actions can share one subject and
-# object ("for each program, run and record two trials").
-_ACTION_JOIN=re.compile(rf"({_REQUEST.pattern}) *(?:, *(?:and )?| and )(?:then )?(?=[a-z])")
+# A fronted subject governs the coordinated actions up to the first
+# measured quantity. Subsequent requests get their own subject.
+_ACTIONS=re.compile(rf"({_LEADING}(?:each|every|both|all|per) (?:of (?:the )?)?{_UNIT_NAME}s?\b)"
+                    rf"([^.;!?\n]*?)(?={_REQUIRES.pattern})",re.M)
 _BINDING_COUNT=re.compile(r"\b(?:mandatory|needed|necessary|obligatory|compulsory|essential)\b")
 _MEASUREMENTS=re.compile(r"\b(?:runs|executions?|trials?|reruns?|repetitions?|replications?|measurements?|invocations?)\b")
 _PUBLISHED=re.compile(r"\b(?:paper|authors?|published|public report|literature|reported|clinical trials?)\b")
@@ -434,7 +436,7 @@ def _objective(*fields,research=True):
     def quoted(m):
         # An imperative quoted from a source is about that source. Quoting
         # the owner's own requirement, or asking to reproduce it, still binds.
-        if m[1] in ('"',"'") and _REQUEST.search(_REQUIRES.sub(" ",key(m[2]))):
+        if m[1] in ('"',"'") and _REQUEST.search(_REQUIRES.sub(" ",key(m[2])).partition(" to ")[0]):
             lead=_SENTENCE.split(key(m.string[:m.start()]))[-1]
             if _ATTRIBUTION.search(lead) and not (_REQUEST.search(lead) or _OBLIGATION.search(lead)):
                 # Preserve only the public subjects, so a separate local
@@ -591,7 +593,7 @@ def _benchmark_minimums(terms,minimum=0):
             end=match.end()+(group.end() if group else 0)
             # A conjunction inside the subject joins benchmarks, not actions.
             lead=_SUBJECT_JOIN.sub(" ",before)
-            subject=_CLAUSE.split(_ACTION_JOIN.sub(r"\1 ",lead))[-1]
+            subject=_CLAUSE.split(lead)[-1]
             tail=_CLAUSE.split(sentence[end:],1)[0]
             # A per-subject floor can precede or follow the number.
             # Recipients of a single total ("split across ...") do not
@@ -729,7 +731,12 @@ def _published_counts(text,cited,request):
 def _join_modifier(terms):
     # A leading "for each benchmark," belongs to the action after the
     # comma, both for separating a citation and for assigning counts.
-    return _COUNT_MODIFIER.sub(lambda m:_SUBJECT_JOIN.sub(" ",m[1])+" ",terms)
+    terms=_COUNT_MODIFIER.sub(lambda m:_SUBJECT_JOIN.sub(" ",m[1])+" ",terms)
+    def coordinated(m):
+        if re.search(r"\bbut\b",m[2]) or _benchmarks(m[2]):
+            return m[0]
+        return m[1]+re.sub(r"\s*(?:,|\b(?:and|then)\b)\s*"," ",m[2])
+    return _ACTIONS.sub(coordinated,terms)
 
 
 def _measurement_terms(text):
@@ -765,7 +772,9 @@ def _measurement_terms(text):
             # A present passive ("are required to run") still binds.
             # Look for the request in the governing clause. Methods and
             # intentions of the cited authors can themselves name actions.
-            if not re.search(r"\b(?:is|are|you|we)\b",lead):
+            speaker=re.search(r"\b(?:you|we)\b",lead)
+            if not (re.search(r"\b(?:is|are)\b",lead)
+                    or speaker and not re.search(r"\b(?:was|were|had|\w+ed)\b",lead[speaker.end():])):
                 lead=lead.partition(" to ")[0]
             # A coordinated past verb takes its own object ("needed one
             # and needed three"). In "two are needed" the quantity is

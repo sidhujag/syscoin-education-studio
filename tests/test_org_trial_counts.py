@@ -333,6 +333,20 @@ class Counts(TestCase):
                 override=dict(published,criterion="Reproduce each benchmark twice locally. "+TARGETS)
                 self.assertEqual(org_evidence.benchmark_minimums(override,4),COUNTS)
 
+    def test_wraps_within_a_table_do_not_change_an_adoption_or_a_fresh_local_count(self):
+        for columns in (("×", "1"), ("x", "1"), (":", "1", "run"), (":", "at", "least", "1", "run")):
+            for gap in (" ", "\n", "\n\n"):
+                first=gap.join(("lookup-v1", *columns))
+                for lead in ("The paper lists ", "The paper lists:\n- "):
+                    brief=lead+first+"\n\nzksys-rpc-v1 × 3."
+                    with self.subTest(brief=brief):
+                        self.assertEqual(org_research._requirement("Compare",brief,"Cite these results."),{})
+                        for instruction,expected in (("Reproduce those counts locally.",{"lookup-v1":1,rpc.NAME:3}),
+                                                     ("Run two trials of each benchmark locally.",COUNTS)):
+                            terms=dict(title="Compare",brief=brief,criterion=instruction+" "+TARGETS)
+                            self.assertEqual(org_research._requirement(**terms),FOUR)
+                            self.assertEqual(org_evidence.benchmark_minimums(terms,4),expected)
+
     def test_rows_with_named_counts_stay_with_the_source_that_reported_them(self):
         for lead,gap in (("\n","\n"),("\n\n- ","\n- "),("\n- ","\n\n- "),("\n\n","\n\n"),
                          (" ","\n\n"),(" ","\n\n- ")):

@@ -230,11 +230,18 @@ _COUNT_MODIFIER=re.compile(
     rf"(?: {_UNIT_NAME}s?| of [^.!?;,\n]+)?) *,\s*",re.M)
 _TOTAL=r"(?:in )?(?:total|overall|combined|altogether)"
 _SHORT_COUNT=re.compile(rf"(?<![\w.+-])({_COUNT}) (?=(?:(?:of|for) (?:{_FIXTURE_NAMES}|each)|{_SHARE}|{_TOTAL}|{_FIXTURE_NAMES})\b)")
-_NAMED_ROW=re.compile(rf"\b({_FIXTURE_NAMES})[ \t]*[:—–][ \t]*")
-_MULTIPLIER=re.compile(rf"\b({_FIXTURE_NAMES})\s*(?:×|x(?=\s*\d))\s*(?:({_COUNT})\b(?!\.\d))?")
+_ROW_NAME=rf"\b({_FIXTURE_NAMES})"
+_NAMED_ROW=re.compile(rf"{_ROW_NAME}[ \t]*[:—–][ \t]*")
+_PRODUCT=rf"{_ROW_NAME}\s*(?:×|x(?=\s*\d))\s*"
+_FACTOR=rf"({_COUNT})\b(?!\.\d)"
+_MULTIPLIER=re.compile(rf"{_PRODUCT}(?:{_FACTOR})?")
+# Read a complete quantity before treating a break as a new instruction.
+_AMOUNT=r"(?:at\s+least|exactly|a\s+(?:minimum|total)\s+of)"
+_TABLE_ENTRY=re.compile(rf"{_PRODUCT}{_FACTOR}|{_ROW_NAME}\s*[:—–]\s*"
+                        rf"(?:{_AMOUNT}\s+)?{_REQUIRES.pattern}",re.I)
 _DIVISION=r"(?:split|divided?|distributed?|allocated?|shared?)\b"
 _DIVIDE=re.compile(rf"\b{_DIVISION}(?: of)?(?: (?:all|the|these|those)\b)*"
-                   rf"(?: (?:at least|exactly|a minimum of|a total of))?(?: ({_COUNT})\b(?!\.\d))?")
+                   rf"(?: {_AMOUNT})?(?: ({_COUNT})\b(?!\.\d))?")
 _EVEN=re.compile(r"\b(?:equally|evenly|(?:equal|even) split)\b")
 _RUN_OBJECT=re.compile(rf"(?:{_RUN_DETAIL}{_RUN_KIND}(?: {_TOTAL})?|{_TOTAL}|them|of them)")
 _RECIPIENTS=r"(?:between|among(?:st)?|across|over)"
@@ -441,7 +448,10 @@ def _objective(*fields,research=True):
         listing=False
         if research:
             field=_SPANS.sub(quoted,field.translate(_QUOTES))
-        for raw in _presentation(field).splitlines():
+        field=_presentation(field)
+        if research:
+            field=_TABLE_ENTRY.sub(lambda m:" ".join(m[0].split()),field)
+        for raw in field.splitlines():
             heading=_ITEM.match(raw)
             line=key(raw[heading.end():] if heading else raw.lstrip(" \t•"))
             if not line:

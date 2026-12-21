@@ -430,8 +430,13 @@ def _objective(*fields,research=True):
                 return " ".join(sorted(_benchmarks(key(m[2]))))
         return m[0]
 
+    def introduces_list(text):
+        return text.endswith(":") or (_ATTRIBUTION.search(text)
+            and re.search(rf"\b{_REPORT_VERB}(?: the following)?$",text))
+
     blocks=[]
     for field in fields:
+        begin=len(blocks)
         start=True
         listing=False
         if research:
@@ -440,15 +445,16 @@ def _objective(*fields,research=True):
             heading=_ITEM.match(raw)
             line=key(raw[heading.end():] if heading else raw.lstrip(" \t•"))
             if not line:
+                # A paragraph break separates instructions, but a list may
+                # have space after its introduction or between its items.
                 start=True
-                listing=False
                 continue
             label=_FIELD.match(line) or _CODE.match(line)
             item=research and (_NAMED_ROW.match(line) or _MULTIPLIER.match(line))
             # Keep a breakdown with its introduction, including a citation.
             # A quantity can wrap. End its row once the counted noun arrives.
-            if item and (listing or not start and (blocks[-1].endswith(":") or _MULTIPLIER.search(blocks[-1])
-                                                   or _NAMED_ROW.search(blocks[-1]))):
+            if item and len(blocks)>begin and (listing or introduces_list(blocks[-1])
+                    or not start and (_MULTIPLIER.search(blocks[-1]) or _NAMED_ROW.search(blocks[-1]))):
                 blocks[-1]=blocks[-1].rstrip(".,;")+", "+line
             elif (start or item or heading or raw.lstrip().startswith("•") or label
                     or (_REQUEST.match(line) and _FIXTURE.search(line) and _FIXTURE.search(blocks[-1]))

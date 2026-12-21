@@ -334,13 +334,15 @@ class Counts(TestCase):
                 self.assertEqual(org_evidence.benchmark_minimums(override,4),COUNTS)
 
     def test_rows_with_named_counts_stay_with_the_source_that_reported_them(self):
-        brief="The authors reported:\nlookup-v1: 1 run\nzksys-rpc-v1: 3 distinct\nruns."
-        self.assertEqual(org_research._requirement("Compare",brief,"Cite these results."),{})
-        for directive,expected in (("Reproduce those counts locally.",{"lookup-v1":1,rpc.NAME:3}),
-                                   ("Run two trials of each benchmark locally.",COUNTS)):
-            terms=dict(title="Compare",brief=brief,criterion=directive+" "+TARGETS)
-            self.assertEqual(org_research._requirement(**terms),FOUR)
-            self.assertEqual(org_evidence.benchmark_minimums(terms,4),expected)
+        for lead,gap in (("\n","\n"),("\n\n- ","\n- "),("\n- ","\n\n- "),("\n\n","\n\n")):
+            brief=f"The authors reported:{lead}lookup-v1: 1 run.{gap}zksys-rpc-v1: 3 distinct\nruns."
+            with self.subTest(brief=brief):
+                self.assertEqual(org_research._requirement("Compare",brief,"Cite these results."),{})
+                for directive,expected in (("Reproduce those counts locally.",{"lookup-v1":1,rpc.NAME:3}),
+                                           ("Run two trials of each benchmark locally.",COUNTS)):
+                    terms=dict(title="Compare",brief=brief,criterion=directive+" "+TARGETS)
+                    self.assertEqual(org_research._requirement(**terms),FOUR)
+                    self.assertEqual(org_evidence.benchmark_minimums(terms,4),expected)
 
     def test_amendment_compares_the_original_equal_split_against_its_authorized_total(self):
         brief="Run lookup-v1 and zksys-rpc-v1. Split evenly between both."

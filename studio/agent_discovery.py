@@ -1,4 +1,5 @@
 """Per-goal collaboration. Rank descriptions locally and pin one approved operation."""
+import calendar
 import json
 import re
 import sqlite3
@@ -160,6 +161,9 @@ _LABEL = agent_synthesis.LABEL
 _PREPOSITIONS = ("for", "from", "on", "in", "of", "about")
 _DASHES = r"\u00ad\u2010-\u2015\u2212-"
 _ID_CHAR = rf"[\w.{_DASHES}]"
+_HEADER_TOKEN = re.compile(_ID_CHAR + r"+(?=[ \t]*:)")
+_MONTHS = frozenset(m.casefold() for m in (*calendar.month_name, *calendar.month_abbr) if m)
+_DAY = re.compile(r"(?:0?[1-9]|[12]\d|3[01])(?:st|nd|rd|th)?", re.I)
 _REFERENT = re.compile(r"\b(?:" + "|".join(_PREPOSITIONS) + rf")\s+(?:the\s+)?([\w.-]+)(?:\s+#?({_ID_CHAR}+))?"
                       rf"(?=$|[,;:]|\s+(?:\w+\s+)*{_REQUEST.pattern})")
 # A sentence ending in a quantity ("24 kg. Correction: ...") is
@@ -169,7 +173,7 @@ _HEADER = re.compile(r"(?<![\w.-])([\w.-]{0,63}\w)[ \t]+#?" + rf"({_ID_CHAR}{{1,
 # spelled-out zone. Mask only this span, preserving all source offsets.
 _PERIOD = r"[^\S\r\n]*[ap]\.?[^\S\r\n]*m\b\.?"
 _CLOCK = re.compile(
-    r"(?<!\w)(?:((?:[01]?\d|2[0-3]):)[0-5]\d(?::[0-5]\d(?:[.,]\d+)?)?(?!\d)"
+    r"(?<![\w#])(?:((?:[01]?\d|2[0-3]):)[0-5]\d(?::[0-5]\d(?:[.,]\d+)?)?(?!\d)"
     rf"(?:{_PERIOD})?|(?:0?[1-9]|1[0-2]){_PERIOD})"
     # A zone can be separated from the time by punctuation or a region
     # such as U.S. Match the complete phrase, leaving later records alone.
@@ -200,6 +204,10 @@ def record_input(question, source, *, legacy=False):
     # the first colon to detect ambiguous record IDs like "job 14:30".
     # Offsets still index the original, unmodified source.
     def mask(m):
+        # A single token before a colon may be an identifier (e.g. 3PM).
+        # Preserve that boundary, even if the value resembles a clock.
+        if not m[1] and _HEADER_TOKEN.match(source,m.start()):
+            return m[0]
         prefix = m[1] or ""
         return prefix + "\0" * (len(m[0]) - len(prefix))
 
@@ -258,21 +266,26 @@ def record_input(question, source, *, legacy=False):
         # Earlier argument plans ran to the next header of the same kind.
         # Never replay an existing operation with a different argument.
         return None
-    # Without a time preposition a bare "14:30" could also be record
-    # 14 with a value of 30. Neither truncate nor forward a possible sibling.
-    if index + 1 < len(heads) and _CLOCK.match(source, heads[index + 1].start(2)):
-        return None
-    end = heads[index + 1].start() if index + 1 < len(heads) else len(source)
-    # A trailing qualifier can resemble a different record ("on Monday:").
-    # If a time leads straight into an unrecognized label, don't cut off
-    # a possible correction or send an uncertain neighbour to the tool.
-    if index + 1 < len(heads) and heads[index + 1][1].casefold() != head[1].casefold():
-        for stamp in _CLOCK.finditer(source, head.end(), end):
-            # Date and region annotations can contain several words. A
-            # completed clause or a closed value separates them from a
-            # subsequent entry. Leave uncertain boundaries to the caller.
-            if not stamp[0].endswith(":") and not re.search(
-                    r"[\n.:;!?\])}]", source[stamp.end():end]):
+    end = len(source)
+    if index + 1 < len(heads):
+        other = heads[index + 1]
+        end = other.start()
+        # "job 14:30" could be a clock or a new record. Never pass a
+        # possible neighbour, or truncate an update on a guessed boundary.
+        stamp = _CLOCK.match(source, other.start(2))
+        if stamp and stamp[1]:
+            return None
+        if other[1].casefold() != head[1].casefold() and source[other.start(2)-1] != "#":
+            # Two words ending in a colon can also introduce a correction
+            # or a date. Require a separate entry and a distinct identifier
+            # when the kind changes. Preserve literal names like "run Red".
+            # Ignore punctuation inside a timestamp, such as the dot in p.m.
+            previous = headings[head.end():end].rstrip(" \t")
+            kind, code = other[1].casefold(), other[2]
+            if (not previous or previous[-1] not in "\n.;!?])}"
+                    or kind in (*_PREPOSITIONS, "at")
+                    or code.isalpha() and code.islower()
+                    or kind in _MONTHS and _DAY.fullmatch(code)):
                 return None
     record = source[head.start():end].rstrip()
     # Shared authorizations cover one line. Never drop a continuation or

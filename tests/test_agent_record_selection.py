@@ -113,6 +113,29 @@ class Records(TestCase):
                 self.assertEqual(result["state"], "help" if expected is None else "completed", result)
                 self.assertEqual(result.get("text"), expected)
 
+    def test_compact_hour_identifiers_do_not_merge_adjacent_records(self):
+        question = "Read the target for build #H5."
+        chosen = "build #H5: target[arm64]."
+        missing = "build #H5: state[open]."
+        for code in ("#3PM", "9AM", "K-4PM", "#slot-4pm", "3PM", "T1"):
+            other = f"build {code}: target[amd64]."
+            for template in ("{} " + other, other + " {}"):
+                with self.subTest(code=code, order=template):
+                    self.assertEqual(agent_discovery.record_input(question,template.format(chosen)),chosen)
+                    self.assertIsNone(agent_discovery.record_input(question,template.format(missing)))
+                    self.assertEqual(agent_discovery.record_input(
+                        f"Read the target for build {code}.",template.format(chosen)),other)
+
+    def test_a_possible_continuation_cannot_silently_end_the_record(self):
+        q = "Read the target for build 8."
+        for label in ("Latest update", "Correction on Thursday", "Correction on May 12",
+                      "Correction at 3 PM (UTC) on Monday", "At 3:15 p.m. on Thu., Dec 4",
+                      "Updated at 9 AM (GMT) on Tue. Dec 4", "December 4th",
+                      "Revised 7:30 p.m. US Central", "Updated on the same day"):
+            with self.subTest(label=label):
+                packet = f"Build 8: target[arm64]. {label}: target[x86]."
+                self.assertIsNone(agent_discovery.record_input(q,packet))
+
     def test_next_heading_of_any_kind_never_supplies_the_field(self):
         before = "build 7: target[first]. "
         after = " shipment Red: target[wrong]."

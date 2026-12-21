@@ -488,6 +488,38 @@ class FormattedReaders(shared.Connected):
                     with patch.object(self.reader, "use_shared", side_effect=AssertionError("Wrong output")):
                         self.assertEqual(self.agent.run(goal=key, steps=3)["state"], "help")
 
+    def test_mixed_delimiters_do_not_hide_an_extra_output(self):
+        def examples(a, b):
+            return [dict(input=f"p target[{a}] status~open;.", output=f"{a} | open"),
+                    dict(input=f"q:status~waiting; target[{b}]!", output=f"{b} | waiting")]
+        packet = "build 7: target[msp] status~old;. build 8: target[arm64] status~red;."
+        for remote in (True, False):
+            with self.subTest(shared=remote):
+                self.compare("Hardware", "Read target and status", "Report target and status for build 8.",
+                             "build 7: target[msp] status~old;.", "build 8: target[arm64] status~red;.",
+                             "build 8: status~red;.", "arm64 | red", examples, remote=remote)
+                for field in ("target", "architecture"):
+                    task = self.agent.goal(f"Return only the {field} for build 8.", tool="auto", args=packet,
+                                           exact=True, shared=remote, contacts={})
+                    with patch.object(self.reader, "use_shared", side_effect=AssertionError("Extra output")):
+                        self.assertEqual(self.agent.run(goal=task, steps=3)["state"], "help")
+
+    def test_explicit_key_separators_survive_lookup_and_execution(self):
+        def examples(a, b):
+            return [dict(input=f"p build_id[west] build.id[{a}].", output=a),
+                    dict(input=f"q:build.id[{b}] build_id[east]!", output=b)]
+        earlier = "job 1: build_id[older] build.id[earlier]."
+        selected = "job 2: build_id[BI75] build.id[CD17]."
+        for remote in (True, False):
+            with self.subTest(shared=remote):
+                self.compare("Build log", None, "Return only the build.id for job 2.", earlier,
+                             selected, "job 2: build_id[BI75].", "CD17", examples, remote=remote)
+                for field in ("build_id", "build-id", "build id"):
+                    task = self.agent.goal(f"Return only the {field} for job 2.", tool="auto",
+                                           args=earlier+" "+selected, shared=remote, exact=True, contacts={})
+                    with patch.object(self.reader, "use_shared", side_effect=AssertionError("Wrong key")):
+                        self.assertEqual(self.agent.run(goal=task, steps=3)["state"], "help")
+
     def test_example_key_cannot_vouch_for_an_executable_that_reads_only_a_suffix(self):
         label = "current_successful_build_architecture_id"
         examples = [dict(input=f"a {label}[north]!", output="north"),

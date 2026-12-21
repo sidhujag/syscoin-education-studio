@@ -295,8 +295,7 @@ def _record_keys(source, wanted):
                 explicit.update(overlap)
                 parts = _key_parts(key)
                 canonical = tuple(term for _, term in parts)
-                literal = tuple(word for words, _ in parts for word in words)
-                keys.setdefault(canonical, set()).add(literal)
+                keys.setdefault(canonical, set()).add(key)
                 # A missing base key cannot be filled by its qualified sibling.
                 # Its empty entry is populated if the real field occurs later.
                 for i in range(1, len(canonical)):
@@ -312,6 +311,12 @@ def _named_keys(text, keys):
     parts = _key_parts(text)
     words = tuple(term for _, term in parts)
     sizes = sorted({len(key) for key in keys}, reverse=True)
+    # Word matching tolerates aliases in prose. Explicit field tokens
+    # preserve punctuation, including two different keys with the same words.
+    tokens = {}
+    for name in re.findall(r"\w+(?:[.-]+\w+)*", text):
+        if re.search(r"[._-]", name):
+            tokens.setdefault(tuple(client_terms._words(name)), set()).add(name.casefold())
     found = set()
     i = 0
     while i < len(words):
@@ -322,12 +327,17 @@ def _named_keys(text, keys):
                 # Only a literal mention can disambiguate those keys.
                 spellings = keys[key]
                 literal = tuple(word for phrase, _ in parts[i:i + size] for word in phrase)
-                if literal in spellings:
-                    found.add(literal)
-                elif len(spellings) == 1:
-                    found.update(spellings)
+                if selected := tokens.get(literal):
+                    matches = {name for name in spellings if name.casefold() in selected}
+                    if len(matches) != len(selected):
+                        return None
                 else:
-                    return None
+                    matches = {name for name in spellings if tuple(client_terms._words(name)) == literal}
+                    if not matches:
+                        matches = spellings
+                    if len(matches) != 1:
+                        return None
+                found.update(matches)
                 i += size
                 break
         else:
@@ -363,7 +373,7 @@ def _shared_collision(card, goal, record):
     # Check the first literal match for each possible opening delimiter.
     # The parser may include padding after the delimiter or stop just before it.
     for key in set(re.findall(_LABEL, record)):
-        if tuple(client_terms._words(key)) not in named:
+        if key not in named:
             continue
         for marker in set(re.findall(re.escape(key) + _OPENER, record, re.I)):
             if _embedded(record, marker) or _embedded(record, marker.rstrip("\"' \t\n\r")):
@@ -499,7 +509,8 @@ def rank(cards, row, value=None, *, db=None):
                 continue
             # A word shared by two distinct record keys cannot substitute
             # for the requested field, even if its parser has been retired.
-            if len(labels) > 1 and not named and not catalogue:
+            partial = card.get("reader", {}).get("partial")
+            if not catalogue and (partial or (len(labels) > 1 and not named)):
                 # Inferring one field cannot establish a compound request.
                 # Opaque source keys may have a matching declared output.
                 declared = _subject(card["purpose"])
@@ -507,7 +518,7 @@ def rank(cards, row, value=None, *, db=None):
                         and wanted == _concepts(declared)):
                     continue
             if named and labels:
-                if named != {tuple(client_terms._words(label)) for label in labels}:
+                if named != set(labels):
                     continue
             elif named:
                 supplied = _named_keys(_subject(card["purpose"]), keys)

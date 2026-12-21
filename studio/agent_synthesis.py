@@ -151,7 +151,7 @@ def reader(manifest, *, synthesized=False):
     # tool. Check every slice, not just the first varying part of the output.
     matches = [re.search(LABEL + "$", step[0]) for step in program if isinstance(step, tuple)]
     fields = list(dict.fromkeys(m[1] for m in matches if m))
-    if not fields:
+    if not fields and len(matches)<2:
         return
     # Never infer the behavior of arbitrary code from a title or examples.
     bounded = manifest["source"] == _compile(program, field=True)
@@ -159,6 +159,10 @@ def reader(manifest, *, synthesized=False):
         if synthesized:
             raise ValueError("Recheck the learned field boundaries before automatic selection.")
         return
+    # Unlabelled slices still contribute to the result. A known label
+    # covers only its own slice, even when it is the sole recognizable key.
+    if len(matches)>len(fields):
+        return dict(version=1, scope="record", bounded=bounded, fields=fields, partial=True)
     names = {"field": fields[0]} if len(fields) == 1 else {"fields": fields}
     return dict(version=1, scope="record", bounded=bounded, **names)
 

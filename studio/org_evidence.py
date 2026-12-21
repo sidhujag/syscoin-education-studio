@@ -226,14 +226,10 @@ _DISTRIBUTED=re.compile(rf"\b(?:both|{_SHARE})\b")
 _TOTAL=r"(?:in )?(?:total|overall|combined|altogether)"
 _SHORT_COUNT=re.compile(rf"(?<![\w.+-])({_COUNT}) (?=(?:(?:of|for) (?:{_FIXTURE_NAMES}|each)|{_SHARE}|{_TOTAL}|{_FIXTURE_NAMES})\b)")
 _MULTIPLIER=re.compile(rf"\b({_FIXTURE_NAMES})\s*(?:×|x(?=\s*\d))\s*(?:({_COUNT})\b(?!\.\d))?")
-_DIVIDE=r"(?:split|divided?|distributed?|allocated?|shared?)"
-# A total can come before, after, or inside a distribution instruction.
-# Group only that quantity with the split. Named floors still apply.
-_DETERMINER=r"(?:(?:all|the|these|those) ){0,2}"
-_GROUP=rf"{_DETERMINER}(?:{_COUNT} )?{_RUN_DETAIL}{_RUN_KIND}"
-_DIVISION=rf"(?:{_DIVIDE} (?:equally|evenly)|(?:equally|evenly) {_DIVIDE}|(?:equal|even) split)"
-_EVEN=re.compile(rf"\b(?:({_GROUP})[ ,:]+{_DIVISION}|{_DIVISION}(?: (?:of )?{_GROUP})?|"
-                 rf"{_DIVIDE} (?:{_GROUP}|them|{_DETERMINER}total) (?:equally|evenly))\b")
+_DIVIDE=re.compile(rf"\b(?:split|divided?|distributed?|allocated?|shared?)\b"
+                   rf"(?: (?:all|the|these|those))*(?: ({_COUNT})\b(?!\.\d))?")
+_EVEN=re.compile(r"\b(?:equally|evenly|(?:equal|even) split)\b")
+_SHARE_EACH=re.compile(rf"\b{_SHARE}\b")
 _UNCLEAR_SHARE=re.compile(rf"\b(?:{_COUNT}(?:[./–-]| (?:or|to) ){_COUNT}|several|a few|multiple|many)"
                           rf"(?: (?:runs?|trials?|executions?))? (?:{_SHARE})\b")
 _TOTAL_BEFORE=re.compile(r"\b(?:total(?: of)?|totall?ing|overall|altogether) $")
@@ -475,31 +471,42 @@ def _benchmark_minimums(terms,minimum=0):
     # Keep a named row together before treating punctuation as a separator.
     terms=re.sub(rf"\b({_FIXTURE_NAMES})\s*[:—–]\s*(?={_COUNT} {_RUN_DETAIL}{_RUN_KIND})",r"\1 ",terms)
     terms=re.sub(r"[—–&+:]",",",terms)
-    even=len(required)>1 and _EVEN.search(terms)
-    if even:
-        quantities=_counts(terms)
-        def distribution(match):
-            # “Four runs, split evenly” gives the total. In “A once, B
-            # three times, split evenly” the last count still belongs to B.
-            if match[1]:
-                before=_SENTENCE.split(terms[:match.start()])[-1]
-                named=_benchmarks(_CLAUSE.split(before)[-1])
-                # A single quantity following a list of subjects is shared.
-                if named and (_REQUIRES.search(before) or _benchmarks(before)==named):
-                    return match[1]
-            return " "
-        terms=_EVEN.sub(distribution,terms)
-    terms=_REQUIRES.sub(lambda m:" " if _aggregate(m) else m[0],terms)
+    even=False
+    overall=False
+    total=minimum
     for sentence in _SENTENCE.split(terms)[::2]:
+        # The object and its modifiers can come in any order between
+        # “split” and “evenly”. Resolve quantities separately from intent.
+        split=len(required)>1 and _EVEN.search(sentence) and _DIVIDE.search(sentence)
+        counts=_counts(sentence)
+        if split:
+            even=True
+            # “Split all four between them evenly” omits the counted noun.
+            if not counts and split[1] and split[1]!="both":
+                total=max(total,_NUMBERS.get(split[1]) or int(split[1]))
+                overall=True
+        if not counts:
+            continue
+        total=max(total,*counts)
+        sentence=_REQUIRES.sub(lambda m:" " if _aggregate(m) else m[0],sentence)
         names=_benchmarks(sentence)
-        if len(counts:=_counts(sentence))==1:
+        remaining=_counts(sentence)
+        if len(remaining)!=len(counts):
+            overall=True
+        if len(remaining)==1:
             match=_REQUIRES.search(sentence)
             before=sentence[:match.start()]
+            # A single group quantity is the total. Explicitly named rows
+            # and “per benchmark” quantities still bind each subject.
+            if (split and len(names)!=1 and not _SHARE_EACH.search(sentence)
+                    and (not _benchmarks(before) or _benchmarks(before)==names)):
+                overall=True
+                continue
             # "Both runs" is a count. "Both need two runs" distributes it.
             if (len(required)==1 or _DISTRIBUTED.search(before+" "+sentence[match.end():])
                     or (len(names)>1 and _benchmarks(before)==names)):
                 for name in names or required:
-                    required[name]=max(required[name],counts[0])
+                    required[name]=max(required[name],remaining[0])
                 continue
         for clause in _CLAUSE.split(sentence)[::2]:
             # A common floor can coexist with a stronger named minimum.
@@ -509,10 +516,9 @@ def _benchmark_minimums(terms,minimum=0):
             for name in names:
                 required[name]=max([required[name],*_counts(clause)])
     if even:
-        total=max([minimum,*quantities])
-        # If no overall quantity was given, equal named counts already
-        # specify the split. Their sum is the minimum for the assignment.
-        if not minimum and quantities==_counts(terms) and set(required.values())=={total}:
+        # Without an overall quantity, equal named counts already specify
+        # the split. Their sum is the minimum for the assignment.
+        if not minimum and not overall and set(required.values())=={total}:
             return required
         per,remainder=divmod(total,len(required))
         if remainder or per<max(required.values()):

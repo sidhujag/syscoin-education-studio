@@ -112,6 +112,18 @@ class Counts(TestCase):
                 self.assertEqual(org_research._requirement(**row,rule=FOUR),FOUR)
                 self.assertEqual(org_evidence.benchmark_minimums(row),COUNTS)
 
+    def test_distribution_applies_to_the_whole_quantity_in_either_order(self):
+        for directive in ("Four runs in total. Split all four evenly.",
+                          "Split four runs in total evenly.",
+                          "Split four total runs equally.",
+                          "Distribute all four between the benchmarks evenly.",
+                          "Allocate the four local runs across both benchmarks equally."):
+            with self.subTest(directive=directive):
+                terms=dict(title="Compare",brief="Run lookup-v1 and zksys-rpc-v1.",criterion=directive+" "+TARGETS)
+                self.assertEqual(org_research._requirement(**terms,rule=FOUR),FOUR)
+                self.assertEqual(org_evidence.benchmark_minimums(terms,4),COUNTS)
+                self.assertEqual(org_research._requirement(**terms),FOUR)
+
     def test_equal_distribution_cannot_discard_the_last_named_minimum(self):
         for left,right in (("lookup-v1",rpc.NAME),(rpc.NAME,"lookup-v1")):
             for split in ("split evenly","equally distributed","divide the runs evenly"):

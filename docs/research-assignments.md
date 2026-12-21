@@ -26,6 +26,8 @@ Name a required Studio benchmark in the approved assignment, for example `lookup
 
 A run instruction in the title also counts. “Run lookup-v1 twice. Run zksys-rpc-v1 twice.” requires at least four distinct executions, two of each. A third RPC run cannot substitute for a missing lookup run. You can name the benchmarks in the brief and put “Two runs per benchmark” in the title or criterion. “Four runs in total, two each” requires the same split. “Four runs in total” alone allows a different split, with at least one run for each named benchmark.
 
+Check the per-benchmark counts on the saved assignment. “Run each benchmark twice” still requires two of each when followed by “Split the trials evenly.” Instructions to split costs or report each result leave those counts alone.
+
 For an extra round, state the final minimum for each benchmark. “Five in total, two apiece” allows the fifth run on either benchmark. Choose a whole number for each minimum. To describe someone else’s published results, ask for a citation. Ask for local reproduction only when the assignment needs new runs.
 
 If a paper reports two runs of `lookup-v1` and three of `zksys-rpc-v1`, “Reproduce those counts locally” requires that same split. Restating the matching total as “Reproduce those counts locally (five runs total)” keeps both minimums. A new instruction sets its own minimum. “Use four local runs total” allows two of each, and “Run only `lookup-v1` twice” requires just two lookup runs.

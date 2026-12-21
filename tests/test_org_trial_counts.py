@@ -174,6 +174,22 @@ class Counts(TestCase):
                 self.assertEqual(org_evidence.benchmark_minimums(terms,4),
                                  COUNTS if even else dict.fromkeys(COUNTS,1))
 
+    def test_a_balanced_split_preserves_the_minimum_for_each_named_benchmark(self):
+        pair=f"lookup-v1 and {rpc.NAME}"
+        for subject in ("each of ", "both ", ""):
+            for split in (". Split evenly.",", split evenly.",". The trials need to be split evenly."):
+                brief=f"Run {subject}{pair} twice{split}"
+                with self.subTest(brief=brief):
+                    self.assertEqual(org_research._requirement("Compare",brief,TARGETS),FOUR)
+                    with self.assertRaises(org_evidence.TrialRuleError):
+                        org_research._requirement("Compare",brief,TARGETS,dict(FOUR,minimum_executions=2))
+
+    def test_the_same_obligation_can_distribute_trials_or_costs(self):
+        for noun,expected in (("trials",COUNTS),("trial costs",dict.fromkeys(COUNTS,1))):
+            terms=dict(title="Compare",brief=f"Run lookup-v1 and {rpc.NAME}. Four trials total.",
+                       criterion=f"The {noun} need to be split evenly. "+TARGETS)
+            self.assertEqual(org_evidence.benchmark_minimums(terms,4),expected)
+
     def test_a_local_quantity_is_not_the_aggregate_for_a_later_split(self):
         for named in (f"at least three trials of {rpc.NAME}", f"{rpc.NAME} × 3",
                       f"three {rpc.NAME} runs", f"{rpc.NAME} three times"):

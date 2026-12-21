@@ -481,8 +481,9 @@ def _run_split(sentence):
             # Ellipsis ("Split evenly") or a passive subject ("four runs
             # evenly split"). An unrelated subject supplies no run count.
             # In "the cost of the runs", only "cost" is being split.
-            subject=re.split(r"\b(?:of|from|for|with|on|by|is|are|was|were|will|must|should|can|be)\b",
-                             phrase[:split.start()],maxsplit=1)[0].strip()
+            lead=_OBLIGATION.split(phrase[:split.start()],1)[0]
+            subject=re.split(r"\b(?:of|from|for|with|on|by|is|are|was|were|will|can|be)\b",
+                             lead,maxsplit=1)[0].strip()
             # In “trial costs” the run noun modifies a different subject.
             if (not subject or re.search(rf"\b(?:{_FIXTURE_NAMES}|{_RUN_KIND})(?: {_TOTAL})?$",subject)
                     or re.fullmatch(r"(?:use )?(?:an? )?(?:equal|even)",subject)):
@@ -534,8 +535,14 @@ def _benchmark_minimums(terms,minimum=0):
             # Include the complete noun phrase in “two trials of A and B
             # each” before looking for a new clause.
             end=match.end()+(group.end() if group else 0)
-            scope=_CLAUSE.split(before)[-1]+" "+_CLAUSE.split(sentence[end:],1)[0]
-            if (even and not bound and len(names)!=1 and not _SHARE_EACH.search(scope)
+            # A conjunction inside the subject joins benchmarks, not actions.
+            lead=re.sub(rf"\band (?=(?:the )?(?:{_FIXTURE_NAMES})\b)", " ", before)
+            subject=_CLAUSE.split(lead)[-1]
+            scope=subject+" "+_CLAUSE.split(sentence[end:],1)[0]
+            # Repeating the named actions twice still requires two of
+            # each. An equal split can never reduce that explicit minimum.
+            separate=_SHARE_EACH.search(scope) or _TIMES.search(subject)
+            if (even and not bound and len(names)!=1 and not separate
                     and (not _benchmarks(before) or _benchmarks(before)==names)):
                 overall=True
                 continue

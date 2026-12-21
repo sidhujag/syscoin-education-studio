@@ -886,3 +886,65 @@ test("Late app loading observes the first "+(removed?"withdrawal":"tally")+" in 
   assert.equal(requests.filter(r=>r.action==="shared").length,2);
   assert.deepEqual(writes,[]);
 });
+
+for(const [width,loss] of [[320,"first save"],[390,"none"],[1320,"catalog"]]){
+  test("A removed app grant offers Back to post after 409 at "+width,async t=>{
+    const {p,app,card,requests,writes}=await mount(t,{role:"participant",width,height:width<600?480:680});
+    app.enabled=false;
+    for(const key of ["choices","choice","counts"])delete card[key];
+    card.can_enable=true;
+    const panel=p.locator(".apps-host");
+    const draft=p.locator(".ph-main textarea");await draft.fill("Keep this draft");
+    const press=b=>width<600?b.tap():b.click();
+    await press(p.locator(".ph-main .ap-open"));
+    await press(button(p,"Review app access"));
+    await button(p,"Enable app").waitFor();
+    const refusal="Reopen this conversation to check the message and audience.";
+    const saves=[];
+    let reads=0;
+    await p.route("**/api/studio?op=apps",async route=>{
+      const body=route.request().postDataJSON();
+      if(body.action==="preferences"){
+        saves.push(body);
+        if(loss==="first save"&&saves.length===1)return route.abort();
+        delete card.can_enable;
+        return route.fulfill({status:409,json:{error:refusal}});
+      }
+      if(body.action==="catalog"&&!card.can_enable&&body.query===app.id){
+        if(++reads===1&&loss==="catalog")return route.fulfill({status:503,json:{error:"Offline"}});
+        return route.fulfill({json:{items:[],pins:[],next:null}});
+      }
+      return route.fallback();
+    });
+    await press(button(p,"Enable app"));
+    if(loss==="first save"){
+      await panel.getByText("This app is still off. Try again.",{exact:true}).waitFor();
+      assert.equal(saves.length,1);
+      await press(button(p,"Enable app"));
+    }
+    if(loss==="catalog"){
+      await button(p,"Try again").waitFor();
+      assert.equal(await button(p,"Back to post").count(),0);
+      await press(button(p,"Try again"));
+    }
+    const back=button(p,"Back to post");
+    await back.waitFor();
+    assert.deepEqual(await panel.getByRole("status").allInnerTexts(),[refusal]);
+    assert.doesNotMatch(await panel.innerText(),/Try again|Enable app|Off for you|Enabled for you/i);
+    assert.equal(await fits(p),true);
+    assert.ok(await back.evaluate(b=>{
+      const r=b.getBoundingClientRect();
+      return b.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));
+    }));
+    await press(back);
+    await panel.locator(".ap-card").waitFor();
+    assert.doesNotMatch(await panel.innerText(),/Review app access|Open app privately|Monday|Thursday/);
+    assert.equal(reads,loss==="catalog"?2:1);
+    assert.deepEqual(saves,Array(loss==="first save"?2:1).fill({
+      action:"preferences",app:app.id,revision:app.revision,enabled:true,from_event:card.event}));
+    assert.ok(requests.every(r=>["catalog","shared"].includes(r.action)));
+    await press(button(p,"Close Apps"));
+    assert.equal(await draft.inputValue(),"Keep this draft");
+    assert.deepEqual(writes,[]);
+  });
+}

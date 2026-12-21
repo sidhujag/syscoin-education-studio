@@ -1115,9 +1115,12 @@ export function createApps(host){
       push({kind:"tool",title:app.name,app,tool,prepared:item},true);
     });
   }
-  async function lookup(id){
+  async function findApp(id){
     const data=await catalog({query:id});
-    const found=data.items.find(item=>item.id===id);
+    return data.items.find(item=>item.id===id);
+  }
+  async function lookup(id){
+    const found=await findApp(id);
     if(!found)throw Object.assign(Error("This app is no longer available."),{status:403});
     return found;
   }
@@ -1289,10 +1292,11 @@ export function createApps(host){
     if(v.fromCard&&!v.app.enabled){
       // An installation can still allow a different operation. Check the
       // shared event itself before offering to enable it for this one.
-      const [app,card]=await Promise.all([typeof v.app==="string"?lookup(v.app):v.app,
+      // A missing grant belongs on the refusal screen. Only a failed read needs a retry.
+      const [app,card]=await Promise.all([typeof v.app==="string"?findApp(v.app):v.app,
         currentCard(v.fromCard)]);
       if(!live(token))return;
-      const allowed=app.enabled?card?.data!=null||card?.choices:card?.can_enable;
+      const allowed=app&&(app.enabled?card?.data!=null||card?.choices:card?.can_enable);
       if(!allowed||v.fromCard.revision!==app.revision||!app.permissions.invoke||(v.conflict&&!app.enabled)){
         main.append(status(v.conflict||"Access to this shared result has changed."),
           button("Back to post",back,"ap-primary"));

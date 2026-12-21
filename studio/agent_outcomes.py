@@ -278,31 +278,55 @@ def _cost(row):
 
 
 def _mail_turns(rows):
-    # A signed owner turn pins one private route and grant for all decisions.
-    # Its compacted receipt survives a private backup without the mailbox.
+    # All choices in a signed turn share one answer, even for a plain
+    # response, a lookup or a resource handoff. Never join across payers.
     pending = {}
     for row in rows:
-        request = row["request_id"]
         if not row["goal"] and not row["check_id"] and row["scope"] == "private" and row["kind"] == "ordinary":
+            request = row["request_id"]
             prefix, _, stamp = request.partition(":")
-            key = stamp, row["route"], row["effort"], row["payer"]
-            if prefix == "mail-choose" and len(stamp) == 64 and row["state"] == "completed":
-                proposal = json.loads(row["proposed"]) if row["proposed"] else {}
-                if not row["text"] or proposal.get("action") in ("apps", "app_updates"):
-                    pending[key] = [row]
-                    continue
-            elif prefix.startswith("mail-app-") and key in pending:
-                from . import agent_app_turn
-                if request in agent_app_turn.requests(stamp):
-                    pending[key].append(row)
+            if prefix == "mail-choose" and len(stamp) == 64:
+                pending[stamp] = [row]
+                continue
+            stamp = row["sample"].removeprefix("turn:")
+            if turn := pending.get(stamp):
+                from . import agent_mail_archive
+                if (request in agent_mail_archive.requests(stamp)
+                        and all(row[k] == turn[0][k] for k in ("route", "effort", "payer"))):
+                    turn.append(row)
                     continue
         yield row, None
     for turn in pending.values():
-        # Only compact() after the matching signed delivery clears every draft.
-        # A held or revoked turn has incurred costs but is not a failed answer.
-        delivered = all(r["state"] == "completed" and not r["text"] and not r["proposed"] for r in turn)
+        # Only compact() after the exact signed receipt clears every draft.
+        # It can retain an operation pointer on the resource step.
+        delivered = all(r["state"] == "completed" and not r["text"] for r in turn)
         failed = any(r["state"] == "failed" and r["reason"] not in DISCARDED for r in turn)
         yield turn[0], Attempt([_cost(r) for r in turn], delivered, delivered or failed)
+
+
+def _mail_reports(db, actor, objective):
+    """One terminal resource report per signed reply. Its parent can be arbitrarily old."""
+    from .agent_store import digest
+    targets = {key: seq for key, seq in db.execute("""SELECT request_id,rowid FROM agent_model_runs
+        WHERE actor=? AND objective=? AND request_id GLOB 'mail-result-*'
+          AND kind='ordinary' AND scope='private' AND check_id IS NULL
+        ORDER BY rowid DESC LIMIT ?""", (actor, objective, _SAMPLE_LIMIT))}
+    if not targets:
+        return {}
+    # A compacted operation retains its pointer in place of the original proposal.
+    reports = {}
+    for request, in db.execute("""SELECT request_id FROM agent_model_runs
+            WHERE actor=? AND objective=? AND scope='private' AND proposed IS NOT NULL
+              AND (request_id GLOB 'mail-answer:*' OR request_id GLOB 'mail-tool:*')
+              AND CASE WHEN json_valid(proposed) THEN json_extract(proposed,'$.action')='use'
+                    OR json_extract(proposed,'$.operation') IS NOT NULL END
+            ORDER BY rowid DESC""", (actor, objective)):
+        seq = targets.pop("mail-result-" + digest(request), None)
+        if seq is not None:
+            reports[seq] = "turn:" + request.partition(":")[2]
+            if not targets:
+                break
+    return reports
 
 
 def attempts(db, actor, objective, now=None):
@@ -314,9 +338,12 @@ def attempts(db, actor, objective, now=None):
               LEFT JOIN agent_model_trials t ON t.actor=s.actor AND t.goal=s.goal""" if linked else ""
     registration = "coalesce(t.check_id,r.check_id)" if linked else "r.check_id"
     primary = "AND (s.root IS NULL OR s.root=r.usage_ref)" if linked else ""
-    # Keep a late App continuation and its root together across the case limit.
+    reports = _mail_reports(db, actor, objective)
     fallback = """CASE WHEN r.scope='private' AND (r.request_id GLOB 'mail-choose:*'
-        OR r.request_id GLOB 'mail-app-*:*') THEN 'turn:' || substr(r.request_id,-64)
+        OR r.request_id GLOB 'mail-app-*:*' OR r.request_id GLOB 'mail-answer:*'
+        OR r.request_id GLOB 'mail-tool:*') THEN 'turn:' || substr(r.request_id,-64)
+        WHEN r.rowid>=? AND r.scope='private' AND r.request_id GLOB 'mail-result-*'
+        THEN coalesce(json_extract(?, '$.'||r.rowid),r.usage_ref)
         ELSE r.usage_ref END"""
     if linked:
         fallback = f"coalesce(s.goal,{fallback})"
@@ -329,10 +356,10 @@ def attempts(db, actor, objective, now=None):
         LEFT JOIN agent_model_checks c ON c.actor=r.actor AND c.check_id={registration}
           AND c.objective=r.objective
         WHERE r.actor=? AND r.objective=? {primary})
-        SELECT r.*,a.question,a.expected,a.withdrawn,a.goal,a.task
+        SELECT r.*,a.question,a.expected,a.withdrawn,a.goal,a.task,a.sample
         FROM attempts a JOIN agent_model_runs r ON r.rowid=a.seq
         WHERE a.sample IN (SELECT sample FROM attempts GROUP BY sample ORDER BY max(seq) DESC LIMIT ?)
-        ORDER BY a.seq""", (actor, objective, _SAMPLE_LIMIT))
+        ORDER BY a.seq""", (min(reports, default=None), json.dumps(reports), actor, objective, _SAMPLE_LIMIT))
     for row, mail in _mail_turns(rows):
         task = row["task"]
         if mail:

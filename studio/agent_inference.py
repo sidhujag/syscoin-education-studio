@@ -405,7 +405,7 @@ def _allowance(option, window, inputs, outputs):
 def choose(db, actor, *, objective="", route="", effort="", context="minimal",
            tools=(), delegate=False, modality="text", now=None, allow_external=True,
            task="answer", input_bound=None, output_limit=1024, for_decision=False, steering=False,
-           local_only=False):
+           local_only=False, match_structure=False):
     """Read-only route choice. The dispatch transaction supplies the complete input bound."""
     tools = _tools(tools)
     if (type(delegate) is not bool or type(allow_external) is not bool or type(local_only) is not bool
@@ -453,13 +453,15 @@ def choose(db, actor, *, objective="", route="", effort="", context="minimal",
     reason = "Explicit turn override." if route else "Agent preference." if pref else "Fast local default."
     if for_decision and selected["structured"]:
         task = "decision"
+    # A signed reply can require structured choices without being a plan.
+    match_structure = match_structure or task == "decision"
     # A local selection cannot opt into an external adapter, including one
     # whose grant happens to use the same payer label.
     candidates = {k: dict(c, effort=effort or c["efforts"][0]) for k, c in routes.items()
                   if c["payer"] == selected["payer"] and not held(c)
                   and (selected["external"] or not c["external"])
                   and (selected["input_rate"] or not c["input_rate"])
-                  and (task != "decision" or selected["structured"] == c["structured"])}
+                  and (not match_structure or selected["structured"] == c["structured"])}
     if input_bound is not None:
         window = _window(db, selected["payer"], now)
         if window[2] and steering and context=="private" and task=="decision":

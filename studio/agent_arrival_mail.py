@@ -381,7 +381,14 @@ def run_one(agent, transport, *, route="", effort="", automatic=False, mail_tool
                         and not agent_inference.receipt(db, agent.actor, agent_local._step(agent.identity, pending).key))
             if saved and not override:
                 options.update(route=saved[0], effort=saved[1])
-            choice = agent_inference.choose(db, agent.actor, **options, for_decision=mode is not None)
+            if mode == "resume":
+                from . import agent_mail_context
+                first = agent_mail_context.original(db, agent.actor, link, msg, epoch)
+                if first:
+                    if (route and route != first[0]) or (effort and effort != first[1]):
+                        return dict(state="held", event=event)
+                    options.update(route=first[0], effort=first[1])
+            choice = agent_inference.choose(db, agent.actor, **options, match_structure=mode is not None)
             if not choice["available"]:
                 if mode == "new":
                     # No first attempt has started. A later explicit grant
@@ -400,6 +407,7 @@ def run_one(agent, transport, *, route="", effort="", automatic=False, mail_tool
             if mode == "resume" or mode == "new" and choice["structured"]:
                 from . import agent_mail_context
                 turn = agent_mail_context.reserve(db, link, msg, epoch, choice, generation)
+                options.update(route=choice["route"], effort=choice["effort"])
             else:
                 turn = None
         if not turn:

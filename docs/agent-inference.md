@@ -139,6 +139,8 @@ An explicit turn override stays on the named route. With a saved preference, the
 
 `fixed` prefers the configured route. `fast` and `economy` compare independent checks, delivery rate, then latency or cost respectively. A missing price uses the estimate when available. `measured` requires an active check on the configured route and matching observations on a competing route. The worker compares the same objective, effort and task for that actor. An answer at medium effort gives no endorsement to a low-effort plan. If you omit the effort, the preferred model’s default sets the level for comparisons. The recent window spans 256 distinct cases. Retrying an older case brings its full comparison back into the window. See [the raw inference comparison](../scripts/compare_inference.py) for `ai.benchmark`.
 
+For a signed message the worker compares the cost or latency of the whole answer. A direct reply, a work lookup and a multi-step Apps request each count as one delivery when Studio acknowledges the reply. The worker includes the cost of each model call, keeps unsuccessful costs visible and leaves an unresolved handoff uncredited. Recovery keeps the original route and effort. The worker compares only compatible grants.
+
 ### Check an ordinary worker delivery
 
 The trusted host authenticates the independent reviewer and supplies a private rubric before dispatch. Register it atomically with the goal, or use `a.evaluate(goal_id, reviewer=..., check_id=..., expected=...)` on a fresh goal. For paired observations, reuse the same check and inputs on separate goals. The model receives no answer key.

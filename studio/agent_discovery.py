@@ -167,12 +167,16 @@ _REFERENT = re.compile(r"\b(?:" + "|".join(_PREPOSITIONS) + rf")\s+(?:the\s+)?([
 _HEADER = re.compile(r"(?<![\w.-])([\w.-]{0,63}\w)[ \t]+#?" + rf"({_ID_CHAR}{{1,64}})[ \t]*:")
 # A pasted time may include fractional seconds, a day period and a
 # spelled-out zone. Mask only this span, preserving all source offsets.
+_PERIOD = r"[^\S\r\n]*[ap]\.?[^\S\r\n]*m\b\.?"
 _CLOCK = re.compile(
-    r"(?<!\w)((?:[01]?\d|2[0-3]):)[0-5]\d(?::[0-5]\d(?:[.,]\d+)?)?(?!\d)"
-    r"(?:[^\S\r\n]*[ap]\.?[^\S\r\n]*m\b\.?)?"
-    r"(?:(?:[^\S\r\n]+[^\W\d_]+){1,4}[^\S\r\n]+time\b)?"
+    r"(?<!\w)(?:((?:[01]?\d|2[0-3]):)[0-5]\d(?::[0-5]\d(?:[.,]\d+)?)?(?!\d)"
+    rf"(?:{_PERIOD})?|(?:0?[1-9]|1[0-2]){_PERIOD})"
+    # A zone can be separated from the time by punctuation or a region
+    # such as U.S. Match the complete phrase, leaving later records alone.
+    r"(?:,?(?:[^\S\r\n]+(?:[^\W\d_]\.){2,})?"
+    r"(?:[^\S\r\n]+[^\W\d_]+){1,4}[^\S\r\n]+time\b)?"
     r"(?:[^\S\r\n]*(?:utc|gmt)?[+-]\d{1,2}(?::?[0-5]\d)?\b)?"
-    r"(?:[^\S\r\n]+(?-i:[A-Z]{2,5})(?=[,:;.]))?:?", re.I)
+    r"(?:,?[^\S\r\n]+(?-i:[A-Z]{2,5})(?=[,:;.]))?:?", re.I)
 RECORD_HELP = "Choose one record. Name its identifier or provide just that record as the tool input."
 _FILLER = {"failed", "failing", "fail", "field", "value", "only", "output", "result"}
 _ALIASES = {"id": "identifier", "arch": "architecture", "cpu": "processor", "pkg": "package",
@@ -195,7 +199,11 @@ def record_input(question, source, *, legacy=False):
     # No header starts inside a time ("30 PM:", "PM UTC:"). Preserve
     # the first colon to detect ambiguous record IDs like "job 14:30".
     # Offsets still index the original, unmodified source.
-    headings = _CLOCK.sub(lambda m: m[1] + "\0" * (len(m[0]) - len(m[1])), source)
+    def mask(m):
+        prefix = m[1] or ""
+        return prefix + "\0" * (len(m[0]) - len(prefix))
+
+    headings = _CLOCK.sub(mask, source)
     heads = [h for h in _HEADER.finditer(headings)
              if not (h[1].casefold() == "at" and _CLOCK.match(source, h.start(2)))]
     if not heads:
@@ -255,6 +263,17 @@ def record_input(question, source, *, legacy=False):
     if index + 1 < len(heads) and _CLOCK.match(source, heads[index + 1].start(2)):
         return None
     end = heads[index + 1].start() if index + 1 < len(heads) else len(source)
+    # A trailing qualifier can resemble a different record ("on Monday:").
+    # If a time leads straight into an unrecognized label, don't cut off
+    # a possible correction or send an uncertain neighbour to the tool.
+    if index + 1 < len(heads) and heads[index + 1][1].casefold() != head[1].casefold():
+        for stamp in _CLOCK.finditer(source, head.end(), end):
+            # Date and region annotations can contain several words. A
+            # completed clause or a closed value separates them from a
+            # subsequent entry. Leave uncertain boundaries to the caller.
+            if not stamp[0].endswith(":") and not re.search(
+                    r"[\n.:;!?\])}]", source[stamp.end():end]):
+                return None
     record = source[head.start():end].rstrip()
     # Shared authorizations cover one line. Never drop a continuation or
     # choose the first of two values on the same record.

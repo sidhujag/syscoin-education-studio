@@ -686,10 +686,15 @@ class FormattedReaders(shared.Connected):
                        "14:30:02.500 UTC: Correction,", "At 8:00 local time: Correction,",
                        "Correction at 2:30 p.m. Central Time:", "At 9:30 a. m. Pacific Time: Correction,",
                        "14:30:00 UTC: Correction,", "2:30 PM: Correction,",
+                       "Correction at 3 PM:", "At 3 p.m. Central Time: Correction,",
+                       "Correction at 2:15 p.m., Eastern Time:", "At 2:15 p.m. U.S. Eastern Time: Correction,",
                        "At 5:09 am UTC+5: Correction,", "At 09:09:09 UTC+05:30: Correction,"):
             note = record.replace("Correction:", prefix)
             self.assertEqual(agent_discovery.record_input(prompt, note + " job 2: unrelated"), note)
-        for tail in (" job 14:30 kg.", " Updated 14:30, package weight is 20 kg."):
+        for tail in (" job 14:30 kg.", " Updated 14:30, package weight is 20 kg.",
+                     " At 3:15 p.m. on Monday: correction, package weight is 20 kg.",
+                     " Correction at 2 PM PST on Monday: package weight is 20 kg.",
+                     " At 3 PM on Monday afternoon: package weight is 20 kg."):
             self.assertIsNone(agent_discovery.record_input(prompt, record + tail))
         examples = [dict(input=f"the package weight is {v} kg.", output=v) for v in ("20","22")]
         reader = agent_synthesis.reader(agent_synthesis.proposal("Weight",examples))

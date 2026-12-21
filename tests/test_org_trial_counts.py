@@ -246,6 +246,9 @@ class Counts(TestCase):
         pair=f"Run lookup-v1 and {rpc.NAME}. "
         for instruction,n in (("For each benchmark, two independent runs are required.",4),
                               ("For every benchmark two distinct executions are required.",4),
+                              ("Split at least four trials evenly across the two benchmarks.",4),
+                              ("Distribute exactly 4 trials evenly across both benchmarks.",4),
+                              ("For both benchmarks, the two trials must be split evenly between them.",2),
                               ("For both benchmarks, please split two trials evenly between them.",2),
                               ("Split two trials evenly between both benchmarks, then cite both runs.",2)):
             words=instruction.split()

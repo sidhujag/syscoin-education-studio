@@ -231,8 +231,11 @@ _COUNT_MODIFIER=re.compile(
 _TOTAL=r"(?:in )?(?:total|overall|combined|altogether)"
 _SHORT_COUNT=re.compile(rf"(?<![\w.+-])({_COUNT}) (?=(?:(?:of|for) (?:{_FIXTURE_NAMES}|each)|{_SHARE}|{_TOTAL}|{_FIXTURE_NAMES})\b)")
 _MULTIPLIER=re.compile(rf"\b({_FIXTURE_NAMES})\s*(?:×|x(?=\s*\d))\s*(?:({_COUNT})\b(?!\.\d))?")
-_DIVIDE=re.compile(rf"\b(?:split|divided?|distributed?|allocated?|shared?)\b"
-                   rf"(?: of)?(?: (?:all|the|these|those)\b)*(?: ({_COUNT})\b(?!\.\d))?")
+_DIVISION=r"(?:split|divided?|distributed?|allocated?|shared?)\b"
+_DIVIDE=re.compile(rf"\b{_DIVISION}(?: of)?(?: (?:all|the|these|those)\b)*"
+                   rf"(?: (?:at least|exactly|a minimum of|a total of))?(?: ({_COUNT})\b(?!\.\d))?")
+_DIVIDED=re.compile(rf" (?:(?:must|shall|should|will|need to|have to) )?(?:(?:be|are|were) )?"
+                    rf"(?:(?:equally|evenly) )?{_DIVISION}")
 _EVEN=re.compile(r"\b(?:equally|evenly|(?:equal|even) split)\b")
 _RUN_OBJECT=re.compile(rf"(?:{_RUN_DETAIL}{_RUN_KIND}(?: {_TOTAL})?|{_TOTAL}|them|of them)")
 _RECIPIENTS=r"(?:between|among|across)"
@@ -387,7 +390,9 @@ def _separate_comparison(previous,line):
         return True
     if _QUESTION.match(tail):
         return False
-    if _BOUND.search(tail):
+    # "At least 4 trials" names a sample count, not a result threshold.
+    # Include the following line in case it supplies the counted noun.
+    if any(not _REQUIRES.match(tail+" "+line,m.start(2)) for m in _BOUND.finditer(tail)):
         return True
     # A fresh subject starts its own comparison regardless of how the
     # previous observation ended ("matched exactly", "seemed stable", ...).
@@ -524,10 +529,12 @@ def _benchmark_minimums(terms,minimum=0):
         if not counts:
             continue
         total=max(total,*counts)
-        # The object of a split is a total, independently of modifiers,
-        # its recipients, or references to the same runs later in the text.
+        # The quantity being divided is a total in either voice. It can
+        # precede or follow the verb, independently of the recipients.
         divided={m.start(1) for m in _DIVIDE.finditer(sentence) if m[1]} if split else ()
-        sentence=_REQUIRES.sub(lambda m:" " if m.start() in divided or _aggregate(m) else m[0],sentence)
+        def group_count(m):
+            return _aggregate(m) or split and (m.start() in divided or _DIVIDED.match(sentence,m.end()))
+        sentence=_REQUIRES.sub(lambda m:" " if group_count(m) else m[0],sentence)
         names=_benchmarks(sentence)
         remaining=_counts(sentence)
         if len(remaining)!=len(counts):

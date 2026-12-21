@@ -10,6 +10,7 @@ from zoneinfo import ZoneInfo
 from . import cloud_calendar, cloud_identity, org_invited, org_runtime, org_store
 from . import cloud_calendar_tags as tags
 
+_CHANGE_WINDOW=3600
 SCOPE="https://www.googleapis.com/auth/calendar.events.readonly"
 PROVIDER=re.compile(r"//iam\.googleapis\.com/projects/[1-9][0-9]{0,19}/locations/global/"
                     r"workloadIdentityPools/[a-z0-9-]{4,32}/providers/[a-z0-9-]{4,32}")
@@ -172,6 +173,10 @@ def _changes(events,previous,current,now):
     watched=previous.get("_watch",{})
     changes=previous.get("_changes",{})
     notify=set()
+    # Restoring all six displayed events says nothing about an omitted
+    # seventh. Keep only its original expiry, even across empty polls.
+    limited={key:end for key,end in previous.get("_changes_limited",{}).items()
+             if key in current and end>now}
     for key in watched.keys()|changes.keys():
         if key not in current:
             continue
@@ -192,7 +197,7 @@ def _changes(events,previous,current,now):
             item=prior.get(token)
             if item:
                 observed=cloud_calendar._time(item["observed"])
-                if now>=observed+3600:
+                if now>=observed+_CHANGE_WINDOW:
                     continue
                 start,end=(cloud_calendar._time(item[k]) for k in ("start","end"))
                 title=item["title"]
@@ -220,17 +225,13 @@ def _changes(events,previous,current,now):
             notices.sort()
             keep={token:item for *_,token,item in notices[:6]}
             current.setdefault("_changes",{})[key]=keep
-            # Only six private changes are retained. Preserve the fact that
-            # others were omitted until their one-hour window ends, including
-            # on the next poll when their contents are no longer available.
-            limited=previous.get("_changes_limited",{}).get(key,0)
             if len(notices)>6:
                 newest_omitted=-notices[6][0]
-                limited=max(limited,newest_omitted+3600)
-            if limited>now:
-                current.setdefault("_changes_limited",{})[key]=limited
+                limited[key]=max(limited.get(key,0),newest_omitted+_CHANGE_WINDOW)
             if any(prior.get(token)!=item for token,item in keep.items()):
                 notify.add(key)
+    if limited:
+        current["_changes_limited"]=limited
     return notify
 
 
@@ -395,7 +396,8 @@ class Reader:
             return {"state":"unavailable"}
         rows=sorted(item for item in matches.get(account[1],()) if item[1]>now)
         local=matches.get("_local",{}).get(account[1],{})
-        changes=list(matches.get("_changes",{}).get(account[1],{}).values())
+        changes=[item for item in matches.get("_changes",{}).get(account[1],{}).values()
+                 if now<cloud_calendar._time(item["observed"])+_CHANGE_WINDOW]
         # Both subscriptions fingerprint the whole authorized projection, without
         # changing the six-row display or including private event identifiers.
         more=dict(total=len(rows),truncated=True) if len(rows)>6 else {}

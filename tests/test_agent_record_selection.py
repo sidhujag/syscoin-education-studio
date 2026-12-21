@@ -129,7 +129,7 @@ class Records(TestCase):
     def test_a_possible_continuation_cannot_silently_end_the_record(self):
         q = "Read the target for build 8."
         for label in ("Latest update", "Latest Update", "ROOM CORRECTION", "Updated Tuesday",
-                      "15 July", "Friday 24th", "Revision #2", "Correction on Thursday", "Correction on May 12",
+                      "15 July", "Recorded 01-Jul-2026", "Sept. 25", "12 Sept", "friday 3pm", "Friday 24th", "Revision #2", "Correction on Thursday", "Correction on May 12",
                       "Updated 2026-05-01", "Updated 3pm", "updated 11AM", "Revised 9AM", "Earlier 5PM",
                       "Correction at 3 PM (UTC) on Monday", "At 3:15 p.m. on Thu., Dec 4",
                       "Updated at 9 AM (GMT) on Tue. Dec 4", "December 4th",
@@ -148,12 +148,39 @@ class Records(TestCase):
                 self.assertEqual(agent_discovery.record_input(q, text),expected)
         self.assertIsNone(agent_discovery.record_input("Read the destination for 2.", task + " ticket 2: closed"))
 
+    def test_a_numbered_change_is_ambiguous_even_with_an_id_marker(self):
+        for kind in ("correction", "revision", "amendment", "edit", "update", "change"):
+            for code in ("2", "#2", "B", "#R8", "11AM"):
+                for label in (kind, kind.title(), kind.upper()):
+                    with self.subTest(label=label, code=code):
+                        packet = f"{self.chosen} {label} {code}: target[x86]."
+                        self.assertIsNone(agent_discovery.record_input(self.question, packet))
+                        # An explicitly requested record of the same kind can
+                        # still be selected when the subject is a revision.
+                        q = f"Read the target for {label} {code}."
+                        wanted = f"{label} {code}: target[arm64]."
+                        self.assertEqual(agent_discovery.record_input(q, wanted), wanted)
+        for kind in ("Invoice", "ticket", "BATCH"):
+            packet = f"{self.chosen} {kind} #2: target[x86]."
+            self.assertEqual(agent_discovery.record_input(self.question, packet), self.chosen)
+
     def test_time_in_a_continuation_is_not_an_identifier(self):
         for preposition in ("at", "to", "from", "by", "until", "after", "before"):
             with self.subTest(preposition=preposition):
                 row = f"{self.chosen} Moved {preposition} 2:30 PM."
                 self.assertEqual(agent_discovery.record_input(self.question, self.earlier + " " + row), row)
                 self.assertIsNone(agent_discovery.record_input(self.question, row + " Now target[revised]."))
+
+    def test_explicit_kinds_distinguish_records_with_the_same_abbreviated_id(self):
+        for code in ("IN", "eu", "XYZ", "U-77", "AS"):
+            with self.subTest(code=code):
+                selected = f"account {code}: target[new]."
+                other = f"shipment {code}: target[old]."
+                for first, second in ((selected, other), (other, selected)):
+                    packet = f"{first} {second}"
+                    question = f"Read the target for account {code}."
+                    self.assertEqual(agent_discovery.record_input(question, packet), selected)
+                    self.assertIsNone(agent_discovery.record_input(f"Read the target for {code}.", packet))
 
     def test_a_different_kind_can_still_use_a_compact_identifier(self):
         q = "Read the target for build 8."

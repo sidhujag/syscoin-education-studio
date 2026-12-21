@@ -162,9 +162,12 @@ _PREPOSITIONS = ("for", "from", "on", "in", "of", "about")
 _DASHES = r"\u00ad\u2010-\u2015\u2212-"
 _ID_CHAR = rf"[\w.{_DASHES}]"
 _HEADER_TOKEN = re.compile(_ID_CHAR + r"+(?=[ \t]*:)")
-_CALENDAR = frozenset(name.casefold() for name in (*calendar.month_name, *calendar.month_abbr,
-                                                   *calendar.day_name, *calendar.day_abbr) if name)
-_DAY = re.compile(r"(?:0?[1-9]|[12]\d|3[01])(?:st|nd|rd|th)?", re.I)
+# A date or a numbered change may introduce a newer value for the
+# selected record. Recognize the label independently of the ID format.
+_CALENDAR = {name[:n].casefold() for name in (*calendar.month_name, *calendar.day_name)
+             for n in range(3, len(name) + 1)}
+_CHANGE = re.compile(r"rev(?:isions?|ised)?|correct(?:ions?|ed)|amend(?:ments?|ed)|"
+                     r"updat(?:es?|ed)|edit(?:s|ed)?|errat(?:a|um)|chang(?:es?|ed)")
 _NUMERIC_DATE = re.compile(r"\d{1,4}[-.]\d{1,2}[-.]\d{1,4}")
 _TIME_PREPOSITIONS = frozenset(("at", "to", "from", "by", "until", "after", "before", "since", "around",
                                 "between", "through", "past"))
@@ -194,17 +197,19 @@ _ALIASES = {"id": "identifier", "arch": "architecture", "cpu": "processor", "pkg
 def _new_record(current, previous, header, clock):
     """A change of kind needs more than two capitalized words and a colon."""
     kind, code = header.groups()
-    marked = header.string[header.start(2)-1] == "#"
-    if marked:
-        # A numbered heading might be a second revision of this record.
-        return kind.islower() or not code.isdecimal()
     if not previous or kind.casefold() in (*_PREPOSITIONS, "at"):
         return False
-    # Dates can run in either order. A time embedded in an identifier
-    # (for example K-4PM) is distinct from a whole clock reading.
-    if (kind.casefold() in _CALENDAR and _DAY.fullmatch(code)
-            or code.casefold() in _CALENDAR or _NUMERIC_DATE.fullmatch(code)):
-        return False
+    # A hash sign can number either a record or an amendment. Check the
+    # meaning of the heading before using punctuation to infer a boundary.
+    for label in (kind, code):
+        word = label.casefold().rstrip(".")
+        if (_CHANGE.fullmatch(word) or _NUMERIC_DATE.fullmatch(word)
+                or _CALENDAR.intersection(re.split(r"[-.]", word))):
+            return False
+    # A marked ID or an exact reuse under a different label is stronger
+    # evidence than capitalization. A bare ID question remains ambiguous.
+    if header.string[header.start(2)-1] == "#" or code.casefold() == current[2].casefold():
+        return True
     if previous[-1] not in "\n.;!?])}":
         # Compact tables can run numbered entries together without any
         # punctuation. Require a consistent numbering style in both rows.

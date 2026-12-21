@@ -46,7 +46,7 @@ def media_options(db, actor):
                 portrait=portrait, motion=motion(portrait), revision=revision, binding=binding)
 
 
-def settings(service, data):
+def settings(service, data, *, authorize):
     """Owner only. Selecting an output never joins a meeting or authorizes a voice session."""
     actor = data.get("member")
     write = set(data) != {"action","member"}
@@ -56,6 +56,9 @@ def settings(service, data):
             or any(type(data[key]) is not bool for key in ("camera","present")))):
         raise ValueError("Review the current Meet choices.")
     with store.database(service.swarm.db_path,write=write) as db:
+        # An owner can sign out or lose confirmation while waiting for the writer.
+        if authorize is not None and not authorize():
+            raise PermissionError()
         if write:
             org_peer_access.install(db)
         current = media_options(db, actor)

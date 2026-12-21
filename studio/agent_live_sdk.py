@@ -278,7 +278,20 @@ class _Relay:
                 return
             _require(len(self.seen)<8192)
             self.seen.add(call)
-            args = agent_store.text(item["arguments"],8192)
+            if name == "present_steps":
+                # Studio limits this JSON envelope in characters. A valid
+                # walkthrough can occupy four UTF-8 bytes per character.
+                # Keep its call ID even on refusal so the normal tool error
+                # can be returned without interrupting the audio stream.
+                raw = item.get("arguments")
+                try:
+                    args = agent_store.text(raw, 4*8192) if isinstance(raw,str) and len(raw)<=8192 else None
+                except ValueError:
+                    args = None
+                if args is None:
+                    args = '{"deck":""}'
+            else:
+                args = agent_store.text(item["arguments"],8192)
             _require(await asyncio.to_thread(self.grant.current))
             self.pending[call] = name
             return dict(type=kind,item=dict(type="function_call",name=name,call_id=call,arguments=args))

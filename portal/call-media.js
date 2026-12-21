@@ -388,18 +388,26 @@ export function callMedia(call){
   bar.addEventListener("keydown",escape,true);
   options(false);
   let current,talking=!!call.talking;
+  function videoOption(visible){
+    const restore=!visible&&document.activeElement===camera;
+    camera.hidden=!visible;
+    if(restore)options(true);
+  }
   function video(enabled){
     current?.stop();current=null;
     room.replaceChildren();room.hidden=true;
     camera.textContent=(enabled?"Hide ":"Show ")+member.name+"’s video";
-    if(!enabled){camera.hidden=true;return;}
+    if(!enabled){videoOption(false);return;}
     if(!image||motion?.portrait!==portrait)return;
     current=createPresence({portrait,image,source:motion,audio:call.audio,onChange(state){
       if(state==="stopped")return;
       // A photo already appears in chat. Only expand for decoded moving frames.
       room.hidden=state!=="ready";
-      camera.hidden=room.hidden;
-      if(room.hidden)room.replaceChildren();
+      videoOption(!room.hidden);
+      if(room.hidden){
+        room.replaceChildren();
+        current=null;
+      }
     }});
     current.speaking(talking);
     current.canvas.setAttribute("aria-label",member.name+"’s video");

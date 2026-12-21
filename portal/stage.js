@@ -169,7 +169,7 @@ export function createStage(container,{controls,follow=false,returnFocus,onChang
   function controlsView(){
     const ready=!!offered&&!stage.active;
     toggle.classList.toggle("ready",ready);
-    toggle.textContent=stage.active?"Hide shared screen":ready?
+    toggle.textContent=stage.active?(deck?"Hide walkthrough":"Hide player"):ready?
       (offered.clip?"View shared clip":"View walkthrough"):"View a clip";
     toggle.setAttribute("aria-label",toggle.textContent);
     toggle.setAttribute("aria-pressed",String(stage.active));

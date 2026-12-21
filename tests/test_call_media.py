@@ -246,3 +246,58 @@ class Meeting(TestCase):
         self.assertNotIn("Sorting",json.dumps(result["events"]))
         self.change(False)
         self.assertNotIn("presentation",offer(True))
+
+
+class DisplayBoundaries(TestCase):
+    def test_grant_revalidates_owner_after_waiting_for_workspace(self):
+        from dataclasses import replace
+        from tests.test_cloud_discussions import Discussion, TOKEN
+        portal = Discussion()
+        self.addCleanup(portal.doCleanups)
+        portal.setUp()
+        portal.service.config.deployment = "test"
+        owner = replace(portal.user, fresh_until=portal.now+60)
+        auth = portal.service.identity
+        def request(data):
+            return portal.client.post("/api/studio?op=voice",headers=portal.headers,json=data)
+        query = dict(action="visuals",member="coordinator")
+        auth.validate.side_effect = lambda token, **kw: owner if token==TOKEN else None
+        initial = request(query).json()
+        edit = dict(query,camera=True,present=False,revision=initial["revision"],binding=initial["binding"])
+        for changed in (None,replace(owner,role="viewer"),replace(owner,fresh_until=portal.now)):
+            # The initial session and confirmation both passed, then changed
+            # while this request waited for its turn to write.
+            auth.validate.side_effect = [owner,owner,changed]
+            self.assertEqual(request(edit).status_code,428)
+            auth.validate.side_effect = lambda token, **kw: owner if token==TOKEN else None
+            self.assertEqual(request(query).json(),initial)
+        self.assertTrue(request(edit).json()["camera"])
+        auth.validate.side_effect = [owner,None]
+        self.assertEqual(request(dict(edit,camera=False,revision=1)).status_code,428)
+
+    def test_multibyte_walkthrough_and_oversize_refusal_preserve_call(self):
+        import asyncio
+        fixture = Visuals()
+        self.addCleanup(fixture.doCleanups)
+        fixture.setUp()
+        fixture.start()
+        deck = dict(title="何を確認しますか",steps=[dict(title="段階",text="例"*230,
+            items=["項"*32]*4) for _ in range(10)])
+        def encode(value):
+            return json.dumps(dict(deck=json.dumps(value,ensure_ascii=False)),ensure_ascii=False)
+        relay = agent_live_sdk._Relay(SimpleNamespace(current=lambda:True),None,None,{"present_steps"},"live")
+        def submit(key, raw):
+            event = dict(type="response.output_item.done",
+                         item=dict(type="function_call",name="present_steps",call_id=key,arguments=raw))
+            result = asyncio.run(relay.delegation(event))
+            self.assertIsNone(asyncio.run(relay.delegation(event)))
+            item = result["item"]
+            self.assertEqual(item["call_id"],key)
+            self.assertEqual(relay.pending[key],"present_steps")
+            return fixture.step({k:v for k,v in item.items() if k!="type"})
+        self.assertGreater(len(encode(deck).encode()),8192)
+        self.assertEqual(submit("long",encode(deck))["presentation"],deck)
+        rejected = submit("longer",encode({"title":"a"*8400}))
+        self.assertNotIn("presentation",rejected)
+        self.assertIn("error",output(rejected))
+        self.assertEqual(submit("next",encode(DECK))["presentation"],DECK)

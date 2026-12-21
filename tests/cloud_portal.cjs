@@ -14829,7 +14829,13 @@ test("Private video · a motion source is not an invitation to show it or captur
   await p.tap("#call-more");
   await p.getByRole("button",{name:/Show Aster.s video/}).tap();
   assert.ok(await view.isVisible());
+  await p.locator("#call-more").press("Enter");
+  assert.equal(await p.evaluate(()=>document.activeElement.id),"agent-camera");
   await camera("off1",false);
+  assert.ok(await p.locator(".stage-toggle").evaluate(b=>document.activeElement===b));
+  await p.keyboard.press("Escape");
+  assert.equal(await p.evaluate(()=>document.activeElement.id),"call-more");
+  assert.equal(await p.evaluate(()=>probe.audio().readyState),"live");
   await camera("cam1",true);
   assert.equal(await view.count(),0);
   assert.deepEqual(reads.sort(),[motion.listening,motion.speaking]);

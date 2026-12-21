@@ -646,6 +646,17 @@ class Service:
                     return error(401, "Sign in to Studio.")
                 return response({**cloud_learning.view(db,int(time.time()),
                     deployment=getattr(self.config,"deployment","")),**receipt})
+        if op=="voice" and data.get("action")=="visuals":
+            from . import cloud_voice
+            fresh=bool(data.get("camera") or data.get("present"))
+            def authorize():
+                return auth.validate(session,fresh=fresh)==user
+            try:
+                if fresh and not authorize():
+                    raise PermissionError()
+                return response(cloud_voice.route(self,data,authorize=authorize))
+            except PermissionError:
+                return error(428, "Confirm with Google and review the current selection.")
         if op=="voice" and data.get("action")=="start":
             # Leave time for the final WebRTC transcript, usage and end receipts.
             if user.expires_at-int(time.time())<90:
@@ -653,8 +664,7 @@ class Service:
             return self.owner_action(op,data,member,session_end=user.expires_at)
         # A private reply or call is confirmed individually in the owner session.
         # Keep the shorter confirmation window for administration and standing grants.
-        if (op=="voice" and data.get("action")=="visuals" and (data.get("camera") or data.get("present"))
-                or op in ("save-key","reveal-key","resource","browser","public") or (op=="compute" and data.get("action")!="disable")
+        if (op in ("save-key","reveal-key","resource","browser","public") or (op=="compute" and data.get("action")!="disable")
                 or (op=="storyboard" and data.get("action") in ("approve","release"))
                 or (op=="sessions" and data.get("daily")!=0)
                 or (op=="maintenance" and data.get("enabled") is not False)

@@ -1004,9 +1004,9 @@ def process(service,ticket,payload,*,meeting=False,terminal=False,stage_ready=Fa
     return result
 
 
-def route(service,data,*,session_end=None):
+def route(service,data,*,session_end=None,authorize=None):
     if data.get("action")=="visuals":
-        return call_media.settings(service,data)
+        return call_media.settings(service,data,authorize=authorize)
     if data.get("action")=="meet" and set(data)=={"action","member","reference","intent"}:
         from . import app_meet
         deployment = getattr(getattr(service, "config", None), "deployment", "")

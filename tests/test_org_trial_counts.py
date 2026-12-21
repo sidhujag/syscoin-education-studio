@@ -1,4 +1,5 @@
 """The approved objective determines how many distinct samples each benchmark needs."""
+import json
 from unittest import TestCase
 from unittest.mock import patch
 
@@ -77,6 +78,60 @@ class Counts(TestCase):
 
     def test_explicit_total_cannot_replace_a_missing_sample(self):
         self.exercise(FOUR)
+
+    def test_named_counts_and_equal_splits_round_trip(self):
+        # Includes the exact breakdown copied from the task receipt.
+        for brief in ("Run four trials: lookup-v1 twice and zksys-rpc-v1 twice.",
+                      "Run four trials, two lookup-v1 and two zksys-rpc-v1.",
+                      "Perform four distinct runs, split equally between lookup-v1 and zksys-rpc-v1.",
+                      "Use four runs split evenly between lookup-v1 and zksys-rpc-v1.",
+                      "Minimum distinct runs by benchmark\nlookup-v1 × 2, zksys-rpc-v1 × 2"):
+            with self.subTest(brief=brief):
+                self.assertEqual(org_research._requirement("Compare",brief,TARGETS),FOUR)
+                terms=dict(title="Compare",brief=brief,criterion=TARGETS)
+                self.assertEqual(org_evidence.benchmark_minimums(terms),COUNTS)
+        for brief in ("Run three trials, split equally between lookup-v1 and zksys-rpc-v1.",
+                      "Run lookup-v1 × 2.5, zksys-rpc-v1 × 2.",
+                      "Run lookup-v1 × 1, lookup-v1 × 2, zksys-rpc-v1 × 2.",
+                      "Run lookup-v1 × 0 and zksys-rpc-v1 × 4."):
+            with self.subTest(brief=brief),self.assertRaises(org_evidence.TrialRuleError):
+                org_research._requirement("Compare",brief,TARGETS)
+
+    def test_reopen_preserves_approved_counts_before_any_worker_reservation(self):
+        brief="Run lookup-v1 and zksys-rpc-v1. Split equally between both benchmarks."
+        with self.lab.write() as db:
+            task=self.c.f.task(db,FOUR,brief=brief,criterion=TARGETS)
+            saved,=db.execute("SELECT trial_rule FROM org_research_versions").fetchone()
+            self.assertEqual(json.loads(saved),dict(FOUR,benchmark_minimums=COUNTS))
+        store.init(self.lab.db,q.NOW+1)
+        with self.lab.write() as db:
+            with patch.object(org_evidence,"benchmark_minimums",side_effect=AssertionError("Reinterpreted text")):
+                scope=org_research.board(db)[0]
+                self.assertEqual(scope["benchmark_minimums"],COUNTS)
+                self.assertEqual(scope["trial_rule"],FOUR)
+            context=self.samples(db)
+            with self.assertRaises(store.Conflict):
+                self.lab.trial_task(db,context,[1,4,5,6],**task)
+            self.assertEqual(org_sessions.reserved(db,q.NOW+10),0)
+            self.assertTrue(self.lab.trial_task(db,context,[1,3,4,5],**task))
+
+    def test_repeat_word_does_not_change_whether_an_approval_is_historical(self):
+        for verb in ("Run","Repeat"):
+            brief=f"{verb} lookup-v1 twice and zksys-rpc-v1 twice."
+            with self.subTest(brief=brief),self.assertRaises(org_evidence.TrialRuleError):
+                org_research._requirement("Compare",brief,TARGETS,original.MEET)
+            row=dict(title=brief,brief="Compare lookup-v1 and zksys-rpc-v1.",criterion=TARGETS,
+                     trial_rule=json.dumps(original.MEET),trial_approved=True)
+            self.assertEqual(org_research._scope_rule(row),FOUR)
+
+    def test_mandatory_comparison_cannot_be_satisfied_by_identical_low_values(self):
+        for criterion in ("Both outputs must remain higher than 0.5.", "Each must return at least 0.5.",
+                          "Both outputs must be within [0.5, 1.5]."):
+            with self.subTest(criterion=criterion),self.assertRaises(org_evidence.TrialRuleError):
+                org_research._requirement("Study",original.REPEAT,criterion)
+        with self.assertRaises(org_evidence.TrialRuleError):
+            org_research._requirement("Study","Use two distinct executions.","Each must return at least 0.5.",
+                                      dict(minimum_executions=2,trial_check="target",comparator="gte",target=.3))
 
     def test_inferred_total_keeps_each_count(self):
         self.exercise(None)

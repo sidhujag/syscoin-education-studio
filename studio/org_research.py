@@ -5,7 +5,7 @@ but only a different actor can set its scope. A proposal is not a paid task.
 """
 import json
 
-from . import org_evidence, org_store as store
+from . import org_compute, org_evidence, org_store as store
 
 
 def install(db):
@@ -90,6 +90,15 @@ def _save(db,now,scope,version,decision,reviewer,reason,title,brief,criterion,re
     criterion=store.clean(criterion,300,"success criterion")
     if not any(c.isalnum() for c in criterion):
         raise ValueError("State a success criterion.")
+    # Freeze the distribution with this exact approval. Keep the public
+    # trial_rule separate from its breakdown for both the portal and workers.
+    if rule and decision!="decline":
+        counts=org_evidence.benchmark_minimums(dict(title=title,brief=brief,criterion=criterion),
+                                              rule["minimum_executions"])
+        if counts:
+            if sum(counts.values())>rule["minimum_executions"]:
+                raise org_evidence.TrialRuleError("Include enough distinct runs for each benchmark.")
+            rule=dict(rule,benchmark_minimums=counts)
     db.execute("""INSERT INTO org_research_versions(scope,revision,decision,reviewer,decided,reason,
                title,brief,criterion,subjects,trial_rule,trial_approved) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)""",
                (scope,version,decision,reviewer,now,reason,title,brief,criterion,store.compact(subjects(required)),
@@ -146,8 +155,21 @@ def _live(db,row):
                                               group_ids=store.ancestors(db,member))
 
 
-def _scope_rule(row):
+def _stored(row):
     saved=json.loads(row["trial_rule"]) if "trial_rule" in row.keys() else {}
+    counts=saved.pop("benchmark_minimums",None)
+    return saved,counts
+
+
+def _scope_rule(row,parsed=None):
+    saved,counts=parsed or _stored(row)
+    if counts is not None:
+        rule=org_evidence.trial_rule(saved)
+        if (not isinstance(counts,dict) or not counts or
+                any(k not in org_compute.MEASUREMENTS or type(v) is not int or v<1
+                    for k,v in counts.items()) or sum(counts.values())>rule["minimum_executions"]):
+            raise org_evidence.TrialRuleError("Check the saved per-benchmark minimums.")
+        return rule
     # The saved total on an older scope can be smaller than the sum of its
     # per-benchmark counts. Recheck the actual runs against both requirements.
     approved=org_evidence.trial_rule(saved) if "trial_approved" in row.keys() and row["trial_approved"] else None
@@ -156,15 +178,18 @@ def _scope_rule(row):
 
 
 def _with_rule(item,row):
+    saved,counts=_stored(row)
     try:
-        rule=_scope_rule(row)
+        rule=_scope_rule(row,(saved,counts))
+        if rule and counts is None:
+            counts=org_evidence.benchmark_minimums(row,rule["minimum_executions"])
     except ValueError:
         # Keep an inconsistent old scope visible for amendment or closure.
-        rule=json.loads(row["trial_rule"]) if "trial_rule" in row.keys() else {}
+        rule,counts=saved,None
         item["trial_rule_error"]="Compute evidence needs owner clarification."
     if rule:
         item["trial_rule"]=rule
-        if counts:=org_evidence.benchmark_minimums(row):
+        if counts:
             item["benchmark_minimums"]=counts
         if "trial_approved" in row.keys() and row["trial_approved"]:
             item["trial_approved"]=True
@@ -215,9 +240,11 @@ def _decide(db,now,reviewer,actor,data):
             raise store.Conflict("Update the public assignment to reflect the narrower scope.")
     # A brief-only amendment can add requirements. Replacing an approved
     # measurement still requires an explicit change to the criterion.
+    saved,minimums=_stored(row)
     if action=="amend" and criterion==row["criterion"] and brief!=row["brief"]:
-        counts=org_evidence.benchmark_minimums(dict(title=row["title"],brief=brief,criterion=criterion))
-        if any(counts.get(k,0)<v for k,v in org_evidence.benchmark_minimums(row).items()):
+        counts=org_evidence.benchmark_minimums(dict(title=row["title"],brief=brief,criterion=criterion),
+                                              saved.get("minimum_executions",0))
+        if any(counts.get(k,0)<v for k,v in (minimums or org_evidence.benchmark_minimums(row)).items()):
             raise org_evidence.TrialRuleError("Amend the success criterion to remove a required benchmark or run.")
     approved=bool(row["trial_approved"])
     if action=="decline":
@@ -231,11 +258,11 @@ def _decide(db,now,reviewer,actor,data):
             except org_evidence.TrialRuleError:
                 # An unresolved legacy assignment has no approved comparison
                 # to preserve. Retain any recorded minimum on clarification.
-                previous=json.loads(row["trial_rule"])
+                previous=saved
             if not approved or not _preserves(previous,rule):
                 raise org_evidence.TrialRuleError("Amend the success criterion to replace the existing measurement.")
     elif approved:
-        rule=_requirement(row["title"],brief,criterion,json.loads(row["trial_rule"]))
+        rule=_requirement(row["title"],brief,criterion,saved)
     elif criterion==row["criterion"]:
         rule=_scope_rule(row)
         if brief!=row["brief"]:

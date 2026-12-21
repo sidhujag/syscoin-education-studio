@@ -31,11 +31,11 @@ class TrialRules(TestCase):
 
     def old_gate(self,db,weak_job=None,*,previous="org_freeze_trial_rule"):
         # Simulate a workspace which already completed the previous replay.
-        old=db.execute("SELECT sql FROM sqlite_master WHERE name='org_freeze_trial_rule_v4'").fetchone()[0]
-        db.execute("DROP TRIGGER org_freeze_trial_rule_v4")
+        old=db.execute("SELECT sql FROM sqlite_master WHERE name='org_freeze_trial_rule_v5'").fetchone()[0]
+        db.execute("DROP TRIGGER org_freeze_trial_rule_v5")
         if weak_job:
             db.execute("UPDATE org_task_provenance SET trial_rule=? WHERE job=?",(json.dumps(OBSERVE),weak_job))
-        db.execute(old.replace("org_freeze_trial_rule_v4",previous))
+        db.execute(old.replace("org_freeze_trial_rule_v5",previous))
 
     def test_incompatible_selections_never_reserve_and_mistaken_pass_stays_pending(self):
         with self.lab.write() as db:

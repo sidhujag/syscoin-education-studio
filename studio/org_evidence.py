@@ -224,7 +224,9 @@ _TIMES=re.compile(rf"\b(?:once|twice|thrice|({_COUNT}) times|second time|third t
 _SHARE=r"(?:each|apiece|per(?: (?:benchmark|fixture|program|metric)|(?=\s*(?:$|[.,;:!?)—–]))))"
 _DISTRIBUTED=re.compile(rf"\b(?:both|{_SHARE})\b")
 _TOTAL=r"(?:in )?(?:total|overall|combined|altogether)"
-_SHORT_COUNT=re.compile(rf"(?<![\w.+-])({_COUNT}) (?=(?:(?:of|for) (?:{_FIXTURE_NAMES}|each)|{_SHARE}|{_TOTAL})\b)")
+_SHORT_COUNT=re.compile(rf"(?<![\w.+-])({_COUNT}) (?=(?:(?:of|for) (?:{_FIXTURE_NAMES}|each)|{_SHARE}|{_TOTAL}|{_FIXTURE_NAMES})\b)")
+_MULTIPLIER=re.compile(rf"\b({_FIXTURE_NAMES})\s*(?:×|x(?=\s*\d))\s*(?:({_COUNT})\b(?!\.\d))?")
+_EVEN=re.compile(r"\b(?:(?:split|divided?|distributed?|allocated?|shared?) (?:equally|evenly)|(?:equal|even) split)\b")
 _UNCLEAR_SHARE=re.compile(rf"\b(?:{_COUNT}(?:[./–-]| (?:or|to) ){_COUNT}|several|a few|multiple|many)"
                           rf"(?: (?:runs?|trials?|executions?))? (?:{_SHARE})\b")
 _TOTAL_BEFORE=re.compile(r"\b(?:total(?: of)?|totall?ing|overall|altogether) $")
@@ -284,18 +286,18 @@ _LABELLED=re.compile(r"^[\w -]{1,64}:")
 _AGREEMENT=re.compile(r"\b(?:match(?:ed|es)?|agree[sd]?|differ(?:ed|s)?|equal|identical|same)(?: exactly)?$")
 _CONDITION=re.compile(r"\b(?:pass(?: condition)?|acceptance|requirement|success criterion)(?:\s*:| (?:only )?if)\s*")
 _BOUNDS={"gt":(">", "above", "greater than", "more than", "exceed", "exceeds", "exceeding", "exceeded",
-               "over", "top", "tops", "topping", "topped"),
+               "higher than", "over", "top", "tops", "topping", "topped"),
          "gte":(">=", "≥", "at least", "no less than", "greater than or equal to"),
-         "lt":("<", "below", "less than", "under"),
+         "lt":("<", "below", "less than", "lower than", "under"),
          "lte":("<=", "≤", "at most", "no more than", "less than or equal to"),
          "eq":("=", "==", "exactly", "equal to")}
 _BOUND_OP={word:op for op,words in _BOUNDS.items() for word in words}
 _BOUND=re.compile(r"("+"|".join((r"\b" if word[0].isalpha() else "")+re.escape(word)
                   for word in _BOUND_OP)+r")\s*([+-]?(?:\d+(?:\.\d+)?|\.\d+)(?:e[+-]?\d+)?)")
-_VALUE=re.compile(rf"\b(?:{_QUANTITY}|must|shall|should|only if|requires?|be|are|is|stay|remain)"
+_VALUE=re.compile(rf"\b(?:{_QUANTITY}|must|shall|should|only if|requires?|be|are|is|stay|remain|returns?|yields?|produce[sd]?)"
                   r"(?:\s+of)?\s*(?:strictly\s*)?$")
 _BOUND_UNIT=re.compile(r"\s*(×|%|(?:x|cases?|ms|milliseconds?|s|seconds?)\b)")
-_RANGE=re.compile(r"\b(?:between|(?:in )?(?:the )?range)\b")
+_RANGE=re.compile(r"\b(?:between|(?:in )?(?:the )?range|within(?=\s*[\[(]))\b")
 _UNPARSED_BOUND=re.compile(r"\b(?:threshold|(?:lower|upper) bound|(?:minimum|maximum) (?:value|result|output)|"
                            r"or (?:higher|lower|more|less|better))\b")
 _TARGET=re.compile(r"\bmust (meet|reach|exceed|miss) (?:the |their )?(?:declared )?targets?\b")
@@ -453,13 +455,18 @@ def _aggregate(match):
             or _TOTAL_AFTER.match(match.string,match.end()))
 
 
-def _benchmark_minimums(terms):
+def _benchmark_minimums(terms,minimum=0):
     """Keep overall, shared and individually named minima distinct across approved fields."""
     required=dict.fromkeys(sorted(_benchmarks(terms)),1)
     if not required:
         return {}
-    # The overall check enforces totals independently of any breakdown.
-    terms=_REQUIRES.sub(lambda m:" " if _aggregate(m) else m[0],re.sub(r"[—–&+]",",",terms))
+    even=_EVEN.search(terms) and len(required)>1
+    total=max([minimum,*_counts(terms)]) if even else 0
+    if even:
+        # “Four runs split equally between …” names one overall count.
+        terms=_REQUIRES.sub(lambda m:" " if _EVEN.match(terms[m.end():].lstrip(" ,:")) else m[0],terms)
+    # A colon introducing the breakdown ends the total just as a comma does.
+    terms=_REQUIRES.sub(lambda m:" " if _aggregate(m) else m[0],re.sub(r"[—–&+:]",",",terms))
     for sentence in _SENTENCE.split(terms)[::2]:
         names=_benchmarks(sentence)
         if len(counts:=_counts(sentence))==1:
@@ -478,11 +485,17 @@ def _benchmark_minimums(terms):
                 names=required
             for name in names:
                 required[name]=max([required[name],*_counts(clause)])
+    if even:
+        per,remainder=divmod(total,len(required))
+        if remainder or per<max(required.values()):
+            raise TrialRuleError("Specify an equal number of runs for each benchmark and a matching total.")
+        return dict.fromkeys(required,per)
     return required
 
 
-def benchmark_minimums(row):
-    return _benchmark_minimums(_measurement_terms(_objective(row["title"],row["brief"],row["criterion"])))
+def benchmark_minimums(row,minimum=0):
+    terms=_measurement_terms(_objective(row["title"],row["brief"],row["criterion"]))
+    return _benchmark_minimums(terms,minimum)
 
 
 def _matching_fixtures(choice,runs,rule):
@@ -516,7 +529,13 @@ def _matching_fixtures(choice,runs,rule):
     for test in choice.get("targets",()):
         fields.extend([test.get("subject",""),test["test"]])
     objective=approved+"\n"+objective_text(fields)
-    minimums=_benchmark_minimums(objective)
+    try:
+        minimums=_benchmark_minimums(objective,rule.get("minimum_executions",0))
+    except TrialRuleError:
+        return False
+    # A worker can add a stricter test, never discard the approved counts.
+    for name,count in scope.get("benchmark_minimums",{}).items():
+        minimums[name]=max(minimums.get(name,0),count)
     if minimums and minimums.keys()!=actual:
         return False
     for name,count in minimums.items():
@@ -576,7 +595,7 @@ def _measurement_terms(text):
     """Separate published observations from the measurements we must make."""
     def supply_noun(m):
         # “Five total, two each” omits the noun. “Five total runs” already has one.
-        return m[0] if _REQUIRES.match(m.string,m.start()) else m[0]+"runs "
+        return m[0] if m[1]=="both" or _REQUIRES.match(m.string,m.start()) else m[0]+"runs "
 
     def times(clause):
         counts={"once":"one","twice":"two","thrice":"three","second time":"two","third time":"three"}
@@ -679,7 +698,18 @@ def _measurement_terms(text):
     # but no fresh names, use the subjects from the approved source material.
     if cited and not _benchmarks(terms) and (_local_research(terms) or _REPRODUCE.search(terms)):
         terms+="\n"+"\n".join(sorted(cited))
-    return terms
+    # Accept the compact format shown on the assignment and receipt, after
+    # excluding reported quantities. Do not round or merge contradictory counts.
+    amounts={}
+    def expand(match):
+        name,factor=match.groups()
+        if not factor or factor=="both":
+            raise TrialRuleError("Give one whole run count for each benchmark.")
+        count=_NUMBERS.get(factor) or int(factor)
+        if not 1<=count<=8 or amounts.setdefault(name,count)!=count:
+            raise TrialRuleError("Give one consistent count of one to eight runs for each benchmark.")
+        return f"{name} {count} runs"
+    return _MULTIPLIER.sub(expand,terms)
 
 
 def _local_research(terms):
@@ -827,18 +857,18 @@ def _rule(choice,linked,approved=None,*,prior=False):
         if len(mandatory)>1 or (rule and rule not in mandatory):
             raise TrialRuleError("Keep the measurement required by the brief and success criterion.")
         rule=mandatory.pop()
-    fixtures=_benchmark_minimums(terms)
+    fixtures=_benchmark_minimums(terms,minimum)
     if len(fixtures)>1:
         # A repeat request can introduce the assignment. An extra round
         # without a final per-benchmark count is not a restated minimum.
         extra=re.search(r"\bruns? (?:more|again)\b|\b(?:further|extra|additional|another|more) "
                         r"(?:runs?|trials?|executions?|times?)\b",terms)
         for repeat in re.finditer(r"\b(?:repeat|re-?run|again)\b",terms):
-            prior=terms[:repeat.start()]
+            preceding=terms[:repeat.start()]
             request=_SENTENCE.split(terms[repeat.end():],1)[0]
-            earlier=_benchmarks(prior)
+            earlier=_benchmarks(preceding)
             named=_benchmarks(request)
-            if earlier and _REQUIRES.search(prior) and (not named or earlier & named):
+            if earlier and _REQUIRES.search(preceding) and (not named or earlier & named):
                 if not re.search(r"\b(?:second|third) time\b",request):
                     extra=True
             elif not _REQUIRES.search(request) and min(fixtures.values())<2:
@@ -1148,9 +1178,9 @@ def satisfied(item):
     actual={r["execution_id"] for r in runs}
     try:
         rule=_rule(item,bool(runs),item.get("research_scope",{}).get("trial_rule"))
+        if not _measured(rule,runs) or not _matching_fixtures(item,runs,rule):
+            return False
     except ValueError:
-        return False
-    if not _measured(rule,runs) or not _matching_fixtures(item,runs,rule):
         return False
     result=key(item["result"])
     quoted=set()
@@ -1293,7 +1323,7 @@ def _trial_indexed(db):
     # Earlier workspaces checked only the total. Revalidate the objective
     # and its execution counts even before the first write.
     return db.execute("""SELECT count(*) FROM sqlite_master WHERE type='trigger'
-        AND name IN ('org_freeze_trial_rule_v4','org_freeze_research_trial_v1',
+        AND name IN ('org_freeze_trial_rule_v5','org_freeze_research_trial_v1',
                      'org_freeze_research_objective','org_freeze_trial_objective')""").fetchone()[0]==4
 
 
@@ -1340,7 +1370,7 @@ def upgrade_claims(db):
         return
     if not db.execute("SELECT 1 FROM sqlite_master WHERE name='org_review_digest_v5'").fetchone():
         # Rebuilding the credit index also rebuilds any trial holds in it.
-        db.execute("DROP TRIGGER IF EXISTS org_freeze_trial_rule_v4")
+        db.execute("DROP TRIGGER IF EXISTS org_freeze_trial_rule_v5")
         _index_claims(db)
     if _trial_indexed(db):
         return
@@ -1351,6 +1381,7 @@ def upgrade_claims(db):
     db.execute("DROP TRIGGER IF EXISTS org_freeze_trial_rule")
     db.execute("DROP TRIGGER IF EXISTS org_freeze_trial_rule_v2")
     db.execute("DROP TRIGGER IF EXISTS org_freeze_trial_rule_v3")
+    db.execute("DROP TRIGGER IF EXISTS org_freeze_trial_rule_v4")
     if "trial_rule" not in {col[1] for col in db.execute("PRAGMA table_info(org_task_provenance)")}:
         db.execute("ALTER TABLE org_task_provenance ADD COLUMN trial_rule TEXT NOT NULL DEFAULT '{}'")
     # Retain the original plan, vote and charge. Held keys are excluded from
@@ -1358,7 +1389,7 @@ def upgrade_claims(db):
     hold="""INSERT INTO org_review_keys(job,digest,held) VALUES({},'',1)
             ON CONFLICT(job) DO UPDATE SET held=1"""
     db.executemany(hold.format("?"),((job,) for job in legacy_trial_holds(db)))
-    db.execute(f"""CREATE TRIGGER IF NOT EXISTS org_freeze_trial_rule_v4 AFTER UPDATE OF trial_rule ON org_task_provenance
+    db.execute(f"""CREATE TRIGGER IF NOT EXISTS org_freeze_trial_rule_v5 AFTER UPDATE OF trial_rule ON org_task_provenance
         WHEN NEW.trial_rule IS NOT OLD.trial_rule BEGIN {hold.format("NEW.job")}; END""")
     db.execute(f"""CREATE TRIGGER IF NOT EXISTS org_freeze_trial_objective
         AFTER UPDATE OF title,brief,verify ON org_sessions

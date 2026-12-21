@@ -15,14 +15,20 @@ OPENER = r"""["'\s]*[=:({\[<]["'\s]*"""
 LABEL = r"(?<![\w.-])([\w.-]{1,64})" + OPENER
 
 
+_PAIR = {"[": "]", "(": ")", "{": "}", "<": ">", '"': '"', "'": "'"}
+
+
+def _close(left):
+    if left and re.search(LABEL + "$", left):
+        return _PAIR.get(left.rstrip()[-1])
+
+
 def _end(left, right):
     """The matching close already ends a labelled value, even at sentence end."""
     # Training examples can all end with the same punctuation. Waiting
     # for that punctuation after the closing bracket would copy siblings.
-    if right and re.search(LABEL + "$", left):
-        close = {"[":"]", "(":")", "{":"}", "<":">", '"':'"', "'":"'"}.get(left.rstrip()[-1])
-        if close and right.lstrip().startswith(close):
-            return right[:right.index(close) + 1]
+    if (close := _close(left)) and right.lstrip().startswith(close):
+        return right[:right.index(close) + 1]
     return right
 
 
@@ -113,6 +119,30 @@ def _seek(symbol, token, *, field=False):
 
 _RUN = '(func (export "run") (param $n i32) (result i32)'
 
+# Match structural delimiters first, then trim demonstrated whitespace
+# within those bounds. Never seek padding across a closing delimiter.
+_TRIM_LEFT = """(block $started
+ (loop $leading
+  (br_if $started (i32.eqz (local.get $size)))
+  (local.set $last (i32.load8_u (local.get $a)))
+  (br_if $started (i32.and (i32.ne (local.get $last) (i32.const 32))
+                           (i32.gt_u (i32.sub (local.get $last) (i32.const 9)) (i32.const 4))))
+  (local.set $a (i32.add (local.get $a) (i32.const 1)))
+  (local.set $size (i32.sub (local.get $size) (i32.const 1)))
+  (br $leading)))"""
+_TRIM = """(block $trimmed
+ (loop $trim
+  (br_if $trimmed (i32.eqz (local.get $size)))
+  (local.set $size (i32.sub (local.get $size) (i32.const 1)))
+  (local.set $last (i32.load8_u (i32.add (local.get $a) (local.get $size))))
+  (br_if $trim (i32.eq (local.get $last) (i32.const 32)))
+  (br_if $trim (i32.le_u (i32.sub (local.get $last) (i32.const 9)) (i32.const 4)))
+  (local.set $size (i32.add (local.get $size) (i32.const 1)))))"""
+
+
+def _padded(left, right):
+    return right.lstrip() == _close(left) and (left != left.rstrip() or right != right.lstrip())
+
 
 def _compile(program, *, field=False):
     routines, code = [], ["(local.set $w (i32.const 32768))"]
@@ -123,6 +153,11 @@ def _compile(program, *, field=False):
                 code.append("(local.set $w (i32.add (local.get $w) (i32.const 1)))")
             continue
         left, right = step
+        trim = _padded(left, right)
+        leading = trim and left != left.rstrip()
+        trailing = trim and right != right.lstrip()
+        if leading:
+            left = left.rstrip()
         if left:
             symbol = f"$s{len(routines)}"
             routines.append(_seek(symbol, left, field=field and re.fullmatch(LABEL, left)))
@@ -133,14 +168,19 @@ def _compile(program, *, field=False):
         end = "(local.get $n)"
         if right:
             symbol = f"$s{len(routines)}"
-            routines.append(_seek(symbol, right))
+            routines.append(_seek(symbol, right[-1] if trim else right))
             end = f"(call {symbol} (local.get $a) (local.get $n))"
-        code.extend((f"(local.set $size (i32.sub {end} (local.get $a)))",
-                     "(memory.copy (local.get $w) (local.get $a) (local.get $size))",
+        code.append(f"(local.set $size (i32.sub {end} (local.get $a)))")
+        if leading:
+            code.append(_TRIM_LEFT)
+        if trailing:
+            code.append(_TRIM)
+        code.extend(("(memory.copy (local.get $w) (local.get $a) (local.get $size))",
                      "(local.set $w (i32.add (local.get $w) (local.get $size)))"))
     return "\n".join(['(module (memory (export "memory") 1 1)', *routines,
                       _RUN,
-                      '(local $a i32) (local $size i32) (local $w i32)', *code,
+                      '(local $a i32) (local $size i32) (local $w i32)' +
+                      (' (local $last i32)' if _TRIM in code or _TRIM_LEFT in code else ''), *code,
                       '(i32.sub (local.get $w) (i32.const 32768))))'])
 
 
@@ -182,6 +222,11 @@ def _fork_program(source):
                 left = delimiter(line)
             elif line.startswith("(local.set $size "):
                 program.append((left, delimiter(line)))
+            elif line in ("(block $started", "(block $trimmed"):
+                if not program or not isinstance(program[-1], tuple):
+                    return []
+                left, right = program[-1]
+                program[-1] = (left + " ", right) if line.endswith("$started") else (left, " " + right)
         if literal:
             program.append(literal.decode())
     except (ValueError, StopIteration):
@@ -208,7 +253,7 @@ def reader(manifest, *, synthesized=False):
     # Never infer the behavior of arbitrary code from a title or examples.
     bounded = manifest["source"] == _compile(program, field=True)
     if not bounded and manifest["source"] != _compile(program):
-        if synthesized:
+        if synthesized or any(_padded(*s) for s in slices):
             raise ValueError("Recheck the learned field boundaries before automatic selection.")
         return
     # An imported executable may still seek beyond a field's closing

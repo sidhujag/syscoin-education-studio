@@ -679,7 +679,8 @@ class FormattedReaders(shared.Connected):
     def test_units_do_not_turn_a_correction_into_a_new_record(self):
         prompt = "Read the package weight for shipment A."
         record = "shipment A: the package weight is 24 kg. Correction: package weight is 21 kg."
-        for prefix in ("Correction:", "Correction at 14:30:", "At 09:15, correction:"):
+        for prefix in ("Correction:", "Correction at 14:30:", "At 09:15, correction:",
+                       "Correction at 2:30 PM:", "Correction at 14:30:00 UTC:"):
             note = record.replace("Correction:", prefix)
             self.assertEqual(agent_discovery.record_input(prompt, note + " job 2: unrelated"), note)
         for tail in (" job 14:30 kg.", " Updated 14:30, package weight is 20 kg."):
@@ -858,6 +859,34 @@ class FormattedReaders(shared.Connected):
                 self.compare("Build log", "Read build id", "Read the build.id for job 2.",
                              "job 1: build.id[B12].", "job 2: build.id[B68] build_id[C22].",
                              "job 2: build_id[C22].", "B68", examples, remote=remote)
+
+    def check_padding(self, opening, closing):
+        def examples(a, b):
+            return [dict(input=f"{p}build.id{opening} {v} {closing}.", output=v)
+                    for p,v in (("p ",a),("q:",b))]
+        for remote in (True,False):
+            self.compare("Build log", "Read build id", "Read the build.id for job 2.",
+                         f"job 1: build.id{opening} B12 {closing}.",
+                         f"job 2: build.id{opening}B68{closing} owner{opening} C22 {closing}.",
+                         f"job 2: owner{opening} C22 {closing}.", "B68", examples, remote=remote)
+
+    def test_incomplete_pairs_do_not_take_their_closer_from_the_next_value(self):
+        for start,stop in (("[","]"),('="','"'),("(",")"),("{","}"),("<",">")):
+            samples = [dict(input=f"{p}ref{start} {v} {stop}.",output=v)
+                       for p,v in (("p ","A21"),("q:","B38"))]
+            release = agent_synthesis.proposal("Reference", samples)
+            reader = agent_synthesis.reader(release, synthesized=True)
+            self.assertEqual(reader, agent_synthesis.reader(release))
+            with self.subTest(opening=start):
+                sibling = f" owner{start} R15 {stop}."
+                self.assertTrue(agent_discovery.ambiguous_input(reader, f"ref{start} A23" + sibling))
+                self.assertFalse(agent_discovery.ambiguous_input(reader, f"ref{start}A23{stop}" + sibling))
+
+    def test_padding_before_a_close_cannot_select_a_different_field(self):
+        self.check_padding("[", "]")
+
+    def test_padding_before_a_quote_cannot_select_a_different_field(self):
+        self.check_padding('="', '"')
 
     def test_only_the_programs_that_stop_at_a_field_boundary_can_autorun(self):
         for start, stop in (("[","]"),("(",")"),("{","}"),("<",">"),('="','"')):

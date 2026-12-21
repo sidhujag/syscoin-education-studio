@@ -165,7 +165,8 @@ _REFERENT = re.compile(r"\b(?:" + "|".join(_PREPOSITIONS) + rf")\s+(?:the\s+)?([
 # A sentence ending in a quantity ("24 kg. Correction: ...") is
 # still part of the same record. Dots and dashes join tokens internally.
 _HEADER = re.compile(r"(?<![\w.-])([\w.-]{0,63}\w)[ \t]+#?" + rf"({_ID_CHAR}{{1,64}})[ \t]*:")
-_CLOCK = re.compile(r"(?:[01]?\d|2[0-3]):[0-5]\d(?!\d)")
+_CLOCK = re.compile(r"(?:[01]?\d|2[0-3]):[0-5]\d(?::[0-5]\d)?(?!\d)")
+_TIME_NOTE = re.compile(r"\bat\s+" + _CLOCK.pattern, re.I)
 RECORD_HELP = "Choose one record. Name its identifier or provide just that record as the tool input."
 _FILLER = {"failed", "failing", "fail", "field", "value", "only", "output", "result"}
 _ALIASES = {"id": "identifier", "arch": "architecture", "cpu": "processor", "pkg": "package",
@@ -186,8 +187,10 @@ def record_input(question, source, *, legacy=False):
     # a substring of another identifier or a value inside a field.
     # An explicit time in a note belongs to that note. Preserve its
     # text, including any correction that comes after the minutes.
-    heads = [h for h in _HEADER.finditer(source)
-             if not (h[1].casefold() == "at" and _CLOCK.match(source, h.start(2)))]
+    # Mask the whole time for header detection, so neither "at 14:"
+    # nor "30 UTC:" can split the record. Offsets still index source.
+    headings = _TIME_NOTE.sub(lambda m: "\0" * len(m[0]), source)
+    heads = list(_HEADER.finditer(headings))
     if not heads:
         return None if repeated(source) else source
     tokens = [word.rstrip(".") for word in re.findall(_ID_CHAR + "+", _OUTPUT_TYPE.sub("", goal))]
@@ -486,6 +489,20 @@ def ambiguous_input(reader, text, goal="", *, declared=None):
     """A literal search will use its first occurrence, even inside a different key."""
     if not reader or not isinstance(text, str):
         return False
+    # A missing closer must never let a reader borrow the end of a
+    # neighbouring field. Check the selected input before dispatch.
+    keys = set(_reader_keys(reader))
+    if keys:
+        for label in re.finditer(_LABEL, text):
+            if label[1] not in keys or not (close := agent_synthesis._close(label[0])):
+                continue
+            end = text.find(close, label.end())
+            if end < 0:
+                return True
+            value = text[label.end():end]
+            if (not value.strip() or any(agent_synthesis._close(m[0]) for m in re.finditer(_LABEL, value + close))
+                    or value[-1].isspace() and not value[-1].isascii()):
+                return True
     for size, tag in reader.get("openings", ()):
         first = agent_synthesis.opening_offset(text, size, tag)
         if first is None:
@@ -535,8 +552,8 @@ def _shared_collision(card, goal, record):
         fields = _reader_keys(reader)
         # A brief can still offer a choice of lines. The selected line
         # is checked again before execution and before delivery.
-        if reader.get("openings") and all(ambiguous_input(reader, line, goal, declared=card["purpose"])
-                                          for line in record.splitlines()):
+        if all(ambiguous_input(reader, line, goal, declared=card["purpose"])
+               for line in record.splitlines()):
             return True
         keys = set(re.findall(_LABEL, record))
         if keys and not keys.issuperset(fields):

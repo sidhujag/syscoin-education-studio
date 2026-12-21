@@ -87,10 +87,16 @@ def arguments(text, schema):
         if not set(schema.get("required", ())) <= args.keys():
             raise ValueError
         props = schema.get("properties", {})
-        if schema.get("additionalProperties") is False and args.keys() - props.keys():
+        # Patterned keys are evaluated by Studio's full schema validator.
+        # Avoid running provider-supplied regular expressions in the agent.
+        if (schema.get("additionalProperties") is False and not schema.get("patternProperties")
+                and args.keys() - props.keys()):
             raise ValueError
         for name, value in args.items():
             spec = props.get(name, {})
+            if (isinstance(spec, dict) and spec.get("type") == "integer"
+                    and isinstance(value, float) and value.is_integer()):
+                value = int(value)  # JSON Schema accepts 735.0. Preserve the original arguments.
             if (isinstance(spec, dict) and isinstance(spec.get("type"), str)
                     and not model._matches(value, {k: spec[k] for k in ("type", "enum") if k in spec})):
                 raise ValueError

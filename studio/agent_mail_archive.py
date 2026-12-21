@@ -32,18 +32,21 @@ def compact(db, reference, event, reply, source, checksum):
     # source and evidence digests, including for older workers reading this DB.
     db.execute("UPDATE arrival_reads SET blocked=1 WHERE reference=? AND event=? AND NOT blocked",
                (reference, event))
-    from . import agent_app_turn
+    from . import agent_app_turn, agent_outcomes
+    status_only = False
     if db.execute("SELECT 1 FROM sqlite_master WHERE name='arrival_app_runs'").fetchone():
-        # The exact signed reply permanently closes this turn. Its temporary
-        # operation claims and confirmation codes can be discarded together.
-        db.executemany("DELETE FROM arrival_app_runs WHERE request=?",
-                       (("app-" + digest([stamp, step]),) for step in agent_app_turn.EFFECTS))
+        # A delivered status message can close a turn without supplying the
+        # requested result. Preserve only that distinction for model selection.
+        keys = ["app-" + digest([stamp, step]) for step in agent_app_turn.EFFECTS]
+        closed = db.execute("""DELETE FROM arrival_app_runs
+            WHERE request IN (SELECT value FROM json_each(?)) RETURNING outcome""", (encode(keys),)).fetchall()
+        status_only = any(code not in ("", "on", "off", "ack") for code, in closed)
     rows = db.execute("""SELECT request_id,proposed FROM agent_model_runs
         WHERE actor=? AND request_id IN (SELECT value FROM json_each(?)) AND scope='private'
           AND state='completed' AND ended IS NOT NULL AND text!=''""", (actor, encode(requests(stamp)))).fetchall()
     for request, proposed in rows:
         proposal = json.loads(proposed) if proposed else None
-        receipt = None
+        receipt = agent_outcomes.APP_STATUS if status_only and request == "mail-choose:" + stamp else None
         if proposal and proposal.get("action") == "use":
             # Mirror agent_resource_turn.advance. The job can still be inspected
             # using this operation, without keeping its arguments or purpose.

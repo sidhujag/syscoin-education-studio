@@ -270,6 +270,44 @@ class Remote(unittest.TestCase):
             self._invoke(version)
         self.assertEqual(len(self.calls), 3)
 
+    def test_decimal_input_and_output_checks_use_the_same_exact_step(self):
+        step = {"type": "number", "multipleOf": 0.1}
+        ref = {"$ref": "#/$defs/volume"}
+        tool = self.pages[0][0]
+        tool["inputSchema"] = {"type": "object", "patternProperties": {"^sku_[0-9]+$": ref},
+                               "$defs": {"volume": step}, "additionalProperties": False}
+        tool["outputSchema"] = {"type": "array", "items": ref, "$defs": {"volume": step}}
+        version = self._version()
+        for args in ({"sku_9": 0.35}, {"sku_9": 0.30000000000000004}, {"other": 0.3},
+                     {"sku_9": False}):
+            with self.subTest(args=args), self.assertRaises(app_mcp.Rejected):
+                self._invoke(version, args)
+        self.assertFalse(self.starts or self.calls)
+        args = {"sku_735": 0.3}
+        values = [-0.7, 0.0, 0.3, 0.6, 1.0, 939126185500000001]
+        self.message = {"result": {"content": [], "structuredContent": values}}
+        self.assertEqual(json.dumps(self._invoke(version, args)["data"]), json.dumps(values))
+        self.assertEqual(self.calls, [("lookup", args, 1)])
+        for data in ([0.35], [0.30000000000000004], ["0.3"]):
+            self.message = {"result": {"content": [], "structuredContent": data}}
+            with self.subTest(data=data), self.assertRaises(app_mcp.Rejected):
+                self._invoke(version, args)
+        self.assertEqual((len(self.starts), len(self.calls)), (4, 4))
+
+    def test_output_validation_resolves_only_local_definitions_and_distinguishes_null(self):
+        tool = self.pages[0][0]
+        tool["outputSchema"] = {"$ref": "https://outside.invalid/schema"}
+        self.message = {"result": {"content": [], "structuredContent": None}}
+        with self.assertRaises(app_mcp.Rejected):
+            self._invoke(self._version())
+        tool["outputSchema"] = {"type": "null"}
+        version = self._version()
+        self.assertIsNone(self._invoke(version)["data"])
+        self.message = {"result": {"content": [{"type": "text", "text": "OK"}]}}
+        with self.assertRaises(app_mcp.Rejected):
+            self._invoke(version)
+        self.assertEqual(len(self.calls), 3)
+
     def test_structured_json_values_with_matching_output_schema(self):
         for kind, data in (("array", [735, 736]), ("array", []), ("object", {}),
                            ("boolean", False), ("boolean", True), ("integer", 0), ("number", 2.5),

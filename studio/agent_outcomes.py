@@ -14,6 +14,7 @@ _SAMPLE_LIMIT = 256
 GRANT_CHANGED = "Provider grant changed before completion."
 CONTEXT_WITHDRAWN = "Personal context was withdrawn."
 NO_ANSWER = "No final answer."
+APP_STATUS = '{"status_only":true}'
 DISCARDED = (GRANT_CHANGED, CONTEXT_WITHDRAWN)
 
 
@@ -301,7 +302,10 @@ def _mail_turns(rows):
         # It can retain an operation pointer on the resource step.
         delivered = all(r["state"] == "completed" and not r["text"] for r in turn)
         failed = any(r["state"] == "failed" and r["reason"] not in DISCARDED for r in turn)
-        yield turn[0], Attempt([_cost(r) for r in turn], delivered, delivered or failed)
+        # A status-only reply is a delivery. The app couldn't provide a
+        # usable result, so it gives no evidence for choosing between models.
+        eligible = failed or (delivered and turn[0]["proposed"] != APP_STATUS)
+        yield turn[0], Attempt([_cost(r) for r in turn], delivered, eligible)
 
 
 def _mail_reports(db, actor, objective):

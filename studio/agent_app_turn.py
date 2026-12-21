@@ -20,6 +20,7 @@ _OUTCOMES = {
     "changed": "The updates changed. I left the current notices unread.",
     "ack": "I marked the reviewed updates read.",
     "partial": "I couldn't confirm that every update was marked read.",
+    "failed": "The app request failed. I haven't repeated the operation.",
     "unknown": "I couldn't confirm a usable result. I haven't repeated the operation.",
     "private": "The app confirmed the request, but I can no longer read the result. I haven't run it again.",
 }
@@ -229,7 +230,7 @@ class Turn:
             except ValueError:
                 result = dict(state="unknown")
         if result.get("state") != "succeeded":
-            return self._finish(request, "unknown"), None
+            return self._finish(request, "failed" if result.get("state") == "failed" else "unknown"), None
         if (result["request_id"], result["app"], result["revision"], result["tool"], result["version"]) != (
                 request, app["id"], app["revision"], tool["name"], tool["version"]):
             raise ValueError("Review the selected operation receipt.")

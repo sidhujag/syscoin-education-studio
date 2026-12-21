@@ -80,6 +80,20 @@ class Following(TestCase):
             self.assertEqual(self.wake(), "ready")
         return card
 
+    def test_guided_call_preserves_integral_numbers_and_schema_pattern_keys(self):
+        schema = dict(type="object", properties={"sku": {"type": "integer"}},
+                      patternProperties={"^part_[0-9]+$": {"type": "boolean"}},
+                      required=["sku"], additionalProperties=False)
+        self.f.discovery.return_value = [dict(_TOOL, inputSchema=schema)]
+        self.begin(2)
+        args = {"sku": 735.0, "part_44": True}
+        self.steps[0] = ("call", json.dumps(args))
+        self.assertEqual(self.wake(), "ready")
+        self.assertEqual(self.wake(), "completed")
+        call, = self.f.calls
+        self.assertEqual(call[-1], args)
+        self.assertIs(type(call[-1]["sku"]), float)
+
     def test_four_decisions_private_inputs_and_receipt_even_after_lost_response(self):
         card = self.begin(3)
         self.assertFalse(self.f.calls)

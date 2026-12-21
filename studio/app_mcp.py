@@ -270,26 +270,45 @@ async def _resources(client, approved, reads):
     return items
 
 
-def _validate(item, arguments):
+def _numeric(value):
+    """Match decimal JSON steps exactly without changing the wire value."""
+    if isinstance(value, float):
+        from fractions import Fraction
+        return int(value) if value.is_integer() else Fraction(str(value))
+    if isinstance(value, dict):
+        return {key: _numeric(v) for key, v in value.items()}
+    if isinstance(value, list):
+        return [_numeric(v) for v in value]
+    return value
+
+
+@contextmanager
+def _contract(message):
     from jsonschema.exceptions import SchemaError, ValidationError
+    from referencing.exceptions import Unresolvable
+
+    try:
+        yield
+    except (ValidationError, SchemaError, Unresolvable, RecursionError, TypeError, ValueError, ArithmeticError):
+        raise Rejected(message) from None
+
+
+def _validate(item, arguments):
     from jsonschema.validators import Draft202012Validator, validator_for
     from referencing import Registry
-    from referencing.exceptions import Unresolvable
+
+    def compile_schema(schema):
+        validator = validator_for(schema, default=Draft202012Validator)
+        validator.check_schema(schema)
+        # Local definitions only. Never retrieve an external schema.
+        return validator(_numeric(schema), registry=Registry())
 
     if not isinstance(arguments, dict):
         raise Rejected("Supply a JSON object.")
-    try:
-        for field in ("inputSchema", "outputSchema"):
-            if field not in item:
-                continue
-            schema = item[field]
-            validator = validator_for(schema, default=Draft202012Validator)
-            validator.check_schema(schema)
-            if field == "inputSchema":
-                # Resolve local definitions only, never fetch an external schema.
-                validator(schema, registry=Registry()).validate(arguments)
-    except (ValidationError, SchemaError, Unresolvable, RecursionError, TypeError, ValueError):
-        raise Rejected("Check the app contract and inputs.") from None
+    with _contract("Check the app contract and inputs."):
+        compile_schema(item["inputSchema"]).validate(_numeric(arguments))
+        if "outputSchema" in item:
+            return compile_schema(item["outputSchema"])
 
 
 def _object(pairs):
@@ -326,7 +345,7 @@ async def _read(client, uri, advertised, title):
     return {"summary": summary, "data": data}
 
 
-async def _call(client, item, arguments, resource):
+async def _call(client, item, arguments, resource, output):
     from mcp import types
     from mcp.shared.exceptions import MCPError
 
@@ -334,25 +353,27 @@ async def _call(client, item, arguments, resource):
     try:
         if resource:
             return await _read(client, *resource, item["title"])
-        # Client.call_tool can re-list and resend on HEADER_MISMATCH. Use
-        # the single session request and never follow an input challenge.
-        result = await client.session.call_tool(name, arguments, allow_input_required=True)
+        # One tools/call. No header mismatch retries or input challenges.
+        # The same checked decimal contract applies to input and output,
+        # avoiding the SDK's second, binary float multipleOf evaluation.
+        from pydantic import TypeAdapter
+        request = types.CallToolRequest(params=types.CallToolRequestParams(name=name, arguments=arguments))
+        result = await client.session.send_request(
+            request, TypeAdapter(types.CallToolResult | types.InputRequiredResult))
     except MCPError as exc:
         if exc.code in (types.INVALID_PARAMS, types.METHOD_NOT_FOUND, types.HEADER_MISMATCH,
                         types.MISSING_REQUIRED_CLIENT_CAPABILITY, types.URL_ELICITATION_REQUIRED):
             raise Rejected("The app refused the request.") from None
         raise
-    except RuntimeError as exc:
-        # SDK 2.3 reports output-schema violations as RuntimeError. An
-        # unrelated transport failure must stay unconfirmed.
-        if str(exc).startswith(("Invalid structured content returned by tool ", "Invalid schema for tool ",
-                                f"Tool {name} has an output schema but did not return structured content")):
-            raise Rejected("The result did not match the app contract.") from None
-        raise
     if not isinstance(result, types.CallToolResult) or result.is_error:
         raise Rejected("The app could not complete this request.")
     text = "\n".join(part.text for part in result.content if isinstance(part, types.TextContent)).strip()
     data = result.structured_content
+    if output is not None:
+        with _contract("The result did not match the app contract."):
+            if "structured_content" not in result.model_fields_set:
+                raise ValueError
+            output.validate(_numeric(data))
     # MCP permits any JSON value. The SDK uses None for both absent and explicit null.
     if not text and data is None:
         if "structured_content" not in result.model_fields_set:
@@ -424,14 +445,13 @@ async def _run(server, request=None, *, reading=False, form=False):
             item = next((t for t in tools if t["name"] == name and t["version"] == version), None)
             if not item or (form and not item.get("interactive")):
                 raise Rejected("The app operation changed. Choose it again.")
-            if not reading:
-                _validate(item, arguments)
+            output = None if reading else _validate(item, arguments)
             if before_call() is False:
                 raise Rejected("App access changed.")
             with provider.exchange():
                 if reading:
                     return provider.public(await _view(client, views[name]))
-                value = provider.public(await _call(client, item, arguments, reads.get(name)))
+                value = provider.public(await _call(client, item, arguments, reads.get(name), output))
                 if len(_encode(value)) > 32 * 1024:
                     raise Rejected("The app result is too large.")
                 return value

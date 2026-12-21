@@ -402,6 +402,34 @@ class AppTurn(TestCase):
             self.assertEqual(provider.call_count, 1)
         self.assertIn("couldn't confirm", self.answers()[0])
         self.assertEqual(len(self.prompts), 3)
+        self.check_delivery(3, 0, 0)
+
+    def test_failed_app_status_is_delivered_but_does_not_credit_the_model(self):
+        from studio.agent import Agent
+        self.start()
+        self.ready(3)
+        def lose_confirmation(request):
+            response = self.f.exchange(request)
+            if request["action"] == "deliver":
+                raise TimeoutError
+            return response
+        with patch.object(app_mcp, "invoke", side_effect=app_mcp.Rejected("invalid inputs")) as provider:
+            self.assertEqual(self.wake(send=lose_confirmation), "check slot")
+            self.assertEqual(self.wake(), "idle")
+            self.assertEqual(provider.call_count, 1)
+        self.assertEqual(self.answers(), [agent_app_turn._OUTCOMES["failed"]])
+        self.check_delivery(3, 0, 0)
+        archive = self.f.home / "after-refusal.json"
+        self.agent.export(archive)
+        restored = Agent.restore(self.f.home / "after-refusal", archive)
+        with restored.store(write=True) as db:
+            agent_inference.grant(db, restored.actor, route="llama:personal", private=True, calls=50)
+        self.check_delivery(3, 0, 0, agent=restored)
+        with restored.store() as db:
+            objective, = db.execute("SELECT objective FROM agent_model_runs LIMIT 1").fetchone()
+            score, = agent_inference.measurements(db, restored.actor, objective)
+            self.assertEqual(score["completed"], 1)
+            self.assertFalse(db.execute("SELECT 1 FROM agent_model_runs WHERE text!=''").fetchone())
 
     def test_a_status_without_a_native_body_can_answer_an_ordinary_dm(self):
         message = "Please search Knowledge for the agent startup guide. What comes first?"
@@ -421,6 +449,7 @@ class AppTurn(TestCase):
         self.assertEqual(self.wake(send=lost), "completed")
         self.assertEqual(self.wake(), "idle")
         self.assertEqual(self.answers(), [agent_app_turn._OUTCOMES["private"]])
+        self.check_delivery(3, 0, 0)
         with org_store.database(self.f.path) as db:
             self.assertEqual(db.execute("SELECT count(*) FROM org_app_sources").fetchone()[0], 0)
         self.assertEqual((self.actions().count("call"), self.actions().count("receipt"), len(self.prompts)),

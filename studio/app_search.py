@@ -3,7 +3,7 @@ from dataclasses import dataclass
 from itertools import islice
 
 from . import agent_history, agent_store, app_discovery, app_semantics, org_agent_library as library
-from . import org_apps, org_arrival_mail, org_field_reports, org_guides, org_library_view as owner
+from . import org_apps, org_arrival_mail, org_field_reports, org_library_view as owner
 from . import org_people, org_people_view, org_store as store
 
 
@@ -132,8 +132,7 @@ def _published(ctx, query, kinds, vector):
             if grants["knowledge"] and "solution" in kinds:
                 groups["lessons"] = org_field_reports.matches(scope, query, 100, vector=vector)
             if "guide" in kinds:
-                groups["guides"] = org_guides.references(db, now, actor, query, limit=100,
-                                                        shared=bool(grants["knowledge"]), vector=vector)
+                groups["guides"] = library.matching_guides(db, now, actor, scope, grants, query, 100, vector)
         for group, rows in groups.items():
             for row in rows:
                 card = _worker_card(group, row, scope)

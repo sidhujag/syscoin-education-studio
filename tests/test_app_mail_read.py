@@ -87,6 +87,39 @@ class MailReading(TestCase):
                 client.check_answer([receipt])
         self.assertFalse(self.w.posts)
 
+    def test_unsubmitted_draft_changes_only_its_own_negative_receipt(self):
+        w = self.w
+        w.grant()
+        args = w.review()
+        client, read = guided(w.f, "studio.mail", "Has the spring delivery been queued?")
+        key = "status-spring-2026"
+        missing = read("mail_status", request=key)
+        other = read("mail_status", request="status-winter-2026")
+        client.check_answer([missing, other])
+        with w.f.db() as db:
+            for refs, in db.execute("SELECT refs FROM org_app_sources"):
+                self.assertNotIn("status-", refs)
+        queued = w.worker("submit", reqid=key, **args)["data"]
+        self.assertEqual(queued["status"], "queued")
+        client.check_answer([other, read("mail_status", request=key)])
+        with self.assertRaises(ValueError):
+            client.check_answer([missing])
+        self.assertFalse(w.posts)
+
+    def test_empty_and_nonempty_choice_lists_recheck_new_options(self):
+        client, read = guided(self.w.f, "studio.mail", "How many choices are available?")
+        empty = read("choices")
+        client.check_answer([empty])
+        self.w.grant()
+        with self.assertRaises(ValueError):
+            client.check_answer([empty])
+        first = read("choices")
+        client.check_answer([first])
+        self.arrive(dict(subject="One more question"))
+        with self.assertRaises(ValueError):
+            client.check_answer([first])
+        self.assertFalse(self.w.posts)
+
     def reference(self):
         self.arrive()
         item, = self.search()

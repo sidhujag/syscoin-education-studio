@@ -305,6 +305,19 @@ class Search(TestCase):
             self.assertTrue(row["reference"].startswith("starter:"))
             self.assertEqual(self.search(row["reference"],agent=agent)["items"], [row])
 
+    def test_signed_discovery_keeps_the_first_eligible_guide_after_screening(self):
+        from studio import org_guides
+        from tests.test_org_guides import CARD
+        with self.p.db() as db:
+            who = store.member(db, "coordinator")
+            for i in range(101):
+                fields = dict(CARD, title=f"Orchard packaging {i}", id=0, revision=0, source_note=0,
+                              action="share_studio", example="Keep the report confidential." if i else "Check both sizes.")
+                self.assertIn("Shared", org_guides.apply(db, who, {}, dict(guide=fields), self.p.now))
+        items = self.search("Orchard packaging", agent=True, kinds=["guide"])["items"]
+        self.assertEqual([r["title"] for r in items], ["Orchard packaging 0"])
+        self.assertEqual(self.search(items[0]["reference"], agent=True)["items"], items)
+
     def test_query_and_filter_bounds(self):
         for bad in ["", 0, None, "x"*161]:
             self.assertRaises(ValueError,self.search,bad)

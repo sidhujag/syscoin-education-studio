@@ -145,6 +145,13 @@ def _guides(scope, cards):
             yield dict(row, url=text["source"])
 
 
+def matching_guides(db, now, actor, scope, grants, query, limit, vector):
+    """The signed directory and the worker's full lookup share the same screen."""
+    return org_guides.references(db, now, actor, query, limit=limit,
+                                 shared=bool(grants["knowledge"]), vector=vector,
+                                 project=lambda rows: _guides(scope, rows))
+
+
 def _notes(db, actor, query, vector, limit):
     sector = store.member(db, actor)["sector"]
 
@@ -272,11 +279,10 @@ def page(db, now, actor, query, *, limit=6, vector=None):
         if reports:
             candidates["lessons"] = reports
             result["lessons"] = []
-    guides = org_guides.references(db, now, actor, query, limit=limit, shared=bool(grants["knowledge"]),
-                                   vector=vector)
+    guides = matching_guides(db, now, actor, scope, grants, query, limit, vector)
     if guides:
         # Keep complete cards, balanced with field reports from actual members.
-        candidates = dict(guides=_guides(scope, guides), **candidates)
+        candidates = dict(guides=guides, **candidates)
         result["guides"] = []
     for group in zip_longest(*(islice(rows, limit + 1) for rows in candidates.values())):
         for key, item in zip(candidates, group):

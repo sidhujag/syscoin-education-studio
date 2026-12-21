@@ -182,6 +182,28 @@ class Records(TestCase):
                     self.assertEqual(agent_discovery.record_input(question, packet), selected)
                     self.assertIsNone(agent_discovery.record_input(f"Read the target for {code}.", packet))
 
+    def test_a_reference_inside_an_amendment_does_not_start_a_record(self):
+        for code in ("H5", "IN", "7"):
+            chosen = f"task {code}: target[one]."
+            q = f"Read the target for task {code}."
+            for label in (f"Correction to {code}", f"Change to #{code}", "today 5pm",
+                          "The clerk corrected this task, note #2", "Logged 2025-03-18T12:00Z"):
+                with self.subTest(label=label):
+                    packet = f"{chosen} {label}: target[two]."
+                    self.assertIsNone(agent_discovery.record_input(q, packet))
+            for note in ("Version #4: target[two].", "Desk #2: correction, target[two].",
+                         f"Notes #2: please use target[two] for task #{code}."):
+                self.assertIsNone(agent_discovery.record_input(q, chosen + " " + note))
+            for label in ("report", "bill", "ticket"):
+                packet = f"{chosen} {label} {code}: target[two]."
+                self.assertEqual(agent_discovery.record_input(q, packet), chosen)
+
+    def test_a_clock_can_end_a_sentence_before_a_new_record(self):
+        for clock in ("5 PM", "2:30 PM", "9 a.m"):
+            chosen = f"build 8: target[arm64]. Reviewed at {clock}."
+            packet = chosen + " task #Q4: target[other]."
+            self.assertEqual(agent_discovery.record_input(self.question, packet), chosen)
+
     def test_a_different_kind_can_still_use_a_compact_identifier(self):
         q = "Read the target for build 8."
         for label in ("batch 3PM", "batch 9am", "Batch #K-4PM", "job S4", "Node 3", "shipment Red"):

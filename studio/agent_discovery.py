@@ -165,10 +165,11 @@ _HEADER_TOKEN = re.compile(_ID_CHAR + r"+(?=[ \t]*:)")
 # A date or a numbered change may introduce a newer value for the
 # selected record. Recognize the label independently of the ID format.
 _CALENDAR = {name[:n].casefold() for name in (*calendar.month_name, *calendar.day_name)
-             for n in range(3, len(name) + 1)}
-_CHANGE = re.compile(r"rev(?:isions?|ised)?|correct(?:ions?|ed)|amend(?:ments?|ed)|"
-                     r"updat(?:es?|ed)|edit(?:s|ed)?|errat(?:a|um)|chang(?:es?|ed)")
-_NUMERIC_DATE = re.compile(r"\d{1,4}[-.]\d{1,2}[-.]\d{1,4}")
+             for n in range(3, len(name) + 1)} | {"yesterday", "today", "tomorrow"}
+_CHANGE = re.compile(r"\b(?:rev(?:isions?|ised)?|versions?|correct(?:ions?|ed)|amend(?:ments?|ed)|"
+                     r"updat(?:es?|ed)|edit(?:s|ed)?|errat(?:a|um)|chang(?:es?|ed))\b", re.I)
+# The colon in an ISO timestamp can look like the end of a heading.
+_NUMERIC_DATE = re.compile(r"\d{1,4}[-.]\d{1,2}[-.]\d{1,4}(?:t\d{1,2})?")
 _TIME_PREPOSITIONS = frozenset(("at", "to", "from", "by", "until", "after", "before", "since", "around",
                                 "between", "through", "past"))
 _REFERENT = re.compile(r"\b(?:" + "|".join(_PREPOSITIONS) + rf")\s+(?:the\s+)?([\w.-]+)(?:\s+#?({_ID_CHAR}+))?"
@@ -194,10 +195,10 @@ _ALIASES = {"id": "identifier", "arch": "architecture", "cpu": "processor", "pkg
             "crate": "package"}
 
 
-def _new_record(current, previous, header, clock):
+def _new_record(current, previous, header, clock, body):
     """A change of kind needs more than two capitalized words and a colon."""
     kind, code = header.groups()
-    if not previous or kind.casefold() in (*_PREPOSITIONS, "at"):
+    if not previous or kind.casefold() in _PREPOSITIONS or kind.casefold() in _TIME_PREPOSITIONS:
         return False
     # A hash sign can number either a record or an amendment. Check the
     # meaning of the heading before using punctuation to infer a boundary.
@@ -206,15 +207,24 @@ def _new_record(current, previous, header, clock):
         if (_CHANGE.fullmatch(word) or _NUMERIC_DATE.fullmatch(word)
                 or _CALENDAR.intersection(re.split(r"[-.]", word))):
             return False
-    # A marked ID or an exact reuse under a different label is stronger
-    # evidence than capitalization. A bare ID question remains ambiguous.
-    if header.string[header.start(2)-1] == "#" or code.casefold() == current[2].casefold():
+    # A heading can sit inside an amendment or introduce one. A direct
+    # reference back to the selected record makes the cut ambiguous too.
+    if _CHANGE.search(re.split(r"[.;!?\n]", previous)[-1]) or _CHANGE.match(body.lstrip()):
+        return False
+    words = [token.rstrip(".") for token in re.findall(_ID_CHAR + "+", body.casefold())]
+    if (current[1].casefold(), current[2].casefold()) in zip(words, words[1:]):
+        return False
+    # A separately marked identifier can follow any complete field, even
+    # when its final dot also belongs to an abbreviation such as p.m.
+    if header.string[header.start(2)-1] == "#":
         return True
     if previous[-1] not in "\n.;!?])}":
         # Compact tables can run numbered entries together without any
         # punctuation. Require a consistent numbering style in both rows.
         return (not clock and kind.islower() and current[2].isdecimal()
                 and code.isdecimal() and not kind.endswith("ed"))
+    if code.casefold() == current[2].casefold():
+        return True
     if code.isalpha():
         # Unmarked names need a label/name contrast, as in "run Red".
         return (len(code) == 1 and code.isupper()) or (kind.islower() and code.istitle())
@@ -317,7 +327,8 @@ def record_input(question, source, *, legacy=False):
             return None
         if other[1].casefold() != head[1].casefold():
             previous = headings[head.end():end].rstrip(" \t")
-            if not _new_record(head, previous, other, stamp):
+            limit = heads[index + 2].start() if index + 2 < len(heads) else len(source)
+            if not _new_record(head, previous, other, stamp, source[other.end():limit]):
                 return None
     record = source[head.start():end].rstrip()
     # Shared authorizations cover one line. Never drop a continuation or

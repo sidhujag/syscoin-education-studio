@@ -242,9 +242,10 @@ def _decide(db,now,reviewer,actor,data):
     # measurement still requires an explicit change to the criterion.
     saved,minimums=_stored(row)
     if action=="amend" and criterion==row["criterion"] and brief!=row["brief"]:
-        counts=org_evidence.benchmark_minimums(dict(title=row["title"],brief=brief,criterion=criterion),
-                                              saved.get("minimum_executions",0))
-        if any(counts.get(k,0)<v for k,v in (minimums or org_evidence.benchmark_minimums(row)).items()):
+        total=saved.get("minimum_executions",0)
+        counts=org_evidence.benchmark_minimums(dict(title=row["title"],brief=brief,criterion=criterion),total)
+        previous=minimums or org_evidence.benchmark_minimums(row,total)
+        if any(counts.get(k,0)<v for k,v in previous.items()):
             raise org_evidence.TrialRuleError("Amend the success criterion to remove a required benchmark or run.")
     approved=bool(row["trial_approved"])
     if action=="decline":

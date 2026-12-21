@@ -85,6 +85,8 @@ class Counts(TestCase):
                       "Run four trials, two lookup-v1 and two zksys-rpc-v1.",
                       "Perform four distinct runs, split equally between lookup-v1 and zksys-rpc-v1.",
                       "Use four runs split evenly between lookup-v1 and zksys-rpc-v1.",
+                      "Run lookup-v1 and zksys-rpc-v1. Four runs total, evenly split.",
+                      "Run lookup-v1 and zksys-rpc-v1. Four runs equally divided.",
                       "Minimum distinct runs by benchmark\nlookup-v1 × 2, zksys-rpc-v1 × 2"):
             with self.subTest(brief=brief):
                 self.assertEqual(org_research._requirement("Compare",brief,TARGETS),FOUR)
@@ -114,6 +116,32 @@ class Counts(TestCase):
                 self.lab.trial_task(db,context,[1,4,5,6],**task)
             self.assertEqual(org_sessions.reserved(db,q.NOW+10),0)
             self.assertTrue(self.lab.trial_task(db,context,[1,3,4,5],**task))
+
+    def test_copied_rows_bind_each_benchmark_only_when_reproduction_is_requested(self):
+        for separator in (", ", "\n", "\n- "):
+            breakdown=f"lookup-v1 × 1{separator}zksys-rpc-v1 × 3."
+            with self.subTest(separator=separator):
+                direct=dict(title="Compare",brief="Run "+breakdown,criterion=TARGETS)
+                published=dict(direct,brief="The authors reported "+breakdown,
+                               criterion="Reproduce those counts locally. "+TARGETS)
+                expected={"lookup-v1":1,rpc.NAME:3}
+                for row in (direct,published):
+                    self.assertEqual(org_research._requirement(**row,rule=FOUR),FOUR)
+                    self.assertEqual(org_evidence.benchmark_minimums(row,4),expected)
+                # A new local instruction takes precedence over a paper.
+                override=dict(published,criterion="Reproduce each benchmark twice locally. "+TARGETS)
+                self.assertEqual(org_evidence.benchmark_minimums(override,4),COUNTS)
+
+    def test_amendment_compares_the_original_equal_split_against_its_authorized_total(self):
+        brief="Run lookup-v1 and zksys-rpc-v1. Split evenly between both."
+        with self.lab.write() as db:
+            # Seed an open approval whose stored rule contains only the total.
+            with patch.object(org_evidence,"_benchmark_minimums",return_value={}):
+                self.c.f.task(db,FOUR,brief=brief,criterion=TARGETS)
+            self.assertEqual(org_research.board(db)[0]["benchmark_minimums"],COUNTS)
+            revision=approvals.amend(db,1,brief=brief+" Cite the receipt.",criterion=TARGETS,trial_rule=FOUR)
+            self.assertEqual(revision["scope_revision"],2)
+            self.assertEqual(org_research.board(db)[0]["benchmark_minimums"],COUNTS)
 
     def test_repeat_word_does_not_change_whether_an_approval_is_historical(self):
         for verb in ("Run","Repeat"):

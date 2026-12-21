@@ -226,7 +226,8 @@ _DISTRIBUTED=re.compile(rf"\b(?:both|{_SHARE})\b")
 _TOTAL=r"(?:in )?(?:total|overall|combined|altogether)"
 _SHORT_COUNT=re.compile(rf"(?<![\w.+-])({_COUNT}) (?=(?:(?:of|for) (?:{_FIXTURE_NAMES}|each)|{_SHARE}|{_TOTAL}|{_FIXTURE_NAMES})\b)")
 _MULTIPLIER=re.compile(rf"\b({_FIXTURE_NAMES})\s*(?:×|x(?=\s*\d))\s*(?:({_COUNT})\b(?!\.\d))?")
-_EVEN=re.compile(r"\b(?:(?:split|divided?|distributed?|allocated?|shared?) (?:equally|evenly)|(?:equal|even) split)\b")
+_DIVIDE=r"(?:split|divided?|distributed?|allocated?|shared?)"
+_EVEN=re.compile(rf"\b(?:{_DIVIDE} (?:equally|evenly)|(?:equally|evenly) {_DIVIDE}|(?:equal|even) split)\b")
 _UNCLEAR_SHARE=re.compile(rf"\b(?:{_COUNT}(?:[./–-]| (?:or|to) ){_COUNT}|several|a few|multiple|many)"
                           rf"(?: (?:runs?|trials?|executions?))? (?:{_SHARE})\b")
 _TOTAL_BEFORE=re.compile(r"\b(?:total(?: of)?|totall?ing|overall|altogether) $")
@@ -429,7 +430,12 @@ def _objective(*fields,research=True):
                 continue
             # An observation on a preceding line cannot excuse another
             # obligation. A sentence may itself wrap between any two words.
-            if (start or heading or raw.lstrip().startswith("•") or label
+            if (research and not start and _MULTIPLIER.match(line)
+                    and (blocks[-1].endswith(":") or _MULTIPLIER.search(blocks[-1]))):
+                # A copied breakdown is one list, including when a source
+                # rather than a local instruction introduces the rows.
+                blocks[-1]+=", "+line
+            elif (start or heading or raw.lstrip().startswith("•") or label
                     or (_REQUEST.match(line) and _FIXTURE.search(line) and _FIXTURE.search(blocks[-1]))
                     or _separate_comparison(blocks[-1],line)
                     or _OBLIGATION.search(_CLAUSE.split(line,1)[0])):
@@ -576,6 +582,7 @@ def _published_counts(text,cited,request):
         if not _COUNT_OBJECT.match(terms,request.end()) or not all(map(_aggregate,_REQUIRES.finditer(terms))):
             return ""
     # A shared count and its subjects can occur in separate sentences.
+    text=_expand_multipliers(text)
     selected=_benchmarks(terms)
     amounts=_benchmark_minimums(text+"\n"+"\n".join(sorted(cited or selected)))
     if selected:
@@ -634,7 +641,7 @@ def _measurement_terms(text):
             return False
         cited.update(names)
         part=times(_SHORT_COUNT.sub(supply_noun,part))
-        if _REQUIRES.search(part):
+        if _REQUIRES.search(part) or _MULTIPLIER.search(part):
             published.append(part)
         return True
 
@@ -688,6 +695,7 @@ def _measurement_terms(text):
     # The count and the request can be in different approved fields.
     if repeat and not _REQUIRES.search(terms):
         terms=affirmative
+    terms=_expand_multipliers(terms)
     if published and (request:=re.search(rf"\b{_REPEAT}\b",terms)):
         # Bind the amounts to this request, not an additional round.
         if amounts:=_published_counts("\n".join(published),cited,request):
@@ -698,8 +706,11 @@ def _measurement_terms(text):
     # but no fresh names, use the subjects from the approved source material.
     if cited and not _benchmarks(terms) and (_local_research(terms) or _REPRODUCE.search(terms)):
         terms+="\n"+"\n".join(sorted(cited))
-    # Accept the compact format shown on the assignment and receipt, after
-    # excluding reported quantities. Do not round or merge contradictory counts.
+    return terms
+
+
+def _expand_multipliers(terms):
+    """Read a copied breakdown only when its quantities bind the assignment."""
     amounts={}
     def expand(match):
         name,factor=match.groups()
@@ -708,7 +719,8 @@ def _measurement_terms(text):
         count=_NUMBERS.get(factor) or int(factor)
         if not 1<=count<=8 or amounts.setdefault(name,count)!=count:
             raise TrialRuleError("Give one consistent count of one to eight runs for each benchmark.")
-        return f"{name} {count} runs"
+        # Each row binds one subject, even when wrapping folded its newline.
+        return f"{name} {count} runs,"
     return _MULTIPLIER.sub(expand,terms)
 
 

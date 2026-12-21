@@ -434,8 +434,14 @@ def _separate_comparison(previous,line):
 
 
 def _objective(*fields,research=True):
-    """Keep lists, labels and independent requirements apart. Unwrap ordinary prose."""
+    """Resolve the author's instructions separately from cited material."""
     sources=[]
+    text=_blocks(fields,research,sources)
+    return _measurement_terms(text,sources) if research else text
+
+
+def _blocks(fields,research,sources=None):
+    """Unwrap prose without collapsing lists, labels or independent requirements."""
     def quoted(m):
         # Quoted observations stay with the speaker for the entire span.
         # Keep them available for explicit reuse, without turning any of
@@ -445,7 +451,9 @@ def _objective(*fields,research=True):
         lead=_SENTENCE.split(key(m.string[:m.start()]))[-1]
         if not _ATTRIBUTION.search(lead) or _REQUEST.search(lead) or _OBLIGATION.search(lead):
             return m[0]
-        sources.append(key(_presentation(m[2])))
+        # Use the same row boundaries and wrapped quantities as a table
+        # written directly in the brief. This entire block has one speaker.
+        sources.append(_blocks((m[2],),research))
         # A line wrap can be folded back into the previous sentence.
         # Keep a hard boundary so a following instruction belongs to us.
         return ". "
@@ -459,7 +467,7 @@ def _objective(*fields,research=True):
         begin=len(blocks)
         start=True
         listing=False
-        if research:
+        if sources is not None and research:
             field=_SOURCE_SPANS.sub(quoted,field.translate(_QUOTES))
         field=_presentation(field)
         if research:
@@ -494,8 +502,7 @@ def _objective(*fields,research=True):
                 times=_MULTIPLIER.match(row)
                 if not row.endswith((" was"," were"," is"," are"," been")):
                     start=start or bool(_REQUIRES.search(row) or times and times[2])
-    text="\n".join(blocks)
-    return _measurement_terms(text,sources) if research else text
+    return "\n".join(blocks)
 
 
 def _counts(text):

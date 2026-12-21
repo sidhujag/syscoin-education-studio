@@ -427,7 +427,11 @@ class Counts(TestCase):
                     self.assertEqual(org_evidence.benchmark_minimums(row,4),counts)
 
     def test_a_quotation_has_one_speaker_across_sentence_and_action_boundaries(self):
-        for quote in ("We ran one trial of lookup-v1. We also ran three trials of zksys-rpc-v1.",
+        for quote in ("lookup-v1: 1 trial\nzksys-rpc-v1: 3 trials.",
+                      "zksys-rpc-v1: 3 trials\n\nlookup-v1: 1 trial.",
+                      "1) lookup-v1: 1 trial.\n2) zksys-rpc-v1: 3 distinct\ntrials.",
+                      "lookup-v1 × 1\nzksys-rpc-v1 × 3",
+                      "We ran one trial of lookup-v1. We also ran three trials of zksys-rpc-v1.",
                       "One run of lookup-v1. Next, three runs of zksys-rpc-v1.",
                       "We ran one trial of lookup-v1.\nWe also ran three trials of zksys-rpc-v1.",
                       "We ran one trial of lookup-v1 and we needed to run three trials of zksys-rpc-v1."):

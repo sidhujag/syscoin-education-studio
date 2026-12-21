@@ -448,16 +448,16 @@ def _blocks(fields,research,sources=None):
         # their individual sentences into instructions for this assignment.
         if not m[1]:
             return m[0]
-        # Find the speaker in the current paragraph. A direct attribution
-        # may wrap and may follow a separate instruction on the same page.
+        # Only the closest attribution governs a quotation. An owner
+        # instruction may mention a different source before this one, or
+        # share a line with it. Instructions following the source still bind.
         before=m.string[:m.start()].rstrip()
         lead=_SENTENCE.split(key(re.split(r"\n\s*\n",before)[-1]))[-1]
-        speaker=_ATTRIBUTION.search(lead)
-        if not speaker:
+        speakers=list(_ATTRIBUTION.finditer(lead))
+        if not speakers:
             return m[0]
-        if lead.endswith(":") or _REPORTING.match(lead,speaker.end()):
-            lead=lead[speaker.end():]
-        if _REQUEST.search(lead) or _OBLIGATION.search(lead):
+        tail=lead[speakers[-1].end():] or lead
+        if _REQUEST.search(tail) or _OBLIGATION.search(tail):
             return m[0]
         # Use the same row boundaries and wrapped quantities as a table
         # written directly in the brief. This entire block has one speaker.
@@ -831,6 +831,11 @@ def _measurement_terms(text,sources=()):
         # source. A separate command later in the sentence was split off
         # below. A command before the attribution still belongs to us.
         prefix=part[:attribution.start()]
+        # The following attribution cannot take ownership of a complete
+        # benchmark count in the preceding coordinated instruction.
+        if source and _FIXTURE.search(prefix) and (_REQUIRES.search(prefix)
+                or _MULTIPLIER.search(prefix) or _TIMES.search(prefix)):
+            return False
         narration=continuation or (source and _REPORTING.match(first,source.end()))
         if directive(prefix if narration else part) or re.search(r"\b(?:at least|minimum)\b",prefix):
             return False

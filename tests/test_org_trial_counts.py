@@ -438,6 +438,18 @@ class Counts(TestCase):
                         self.assertEqual(org_research._requirement(**row), FOUR)
                         self.assertEqual(org_evidence.benchmark_minimums(row, 4), COUNTS)
 
+    def test_the_source_closest_to_the_quote_owns_its_counts(self):
+        observations = "We ran one trial of lookup-v1.\nWe ran three trials of zksys-rpc-v1."
+        for goal in ("Run two trials of each benchmark", "To verify the study, run two trials of each benchmark",
+                     "Run lookup-v1 twice and zksys-rpc-v1 twice"):
+            for source in ("The paper states", "The paper states:", "The authors reported"):
+                for gap in ("\n", "\n\n", ". "):
+                    brief = f"{goal}{gap}{source} “{observations}”"
+                    row = dict(title="Compare", brief=brief, criterion=TARGETS)
+                    with self.subTest(brief=brief):
+                        self.assertEqual(org_research._requirement(**row), FOUR)
+                        self.assertEqual(org_evidence.benchmark_minimums(row, 4), COUNTS)
+
     def test_a_quotation_has_one_speaker_across_sentence_and_action_boundaries(self):
         for quote in ("lookup-v1: 1 trial\nzksys-rpc-v1: 3 trials.",
                       "\nlookup-v1: 1 trial\nzksys-rpc-v1: 3 trials\n",

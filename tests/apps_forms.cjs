@@ -660,6 +660,26 @@ for(const [role,width] of [["owner",1320],["participant",320]]){
     assert.equal(await button(p,"Run privately").count(),0);
     assert.deepEqual(log("call"),[]);
   });
+  test(role+" keeps the receipt unavailable after Back until a provider request settles",async t=>{
+    const {p,frame,log,start,state}=await interactive(t,role,width,true);
+    await start();await frame.locator("#ask").click();
+    let settle;
+    state.wait=state.fail="call";state.status=410;
+    state.gate=new Promise(ok=>{settle=ok;});t.after(settle);
+    const pending=p.waitForRequest(r=>r.url().endsWith("?op=apps")&&r.postDataJSON()?.action==="call");
+    await button(p,"Run privately").click();await pending;
+    await visibility(p,true);await visibility(p,false);
+    const receipt=button(p,"Check receipt");
+    await receipt.waitFor();assert.ok(await receipt.isDisabled());
+    await button(p,"Back to Studio").click();
+    await button(p,"Run privately").waitFor();
+    assert.ok(await receipt.isDisabled());
+    assert.ok(await button(p,"Run privately").isDisabled());
+    settle();
+    await p.getByText(/earlier request was declined/i).waitFor();
+    assert.equal(await receipt.count(),0);
+    assert.equal(log("call").length,1);assert.deepEqual(log("receipt"),[]);
+  });
   for(const verifyFirst of [false,true]){
     test(role+" keeps a refused request out of receipts after a tab switch, check first="+verifyFirst,async t=>{
       const {p,frame,log,start,state}=await interactive(t,role,width,true);

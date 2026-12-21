@@ -1606,7 +1606,11 @@ export function createApps(host){
       if(earlier)note.textContent=!held?"Request finished for the earlier form. ":previous.pending?
         "An earlier request is in progress. ":"An earlier request is unconfirmed. ";
       else note.textContent=!held?"Request finished. ":previous.pending?"A request is in progress. ":"Your last request is unconfirmed. ";
-      note.append(button("Check receipt",()=>showReceipt(app,previous.request_id,null,!!review),"ap-link"));
+      // Back can return here while the interactive view's request is
+      // still in flight. Let its response settle before reading a receipt.
+      const check=button("Check receipt",()=>showReceipt(app,previous.request_id,null,!!review),"ap-link");
+      check.disabled=previous.pending;
+      note.append(check);
       if(held&&!previous.pending&&!app.native)note.append(button("Start a new request",()=>{
         if(!live(token)||calls.get(key)!==previous)return;
         calls.delete(key);draft.clear();paint();

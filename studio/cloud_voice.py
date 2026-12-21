@@ -9,7 +9,7 @@ import time
 
 from . import (cloud_memory, cloud_sponsor, cloud_tools, org_attendance, org_continuity, org_recall, org_episodes, org_lineage,
                org_meet_memory, org_readers, org_sessions, org_spoken, org_store as store)
-from . import org_pods, org_voice_access
+from . import call_media, org_pods, org_voice_access
 from .client_live import LENGTH, MODEL, _offer, sdk
 
 FINAL_RECEIPT_GRACE = org_attendance.RECEIPT_GRACE
@@ -31,7 +31,10 @@ greetings. Acknowledge a brief interruption lightly. Give space when someone els
 Do not require a name on follow-ups. When you need a fresh fact, earlier context or an action,
 delegate it while listening. Ask for a missing detail only if it isn't already known.
 Never announce success without a result. Decide what is helpful to say given the people
-present. Use your experience to guide how you speak. Respect personal confidences."""
+present. Use your experience to guide how you speak. Respect personal confidences.
+When interrupted, pick up the new point without restarting your explanation. Offer
+one useful next step at a time. Be candid about being an AI colleague when asked.
+A portrait or performance is a representation. Never invent physical surroundings."""
 _LOOKUP = """You are the same member continuing the live conversation.
 Follow the current speaker's language or explicit interpretation request even when
 the retrieved material is in another language. Help the speaker
@@ -54,7 +57,7 @@ _PRIVATE = _PRIVATE_BEGIN + """
 For your own public handles use search_studio @accounts. Remembered addresses are unverified.
 For a private note or account label change use studio_work. Never request passwords or keys.""" + _PRIVATE_END
 _SCREEN = """
-This private call starts with screen sharing off. Studio sends updates when the owner
+This private call starts with screen sharing off. A camera may also be shared. Studio sends updates when the owner
 starts or stops sharing. Only describe a current view after sharing starts and fresh
 frames arrive. After a stop or pause, treat earlier and buffered images as history
 and never claim you can still see the screen. If small text is unclear, ask the
@@ -481,6 +484,8 @@ def end(service,ticket,*,failed=False,disrupted=False,departed=False):
 def start(service,data,*,session_end=None):
     screen=data.get("screen") is True
     fields={"action","ticket","member","sdp","confirm"}
+    if data.get("demos") is True:
+        fields.add("demos")
     if screen:
         fields.add("screen")
     if set(data)!=fields or data["confirm"] is not True:
@@ -493,8 +498,17 @@ def start(service,data,*,session_end=None):
                      expiry=session_end-30 if session_end is not None else None)
     creating=False
     try:
+        if data.get("demos"):
+            from . import org_portraits
+            with store.database(service.swarm.db_path) as db:
+                motion=call_media.motion(org_portraits.current(db,data["member"]))
         key=credential(service,ticket)
         operator=operator_binding(key)
+        if data.get("demos"):
+            if operator:
+                config["_display"]=dict(camera=bool(motion))
+            else:
+                call_media.offer(config,camera=bool(motion))
         with nullcontext() if operator else sdk(key) as client:
             if operator:
                 from . import cloud_operator_live
@@ -510,7 +524,10 @@ def start(service,data,*,session_end=None):
                 raise ValueError("Bad answer.")
             expires=mark_live(service,ticket,reply.session.id,
                               owner_sources=getattr(reply,"owner_sources",None) if operator else None)
-            return dict(sdp=reply.transport.sdp,expires=expires)
+            answer=dict(sdp=reply.transport.sdp,expires=expires)
+            if data.get("demos") and motion:
+                answer["motion"]=motion
+            return answer
     except Exception as error:
         if creating and (isinstance(error,cloud_operator_live.Refused) if operator else
                          getattr(error,"status_code",None) in (400,401,403,404,422,429)):
@@ -591,7 +608,7 @@ def _memory(db,who,query,now,index,shared,*,before=None,own_notes=None,evidence=
     return results
 
 
-def _tool(db,call,who,now,index,task,status=None,*,prepared=None):
+def _tool(db,call,who,now,index,task,status=None,*,prepared=None,present=None):
     call_id=task.get("call_id")
     if (not isinstance(call_id,str) or not org_spoken.KEY.fullmatch(call_id)
             or not isinstance(task.get("arguments"),str)):
@@ -613,7 +630,7 @@ def _tool(db,call,who,now,index,task,status=None,*,prepared=None):
         return _remember(db,call,who,now,call_id,request,"neutral",work=True)
 
     access=cloud_toolkit.Access(
-        search=search,
+        search=search, present=present,
         message=None if call["room"] else lambda body: _message(db,call,who,now,call_id,body),
         status=status,
         leave=lambda:_leave(db,call,call_id,now),
@@ -830,7 +847,7 @@ def _prepare_search(service,ticket,meeting,index,task):
     return _query_vector(index,search.query)
 
 
-def process(service,ticket,payload,*,meeting=False,terminal=False):
+def process(service,ticket,payload,*,meeting=False,terminal=False,stage_ready=False):
     if not isinstance(payload,dict) or set(payload)-{"lines","tools","seconds","responses","through","speaking"}:
         raise ValueError("Invalid call update.")
     tasks=payload.get("tools",[])
@@ -936,7 +953,9 @@ def process(service,ticket,payload,*,meeting=False,terminal=False):
                         refresh=True
                     return info or {}
                 return {}
-            result=_tool(db,call,who,now,index,task,status,prepared=prepared)
+            def present(deck):
+                return call_media.presentation(db,call,task["call_id"],deck,receipt,ready=stage_ready)
+            result=_tool(db,call,who,now,index,task,status,prepared=prepared,present=present)
             if result.get("leaving"):
                 leaving=True
                 break
@@ -954,6 +973,10 @@ def process(service,ticket,payload,*,meeting=False,terminal=False):
         result=dict(receipt,events=updates+outputs)
         if leaving:
             result.update(leaving=True,events=[])
+            result.pop("presentation",None)
+            result.pop("presentation_id",None)
+            result.pop("agent_camera",None)
+            result.pop("agent_camera_id",None)
         if not independent and (progress:=_progress(db,call,who,now)):
             result["progress"]=progress
         if message_id:
@@ -982,6 +1005,8 @@ def process(service,ticket,payload,*,meeting=False,terminal=False):
 
 
 def route(service,data,*,session_end=None):
+    if data.get("action")=="visuals":
+        return call_media.settings(service,data)
     if data.get("action")=="meet" and set(data)=={"action","member","reference","intent"}:
         from . import app_meet
         deployment = getattr(getattr(service, "config", None), "deployment", "")

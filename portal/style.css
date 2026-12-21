@@ -261,11 +261,6 @@ article p{white-space:pre-wrap;color:var(--fg)}
 #call-status{flex:1 1 125px}
 #call-bar.live #call-status{color:var(--mint)}
 #call-bar.live #call-status::before{content:"";display:inline-block;width:.55rem;height:.55rem;background:currentColor;border-radius:50%;margin-right:.5rem}
-#call-screen{flex:1 0 100%;gap:10px;min-width:0}
-#share-screen{white-space:nowrap;font-size:13px;padding:8px 12px;min-height:38px;transition:none}
-#share-screen[aria-pressed=true]{background:#ffd6ab;color:#322414;border-color:transparent}
-#screen-status{flex:1;min-width:0;line-height:1.35;overflow-wrap:anywhere}
-#share-screen[aria-pressed=true]+#screen-status{color:#ffd6ab}
 @media(max-width:470px){
  #detail #call-bar{gap:6px}
  #call-bar button{font-size:13px;padding:8px}

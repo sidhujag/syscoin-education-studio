@@ -193,6 +193,9 @@ def _dispatch(db, now, row, action, data, handler, *, signed=None, deployment=""
         return
     if state != "placed" or not handler:
         raise ValueError(_DENIED)
+    if action == "portrait":
+        from . import org_portraits
+        return org_portraits.signed(db, now, row, data)
     if action == "reference-search":
         raise ValueError(_DENIED)
     if action == "history" or (action in ("poll", "deliver") and isinstance(data.get("lookup"), dict)

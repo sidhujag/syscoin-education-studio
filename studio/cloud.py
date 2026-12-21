@@ -34,7 +34,7 @@ READS = {"meet-host","personal-profiles","session", "snapshot", "settings", "mes
          "inbox","cleanup","community","learning","member-inspection","member-standing","assembly","peers","knowledge","worklog","thread_files"}
 WRITES = {"channel-people","channel-post","channel-preview","set-meet-host","prepare-profiles","storyboard", "nonce", "login", "logout", "save-key", "reveal-key", "control", "message", "reply", "decision", "assignment", "seen", "cleanup",
           "resource", "heartbeat", "compute", "batch", "group", "group-message", "upload", "media", "remove-media", "sessions", "voice", "steer", "maintenance", "browser", "contribute", "learning_action","public",
-          "member-preferences", "research-scope","assembly","task-link","calculation-check","apps"}
+          "member-preferences", "research-scope","assembly","task-link","calculation-check","apps","portrait"}
 
 
 @dataclass(frozen=True)
@@ -529,6 +529,18 @@ class Service:
                 return response(cloud_people.route(self,user,op,data,member))
             except PermissionError:
                 return error(403, "This account needs a current channel invitation.")
+        if op == "portrait":
+            from . import cloud_people, org_portraits
+            actor = "owner" if user.role == "owner" else cloud_people.actor(user, self)
+            if not actor:
+                return error(403, "Choose a portrait for your own profile.")
+            with org_store.database(self.swarm.db_path, write=True) as db:
+                if auth.validate(session) != user or int(time.time()) >= user.expires_at:
+                    return error(401, "Sign in to Studio.")
+                try:
+                    return response(org_portraits.portal(db, actor, data))
+                except PermissionError:
+                    return error(403, "Check your current profile or team.")
         if op == "channel-people":
             if user.role != "owner":
                 return error(403, "Only the owner can manage channel access.")
@@ -641,7 +653,8 @@ class Service:
             return self.owner_action(op,data,member,session_end=user.expires_at)
         # A private reply or call is confirmed individually in the owner session.
         # Keep the shorter confirmation window for administration and standing grants.
-        if (op in ("save-key","reveal-key","resource","browser","public") or (op=="compute" and data.get("action")!="disable")
+        if (op=="voice" and data.get("action")=="visuals" and (data.get("camera") or data.get("present"))
+                or op in ("save-key","reveal-key","resource","browser","public") or (op=="compute" and data.get("action")!="disable")
                 or (op=="storyboard" and data.get("action") in ("approve","release"))
                 or (op=="sessions" and data.get("daily")!=0)
                 or (op=="maintenance" and data.get("enabled") is not False)

@@ -7,6 +7,9 @@ from http.client import HTTPConnection
 from urllib.parse import parse_qs, urlencode, urlsplit
 
 
+STAGE_ORIGIN = "wss://studio-voice.internal:8443"
+
+
 class Attendee:
     """Only the paired participant service. No redirects, cookies or automatic retries."""
     supports_roster = True
@@ -111,7 +114,7 @@ class AttendeeProvider(ParticipantProvider):
             pending.discard(row.get("deduplication_key"))
         return max(0,capacity-len(rows)-len(pending))
 
-    def create(self, *, ticket, link, name, remaining, audio, presentation):
+    def create(self, *, ticket, link, name, remaining, audio, presentation, stage=None):
         from . import cloud_presentation
         plan=dict(bot_name=name,meeting_url=link,
                   deduplication_key="studio-"+ticket,
@@ -124,6 +127,10 @@ class AttendeeProvider(ParticipantProvider):
             plan["recording_settings"]["record_participant_speech_start_stop_events"]=True
         if presentation:
             plan["websocket_settings"]["per_participant_video"]=cloud_presentation.settings(presentation)
+        if stage:
+            if not re.fullmatch(r"https://studio-voice\.internal:8443/studio-stage/[a-zA-Z0-9_-]{43}", stage):
+                raise ValueError("Expected a private Meet stage.")
+            plan["voice_agent_settings"] = {"url": stage}
         return self.api("",plan)["id"]
 
     @staticmethod

@@ -72,7 +72,7 @@ async function mount(t,role="owner",width=390,access="on"){
       const req=route.request(),u=new URL(req.url());
       assert.equal(u.origin,site);
       if(u.pathname!=="/api/studio"){
-        assert.match(u.pathname,/^\/(?:[\w-]+\.(js|css|svg)|app-sandbox\.html)?$/);
+        assert.match(u.pathname,/^\/(?:[\w-]+\.(js|css|svg)|(?:p01|team)\.png|app-sandbox\.html)?$/);
         if(u.pathname==="/app-sandbox.html")state.frames=(state.frames||0)+1;
         return await route.fulfill({path:path.join(__dirname,"../portal",u.pathname==="/"?"index.html":u.pathname),
           headers:Object.fromEntries(headers.filter(r=>new RegExp("^"+r.source+"$").test(u.pathname)&&

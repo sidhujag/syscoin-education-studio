@@ -54,7 +54,7 @@ async function mount(t,width=390,height=844,{guest=false,manage=true,clock=false
       const req=route.request(),url=new URL(req.url());
       assert.equal(url.origin,origin);
       if(url.pathname!=="/api/studio"){
-        assert.match(url.pathname,/^\/(?:[\w-]+\.(js|css|svg))?$/);
+        assert.match(url.pathname,/^\/(?:[\w-]+\.(js|css|svg)|(?:p01|team)\.png)?$/);
         return await route.fulfill({path:path.join(__dirname,"../portal",url.pathname==="/"?"index.html":url.pathname)});
       }
       const op=url.searchParams.get("op");

@@ -1,3 +1,4 @@
+import { paintPortrait } from "./portraits.js";
 import { $, node, text, answerWithSources, memberRole, avatarInitials, avatarHue, showProgress, rememberPosition } from "./ui.js";
 import { mediaDraft, mediaViewer } from "./media.js";
 
@@ -83,6 +84,7 @@ function sender(article,id,name){
   const face=node("span","post-face");
   face.ariaHidden="true";
   face.dataset.hue=avatarHue(id);
+  face.dataset.author=id;
   face.dataset.initials=avatarInitials(name||"?");
   article.classList.add("message-post");
   article.append(face);
@@ -144,7 +146,7 @@ export function messageSize(value){
   return {over:left<0,hint:left<0?"Shorten your message to "+limit.toLocaleString("en")+" characters.":
     left<100?left+(left===1?" character left":" characters left"):""};
 }
-export function chatPanel({api,name,steering,busy,refresh,ready,references,names:directory,model,meetReference,sharedVoice,removed,openDiscussion,openQuote,apps}){
+export function chatPanel({api,name,portrait,steering,busy,refresh,ready,references,names:directory,model,meetReference,sharedVoice,removed,openDiscussion,openQuote,apps}){
   const box=$("messages"),input=$("draft"),tray=$("emoji-tray");
   const hint=value=>text("receipt",value);
   // Independent prompts can clear themselves without clearing a delivery
@@ -159,7 +161,13 @@ export function chatPanel({api,name,steering,busy,refresh,ready,references,names
   const media=mediaDraft({api,hint,feedback:prompt(),remember:()=>rememberPosition(box),changed(){showQuestion();previewPost();},model,
     locked:()=>!active?.owner||input.readOnly||busy()||!!steering.selected()||$("send").hidden});
   const viewer=mediaViewer(api,hint,refresh,name,{removed});
-  let people=new Map();
+  let people=new Map(),humanPortraits=new Map();
+  function repaintFaces(){
+    for(const face of box.querySelectorAll("[data-author]")){
+      const id=face.dataset.author;
+      paintPortrait(face,portrait(id)||humanPortraits.get(id));
+    }
+  }
   const author=id=>id==="owner"?"You":people.get(id)||name(id);
   let target=null,signature="",active=null,speaking=null,draftVisit;
   const unsent=new Map();
@@ -346,6 +354,7 @@ export function chatPanel({api,name,steering,busy,refresh,ready,references,names
     media.setMode(independent?"none":channel?"channel":"hosted");
     $("attach").hidden=independent;
     text("person",title);text("sector",sub);
+    paintPortrait($("chat-avatar"),null);
     text("chat-avatar",group?"#":avatarInitials(title));
     $("detail").classList.toggle("channel-chat",group);
     $("detail").classList.toggle("view-only",!owner);
@@ -358,7 +367,7 @@ export function chatPanel({api,name,steering,busy,refresh,ready,references,names
   function reset(){
     sending=null;unsent.clear();cited.clear();
     offered=used=0;question.textContent="";question.hidden=true;
-    members=[];people.clear();dismiss();
+    members=[];people.clear();humanPortraits.clear();dismiss();
     active=speaking=target=null;signature="";draftVisit=undefined;
     viewer.reset();media.reset();emojis(false);
     $("typing").hidden=true;text("typing","");
@@ -517,7 +526,7 @@ export function chatPanel({api,name,steering,busy,refresh,ready,references,names
       faces.ariaHidden="true";
       for(const who of info.participants){
         const face=node("span","thread-face",initials(author(who)));
-        face.title=author(who);faces.append(face);
+        face.dataset.author=who;face.title=author(who);faces.append(face);
       }
       const when=date.toDateString()===new Date().toDateString()?
         date.toLocaleTimeString([],{hour:"numeric",minute:"2-digit"}):date.toLocaleDateString([],{month:"short",day:"numeric"});
@@ -532,6 +541,7 @@ export function chatPanel({api,name,steering,busy,refresh,ready,references,names
     const current=list.group?.people||[];
     if(list.group?.title)input.placeholder="Message #"+list.group.title;
     people=new Map([...Object.entries(list.names||{}),...current.map(p=>[p.id,p.name])]);
+    humanPortraits=new Map(current.map(p=>[p.id,p.portrait]));
     const next=[...(list.group?.members||[]),...current.map(p=>p.id)];
     if(!ready()||JSON.stringify(next)!==JSON.stringify(members)||!$("audience").hidden) dismiss();
     members=next;
@@ -550,7 +560,7 @@ export function chatPanel({api,name,steering,busy,refresh,ready,references,names
     const names=new Set([...next,...list.items.map(i=>i.member_id),...changes.flatMap(c=>[c.actor,...c.members])]);
     const shell=apps();
     const key=JSON.stringify([list.items,list.directions,allowReply,changes,list.names,Array.from(names,author),!!shell]);
-    if(key===signature)return;
+    if(key===signature)return repaintFaces();
     const restore=rememberPosition(box);
     // Fold only replies the server has associated with a real group root.
     // Keep the first row for an off-page root, so it stays easy to reach.
@@ -619,6 +629,7 @@ export function chatPanel({api,name,steering,busy,refresh,ready,references,names
     if(!entries.length)box.append(node("p","empty",active?.group?"No messages yet.":"Your private conversation will appear here."));
     // Task chips affect row height. Finish the row before restoring the
     // anchor or the latest lines can be pushed below the composer.
+    repaintFaces();
     decorate(box,list.items);
     restore();
     signature=key;
@@ -725,6 +736,8 @@ export function chatPanel({api,name,steering,busy,refresh,ready,references,names
       input.placeholder="Message "+p.name.split(" ")[0]+"…";
     }
     if(p)$("chat-avatar").dataset.hue=avatarHue(selected);
+    paintPortrait($("chat-avatar"),p?.portrait);
+    repaintFaces();
     if(p?.independent)text("sector",sharedVoice()?"Independent worker · Studio voice":
       media.available()?"Independent worker · Previews":
       sharedVoice()===false?"Independent worker · Text only":"Independent worker");

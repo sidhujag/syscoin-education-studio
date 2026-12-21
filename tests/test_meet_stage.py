@@ -1,0 +1,452 @@
+"""Opt-in Meet output using real admission, local queues and synthetic receipts."""
+import asyncio
+from base64 import b64encode
+from contextlib import asynccontextmanager
+import json
+import os
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import threading
+import time
+from types import SimpleNamespace
+from unittest import IsolatedAsyncioTestCase, TestCase
+from unittest.mock import Mock, patch
+
+from ops.meet import command, renderer
+from studio import call_media, cloud_meet as meet, cloud_voice, org_store as store
+from studio.attendee import AttendeeProvider, STAGE_ORIGIN
+from tests import test_meet_receipts as receipts
+
+
+class Feed:
+    def __init__(self):
+        self.updates = asyncio.Queue()
+        self.done = asyncio.Event()
+        self.response = "rendered"
+
+    async def send(self, text):
+        self.updates.put_nowait(json.loads(text))
+
+    async def recv(self):
+        return self.response
+
+    async def close(self, code=None):
+        self.done.set()
+
+
+class Visit(IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        f = self.f = receipts.ReturnWatch()
+        f.enterContext = self.enterContext
+        await f.asyncSetUp()
+        self.enterContext(patch.dict(os.environ,STUDIO_MOTION_PORTRAITS="p01,p02,p03,p04"))
+        self.feed = Feed()
+        self.change()
+        self.enterContext(patch.dict(os.environ, STUDIO_MEET_STAGE="1"))
+        self.lobby = meet.Lobby(STAGE_ORIGIN)
+        self.lobby.stage_ready = True
+        self.api = Mock(side_effect=f.api, supports_roster=True, supports_presentations=True)
+        self.out = asyncio.Queue()
+        self.deck = dict(title="Read the chart", steps=[dict(title="Prepare",text="Find the axes.")])
+
+    def change(self, *, camera=True, present=True):
+        f = self.f
+        read = dict(action="visuals",member=f.actor)
+        settings = cloud_voice.route(f.service, read)
+        self.opts = cloud_voice.route(f.service,dict(read, camera=camera, present=present,
+            revision=settings["revision"],binding=settings["binding"]))
+
+    @asynccontextmanager
+    async def connect(self, key):
+        async with self.f.connect(key) as live:
+            send = live.send
+            async def observe(event):
+                if event["type"] == "response.item.create":
+                    self.out.put_nowait(json.loads(event["item"]["output"]))
+                await send(event)
+            live.send = observe
+            yield live
+
+    async def demonstrate(self,q,request,deck):
+        await q.put(SimpleNamespace(type="response.event", event={"type":"response.output_item.done",
+            "item":{"type":"function_call","name":"present_steps","call_id":request,
+                    "arguments":json.dumps(dict(deck=json.dumps(deck)))}}))
+        return await self.out.get()
+
+    @asynccontextmanager
+    async def connected(self):
+        # The paired participant opens two media sockets plus its optional
+        # private renderer, only after receiving its own admission payload.
+        f = self.f
+        audio = receipts.Peer()
+        audio.close = self.close_peer
+        loop = asyncio.get_running_loop()
+        def arrival(path, body=None, *, timeout=None):
+            result = f.api(path,body)
+            if not path:
+                assert command._allowed(path, body)
+                addresses = body["websocket_settings"]
+                for field, peer in (("audio",audio),("per_participant_video",Feed())):
+                    url = addresses[field]["url"]
+                    loop.call_soon_threadsafe(self.lobby.slots[url.removeprefix(STAGE_ORIGIN)].set_result,peer)
+                if "voice_agent_settings" in body:
+                    url = body["voice_agent_settings"]["url"]
+                    loop.call_soon_threadsafe(self.lobby.slots[url[url.index("/studio-stage/"):]].set_result,self.feed)
+            return result
+        self.api.side_effect = arrival
+        task = asyncio.create_task(meet.visit(f.service,self.api,self.lobby,f.invite,meet.Floor(),
+                                            connect=self.connect))
+        async with asyncio.timeout(10):
+            try:
+                # A revoked start also consumes the close receipt through
+                # the Live iterator. It never enters the media relay.
+                if getattr(f,"withdraw_start",False):
+                    await task
+                yield await f.started.get(), audio
+            finally:
+                if not task.done():
+                    task.cancel(meet._DEPART)
+                    with self.assertRaises(asyncio.CancelledError):
+                        await task
+                else:
+                    await task
+        self.assertFalse(self.lobby.slots)
+        self.assertEqual(len(f.visits), 1)
+        self.assertEqual(f.leaves, ["/bot_1/leave"])
+        with store.database(f.path) as db:
+            self.assertEqual([tuple(r) for r in db.execute("SELECT status,live_seconds,usage_final FROM org_calls")],
+                             [("ended",7,1)])
+
+    async def close_peer(self):
+        pass
+
+    async def test_off_by_default_does_not_consult_the_camera_or_change_approval(self):
+        with patch.dict(os.environ, STUDIO_MEET_STAGE=""), patch.object(call_media, "media_options") as options:
+            async with self.connected():
+                self.assertNotIn("voice_agent_settings", self.f.visits[0])
+                options.assert_not_called()
+
+    async def test_unavailable_renderer_preserves_original_audio_admission(self):
+        self.lobby.stage_ready = False
+        async with self.connected():
+            self.assertEqual(len(self.f.visits),1)
+            self.assertNotIn("voice_agent_settings",self.f.visits[0])
+            self.assertIn("audio",self.f.visits[0]["websocket_settings"])
+            self.assertTrue(self.feed.updates.empty())
+
+    async def test_no_owner_approval_even_on_a_configured_host(self):
+        self.change(camera=False, present=False)
+        async with self.connected():
+            self.assertNotIn("voice_agent_settings", self.f.visits[0])
+            self.assertTrue(self.feed.updates.empty())
+
+    async def test_live_speech_has_no_user_media_and_turning_off_camera_keeps_audio(self):
+        self.change(present=False)
+        async with self.connected() as (q, audio):
+            first = await self.feed.updates.get()
+            self.assertEqual(set(first), {"name","portrait","motion","speaking","sequence","deck","expires","camera_order"})
+            self.assertEqual(first["portrait"],"")
+            await self.demonstrate(q,"start_camera",{"camera":True})
+            first=await self.feed.updates.get()
+            self.assertEqual(first["portrait"],self.opts["portrait"])
+            self.assertFalse(first["speaking"])
+            self.assertLessEqual(first["expires"], int((time.time()+3)*1000))
+            await q.put(SimpleNamespace(type="session.output_audio.delta",delta=receipts.FRAME))
+            self.assertTrue((await self.feed.updates.get())["speaking"])
+            self.change(camera=False,present=False)
+            await self.feed.done.wait()
+            await q.put(SimpleNamespace(type="session.output_audio.delta",delta=receipts.FRAME))
+            while len(audio.frames)<2:
+                await asyncio.sleep(.01)
+            self.assertEqual(audio.frames,[receipts.FRAME]*2)
+
+    def test_pcm_uses_the_queue_not_the_quiet_tail_and_never_replays_on_stop(self):
+        stage = meet.cloud_meet_stage.Stage(None, None, None)
+        clock = SimpleNamespace(monotonic=lambda:10, time=lambda:100)
+        frame = b"".join(value.to_bytes(2,"little",signed=True)*1200
+                         for value in (327, -328, 1638, -1639, 4587, -4588))
+        with patch.object(meet.cloud_meet_stage,"time",clock):
+            stage.played(10.48,frame)
+            self.assertFalse(stage.levels)
+            stage.articulated = True
+            stage.played(10.48,frame)
+            stage.played(10.78,frame)
+            levels = stage._upcoming(103)
+            self.assertEqual(levels[:7],[[100000+i*50,n] for i,n in enumerate([0,1,1,2,2,3,0])])
+            self.assertTrue(all(at<=100500 for at,_ in levels))
+            self.assertEqual(stage._upcoming(100.12),levels[:3])
+            stage.stop()
+            stage.played(11.08,frame)
+            self.assertFalse(stage.levels)
+
+    async def test_only_played_audio_drives_levels_under_the_same_authorized_lease(self):
+        def sheet(key):
+            return {"portrait":key,"articulation":f"/motion/{key}-articulation.webm"}
+        with patch.object(call_media,"motion",side_effect=sheet):
+            self.change()
+            async with self.connected() as (q, audio):
+                self.assertFalse((await self.feed.updates.get())["motion"])
+                await self.demonstrate(q,"start_camera",{"camera":True})
+                first = await self.feed.updates.get()
+                self.assertEqual((first["motion"], first["levels"]), ("articulation", []))
+                # Four 50 ms slices plus a burst queued ahead of playout.
+                frame = b"".join(value.to_bytes(2,"little",signed=True)*1200
+                                 for value in (0, -400, 1800, -5100))
+                chunk = b64encode(frame).decode()
+                for _ in range(7):
+                    await q.put(SimpleNamespace(type="session.output_audio.delta",delta=chunk))
+                packet = await self.feed.updates.get()
+                self.assertEqual(set(packet), set(first))
+                self.assertTrue(packet["levels"])
+                self.assertTrue(all(at<packet["expires"] and 0<=level<=3 for at,level in packet["levels"]))
+                later = await self.feed.updates.get()
+                self.assertEqual(later["expires"],packet["expires"])
+                self.assertLessEqual(len(later["levels"]),13)
+                self.assertEqual(audio.frames,[chunk]*7)
+                self.change(camera=False)
+                while (off := await self.feed.updates.get())["portrait"]:
+                    self.assertLessEqual(len(off["levels"]),13)
+                self.assertNotIn("levels",off)
+                self.assertFalse(off["motion"])
+                self.assertNotIn("levels",await self.feed.updates.get())
+
+    async def test_only_active_visit_sends_a_committed_deck_and_permission_stops_it(self):
+        async with self.connected() as (q, _):
+            await self.feed.updates.get()
+            shown = await self.demonstrate(q, "demo_one", self.deck)
+            self.assertEqual(shown["visual_order"], 1)
+            while not (frame := await self.feed.updates.get())["deck"]:
+                pass
+            self.assertEqual(frame["deck"], self.deck)
+            self.change(present=False)
+            off = await self.feed.updates.get()
+            self.assertFalse(off["deck"])
+            self.assertEqual(off["portrait"],"")
+            self.change()
+            self.assertFalse((await self.feed.updates.get())["deck"])
+            self.assertIn("error",await self.demonstrate(q,"demo_again",self.deck))
+            with store.database(self.f.path) as db:
+                entries = list(db.execute("SELECT request,result FROM org_voice_tools"))
+                self.assertEqual([row[0] for row in entries],["demo_one"])
+                self.assertNotIn(self.deck["title"],entries[0][1])
+
+    async def test_agent_can_show_camera_and_walkthrough_independently(self):
+        async with self.connected() as (q, _):
+            self.assertFalse((await self.feed.updates.get())["portrait"])
+            self.assertEqual((await self.demonstrate(q,"demo",self.deck))["visual_order"],1)
+            self.assertEqual((await self.feed.updates.get())["deck"],self.deck)
+            self.assertEqual((await self.demonstrate(q,"start_camera",{"camera":True}))["visual_order"],1)
+            together = await self.feed.updates.get()
+            self.assertEqual(together["portrait"],self.opts["portrait"])
+            self.assertEqual((together["sequence"],together["deck"]),(1,self.deck))
+            await self.demonstrate(q,"stop_camera",{"camera":False})
+            after = await self.feed.updates.get()
+            self.assertEqual((after["portrait"],after["sequence"],after["deck"]),("",1,self.deck))
+            self.change(camera=False)
+            self.assertIn("error",await self.demonstrate(q,"denied_camera",{"camera":True}))
+
+    async def test_present_survives_camera_change_and_explicit_stop(self):
+        async with self.connected() as (q, _):
+            await self.feed.updates.get()
+            await self.demonstrate(q,"demo_first",self.deck)
+            while not (await self.feed.updates.get())["deck"]:
+                pass
+            self.change(camera=False)
+            remaining = await self.feed.updates.get()
+            self.assertEqual(remaining["portrait"],"")
+            self.assertEqual(remaining["deck"], self.deck)
+            self.assertEqual((await self.demonstrate(q,"demo_stop",{}))["visual_order"], 2)
+            self.assertIsNone((await self.feed.updates.get())["deck"])
+
+    async def test_named_clip_replay_keeps_one_sequence_and_obeys_present_revocation(self):
+        self.enterContext(patch.dict(os.environ, STUDIO_PRESENTATION_CLIPS="paper"))
+        self.change()
+        clip = {"clip": "paper"}
+        async with self.connected() as (q, _):
+            await self.feed.updates.get()
+            self.assertIn("error", await self.demonstrate(q, "unlisted", {"clip": "other"}))
+            first = await self.demonstrate(q, "reviewed", clip)
+            self.assertEqual(first["visual_order"], 1)
+            while not (frame := await self.feed.updates.get())["deck"]:
+                pass
+            self.assertEqual(frame["deck"], clip)
+            # Duplicate Live events do not produce a second tool reply.
+            await q.put(SimpleNamespace(type="response.event", event={"type":"response.output_item.done",
+                "item":{"type":"function_call","name":"present_steps","call_id":"reviewed",
+                        "arguments":json.dumps(dict(deck=json.dumps(clip)))}}))
+            same = await self.feed.updates.get()
+            self.assertEqual((same["sequence"], same["deck"]), (frame["sequence"], clip))
+            self.assertTrue(self.out.empty())
+            self.change(present=False)
+            while (off := await self.feed.updates.get())["deck"]:
+                self.assertEqual(off["sequence"], frame["sequence"])
+            self.assertEqual(off["portrait"], "")
+            self.assertIn("error", await self.demonstrate(q, "withdrawn", clip))
+
+    async def test_revocation_and_restore_before_next_poll_cannot_replay(self):
+        async with self.connected() as (q, audio):
+            await self.feed.updates.get()
+            await self.demonstrate(q,"demo_first",self.deck)
+            while not (await self.feed.updates.get())["deck"]:
+                pass
+            self.change(present=False)
+            self.change()
+            self.assertIn("error",await self.demonstrate(q,"demo_after_restore",self.deck))
+            await self.feed.done.wait()
+            self.assertTrue(self.feed.updates.empty())
+            await q.put(SimpleNamespace(type="session.output_audio.delta",delta=receipts.FRAME))
+            while not audio.frames:
+                await asyncio.sleep(.01)
+
+    async def test_no_visual_receipt_until_renderer_acknowledges_playout(self):
+        self.feed.response = "waiting"
+        async with self.connected() as (q, _):
+            await self.feed.updates.get()
+            self.assertIn("error",await self.demonstrate(q,"demo_not_connected",self.deck))
+            self.feed.response = "rendered"
+            await self.feed.updates.get()
+            self.assertIn("visual_order",await self.demonstrate(q,"demo_new",self.deck))
+
+    async def test_lost_renderer_has_no_new_admission_and_keeps_receipt(self):
+        self.feed.response = "failed"
+        async with self.connected() as (q, audio):
+            await self.feed.done.wait()
+            await q.put(SimpleNamespace(type="session.output_audio.delta",delta=receipts.FRAME))
+            while not audio.frames:
+                await asyncio.sleep(.01)
+
+    async def test_early_withdrawal_reveals_nothing(self):
+        self.f.withdraw_start = True
+        with self.assertRaises(store.Conflict):
+            async with self.connected():
+                self.fail("A withdrawn visit cannot enter the relay.")
+        self.assertTrue(self.feed.updates.empty())
+        self.assertEqual(self.f.leaves, ["/bot_1/leave"])
+
+    async def test_private_address_accepts_exactly_one_consumer(self):
+        async with self.lobby.slot(stage=True) as (url,peer):
+            self.assertRegex(url,renderer.URL+"$")
+            path = url[url.index("/studio-stage/"):]
+            class Request(Feed):
+                request = SimpleNamespace(path=path)
+                async def wait_closed(inner):
+                    await inner.done.wait()
+            first, duplicate = Request(),Request()
+            task = asyncio.create_task(self.lobby.accept(first))
+            self.assertIs(await peer, first)
+            await self.lobby.accept(duplicate)
+            self.assertTrue(duplicate.done.is_set())
+        await task
+        again = Request()
+        await self.lobby.accept(again)
+        self.assertTrue(again.done.is_set())
+
+
+class Adapter(TestCase):
+    def test_both_fresh_renderers_required_or_audio_only(self):
+        from ops.meet import lease
+        health = "renderer_two running healthy\nrenderer_one running healthy\n"
+        with patch.object(lease.subprocess,"run") as run:
+            run.return_value=SimpleNamespace(returncode=0,stdout=health)
+            self.assertTrue(lease.stage_ready())
+            for invalid in ("",health.replace("one","two"),health.replace("healthy","starting",1)):
+                run.return_value=SimpleNamespace(returncode=0,stdout=invalid)
+                self.assertFalse(lease.stage_ready())
+            for failure in (OSError(),lease.subprocess.TimeoutExpired("check",2)):
+                run.side_effect=failure
+                self.assertFalse(lease.stage_ready())
+        for success in (True,False):
+            driver=Mock()
+            driver.execute_script.return_value=success
+            with patch.object(renderer,"browser",return_value=driver):
+                if success:
+                    renderer.preflight()
+                else:
+                    with self.assertRaises(RuntimeError):
+                        renderer.preflight()
+                driver.quit.assert_called_once()
+
+    def test_articulation_video_requires_a_staged_portrait_and_local_browser(self):
+        with TemporaryDirectory() as tmp, patch.object(renderer, "ROOT", Path(tmp)):
+            motion = Path(tmp) / "motion"
+            motion.mkdir()
+            for key in ("p01", "p16", "p17"):
+                (motion / f"{key}-articulation.webm").write_bytes(key.encode())
+
+            def get(key, host="127.0.0.1"):
+                request = Mock(path=f"/motion/{key}-articulation.webm", client_address=(host, 80))
+                renderer.Handler.do_GET(request)
+                return request
+
+            for key in ("p01", "p16"):
+                get(key).send.assert_called_once_with("video/webm", key.encode())
+            for rejected in (get("p02"), get("p17"), get("p01", "192.0.2.1")):
+                rejected.send.assert_not_called()
+                rejected.send_error.assert_called_once_with(404)
+
+    def test_approved_clip_asset_is_local_and_requires_the_exact_webm_name(self):
+        with TemporaryDirectory() as tmp, patch.object(renderer, "ROOT", Path(tmp)):
+            clips = Path(tmp) / "clips"
+            clips.mkdir()
+            for name in ("paper-2.webm", "paper-2.mp4", "Paper.webm", "a" * 41 + ".webm"):
+                (clips / name).write_bytes(b"fixture")
+            def get(name, host="127.0.0.1"):
+                request = Mock(path="/clips/" + name, client_address=(host, 80))
+                renderer.Handler.do_GET(request)
+                return request
+            local = get("paper-2.webm")
+            local.send.assert_called_once_with("video/webm", b"fixture")
+            local.send_error.assert_not_called()
+            for rejected in (get("paper-2.webm", "192.0.2.1"), get("paper-2.mp4"), get("Paper.webm"),
+                             get("missing.webm"), get("paper-2.webm?v=1"), get("a" * 41 + ".webm")):
+                rejected.send.assert_not_called()
+                rejected.send_error.assert_called_once_with(404)
+
+    def test_exact_camera_destination_and_no_other_output(self):
+        api = Mock(return_value={"id":"bot_1"}, supports_roster=True)
+        stage = "https://studio-voice.internal:8443/studio-stage/"+"a"*43
+        args = dict(ticket="a"*64, link="https://meet.google.com/abc-defg-hij", name="Test",
+                    remaining=900, audio=STAGE_ORIGIN+"/studio-audio/"+"b"*43,
+                    presentation=STAGE_ORIGIN+"/studio-audio/"+"c"*43)
+        adapter = AttendeeProvider(api)
+        adapter.create(stage=stage, **args)
+        _, body = api.call_args.args
+        self.assertTrue(command._allowed("",body))
+        for bad in (stage+"?query", stage[:-1], stage.replace("studio-voice.internal","other.invalid")):
+            with self.assertRaises(ValueError):
+                adapter.create(stage=bad,**args)
+            self.assertFalse(command._allowed("",dict(body, voice_agent_settings={"url":bad})))
+        self.assertFalse(command._allowed("",dict(body, voice_agent_settings={"url":stage,"screenshare_url":stage})))
+        api.assert_called_once()
+
+    def test_pinned_manager_handshake_and_eof_blank_a_single_offer(self):
+        app = renderer.Renderer()
+        self.addCleanup(app.close)
+        closed = threading.Event()
+        driver = Mock()
+        driver.execute_async_script.return_value = {"type":"answer","sdp":"synthetic"}
+        driver.execute_script.return_value = "rendered"
+        approved = {"name":"Test","sequence":0}
+        class Stream:
+            send = Mock()
+            def close(self):
+                closed.set()
+            def __iter__(self):
+                return iter([json.dumps(approved)])
+        stream = Stream()
+        offer = {"type":"offer","sdp":"synthetic"}
+        data = {"url":"https://studio-voice.internal:8443/studio-stage/"+"q"*43}
+        with patch.object(renderer,"browser",return_value=driver),patch.object(renderer,"connect",return_value=stream) as dial:
+            self.assertEqual(app.request("/keepalive",{}),{})
+            self.assertEqual(app.request("/offer",offer)["type"],"answer")
+            self.assertEqual(app.request("/start_streaming",data),{})
+            self.assertTrue(closed.wait(2))
+            with self.assertRaises(ValueError):
+                app.request("/start_streaming",data)
+            with self.assertRaises(ValueError):
+                app.request("/offer",offer)
+            self.assertEqual(app.request("/shutdown",{}),{})
+            dial.assert_called_once_with(data["url"])
+        self.assertEqual(driver.execute_script.call_args.args, ("studioStage.end()",))
+        stream.send.assert_called_once_with("rendered")
+        driver.quit.assert_called_once()

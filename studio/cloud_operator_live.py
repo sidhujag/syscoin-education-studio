@@ -214,7 +214,8 @@ def _event(data):
 
 
 class _Stream:
-    def __init__(self, identity, receive, send, nonce, authorize):
+    def __init__(self, identity, receive, send, nonce, authorize, *, displays=False):
+        self.displays = displays
         self.identity,self.read,self.write,self.nonce = identity,receive,send,nonce
         self.authorize = authorize
         self.started = False
@@ -274,7 +275,7 @@ async def meeting(identity, *, authorize=None, channel=None):
         if (hello.get("type") != "ready" or not isinstance(nonce,str)
                 or not re.fullmatch("[0-9a-f]{64}",nonce)):
             raise Refused(_UNAVAILABLE)
-        yield _Stream(identity,receive,send,nonce,authorize)
+        yield _Stream(identity,receive,send,nonce,authorize,displays=hello.get("displays") is True)
 
 
 async def _private(identity,profile,sdp,*,channel=None):
@@ -282,6 +283,15 @@ async def _private(identity,profile,sdp,*,channel=None):
     try:
         async with asyncio.timeout(18):
             async with (meeting(identity,channel=channel) if channel is not None else meeting(identity)) as stream:
+                # The internal offer crosses only the Studio mailbox. Select
+                # tools before signing so a voice-only installation can answer.
+                if "_display" in profile:
+                    from copy import deepcopy
+                    from . import call_media
+                    profile = deepcopy(profile)
+                    display = profile.pop("_display")
+                    if stream.displays:
+                        call_media.offer(profile, camera=display["camera"])
                 packet = dict(type="private",session=profile,sdp=sdp)
                 await stream.send(packet)
                 result = await stream.read()

@@ -54,7 +54,7 @@ async function mount(t,width,options={}){
         `});
       assert.equal(url.origin,origin);
       if(url.pathname!=="/api/studio"){
-        assert.match(url.pathname,/^\/(?:[a-z-]+\.(?:js|css|svg)|signin\.html)?$/);
+        assert.match(url.pathname,/^\/(?:[a-z-]+\.(?:js|css|svg)|(?:p01|team)\.png|signin\.html)?$/);
         return route.fulfill({path:path.join(__dirname,"../portal",url.pathname==="/"?"index.html":url.pathname)});
       }
       assert.equal(request.headers()["x-studio-request"],"1");

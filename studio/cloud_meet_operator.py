@@ -10,7 +10,7 @@ from . import cloud_operator_live, cloud_ssh
 # Match ops/meet/command.py. Only the host may open media streams.
 _HEADER = struct.Struct("!cII")
 _LIMITS = {b"L": 4096, b"R": 2_000_000, b"O": 0, b"D": 65536, b"C": 0}
-_MAX_STREAMS = 2 * 42 + 1  # audio and presentation per slot, plus an idle challenge
+_MAX_STREAMS = 3 * 42 + 1  # audio, presentation and optional visuals per slot, plus an idle challenge
 
 
 class _Bridge:

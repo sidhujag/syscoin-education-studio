@@ -22,8 +22,8 @@ before(async()=>{browser=await chromium.launch({executablePath:process.env.CHROM
   args:["--use-fake-device-for-media-stream"]});});
 after(()=>browser?.close());
 
-async function portal(t,{role="owner",width=1150,timezoneId}={}){
-  const p=await browser.newPage({viewport:{width,height:760},isMobile:width<500,hasTouch:width<500,
+async function portal(t,{role="owner",width=1150,timezoneId,engine=browser}={}){
+  const p=await engine.newPage({viewport:{width,height:760},isMobile:width<500,hasTouch:width<500,
     offline:true,serviceWorkers:"block",timezoneId});
   p.setDefaultTimeout(4000);
   await p.clock.install({time:new Date(now*1000)});
@@ -58,7 +58,7 @@ async function portal(t,{role="owner",width=1150,timezoneId}={}){
       }
       assert.equal(url.origin,origin);
       if(url.pathname!=="/api/studio"){
-        assert.match(url.pathname,/^\/(index\.html|signin\.html|app\.js|worklog\.js|chat-nav\.js|chat-size\.js|knowledge\.css|knowledge\.js|participants\.js|participants\.css|thread-files\.js|peer-compute\.js|chat\.js|oversight\.js|hosting\.js|public\.js|research\.js|community\.js|inbox\.js|learning\.js|peers\.js|media\.js|groups\.js|ui\.js|access\.js|work\.js|storyboard\.js|voice\.js|resources\.js|engineering\.js|signin\.js|style\.css|syscoin\.svg)?$/);
+        assert.match(url.pathname,/^\/(index\.html|signin\.html|app\.js|worklog\.js|chat-nav\.js|chat-size\.js|knowledge\.css|knowledge\.js|participants\.js|participants\.css|thread-files\.js|peer-compute\.js|chat\.js|oversight\.js|hosting\.js|public\.js|research\.js|community\.js|inbox\.js|learning\.js|peers\.js|media\.js|groups\.js|ui\.js|access\.js|work\.js|storyboard\.js|voice\.js|portraits\.js|portraits\.css|portrait-image\.js|p01\.png|team\.png|call-media\.js|call-media\.css|stage\.js|stage\.css|presence\.js|resources\.js|engineering\.js|signin\.js|style\.css|syscoin\.svg)?$/);
         const rules=headers.filter(rule=>new RegExp("^"+rule.source+"$").test(url.pathname));
         return route.fulfill({path:path.join(__dirname,"../portal",url.pathname==="/"?"index.html":url.pathname),
           headers:Object.fromEntries(rules.flatMap(rule=>rule.headers.map(h=>[h.key,h.value])))});
@@ -2636,7 +2636,9 @@ async function liveCall(t,width=390,pending=false,independent=false,configuratio
   };
   await open();
   await p.click('[data-member="coordinator"]');
-  assert.match(await p.getAttribute("#call","title"),/Paid OpenAI Live.*transcript/);
+  const tooltip=await p.getAttribute("#call","title");
+  assert.match(tooltip,/OpenAI Live.*transcript/);
+  assert.doesNotMatch(tooltip,/paid|price|cost|[$¢]/i);
   assert.equal(await p.evaluate(()=>audioTrace.peers),0);
   await p.click("#call");
   return fixture;
@@ -2935,14 +2937,24 @@ test("Closing the member before microphone consent cannot make a paid call",asyn
 
 // Native offers, answers and senders in an offline page. Synthetic media and a
 // local Live channel let the test time permissions, sessions and disconnects.
-async function screenCall(t,{width=390,mode=""}={}){
-  const fixture=await portal(t,{width});
+let cameraBrowser;
+after(()=>cameraBrowser?.close());
+async function screenCall(t,{width=390,mode="",motion}={}){
+  if(mode.startsWith("camera"))cameraBrowser??=await chromium.launch({executablePath:process.env.CHROME_PATH,
+    args:["--use-fake-device-for-media-stream","--use-fake-ui-for-media-stream"]});
+  const fixture=await portal(t,{width,engine:mode.startsWith("camera")?cameraBrowser:browser});
   const {p,handlers,open,user,posts}=fixture;
   if(mode==="loopback"){
     // As in the audio-only peer test below, allow local RTP packets only.
     // All HTTP stays intercepted and neither peer has any ICE servers.
     await p.context().grantPermissions(["microphone"],{origin});
     await p.context().setOffline(false);
+  }
+  if(mode.startsWith("camera")){
+    // Chromium is launched with fake devices. No camera is opened until the
+    // second, explicitly video-only request in these fixtures.
+    handlers.snapshot().members[0].portrait="p01";
+    await p.context().grantPermissions(["camera"],{origin});
   }
   user.voice=true;
   await p.addInitScript(mode=>{
@@ -2957,7 +2969,21 @@ async function screenCall(t,{width=390,mode=""}={}){
       }
       return probe.mic=mic.stream;
     }};
-    if(mode!=="no picker")devices.getDisplayMedia=async request=>{
+    if(mode.startsWith("camera")){
+      const media=navigator.mediaDevices,audio=devices.getUserMedia;
+      probe.cameras=[];
+      devices.getSupportedConstraints=()=>media.getSupportedConstraints();
+      devices.getUserMedia=async request=>{
+        if(!request.video)return audio(request);
+        probe.requests.push(request);
+        if(probe.mode==="deny camera")throw new DOMException("Declined","NotAllowedError");
+        if(probe.mode==="wait camera")await new Promise(done=>probe.allowCamera=done);
+        const stream=await media.getUserMedia(request);
+        probe.cameras.push(stream.getVideoTracks()[0]);
+        return stream;
+      };
+    }
+    if(!["no picker","camera only"].includes(mode))devices.getDisplayMedia=async request=>{
       probe.picks.push({request,active:navigator.userActivation.isActive});
       if(probe.mode==="deny")throw new DOMException("Declined","NotAllowedError");
       if(probe.mode==="wait")await new Promise(resolve=>{probe.allow=resolve;});
@@ -2965,6 +2991,9 @@ async function screenCall(t,{width=390,mode=""}={}){
       const ctx=canvas.getContext("2d"),stream=canvas.captureStream(10);
       const track=stream.getVideoTracks()[0];
       probe.tracks.push(track);
+      if(mode==="camera"){
+        ctx.fillStyle="#ff00ff";ctx.fillRect(0,0,300,150);
+      }
       if(mode==="loopback"){
         let n=0;
         const paint=setInterval(()=>{
@@ -3041,7 +3070,7 @@ async function screenCall(t,{width=390,mode=""}={}){
     probe.audio=()=>probe.mic.getAudioTracks()[0];
   },mode);
   handlers.voice=async body=>body.action==="start"?
-    mode==="lost answer"?"drop":{sdp:await p.evaluate(sdp=>probe.answer(sdp),body.sdp),expires:now+1800}:
+    mode==="lost answer"?"drop":{sdp:await p.evaluate(sdp=>probe.answer(sdp),body.sdp),expires:now+1800,motion}:
     body.action==="end"?{ended:true}:{events:[]};
   await open();
   await p.click('[data-member="coordinator"]');
@@ -3097,7 +3126,7 @@ test("Private screen · absent in Meet and in a group conversation",async t=>{
 for(const width of [320,1180])test("Private screen · explicit sharing, mute, stop and re-share at "+width,async t=>{
   const {p,share,posts}=await screenCall(t,{width});
   await share.waitFor();
-  assert.match(await p.innerText("#screen-status"),/OpenAI.*7¢/);
+  assert.equal(await p.textContent("#screen-status"),"");
   await p.fill("#draft","Question for later");
   await p.clock.fastForward(4200);
   assert.equal(await p.evaluate(()=>probe.picks.length),0);
@@ -3172,9 +3201,10 @@ for(const mode of ["no picker","no H264","VP8 offer","VP8 answer","inactive","re
 test("Private screen · stays off with "+mode,async t=>{
   const {p,share,posts,failed}=await screenCall(t,{mode});
   await p.clock.fastForward(5000);
-  assert.ok(await share.isHidden());
-  assert.deepEqual(await p.evaluate(()=>[probe.offers.length,probe.picks.length,probe.audio().readyState]),
-    [mode==="VP8 offer"?2:1,0,failed?"ended":"live"]);
+  assert.ok(await share.isHidden()&&await p.isHidden("#share-camera"));
+  assert.deepEqual(await p.evaluate(()=>[probe.offers.length,probe.requests.length,probe.picks.length,probe.audio().readyState]),
+    [mode==="VP8 offer"?2:1,1,0,failed?"ended":"live"]);
+  if(!failed)assert.deepEqual(await checkCallBar(p),["Mute","More call options","End call"]);
   if(["VP8 answer","inactive","rejected"].includes(mode))
     assert.match(await p.innerText("#screen-status"),/unavailable.*audio only/);
   assert.equal(posts.filter(item=>item.body.action==="start").length,1);
@@ -14546,4 +14576,515 @@ for(const width of [320,1180])test("Member standing · older repairs and explici
   await review.getByText(/Repair credit remains on hold/).waitFor();
   assert.deepEqual(posts.map(({body:b})=>[b.work,b.revision,b.version]),[[17,4,7]]);
   assert.equal(await p.inputValue("#draft"),"Keep this draft.");
+});
+
+async function callShot(p,label){
+  if(process.env.STUDIO_TEST_SHOTS)await p.locator("#detail").screenshot({
+    path:path.join(process.env.STUDIO_TEST_SHOTS,label+".png"),animations:"disabled"});
+}
+
+// Do not let Playwright scroll a covered control into view before measuring.
+async function checkCallBar(p){
+  const bar=await p.locator("#call-tools").evaluate(el=>{
+    const buttons=[...el.querySelectorAll("button")].filter(b=>b.getClientRects().length);
+    const status=[...document.querySelectorAll("#call-status,#screen-status:not(:empty)")];
+    const targets=[...buttons,...status,document.getElementById("draft"),document.getElementById("post")];
+    return {
+      blocked:targets.filter(b=>{
+        const r=b.getBoundingClientRect();
+        return !b.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));
+      }).map(b=>b.id),
+      small:buttons.filter(b=>b.offsetWidth<44||b.offsetHeight<44).map(b=>b.id),
+      names:buttons.map(b=>b.getAttribute("aria-label")),
+      tooltips:buttons.map(b=>b.title),
+      icons:buttons.filter(b=>b.querySelector('svg[aria-hidden="true"]')).length
+    };
+  });
+  assert.deepEqual(bar.blocked,[]);
+  assert.deepEqual(bar.small,[]);
+  assert.deepEqual(bar.tooltips,bar.names);
+  assert.equal(bar.icons,bar.names.length);
+  assert.doesNotMatch(await p.innerText("#call-bar"),/paid|price|cost|[$¢]/i);
+  assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+  return bar.names;
+}
+
+// Wait through dispatch and rendering even for receipts expected to be ignored.
+async function callUpdate(p,responseId){
+  const reply=p.waitForResponse(r=>r.url().endsWith("op=voice")&&r.request().postDataJSON().action==="update");
+  if(responseId)await p.evaluate(id=>probe.channel.onmessage({data:JSON.stringify({
+    type:"response.event",event:{type:"response.completed",response:{id}}
+  })}),responseId);
+  else await p.clock.fastForward(12500);
+  await (await reply).finished();
+  await p.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+}
+
+for(const width of [320,1180])test("Private video · human camera and screen share a single sender at "+width,async t=>{
+  const {p,share,posts}=await screenCall(t,{width,mode:"camera"});
+  const camera=p.locator("#share-camera");
+  await camera.waitFor();
+  assert.equal(await p.textContent("#screen-status"),"");
+  assert.equal(posts.find(post=>post.body.action==="start").body.demos,true);
+  assert.deepEqual(await p.evaluate(()=>[probe.video(),probe.requests.length,probe.picks.length]),[null,1,0]);
+  await callShot(p,"audio-"+width);
+  await p.fill("#draft","Message for later");
+  await camera.press("Enter");
+  await p.waitForFunction(()=>probe.video()===probe.cameras[0]&&document.querySelector(".call-preview video")?.videoWidth);
+  assert.deepEqual(await p.evaluate(()=>[probe.requests[1].audio,!!probe.requests[1].video,probe.audio().enabled]),[false,true,true]);
+  await share.click();
+  await p.waitForFunction(()=>{
+    const mixed=probe.video()?.canvas;
+    if(mixed?.width!==1280)return false;
+    const ctx=mixed.getContext("2d");
+    // Full display in the left column, changing synthetic camera on the right.
+    const [r,g,b]=ctx.getImageData(460,355,1,1).data;
+    return r>230&&g<30&&b>230&&ctx.getImageData(1040,300,165,120).data
+      .some((c,i)=>i%4!==3&&c>100);
+  });
+  assert.deepEqual(await p.evaluate(()=>[probe.picks.length,probe.requests.length,probe.offers.length]),[1,2,1]);
+  await p.click("#mute");
+  assert.deepEqual(await p.evaluate(()=>[probe.audio().enabled,probe.video().enabled]),[false,true]);
+  await callShot(p,"sharing-"+width);
+  assert.deepEqual(await checkCallBar(p),["Unmute","Stop camera","Stop sharing","More call options","End call"]);
+  await p.evaluate(()=>{probe.oldMix=probe.video();});
+  await camera.click();
+  await p.waitForFunction(()=>probe.video()===probe.tracks[0]&&probe.cameras[0].readyState==="ended"&&probe.oldMix.readyState==="ended");
+  assert.ok(await p.isHidden(".call-preview"));
+  await camera.click();
+  await p.waitForFunction(()=>probe.cameras.length===2&&probe.video()?.canvas?.width===1280);
+  await share.click();
+  await p.waitForFunction(()=>probe.video()===probe.cameras[1]&&probe.tracks[0].readyState==="ended");
+  await p.evaluate(()=>probe.connection("disconnected"));
+  assert.equal(await p.evaluate(()=>probe.cameras[1].readyState),"ended");
+  await p.evaluate(()=>probe.connection("connected"));
+  await p.clock.fastForward(13000);
+  assert.deepEqual(await p.evaluate(()=>[probe.video(),probe.requests.length,probe.picks.length]),[null,3,1]);
+  assert.equal(await p.inputValue("#draft"),"Message for later");
+  assert.equal(posts.filter(item=>item.body.action==="start").length,1);
+  for(const {op,body} of posts.slice(1)){
+    assert.equal(op,"voice");
+    assert.doesNotMatch(body.payload,/screen|camera|video|image|base64/i);
+  }
+});
+
+test("Private video · camera without display picker, denial, manual retry and browser stop",async t=>{
+  const {p,share,posts}=await screenCall(t,{mode:"camera only"});
+  const camera=p.locator("#share-camera");
+  await camera.waitFor();
+  assert.ok(await share.isHidden());
+  await p.evaluate(()=>probe.mode="deny camera");
+  await camera.click();
+  await p.locator("#screen-status").filter({hasText:/Camera not shared/}).waitFor();
+  assert.deepEqual(await p.evaluate(()=>[probe.cameras.length,probe.requests.length,probe.video(),probe.audio().readyState]),[0,2,null,"live"]);
+  await p.evaluate(()=>probe.mode="");
+  await camera.click();
+  await p.waitForFunction(()=>probe.video()===probe.cameras[0]);
+  await p.evaluate(()=>{const t=probe.video();t.stop();t.dispatchEvent(new Event("ended"));});
+  await p.waitForFunction(()=>probe.video()===null);
+  assert.equal(await camera.getAttribute("aria-pressed"),"false");
+  assert.ok(await camera.isEnabled());
+  assert.equal(posts.length,1);
+});
+
+test("Private video · a late camera permission cannot cross hangup into a new call",async t=>{
+  const {p}=await screenCall(t,{mode:"camera"});
+  await p.evaluate(()=>probe.mode="wait camera");
+  await p.click("#share-camera");
+  await p.waitForFunction(()=>!!probe.allowCamera);
+  await p.click("#hangup");
+  await p.evaluate(()=>{probe.emit("session.closed");probe.ready=false;});
+  await p.click("#call:enabled");
+  await p.waitForFunction(()=>probe.ready);
+  await p.evaluate(()=>{probe.emit("session.started");probe.allowCamera();});
+  await p.waitForFunction(()=>probe.cameras[0]?.readyState==="ended");
+  assert.deepEqual(await p.evaluate(()=>[probe.video(),probe.audio().readyState,probe.replaced.filter(Boolean)]),[null,"live",[]]);
+  assert.equal(await p.locator("#call-controls").count(),1);
+  assert.equal(await p.getAttribute("#share-camera","aria-pressed"),"false");
+});
+
+for(const width of [320,1180])test("Private video · follow once, stop and reopen without taking over the caller’s devices at "+width,async t=>{
+  const {p,handlers,posts}=await screenCall(t,{width,mode:"camera"});
+  const more=p.locator("#call-more"),stage=p.locator(".stage-toggle");
+  const activate=button=>width===320?button.tap():button.press("Enter");
+  const names=["Mute","Share camera","Share screen","More call options","End call"];
+  assert.deepEqual(await checkCallBar(p),names);
+  assert.ok(await p.isHidden("#call-presentation"));
+  await activate(more);
+  assert.equal(await more.getAttribute("aria-expanded"),"true");
+  assert.ok(await p.isHidden("#agent-camera")&&await p.isHidden(".call-room"));
+  assert.deepEqual(await p.locator("#call-controls button:visible").allTextContents(),["View a clip"]);
+  assert.ok(await stage.evaluate(e=>e===document.activeElement));
+  await p.keyboard.press("Escape");
+  assert.equal(await more.getAttribute("aria-expanded"),"false");
+  assert.equal(await p.evaluate(()=>document.activeElement.id),"call-more");
+  assert.deepEqual(await p.evaluate(()=>[probe.video(),probe.requests.length,probe.picks.length]),[null,1,0]);
+  const deck={title:"Planting herbs",steps:[{title:"Prepare the pot",text:"Leave space for drainage.",items:["Soil","Basil"]},
+    {title:"Water",text:"Water the soil lightly."}]};
+  let offer={presentation:deck,presentation_id:"deck-1"};
+  handlers.voice=body=>body.action==="update"?{events:[],...offer}:{};
+  await p.fill("#draft","Still writing.");
+  await p.keyboard.press("ArrowLeft");
+  await callUpdate(p);
+  await p.waitForSelector(".stage-player");
+  assert.deepEqual(await p.evaluate(()=>[document.activeElement.id,document.activeElement.selectionStart]),["draft",13]);
+  await p.keyboard.type(" here");
+  await callShot(p,"stage-"+width);
+  assert.deepEqual(await checkCallBar(p),names);
+  const transport=p.locator(".stage-player .stage-actions button");
+  assert.equal(await transport.count(),4);
+  assert.ok(await transport.evaluateAll(buttons=>{
+    const box=document.querySelector("#call-visual").getBoundingClientRect();
+    return buttons.every(button=>{
+      const r=button.getBoundingClientRect();
+      return r.top>=box.top&&r.bottom<=box.bottom&&r.height>=44;
+    });
+  }),"First step and playback controls should fit together");
+  assert.match(await p.getAttribute(".stage-player canvas","aria-label"),/Prepare the pot/);
+  if(width===320)assert.match(await p.innerText(".stage-text"),/Leave space for drainage/);
+  await activate(p.getByRole("button",{name:"Next",exact:true}));
+  await callUpdate(p);
+  assert.match(await p.getAttribute(".stage-player canvas","aria-label"),/Water the soil/);
+  await activate(p.getByRole("button",{name:"Stop",exact:true}));
+  assert.ok(await p.isHidden("#call-presentation"));
+  assert.equal(await p.evaluate(()=>document.activeElement.id),"call-more");
+  assert.equal(await p.getAttribute(".stage-player canvas","aria-label"),null);
+  await callUpdate(p);
+  assert.ok(await p.isHidden("#call-presentation"));
+  offer={presentation:{...deck,title:"More herbs"},presentation_id:"deck-2"};
+  await callUpdate(p);
+  assert.ok(await p.isHidden("#call-presentation"));
+  await activate(more);
+  await callShot(p,"reopen-"+width);
+  await activate(p.getByRole("button",{name:"View walkthrough"}));
+  assert.ok(await p.isVisible(".stage-player")&&await p.isHidden("#call-controls"));
+  assert.match(await p.getAttribute(".stage-player canvas","aria-label"),/More herbs/);
+  assert.equal(await p.inputValue("#draft"),"Still writing here.");
+  assert.deepEqual(await p.evaluate(()=>[probe.video(),probe.requests.length,probe.picks.length,probe.sent.length]),[null,1,0,0]);
+  assert.equal(posts.filter(item=>item.body.action==="start").length,1);
+  assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+  await p.click("#hangup");
+  assert.equal(await p.locator("#call-media").count(),0);
+});
+
+test("Private video · a rejected second source leaves the original display live",async t=>{
+  const {p,share,posts}=await screenCall(t,{mode:"camera"});
+  await share.click();
+  await p.waitForFunction(()=>probe.video()===probe.tracks[0]);
+  await p.evaluate(()=>probe.mode="lost sender");
+  await p.click("#share-camera");
+  await p.waitForFunction(()=>probe.cameras[0]?.readyState==="ended");
+  assert.match(await p.innerText("#screen-status"),/combine views/);
+  assert.deepEqual(await p.evaluate(()=>[probe.video()===probe.tracks[0],probe.video().readyState,probe.sent.length]),[true,"live",1]);
+  await p.evaluate(()=>probe.mode="camera");
+  await p.click("#share-camera");
+  await p.waitForFunction(()=>probe.video()?.canvas?.width===1280);
+  await p.evaluate(()=>{probe.mix=probe.video();probe.mix.stop();probe.mix.dispatchEvent(new Event("ended"));});
+  await p.waitForFunction(()=>probe.video()===null);
+  assert.ok(await p.evaluate(()=>[...probe.cameras,...probe.tracks].every(t=>t.readyState==="ended")));
+  assert.equal(await p.evaluate(()=>probe.audio().readyState),"live");
+  assert.equal(posts.filter(item=>item.body.action==="start").length,1);
+});
+
+test("Private video · a motion source is not an invitation to show it or capture the caller",async t=>{
+  const motion={portrait:"p01",listening:"/motion/p01-listening.webm",speaking:"/motion/p01-speaking.webm"};
+  const {p,handlers,posts}=await screenCall(t,{width:390,mode:"camera",motion});
+  const view=p.locator(".call-room canvas");
+  assert.equal(await view.count(),0);
+  // The page's ordinary asset interceptor rejects any premature motion request.
+  // Serve a synthetic two-frame loop and verify the decoded changes on screen.
+  const bytes=await p.evaluate(async()=>{
+    const {video}=await import("./storyboard.js");
+    const frames=["blue","green"].map((color,i)=>({start_ms:i*400,end_ms:(i+1)*400,
+      svg:'<svg width="1280" height="720" xmlns="http://www.w3.org/2000/svg">'+
+        '<rect width="1280" height="720" fill="'+color+'"/></svg>'}));
+    return [...new Uint8Array(await (await video({frames,duration_ms:800},()=>true,()=>{})).arrayBuffer())];
+  });
+  const reads=[];
+  for(const src of [motion.listening,motion.speaking])await p.route(origin+src,route=>{
+    reads.push(src);
+    return route.fulfill({contentType:"video/webm",body:Buffer.from(bytes)});
+  });
+  let signal;
+  handlers.voice=body=>body.action==="update"?{events:[],...signal}:{};
+  async function camera(id,on){
+    signal={agent_camera_id:id,agent_camera:on};
+    await callUpdate(p,"turn-"+posts.length);
+  }
+  await p.fill("#draft","One more question");
+  await camera("cam1",true);
+  await view.waitFor();
+  for(const channel of [2,1])await p.waitForFunction(channel=>{
+    const pixel=document.querySelector(".call-room canvas").getContext("2d").getImageData(640,360,1,1).data;
+    return pixel[channel]>100&&pixel[3-channel]<30;
+  },channel);
+  assert.equal(await p.evaluate(()=>document.activeElement.id),"draft");
+  await callShot(p,"motion-390");
+  await checkCallBar(p);
+  await p.tap("#call-more");
+  await p.getByRole("button",{name:/Hide Aster.s video/}).tap();
+  assert.ok(await view.isHidden());
+  await camera("cam1",true);
+  assert.ok(await view.isHidden());
+  await p.tap("#call-more");
+  await p.getByRole("button",{name:/Show Aster.s video/}).tap();
+  assert.ok(await view.isVisible());
+  await camera("off1",false);
+  await camera("cam1",true);
+  assert.equal(await view.count(),0);
+  assert.deepEqual(reads.sort(),[motion.listening,motion.speaking]);
+  assert.equal(await p.inputValue("#draft"),"One more question");
+  assert.deepEqual(await p.evaluate(()=>[probe.requests.length,probe.picks.length,probe.video(),probe.sent.length]),[1,0,null,0]);
+});
+
+for(const [width,height] of [[320,432],[390,844],[1180,540]])test("Private video · call controls while sharing and typing at "+width+"×"+height,async t=>{
+  const {p,share,handlers,posts}=await screenCall(t,{width,mode:"camera"});
+  await p.setViewportSize({width,height});
+  await p.evaluate(()=>probe.mode="wait");
+  if(width<500)await share.tap();else await share.press("Space");
+  await p.waitForFunction(()=>!!probe.allow);
+  await p.clock.fastForward(2300);
+  assert.ok(await share.isDisabled());
+  await checkCallBar(p);
+  await p.evaluate(()=>{probe.mode="";probe.allow();});
+  await p.waitForFunction(()=>probe.video()===probe.tracks[0]);
+  await p.fill("#draft","I have another question");
+  const deck={title:"Fundamentals",steps:[{title:"Get started",text:"Pick a topic."}]};
+  let attempts=0;
+  handlers.voice=body=>body.action!=="update"?{}:
+    ++attempts===1?"drop":{events:[],presentation:deck,presentation_id:"intro"};
+  await callUpdate(p);
+  await p.waitForSelector(".stage-player");
+  assert.equal(attempts,2);
+  assert.deepEqual(posts[2],posts[1]);
+  await callShot(p,"typing-"+width+"x"+height);
+  assert.deepEqual(await checkCallBar(p),["Mute","Share camera","Stop sharing","More call options","End call"]);
+  if(width===390){
+    await p.evaluate(()=>{
+      Object.defineProperties(visualViewport,{height:{configurable:true,value:384},offsetTop:{configurable:true,value:36}});
+      visualViewport.dispatchEvent(new Event("resize"));
+    });
+    await p.waitForSelector("#detail.keyboard");
+    await callShot(p,"typing-keyboard");
+    await checkCallBar(p);
+    await p.evaluate(()=>{
+      delete visualViewport.height;delete visualViewport.offsetTop;
+      visualViewport.dispatchEvent(new Event("resize"));
+    });
+  }
+  assert.match(await p.innerText("#screen-status"),/Sharing with Aster/);
+  assert.equal(await p.evaluate(()=>document.activeElement.id),"draft");
+  await p.keyboard.press("?");
+  await p.press("#call-more","Enter");
+  await callShot(p,"sharing-more-"+width);
+  await checkCallBar(p);
+  await p.keyboard.press("Escape");
+  assert.equal(await p.evaluate(()=>document.activeElement.id),"call-more");
+  await p.evaluate(()=>probe.connection("disconnected"));
+  assert.equal(await p.evaluate(()=>probe.tracks[0].readyState),"ended");
+  await p.clock.fastForward(3600);
+  await p.waitForSelector("#call-status:has-text('disconnected')");
+  assert.ok(await p.isHidden("#call-tools")&&await p.isHidden("#call-presentation"));
+  assert.equal(await p.inputValue("#draft"),"I have another question?");
+  assert.deepEqual(await p.evaluate(()=>[probe.requests.length,probe.picks.length,probe.audio().readyState]),[1,1,"ended"]);
+  assert.equal(posts.filter(row=>row.body.action==="start").length,1);
+});
+
+test("Private video · presentation receipts do not replay a stopped demonstration",async t=>{
+  const {p,handlers,posts}=await screenCall(t,{width:320,mode:"camera"});
+  const deck={title:"Shelving",steps:[{title:"Books",text:"Arrange alphabetically."}]};
+  let response;
+  handlers.voice=body=>body.action==="update"?{events:[],...response}:{};
+  async function receipt(id,value){
+    response={presentation_id:id,presentation:value};
+    await callUpdate(p,"turn-"+posts.length);
+  }
+  await receipt("deck-1",deck);
+  await p.waitForSelector(".stage-player");
+  await receipt("stop-1",null);
+  await p.waitForSelector("#call-presentation",{state:"hidden"});
+  await receipt("deck-1",deck);
+  assert.ok(await p.isHidden("#call-presentation"));
+  await receipt("deck-2",{...deck,title:"New shelf"});
+  await p.waitForSelector(".stage-player");
+  assert.match(await p.getAttribute(".stage-player canvas","aria-label"),/New shelf/);
+  await receipt("stop-1",null);
+  await receipt("deck-1",deck);
+  await receipt("stop-1",null);
+  assert.ok(await p.isVisible(".stage-player"));
+  assert.ok(await p.isHidden(".stage-actions button:has-text('Open new walkthrough')"));
+  await p.setViewportSize({width:320,height:432});
+  await callShot(p,"stage-short");
+  await checkCallBar(p);
+  await p.getByRole("button",{name:"Stop",exact:true}).click();
+  assert.equal(await p.evaluate(()=>document.activeElement.id),"call-more");
+  assert.equal(await p.evaluate(()=>probe.video()),null);
+  assert.ok(posts.slice(1).every(({op,body})=>op==="voice"&&body.action==="update"&&!JSON.parse(body.payload).tools.length));
+});
+
+async function meetProfile(t,{width=390,independent=false}={}){
+  const page=await portal(t,{width}),{p,user,handlers,open}=page;
+  user.voice=true;
+  const lead=handlers.snapshot().members.find(m=>m.id==="eng");
+  Object.assign(lead,{portrait:"p02",independent});
+  handlers.messages=member=>({member,items:[],...(independent?{voice:true}:{preferences:memberChoices(member)})});
+  const settings={revision:0,binding:"a".repeat(64),portrait:"p02",camera:false,present:false};
+  handlers.voice=data=>{
+    assert.equal(data.action,"visuals");
+    if("revision" in data){
+      assert.equal(data.revision,settings.revision);
+      assert.equal(data.binding,settings.binding);
+      settings.revision++;settings.camera=data.camera;settings.present=data.present;
+    }
+    return settings;
+  };
+  await open();await p.click("#branches button");await p.click("#profile-toggle");
+  await p.waitForSelector("#meet-video summary");
+  return {...page,lead,settings};
+}
+
+for(const width of [320,1180])test("Meet video · only deliberate saves change the two outputs at "+width,async t=>{
+  const {p,posts}=await meetProfile(t,{width,independent:width===320});
+  await p.fill("#draft","Keep my DM");await p.clock.fastForward(4100);
+  assert.deepEqual(posts,[]);
+  if(width===320)await p.tap("#meet-video summary");
+  else await p.locator("#meet-video summary").press("Enter");
+  const camera=p.getByRole("checkbox",{name:"Camera",exact:true});
+  const present=p.getByRole("checkbox",{name:"Share screen",exact:true});
+  await camera.waitFor();
+  await callShot(p,"meet-settings-open-"+width);
+  assert.ok(await p.locator("#meet-video").evaluate(el=>{
+    const panel=el.parentElement.getBoundingClientRect(),box=el.getBoundingClientRect();
+    return box.top>=panel.top&&box.bottom<=panel.bottom;
+  }));
+  assert.ok(!await camera.isChecked()&&!await present.isChecked()&&await p.isDisabled("#meet-video-save"));
+  await camera.press("Space");
+  await p.clock.fastForward(4100);
+  const read={action:"visuals",member:"eng"};
+  assert.deepEqual(posts,[{op:"voice",body:read}]);
+  await p.locator("#meet-video-save").press("Enter");
+  await p.waitForSelector("#meet-video-status:text-is('Saved.')");
+  await callShot(p,"meet-video-"+width);
+  await present.check();await camera.uncheck();await p.click("#meet-video-save");
+  await p.waitForSelector("#meet-video-status:text-is('Saved.')");
+  assert.deepEqual(posts,[{op:"voice",body:read},
+    {op:"voice",body:{...read,binding:"a".repeat(64),revision:0,camera:true,present:false}},
+    {op:"voice",body:{...read,binding:"a".repeat(64),revision:1,camera:false,present:true}}]);
+  assert.equal(await p.inputValue("#draft"),"Keep my DM");
+  assert.ok(await p.locator("#person-more").evaluate(el=>el.scrollWidth<=el.clientWidth));
+});
+
+for(const committed of [false,true])test("Meet video · lost save reply, committed="+committed,async t=>{
+  const {p,handlers,posts}=await meetProfile(t);
+  const apply=handlers.voice;
+  await p.click("#meet-video summary");
+  await p.check("#meet-present");
+  handlers.voice=body=>{
+    if("revision" in body){
+      if(committed)apply(body);
+      return "drop";
+    }
+    return committed?apply(body):{error:"Unavailable",status:503};
+  };
+  await p.click("#meet-video-save");
+  if(committed)await p.waitForSelector("#meet-video-status:text-is('Confirmed.')");
+  else{
+    await p.waitForSelector("#meet-video-retry");
+    assert.ok(await p.isHidden("#meet-video-options"));
+    handlers.voice=apply;
+    await p.click("#meet-video-retry");
+  }
+  await p.waitForSelector("#meet-present");
+  assert.equal(await p.isChecked("#meet-present"),committed);
+  assert.ok(await p.isDisabled("#meet-video-save"));
+  assert.deepEqual(posts.map(x=>x.body.revision),committed?[undefined,0,undefined]:[undefined,0,undefined,undefined]);
+});
+
+test("Meet video · a late read for another member cannot grant either output",async t=>{
+  const {p,handlers,posts,settings}=await meetProfile(t);
+  const old=Promise.withResolvers(),began=Promise.withResolvers();
+  handlers.voice=data=>{
+    if(data.member==="eng"){began.resolve();return old.promise;}
+    return {...settings,revision:3,binding:"b".repeat(64),present:true};
+  };
+  await p.click("#meet-video summary");await began.promise;
+  await p.click("#reports button");await p.click("#profile-toggle");
+  await p.click("#meet-video summary");await p.waitForSelector("#meet-present:checked");
+  const late=p.waitForResponse(r=>r.url().endsWith("op=voice"));
+  old.resolve({...settings,camera:true});await late;
+  await p.clock.fastForward(4100);
+  assert.equal(await p.textContent("#person"),"Alex Reed");
+  assert.ok(await p.isChecked("#meet-present")&&!await p.isChecked("#meet-camera"));
+  assert.deepEqual(posts.map(({body})=>body),["eng","dev-1"].map(member=>({action:"visuals",member})));
+});
+
+test("Meet video · opening a waiting save again reads only after settlement",async t=>{
+  const {p,handlers,posts}=await meetProfile(t);
+  const release=Promise.withResolvers(),began=Promise.withResolvers(),apply=handlers.voice;
+  handlers.voice=async data=>{
+    if("revision" in data){began.resolve();await release.promise;}
+    return apply(data);
+  };
+  await p.click("#meet-video summary");await p.check("#meet-camera");
+  await p.click("#meet-video-save");await began.promise;
+  assert.ok(await p.isDisabled("#meet-video-save"));
+  await p.click("#side-close");await p.click("#profile-toggle");
+  await p.click("#meet-video summary");await p.waitForSelector("#meet-video-status:has-text('Loading')");
+  assert.ok(await p.isHidden("#meet-video-options"));
+  await p.fill("#draft","Writing");release.resolve();
+  await p.waitForSelector("#meet-camera:checked");
+  assert.equal(await p.evaluate(()=>document.activeElement.id),"draft");
+  assert.deepEqual(posts.map(x=>x.body.revision),[undefined,0,undefined]);
+});
+
+test("Meet video · a conflict replaces a stale choice and refusal never grants",async t=>{
+  const {p,settings,handlers,posts}=await meetProfile(t,{independent:true});
+  const apply=handlers.voice;
+  await p.click("#meet-video summary");await p.check("#meet-present");
+  Object.assign(settings,{camera:true,binding:"b".repeat(64),revision:2});
+  let status=409;
+  handlers.voice=data=>"revision" in data?{error:"Denied",status}:apply(data);
+  await p.click("#meet-video-save");await p.waitForSelector("#meet-video-status:has-text('changed')");
+  await callShot(p,"meet-video-conflict");
+  assert.ok(await p.isChecked("#meet-camera")&&!await p.isChecked("#meet-present"));
+  assert.ok(await p.isDisabled("#meet-video-save"));
+  status=400;
+  await p.check("#meet-present");await p.click("#meet-video-save");
+  await p.waitForSelector("#meet-video-status:has-text('permission')");
+  assert.ok(!await p.isChecked("#meet-present"));
+  status=428;
+  await p.check("#meet-present");await p.click("#meet-video-save");
+  await p.waitForSelector("#meet-video-confirm");
+  await callShot(p,"meet-video-confirm");
+  handlers.voice=apply;
+  await p.uncheck("#meet-camera");await p.click("#meet-video-save");
+  await p.waitForSelector("#meet-video-status:text-is('Saved.')");
+  assert.ok(!settings.camera&&!settings.present&&await p.isHidden("#meet-video-confirm"));
+  assert.deepEqual(posts.map(x=>x.body.revision),[undefined,0,undefined,2,2,2]);
+});
+
+test("Meet video · changed portrait or voice permission closes edits, both can still turn off",async t=>{
+  const {p,lead,handlers,posts,settings}=await meetProfile(t,{independent:true});
+  await p.click("#meet-video summary");await p.check("#meet-present");
+  lead.portrait=settings.portrait="p03";
+  await p.clock.fastForward(4100);await p.waitForSelector("#meet-video:not([open])");
+  await p.click("#meet-video summary");await p.waitForSelector("#meet-present");
+  assert.ok(!await p.isChecked("#meet-present"));
+  settings.camera=settings.present=true;
+  handlers.messages=member=>({member,voice:false,items:[]});
+  await p.clock.fastForward(4100);await p.waitForSelector("#meet-video:not([open])");
+  await p.click("#meet-video summary");await p.waitForSelector("#meet-camera:checked");
+  await p.uncheck("#meet-camera");assert.ok(await p.isDisabled("#meet-video-save"));
+  await p.uncheck("#meet-present");await p.click("#meet-video-save");
+  await p.waitForSelector("#meet-video-status:text-is('Saved.')");
+  assert.ok(await p.isDisabled("#meet-camera")&&await p.isDisabled("#meet-present"));
+  assert.deepEqual(posts.map(x=>x.body.revision),[undefined,undefined,undefined,0]);
+});
+
+test("Meet video · viewers cannot open or load an agent’s settings",async t=>{
+  const {p,open,user,posts}=await portal(t,{role:"viewer",width:320});
+  user.voice=true;
+  await open();await p.click("#branches button");await p.waitForSelector("#person-more");
+  assert.ok(await p.isHidden("#meet-video"));
+  assert.deepEqual(posts,[]);
 });

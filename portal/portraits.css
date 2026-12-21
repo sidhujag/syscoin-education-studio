@@ -1,0 +1,63 @@
+/* A local portrait sits above the existing initials, even on cached posts.
+   Position only otherwise static faces. Chat posts already anchor their face. */
+:where([data-portrait]){position:relative}
+[data-portrait]::after{
+  content:"";position:absolute;inset:0;border-radius:50%;background:var(--portrait);
+  box-shadow:inset 0 0 0 1px #f1fff129;pointer-events:none
+}
+#detail :is(.thread-face,.rail-face,.post-face,#chat-avatar)[data-portrait],
+#participant-home :is(.ph-face,.ph-list .ph-face)[data-portrait]{border-radius:50%}
+.portrait-setup,.portrait-row,.portrait-profile{display:flex;align-items:center;gap:12px}
+.portrait-setup{flex-wrap:wrap;margin-top:18px;padding-top:12px;border-top:1px solid var(--hair)}
+.portrait-setup small{flex:1 1 220px}
+.portrait-row{margin-top:12px;max-width:600px;flex-wrap:wrap}
+.portrait-row select{flex:1 1 158px;text-overflow:ellipsis}
+.portrait-row button,.portrait-setup button{min-height:44px}
+.portrait-profile{flex-wrap:wrap;margin-bottom:12px;gap:9px 12px}
+.portrait-profile .avatar{height:58px;width:58px}
+.portrait-profile div{display:grid;flex:1 1 120px;gap:2px}
+.portrait-profile button{width:100%;min-height:44px}
+#participant-home .ph-identity button.portrait-self{padding:0;flex:none;position:relative;width:44px;height:44px}
+#participant-home .portrait-self::after{
+  position:absolute;bottom:0;right:0;content:"✎";background:#19382e;color:var(--mint);
+  width:19px;height:19px;text-align:center;font-size:13px;border-radius:50%;border:2px solid #0d1513
+}
+#participant-home .portrait-self .ph-face{border-radius:50%;width:40px;height:40px}
+
+.portrait-picker{
+  --pad:clamp(15px,4vw,24px);width:min(94vw,442px);max-height:min(94dvh,740px);padding:var(--pad);
+  box-shadow:0 24px 60px #0007
+}
+.portrait-picker[open]{display:flex;flex-direction:column;gap:12px}
+.portrait-heading{display:flex;align-items:center;gap:16px;flex:none}
+.portrait-heading h2{margin:3px 0 0;font-size:clamp(24px,6vw,32px);line-height:1.1}
+.portrait-preview,.portrait-option span{
+  display:grid;place-items:center;aspect-ratio:1;border-radius:50%;background:#27473e;
+  color:var(--mint);font-weight:550
+}
+.portrait-preview{width:clamp(66px,19vw,94px);font-size:23px;flex:none}
+.portrait-options{overflow:auto;min-height:84px;overscroll-behavior:contain;scroll-padding-block:8px}
+.portrait-help{display:block;padding:0 4px 6px}
+.portrait-grid{display:grid;grid-template-columns:repeat(4,1fr);gap:clamp(8px,3vw,14px);padding:8px}
+.portrait-option{position:relative;cursor:pointer;-webkit-tap-highlight-color:transparent}
+.portrait-option input{position:absolute;inset:0;opacity:0;height:100%;margin:0;cursor:pointer}
+.portrait-option span{pointer-events:none}
+.portrait-option:hover span,.portrait-option input:checked+span{box-shadow:0 0 0 2px #13241f,0 0 0 4px var(--mint)}
+.portrait-option input:checked+span::before{
+  content:"✓";display:grid;place-items:center;position:absolute;bottom:0;right:-2px;
+  color:#072417;background:var(--mint);font-size:13px;font-weight:bold;width:20px;height:20px;
+  border-radius:50%;border:2px solid #13241f;z-index:1
+}
+.portrait-option input:focus-visible+span{outline:2px solid #ffcb7e;outline-offset:4px}
+.portrait-initials{display:flex;align-items:center;gap:10px;min-height:44px;padding:0 8px;font-size:14px;cursor:pointer}
+.portrait-picker .portrait-initials input{width:18px;height:18px;margin:0;accent-color:var(--mint)}
+.portrait-picker .buttons{justify-content:flex-end;border-top:1px solid var(--hair);padding-top:14px}
+.portrait-picker button{min-height:44px}
+.portrait-note{padding-inline:4px;color:var(--mint)}
+@media(max-height:500px){
+  .portrait-picker{--pad:12px}
+  .portrait-picker[open]{gap:7px}
+  .portrait-picker .buttons{padding-top:8px}
+  .portrait-preview{width:52px}
+  .portrait-heading h2{font-size:22px}
+}

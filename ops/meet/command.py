@@ -28,6 +28,13 @@ OCCUPIED = "?" + "&".join("states=" + state for state in STATES)
 
 def _admission(plan):
     """Only the ephemeral Studio participant. No alternate endpoints or recordings."""
+    if isinstance(plan, dict) and "voice_agent_settings" in plan:
+        plan = plan.copy()
+        stage = plan.pop("voice_agent_settings")
+        if (not isinstance(stage, dict) or set(stage) != {"url"} or not isinstance(stage["url"], str)
+                or not re.fullmatch(r"https://studio-voice\.internal:8443/studio-stage/[a-zA-Z0-9_-]{43}",
+                                    stage["url"])):
+            return False
     if not isinstance(plan, dict) or set(plan) != {
             "bot_name", "meeting_url", "deduplication_key", "recording_settings",
             "websocket_settings", "automatic_leave_settings"}:
@@ -100,6 +107,9 @@ async def _relay(reader, writer, lease):
         await _send(writer, b"L", 0, b'{"busy":true}\n')
         return
     capacity = grant["capacity"]
+    offered = dict(capacity=capacity)
+    if grant.pop("stage", None) is True:
+        offered["stage"] = True
     if (set(grant) != {"socket", "capacity", "token"} or grant["socket"] != str(SOCKET)
             or not re.fullmatch(r"[a-zA-Z0-9]{32}", grant["token"])
             or type(capacity) is not int or not 1 <= capacity <= 42):
@@ -113,7 +123,7 @@ async def _relay(reader, writer, lease):
 
     async def media(source, client):
         nonlocal sequence
-        if not accepting or len(streams) >= capacity * 2 + 1:
+        if not accepting or len(streams) >= capacity * 3 + 1:
             client.close()
             return
         sequence += 1
@@ -189,7 +199,7 @@ async def _relay(reader, writer, lease):
     try:
         sock.bind(str(SOCKET))
         async with await asyncio.start_unix_server(media, sock=sock) as listener:
-            await _send(writer, b"L", 0, (json.dumps(dict(capacity=capacity)) + "\n").encode())
+            await _send(writer, b"L", 0, (json.dumps(offered) + "\n").encode())
             tasks = (asyncio.create_task(incoming()), asyncio.create_task(responses()))
             try:
                 await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)

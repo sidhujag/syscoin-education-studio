@@ -293,6 +293,9 @@ def _write(db, offer, now, placements):
     if offer.packet["formation"]:
         retained = {members[k] for k in kept if k in members}
         retired = sorted(offer.active.keys()-retained)
+        if retired:
+            from . import org_portraits
+            org_portraits.preserve(db)
         db.executemany("""UPDATE org_members SET active=0,retired_at=?,reason='Not placed during formation.'
             WHERE id=? AND active=1""", ((now, actor) for actor in retired))
     # Release only displaced top-level seats before a swap. No history,

@@ -22,7 +22,7 @@ _SERVER = ["session.started","session.resumed","session.closed","session.usage.u
 _RESULTS = ("response.completed","response.incomplete","response.failed")
 # The operator needs no hosted tool executor. Accept only the Studio voice functions
 # with their fixed argument types. No remote connectors, headers or custom endpoints.
-_FUNCTIONS = {"search_studio":{"query":"string"}, "studio_status":{"refresh_servers":"boolean"},
+_FUNCTIONS = {"present_steps":{"deck":"string"}, "search_studio":{"query":"string"}, "studio_status":{"refresh_servers":"boolean"},
               "leave_call":{}, "meet_attendance":{"action":"string","reference":"string"}}
 _OWNER = {"studio_work":{"request":"string"}, "send_studio_message":{"body":"string"}}
 _MEET = {"view_screen":{"screen":"integer"}}

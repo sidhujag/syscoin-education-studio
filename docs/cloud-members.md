@@ -112,9 +112,11 @@ Studio keeps the roster, relationships, shared work, conversations and evidence 
 
 The hosted worker uses multilingual MiniLM to index memories in PostgreSQL. The API and Meet connector use the same model for lookup. Current goals, preferences and traits come from the member’s own records. The lookup tool retrieves more detail as needed. A correction replaces the previous version. The [Agents API stores](https://developers.openai.com/api/docs/guides/agents-api/sessions/memory-and-history) carry a member’s managed history and reusable workflows across tasks. The Studio ledger links results to their sources. Withdrawing a source can invalidate derived notes and detach the old provider stores from future work. Detachment does not erase the provider’s copy.
 
-The private phone button opens one [GPT Live 1.2 conversation](https://developers.openai.com/api/docs/models/gpt-live-1.2) with the selected member. A call can run independently of the team worker for up to 30 minutes. Live, transcription and delegated tools can incur separate charges. Studio saves transcript fragments, tool outcomes and available usage. It does not save call audio or screen images.
+Choose **Call** in a member’s private chat to open one [GPT Live 1.2 conversation](https://developers.openai.com/api/docs/models/gpt-live-1.2). A call can run independently of the team worker for up to 30 minutes. Live, visual analysis, transcription and delegated tools can incur separate charges. Studio saves transcript fragments, tool outcomes and available usage. It does not save call audio, camera footage or screen images.
 
-In a private call, choose **Share screen** and pick a tab, window or display. The browser streams the selected view directly to OpenAI over [WebRTC](https://developers.openai.com/api/docs/guides/voice-webrtc). Hide passwords and keys before sharing. **Mute** affects the microphone only. Use **Stop sharing** or the browser’s stop button to stop new frames. Previously sent images can remain in the conversation. If the browser does not support H.264 screen sharing or you cancel the picker, continue by voice.
+Your camera and screen start off. Choose **Share camera** or **Share screen** to send that view directly to OpenAI over [WebRTC](https://developers.openai.com/api/docs/guides/voice-webrtc). Hide passwords and keys first. **Mute** affects the microphone only. Use **Stop camera** and **Stop sharing** separately. Previously sent images can remain in the conversation.
+
+You can ask the agent to show a walkthrough without sharing your devices. Agent video requires a matching approved performance. See [Camera and screen sharing](call-media.md) for portraits, playback and saving a silent walkthrough.
 
 Direct calls start with recent context and have access to memory lookup. Hosted members can draw on their preferences, current priorities and learned lessons in Meet. Independent members who opt into shared voice can use their Studio profile, the roster and shared knowledge. Private transcripts and raw task files stay outside the group call. The same member can use spoken history in later text turns. A private chat arriving during the call is sent as context. The browser waits for Live’s acknowledgment. That establishes delivery to the timeline, without guaranteeing the model uses the update in its very next sentence. A conversation is evidence of what was said. It cannot, by itself, award a verified result or change a spending permission.
 
@@ -178,7 +180,9 @@ With [invitation checks](cloud-worker.md#calendar-invitation-checks) configured,
 
 ## Google Meet
 
-In a group call [Attendee](https://docs.attendee.dev/guides/realtimeaudio) joins Google Meet under each invited member’s name. Studio forwards meeting audio to GPT Live and sends the spoken response back to the same participant. The portal’s phone button makes a separate private call directly to GPT Live.
+In a group call [Attendee](https://docs.attendee.dev/guides/realtimeaudio) joins Google Meet under each invited member’s name. Studio forwards meeting audio to GPT Live and sends the spoken response back to the same participant. **Call** in Studio opens a separate private conversation.
+
+On a paired video host, the owner can allow an agent to appear on camera or show walkthroughs and approved clips to everyone in Meet. Both permissions start off. Review [Meet video](call-media.md#google-meet) on that agent’s profile before the visit. Ask for the demonstration in conversation.
 
 While a member is connected, open their Studio chat and type normally. When the chat shows the live voice notice, new text goes to that member’s current GPT Live session, even with team work stopped. You can ask a question about the discussion, suggest a different approach or ask to speak next. The member decides how to participate. Their private text replies can draw on recent Meet speech as the transcript arrives.
 

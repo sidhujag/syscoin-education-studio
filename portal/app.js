@@ -1,4 +1,5 @@
 import { $, node, text, showProgress, departmentName, memberRole, matchesMember, rememberPosition } from "./ui.js";
+import { paintPortrait, workspacePortraits } from "./portraits.js";
 import { researchPanel } from "./research.js";
 import { communityPanel } from "./community.js";
 import { chatPanel, memberPreferences } from "./chat.js";
@@ -8,6 +9,7 @@ import { groups } from "./groups.js";
 import { drawWork, expandedWork, decisionWait, taskComposer, sitePrompt, decisionPrompt } from "./work.js";
 import { managedAccess, modelAccess } from "./access.js";
 import { voicePanel } from "./voice.js";
+import { meetVideoSettings } from "./call-media.js";
 import { learningPanel } from "./learning.js";
 import { peerPanel } from "./peers.js";
 import { conversationTools } from "./worklog.js";
@@ -145,7 +147,9 @@ const site=sitePrompt(body=>change(async()=>{
   await api("browser",body);
   notice("Sent to the browser. Check the task for the outcome.");
 }));
+const portraits=workspacePortraits({api,refresh,owner,state:()=>state,member:id=>roster.get(id)});
 const chat=chatPanel({api,name:memberName,steering,apps:()=>apps,busy:()=>busy,refresh,model:()=>session?.direct_model,
+  portrait:id=>id==="owner"?state?.owner_portrait:roster.get(id)?.portrait,
   references:body=>{if(hasRail())linkReferences(body,rail.reference);},
   sharedVoice:()=>memberDetails?.sharedVoice,
   openDiscussion:(root,id,info)=>tools.discussion(root,id,info),openQuote,
@@ -154,6 +158,7 @@ const chat=chatPanel({api,name:memberName,steering,apps:()=>apps,busy:()=>busy,r
 const currentMember=()=>owner()&&!retired&&!thread&&roster.has(selected)?selected:null;
 const preferences=memberPreferences(api,currentMember);
 const inspection=memberInspection(api,currentMember);
+const meetVideo=meetVideoSettings(api,()=>Date.now()<session?.expires_at*1000?currentMember():null);
 const picker=groups({api,state:()=>state,allowed:()=>owner()&&!busy&&!retired,refresh,
   session:()=>session,updated:()=>refresh(),opened:row=>showConversation(row,true),
   confirmPeople(id){
@@ -175,7 +180,7 @@ const voice=voicePanel(api,(id,ended)=>{
 },()=>session?.expires_at,()=>{
   if(messageCursor)text("latest","New message · Back to latest");
   else refresh();
-});
+},id=>roster.get(id)?.portrait);
 let inboxTarget=null;
 // A history read can finish after the owner has returned to a draft or
 // another control. Still reveal the source, but leave that newer focus alone.
@@ -186,7 +191,8 @@ $("detail").addEventListener("focusin",keepChatFocus);
 $("detail").addEventListener("input",keepChatFocus);
 const switchingBusy="Finish the current operation before switching chats.";
 const conversation=()=>selected&&(thread||"dm:"+selected);
-const tools=conversationTools({api,name:memberName,thread:conversation,apps:()=>apps,clearInspection:inspection.clear,
+const tools=conversationTools({api,name:memberName,thread:conversation,apps:()=>apps,
+  clearInspection(){inspection.clear();meetVideo.close();},
   session:()=>owner()&&!retired?session:null,resize:chat.resize,changed:refresh,
   posted:()=>stream.live()?stream.posted():refresh(),settled:()=>rail.recheck(),
   version:()=>state.version,busy:()=>busy,ready:()=>!waitingRoster,
@@ -511,6 +517,7 @@ function portalStream(){
 }
 const stream=portalStream();
 function clean(){
+  portraits.close();
   clearTimeout(sessionTimer);
   appLoad=null;apps?.clear();apps=null;
   for(const row of $("alert").querySelectorAll(".delivery-notice"))row.remove();
@@ -606,7 +613,9 @@ function elapsed(t){
   return s<60?"Just now":s<3600?Math.floor(s/60)+"m ago":s<86400?Math.floor(s/3600)+"h ago":Math.floor(s/86400)+"d ago";
 }
 function avatar(p){
-  return node("span","avatar",p.name.split(/\s+/u).slice(0,2).map(s=>s[0]).join(""));
+  const face=node("span","avatar",p.name.split(/\s+/u).slice(0,2).map(s=>s[0]).join(""));
+  if(p.portrait)face.ariaHidden="true";
+  return paintPortrait(face,p.portrait);
 }
 function lastActivity(p){
   if(p.assignment)return (p.assignment.active?"Assigned · ":"Last task · ")+elapsed(p.assignment.at);
@@ -700,6 +709,7 @@ function render(){
   text("working-label",outside?"With shared tasks":"Working now");
   text("working",state.members.filter(p=>outside?p.assignment?.active:p.working).length);
   $("team-threads").hidden=!session.briefing;
+  portraits.update();
   $("welcome").hidden=!onboarding;
   $("directory").hidden=onboarding;
   $("remote-chat").hidden=$("team-chat").hidden=onboarding||!owner()||!roster.has("coordinator");
@@ -1075,7 +1085,7 @@ function resetThread(){
   openingHistory=null;
   delivery=null;
   tools.reset(!!selected&&$("detail").open);
-  preferences.reset();inspection.reset();
+  preferences.reset();inspection.reset();portraits.show(null);
   // Release the local previews before revoking the previous member's
   // preview mode. Otherwise teardown redraws an image during pagehide.
   steering.reset();chat.reset();
@@ -1507,6 +1517,7 @@ function calendarTag(value=""){
 }
 function clearSchedule(){
   memberDetails=null;
+  meetVideo.show(null);
   chat.previews(false);
   calendarTag();
   for(const id of ["member-schedule","member-calendar","member-meet","member-voice-note"]){
@@ -1544,6 +1555,7 @@ function invitationDetails(calendar,now,stamp,hasMeet){
 }
 function memberStatus(){
   const p=roster.get(selected);
+  portraits.show(p);
   if(thread||!p)return clearSchedule();
   const manager=roster.get(p.manager_id);
   text("description",memberRole(p)+(manager?" · Reports to "+manager.name:"")+
@@ -1562,6 +1574,7 @@ function memberStatus(){
   const [invitation,meet]=invitationDetails(memberDetails.calendar,now,stamp,memberDetails.hasMeet);
   $("member-meet").hidden=!meet||!voiceAllowed();
   text("member-meet",voiceAllowed()?meet:"");
+  meetVideo.show(session.voice?p:null,voiceAllowed());
   $("member-calendar").hidden=!invitation;
   text("member-calendar",invitation);
   if(!plan){
@@ -1650,7 +1663,7 @@ $("activity").addEventListener("click",event=>{
       learning.hasDraft()||community.hasDraft())&&
     !confirm("Discard unsaved edits and drafts to confirm your account?"))event.preventDefault();
 });
-$("call-renew").onclick=e=>{
+$("meet-video-confirm").onclick=$("call-renew").onclick=e=>{
   e.preventDefault();
   if(!owner()||!selected||thread||busy||retired)return;
   if(!canLeaveChat())return;
@@ -1688,7 +1701,7 @@ function setFormer(value){
   $("draft").readOnly=value;
   $("post").disabled=busy||value;
   if(value){
-    preferences.reset();inspection.reset();
+    preferences.reset();inspection.reset();portraits.show(null);
     clearSchedule();
     $("direct-mode").hidden=true;
     drawMeet();
@@ -2144,6 +2157,7 @@ function navigate(verified){
     history.replaceState(null,"","#"+view);
     return;
   }
+  if(target!==view)portraits.close();
   if(channelsOnly()&&target!==view)closeChannels();
   version++;hideKey();site.close();
   if(view==="settings"&&target!==view){openSharing=false;checkingSetting=null;managed.reset();models.reset();clearKeyEdit();pool.reset();hosting.reset();$("agent-host").open=false;$("confirm").checked=false;}

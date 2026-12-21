@@ -90,6 +90,22 @@ def probe(name, path):
     return result.returncode == 0
 
 
+def stage_ready():
+    """An optional renderer outage must never take down audio admission."""
+    try:
+        if not (HERE / "compose.stage.yaml").is_file():
+            return False
+        result = subprocess.run(
+            ["docker", "compose", "-f", "compose.yaml", "-f", "compose.stage.yaml",
+             "ps", "--format", "{{.Service}} {{.State}} {{.Health}}", "renderer_one", "renderer_two"],
+            cwd=HERE, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL, text=True, timeout=2)
+        return result.returncode == 0 and sorted(result.stdout.splitlines()) == [
+            "renderer_one running healthy", "renderer_two running healthy"]
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        return False
+
+
 def main():
     if (sys.stdin.isatty() or sys.stdout.isatty() or not os.environ.get("SSH_CONNECTION")
             or HERE.stat().st_mode & 0o077 or HERE.owner() != os.environ.get("USER")):
@@ -110,7 +126,8 @@ def main():
         index = 0
         lingering = set()
         try:
-            send(token=token, socket=str(SOCKET), capacity=len(PARTICIPANTS))
+            stage = {"stage": True} if stage_ready() else {}
+            send(token=token, socket=str(SOCKET), capacity=len(PARTICIPANTS), **stage)
             while select.select([sys.stdin], [], [], 50)[0]:
                 line = sys.stdin.buffer.readline(160)
                 if not line.endswith(b"\n"):

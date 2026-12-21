@@ -1,3 +1,4 @@
+import { paintPortrait } from "./portraits.js";
 import { $, node, text, showProgress, memberRole, avatarInitials, avatarHue, rememberPosition } from "./ui.js";
 import { knowledge } from "./knowledge.js";
 
@@ -102,7 +103,7 @@ export function chatNavigation({api,allowed,roster,thread,tools,addCitation,choo
       mark.ariaHidden="true";
       mark.dataset.hue=avatarHue(person.id);
       b.dataset.sector=person.sector;
-      b.append(mark);b.title=person.name+" · "+memberRole(person);
+      b.append(paintPortrait(mark,person.portrait));b.title=person.name+" · "+memberRole(person);
     }else{
       const ns="http://www.w3.org/2000/svg",mark=document.createElementNS(ns,"svg");
       mark.setAttribute("viewBox","0 0 24 24");mark.setAttribute("aria-hidden","true");
@@ -135,7 +136,7 @@ export function chatNavigation({api,allowed,roster,thread,tools,addCitation,choo
     const term=fold(query.value.trim());
     const contacts=Array.from(order,id=>people.get(id)).filter(p=>p&&(!term||fold(p.name+" "+memberRole(p)).includes(term)));
     const list=contacts.slice(0,limit);
-    const next=JSON.stringify([page,term,expanded,thread(),list.map(p=>[p.id,p.name,p.role,p.sector]),contacts.length,[...counts]]);
+    const next=JSON.stringify([page,term,expanded,thread(),list.map(p=>[p.id,p.name,p.role,p.sector,p.portrait]),contacts.length,[...counts]]);
     if(next===signature){highlight();return;}
     signature=next;
     const items=Array.from(rail.querySelectorAll("[data-thread]"));

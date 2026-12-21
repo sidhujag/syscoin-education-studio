@@ -1,0 +1,64 @@
+/* Caller controls stay together and the media area yields to the chat. */
+#call-tools,#call-controls{display:flex;align-items:center;justify-content:center;gap:8px}
+#call-tools:has(#hangup[hidden]),#screen-status:empty,#call-media:not(:has(#call-visual>:not([hidden]))){display:none}
+#call-screen{display:contents}
+#detail #call-bar.live{
+  display:flex;flex-flow:column nowrap;align-items:stretch;justify-content:start;
+  gap:8px;max-height:max(53%,100% - 148px);padding:9px 12px;overflow:auto;
+  overscroll-behavior:contain;background:#101d1a
+}
+#detail #call-bar.live>:not(#call-media){flex:none}
+#detail #call-bar.live #call-status{flex:none;font-size:13px;text-align:center}
+#detail #call-bar.live #screen-status{color:#ffda9c;text-align:center;font-size:12px;overflow-wrap:anywhere}
+#detail #call-tools button{
+  width:46px;height:46px;min-width:44px;min-height:44px;padding:0;border:0;border-radius:50%;
+  background:#293b36;color:#f5faf8;display:grid;place-items:center;flex:none;transition:background-color .13s
+}
+#call-tools svg{width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:1.85;stroke-linecap:round;stroke-linejoin:round}
+#call-tools #call-more svg{stroke-width:3.6}
+#detail #call-tools button:hover{background:#40534c}
+#detail #call-tools :is(button[aria-pressed=true],button[aria-expanded=true]){background:var(--mint);color:#0c2c21}
+#detail #call-tools button[data-symbol=micOff]{background:#fee2dd;color:#78231f}
+#detail #call-tools #hangup{width:68px;border-radius:24px;background:#d8393c;color:white}
+#call-tools #hangup svg{fill:currentColor}
+#detail #call-tools #hangup:hover{background:#b22830}
+#detail #call-controls{flex-wrap:wrap}
+#detail #call-controls button,#detail #call-presentation button{min-height:44px;font-size:13px}
+#detail #call-controls button{padding:6px 12px}
+/* Only the visual scrolls when More opens or a phone keyboard shortens chat. */
+#call-media{min-height:0;min-width:0}
+#call-visual{--visual-limit:min(43dvh,400px);
+  display:flex;align-items:center;gap:6px;min-height:0;height:100%;max-height:var(--visual-limit);
+  overflow-y:auto;overscroll-behavior:contain;scrollbar-width:thin;scroll-padding-block:6px}
+#call-presentation{min-width:0;flex:1;align-self:flex-start}
+.call-room,.call-preview{position:relative;flex:1;min-width:0;border-radius:12px;overflow:hidden;background:#0b1412}
+.call-room canvas,.call-preview video{display:block;max-height:min(34dvh,310px);width:100%;object-fit:contain}
+.call-preview video{transform:scaleX(-1);max-height:min(18dvh,142px)}
+.call-preview::after{position:absolute;bottom:5px;left:5px;padding:2px 5px;background:#091511d9;color:white;
+  font-weight:500;font-size:11px;border-radius:5px;content:"You"}
+.call-room:not([hidden])+.call-preview{flex:0 0 24%}
+#call-visual:has(#call-presentation:not([hidden])) :is(.call-room,.call-preview){flex:0 0 22%;max-width:185px}
+#detail:has(#call-bar.live) #call-sources{max-height:8dvh}
+@media(max-width:540px){
+  #detail #call-bar.live{padding:7px 8px;gap:6px}
+  #call-tools{gap:clamp(6px,2.6vw,12px)}
+  #detail #call-tools button{width:44px;height:44px}
+  #detail #call-tools #hangup{width:62px}
+  #call-visual:has(#call-presentation:not([hidden])){flex-wrap:wrap;align-content:flex-start}
+  #call-presentation{flex:1 0 100%;order:-1}
+  #call-visual:has(#call-presentation:not([hidden])) :is(.call-room,.call-preview){flex:auto}
+}
+@container chat (max-height:560px){
+  #detail #call-bar.live{max-height:62%}
+}
+
+#meet-video{margin-top:6px;font-size:14px}
+#meet-video summary{padding:11px 0;min-height:44px;color:var(--mint);cursor:pointer}
+#meet-video summary:focus-visible{outline-offset:-2px;border-radius:6px}
+#meet-video small{display:block;line-height:1.45}
+#meet-video-options label{display:flex;gap:10px;cursor:pointer;padding-block:7px;min-height:44px}
+#meet-video-options label+label{border-top:1px solid var(--hair)}
+#meet-video .row{margin-top:6px;flex-wrap:wrap;gap:8px}
+#meet-video-status{flex:1 0 74px;color:var(--fg)}
+#meet-video button{min-height:44px;padding:8px 12px}
+#meet-video-confirm{display:inline-block;padding-block:11px}

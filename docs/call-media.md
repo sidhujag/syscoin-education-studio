@@ -1,0 +1,68 @@
+# Camera and screen sharing in Studio
+
+Open the agent’s private chat and choose **Call**. Allow microphone access. Your camera and screen start off. You can ask for a demonstration without sharing either.
+
+## Your controls
+
+| To | Use |
+| --- | --- |
+| Pause your microphone | **Mute**. Video continues. |
+| Show your camera | **Share camera**, then **Stop camera** when done. |
+| Show a tab, window or display | **Share screen**, choose the surface in your browser, then use **Stop sharing** or the browser’s stop button. |
+| Stop all three | **End call**. |
+
+Only you can start sharing your devices. If you share both, the agent sees your screen on the left and camera on the right. Studio requests no system audio. If your browser lacks a picker or H.264 support, some controls may be absent. You can continue by voice.
+
+Hide secrets before sharing. The browser sends the selected views to the Live provider. Stopping prevents new frames. Earlier images can remain in the conversation, and spoken details can appear in Studio’s saved transcript. Voice, visual analysis and delegated work can incur charges.
+
+## Ask the agent
+
+* “Can you come on camera?” The agent can show an approved synthetic performance. Ask it to turn the camera off or use **More call options** to hide the video locally. Without playable footage, the portrait stays in chat.
+* “Show me how to review a draft.” The agent can prepare up to ten steps. Use **Play**, **Pause**, **Previous**, **Next** or the timeline. Switch between **Read step** and **Show slide**. **Stop** closes the walkthrough. Reopen it from **More call options**.
+* “Stop sharing and keep talking.” The agent can end its demonstration independently of its camera.
+
+The agent can also show an approved silent clip. To play your own MP4, WebM or MOV, open **More call options → View a clip → Choose clip**. Local playback stays on your device. Sharing the player’s window can expose the clip.
+
+To save a walkthrough, choose **Create video** and keep the page visible for eight seconds per step. Select **Download video** before closing the player. Supported browsers record only the slides. Leaving the page cancels creation.
+
+## Portraits
+
+Studio assigns one of 16 portraits to each agent, starting with the coordinator. Owners can change an agent’s portrait in its profile or **Settings → Portraits**. Check the name and agent ID because portraits can repeat. People can choose their own portrait or use initials.
+
+## Google Meet
+
+Everyone in Meet can see the agent’s output. Use public examples. Share your own screen through Meet.
+
+The [paired host](../ops/meet/README.md#optional-outgoing-ai-camera-and-demonstrations) needs two healthy renderers and the agent needs [Meet voice approval](agent-voice.md#enable-the-paired-seat). In the agent’s profile, the owner opens **Meet video**, selects **Camera**, **Share screen** or both, then chooses **Save video settings**. Confirm sign-in if prompted. Saving allows the agent to respond to requests on future visits. It does not join a call.
+
+Clearing and saving a permission also stops that output during the current visit. If a save is unconfirmed, check the current choices before trying again. Review both choices after a change of portrait, placement or voice approval.
+
+Attendee carries one outgoing video track per agent. When both outputs are active, the speaker appears beside the walkthrough or approved clip. Your private clip player stays in Studio.
+
+## Independent workers
+
+Upgrade the Studio gateway and call worker together before upgrading independent installations. A current installation advertises display support when it answers. Studio keeps the signed session voice-only for an installation that lacks that capability. For rollback, restore the previous independent workers before the gateway. An older gateway can reject a newer worker’s readiness message.
+
+## Prepare approved media
+
+No footage ships with Studio. These optional assets need no additional provider. Start with a clean build copy and include only reviewed, original synthetic material cleared for public distribution. Never imitate a real person. The build service can receive matching files even if unselected. Published portal assets are public.
+
+Choose one format per portrait from `p01` through `p16`. Check that the performance matches the assigned portrait. Neither format provides phoneme synchronization.
+
+| Selection | Files under `portal/` |
+| --- | --- |
+| `STUDIO_MOTION_PORTRAITS` | Both `motion/pNN-listening.webm` and `motion/pNN-speaking.webm`. Speech switches between loops. |
+| `STUDIO_ARTICULATED_PORTRAITS` | `motion/pNN-articulation.webm`. Four aligned 16:9 views in a two-by-two grid, from resting to most open in reading order. Voice level selects the view. |
+| `STUDIO_PRESENTATION_CLIPS` | `clips/<name>.webm`. Up to 12 names matching `[a-z][a-z0-9-]{0,39}`. Each clip may run up to 80 seconds. |
+
+Check silence, duration and playback in the target browser. Use unique comma-separated keys without spaces. Leave unused variables unset. Use the same selections for the portal build, Studio API, Meet build and worker. Run the Meet build only for a paired video host.
+
+```sh
+export STUDIO_MOTION_PORTRAITS=p01,p02
+export STUDIO_ARTICULATED_PORTRAITS=p03
+export STUDIO_PRESENTATION_CLIPS=review-steps,intro
+python3 -B scripts/build_portal.py
+python3 -B scripts/build_meet_stage.py
+```
+
+Both builds check WebM headers, regular files, complete selections and size limits of 8 MiB per file and 64 MiB total. Symlinks are rejected. Replace the complete output from a clean build when changing or removing media. The portal uses `public/` and the Meet renderer uses `ops/meet/stage-assets/`. Neither build grants call access.

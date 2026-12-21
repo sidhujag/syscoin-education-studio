@@ -17,7 +17,7 @@ import secrets
 import signal
 import time
 
-from . import (cloud_calendar, cloud_live_chat, cloud_live_screen, cloud_presentation, cloud_voice,
+from . import (cloud_calendar, cloud_live_chat, cloud_live_screen, cloud_meet_stage, cloud_presentation, cloud_voice,
                org_attendance, org_invited, org_meet_chat, org_store as store, org_voice_access)
 from .attendee import Attendee, participants
 from .client_live import meeting_sdk as sdk
@@ -33,15 +33,16 @@ class Lobby:
         if not re.fullmatch(r"(?:wss://[a-zA-Z0-9.-]+|ws://127\.0\.0\.1)(?::\d{1,5})?",origin):
             raise ValueError("Use a private WSS origin or loopback.")
         self.origin=origin
+        self.stage_ready=False
         self.slots={}
 
     @asynccontextmanager
-    async def slot(self):
-        path="/studio-audio/"+secrets.token_urlsafe(32)
+    async def slot(self, *, stage=False):
+        path=("/studio-stage/" if stage else "/studio-audio/")+secrets.token_urlsafe(32)
         connected=asyncio.get_running_loop().create_future()
         self.slots[path]=connected
         try:
-            yield self.origin+path,connected
+            yield (self.origin.replace("wss://","https://") if stage else self.origin)+path,connected
         finally:
             self.slots.pop(path,None)
             if connected.done() and not connected.cancelled():
@@ -242,7 +243,7 @@ async def _first(*actions):
 
 
 async def relay(socket,live,bot,actor,floor,record,*,confirmed=None,name=None,captions=None,boundary=None,
-                on_exit=None,screens=None,guidance=None):
+                on_exit=None,screens=None,guidance=None,stage=None):
     """Forward audio immediately. Database and tool I/O run off the media path."""
     queue=asyncio.Queue(maxsize=32)
     forwarded=_ForwardedAudio()
@@ -357,9 +358,12 @@ async def relay(socket,live,bot,actor,floor,record,*,confirmed=None,name=None,ca
                 frame=b64decode(event.delta,validate=True)
                 sent=not draining and forwarded.play(floor,actor,frame,arrived)
                 if sent:
+                    until=floor.until
                     await socket.send(json.dumps(dict(bot_id=bot,trigger="realtime_audio.bot_output",
                         data=dict(chunk=event.delta,sample_rate=24000)),separators=(",",":")))
                     last_output=time.monotonic()
+                    if stage:
+                        stage.played(until,frame)
                     if not announced and not queue.full():
                         queue.put_nowait((dict(lines=[],tools=[],speaking=True),()))
                         announced=True
@@ -472,6 +476,10 @@ async def relay(socket,live,bot,actor,floor,record,*,confirmed=None,name=None,ca
                     draining=True
                     leaving.set()
                     continue
+                if stage and not draining and "agent_camera" in result:
+                    stage.show_camera(result["agent_camera"],result["agent_camera_id"])
+                if stage and not draining and "presentation" in result:
+                    stage.show(result["presentation"], result["presentation_id"])
                 for event in result["events"]:
                     if draining:
                         break
@@ -561,6 +569,8 @@ async def relay(socket,live,bot,actor,floor,record,*,confirmed=None,name=None,ca
         floor.admitted.pop(actor,None)
         for task in sources:
             task.cancel()
+        if stage:
+            stage.stop()
         if on_exit:
             on_exit(disruption)
         await _finish(drain())
@@ -646,14 +656,7 @@ def _can_view(service,api,invite,bot,authorize):
         authorize()
     revision=service.vault.metadata()["revision"]
     with store.database(service.swarm.db_path) as db:
-        now=int(time.time())
-        call,_=cloud_voice.current(db,service,invite.ticket,now,revision=revision)
-        cloud_calendar.verify(db,invite.actor,invite.address,config=service.config)
-        allowed=(call["channel"]=="Meet" and call["actor"]==invite.actor and call["room"]==invite.room
-            and org_attendance.allowed(db,invite.ticket,now)
-            and db.execute("""SELECT 1 FROM org_attendance WHERE ticket=? AND bot=? AND binding=?
-                              AND actor=? AND room=?""",
-                           (invite.ticket,bot,invite.binding,invite.actor,invite.room)).fetchone() is not None)
+        allowed=cloud_meet_stage.current_visit(db,service,invite,bot,revision) is not None
     if allowed and status is None:
         raise cloud_live_screen.StatusUnavailable
     return allowed
@@ -698,7 +701,8 @@ async def visit(service, api, lobby, invite, floor, *, connect=sdk, authorize=No
         track=api.supports_roster
         video=track and api.supports_presentations
         slot=lobby.slot() if video else contextlib.nullcontext()
-        async with lobby.slot() as (address,connected),slot as incoming:
+        async with (lobby.slot() as (address,connected),slot as incoming,
+                    cloud_meet_stage.open_stage(api,lobby,invite) as stage):
             remaining=floor.limits.get(invite.ticket,invite.end)-int(time.time())
             if remaining<=0:
                 return
@@ -706,9 +710,10 @@ async def visit(service, api, lobby, invite, floor, *, connect=sdk, authorize=No
                 if authorize:
                     authorize()
                 # Recheck Leave and mark possible dispatch only after the host check.
-                name=_name(service,invite)
+                name=_name(service,invite,stage=stage)
+                output={"stage":stage.url} if stage and (stage.camera or stage.present) else {}
                 ref=api.create(ticket=invite.ticket,link=invite.link,name=name,remaining=remaining,
-                               audio=address,presentation=incoming[0] if incoming else None)
+                               audio=address,presentation=incoming[0] if incoming else None,**output)
                 if not api.owns(ref):
                     raise ValueError("Missing participant ID.")
                 return ref,name
@@ -755,6 +760,8 @@ async def visit(service, api, lobby, invite, floor, *, connect=sdk, authorize=No
                                                     **({"expected":key} if operator else {}))
                     if incoming:
                         cloud_live_screen.offer(profile)
+                    if stage and (not operator or live.displays):
+                        stage.offer(profile)
                     remote=None
                     try:
                         async with asyncio.timeout(10):
@@ -775,13 +782,16 @@ async def visit(service, api, lobby, invite, floor, *, connect=sdk, authorize=No
                         else:
                             await _finish(_close_start(live,service,invite.ticket,remote))
                         raise
+                    if stage and (stage.camera or stage.present):
+                        stage.start(service,bot,name,authorize)
                     revisions=0
                     def record(batch):
                         nonlocal revisions
                         if track:
                             speakers.spacing(batch["lines"])
                         terminal=batch.pop("terminal",False)
-                        result=cloud_voice.process(service,invite.ticket,batch,meeting=True,terminal=terminal)
+                        result=cloud_voice.process(service,invite.ticket,batch,meeting=True,terminal=terminal,
+                                                   **({"stage_ready":stage.permitted} if stage else {}))
                         if result.get("saved") and any(line["role"]=="user" for line in batch["lines"]):
                             revisions+=1
                         return result
@@ -827,7 +837,7 @@ async def visit(service, api, lobby, invite, floor, *, connect=sdk, authorize=No
                         await relay(socket,live,bot,invite.actor,floor,record,confirmed=confirmed,
                                     name=name,captions=identify if track else None,
                                     boundary=speakers.boundary if track else None,on_exit=leave,screens=screens,
-                                    guidance=guidance)
+                                    guidance=guidance,stage=stage)
                     finally:
                         if stream:
                             stream.cancel()
@@ -864,7 +874,7 @@ async def visit(service, api, lobby, invite, floor, *, connect=sdk, authorize=No
         await _finish(settle())
 
 
-def _name(service,invite):
+def _name(service,invite,*,stage=None):
     with store.database(service.swarm.db_path,write=True) as db:
         cloud_calendar.verify(db,invite.actor,invite.address,config=service.config)
         now=int(time.time())
@@ -874,6 +884,8 @@ def _name(service,invite):
         if not db.execute("""UPDATE org_attendance SET bot='?' WHERE ticket=?
                          AND state='active' AND bot=''""",(invite.ticket,)).rowcount:
             raise store.Conflict("This visit is already pending or has ended.")
+        if stage:
+            stage.permission(db)
         return store.member(db,invite.actor)["name"]
 
 

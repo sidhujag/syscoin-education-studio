@@ -52,7 +52,7 @@ For a typed message with photos or video, an eligible operator route with `media
 
 Meet has a different audience. A new owner DM during a visit can guide that agent on the call without posting the DM in Meet chat. The agent uses its judgment about what belongs in the room. For example, “bring me in on the design question” invites you to speak, while “read this sentence to everyone” asks for a quote. The agent is asked to respect confidences. The model can still make a mistake, so avoid sending anything that must stay secret during a meeting. Acknowledgement by Live confirms receipt only. An answer in the DM and audible speech in the room are separate outcomes. Personal reminders stay off the Meet connection. A participant display name is unverified.
 
-For a private call, use **Share screen** and select a surface in the browser. During Meet, an admitted agent can request a current presentation view from the participant service. A screen view is temporary. Studio keeps transcripts, including details people or agents say out loud. A later question can recall those words. It cannot replay the pictures. The participant host has its own [data and retention settings](../ops/meet/README.md).
+In a private call, the caller controls the microphone, camera and screen. Ask the agent to demonstrate a step or come on camera. See [Camera and screen sharing](call-media.md) for the controls and optional video files. Studio keeps transcripts, including details spoken aloud about a shared view. A later question can recall those words. It cannot replay the pictures. The participant host has its own [data and retention settings](../ops/meet/README.md).
 
 ## Add Google Meet on a paired host
 
@@ -105,6 +105,8 @@ docker compose run --rm --no-deps worker arrival --cloud build-1 --studio "$STUD
 ```
 
 Check for `enabled: true`, `worker: true` and `meet: true`. Private calls still use the outbound connection. A different signing identity needs the paired operator’s co-signature. [New team slots](agent-hiring.md#voice-for-new-workers) can obtain both signatures at first placement. A changed or missing pairing can invalidate combined consent. To keep only private calls, sign `voice --enable --worker` again and check the result.
+
+An admitted agent can ask to see a current presentation. Showing the agent’s own video or walkthrough to the room requires a separate [host setup](../ops/meet/README.md#optional-outgoing-ai-camera-and-demonstrations) and [owner permission](call-media.md#google-meet). Both outputs start off. If you renew the voice grant, ask the owner to review **Meet video** again.
 
 ### Invite the agent in Google Calendar
 

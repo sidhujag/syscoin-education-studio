@@ -7,6 +7,9 @@
 <link rel="icon" href="/syscoin.svg"><link rel="stylesheet" href="/style.css">
 <link rel="stylesheet" href="/participants.css">
 <link rel="stylesheet" href="/knowledge.css">
+<link rel="stylesheet" href="/portraits.css">
+<link rel="stylesheet" href="/call-media.css">
+<link rel="stylesheet" href="/stage.css">
 <script type="module" src="/app.js"></script>
 </head>
 <body>
@@ -590,7 +593,7 @@
 </button>
 <button type="button" id="manage-group" title="Members" aria-label="Members" hidden>
 <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" aria-hidden="true"><circle cx="9" cy="8" r="3.5"/><path d="M2 20v-2a5 5 0 0 1 5-5h4a5 5 0 0 1 5 5v2M16 5a3.5 3.5 0 0 1 0 6.5M18 14a5 5 0 0 1 4 5v1"/></svg><span>Members</span></button>
-<button type="button" id="call" aria-label="Call" title="Private call · Paid OpenAI Live 1.2 · Up to 30 min. Audio 5¢/min, screen sharing 7¢/min, plus tools and backend. Studio saves the transcript." class="icon" hidden>
+<button type="button" id="call" aria-label="Call" title="Private call with OpenAI Live · Up to 30 min. Studio saves the transcript." class="icon" hidden>
 <svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M5 3h3l2 5-2.5 2.5a16 16 0 0 0 6 6L16 14l5 2v3a2 2 0 0 1-2 2C11 21 3 13 3 5a2 2 0 0 1 2-2Z"/></svg>
 </button>
 <button id="expand-chat" class="icon side-trigger" type="button" aria-pressed="false" aria-label="Maximize chat" title="Maximize chat" hidden>
@@ -611,6 +614,29 @@
 <small id="member-schedule" hidden></small>
 <small id="member-calendar" hidden></small>
 <small id="member-meet" hidden></small>
+<details id="meet-video" hidden>
+<summary>Meet video</summary>
+<small>Visible to everyone in Meet. Requires separate voice approval and a paired video host.</small>
+<div id="meet-video-options" hidden>
+<label>
+<input id="meet-camera" type="checkbox" aria-labelledby="meet-camera-label" aria-describedby="meet-camera-hint">
+<span><strong id="meet-camera-label">Camera</strong>
+<small id="meet-camera-hint">Show the agent when video is available.</small></span>
+</label>
+<label>
+<input id="meet-present" type="checkbox" aria-labelledby="meet-present-label" aria-describedby="meet-present-hint">
+<span><strong id="meet-present-label">Share screen</strong>
+<small id="meet-present-hint">Show walkthroughs and approved clips on request.</small></span>
+</label>
+<small>Enable for future meetings. Turning off stops sharing in the current meeting too.</small>
+</div>
+<div class="row">
+<small id="meet-video-status" role="status"></small>
+<button id="meet-video-save" type="button" hidden>Save video settings</button>
+<button id="meet-video-retry" type="button" hidden>Check again</button>
+</div>
+<a id="meet-video-confirm" href="/signin.html?confirm=1" hidden>Confirm with Google</a>
+</details>
 <div id="calendar-invite" hidden>
 <div class="row">
 <button id="copy-calendar-tag" type="button" aria-describedby="calendar-tag">Copy Calendar tag</button>
@@ -660,19 +686,21 @@
 <div id="meet-bar" class="row" hidden>
 <small id="meet-status" role="status"></small>
 <button id="meet-leave" type="button" title="Stay out of this meeting until you ask for a return">Leave</button>
-<button id="meet-return" type="button" title="Request admission to the current invitation with paid Live audio">Join</button>
+<button id="meet-return" type="button" title="Join the current Meet invitation">Join</button>
 <small id="meet-guidance" hidden>New DM text also reaches my live voice privately. I may reply aloud.</small>
 </div>
 <div id="call-bar" class="row" hidden>
 <small id="call-status" role="status"></small>
 <a id="call-renew" href="/signin.html?confirm=1" hidden>Sign in to call again</a>
 <button type="button" id="hear" hidden>Enable sound</button>
+<div id="call-tools" role="group" aria-label="Call controls">
 <button type="button" id="mute" hidden>Mute</button>
-<button type="button" class="danger" id="hangup" hidden>End call</button>
 <div id="call-screen" class="row" hidden>
 <button type="button" id="share-screen" aria-describedby="screen-status" hidden>Share screen</button>
-<small id="screen-status" role="status"></small>
 </div>
+<button type="button" class="danger" id="hangup" hidden>End call</button>
+</div>
+<small id="screen-status" role="status"></small>
 </div>
 <div id="call-sources" class="row" aria-label="Sources for this call" hidden></div>
 <section id="chat" hidden>

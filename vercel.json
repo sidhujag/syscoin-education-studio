@@ -24,11 +24,33 @@
     {
       "source": "/((?!app-sandbox[.]html$).*)",
       "headers": [
-        { "key": "Cache-Control", "value": "private, no-store" },
         { "key": "X-Content-Type-Options", "value": "nosniff" },
         { "key": "X-Frame-Options", "value": "DENY" },
         { "key": "Cross-Origin-Opener-Policy", "value": "same-origin-allow-popups" },
-        { "key": "Referrer-Policy", "value": "strict-origin-when-cross-origin" },
+        { "key": "Referrer-Policy", "value": "strict-origin-when-cross-origin" }
+      ]
+    },
+    {
+      "source": "/((?!app-sandbox[.]html$|(?:p01|team)[.]png$).*)",
+      "headers": [
+        { "key": "Cache-Control", "value": "private, no-store" }
+      ]
+    },
+    {
+      "source": "/((?:p01|team)[.]png)",
+      "headers": [
+        { "key": "Cache-Control", "value": "private, no-cache" }
+      ]
+    },
+    {
+      "source": "/((?:index[.]html)?)",
+      "headers": [
+        { "key": "Permissions-Policy", "value": "camera=(self), microphone=(self), display-capture=(self), geolocation=(), payment=()" }
+      ]
+    },
+    {
+      "source": "/((?!(?:index|app-sandbox)[.]html$).+)",
+      "headers": [
         { "key": "Permissions-Policy", "value": "camera=(), microphone=(self), display-capture=(self), geolocation=(), payment=()" }
       ]
     },

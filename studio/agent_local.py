@@ -103,7 +103,10 @@ def _prompt(db, row):
 
 
 def _candidate(db, row, actor, agent=None, *, offer=False):
-    options = agent_discovery.ranked(db, actor, row, json.loads(row["arguments"]), agent)
+    try:
+        options = agent_discovery.ranked(db, actor, row, json.loads(row["arguments"]), agent)
+    except WorkspaceOffline as exc:
+        raise _Wait("held", str(exc), catalog_offline=True) from None
     if not options or len(options) > 1 and (row["tool"] != "auto" or options[0][0] == options[1][0]):
         return None
     candidate = agent_discovery.pin(options[0][1])
@@ -522,7 +525,8 @@ def run(agent, *, goal, route, effort, steps, selection=None):
                         SELECT id,step,?,?,?,? FROM goals WHERE lease=? AND phase='plan'""",
                         (encode(driver.candidate), *driver.plan_grant, lease))
                     state = "route_check"
-                elif (driver.route or driver.effort) and not agent_discovery.exact(db, driver.goal):
+                elif (driver.route or driver.effort) and (
+                        not driver.candidate or not agent_discovery.exact(db, driver.goal)):
                     state = "route_check"
             db.execute("UPDATE goals SET state=?,reason=? WHERE lease=?", (state, wait.reason, lease))
             if wait.state == "failed" and "tool_receipt" not in wait.details:

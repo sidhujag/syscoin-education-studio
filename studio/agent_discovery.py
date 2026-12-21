@@ -135,10 +135,10 @@ def _shared(db, agent, row, value, *, pinned=False):
         if studio is agent._studio and binding is agent._binding:
             return methods, (studio, binding)
     except _UNAVAILABLE as exc:
-        # Initial discovery can fall back to local methods. A pinned method
-        # must be checked again, never treated as withdrawn on a failed read.
-        if pinned and isinstance(exc, (WorkspaceOffline, OSError, sqlite3.OperationalError)):
-            raise WorkspaceOffline("Reconnect to Studio to recheck the selected method.") from exc
+        if isinstance(exc, (WorkspaceOffline, OSError, sqlite3.OperationalError)):
+            reason = ("Reconnect to Studio to recheck the selected method." if pinned else
+                      "Reconnect to Studio to find shared methods.")
+            raise WorkspaceOffline(reason) from exc
     return [], None
 
 
@@ -391,9 +391,15 @@ def ranked(db, actor, row, value, agent=None):
     learning = row["phase"] == "learn"
     local = agent_tools.discover(db, actor, row["objective"] if learning else "")
     cards = [card for card in local if card["author"] == actor]
-    shared, _ = _shared(db, agent, row, value)
-    cards.extend(shared)
-    return rank(cards, row, value, db=db)
+    try:
+        shared, _ = _shared(db, agent, row, value)
+    except WorkspaceOffline:
+        # A usable personal method needs no Studio. An unavailable catalogue
+        # cannot establish that there is no method for an assignment.
+        if local := rank(cards, row, value, db=db):
+            return local
+        raise
+    return rank(cards + shared, row, value, db=db)
 
 
 def _compatible(cards, row, value, kind):

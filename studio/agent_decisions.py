@@ -5,6 +5,7 @@ from uuid import uuid4
 
 from . import agent_discovery, agent_inference as ai, agent_local, agent_practice, agent_relay, agent_wasm
 from . import agent_authoring, client_expenses
+from .client_connector import WorkspaceOffline
 from .agent_store import database, digest, encode, identifier, local_only, next_goal, text
 
 
@@ -385,7 +386,10 @@ def _decide(agent, goal, route, effort, contacts, allow_preference, *, scheduled
             return unavailable("A restored goal can continue locally. Use a new goal for a new decision.")
         if scheduled and (row["context"] != "private" or row["memories"] != "[]"):
             return unavailable("Use the regular run for minimal context or selected memories.")
-        choices = _offer(db, agent, row, route, contacts, allow_preference)
+        try:
+            choices = _offer(db, agent, row, route, contacts, allow_preference)
+        except WorkspaceOffline as exc:
+            return unavailable(str(exc))
         if not choices:
             return unavailable("Choose a structured private model for a decision or run the goal directly.")
         try:
@@ -416,7 +420,10 @@ def _decide(agent, goal, route, effort, contacts, allow_preference, *, scheduled
                 raise agent_local._Wait("interrupted", "The goal, permissions or methods changed. Review first.")
             return _save(db, agent, row, choices, receipt, key, objective)
     except (ValueError, agent_local._Wait) as exc:
-        issue = hold(exc.reason, exc.state) if isinstance(exc, agent_local._Wait) else hold(str(exc), "help")
+        if isinstance(exc, agent_local._Wait):
+            issue = hold(exc.reason, exc.state)
+        else:
+            issue = hold(str(exc), "held" if isinstance(exc, WorkspaceOffline) else "help")
         if receipt and receipt.get("usage_ref"):
             issue["receipt"] = _usage(receipt)
         with agent.store(write=True) as db:

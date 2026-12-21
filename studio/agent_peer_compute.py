@@ -7,7 +7,7 @@ from hashlib import sha256
 import json
 import re
 
-from . import agent_arrival as wire, agent_peers, agent_store, client_peer_numeric as numeric
+from . import agent_arrival as wire, agent_store, client_peer_numeric as numeric
 
 
 _BAD = "The CPU record does not match the signed request and workspace receipt."
@@ -82,14 +82,14 @@ class Client:
     """One approved personal connection. Every read uses the current placement."""
 
     def __init__(self, agent, transport):
-        self.link = agent_peers.Client(agent, transport)
+        self.link = wire.Connection(agent, transport)
 
     @property
     def workspace(self):
         return self.link.workspace
 
     def _send(self, **data):
-        return self.link._send(data, channel="compute")
+        return self.link._exchange("compute", data)
 
     def _write(self, data):
         # Commit only an immutable intent digest. Never treat a local cache as
@@ -116,8 +116,7 @@ class Client:
                 or request["public_key"] != wire.public_key(agent, create=False)):
             raise ValueError(_BAD)
         with agent.store() as db:
-            self.link._guard(db)
-            return wire._link(db)["member"]
+            return self.link._guard(db)["member"]
 
     def status(self):
         return self._send(action="status")

@@ -116,8 +116,8 @@ def program(source):
     return source
 
 
-def output(value):
-    """The same exact-decimal finite-vector contract as org_compute.exchange."""
+def output(value, *, expected_size=None):
+    """Canonical numeric receipt for independent, hosted CPU and fixed-size rental jobs."""
     if type(value) is not str or len(value)>2200:
         raise ValueError("Invalid numeric result.")
     numbers = json.loads(value, parse_float=_result_number)
@@ -125,6 +125,8 @@ def output(value):
         numbers = [numbers]
     if not 1<=len(numbers)<=64 or not all(map(_bounded,numbers)):
         raise ValueError("Expected one to 64 finite numbers.")
+    if expected_size is not None and len(numbers)!=expected_size:
+        raise ValueError("Expected the requested number of results.")
     result = "[" + ",".join(map(str,numbers)) + "]"
     if len(result)>2200:
         raise ValueError("Invalid numeric result.")

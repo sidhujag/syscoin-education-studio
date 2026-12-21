@@ -63,10 +63,9 @@ def pending(db, now):
 
 def reconcile(agent, transport, row):
     """Lost reply only. A missing, old or inaccessible item never proves delivery."""
-    from . import agent_arrival_mail as mail
     try:
         result = wire.call(agent, "poll", dict(delivered=row["event"],checksum=row["checksum"]),
-                           mail._bound(transport, row))["result"]
+                           wire._bound(transport, row))["result"]
     except (ValueError, OSError):
         result = None
     if isinstance(result, dict) and type(result.get("event")) is int and result["event"] > row["event"]:

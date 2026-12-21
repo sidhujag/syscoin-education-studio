@@ -22,19 +22,25 @@ def _installed(db):
 
 def _visit(db,actor,now,reference):
     row=org_attendance._current(db,actor,now)
-    if row and org_attendance._reference(row)==reference and row["state"]=="active":
+    if row and org_attendance._reference(row)==reference:
+        return live_call(db,row,now)
+
+
+def live_call(db,row,now):
+    """Bind the current attendance row to a call in this same transaction."""
+    if row["state"]=="active":
         return db.execute("""SELECT * FROM org_calls WHERE ticket=? AND actor=? AND channel='Meet'
             AND room=? AND room!='' AND status='live' AND expires>?
-            AND remote NOT IN ('','pending')""",(row["ticket"],actor,row["room"],now)).fetchone()
+            AND remote NOT IN ('','pending')""",(row["ticket"],row["actor"],row["room"],now)).fetchone()
 
 
-def _fresh(call,now,grace=0):
+def fresh(call,now,grace=0):
     return call["last_ping"] is not None and call["last_ping"]>=now-40-grace
 
 
 def _connected(db,actor,now,reference,*,saving=False):
     call=_visit(db,actor,now,reference)
-    if call and _fresh(call,now,grace=10 if saving else 0):
+    if call and fresh(call,now,grace=10 if saving else 0):
         return call
 
 
@@ -239,7 +245,7 @@ def current(db,invite,message,now):
                         """+org_chat.replay_filter(db)+""") LIMIT 1""",
                     (message,row["call"],row["reference"])).fetchone()):
             return
-        if not _fresh(call,now):
+        if not fresh(call,now):
             raise AwaitingHeartbeat
         return row["member_id"],row["body"]
 

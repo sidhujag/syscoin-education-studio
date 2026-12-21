@@ -44,24 +44,40 @@ def _time(value):
     return int(result.timestamp())
 
 
+def occurrences(events):
+    """Resolve the complete snapshot before display, admission or a reply.
+
+    A second row, even an ID-only cancellation, makes the occurrence ambiguous.
+    """
+    rows = {}
+    for event in events:
+        ident = event.get("id") if isinstance(event, dict) else None
+        if isinstance(ident, str) and ident:
+            rows[ident] = None if ident in rows else event
+    return (event for event in rows.values() if event is not None)
+
+
+def guests(attendees, resolve):
+    """Keep all listed identities, granting a match only to one eligible entry."""
+    listed = {}
+    for person in attendees:
+        address = person.get("email") if isinstance(person, dict) else None
+        key = resolve(address) if isinstance(address, str) else ""
+        eligible = key and key not in listed and not key.startswith("tag:") and (
+            person.get("responseStatus") in ("accepted", "needsAction", "tentative"))
+        listed[key] = person if eligible else None
+    return listed
+
+
 def invitations(events, owner, accounts, now, *, replies=None):
     """Admit confirmed occurrences only. Two simultaneous invitations require a choice."""
     if not accounts:
         return {}
     resolve=getattr(accounts,"match",str.casefold)
-    # Tags may only match authenticated owner titles, never a guest field.
-    expected={address.casefold() for address in accounts.values() if not address.startswith("tag:")}
     found={}
-    eligible,pending=[],[]
-    seen,duplicate=set(),set()
-    for event in events:
-        if not isinstance(event,dict):
-            continue
-        ident=event.get("id")
-        if isinstance(ident,str):
-            if ident in seen:
-                duplicate.add(ident)
-            seen.add(ident)
+    eligible=[]
+    for event in occurrences(events):
+        ident=event["id"]
         organizer=event.get("organizer")
         if (event.get("status")!="confirmed" or event.get("attendeesOmitted")
                 or not isinstance(organizer,dict) or not isinstance(organizer.get("email"),str)
@@ -75,41 +91,30 @@ def invitations(events, owner, accounts, now, *, replies=None):
             end=min(start+1800,_time(event["end"]["dateTime"]))
         except (TypeError,ValueError,KeyError):
             continue
-        if (not isinstance(ident,str) or not ident or end<=max(start,now)
-                or (start>now and (replies is None or start>=now+org_store.DAY))):
+        if end<=max(start,now) or (start>now and (replies is None or start>=now+org_store.DAY)):
             continue
         attendees=event.get("attendees",[])
         if not isinstance(attendees,(list,tuple)):
             continue
-        guests={}
-        for attendee in attendees:
-            if isinstance(attendee,dict) and isinstance(attendee.get("email"),str):
-                address=resolve(attendee["email"])
-                if address in expected:
-                    guests.setdefault(address,[]).append(attendee)
+        listed = guests(attendees, resolve)
         room=sha256((owner.casefold()+"\n"+ident).encode()).hexdigest()
         aliases=tags.recipients(event,owner,accounts) if start<=now else ()
         for actor,email in accounts.items():
-            matches=guests.get(email.casefold(),())
-            if email in aliases or len(matches)==1 and matches[0].get("responseStatus") in ("accepted","needsAction","tentative"):
+            guest = listed.get(email.casefold())
+            if email in aliases or guest:
                 label=organizer.get("displayName")
                 invite=Invitation(actor,room,link,start,end,email.casefold(),
                                   organizer=label if isinstance(label,str) else "")
                 if start<=now:
-                    pending.append((ident,invite))
+                    found.setdefault(invite.actor,set()).add(invite)
                 # A signed guest proof is a Calendar identity, never a mailbox.
-                if replies is not None and "@" in email and matches[0]["email"].isascii():
+                if replies is not None and guest and "@" in email and guest["email"].isascii():
                     eligible.append((invite,event))
-    # A later row may cancel or replace this very occurrence. Resolve a
-    # complete snapshot before admitting either verified guests or tagged ones.
-    for ident,invite in pending:
-        if ident not in duplicate:
-            found.setdefault(invite.actor,set()).add(invite)
     current={a:next(iter(rows)) for a,rows in found.items() if len(rows)==1}
     if replies is not None:
         from . import org_invited
         for invite,event in eligible:
-            if event["id"] not in duplicate and (invite.actor not in found or invite.actor in current):
+            if invite.actor not in found or invite.actor in current:
                 if target:=org_invited.target(invite,event,owner):
                     replies.append(target)
     return current
@@ -136,6 +141,25 @@ def contacts(db, *, config=None):
         accounts=cloud_calendar_guests.include(db,config,accounts,owners=owners)
         return tags.include(db,config,accounts)
     return accounts
+
+
+def approved(db, service, visits, *, exporting=False):
+    """Recheck independent funding before publishing a poll or exporting a visit.
+
+    A link leaving the API also requires a current hosted contact. At admission
+    every connector verifies the contact again, even for a hosted member.
+    """
+    if not visits:
+        return {}
+    from . import org_arrival_mail, org_voice_access
+    independent = visits.keys() & org_arrival_mail.external(db)
+    recheck = visits.keys() if exporting else independent
+    if not recheck:
+        return visits
+    current = contacts(db, config=service.config)
+    return {actor: visit for actor, visit in visits.items()
+            if (actor not in recheck or current.get(actor) == visit.address)
+            and (actor not in independent or org_voice_access.funding(db, actor, service, meeting=True))}
 
 
 def verify(db, actor, address, *, config=None):

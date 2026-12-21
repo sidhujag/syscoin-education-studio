@@ -1,5 +1,4 @@
 """Owner Calendar display for verified guests. Independent of Meet and email authority."""
-from collections import Counter
 from datetime import datetime, timezone
 from hashlib import sha256
 import os
@@ -122,14 +121,11 @@ class _Matches(dict):
 def _matches(events, owner, roster, now, *, track=False):
     found=_Matches(roster)
     zone=getattr(events,"zone",None)
-    ids=Counter(e.get("id") for e in events)
     addresses={email:key for email,key in roster.values()}
     resolve=getattr(roster,"match",cloud_identity._email)
-    for event in events:
-        ident=event.get("id")
+    for event in cloud_calendar.occurrences(events):
+        ident=event["id"]
         organizer=event.get("organizer")
-        if not isinstance(ident,str) or not ident or ids[ident]!=1:
-            continue
         owned=isinstance(organizer,dict) and cloud_identity._email(organizer.get("email"))==owner
         # Deleted occurrences can be ID-only. A contradictory organizer or
         # another row for this ID is not evidence of cancellation.
@@ -149,14 +145,12 @@ def _matches(events, owner, roster, now, *, track=False):
         guests=event.get("attendees",[])
         if not isinstance(guests,list) or any(not isinstance(g,dict) for g in guests):
             raise ReaderError("failed")
-        recipients=[resolve(g.get("email")) for g in guests]
-        emails=Counter(recipients)
+        emails=cloud_calendar.guests(guests,resolve)
         tagged=tags.recipients(event,owner,roster)
         if track and "" not in emails:
             # Declined and ambiguous guests are still listed.
             found.guests[ident]=(start,end,{addresses[a] for a in (*emails,*tagged) if a in addresses})
-        accepted=[email for guest,email in zip(guests,recipients) if email in addresses and emails[email]==1
-                  and guest.get("responseStatus") in ("accepted","tentative","needsAction")]
+        accepted=[email for email,guest in emails.items() if guest and email in addresses]
         for recipient in (*accepted,*tagged):
             title="Google Meet" if recipient in tagged else org_invited.display_title(event.get("summary"),"Invitation")
             key=addresses[recipient]

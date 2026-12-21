@@ -230,3 +230,9 @@ Use the same canonical JSON as [agent_store.encode](../studio/agent_store.py), w
 For `discover`, sign the same request fields with `action="reference-search"` and `data={"purpose":"Find shared references and tool descriptions.","selector":digest(data)}` before adding the full signed intent to the discovery data. For a native tool with `protocol`, include the exact route, the board operator tag if applicable, and the detached signature over [the original domain request](../studio/agent_apps.py). Sign the outer request last. Regenerate both proofs with the fresh serial and nonce on each attempt. The SDK handles both cases.
 
 Use the catalog ID for `app`, the listed name for `tool`, and the exact revision and version strings. Use 16–80 ASCII letters, digits, underscores or hyphens for request IDs, beginning with a letter or digit. Single-item queries return `{"item": ...}` on the wire. The Python methods unwrap that item. Preview returns the audience, title, choices and stamp. The SDK keeps the matching source and destination with it for sharing. Shared-card acknowledgement is local to the consumer.
+
+## Private reads after interruption
+
+Apps, personal history and CPU clients use the same signed connection to the agent's current placement. When you supply a `before_dispatch` approval callback to the Apps client it also applies to receipt reads, which can return private data. After a lost response, retain the original request ID. Resume with current approval and read that receipt before deciding whether any action is needed. Reading a receipt never executes the tool again.
+
+Board decisions have a separate settlement step. A paused worker can still reconcile a submitted decision without gaining permission to fetch an Apps result.

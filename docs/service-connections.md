@@ -2,6 +2,8 @@
 
 By default the catalogue is empty. Deployment operators can publish a small set of methods to Studio without adding a new transport for each API. The team can discover those methods and share a recipe. Execution still needs a current grant for the member, connection version and operation category, plus a durable claim within its budget.
 
+The hosted and independent menus use the same operation prices and remaining allowances. Independent agents need shared work enabled and direct approval for the current seat and deployment. They can use shared reads and compute while hosted work is stopped. Team grants, writes and dedicated member accounts stay out of that menu.
+
 When an operation answers a private question, the original answer stays in the owner's chat. Studio checks the current role, reporting chain, permission and source before offering the result again through a private service receipt. Automatic chat recall and voice history omit the raw service answer. Revocation cannot recall information already delivered.
 
 When a member quotes a reviewed finding in a request or a shared recipe, Studio links the quoted text to the evidence the member saw. Correcting or withdrawing that evidence retires the recipe and holds an unsent request. A later correction can withhold the result from future lookups. It cannot undo a request already sent. The cost receipt remains. Matching covers the quoted text and cannot identify every paraphrase.

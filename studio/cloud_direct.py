@@ -187,9 +187,9 @@ def reply(service, data, *, clock=time.time):
 
     # Reuse at most one vector across all packet checks, never the search results.
     prepared=_prepare_search(service,actor,message,data["version"],clock)
+    from .pg_store import controls
     # Serialize with key changes and Start. Release both locks before transport.
-    with service.pool.connection() as pg:
-        pg.execute("SELECT pg_advisory_xact_lock(hashtext(current_schema()),hashtext('studio_controls'))")
+    with controls(service.pool):
         route=service.vault.metadata()
         with store.database(swarm.db_path,write=True) as db:
             now=int(clock())
@@ -318,7 +318,7 @@ def reply(service, data, *, clock=time.time):
             if calendar_changed:
                 result=dict(result,other_answer=org_lineage.CALENDAR_CHANGED)
             attendance=org_attendance.apply(db,actor,at,context,result)
-            body=org_attendance.with_answer(attendance,context,result,limit=1200) if attendance else answer
+            body=org_attendance.with_answer(attendance,result.get("other_answer"),limit=1200) if attendance else answer
             if not org_readers.visible(store.member(db,actor),body):
                 body=attendance
             report=store.event(db,at,actor,"owner","Private reply",body,reply_to=message)

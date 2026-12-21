@@ -9,7 +9,7 @@ from unittest import TestCase
 from unittest.mock import Mock, patch
 
 from studio import (cloud_correspondence as worker, cloud_mail, model, org_capacity,
-                    org_correspondence as mail, org_grants as grants, org_store as store)
+                    org_correspondence as mail, org_grants as grants, org_outbound, org_store as store)
 from tests.test_org_grants import payload
 
 NOW=1_800_000_000
@@ -18,21 +18,15 @@ ADDRESS="studio@example.invalid"
 AGENT="news-agent@people.invalid"
 
 
-class Transport:
-    class Refused(ValueError):
-        pass
+def suppress(db, actor=ACTOR):
+    row=org_outbound.account(db,actor)
+    org_outbound.suppress(db,row,org_outbound._hash(row["account_id"],AGENT))
 
+
+class Transport:
     def __init__(self):
-        self.origins={}
-        self.suppressed=set()
         self.posts=[]
         self.before=self.after=lambda:None
-
-    def replies(self,db,actor,now):
-        return [row for key,row in self.origins.items() if key[0]==actor]
-
-    def blocked(self,db,actor,address):
-        return (actor,address) in self.suppressed
 
     def send(self,token,inbox_id,*,before_send,**fields):
         self.before()
@@ -51,7 +45,7 @@ class Correspondence(TestCase):
             org_api_model="test-local",org_parallelism=1,model_provider="api",org_api_request=Mock())
         self.service=SimpleNamespace(swarm=self.swarm)
         self.adapter=Transport()
-        self.enterContext(patch.object(mail,"_adapter",return_value=self.adapter))
+        self.enterContext(patch.object(org_outbound,"send",self.adapter.send))
         self.links=[]
         self.meetings=self.enterContext(patch.object(mail,"_meetings",side_effect=lambda db,actor,now,ident=None:
             [row for row in self.links if actor==ACTOR and (ident is None or ident==row["id"])]))
@@ -73,15 +67,14 @@ class Correspondence(TestCase):
         db.execute("""INSERT INTO org_accounts(member_id,channel,provider,account_id,handle,key_ref,checked_at,next_at)
             VALUES(?,'email','agentmail',?,?,'agentmail',?,?)""",(actor,actor+"-account",address,NOW,NOW+120))
 
-    def inbound(self,db,i,*,actor=ACTOR,sender=AGENT,thread=None,calendar=False):
+    def inbound(self,db,i,*,actor=ACTOR,sender=AGENT,thread=None,calendar=False,at=NOW):
         mid=f"<message-{i}@example.invalid>"
         source="v2:"+sha256(mid.encode()).hexdigest()
         db.execute("""INSERT INTO org_notifications(id,member_id,channel,source,at,received_at,sender,
             title,body,url,redacted,calendar) VALUES(?,?,'email',?,?,?,?,?,?,?,0,?)""",
-            (i,actor,source,NOW,NOW,sender,"Discuss the release","Which example is ready?","",calendar))
-        self.adapter.origins[actor,i]=dict(id=i,message_id=mid,sender=sender,title="Discuss the release",
-            body="Which example is ready?",source=source,binding=mail._hash(mid,sender),
-            thread=mail._hash(thread or i),calendar=calendar)
+            (i,actor,source,at,NOW,sender,"Discuss the release","Which example is ready?","",calendar))
+        origin=(mid,mail._hash(thread or i),mail._hash(mid,sender))
+        org_outbound.record(db,org_outbound.account(db,actor),source,{"_origin":origin},True)
 
     def issue(self,db,operation="email_reply",actor=ACTOR,**extra):
         targets=[entry for entry,_ in mail.targets(db,NOW)]
@@ -161,7 +154,7 @@ class Correspondence(TestCase):
         self.assertEqual(len(self.adapter.posts),1)
         account,args=self.adapter.posts[0]
         self.assertEqual((account,args["to"],args["expected"]),("visual-account",AGENT,ADDRESS))
-        self.assertEqual(args["message_id"],self.adapter.origins[ACTOR,1]["message_id"])
+        self.assertEqual(args["message_id"],"<message-1@example.invalid>")
         self.assertIn("digital member",args["text"])
         self.assertFalse(self.tick(NOW+2000))
         with self.write() as db:
@@ -225,7 +218,7 @@ class Correspondence(TestCase):
                 context,result=self.select(db,**values)
                 self.assertIsInstance(mail.apply(db,who,context,result,NOW),store.Held)
             context,result=self.select(db)
-            self.adapter.origins[ACTOR,1].update(binding="changed")
+            db.execute("UPDATE org_mail_origins SET binding='changed' WHERE notice=1")
             self.assertIsInstance(mail.apply(db,who,context,result,NOW),store.Held)
             self.assertFalse(mail.installed(db))
         self.assertFalse(self.tick())
@@ -354,7 +347,7 @@ class Correspondence(TestCase):
             self.inbound(db,2)
             self.stage(db)
         def refuse():
-            raise self.adapter.Refused("private detail")
+            raise org_outbound.Refused("private detail")
         self.adapter.after=refuse
         self.assertTrue(self.tick())
         self.assertFalse(self.tick())
@@ -370,7 +363,8 @@ class Correspondence(TestCase):
             self.issue(db,"email_send")
             self.stage(db,"meeting")
             self.stage(db,"email_send")
-        self.adapter.suppressed.add((ACTOR,AGENT))
+        with self.write() as db:
+            suppress(db)
         self.assertTrue(self.tick(NOW+60))
         self.assertTrue(self.tick(NOW+61))
         self.key.assert_not_called()
@@ -496,9 +490,9 @@ class Correspondence(TestCase):
             self.issue(db,"email_send")
             key=grants.view(db,NOW)[0]["target"]
             self.assertTrue(grants.find(db,NOW,ACTOR,"email_send",key))
-            self.adapter.suppressed.add((ACTOR,AGENT))
+            suppress(db)
             self.assertIsNone(grants.find(db,NOW,ACTOR,"email_send",key))
-            self.adapter.suppressed.clear()
+            db.execute("DELETE FROM org_mail_optouts")
             mail.edit(db,NOW,dict(action="mail_withdraw",id=contact["id"]))
             self.assertIsNone(grants.find(db,NOW,ACTOR,"email_send",key))
             self.assertFalse(self.packet(db)[0].get("mail_choices"))
@@ -561,7 +555,8 @@ class Correspondence(TestCase):
             self.inbound(db,2,sender="different@example.invalid")
             self.stage(db)
         send=self.adapter.send
-        self.adapter.send=lambda *args,**kwargs: send(*args,**kwargs) and "one-native-receipt"
+        repeated=lambda *args,**kwargs: send(*args,**kwargs) and "one-native-receipt"
+        self.enterContext(patch.object(org_outbound,"send",repeated))
         self.assertTrue(self.tick())
         self.assertTrue(self.tick())
         self.assertFalse(self.tick(NOW+180))
@@ -599,11 +594,11 @@ class Correspondence(TestCase):
             self.stage(db,"email_send")
         self.assertTrue(self.tick())
         _,fields=self.adapter.posts[0]
-        self.assertEqual((fields["to"],fields["consent_id"]),(AGENT,self.adapter.origins[ACTOR,2]["message_id"]))
+        self.assertEqual((fields["to"],fields["consent_id"]),(AGENT,"<message-2@example.invalid>"))
 
     def test_restored_calendar_cancels_both_ordinary_routes_before_key_access(self):
         with self.write() as db:
-            self.inbound(db,2,sender="second@example.invalid")
+            self.inbound(db,2,sender="second@example.invalid",at=NOW-1)
             self.contact(db,source=2)
             self.issue(db)
             self.issue(db,"email_send")
@@ -662,8 +657,8 @@ class Correspondence(TestCase):
         with self.write() as db:
             self.polling(db)
         self.assertFalse(self.tick())
-        self.adapter.suppressed.add((ACTOR,AGENT))
         with self.write() as db:
+            suppress(db)
             db.execute("UPDATE org_accounts SET lease=NULL,deadline=0,checked_at=?",(NOW+2,))
         self.assertTrue(self.tick(NOW+3))
         self.key.assert_not_called()
@@ -714,7 +709,8 @@ class Correspondence(TestCase):
             self.stage(db)
         def read(_,row,*,check):
             check()
-            self.adapter.suppressed.add((row["member_id"],AGENT))
+            with self.write() as db:
+                suppress(db,row["member_id"])
             return []
         self.adapter.before=lambda:mail.org_inboxes.refresh(self.path,actor=ACTOR,clock=lambda:NOW+1)
         with patch.object(mail.org_inboxes,"_read",side_effect=read) as poll:

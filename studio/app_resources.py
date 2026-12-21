@@ -6,7 +6,7 @@ the original, independently signed request. No provider or worker runs here.
 
 from dataclasses import replace
 
-from . import cloud_assembly, org_arrivals, org_founder, org_peer_compute as cpu, org_peer_hosts
+from . import cloud_assembly, org_founder, org_peer_compute as cpu, org_peer_hosts
 from . import org_peer_resources as uses, org_peer_services, org_store as store
 from .agent_store import digest, encode
 from .app_native import Action, App, Reply, Tool
@@ -47,17 +47,6 @@ def _reply(title, result, *, actions=(), timestamps=()):
     return Reply(title, result, actions=tuple(actions), timestamps=timestamps)
 
 
-def _placed(ctx):
-    return (ctx.agent and not ctx.row["sponsor"] and ctx.actor == ctx.row["member"]
-            and org_arrivals._state(ctx.db, ctx.row) == "placed")
-
-
-def _shared(ctx):
-    scope = uses._scope(ctx.db, ctx.now, ctx.actor)
-    if scope and scope.direction:
-        return scope
-
-
 def _key(result, args):
     # For receipt pages anchor at the first visible row, not the original query.
     if "events" in result:
@@ -82,7 +71,7 @@ def _signed(scope, name, title, description, *, command=None, channel="resource"
         expected = dict(args, action=action)
         if write:
             expected["operation"] = ctx.request_id
-        if (not _placed(ctx) or not packet or packet["action"] != channel
+        if (not ctx.placed or not packet or packet["action"] != channel
                 or packet["reference"] != ctx.row["reference"]
                 or digest(packet["data"]) != digest(expected)):
             raise store.Conflict("Check the original signed request.")
@@ -108,10 +97,34 @@ def _signed(scope, name, title, description, *, command=None, channel="resource"
                 channel=channel, command=action, operation=write, write=write)
 
 
-def _team(ctx):
-    row = cloud_assembly.current(ctx.db)
-    if ctx.owner and row and row["state"] == "active" and not org_founder.pending(ctx.db):
+# Settings has its own live CPU inspector. Individual use proofs are Apps-only.
+SETTINGS = ("compute_grant", "compute_revoke", "compute_inspect", "resource_restrict", "resource_restore")
+
+
+def _team(db, *, history=False):
+    row = cloud_assembly.current(db)
+    if row and row["state"] == "active" and (history or not org_founder.pending(db)):
         return row["batch"]
+    return ""
+
+
+def control(db, now, data, *, deployment):
+    """Owner Apps and Settings both require fresh auth under studio_controls."""
+    fields = dict(data)
+    if not (batch := _team(db)) or fields.pop("batch", None) != batch:
+        raise store.Conflict(cloud_assembly._CHANGED)
+    action = fields.pop("action")
+    if action in ("compute_grant", "compute_revoke"):
+        fields["action"] = action.removeprefix("compute_")
+        return cpu.decide(db, now, fields, deployment=deployment)
+    if action in ("resource_restrict", "resource_restore") and set(fields) == {"id", "operation", "reason"}:
+        return uses.restrict(db, None, now, **fields, restore=action == "resource_restore")
+    if set(fields) == {"id"}:
+        if action == "resource_inspect":
+            return uses.inspect(db, now, None, fields["id"])
+        if action == "compute_inspect":
+            return cpu.inspect(db, now, fields["id"], deployment=deployment)
+    raise ValueError(cloud_assembly._CHANGED)
 
 
 def _receipt_target(event):
@@ -124,7 +137,7 @@ def _times(rows, keys):
     return tuple(key for key in keys if any(row[key] > 0 for row in rows))
 
 
-def _control(binding, action, title, description, **fields):
+def _owner_tool(binding, action, title, description, **fields):
     name = action.split("_", 1)[1]
     write = name != "inspect"
 
@@ -137,7 +150,7 @@ def _control(binding, action, title, description, **fields):
             data["actor"] = data.pop("member")
         if write:
             data["operation"] = ctx.request_id
-        receipt = cloud_assembly.resource_control(ctx.db, ctx.now, data, deployment=ctx.deployment)
+        receipt = control(ctx.db, ctx.now, data, deployment=ctx.deployment)
         if action == "resource_inspect":
             # Only the receipt responsible for a hold can lift it. Historical
             # receipts remain readable after the original access has changed.
@@ -156,15 +169,22 @@ def _control(binding, action, title, description, **fields):
                 write=write, controls=True, fresh=True, scope=binding)
 
 
+def owner_uses(db, now, *, before=0):
+    """Historical owner ledger, including receipts from a prior team."""
+    return dict(uses.overview(db, None, now, before=before), batch=_team(db, history=True))
+
+
 def _owner_uses(ctx, args):
-    if not (batch := _team(ctx)):
+    if not ctx.owner or org_founder.pending(ctx.db):
         raise store.Conflict("Refresh the active team.")
-    page = uses.overview(ctx.db, None, ctx.now, before=args.get("before", 0))
+    page = owner_uses(ctx.db, ctx.now, before=args.get("before", 0))
+    if not (batch := page["batch"]):
+        raise store.Conflict("Refresh the active team.")
     actions = [Action("inspect", "Inspect receipt", _receipt_target(event), dict(batch=batch, id=event["id"]),
                       row=i, group="events") for i, event in enumerate(page["events"])]
     if before := page["before"]:
         actions.append(Action("uses", "Next page", f"Resource use before receipt #{before}", dict(before=before)))
-    return _reply("Resource use", dict(page, batch=batch), actions=actions,
+    return _reply("Resource use", page, actions=actions,
                   timestamps=_times(page["events"], ("at",)))
 
 
@@ -176,28 +196,28 @@ def _review(ctx):
 
 def _resources(ctx):
     if ctx.owner:
-        if batch := _team(ctx):
+        if batch := _team(ctx.db):
             scope = digest([batch])
             yield Tool("uses", "Resource use", "Read the latest receipts or continue before a receipt ID.",
                        _owner_uses, inputs=dict(before=_BEFORE), scope=scope)
-            yield _control(scope, "resource_inspect", "Inspect receipt",
+            yield _owner_tool(scope, "resource_inspect", "Inspect receipt",
                            "Check a signed use receipt. Service arguments and results stay private.", id=_USE)
-            yield _control(scope, "resource_restrict", "Restrict access",
+            yield _owner_tool(scope, "resource_restrict", "Restrict access",
                            "Hold this member’s access to the resource on this receipt.", id=_USE, reason=_REASON)
-            yield _control(scope, "resource_restore", "Restore access",
+            yield _owner_tool(scope, "resource_restore", "Restore access",
                            "Lift the hold on this receipt. Service approvals must be renewed.", id=_USE, reason=_REASON)
         return
-    if not _placed(ctx):
+    if not ctx.placed:
         return
-    scope = _shared(ctx)
-    manager = scope and scope.seat(ctx.actor).rank != "staff"
+    scope = ctx.shared
+    manager = scope and scope.direction and scope.seat(ctx.actor).rank != "staff"
     # A lost review acknowledgement is recoverable even after sharing stops.
     if manager or ctx.db.execute("""SELECT 1 FROM org_arrival_receipts
             WHERE applicant=? AND action='resource:supervise' LIMIT 1""", (ctx.row["id"],)).fetchone():
         yield _signed(digest([ctx.row["reference"]]), "receipt", "Review receipt",
                       "Check the original decision and checksum without repeating the action.",
                       operation=_OPERATION, checksum=_text("Decision checksum", 64))
-    if not scope:
+    if not scope or not scope.direction:
         return
     yield _signed(scope.grant, "catalog", "Shared access",
                   "Check the current shared goal and permitted resource types.",
@@ -221,13 +241,11 @@ def _resources(ctx):
 
 def _service_result(ctx, key):
     row = org_peer_services._record(ctx.db, ctx.actor, key=key)
-    return org_peer_services._result(ctx.db, ctx.now, ctx.actor, ctx.deployment, row)
+    return org_peer_services._result(ctx.shared, ctx.deployment, row)
 
 
 def _services(ctx):
-    scope = _placed(ctx) and _shared(ctx)
-    if not (scope and ctx.deployment and org_peer_services._open(ctx.db)
-            and (seat := uses._token(ctx.db, scope, "services"))):
+    if not (seat := org_peer_services.binding(ctx.shared, ctx.deployment)):
         return
     key = digest([seat, ctx.deployment])
     services = org_peer_services._services(ctx.db, ctx.now, ctx.actor, ctx.deployment, seat)
@@ -256,13 +274,12 @@ def _host_result(ctx, key):
 
 
 def _hosts(ctx):
-    scope = _placed(ctx) and _shared(ctx)
-    if not (seat := org_peer_hosts._binding(ctx.db, scope)):
+    if not (seat := org_peer_hosts._binding(ctx.db, ctx.shared)):
         return
     fields = dict(host=_text("Host ID", 64), grant=_GRANT)
     yield _signed(seat, "list", "Worker hosts", "Discover live offers without starting any work.", command="hosts",
-                  view=lambda c: dict(hosts=list(org_peer_hosts.offers(c.db, c.now, c.row, seat))))
-    if next(org_peer_hosts.offers(ctx.db, ctx.now, ctx.row, seat), None):
+                  view=lambda c: dict(hosts=list(org_peer_hosts.offers(c.shared, c.row, seat))))
+    if next(org_peer_hosts.offers(ctx.shared, ctx.row, seat), None):
         yield _signed(seat, "request", "Request host work",
                       "Queue a listed method, such as capacity or launch_workers. Launch needs staffing approval.",
                       command="host_request", write=True, **fields, method=_METHOD, purpose=_PURPOSE,
@@ -272,7 +289,7 @@ def _hosts(ctx):
 
 
 def _owner_cpu(ctx, args):
-    if not (batch := _team(ctx)):
+    if not ctx.owner or not (batch := _team(ctx.db)):
         raise store.Conflict("Refresh the active team.")
     report = cpu.owner(ctx.db, ctx.now, deployment=ctx.deployment)
     actions = [Action("inspect", "Inspect CPU job", f"CPU job #{job['id']} · {job['name']} · {job['state']}",
@@ -284,23 +301,23 @@ def _owner_cpu(ctx, args):
 
 def _compute(ctx):
     if ctx.owner:
-        if batch := _team(ctx):
+        if batch := _team(ctx.db):
             scope = digest([batch, ctx.deployment])
             yield Tool("overview", "CPU permissions and jobs",
                        "Review eligible members, server availability, quotas and job status.",
                        _owner_cpu, scope=scope, controls=True)
-            yield _control(scope, "compute_inspect", "Inspect CPU job",
+            yield _owner_tool(scope, "compute_inspect", "Inspect CPU job",
                            "Read the program, numeric output and signed proof.", id=_JOB)
             if cpu._open(ctx.db) and ctx.deployment:
-                yield _control(scope, "compute_grant", "Grant CPU time",
+                yield _owner_tool(scope, "compute_grant", "Grant CPU time",
                                "Allow a limited number of public numeric experiments on one server.",
                                member=_text("Recipient member ID", 100), scope=_text("Recipient scope", 64),
                                slot=_text("Server slot", 100), revision=_number("Server revision"),
                                limit=_number("Job limit", cpu._JOBS), minutes=_number("Minutes", cpu._MINUTES))
-            yield _control(scope, "compute_revoke", "Revoke CPU access",
+            yield _owner_tool(scope, "compute_revoke", "Revoke CPU access",
                            "End one permission and cancel its queued jobs.", id=_PERMISSION)
         return
-    if not (_placed(ctx) and ctx.deployment and cpu._open(ctx.db)):
+    if not (ctx.placed and ctx.deployment):
         return
     view = cpu._View(ctx.db, ctx.now, ctx.deployment)
     member = view.members.get(ctx.actor)

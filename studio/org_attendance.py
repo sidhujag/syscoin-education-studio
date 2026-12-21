@@ -33,6 +33,8 @@ def installed(db):
 
 
 def _install(db):
+    if installed(db):
+        return
     org_spoken.install(db)
     db.execute("""CREATE TABLE IF NOT EXISTS org_attendance(
         actor TEXT NOT NULL REFERENCES org_members(id), room TEXT NOT NULL,
@@ -43,14 +45,6 @@ def _install(db):
         physical TEXT NOT NULL DEFAULT '', begins INTEGER NOT NULL DEFAULT 0,
         stay_out INTEGER NOT NULL DEFAULT 0, leave_after INTEGER NOT NULL DEFAULT 0,
         PRIMARY KEY(actor,room))""")
-    if not db.execute("SELECT 1 FROM pragma_table_info('org_attendance') WHERE name='physical'").fetchone():
-        db.execute("ALTER TABLE org_attendance ADD COLUMN physical TEXT NOT NULL DEFAULT ''")
-        db.execute("ALTER TABLE org_attendance ADD COLUMN begins INTEGER NOT NULL DEFAULT 0")
-        db.execute("ALTER TABLE org_attendance ADD COLUMN stay_out INTEGER NOT NULL DEFAULT 0")
-        db.execute("UPDATE org_attendance SET stay_out=1 WHERE state='held'")
-    if not db.execute("SELECT 1 FROM pragma_table_info('org_attendance') WHERE name='leave_after'").fetchone():
-        db.execute("ALTER TABLE org_attendance ADD COLUMN leave_after INTEGER NOT NULL DEFAULT 0")
-        db.execute("UPDATE org_attendance SET leave_after=after_event")
     db.execute("CREATE INDEX IF NOT EXISTS org_attendance_expiry ON org_attendance(expires)")
 
 
@@ -59,11 +53,10 @@ def _last(db):
 
 
 def _register(db, invite, now):
-    db.execute("""UPDATE org_attendance SET physical=?,begins=?
-                  WHERE actor=? AND room=? AND binding=? AND physical=''""",
-               (invite.physical,invite.start,invite.actor,invite.room,invite.binding))
-    # A call made before this table existed must never be replayed on upgrade.
-    if invite.attempt or db.execute("SELECT 1 FROM org_calls WHERE ticket=?",(invite.ticket,)).fetchone():
+    # A committed call ticket is never reusable, even without a matching invite.
+    if invite.attempt or db.execute("""SELECT 1 FROM org_attendance WHERE actor=? AND room=?
+            UNION ALL SELECT 1 FROM org_calls WHERE ticket=? LIMIT 1""",
+            (invite.actor,invite.room,invite.ticket)).fetchone():
         return
     # A replacement may inherit an unprocessed leave, never an older
     # instruction to enter. An explicit later return advances both fences.
@@ -72,7 +65,7 @@ def _register(db, invite, now):
             FROM org_attendance WHERE actor=? AND
             ((physical=? AND begins<? AND expires>?) OR binding=?)""",
             (last,invite.actor,invite.physical,invite.end,invite.start,invite.binding)).fetchone()
-    db.execute("""INSERT OR IGNORE INTO org_attendance(
+    db.execute("""INSERT INTO org_attendance(
         actor,room,binding,expires,cleanup_until,checked,state,after_event,ticket,physical,begins,stay_out,leave_after)
         VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)""",
         (invite.actor,invite.room,invite.binding,invite.end,invite.end+FRESH,now,
@@ -86,10 +79,6 @@ def _row(db, ticket):
 def _another_visit(db,row):
     # Calendar can recreate an event with a new ID. Neither that new ID nor a
     # fresh poll confirms the previous participant left the physical meeting.
-    if "physical" not in row.keys():
-        return db.execute("""SELECT 1 FROM org_attendance WHERE actor=? AND room<>?
-                           AND binding=? AND bot<>'' LIMIT 1""",
-                          (row["actor"],row["room"],row["binding"])).fetchone()
     # A shorter Calendar window stops audio, but does not change the
     # maximum uptime already sent to the participant service. cleanup_until
     # covers that original window and one final reconciliation interval.
@@ -125,13 +114,9 @@ def _pending(db,actor,after,now,seen=(),*,through=None):
             AND e.id NOT IN (SELECT value FROM json_each(?))""",params).fetchone())
 
 
-def _leave_after(row):
-    return row["leave_after"] if "leave_after" in row.keys() else row["after_event"]
-
-
 def _awaiting_instruction(db,row,now):
-    return (_leave_after(row)<row["after_event"] and
-            _pending(db,row["actor"],_leave_after(row),now,through=row["after_event"]))
+    return (row["leave_after"]<row["after_event"] and
+            _pending(db,row["actor"],row["leave_after"],now,through=row["after_event"]))
 
 
 def sync(db, events, now):
@@ -361,7 +346,7 @@ def offer(db,actor,now,context,schema):
         return ""
     sources=_sources(db,actor,context)
     owner=bool(sources and sources[-1]>row["after_event"])
-    prior=bool(sources and sources[-1]>_leave_after(row) and not owner)
+    prior=bool(sources and sources[-1]>row["leave_after"] and not owner)
     group=context.get("group_request")
     handoff=any(m.get("kind")=="handoff" and m.get("body") and m["id"]>row["after_event"]
                 for m in context.get("messages",()))
@@ -414,7 +399,7 @@ def offer(db,actor,now,context,schema):
                         "(empty for status alone). Studio adds current attendance. Top-level meet_status "
                         "and other_answer belong to the main conversation only.")
     if len(sources)>1:
-        info["current_requests"]=[i for i in sources if i>_leave_after(row)]
+        info["current_requests"]=[i for i in sources if i>row["leave_after"]]
         info["leave_only"]=[i for i in info["current_requests"] if i<=row["after_event"]]
         if info["leave_only"]:
             guide+="\nA request listed in leave_only can only ask you to leave the overlapping Meet."
@@ -440,19 +425,17 @@ def _intent(db,row,now,*,stay_out,through=None):
 
 def decline(db,ticket,now):
     """Ending the current call voluntarily is also a stay-out decision."""
-    _install(db)
-    if row:=_row(db,ticket):
+    if installed(db) and (row:=_row(db,ticket)):
         _intent(db,row,now,stay_out=True)
 
 
 def request(db,actor,now,reference,action,*,owner,through=None):
     """The actor and authority always come from the authenticated channel."""
-    _install(db)
     row=_matching(db,actor,now,reference) if action=="leave" else _current(db,actor,now)
     reaffirm = row and owner and action=="leave" and row["state"]=="held"
     if (not row or reference!=_reference(row)
             or not reaffirm and action not in _view(db,row,now,owner)["actions"]
-            or owner and through is not None and through<=(_leave_after(row) if action=="leave" else row["after_event"])):
+            or owner and through is not None and through<=(row["leave_after"] if action=="leave" else row["after_event"])):
         return {"accepted":False,"status":"Meet attendance changed or this action is unavailable. Check the current invitation."}
     if action=="leave" or owner:
         _intent(db,row,now,stay_out=action=="leave",through=through)
@@ -470,16 +453,8 @@ def request(db,actor,now,reference,action,*,owner,through=None):
     return {"accepted":True,"status":text}
 
 
-def with_answer(receipt,context,result,*,limit=2000):
-    """Keep the independently answered parts of a request in the same audience."""
-    group=context.get("group_request")
-    separate=result.get("other_answer")
-    # Older replies can have multiple questions but only one answer field.
-    if separate is None:
-        ids=group["posts"] if group else [m for m in context.get("messages",())
-            if m.get("sender")=="owner" and m.get("kind")=="message" and m.get("body")]
-        if len(ids)>1:
-            separate=result.get("group_reply" if group else "report")
+def with_answer(receipt, separate, *, limit=2000):
+    """Append only the independent answer. A generated report cannot override a receipt."""
     if separate and isinstance(separate,str):
         try:
             extra=store.clean(separate[:max(0,limit-len(receipt)-2)],limit,"additional answer",optional=True)
@@ -517,9 +492,9 @@ def private_answer(db,actor,now,context,result,mail,receipt):
                 or ref not in mail.get("answering",[ref])):
             raise ValueError("Choose the attendance question from this colleague.")
         status=_status(db,actor,now,context["meet"])
-        return with_answer(status,{},dict(other_answer=text),limit=1200)
-    # Older packets had a single status flag and answer. Infer a recipient
-    # only when the turn is exclusively a reply to one colleague.
+        return with_answer(status,text,limit=1200)
+    # A status flag without a check ID can only answer a single colleague
+    # on an exclusive turn. Never infer a destination in a mixed batch.
     if (not receipt or not result.get("meet_status") or context.get("group_request")
             or context.get("owner_followups") or context.get("voice_request")
             or any(m.get("sender")=="owner" for m in context.get("messages",()))
@@ -528,7 +503,7 @@ def private_answer(db,actor,now,context,result,mail,receipt):
         return text
     checks=_checks(context)
     if set(checks.values())=={mail["to"]} and checks.keys() & set(mail.get("answering",checks)):
-        return with_answer(receipt,{},dict(other_answer=result.get("other_answer","")),limit=1200)
+        return with_answer(receipt,result.get("other_answer"),limit=1200)
     return text
 
 
@@ -550,7 +525,7 @@ def apply(db,actor,now,context,result):
             for candidate in db.execute("""SELECT * FROM org_attendance WHERE actor=?
                                         AND cleanup_until>=? ORDER BY expires DESC""",
                                         (actor,info.get("ends",now))):
-                if _occurrence(candidate)==info.get("occurrence") and source>_leave_after(candidate):
+                if _occurrence(candidate)==info.get("occurrence") and source>candidate["leave_after"]:
                     # The original invitation can end during inference. Keep
                     # this authenticated hold for overlapping replacements,
                     # including one discovered only after a calendar outage.

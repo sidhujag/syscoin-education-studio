@@ -3,7 +3,7 @@ from dataclasses import dataclass
 from hashlib import sha256
 import unicodedata
 
-from . import org_capacity, org_grants as grants, org_inboxes, org_mail, org_readers, org_store as store
+from . import org_capacity, org_grants as grants, org_inboxes, org_mail, org_outbound, org_readers, org_store as store
 from . import org_reference_sources as origins
 
 _DAY = store.DAY
@@ -49,16 +49,8 @@ def _hash(*parts):
     return sha256(store.compact(parts).encode()).hexdigest()
 
 
-def _adapter():
-    from . import org_outbound
-    return org_outbound
-
-
 def _meetings(db,actor,now,ident=None):
-    try:
-        from . import org_invited
-    except ImportError:
-        return []
+    from . import org_invited
     if ident is None:
         return org_invited.offers(db,actor,now)
     return [row] if (row:=org_invited.current(db,actor,now,ident)) else []
@@ -66,16 +58,11 @@ def _meetings(db,actor,now,ident=None):
 
 def _account(db,actor,now):
     """A successful recent poll on this slot. Pool membership is never send permission."""
-    row = db.execute("""SELECT a.*,p.revision FROM org_accounts a JOIN org_mail_pool p USING(provider)
-        WHERE a.member_id=? AND channel='email' AND a.provider IN ('agentmail','agentmail:'||a.member_id)
-        AND key_ref=a.provider AND p.enabled=1 AND p.revision>0 AND issue=''
-        AND checked_at>? AND checked_at<=? AND lease IS NULL""",(actor,now-300,now)).fetchone()
+    row=org_outbound.account(db,actor,verified_at=now)
     if not row or org_inboxes.reconnecting(db,actor,"email",now):
         return
     try:
         member=store.member(db,actor)
-        if org_readers.reading(member):
-            return
         account=org_mail._id(row["account_id"])
         address=org_mail._address(row["handle"]).casefold()
     except ValueError:
@@ -113,84 +100,83 @@ def _recipient(db,account,address):
         address=org_mail._address(address).casefold()
     except ValueError:
         return
-    if address!=account["handle"] and not _adapter().blocked(db,account["actor"],address):
+    if address!=account["handle"] and not org_outbound.blocked(db,account["actor"],address):
         return address
 
 
 def _inbound(db,a,now):
-    # The invitation route resolves its organizer from the current Calendar
-    # poll. An invitation sender is never a fallback inquiry or consent source.
-    adapter=_adapter()
-    items=[m for m in adapter.replies(db,a["actor"],now) if not m.get("calendar")]
-    if not items:
-        return
-    candidates={m["sender"] for m in items}
-    senders=(adapter.senders(db,a["actor"],candidates) if hasattr(adapter,"senders")
-             else {s:_recipient(db,a,s) for s in candidates})
-    current={r["id"]:r for r in db.execute("""SELECT id,at,source,lower(sender) AS sender
-        FROM org_notifications WHERE id IN (SELECT value FROM json_each(?)) AND member_id=?
-        AND channel='email' AND calendar=0 AND redacted=0 AND at>? AND at<=?""",
-        (store.compact([m["id"] for m in items]),a["actor"],now-7*_DAY,now))}
-    for item in items:
-        row=current.get(item["id"])
-        sender=senders.get(item["sender"])
-        if row and sender and sender!=a["handle"] and row["sender"]==sender and row["source"]==item["source"]:
-            yield dict(item,sender=sender,at=row["at"],origin=_hash("inquiry",item["source"]))
+    # The transport joins the current notification and screens the sender
+    # inside this transaction. Consent expires exactly seven days after receipt.
+    for item in org_outbound.replies(db,a["actor"],now):
+        if item["at"]>now-MAX_CONSENT:
+            yield dict(item,origin=_hash("inquiry",item["source"]))
 
 
-def inquiries(db,a,now,*,unanswered=False):
-    """Exclude withdrawn contacts in both paths. Dispatch still needs its own queued source."""
-    items=list(_inbound(db,a,now))
-    if not items or not installed(db):
-        return items
-    keys=store.compact([m["origin"] for m in items])
-    excluded={r[0] for r in db.execute("""SELECT origin FROM org_mail_contacts
-        WHERE withdrawn IS NOT NULL AND origin IN (SELECT value FROM json_each(?))""",(keys,))}
-    if unanswered:
-        excluded.update(r[0] for r in db.execute("""SELECT origin FROM org_mail_outbox
-            WHERE origin IN (SELECT value FROM json_each(?))""",(keys,)))
-    return [m for m in items if m["origin"] not in excluded]
+def _screened(db,a,now,*,unanswered):
+    """Match current consent once per inbox. Dispatch must still see its own queued source."""
+    rows=list(_inbound(db,a,now))
+    contacts,used={},set()
+    if rows and installed(db):
+        keys=(store.compact([m["origin"] for m in rows]),)
+        contacts={c["origin"]:c for c in db.execute("""SELECT * FROM org_mail_contacts
+            WHERE origin IN (SELECT value FROM json_each(?))""",keys)}
+        if unanswered:
+            used={r[0] for r in db.execute("""SELECT origin FROM org_mail_outbox
+                WHERE origin IN (SELECT value FROM json_each(?))""",keys)}
+    for m in rows:
+        contact=contacts.get(m["origin"])
+        if m["origin"] in used or contact and contact["withdrawn"] is not None:
+            continue
+        # Expired or superseded consent is not an invitation to opt in again.
+        current=(contact and contact["actor"]==a["actor"] and contact["account"]==a["pin"]
+                 and contact["source"]==m["id"] and contact["binding"]==m["binding"]
+                 and contact["address"]==m["sender"] and contact["expires_at"]>now)
+        yield m,contact,current
 
 
-def _contact(db,a,item,now):
-    if installed(db):
-        return db.execute("""SELECT * FROM org_mail_contacts WHERE actor=? AND account=? AND origin=?
-            AND source=? AND binding=? AND address=? AND withdrawn IS NULL AND expires_at>?""",
-            (a["actor"],a["pin"],item["origin"],item["id"],item["binding"],item["sender"],now)).fetchone()
+def inquiries(db,a,now):
+    """Unanswered screened inquiries for separate read authority."""
+    return [m for m,_,_ in _screened(db,a,now,unanswered=True)]
 
 
 def _known(db,origin):
     return installed(db) and db.execute("SELECT 1 FROM org_mail_outbox WHERE origin=?",(origin,)).fetchone()
 
 
-def targets(db,now):
-    """Fresh owner-only choices for cloud_learning. The opaque target pins the member and account."""
+@dataclass(repr=False)
+class OwnerMail:
+    """One transaction's owner controls. Only capped, private records go to the client."""
+    targets: list
+    contacts: dict
+    inquiries: list
+
+
+def owner_mail(db,now):
+    review=OwnerMail([],{},[])
     for a in _accounts(db,now):
         label=f"{a['actor']} · {a['handle']}"
-        yield dict(action="email_reply",operator=a["actor"],label=label,
-                   target=a["target"],minimum_micros=0),a["pin"]
-        if installed(db):
-            for m in _inbound(db,a,now):
-                c=_contact(db,a,m,now)
-                if c and not _known(db,m["origin"]):
-                    yield dict(action="email_send",operator=a["actor"],label=f"{label} → {c['name']}",
-                               target=f"{a['target']}:{c['id']}",minimum_micros=0),c["binding"]
+        reply=dict(action="email_reply",operator=a["actor"],label=label,target=a["target"],minimum_micros=0)
+        review.targets.append((reply,a["pin"]))
+        for m,c,current in _screened(db,a,now,unanswered=True):
+            if current:
+                key=f"{a['target']}:{c['id']}"
+                review.contacts[key]=c
+                send=dict(reply,action="email_send",label=f"{label} → {c['name']}",target=key)
+                review.targets.append((send,c["binding"]))
+            elif not c and len(review.inquiries)<40:
+                review.inquiries.append(dict(id=m["id"],actor=a["actor"],sender=m["sender"],at=m["at"]))
+    return review
 
 
-def view(db,now):
+def targets(db,now):
+    return owner_mail(db,now).targets
+
+
+def view(db,now,review=None):
     """Fresh owner-only contact management and disposition. Never expose provider IDs or message text."""
-    items,contacts,inquiries=[],[],[]
-    available=set()
-    for a in _accounts(db,now):
-        for m in _inbound(db,a,now):
-            if _known(db,m["origin"]):
-                continue
-            if installed(db) and db.execute("SELECT 1 FROM org_mail_contacts WHERE origin=?",(m["origin"],)).fetchone():
-                if c:=_contact(db,a,m,now):
-                    available.add(c["id"])
-                continue
-            if len(inquiries)<40:
-                inquiries.append(dict(id=m["id"],actor=a["actor"],sender=m["sender"],at=m["at"]))
+    review=review or owner_mail(db,now)
+    items,contacts=[],[]
+    available={c["id"] for c in review.contacts.values()}
     if installed(db):
         for c in db.execute("""SELECT id,actor,name,address,purpose,source,confirmed_at,expires_at,withdrawn
                   FROM org_mail_contacts ORDER BY withdrawn IS NOT NULL,id DESC LIMIT 100"""):
@@ -199,7 +185,7 @@ def view(db,now):
             contacts.append(dict(c,status=status))
         items=[dict(r) for r in db.execute(f"""SELECT {_RECEIPTS} FROM org_mail_outbox
                      ORDER BY finished IS NOT NULL,id DESC LIMIT 80""")]
-    return dict(inquiries=inquiries,contacts=contacts,items=items)
+    return dict(inquiries=review.inquiries,contacts=contacts,items=items)
 
 
 def _plain(value,limit):
@@ -262,9 +248,9 @@ def _sources(db,a,now,invitation=None):
                 yield dict(m,sender=sender,origin=origin,binding=_hash(m["id"],sender,m["title"],m["at"],m["ends"]),
                            thread=origin),"meeting",None
     if not invitation:
-        for m in inquiries(db,a,now):
+        for m,contact,current in _screened(db,a,now,unanswered=False):
             yield m,"email_reply",None
-            if contact:=_contact(db,a,m,now):
+            if current:
                 yield m,"email_send",contact
 
 
@@ -486,8 +472,15 @@ def receipt(db,who,context,preview):
 def submit(db,who,context,choice,now,*,preview,worker=None):
     """Only a separate, current decision can submit its exact preview."""
     prepared=_prepare(db,who,context,choice,now,worker)
-    if (not isinstance(preview,Draft) or not now < preview.expires <= now+90
-            or preview!=_preview(who,prepared,preview.expires)):
+    if worker:
+        # The private draft table retains just this fingerprint and expiry.
+        # Rebuild it from the current choice without issuing another preview.
+        expires=preview["expires"]
+        matches=preview["stamp"]==_preview(who,prepared,expires).stamp
+    else:
+        expires=preview.expires if isinstance(preview,Draft) else 0
+        matches=preview==_preview(who,prepared,expires)
+    if not matches or not now < expires <= now+90:
         raise store.Conflict("Review this email again before submitting.")
     return _enqueue(db,who,prepared,now)
 
@@ -514,7 +507,7 @@ def _enqueue(db,who,prepared,now):
 
 
 def apply(db,who,context,result,now):
-    """Legacy model decision and receipt wording. Keep the original claim path."""
+    """Hosted turn using the same checks, claim and queue as a reviewed draft."""
     choice=result.get("correspondence")
     if choice is None:
         return

@@ -1,7 +1,8 @@
 """Current Mail changes use the full authorized projection, including older pages."""
 from unittest import TestCase
 
-from studio import app_native, app_worker_mail as mail, cloud_mail, org_apps, org_store as store
+from studio import app_mail, app_native, app_worker_mail as mail, cloud_learning, cloud_mail
+from studio import org_apps, org_store as store
 from tests import test_app_mail_read
 
 
@@ -33,6 +34,44 @@ class MailChanges(TestCase):
         self.assertTrue(self.client.acknowledge(notice)["acknowledged"])
         self.assertFalse(self.client.changes())
         return items, len(statements)
+
+    def test_owner_uses_one_inbox_snapshot_for_records_and_permissions(self):
+        w = self.w
+        question = w.option("confirm_contact")
+        w.call("confirm_contact", id=question["id"], name="Lea", purpose="Examples", hours=1, confirm=True)
+
+        def review():
+            with w.f.db() as db:
+                ctx = app_native.Context(db, w.f.now, "owner", service=w.s, deployment=w.s.config.deployment)
+                tools = {tool.name: tool.handler for tool in app_mail.offer(ctx)}
+                counts = []
+                before = len(w.requests), db.total_changes
+                def read(call):
+                    queries = []
+                    db.set_trace_callback(queries.append)
+                    result = call()
+                    db.set_trace_callback(None)
+                    self.assertEqual(sum("JOIN org_mail_origins" in q for q in queries), 1)
+                    counts.append(len(queries))
+                    return result
+
+                board = read(lambda: cloud_learning.view(db, w.f.now, deployment=ctx.deployment))
+                page = read(lambda: tools["search"](ctx, {})).data
+                permissions = read(lambda: tools["inboxes"](ctx, {})).data
+                self.assertEqual(page["items"], [dict(item, kind="inquiry")
+                                                for item in board["mail"]["inquiries"][:6]])
+                self.assertEqual(board["mail"]["contacts"][0]["status"], "active")
+                self.assertIn("email_send", {i.get("action") for i in permissions["items"]})
+                self.assertEqual(before, (len(w.requests), db.total_changes))
+                return counts
+
+        batch = [{} for _ in range(20)]
+        self.case.arrive(*batch)
+        initial = review()
+        for _ in range(4):
+            self.case.arrive(*batch)
+        for old, new in zip(initial, review()):
+            self.assertLessEqual(new, old + 5)
 
     def test_queries_do_not_grow_per_message_and_withdrawal_beyond_page_one_is_visible(self):
         self.follow()

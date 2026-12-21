@@ -297,3 +297,12 @@ class NativeApps(TestCase):
         with patch.object(org_apps, "_identity", wraps=org_apps._identity) as lookup:
             self.assertEqual(len(self.client.catalog()["items"]), 11)
         self.assertEqual(sum(c.kwargs.get("local", False) for c in lookup.call_args_list), 1)
+
+    def test_external_and_native_catalog_share_only_this_requests_placement(self):
+        self.install(*app_native.registry(), path=self.f.config)
+        with patch.object(org_apps, "placement", wraps=org_apps.placement) as lookup:
+            for count in (1, 2):
+                catalog = self.client.catalog()["items"]
+                self.assertTrue({"resources", "studio.hosts", "studio.resources"} <= {p["id"] for p in catalog})
+                self.assertEqual(lookup.call_count, count)
+        self.assertFalse(self.effects)

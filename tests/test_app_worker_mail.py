@@ -232,6 +232,52 @@ class WorkerMail(TestCase):
         self.assertEqual(self.worker("mail_status")["data"]["permissions"],[])
         self.assertFalse(self.posts or self.deliver())
 
+    def test_owner_grant_replays_same_learning_receipt_and_cannot_be_rebound(self):
+        self.approve()
+        fields = dict(hours=2, day_limit=1, max_micros=7, limit_micros=7, included=False, confirm=True,
+                      evidence="Provider receipt", remedy="Correct the reply")
+        selection = self.option("email_reply")["selection"]
+        request = self.owner_fields("grant_mail", selection=selection, **fields)
+        deployment = self.s.config.deployment
+        with self.f.db() as db:
+            board = cloud_learning._scope(db, self.f.now, deployment=deployment)
+        target = next(t for t in board["targets"] if t["action"] == "email_reply")
+        fields.pop("hours")
+        decision = dict(fields, request_id=request["request_id"], action="grant", team=False,
+                        actor="coordinator", operation=target["action"], target=target["target"],
+                        scope=board["scope"], expires_at=self.f.now+7200)
+        result = self.owner(**request)["item"]["data"]
+        self.f.now += 1
+        store.init(self.f.path, self.f.now)
+        with self.f.db(True) as db:
+            saved = cloud_learning.decide(db, self.f.now, decision, deployment=deployment)
+            self.assertEqual(saved["result"], result)
+            with self.assertRaises(store.Conflict):
+                cloud_learning.decide(db, self.f.now, dict(decision, day_limit=2), deployment=deployment)
+            self.assertEqual(list(map(tuple, db.execute("SELECT * FROM org_worker_mail_grants"))),
+                             [(result["id"], self.inbox)])
+        self.assertNotIn("data", self.owner(**request)["item"])
+        self.assertEqual(self.worker("mail_status")["data"]["permissions"], ["email_reply"])
+        self.assertFalse(self.posts)
+
+    def test_signed_submit_checks_the_exact_bound_preview_once_before_claim(self):
+        self.approve()
+        self.grant()
+        args = self.review()
+        with patch.object(mail, "_prepare", wraps=mail._prepare) as prepare:
+            with self.assertRaises(ValueError):
+                self.worker("submit", **dict(args, text="Other reply"))
+            self.assertEqual(prepare.call_count, 1)
+            self.assertFalse(self.deliver())
+            prepare.reset_mock()
+            self.submit(args)
+            self.assertEqual(prepare.call_count, 1)
+        self.assertFalse(self.posts)
+        self.after_check = lambda: self.call("stop_inbox", id=self.inbox, confirm=True)
+        self.assertTrue(self.deliver())
+        self.assertFalse(self.posts or self.deliver())
+        self.assertEqual(self.call("status", id=self.receipt["id"])["status"], "cancelled")
+
     def test_profile_and_shared_scope_survive_cold_restart(self):
         self.related()
         self.f.now += 3

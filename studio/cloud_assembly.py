@@ -9,6 +9,7 @@ import time
 
 from . import cloud_direct, cloud_vault, model, org_arrivals, org_clean_start, org_formation
 from . import org_runtime, org_shared_work, org_store as store
+from .pg_store import controls
 
 MAX_CALLS = 3
 _WINDOW = 1800
@@ -191,38 +192,20 @@ def status(service):
         return _status(service,db,int(time.time()),identity)
 
 
-def resource_control(db,now,data,*,deployment):
-    """One batch-bound action after owner reauthentication under studio_controls."""
-    from . import org_founder, org_peer_compute, org_peer_resources
-    row=current(db)
-    if (not row or row["state"]!="active" or row["batch"]!=data.get("batch")
-            or org_founder.pending(db)):
-        raise store.Conflict(_CHANGED)
-    action=data.get("action")
-    if action in ("compute_inspect","resource_inspect") and set(data)=={"action","batch","id"}:
-        if action=="resource_inspect":
-            return org_peer_resources.inspect(db,now,None,data["id"])
-        return org_peer_compute.inspect(db,now,data["id"],deployment=deployment)
-    if action in ("compute_grant","compute_revoke"):
-        fields={k:v for k,v in data.items() if k!="batch"}
-        fields["action"]=action.removeprefix("compute_")
-        return org_peer_compute.decide(db,now,fields,deployment=deployment)
-    if (action in ("resource_restrict","resource_restore")
-            and set(data)=={"action","batch","id","operation","reason"}):
-        return org_peer_resources.restrict(db,None,now,data["id"],data["operation"],data["reason"],
-                                           restore=action=="resource_restore")
-    raise ValueError(_CHANGED)
-
-
 def change(service,data,*,authorize):
     """Queue only. The Vercel function never creates an agent or calls a provider."""
-    with service.pool.connection() as pg:
-        pg.execute("SELECT pg_advisory_xact_lock(hashtext(current_schema()),hashtext('studio_controls'))")
+    with controls(service.pool):
         identity=_identity(service)
         with store.database(service.swarm.db_path,write=True) as db:
             now=int(time.time())
             if authorize() is not True:
                 raise PermissionError()
+            from . import app_resources
+            action=data.get("action")
+            if action in app_resources.SETTINGS:
+                receipt=app_resources.control(db,now,data,deployment=identity[0])
+                extra={"inspection":receipt} if action=="compute_inspect" else {}
+                return dict(_status(service,db,now,identity),**extra)
             old=_status(service,db,now,identity)
             if old.get("founder_pending"):
                 from . import org_founder
@@ -232,11 +215,6 @@ def change(service,data,*,authorize):
                 raise store.Conflict(_CHANGED)
             if data.get("action")=="access":
                 return _access(service,db,now,identity,old,data)
-            action=data.get("action")
-            if action in ("compute_grant","compute_revoke","compute_inspect","resource_restrict","resource_restore"):
-                receipt=resource_control(db,now,data,deployment=identity[0])
-                extra={"inspection":receipt} if action=="compute_inspect" else {}
-                return dict(_status(service,db,now,identity),**extra)
             from . import cloud_email_invites
             if data.get("action") in cloud_email_invites.ACTIONS:
                 return cloud_email_invites.change(service,db,now,old,data)
@@ -351,8 +329,7 @@ def _plan(service,batch,lease,clock):
     def before_send():
         if swarm.org_shutdown.is_set():
             return False
-        with service.pool.connection() as pg:
-            pg.execute("SELECT pg_advisory_xact_lock(hashtext(current_schema()),hashtext('studio_controls'))")
+        with controls(service.pool):
             current_identity=_identity(service)
             with store.database(swarm.db_path,write=True) as db:
                 at=int(clock())
@@ -426,8 +403,7 @@ def _publish(service,batch,lease,clock):
     """Swap the new SQLite image, enrollment receipts and chart in a single PostgreSQL commit."""
     from . import pg_workspace
     workspace=service.swarm.db_path
-    with service.pool.connection() as pg:
-        pg.execute("SELECT pg_advisory_xact_lock(hashtext(current_schema()),hashtext('studio_controls'))")
+    with controls(service.pool) as pg:
         identity=_identity(service)
         revision,digest,image=workspace._load(pg,True,False)
         with closing(sqlite3.connect(":memory:")) as old, closing(sqlite3.connect(":memory:")) as db:

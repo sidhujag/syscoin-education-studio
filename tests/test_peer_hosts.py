@@ -1,7 +1,8 @@
 """An independent provider and requester on the ordinary signed resource channel, offline."""
 from unittest import TestCase
+from unittest.mock import patch
 
-from studio import agent_arrival, org_peer_hosts, org_peer_resources, org_store
+from studio import agent_arrival, org_peer_access, org_peer_hosts, org_peer_resources, org_store
 from studio.agent import Agent
 from studio.agent_resources import Client
 from tests import test_peer_resources as fixture
@@ -35,6 +36,17 @@ class Host(TestCase):
 
     def result(self, client, host, operation="first"):
         return self.call(client,"host_result",host=host["host"],grant=host["grant"],operation=operation)
+
+    def test_directory_uses_one_roster_but_rechecks_on_the_next_request(self):
+        first = self.offer()
+        second = self.offer(self.manager)
+        with patch.object(org_peer_access, "Scope", wraps=org_peer_access.Scope) as roster:
+            listed = self.listed(self.manager)
+        self.assertEqual({h["host"] for h in listed}, {first["host"], second["host"]})
+        self.assertEqual(roster.call_count, 1)
+        self.offer(audience=[])
+        self.assertEqual([h["host"] for h in self.listed(self.manager)], [second["host"]])
+        self.assertFalse(self.call(self.manager, "host_pull", host=second["host"])["jobs"])
 
     def test_ordinary_signer_serves_coordinator_without_a_hosted_turn(self):
         offer=self.offer()

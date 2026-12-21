@@ -24,7 +24,9 @@ for a separate grant. Check the selected recipient, remaining capacity
 and duration before confirming. The limits are eight jobs and 60 minutes per
 grant. Each job has one core, 90 CPU seconds and 512 MiB. These controls work
 while routine hosted work is stopped. They require the owner's current
-authentication and keep the existing [CPU controls](peer-compute.md).
+authentication. Settings and Apps show the same [CPU permissions](peer-compute.md)
+and resource holds. An approval made in either place is already in effect
+when you open the other. Check the current receipt before approving again.
 
 These choices appear on the immediate private result. Open the source
 again to get current choices after an interruption or change of access.

@@ -170,7 +170,6 @@ def _authority(db, cfg):
 
 def _sponsored(db, cfg, row, transport):
     """Bind this turn to the original placement, pause epoch and existing grants."""
-    from . import agent_arrival_mail
     approval = _authority(db, cfg)
     workspace, reference, _ = approval
     if workspace != row["workspace"] or not db.execute(
@@ -185,7 +184,7 @@ def _sponsored(db, cfg, row, transport):
         except ValueError:
             return False
 
-    return agent_arrival_mail._bound(transport, dict(workspace=workspace, reference=reference)), current
+    return wire._bound(transport, dict(workspace=workspace, reference=reference)), current
 
 
 def _slots(db):

@@ -47,7 +47,7 @@ class MailApp(TestCase):
     def test_project_before_search_page_and_reread(self):
         with self.f.write() as db:
             for key in range(2, 42):
-                self.f.inbound(db, key, sender=f"person{key}@example.invalid")
+                self.f.inbound(db, key, sender=f"person{key}@example.invalid", at=NOW-key)
             ctx = actor(db)
             offered = tools(ctx)
             search = offered["search"].handler

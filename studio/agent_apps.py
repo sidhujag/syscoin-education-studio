@@ -2,7 +2,7 @@
 import re
 from uuid import uuid4
 
-from . import agent_arrival, agent_peers
+from . import agent_arrival
 from .agent_store import digest, encode
 
 
@@ -54,31 +54,12 @@ def _destination(target, *, reply=False):
     return destination
 
 
-class _Connection(agent_peers.Client):
-    """Use the signed exchange without exposing peer outbox or board methods on Apps."""
-
-    def __init__(self, agent, transport, before_dispatch):
-        super().__init__(agent, transport, before_dispatch=before_dispatch)
-        with agent.store() as db:
-            super()._guard(db)
-            self.member = agent_arrival._link(db)["member"]
-            self._guard(db)
-
-    def _guard(self, db, *, settle=False):
-        # An Apps receipt can contain private data. Never use the board's
-        # settlement exception for a paused worker or an earlier epoch.
-        super()._guard(db)
-        link = agent_arrival._link(db)
-        if (link["state"] != "placed" or not self.member or self.member != link["member"]
-                or self.origin != link["origin"] or self.origin != getattr(self.transport, "studio_origin", "")):
-            raise ValueError("Check this agent's current placement and original Studio connection.")
-
-
 class Client:
     """Use one current signed placement. Pass catalog and tool items to pin their versions."""
 
     def __init__(self, agent, transport, *, before_dispatch=None, owner_dm=None):
-        self._link = _Connection(agent, transport, before_dispatch)
+        self._link = agent_arrival.Connection(agent, transport, require_placement=True,
+                                              before_dispatch=before_dispatch)
         self._pending = None
         self._question = (None if owner_dm is None else
                           dict(event=owner_dm["id"], source=owner_dm["source"]))
@@ -96,7 +77,7 @@ class Client:
             raise ValueError("Use a stable Apps request ID for this action.")
         with self._link.agent.store() as db:
             self._link._guard(db)
-        result = self._link._send(dict(action=action, **fields), channel="apps")
+        result = self._link._exchange("apps", dict(action=action, **fields))
         if result == {"held": True}:
             raise ValueError("Review this request and its current app permissions.")
         if action in ("catalog", "tools", "discover") and result.get("restart"):

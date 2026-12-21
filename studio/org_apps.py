@@ -1,6 +1,7 @@
 """Workspace Apps directory. A listing, a grant and personal consent are separate."""
 from dataclasses import dataclass, field, replace
 from functools import cached_property
+from itertools import chain
 import json
 import os
 from pathlib import Path
@@ -193,7 +194,7 @@ def placement(db, actor):
         WHERE member=? AND state='placed' AND sponsor='' ORDER BY id DESC LIMIT 1""", (actor,)).fetchone()
 
 
-def _identity(db, now, actor, owner, *, local=False):
+def _identity(db, now, actor, owner, *, local=False, ctx=None):
     if actor == "owner":
         return actor, owner
     if actor.startswith("human-"):
@@ -203,13 +204,22 @@ def _identity(db, now, actor, owner, *, local=False):
             if row:
                 return actor, digest(tuple(row))
         return None
-    if seats.installed(db, "org_arrivals"):
-        row = placement(db, actor)
-        if row and local:
-            return "agent:" + row["public_key"], digest([actor, row["reference"]])
-        if row and (grant := org_peer_resources.token(db, now, actor, "services")):
-            return "agent:" + row["public_key"], digest([actor, row["reference"], grant])
-    return None
+    # The signed ingress already read the current placement under this lock.
+    # Card readers and background jobs have no authenticated Apps context.
+    if ctx:
+        row = ctx.row if ctx.placed else None
+    else:
+        row = placement(db, actor) if seats.installed(db, "org_arrivals") else None
+    if not row:
+        return None
+    binding = [actor, row["reference"]]
+    if not local:
+        scope = ctx.shared if ctx else org_peer_resources._scope(db, now, actor)
+        grant = org_peer_resources._token(db, scope, "services")
+        if not grant:
+            return None
+        binding.append(grant)
+    return "agent:" + row["public_key"], digest(binding)
 
 
 _DEFAULT = dict(epoch=0, enabled=0, pinned=0, subscribed=0, floor=0)
@@ -258,35 +268,16 @@ class Directory:
         # Only the authenticated Apps endpoint can resolve built-in handlers.
         # Rendering chat cards never constructs a tool or checks a provider.
         self.context, self.native = ctx, registry
-        self._subject = _identity(ctx.db, ctx.now, ctx.actor, self.owner, local=True)
+        self._subject = _identity(ctx.db, ctx.now, ctx.actor, self.owner, local=True, ctx=ctx)
         return self._subject
 
     def local(self, actor):
         return self.context is not None and self.context.actor == actor
 
-    def _internal(self, db, now, actor, name):
-        if not self.local(actor) or not self._subject:
-            return None
-        from .app_native import Offered
-        if name not in self._offers:
-            self._offers[name] = Offered.current(self.native[name], self.context)
-        offer = self._offers[name]
-        if not offer:
-            return None
-        prefs = self.principal(db, now, actor)[1]
-        profile = offer.app.profile(self.context)
-        scope = (self._subject, name, profile["revision"])
-        row = prefs.get(name)
-        if not row or row["binding"] != digest(scope):
-            # Preserve a personal opt-out across a revision. Following changes
-            # or pinning always requires an explicit choice on this binding.
-            row = dict(_DEFAULT, enabled=row["enabled"] if row else 1)
-        allowed = dict(invoke=tuple(offer.tools), subscribe=bool(offer.app.changes))
-        return Access(Installation(profile, {}, {}), actor, scope, allowed, row, offer)
-
     def principal(self, db, now, actor):
         if actor not in self._principals:
-            identity = _identity(db, now, actor, self.owner)
+            ctx = self.context if self.local(actor) else None
+            identity = _identity(db, now, actor, self.owner, ctx=ctx)
             rows = {}
             if (identity or self.local(actor)) and self.installations(db).preferences:
                 rows = _preferences(db, actor)
@@ -296,18 +287,34 @@ class Directory:
     def access(self, db, now, actor, app):
         if not isinstance(app, str):
             return None
-        if app in self.native:
-            return self._internal(db, now, actor, app)
-        item = self.installations(db).active.get(app)
-        if not item:
-            return None
         identity, prefs = self.principal(db, now, actor)
-        if not identity or identity[0] not in item.access:
-            return None
-        grant = item.access[identity[0]]
-        scope = (identity, item.profile["revision"], grant)
+        offer = None
+        if app in self.native:
+            if not self.local(actor) or not self._subject:
+                return None
+            from .app_native import Offered
+            if app not in self._offers:
+                self._offers[app] = Offered.current(self.native[app], self.context)
+            offer = self._offers[app]
+            if not offer:
+                return None
+            item = Installation(offer.app.profile(self.context), {}, {})
+            scope = (self._subject, app, item.profile["revision"])
+            grant = dict(invoke=tuple(offer.tools), subscribe=bool(offer.app.changes))
+        else:
+            item = self.installations(db).active.get(app)
+            if not item:
+                return None
+            if not identity or identity[0] not in item.access:
+                return None
+            grant = item.access[identity[0]]
+            scope = (identity, item.profile["revision"], grant)
         row = prefs.get(app)
-        return Access(item, actor, scope, grant, row if row and row["binding"] == digest(scope) else _DEFAULT)
+        if not row or row["binding"] != digest(scope):
+            # Native opt-out survives a revision. Pins and subscriptions do not.
+            opt_in = row["enabled"] if row else 1
+            row = dict(_DEFAULT, enabled=opt_in) if offer else _DEFAULT
+        return Access(item, actor, scope, grant, row, offer)
 
     def target(self, db, now, actor, data):
         access = self.access(db, now, actor, data.get("app"))
@@ -337,25 +344,21 @@ class Directory:
         identity, prefs = self.principal(db, now, actor)
         require(identity or self.local(actor))
         names = self.visible.get(identity[0], ()) if identity else ()
-        for app in names:
-            if kind != "all" and not prefs.get(app, {}).get(kind):
+        for name in chain(names, self.native if self.local(actor) else ()):
+            # A built-in can be enabled before its first personal preference.
+            default = kind == "enabled" and name in self.native
+            if kind != "all" and not prefs.get(name, {}).get(kind, default):
                 continue
-            grant = self.items[app].access[identity[0]]
-            profile = self.viewer(db, now, actor, app)
-            if profile and (kind == "all" or profile[kind]):
-                yield dict(profile, _operations=grant.get("invoke", []))
-        if self.local(actor):
-            for name in self.native:
-                if kind in ("pinned", "subscribed") and not prefs.get(name, {}).get(kind):
-                    continue
-                access = self.access(db, now, actor, name)
-                if not access:
-                    continue
-                profile = access.profile()
-                if kind == "all" or profile[kind]:
-                    if describe and access.enabled:
-                        profile["_tools"] = access.native.listings()
-                    yield dict(profile, _operations=tuple(access.native.tools) if access.enabled else ())
+            access = self.access(db, now, actor, name)
+            if not access:
+                continue
+            profile = access.profile()
+            if kind != "all" and not profile[kind]:
+                continue
+            if describe and access.native and access.enabled:
+                profile["_tools"] = access.native.listings()
+            operations = () if access.native and not access.enabled else access.allowed.get("invoke", ())
+            yield dict(profile, _operations=operations)
 
     def following(self, db, now, actor):
         _, prefs = self.principal(db, now, actor)

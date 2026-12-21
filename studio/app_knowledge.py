@@ -50,7 +50,7 @@ def _detail(c, args):
 def _worker(c):
     if not c.agent or c.row["sponsor"] or c.row["member"] != c.actor:
         raise PermissionError()
-    scope = resources._scope(c.db, c.now, c.actor)
+    scope = c.shared
     if (not scope or not scope.direction or
             scope._arrivals.get(c.actor) != (c.row["identity"], c.row["reference"], "placed")):
         raise store.Conflict(resources._CHANGED)

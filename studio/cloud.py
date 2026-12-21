@@ -16,7 +16,7 @@ from starlette.concurrency import run_in_threadpool
 
 from . import cloud_identity, cloud_media, cloud_provider, cloud_vault, cloud_view
 from . import org_capacity, org_chat, org_replies, org_routes, org_runtime, org_store, organization
-from .pg_store import Pool
+from .pg_store import Pool, controls
 from .pg_workspace import Workspace
 from .catalog import _load_catalog
 
@@ -230,10 +230,8 @@ class Service:
                 before=organization._cursor(data,"before") or 0
                 now=int(time.time())
                 if data.get("resource")=="uses":
-                    from . import cloud_assembly, org_peer_resources
-                    row=cloud_assembly.current(db)
-                    return response(dict(batch=row["batch"] if row and row["state"]=="active" else "",
-                        **org_peer_resources.overview(db,None,now,before=before)))
+                    from . import app_resources
+                    return response(app_resources.owner_uses(db,now,before=before))
                 page=org_peers.owner(db,now,before=before,attention=data.get("resource")=="attention")
                 return response(dict(available=True,**page) if page else dict(available=False,records=[]))
         if op=="public":
@@ -320,17 +318,11 @@ class Service:
             before = organization._cursor(data, "before")
             with org_store.database(self.swarm.db_path) as db:
                 now = int(time.time())
-                from . import cloud_briefing, cloud_direct, org_voice_access
+                from . import app_meet, cloud_briefing, cloud_direct, org_voice_access
                 history,items,visible=cloud_briefing.owner_history(db,now,"dm:"+member,before,
                     apps=getattr(self,"apps",None))
-                config=getattr(self,"config",None)
-                meet=org_voice_access.meet_view(db,member,now,getattr(config,"deployment",""))
+                attendance = app_meet.owner_context(db, self, member, now, latest=not before)
                 direct = cloud_direct.latest(db,member,now) if not before else None
-                from . import cloud_calendar, cloud_calendar_tags
-                address = cloud_calendar.contacts(db).get(member)
-                tag = cloud_calendar_tags.tag(db,config,member)
-                read=getattr(self.swarm,"org_calendar",None)
-                calendar=read(db,member,now) if read and not before else None
                 from . import org_perspective, org_steering
                 learning = org_perspective.changes(db, member, now)
                 task = org_steering.active(db,now,member)
@@ -357,21 +349,16 @@ class Service:
             available=shared_voice=="operator" or shared_voice=="studio" and self.vault.metadata()["configured"]
             keys = ("id","member_id","body","created_at","unread","held","kind","reply","answers","media","simulated",
                     "work","work_unavailable","meet_delivery","tasks","subject","app_card")
-            return response({"member":member, **({"email":address} if address else {}), "items":[{k:item[k] for k in keys if k in item}
+            return response({"member":member, **attendance, "items":[{k:item[k] for k in keys if k in item}
                                                        for item in items],
                              "before":history["before"], "reports":reports,**history["owner"],
                              **({"preferences":prefs.view(),"schedule":schedule} if prefs else {"voice":available}),
                              **({"media_previews":True} if previews else {}),
                              **({"direct":direct} if direct else {}),
-                             **({"calendar":calendar} if calendar else {}),
-                             **({"calendar_tag":tag} if tag else {}),
-                             **({"meet":meet} if meet else {}),
                              **({"task":task} if task else {}),**({"directions":steering} if steering else {}),
                              **({"learning":learning} if learning else {})})
-        with self.pool.connection() as pg:
-            # Serialize key changes with paid starts across function instances.
-            if op in ("control","save-key","reveal-key","assignment","sessions","maintenance"):
-                pg.execute("SELECT pg_advisory_xact_lock(hashtext(current_schema()),hashtext('studio_controls'))")
+        guarded = op in ("control","save-key","reveal-key","assignment","sessions","maintenance")
+        with controls(self.pool) if guarded else self.pool.connection() as pg:
             if op=="maintenance":
                 from . import cloud_maintenance
                 return response(cloud_maintenance.change(self,pg,data))
@@ -862,13 +849,7 @@ def routes(service=None):
                 if ("cookie" in header or len(auth)!=1 or not auth[0].startswith("Bearer ")):
                     return error(403,"A paired server is required.")
                 try:
-                    token=auth[0][7:]
-                    if op=="batch":
-                        from . import cloud_rental
-                        if token.startswith("sg_"):
-                            return response(await run_in_threadpool(cloud_rental.exchange,current,token,data))
-                        return response(await run_in_threadpool(cloud_resources.owned_batch,current,token,data))
-                    return response(await run_in_threadpool(cloud_resources.heartbeat,current,data,token))
+                    return response(await run_in_threadpool(cloud_resources.reporter,current,op,auth[0][7:],data))
                 except PermissionError:
                     return error(403,"Pair the server again.")
             return await run_in_threadpool(current.handle, op, data, request.cookies.get(SESSION),

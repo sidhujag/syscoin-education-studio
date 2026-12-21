@@ -214,7 +214,7 @@ class Stream(IsolatedAsyncioTestCase):
                 stop=asyncio.Event()
                 first=replace(self.invite,end=now+original)
                 changed=replace(first,end=now+edited)
-                def poll(_):
+                def poll(_, *, replies):
                     turn=calendar.poll.call_count
                     if turn==3:
                         clock.time.return_value=now+400

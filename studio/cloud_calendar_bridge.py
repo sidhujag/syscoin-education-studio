@@ -3,7 +3,7 @@ import re
 import time
 
 from . import cloud_calendar, cloud_captions, cloud_invitation_reader as display, cloud_meet_host
-from . import org_arrival_mail, org_attendance, org_invited, org_store as store, org_voice_access
+from . import org_attendance, org_invited, org_store as store
 
 
 def _host(service):
@@ -53,13 +53,7 @@ def handle(service, action, oidc):
     visits, targets = {}, []
     if events or replies:
         with store.database(path) as db:
-            external = org_arrival_mail.external(db) if events else set()
-            contacts = cloud_calendar.contacts(db, config=service.config) if events else {}
-            for actor, i in events.items():
-                if contacts.get(actor) != i.address:
-                    continue
-                if actor in external and not org_voice_access.funding(db, actor, service, meeting=True):
-                    continue
+            for actor, i in cloud_calendar.approved(db, service, events, exporting=True).items():
                 visits[actor] = dict(room=i.room, link=i.link, start=i.start, end=i.end,
                                      organizer=cloud_captions._label(i.organizer), binding=i.binding)
             boxes = org_invited.mailboxes(db) if replies else {}
@@ -74,16 +68,15 @@ def handle(service, action, oidc):
     return dict(binding=binding, calendar=reader.binding, checked=checked, visits=visits, replies=targets)
 
 
-class _Calendar(cloud_calendar.Calendar):
+class _Calendar:
     """Preserve the watcher's generation, complete-read and reply handling."""
     session = None
 
     def __init__(self, reader, binding, valid):
         self.reader, self.binding, self.valid = reader, binding, valid
 
-    def poll(self, now, *, replies=None):
-        if replies is not None:
-            replies.clear()
+    def poll(self, now, *, replies):
+        replies.clear()
         self.valid()
         page = self.reader.request("meet")
         # Allow five seconds of clock skew. The read must belong to this
@@ -105,7 +98,7 @@ class _Calendar(cloud_calendar.Calendar):
                                                   contacts[actor], organizer=row["organizer"])
                     if i.binding == row["binding"]:
                         visits[actor] = i
-            if replies is not None and page["replies"]:
+            if page["replies"]:
                 boxes = org_invited.mailboxes(db)
                 for row in page["replies"]:
                     actor = row["actor"]
@@ -114,8 +107,7 @@ class _Calendar(cloud_calendar.Calendar):
                                             origin=row["origin"], title=row["title"],
                                             at=row["at"], ends=row["ends"], binding=row["binding"]))
         self.valid()
-        if replies is not None:
-            replies.extend(targets)
+        replies.extend(targets)
         return visits
 
 

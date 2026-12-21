@@ -281,7 +281,7 @@ class Departures(IsolatedAsyncioTestCase):
                 stop.set()
 
         events={actor:invite}
-        def poll(stamp):
+        def poll(stamp, *, replies):
             if not events:
                 if stamp<at:
                     return {actor:invite}  # poll started before the simulated edit
@@ -412,7 +412,7 @@ class Departures(IsolatedAsyncioTestCase):
             await meet.visit(*args)
         with patch.object(cloud_voice,"reserve",reserve):
             async with asyncio.timeout(5):
-                watcher=asyncio.create_task(meet.watch(service,Item(poll=lambda _:{invite.actor:invite}),
+                watcher=asyncio.create_task(meet.watch(service,Item(poll=lambda _, *, replies:{invite.actor:invite}),
                                                      None,None,stop,attend=attend))
                 try:
                     await stop.wait()
@@ -471,7 +471,7 @@ class ReturnWatch(IsolatedAsyncioTestCase):
                    key_ref,checked_at) VALUES(?,'email','agentmail','member',?,'fixture',?)""",
                    (self.actor,email,self.now))
         self.stop=asyncio.Event()
-        self.calendar=Item(poll=lambda _:{self.actor:self.invite})
+        self.calendar=Item(poll=lambda _, *, replies:{self.actor:self.invite})
         self.visits=[]
         self.leaves=[]
         self.states={}
@@ -554,7 +554,7 @@ class ReturnWatch(IsolatedAsyncioTestCase):
     async def test_slow_poll_and_health_write_do_not_use_up_the_exit_grace(self):
         clock=[self.now]
         observed=[]
-        def deleted(_):
+        def deleted(_, *, replies):
             clock[0]+=6
             return {}
         def observe(ok):
@@ -562,7 +562,7 @@ class ReturnWatch(IsolatedAsyncioTestCase):
                 with org_store.database(self.path) as db:
                     observed.append(tuple(db.execute("SELECT live_seconds,usage_final,status FROM org_calls").fetchone()))
                 clock[0]+=2
-                self.calendar.poll=lambda _:{}
+                self.calendar.poll=lambda _, *, replies:{}
         self.service.calendar_checked=observe
         with patch("time.time",side_effect=lambda:clock[0]):
             async with self.worker():
@@ -584,7 +584,7 @@ class ReturnWatch(IsolatedAsyncioTestCase):
             self.service.calendar_checked=observe
             try:
                 self.assertTrue(await asyncio.to_thread(busy.wait,1))
-                self.calendar.poll=lambda _:{}
+                self.calendar.poll=lambda _, *, replies:{}
                 async with asyncio.timeout(2):
                     while not self.leaves:
                         await asyncio.sleep(.01)

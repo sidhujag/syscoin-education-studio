@@ -981,24 +981,13 @@ def process(service,ticket,payload,*,meeting=False,terminal=False):
     return result
 
 
-def owner_meet(db, now, deployment, member, reference, intent):
-    """One authenticated owner action, shared by the DM and Apps."""
-    if not isinstance(member, str):
-        raise ValueError("Choose a member.")
-    store.member(db, member)
-    if intent != "leave":
-        org_voice_access.require(db, member, deployment, meeting=True)
-    result = org_attendance.request(db, member, now, reference, intent, owner=True)
-    if not result["accepted"]:
-        raise store.Conflict(result["status"])
-    return {"meet": org_voice_access.meet_view(db, member, now, deployment)}
-
-
 def route(service,data,*,session_end=None):
     if data.get("action")=="meet" and set(data)=={"action","member","reference","intent"}:
+        from . import app_meet
+        deployment = getattr(getattr(service, "config", None), "deployment", "")
         with store.database(service.swarm.db_path,write=True) as db:
-            return owner_meet(db, int(time.time()), getattr(getattr(service, "config", None), "deployment", ""),
-                              data["member"], data["reference"], data["intent"])
+            return app_meet.owner_change(db, int(time.time()), deployment, data["member"],
+                                         data["reference"], data["intent"]).data
     if data.get("action")=="start":
         return start(service,data,session_end=session_end)
     if (data.get("action")=="end" and set(data) in ({"action","ticket"},{"action","ticket","confirmed"})

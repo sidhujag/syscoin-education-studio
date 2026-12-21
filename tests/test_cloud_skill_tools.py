@@ -95,6 +95,18 @@ class CloudSkillTools(TestCase):
         self.assertEqual(body["input"][-1]["call_id"],"call_1")
         self.assertEqual(body["tool_choice"],"none")
 
+    def test_search_and_skill_calls_use_the_same_completed_commentary_rules(self):
+        progress = dict(type="message",role="assistant",phase="commentary",status="completed",
+                        content=[dict(type="output_text",text="Looking up the topic.")])
+        search = dict(type="function_call",call_id="search",name="search_studio",arguments='{"query":"notes"}')
+        for action in (search,function(nested=False)):
+            accepted = self._call([*loaded(),progress,action])
+            self.assertEqual(accepted.items[-2:], [progress,action])
+            for change in (dict(status="incomplete"),dict(role="user"),dict(content=[])):
+                with self.subTest(action=action["name"],change=change),self.assertRaises(StepError) as got:
+                    self._call([*loaded(),dict(progress,**change),action])
+                self.assertEqual(got.exception.usage,(125,34))
+
     def test_reject_unknown_version_missing_inventory_unexpected_arguments_or_caller(self):
         for output in ([function(nested=False)], [*loaded(),function()],
                        [*loaded(),program(),dict(function(),caller={"type":"program","caller_id":"wrong"})],

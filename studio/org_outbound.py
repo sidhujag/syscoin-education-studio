@@ -157,17 +157,18 @@ def record(db, row, source, item, added):
             (row["member_id"], source, origin[2] if origin else ""))
 
 
-def _account(db, actor):
-    return db.execute("""SELECT a.* FROM org_accounts a JOIN org_members m ON m.id=a.member_id
+def account(db, actor, *, verified_at=None):
+    """One active AgentMail slot. Outgoing correspondence also requires a recent, settled poll."""
+    return db.execute("""SELECT a.*,p.revision FROM org_accounts a JOIN org_members m ON m.id=a.member_id
         JOIN org_mail_pool p ON p.provider=a.provider AND p.enabled=1 AND p.revision>0
         WHERE a.channel='email' AND a.member_id=? AND m.active AND a.provider IN ('agentmail','agentmail:'||m.id)
-        AND a.key_ref=a.provider AND a.issue='' AND NOT EXISTS(SELECT 1 FROM org_reading WHERE member_id=m.id)""",
-        (actor,)).fetchone()
+        AND a.key_ref=a.provider AND a.issue='' AND NOT EXISTS(SELECT 1 FROM org_reading WHERE member_id=m.id)
+        AND (?2 IS NULL OR (a.lease IS NULL AND a.checked_at>?2-300 AND a.checked_at<=?2))""",
+        (actor, verified_at)).fetchone()
 
 
-def senders(db, actor, addresses):
-    """Check the current account and only the requested opt-out keys in one snapshot."""
-    account = _account(db, actor)
+def _senders(db, account, addresses):
+    """Check only the requested opt-out keys for this account in the same transaction."""
     allowed = {}
     if not account:
         return allowed
@@ -188,22 +189,22 @@ def senders(db, actor, addresses):
 
 
 def blocked(db, actor, address):
-    return not senders(db, actor, [address])
+    return not _senders(db, account(db, actor), [address])
 
 
 def replies(db, actor, now):
     """For internal queue selection only. Keep native IDs and account details server-side."""
-    account = _account(db, actor)
-    if not account or not _installed(db, "org_mail_origins"):
+    row = account(db, actor)
+    if not row or not _installed(db, "org_mail_origins"):
         return []
-    rows = db.execute("""SELECT n.id,o.message_id,n.sender,n.title,n.body,n.source,o.thread,o.binding,n.calendar
+    rows = db.execute("""SELECT n.id,n.at,o.message_id,n.sender,n.title,n.body,n.source,o.thread,o.binding,n.calendar
         FROM org_notifications n JOIN org_mail_origins o ON o.notice=n.id
         WHERE n.member_id=? AND n.channel='email' AND NOT n.redacted AND n.calendar=0 AND o.identity=?
         AND n.at BETWEEN ? AND ? ORDER BY n.at DESC,n.id DESC""",
-        (actor, _identity(account), now-7*86400, now)).fetchall()
-    allowed = senders(db, actor, {r["sender"] for r in rows})
-    return [dict(r, calendar=bool(r["calendar"])) for r in rows
-            if r["sender"] in allowed
+        (actor, _identity(row), now-7*86400, now)).fetchall()
+    allowed = _senders(db, row, {r["sender"] for r in rows})
+    return [dict(r, sender=allowed[r["sender"]], calendar=False) for r in rows
+            if r["sender"] in allowed and r["sender"].lower() == allowed[r["sender"]]
             and r["source"] == "v2:"+sha256(r["message_id"].encode()).hexdigest()]
 
 

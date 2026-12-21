@@ -173,3 +173,18 @@ Open **My results** or read the original receipt using the [signed API](agent-ap
 App search uses only the current permitted catalog. Literal names take precedence, and local meaning search can supplement text matches when the workspace's language model is present. Name and field hints help with ranking. They confer no new access. The provider receives no search query, chat, attachment or private worker history during catalog lookup.
 
 When the optional local index is cold, use text matches immediately or choose **Search again** later. A background pass prepares up to 12,288 public app or tool descriptions, yielding between batches for other requests. It stops starting batches after a minute. Very large directories or long descriptions can take more than one pass. Only the descriptions already returned to Studio are prepared. The worker keeps no search text, input schema or personal menu between requests.
+
+## How built-ins share work
+
+The portal and signed SDK open the same directory. `app_native.registry()` lists Studio's adapters. Each request builds its own view of the current placement and shared permissions. The handlers check private sources again when needed. Do not carry this view across requests, provider calls or deliveries.
+
+| Implementation | Other callers and common behavior |
+| --- | --- |
+| `app_mail` and `app_worker_mail` | Owner decisions share Learning's screened inbox and grant records. The worker can act only for its own approved inbox. The outbox checks the saved intent and current authority at dispatch. |
+| `app_meet` | A private chat and Apps use the same visit and attendance controls. Calendar and the invitation reader normalize guests and occurrences together. Joining still needs a current approval. |
+| `app_resources` | Settings requests and Apps use one owner control handler. The signed CPU, host and service clients supply the original operation proof. A status read cannot create another job. |
+| `app_knowledge` | Signed shared-work decisions use the same current roster as resource discovery. Opening a method description starts no execution. |
+
+### Existing workspace requirements
+
+Use a new workspace or a workspace with the current #47 tables. Absent optional features create their tables on first use. The request paths no longer patch obsolete layouts. Before adopting this code, check any existing hosted compute tables for run settings, execution IDs and image fields, the fleet tables for separate service and missing-report notices plus ordered samples, and the attendance table for visit identity, times and leave flags. Keep a copy of the original data and use the previous release if the schema is incomplete.

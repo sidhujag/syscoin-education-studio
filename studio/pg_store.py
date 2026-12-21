@@ -7,6 +7,14 @@ from psycopg_pool import ConnectionPool
 from . import pg_tls
 
 
+@contextmanager
+def controls(pool):
+    """Serialize owner controls with starts and key changes in this workspace."""
+    with pool.connection() as pg:
+        pg.execute("SELECT pg_advisory_xact_lock(hashtext(current_schema()),hashtext('studio_controls'))")
+        yield pg
+
+
 class Pool:
     """Reuse connections per process. Nested store calls join the outer transaction."""
     def __init__(self, dsn, *, schema=None):

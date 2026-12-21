@@ -11,7 +11,7 @@ from unittest.mock import patch
 from studio import agent_apps, agent_arrival as wire, agent_hiring, agent_peer_compute, agent_resources
 from studio import app_resources, org_apps, org_arrivals, org_peer_compute as cpu, org_peer_resources
 from studio import cloud, cloud_apps, cloud_assembly
-from studio import org_shared_work, org_store
+from studio import org_peer_access, org_peer_services, org_shared_work, org_store
 from studio.agent_store import digest
 from studio.app_native import ConfirmAccount, Context
 from tests import test_agent_host, test_peer_compute as sample, test_peer_resources, test_peer_services
@@ -154,6 +154,38 @@ class Resources(TestCase):
             directory(ctx).preferences(db, self.f.now, self.member, dict(target, enabled=True))
         self.assertEqual(self.run_as(self.agent, "compute.status")["grants"][0]["used"], 0)
 
+    def test_use_page_checks_each_seat_in_one_roster(self):
+        first = self.read()["use"]
+        grant = self.manager.catalog()["resources"]["knowledge"]
+        self.manager.knowledge(grant=grant, purpose="Check support information", query="Compiler")
+        with self.f.db() as db, patch.object(org_peer_access, "Scope", wraps=org_peer_access.Scope) as snapshots:
+            before = app_resources.owner_uses(db, self.f.now)
+            self.assertEqual([e["allowed"] for e in before["events"]], [True, True])
+            self.assertEqual(snapshots.call_count, 1)
+        self.manager.restrict(first, operation="hold", reason="Review the source")
+        after = self.owner("resources.uses")
+        self.assertEqual([e["allowed"] for e in after["events"]], [True, False])
+        self.assertEqual([e["blocked"] for e in after["events"]], [False, True])
+
+    def test_owner_hold_and_restore_are_the_same_decision_in_settings_and_apps(self):
+        event = self.read()["use"]
+        args = dict(batch=self.batch, id=event, reason="Confirm selected source")
+        key = agent_apps.request_id()
+        self.f.api(dict(args, action="resource_restrict", operation=key))
+        decision = self.owner("resources.restrict", key=key, **args)
+        self.assertEqual((decision["action"], decision["event"]), ("restrict", event))
+        with self.assertRaises(org_store.Conflict):
+            self.owner("resources.restrict", key=key, **dict(args, reason="Different purpose"))
+
+        release = agent_apps.request_id()
+        self.owner("resources.restore", key=release, **args)
+        current = self.reader.catalog()["resources"]["knowledge"]
+        self.f.api(dict(args, action="resource_restore", operation=release))
+        self.f.api(dict(args, action="resource_restrict", operation=key))
+        self.assertEqual(self.reader.catalog()["resources"]["knowledge"], current)
+        with self.f.db() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM org_peer_rulings").fetchone()[0], 2)
+
     def test_receipt_inspection_hold_and_owner_restore(self):
         token = self.run_as(self.agent, "resources.catalog")["resources"]["knowledge"]
         event = self.read(token)["use"]
@@ -239,6 +271,22 @@ class Resources(TestCase):
         token = self.run_as(self.agent, "compute.status")["grants"][0]
         self.assertEqual(token["id"], grant["id"])
         return token
+
+    def test_settings_recovers_apps_permission_without_a_second_approval_or_pre_read(self):
+        with self.f.db(True) as db:
+            sample.sample(db, self.f.now)
+        seat = next(a for a in self.owner("compute.overview")["actors"] if a["actor"] == self.member)
+        key = agent_apps.request_id()
+        terms = dict(scope=seat["scope"], slot=sample.SLOT, revision=1, limit=2, minutes=20, batch=self.batch)
+        receipt = self.owner("compute.grant", key=key, member=self.member, **terms)
+        request = dict(terms, action="compute_grant", operation=key, actor=self.member)
+        with patch.object(cpu, "owner", wraps=cpu.owner) as overview:
+            grant, = self.f.api(request)["compute"]["grants"]
+            overview.assert_called_once()
+        self.assertEqual((grant["id"], grant["limit"], grant["used"]), (receipt["id"], 2, 0))
+        self.f.api(dict(request, limit=3), expected=409)
+        self.f.api(dict(request, batch="older"), expected=409)
+        self.assertEqual(self.f.api()["compute"]["grants"], [grant])
 
     def test_cpu_one_reservation_one_execution_same_attestation(self):
         token = self.allow_cpu()
@@ -431,6 +479,45 @@ class Services(TestCase):
             self.call("request", **dict(args, arguments=dict(id="changed-input")))
         self.assertEqual(self.s.usage(), (0, 0, 0))
         self.s.transport.assert_not_called()
+
+    def test_approval_scopes_both_recipients_once_per_preview(self):
+        s = self.s
+        with s.w.db() as db:
+            expected = [(member, org_peer_resources.token(db, s.w.now, member, "services"))
+                        for member in s.w.members]
+            with patch.object(org_peer_access, "Scope", wraps=org_peer_access.Scope) as snapshots:
+                preview = org_peer_services.approval(db, s.w.now, s.deployment)
+                self.assertEqual(preview, [s.deployment, expected])
+                self.assertEqual(snapshots.call_count, 1)
+        with s.w.db(write=True) as db:
+            db.execute("INSERT INTO org_reading(member_id) VALUES(?)", (s.w.members[1],))
+            _, changed = org_peer_services.approval(db, s.w.now, s.deployment)
+            self.assertEqual(changed, [expected[0], (s.w.members[1], None)])
+        s.share(False)
+        with s.w.db() as db:
+            self.assertIsNone(org_peer_services.approval(db, s.w.now, s.deployment))
+
+    def test_apps_request_recovered_by_direct_signed_client_keeps_original_use(self):
+        s, plan = self.s, self.plan()
+        s.w.service.apps = org_apps.Hub(native=app_resources.APPS)
+        self.enterContext(patch.object(cloud_apps, "time", SimpleNamespace(time=lambda: s.w.now)))
+        client = agent_apps.Client(s.w.reopen(0), s.w.transport)
+        app, ops = tools(client, "services")
+        key = plan.pop("key")
+        first = client.call(app, ops["request"], plan, request_id=key)["data"]
+        direct = dict(plan, action="request", operation=key)
+        with patch.object(org_peer_resources, "_record", side_effect=AssertionError("Repeated use")):
+            self.assertEqual(s.call(direct), first)
+            self.assertTrue(s.tick())
+            done = s.call(direct)
+            self.assertEqual(done["response"], {"state": "worker-only"})
+            s.denied(dict(direct, purpose="Another task"))
+        self.assertEqual(s.usage(), (25, 0, 1))
+        s.transport.assert_called_once()
+        with s.w.db() as db:
+            item, = org_peer_resources.overview(db, s.parent, s.w.now)["events"]
+            self.assertEqual((item["reference"], item["state"]), (first["id"], "succeeded"))
+            self.assertNotIn("private-input", str(item))
 
     def test_apps_sdk_preview_and_recovery_charge_once(self):
         s = self.s

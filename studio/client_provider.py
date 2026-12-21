@@ -87,15 +87,17 @@ def matches_reply(result, schema):
     return contract._matches(result, schema)
 
 
+def commentary(item):
+    """Only a complete text update may precede an answer or a tool."""
+    return (item["type"]=="message" and item.get("phase")=="commentary"
+            and item.get("role")=="assistant" and item.get("status")=="completed"
+            and isinstance(item.get("content"),list) and bool(item["content"])
+            and all(isinstance(piece,dict) and piece.get("type")=="output_text"
+                    and isinstance(piece.get("text"),str) for piece in item["content"]))
+
+
 def _message(output):
-    # Interim assistant updates can precede either a final or a tool.
-    # Preserve them in order for the stateless continuation.
-    message, = [item for item in output if item["type"] != "reasoning" and not (
-        item["type"]=="message" and item.get("phase")=="commentary" and
-        item.get("role")=="assistant" and item.get("status")=="completed" and
-        isinstance(item.get("content"),list) and item["content"] and
-        all(isinstance(piece,dict) and piece.get("type")=="output_text" and
-            isinstance(piece.get("text"),str) for piece in item["content"]))]
+    message, = [item for item in output if item["type"] != "reasoning" and not commentary(item)]
     if message is not output[-1]:
         raise ValueError
     return message

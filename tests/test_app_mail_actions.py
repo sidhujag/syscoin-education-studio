@@ -3,7 +3,7 @@ from unittest import TestCase
 from unittest.mock import patch
 from urllib.parse import unquote
 
-from studio import cloud_mail, org_mail, org_correspondence as mail, org_store as store
+from studio import app_mail, app_native, cloud_mail, org_apps, org_mail, org_correspondence as mail, org_store as store
 from tests import test_app_worker_mail as worker, test_org_outbound as fixture
 
 
@@ -49,6 +49,28 @@ class MailActions(TestCase):
 
     def grant(self, link):
         return self.portal(**self.permission(link))
+
+    def test_owner_tools_require_exact_confirmation_and_never_appear_for_a_worker(self):
+        w = self.w
+        w.approve()
+        with w.f.db(True) as db:
+            owner = app_native.Context(db, w.f.now, "owner", service=w.s, deployment=w.s.config.deployment)
+            signer = app_native.Context(db, w.f.now, "coordinator", service=w.s, deployment=w.s.config.deployment,
+                                        row=org_apps.placement(db, "coordinator"))
+            writes = {t.name: t for t in app_mail.offer(owner) if t.write}
+            self.assertEqual(set(writes), {"cancel", "withdraw", "open_inbox", "stop_inbox", "grant_read",
+                                           "revoke_read", "confirm_contact", "grant_mail"})
+            self.assertFalse(set(writes).intersection(t.name for t in app_mail.offer(signer)))
+            before = db.total_changes
+            for tool in writes.values():
+                self.assertTrue(tool.fresh)
+                with self.assertRaises(PermissionError):
+                    tool.handler(signer, {"confirm": True})
+                for value in (False, None, 1, "true"):
+                    with self.assertRaises(ValueError):
+                        tool.handler(owner, {"confirm": value})
+            self.assertEqual(before, db.total_changes)
+        self.assertFalse(w.posts)
 
     def test_team_account_approves_only_one_member_and_no_send(self):
         w = self.w

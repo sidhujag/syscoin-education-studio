@@ -85,9 +85,8 @@ def search(agent, query="", *, transport=None, **options):
     request = selector(query, **options)
     result = {}
     if transport is not None:
-        from .agent_peers import Client
-        client = Client(agent, transport)
-        page = client._send(request, channel="history")
+        client = wire.Connection(agent, transport)
+        page = client._exchange("history", request)
         agent_store._check(page)
         if not isinstance(page.get("items"), list) or type(page.get("before")) is not int:
             raise ValueError("Check the signed history page.")

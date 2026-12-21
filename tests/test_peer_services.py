@@ -165,6 +165,21 @@ class SignedServices(TestCase):
         self.assertEqual(self.transport.call_args.args[2], "POST")
         self.transport.assert_called_once()
 
+    def test_signed_menu_keeps_its_own_gate_and_projects_actual_charges(self):
+        from studio import org_requests
+        self.prepare()
+        self.call(self.request)
+        for settled,available in ((False,40),(True,95)):
+            if settled:
+                self.assertTrue(self.tick())
+            with self.w.db() as db:
+                self.assertFalse(org_store.settings(db)["enabled"])
+                self.assertEqual(org_requests.discover(db,self.actor,self.w.now),[])
+            service, = self.menu()["services"]
+            self.assertEqual((service["remaining"],service["available_micros"]),(2,available))
+            self.assertEqual(self.menu(1)["services"],[])
+        self.transport.assert_called_once()
+
     def test_exact_approval_method_plan_and_actor_are_required(self):
         self.prepare()
         self.assertFalse(self.menu(1)["services"])

@@ -180,6 +180,23 @@ class CalendarGuests(TestCase):
         self.assertFalse(self.poll(event(mail.ADDRESS, GUEST)))
         self.assertRaises(store.Conflict, self.verify, invite)
 
+    def test_reader_and_admission_resolve_duplicates_before_matching(self):
+        self.founder()
+        with self.team.db() as db:
+            roster = reader._roster(db, self.config)
+        key = roster[OWNER][1]
+        row = event(mail.ADDRESS)
+        cancelled = dict(id=row["id"], status="cancelled")
+        sibling = dict(row, id="different-event")
+        for rows, count in (([row], 1), ([row, cancelled], 0), ([cancelled, row], 0),
+                            ([event(mail.ADDRESS, mail.ADDRESS.upper())], 0),
+                            ([row, cancelled, sibling], 1), ([row], 1)):
+            with self.subTest(count=count, records=len(rows)):
+                display = reader._matches(rows, fixture.OWNER, roster, self.team.now, track=True)
+                self.assertEqual(len(display[key]), count)
+                self.assertEqual(len(self.poll(*rows)), count)
+                self.assertNotIn(mail.ADDRESS, json.dumps(display))
+
     def test_mixed_roster_keeps_only_original_mailbox_reply_authority(self):
         t = self.team
         t.path.write_bytes(t.image("demo"))

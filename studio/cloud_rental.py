@@ -64,7 +64,6 @@ def key_changed(service,provider):
     with store.database(service.swarm.db_path,write=True) as db:
         if not jobs.installed(db):
             return
-        jobs.install(db)
         field="runpod_key" if provider=="runpod" else "clore_key"
         if jobs.policy(db)[field]:
             db.execute(f"UPDATE org_compute_policy SET revision=revision+1,{field}=0,issue=?,retry=0",
@@ -157,8 +156,7 @@ def _confirm_exit(service,now):
     """The pod has been asked to exit. Wait for the provider before renting another one."""
     path=service.swarm.db_path
     with store.database(path) as db:
-        if (not jobs.installed(db) or "runpod_key" not in jobs.policy(db).keys()
-                or not _pending(db) or not org_runtime.api_authorized(db,service.swarm)):
+        if not jobs.installed(db) or not _pending(db) or not org_runtime.api_authorized(db,service.swarm):
             return
         row=db.execute("""SELECT r.id,r.reference,p.runpod_key FROM org_rentals r
             JOIN org_compute_policy p ON p.revision=r.policy WHERE r.state='stopping'
@@ -349,8 +347,8 @@ def exchange(service,token,data,clock=time.time):
                        (sha256(token.encode("ascii")).hexdigest(),)).fetchone()
         if not row or row["until"]<=now or row["state"] in ("declined","released","stopping"):
             raise PermissionError()
-        device=row["device"] if "device" in row.keys() else "gpu"
-        pod="provider" in row.keys() and row["provider"]=="runpod"
+        device=row["device"]
+        pod=row["provider"]=="runpod"
         current=(row["epoch"]==store.settings(db)["epoch"] and row["policy"]==jobs.policy(db)["revision"]
                  and org_runtime.api_authorized(db,service.swarm))
         if not current or row["until"]<=now+45 and not data:
@@ -368,4 +366,4 @@ def exchange(service,token,data,clock=time.time):
             return {"stop":True}
         db.execute("UPDATE org_rentals SET state='online',last_seen=? WHERE id=?",(now,row["id"]))
         db.execute("UPDATE org_compute_policy SET issue='' WHERE issue=?",(_UNKNOWN,))
-        return jobs.exchange(db,now,worker,device,data,image=row["image"] if "image" in row.keys() else "")
+        return jobs.exchange(db,now,worker,device,data,image=row["image"])

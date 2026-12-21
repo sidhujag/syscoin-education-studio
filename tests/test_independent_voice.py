@@ -261,7 +261,7 @@ class IndependentVoice(TestCase):
         t=self.team
         visit=self.account()
         def poll(v):
-            calendar=SimpleNamespace(poll=lambda now:{ACTOR:v})
+            calendar=SimpleNamespace(poll=lambda now, *, replies:{ACTOR:v})
             return cloud_meet._poll(self.service,calendar,None,t.now,{})
         self.assertFalse(poll(visit))
         self.consent(True)

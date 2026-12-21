@@ -291,7 +291,7 @@ class Visits(Workspace):
         t.now += 5
         with t.db() as db:
             prior = org_attendance.view(db, voice.ACTOR, t.now)
-            cloud_voice.owner_meet(db, t.now, t.service.config.deployment, voice.ACTOR, prior["reference"], "join")
+            app_meet.owner_change(db, t.now, t.service.config.deployment, voice.ACTOR, prior["reference"], "join")
             later = org_attendance.sync(db, {voice.ACTOR: self.invite}, t.now)[voice.ACTOR]
         admit(t.service, later)
         fresh = self.call("my_visit")["meet"]

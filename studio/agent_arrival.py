@@ -285,6 +285,73 @@ def call(agent, action, data, transport):
     return _send(agent, action, data, transport)
 
 
+def _bound(transport, link, *, before_send=None):
+    """Check the signed destination before handing any text to the transport."""
+    if not link:
+        raise ValueError("Apply to a Studio first.")
+    destination = link["workspace"], link["reference"]
+
+    def send(request):
+        if (request["workspace"], request["reference"]) != destination:
+            raise ValueError("Check the new placement before sending a message.")
+        if before_send:
+            before_send()
+        return transport(request)
+    send.studio_origin = getattr(transport, "studio_origin", "")
+    return send
+
+
+class Connection:
+    """A signed link to one application. No personal transaction spans the transport."""
+
+    def __init__(self, agent, transport, *, before_dispatch=None, require_placement=False):
+        self.agent, self.transport = agent, transport
+        self.before_dispatch = before_dispatch
+        self._require_placement = require_placement
+        with agent.store() as db:
+            link = _link(db)
+            if not link or not link["reference"]:
+                raise ValueError("Apply to a Studio first.")
+            self.workspace, self.reference = link["workspace"], link["reference"]
+            self.origin, self.member = link["origin"], link["member"]
+            self.epoch, paused = db.execute("SELECT epoch,paused FROM person").fetchone()
+            if require_placement:
+                self._check_placement(link, paused)
+        self._tag = (agent.path.peer_operator(self.workspace)
+                     if hasattr(agent.path, "peer_operator") else "0"*64)
+
+    def _check_placement(self, link, paused):
+        if (paused or link["state"] != "placed" or not self.member or self.member != link["member"]
+                or self.origin != link["origin"] or self.origin != getattr(self.transport, "studio_origin", "")):
+            raise ValueError("Check this agent's current placement and original Studio connection.")
+
+    def _guard(self, db, *, settle=False):
+        seat = _link(db)
+        epoch, paused = db.execute("SELECT epoch,paused FROM person").fetchone()
+        if (not seat or (seat["workspace"], seat["reference"]) != (self.workspace, self.reference)
+                or not settle and (paused or self.epoch != epoch)):
+            raise ValueError("Check this personal worker and its placement.")
+        if self._require_placement:
+            self._check_placement(seat, paused)
+        return seat
+
+    def _exchange(self, channel, request, *, settle=False):
+        def check():
+            # Recheck the owner's approval after acquiring the serial, even on retry.
+            with self.agent.store() as db:
+                self._guard(db, settle=settle)
+                if not settle and self.before_dispatch and not self.before_dispatch(db):
+                    raise ValueError("This personal approval is no longer active.")
+
+        destination = dict(workspace=self.workspace, reference=self.reference)
+        answer = call(self.agent, channel, request, _bound(self.transport, destination, before_send=check))
+        with self.agent.store() as db:
+            self._guard(db, settle=settle)
+        if (not settle and answer["state"] != "placed") or not isinstance(answer["result"], dict):
+            raise ValueError("Recheck the signed placement.")
+        return answer["result"]
+
+
 def _voice_terms(workspace, identity, public_key, reference, member, scope, revision, *, worker=False, meet=False):
     """An operator authorizes one specific worker's voice decision only."""
     terms = dict(workspace=workspace, identity=identity, public_key=public_key,

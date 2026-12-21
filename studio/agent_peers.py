@@ -1,7 +1,7 @@
 """Signed, opt-in exchange. A board read is data, never a job or a tool call."""
 import json
 
-from . import agent_arrival as arrival, agent_arrival_mail, agent_store
+from . import agent_arrival as arrival, agent_store
 from .agent_store import digest, encode, identifier
 
 
@@ -12,55 +12,21 @@ def _outbox(db):
         PRIMARY KEY(workspace,reference,operation))""")
 
 
-class Client:
+class Client(arrival.Connection):
     """One connection to an existing signed placement, independent of hosted turns.
 
     Do not open a personal write transaction around a call. The local intent,
     remote transaction and local acknowledgement are independent commits.
     """
     def __init__(self, agent, transport, *, before_dispatch=None, before_retry=None):
-        self.agent = agent
-        self.before_dispatch = before_dispatch
+        super().__init__(agent, transport, before_dispatch=before_dispatch)
         self.before_retry = before_retry
-        with agent.store() as db:
-            link = arrival._link(db)
-            if not link or not link["reference"]:
-                raise ValueError("Apply to a Studio first.")
-            self.workspace, self.reference = link["workspace"],link["reference"]
-            self.epoch = db.execute("SELECT epoch FROM person").fetchone()[0]
-            self.origin = link["origin"]
-        self.transport = transport
-        self._tag = (agent.path.peer_operator(self.workspace)
-                     if hasattr(agent.path,"peer_operator") else "0"*64)
-
-    def _guard(self, db, *, settle=False):
-        seat = arrival._link(db)
-        epoch, paused = db.execute("SELECT epoch,paused FROM person").fetchone()
-        if (not seat or (seat["workspace"],seat["reference"])!=(self.workspace,self.reference)
-                or not settle and (paused or self.epoch!=epoch)):
-            raise ValueError("Check this personal worker and its placement.")
 
     def _send(self, request, *, channel="board"):
-        settle = request.get("action")=="receipt"
-        def dispatch(message):
-            with self.agent.store() as db:
-                self._guard(db,settle=settle)
-                # Recheck the owner of the intent after the serial, including
-                # a lost receipt lookup immediately before a resumed write.
-                if not settle and self.before_dispatch and not self.before_dispatch(db):
-                    raise ValueError("This personal approval is no longer active.")
-            return self.transport(message)
-        # Binding must precede the transport, even if enrollment changes just
-        # before the local serial is acquired. Preserve HTTPS origin checks.
-        bound = agent_arrival_mail._bound(dispatch,dict(workspace=self.workspace,reference=self.reference))
-        bound.studio_origin = getattr(self.transport,"studio_origin","")
-        payload = dict(request,operator=self._tag) if channel=="board" else request
-        answer = arrival.call(self.agent,channel,payload,bound)
-        with self.agent.store() as db:
-            self._guard(db,settle=settle)
-        if ((not settle and answer["state"]!="placed") or not isinstance(answer["result"],dict)):
-            raise ValueError("Recheck the signed placement.")
-        return answer["result"]
+        # Only these decision receipts can settle after a pause or departure.
+        settle = channel in ("board", "placement", "resource") and request.get("action") == "receipt"
+        payload = dict(request, operator=self._tag) if channel == "board" else request
+        return self._exchange(channel, payload, settle=settle)
 
     def sync(self, *, before=0):
         """One page, newest first. A grant belongs to the returned goal and assignment."""

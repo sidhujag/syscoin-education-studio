@@ -953,8 +953,7 @@ def _poll(service,calendar,api,now,running):
     error=None
     replies=[]
     try:
-        events=(calendar.poll(now,replies=replies) if isinstance(calendar,cloud_calendar.Calendar)
-                else calendar.poll(now))
+        events=calendar.poll(now,replies=replies)
         if time.time()-now>=org_attendance.FRESH:
             raise store.Conflict("The calendar check took too long.")
     except Exception as exc:
@@ -966,7 +965,7 @@ def _poll(service,calendar,api,now,running):
             # A superseded read may neither authorize admission nor tear down
             # another watcher's confirmed connection. Use only persisted limits.
             retained=_Retained()
-            for ticket in running if isinstance(running,dict) else ():
+            for ticket in running:
                 if org_attendance.installed(db) and org_attendance.allowed(db,ticket,stamp):
                     row=db.execute("SELECT expires FROM org_attendance WHERE ticket=?",(ticket,)).fetchone()
                     if row:
@@ -975,15 +974,7 @@ def _poll(service,calendar,api,now,running):
             return retained
         # A slow Calendar response must not backdate a departure into the
         # receipt grace period. Explicit owner holds still have their own cutoff.
-        if events:
-            from . import org_arrival_mail
-            external=org_arrival_mail.external(db).intersection(events)
-            if external:
-                config=getattr(service,"config",None)
-                current=cloud_calendar.contacts(db,config=config)
-                events={actor:i for actor,i in events.items() if actor not in external or
-                        (current.get(actor)==i.address and org_voice_access.funding(db,actor,service,meeting=True))}
-        choices=org_attendance.sync(db,events,stamp)
+        choices=org_attendance.sync(db,cloud_calendar.approved(db,service,events),stamp)
         org_invited.sync(db,getattr(getattr(service,"config",None),"owner",None),
                          generation,now,stamp,() if error else replies)
         # Never schedule an active ticket belonging to a different watcher.

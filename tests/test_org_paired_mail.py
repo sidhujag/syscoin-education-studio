@@ -2,7 +2,7 @@
 from unittest import TestCase
 from unittest.mock import patch
 
-from studio import cloud_correspondence, cloud_mail, org_attendance, org_correspondence
+from studio import cloud_correspondence, cloud_mail, org_attendance, org_outbound
 from studio import org_decisions, org_sessions, org_store as store
 from tests import test_signup_returns as signup, test_org_correspondence as outbound
 from tests.test_org_attendance import event
@@ -121,8 +121,8 @@ class PairedMail(TestCase):
 
     def mailbox(self):
         case=outbound.Correspondence()
-        case.adapter=self.transport=outbound.Transport()
-        self.enterContext(patch.object(org_correspondence,"_adapter",return_value=self.transport))
+        self.transport=outbound.Transport()
+        self.enterContext(patch.object(org_outbound,"send",self.transport.send))
         self.enterContext(patch.object(cloud_mail,"_key",return_value=object()))
         with self.db() as db:
             slot="agentmail:"+MEMBER
@@ -358,9 +358,12 @@ class PairedMail(TestCase):
         reply=self.mailbox()
         first=self.ask("Reply to the release inquiry.")
         side=self.ask("Ask Protocol to check the demo and Aster about Wednesday. When is the demo?")
+        def withdraw():
+            with self.db() as db:
+                outbound.suppress(db,MEMBER)
         self.t.turn(MEMBER,signup="",signup_question=0,correspondence=reply,signal="delegate",
             report=QUESTION,other_answer=DEMO,messages=[dict(mail("protocol"),for_owner=side)],
-            during=lambda:self.transport.suppressed.add((MEMBER,outbound.AGENT)))
+            during=withdraw)
         body,=self.answers(first,side)
         for phrase in ("Email held.","did not send",DEMO):
             self.assertEqual(body.count(phrase),1)

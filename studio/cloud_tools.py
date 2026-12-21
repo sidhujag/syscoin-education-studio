@@ -4,32 +4,39 @@ from dataclasses import dataclass
 import json
 import re
 
-from . import org_capacity, org_dispatch, org_knowledge, org_store as store
+from . import client_provider, org_capacity, org_dispatch, org_knowledge, org_store as store
 from .cloud_skill_tools import SkillCalls
 from .cloud_infer import Inference
 
 # A JSON-escaped Unicode scalar can occupy twelve characters. Limit each
 # decoded field independently from the envelope used by all transports.
 MAX_ARGUMENTS = 8192
+CALL_ID = re.compile(r"[a-zA-Z0-9_-]{1,180}")
+
+
+def check_continuation(items):
+    """Only encrypted reasoning and completed commentary can accompany tool calls."""
+    for item in items:
+        if item["type"]=="reasoning":
+            if (not all(type(item.get(k)) is str and item[k] for k in ("id","encrypted_content"))
+                    or not isinstance(item.get("summary",[]),list)):
+                raise ValueError
+        elif not client_provider.commentary(item):
+            raise ValueError
+
+
+def decode_call(call,unique,limit=MAX_ARGUMENTS):
+    if (call.get("status","completed")!="completed" or not CALL_ID.fullmatch(call["call_id"])
+            or type(call["arguments"]) is not str or len(call["arguments"])>limit):
+        raise ValueError
+    return json.loads(call["arguments"],object_pairs_hook=unique)
 
 
 def arguments(call,output,unique,name,*,limit=MAX_ARGUMENTS):
-    if (call.get("name")!=name or call.get("status","completed")!="completed"
-            or call.get("caller") not in (None,{"type":"direct"}) or call.get("namespace")
-            or not re.fullmatch(r"[a-zA-Z0-9_-]{1,180}",call["call_id"])
-            or not isinstance(call["arguments"],str) or len(call["arguments"])>limit):
-        raise ValueError()
-    # Keep the provider's reasoning state in memory only, for this continuation.
-    for item in output:
-        if item["type"]=="reasoning":
-            if (not isinstance(item.get("encrypted_content"),str) or not item["encrypted_content"]
-                    or not isinstance(item.get("id"),str) or not item["id"]):
-                raise ValueError()
-            if not isinstance(item.get("summary",[]),list):
-                raise ValueError()
-        elif item is not call and not (item["type"]=="message" and item.get("phase")=="commentary"):
-            raise ValueError()
-    return json.loads(call["arguments"],object_pairs_hook=unique)
+    if call.get("name")!=name or call.get("caller") not in (None,{"type":"direct"}) or call.get("namespace"):
+        raise ValueError
+    check_continuation(item for item in output if item is not call)
+    return decode_call(call,unique,limit)
 
 
 @dataclass(frozen=True)

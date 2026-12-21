@@ -48,12 +48,15 @@ def _scope(db, now, actor):
         return None
 
 
-def _token(db, scope, resource):
-    if not scope or resource not in _RESOURCES:
-        return None
-    limit = _limit(db,scope.actor,resource)
-    if not limit["blocked"]:
-        return digest([scope.grant,resource,limit["revision"]])
+def _binding(scope, actor, resource, limit):
+    if not limit["blocked"] and (seat := scope.eligible_seat(actor)):
+        return digest([seat.grant, resource, limit["revision"]])
+
+
+def _token(db, scope, resource, *, actor=None):
+    if scope and resource in _RESOURCES:
+        member = scope.actor if actor is None else actor
+        return _binding(scope, member, resource, _limit(db, member, resource))
 
 
 def token(db, now, actor, resource):
@@ -67,7 +70,7 @@ def allowed(db, now, actor, resource, *, grant=None):
 
 def _managers(db, scope):
     return {p["id"]:s.key for p in org_roster._lineage(db,scope.actor)[1:]
-            if (s:=scope.seat(p["id"])) and not s.reader}
+            if (s:=scope.eligible_seat(p["id"]))}
 
 
 def _record(db, scope, resource, signed, purpose, summary, result, reference=0, *, operation=""):
@@ -103,7 +106,7 @@ def tools(db, scope, signed, purpose, result):
         raise store.Conflict(_CHANGED)
     # A fresh signature changes on every retry. An explicit operation binds
     # one acquisition to the original placement, inputs and current result.
-    # Older callers omit it and keep their original per-request receipts.
+    # A direct board fetch without an operation records each signed read.
     operation = ""
     if "operation" in signed["data"]:
         operation = digest(["board-fetch", signed["reference"], identifier(signed["data"]["operation"])])
@@ -182,17 +185,23 @@ def _service(db, now, row):
     return org_peer_services.status(db,now,row["actor"],row["reference"])
 
 
-def _summary(db, now, row, active):
+def _summary(view, row, active, *, detail=False):
+    db, now = view.db, view.now
     item={k:row[k] for k in ("id","actor","name","resource","purpose","summary","at","reference")}
     item["state"]="delivered"
     if row["resource"]=="services":
         status=_service(db,now,row)
         item["state"]=status["state"] if status else "unavailable"
+        if detail:
+            item["service"]=status
     p=(row["actor"],row["resource"])
     if p not in active:
-        active[p]=token(db,now,*p)
-    item["allowed"]=bool(active[p] and active[p]==row["binding"])
-    limit=_limit(db,*p)
+        limit = _limit(db,*p)
+        # Historical owner reads also work outside an active assembly.
+        binding = _binding(view,*p,limit) if not view.owner or seats.active(db) else None
+        active[p] = binding, limit
+    binding, limit = active[p]
+    item["allowed"]=bool(binding and binding==row["binding"])
     item["blocked"]=bool(limit["blocked"] and limit["event"]==row["id"])
     item["reason"]=""
     if item["blocked"]:
@@ -210,22 +219,22 @@ def overview(db, actor, now, *, before=0):
         if _can_review(db,view,row):
             if len(entries)==16:
                 return dict(events=entries,before=entries[-1]["id"])
-            entries.append(_summary(db,now,row,active))
+            entries.append(_summary(view,row,active))
     return dict(events=entries,before=0)
 
 
 def inspect(db, now, actor, event):
-    row=_event(db,_reviewer(db,now,actor),event)
+    view=_reviewer(db,now,actor)
+    row=_event(db,view,event)
     request=json.loads(row["request"])
     # Do not disclose general service arguments to a manager. The resolved
     # method, purpose, plan digest and settlement are independently recorded.
-    item=_summary(db,now,row,{})
-    details=dict(item,request_digest=digest(request),result_digest=row["result_digest"])
+    item=_summary(view,row,{},detail=True)
+    details=dict(item,result_digest=row["result_digest"])
     if row["resource"]=="services":
         details["request_digest"]=request
-        details["service"]=_service(db,now,row)
     else:
-        details["request"]=request
+        details.update(request=request,request_digest=digest(request))
     key=org_arrivals._signer(db)
     return dict(details,proof=wire._signed(key,b"use",details))
 
@@ -296,13 +305,7 @@ def exchange(db, now, row, data, state, *, signed, deployment, vector=None):
         return _knowledge(db,scope,signed,data,vector=vector)
     if action in ("services","preview","request","result"):
         from . import org_peer_services
-        if action=="request":
-            purpose=_purpose(data.get("purpose"))
-        result=org_peer_services.exchange(db,now,row,data,state,signed=signed,deployment=deployment)
-        if action=="request":
-            summary=f"Service #{result['grant_id']} · {result['method']} · request #{result['id']}"
-            _record(db,scope,"services",signed,purpose,summary,result,result["id"],operation=data["operation"])
-        return result
+        return org_peer_services.exchange(scope, signed, deployment)
     if action in ("worklog","task-link"):
         from . import org_worklog
         view=org_worklog.View(db,now,actor,scope=scope)
@@ -311,7 +314,7 @@ def exchange(db, now, row, data, state, *, signed, deployment, vector=None):
     if action=="conversations":
         from . import org_peer_dialogue
         return org_peer_dialogue.read(db,actor,now,data)
-    if not _reviewer(db,now,actor):
+    if scope.seat(actor).rank=="staff":
         raise store.Conflict(_CHANGED)
     if action=="supervise" or action=="notice" and "grant" in data:
         from . import org_peer_review

@@ -383,14 +383,15 @@ def run_one(agent, transport, *, route="", effort="", automatic=False, mail_tool
                         return dict(state="held", event=event)
                     options.update(route=first[0], effort=first[1])
             choice = agent_inference.choose(db, agent.actor, **options, match_structure=mode is not None)
-            price = False
-            if (choice["available"] and not options["route"] and not pending and mode != "resume"
-                    and "media" not in msg and choice["budget_micros"] is not None):
+            # A saved preference is provisional until the whole request fits.
+            # Only an explicit operator selection or an existing turn pins it.
+            price = (choice["available"] and not options["route"] and not pending and mode != "resume"
+                     and "media" not in msg and choice["budget_micros"] is not None)
+            if price and mode == "new" and choice["structured"]:
                 pref = agent_inference.preference(db, agent.actor, options["objective"])
-                price = pref is not None and choice["route"] != pref["route"]
-                if price and not (mode == "new" and choice["structured"]):
-                    choice = agent_inference.choose(db, agent.actor, **options, match_structure=True,
-                        now=agent_local.now(), input_bound=_plain_bound(objective, material), output_limit=1024)
+            elif price:
+                choice = agent_inference.choose(db, agent.actor, **options, match_structure=True,
+                    now=agent_local.now(), input_bound=_plain_bound(objective, material), output_limit=1024)
             if not choice["available"]:
                 if mode == "new":
                     # No first attempt has started. A later explicit grant

@@ -742,9 +742,12 @@ def _measurement_terms(text):
     def directive(part):
         # Neither the noun nor the modifiers in a reported quantity
         # ("one fresh local run") are a new instruction.
-        action=_REQUIRES.sub(" ",part)
-        return (_REQUEST.search(action) or _LOCAL_ACTION.search(action)
-                or re.search(r"\b(?:fresh|local|locally|studio)\b",action))
+        # In "three trials run locally" the participle describes the
+        # trials. An instruction to run them comes before the count.
+        action=re.sub(rf"{_REQUIRES.pattern}(?: run\b)?"," ",part)
+        # A source can specify the environment of its measurements, e.g.
+        # "on a local CPU". Look for an action or binding requirement.
+        return _REQUEST.search(action) or _LOCAL_ACTION.search(action) or _OBLIGATION.search(action)
 
     # A citation can identify the subjects of a later instruction. Store
     # its names separately from any quantities the authors reported.

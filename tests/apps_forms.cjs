@@ -660,6 +660,39 @@ for(const [role,width] of [["owner",1320],["participant",320]]){
     assert.equal(await button(p,"Run privately").count(),0);
     assert.deepEqual(log("call"),[]);
   });
+  for(const verifyFirst of [false,true]){
+    test(role+" keeps a refused request out of receipts after a tab switch, check first="+verifyFirst,async t=>{
+      const {p,frame,log,start,state}=await interactive(t,role,width,true);
+      const operation=name=>r=>r.url().endsWith("?op=apps")&&r.postDataJSON()?.action===name;
+      await start();await frame.locator("#ask").click();
+      let settle,check;
+      state.wait=state.fail="call";state.status=verifyFirst?410:400;
+      state.gate=new Promise(ok=>{settle=ok;});t.after(settle);
+      const calling=p.waitForRequest(operation("call"));
+      await button(p,"Run privately").click();
+      const request=await calling;
+      await visibility(p,true);
+      state.wait="view_check";state.gate=new Promise(ok=>{check=ok;});t.after(check);
+      const checking=p.waitForRequest(operation("view_check"));
+      await visibility(p,false);await checking;
+      const receipt=button(p,"Check receipt");
+      if(verifyFirst){
+        check();await receipt.waitFor();
+        assert.ok(await receipt.isDisabled());
+        await p.getByText(/Still waiting/).waitFor();
+      }
+      const finished=p.waitForEvent("requestfinished",r=>r===request);
+      settle();await finished;
+      if(!verifyFirst)check();
+      await p.getByText(/Request declined/).waitFor();
+      assert.equal(await receipt.count(),0);
+      assert.equal(log("call").length,1);assert.equal(log("view").length,1);
+      assert.deepEqual(log("receipt"),[]);
+      assert.deepEqual(log("share"),[]);
+      await button(p,"Back to Studio").click();
+      assert.equal(await p.locator(".ap-view-frame").count(),0);
+    });
+  }
   for(const lost of [false,true]){
     test(role+" points to the exact private receipt after returning to a hidden tab, loss="+lost,async t=>{
       const {p,frame,log,start,state}=await interactive(t,role,width,true);

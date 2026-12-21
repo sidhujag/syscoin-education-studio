@@ -551,7 +551,7 @@ export function createApps(host){
     if(!live(serial))return;
     if(v.kind==="provider"){
       const token=serial;
-      if(!v.opened&&!v.requestId){
+      if(!v.opened&&!v.submission){
         if(!main.childElementCount)providerStopped(v,"Open the interactive view again to continue.",true);
         return;
       }
@@ -566,12 +566,12 @@ export function createApps(host){
       }catch(e){
         if(change!==accessRead||!live(token))return;
         if(definite(e)){
-          delete v.requestId;
+          delete v.submission;
           providerStopped(v,"Access changed. Return to Studio for the current item.");
         }else if(v.invite&&providerView&&!calls.get(callKey(v.provider,v.tool))?.pending){
           v.interrupted=change;
           providerView.suspend();
-        }else if(v.requestId){
+        }else if(v.submission){
           providerStopped(v,"Couldn’t check access. Your request won’t be sent again.");
           bar.append(button("Try again",()=>refresh()));
         }else providerStopped(v,"Couldn’t check access. The view was closed.",true);
@@ -1765,14 +1765,29 @@ export function createApps(host){
     if(retry)bar.append(button("Open again",()=>paint()));
   }
   function providerReceipt(v){
+    const record=v.submission,token=serial;
+    if(!record||record.refusal){
+      providerStopped(v,"Request declined. Check the current form before trying again.");
+      return;
+    }
     if(bar.querySelector("[data-provider-receipt]"))return;
-    const source=v.requestId;
-    const open=button("Check receipt",()=>showReceipt(v.provider,source,null,true),"ap-primary");
+    const open=button("Check receipt",()=>{
+      if(live(token)&&!record.pending&&!record.refusal)showReceipt(v.provider,record.request_id,null,true);
+    },"ap-primary");
     open.dataset.providerReceipt="";
+    const note=status("Check the receipt to see whether this request finished. This won’t run it again.");
     main.replaceChildren(div("identity",logo(v.provider.name),div("copy",node("strong","",appSource(v.provider)),
-      hint(v.tool.title||label(v.tool.name)))),heading("Private request"),
-      status("Check the receipt to see whether this request finished. This won’t run it again."));
+      hint(v.tool.title||label(v.tool.name)))),heading("Private request"),note);
     bar.replaceChildren(button("Back to Studio",back),open);
+    if(record.pending){
+      open.disabled=true;
+      progressInStatus(note,"Submitting…","Still waiting. Your request won’t be sent again.");
+      record.resume=()=>{
+        if(!live(token)||!bar.contains(open))return;
+        open.remove();
+        providerReceipt(v);
+      };
+    }
   }
   async function providerPage(v,token){
     const {provider:app,ref,tool,invite}=v,liveView=()=>live(token);
@@ -1780,10 +1795,8 @@ export function createApps(host){
     const receipt=request_id=>showReceipt(app,request_id,null,true);
     const waiting=key&&calls.get(key);
     if(waiting){
-      v.requestId=waiting.request_id;
-      main.append(status("This operation has an outstanding request."));
-      bar.append(button("Check receipt",()=>receipt(waiting.request_id)));
-      return;
+      v.submission=waiting;
+      return providerReceipt(v);
     }
     v.opened=true;
     try{
@@ -1819,9 +1832,9 @@ export function createApps(host){
       if(v.interrupted!==before)return {suspended:true};
       if(calls.has(key))return {requestId:calls.get(key).request_id};
       const requestId=id(),record={request_id:requestId,pending:true};
-      // Keep the sent ID on this opening after the operation lock settles.
-      // Hiding a tab destroys the private frame, including its own controls.
-      v.requestId=requestId;
+      // Tab visibility destroys the frame, but the current opening still
+      // follows this exact operation through a response, refusal or loss.
+      v.submission=record;
       calls.set(key,record);
       try{
         const {item}=await host.api({action:"call",...ref,arguments:args,request_id:requestId});
@@ -1836,7 +1849,7 @@ export function createApps(host){
       }catch(e){
         if(calls.get(key)!==record)return;
         const refused=definite(e)&&e.status!==409;
-        if(refused){calls.delete(key);delete v.requestId;}
+        if(refused)calls.delete(key);
         settle(record,refused?e:null);
         if(invite&&e.status===410&&liveView()){
           providerStopped(v,message(e));return;

@@ -375,14 +375,17 @@ def ambiguous_input(reader, text):
         if head:
             subject = rf"(?:the\s+)?{re.escape(head[1])}(?:['’]s)?|{subject}"
         phrase = re.split(r"[:;!?\n](?=\W*\w)", text[first:first+size])[-1]
-        phrase = re.sub(rf"^\W*(?:(?:{subject})\s+(?=\w))?", "", phrase, flags=re.I)
+        phrase = re.sub(r"^\W*(?:(?:the|its)\s+(?=\w))?", "", phrase, flags=re.I)
         # Training across different subjects can leave an opening
         # beginning with just the possessive suffix. Its owner still
         # qualifies the field and must match the selected record.
         end = first + size
         if text[:end - len(phrase)].endswith(("'", "’")):
             phrase = re.sub(r"^s\s+(?=\w)", "", phrase, flags=re.I)
-        first = end - len(phrase)
+        # A complete owner in the selector is still a qualifier. Compare
+        # it to the record instead of trusting the examples' subject.
+        field = re.sub(r"^.*?['’]s\s+(?=\w)", "", phrase, flags=re.I)
+        first = end - len(field if head else phrase)
         if first and re.match(r"[\w.-]", text[first - 1]):
             return True
         # A qualifier in the same phrase can change the meaning. Allow
@@ -392,13 +395,18 @@ def ambiguous_input(reader, text):
             qualifier = prefix[head.end():] if head else prefix
             if not re.fullmatch(subject, qualifier.strip(), re.I):
                 return True
-        # Corrections can omit the subject even without a record header.
         # Normalize only for uniqueness. Execution stays byte-exact.
-        phrase = re.sub(r"^.*?['’]s\s+(?=\w)", "", phrase, flags=re.I)
-        parts = re.split(r"(\s+)", phrase)
-        phrase = "".join(r"\s+" if part.isspace() else re.escape(part) for part in parts)
-        if len(re.findall(r"(?<![\w.-])" + phrase, text, re.I)) != 1:
+        folded = re.sub(r"\s+", " ", text.casefold())
+        phrase = re.sub(r"\s+", " ", phrase.casefold())
+        if len(re.findall(r"(?<![\w.-])" + re.escape(phrase), folded)) != 1:
             return True
+        # A shorter reference may omit the subject ("booking status is"
+        # then "its status is"). Match whole phrases at a clause boundary,
+        # so "shipping code is" stays distinct from "tax code is".
+        while len(phrase.split()) > 2:
+            phrase = phrase.partition(" ")[2]
+            if re.search(r"(?:^|(?:[.,:;!?—–]|\bthe|\bits) )" + re.escape(phrase), folded):
+                return True
     return False
 
 

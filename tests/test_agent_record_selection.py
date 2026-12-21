@@ -541,6 +541,21 @@ class FormattedReaders(shared.Connected):
             self.assertFalse(agent_discovery.ambiguous_input(reader, body))
             self.assertTrue(agent_discovery.ambiguous_input(reader, body+" Actually, its status is open."))
 
+    def test_a_learned_subject_cannot_hide_an_update_or_select_another_record_owner(self):
+        for phrase in ("the booking status is ", "the booking's status is "):
+            samples = [dict(input=start + phrase + word + ".", output=word)
+                       for start, word in (("A:", "open"), ("B ", "closed"))]
+            reader = agent_synthesis.reader(agent_synthesis.proposal("Status", samples))
+            for header in ("", "booking 2: "):
+                original = header + phrase + "open."
+                with self.subTest(original=original):
+                    self.assertFalse(agent_discovery.ambiguous_input(reader, original))
+                    self.assertFalse(agent_discovery.ambiguous_input(reader, original+" The payment status is due."))
+                    for update in ("its status is closed.", "STATUS is closed.", "the status is closed."):
+                        self.assertTrue(agent_discovery.ambiguous_input(reader, original+" Correction — "+update))
+            if "'s" in phrase:
+                self.assertTrue(agent_discovery.ambiguous_input(reader, "room 2: " + phrase + "closed."))
+
     def test_every_slice_is_checked_before_using_a_saved_line(self):
         cases = [dict(input=f"part[{a}] state~{b};", output=f"{a} | {b}")
                  for a, b in (("axle", "new"), ("tyre", "old"))]

@@ -1548,7 +1548,10 @@ export function createApps(host){
       for(const entry of form.elements)entry.disabled=false;
       run.textContent=action;
       note.textContent=app.native&&e.status===428?"Confirm your sign-in in Settings. Your inputs are still here.":message(e);
-      if((invite&&e.status===410)||(review&&[403,409,428].includes(e.status)))run.disabled=true;
+      if(invite&&e.status===410){
+        run.disabled=true;
+        form.querySelector(".ap-view-link")?.remove();
+      }else if(review&&[403,409,428].includes(e.status))run.disabled=true;
       recoverFocus(run.disabled?actions.firstElementChild:run);
     }
     if(invite)main.append(hint(line(item.name,appSource(app))));
@@ -1938,7 +1941,7 @@ export function createApps(host){
   async function checkForm(card){
     const c=await currentCard(card);
     if(!c?.can_fill||!c.stamp||c.stamp!==card.stamp)
-      throw Object.assign(Error("This form changed. Reopen it from the chat."),{status:409});
+      throw Object.assign(Error("This form changed. Reopen it from the chat."),{status:410});
   }
   async function detail(v,token){
     const c=await currentCard(v.card);

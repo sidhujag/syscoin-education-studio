@@ -212,11 +212,28 @@ for(const role of ["owner","participant"]){
   });
 }
 test("A changed invitation refuses old input at submission",async t=>{
-  const {p,row,card,log}=await mount(t);
+  const {p,row,card,tool,log}=await mount(t);
+  Object.assign(tool,{provider_view:true,provider_stamp:"b".repeat(32)});
   await edit(row);card.stamp="changed";
   await button(row,"Run privately").click();await p.getByText(/This form changed/).waitFor();
+  assert.equal(await button(p,"Run privately").isDisabled(),true);
+  assert.equal(await button(p,"Open interactive view").count(),0);
   assert.equal(log("call").length,0);
+  assert.deepEqual(log("view"),[]);
   assert.equal(log("describe").length,1);
+});
+test("A temporary form check failure keeps the draft ready for an explicit retry",async t=>{
+  const {p,row,state,log}=await mount(t,"participant",320);
+  await edit(row);state.fail="shared";
+  await button(row,"Run privately").click();
+  await p.getByText(/Check your connection/).waitFor();
+  assert.equal(await p.locator(".ap-panel .ap-form input").inputValue(),"735");
+  assert.deepEqual(log("call"),[]);
+  state.fail=null;
+  await button(p,"Run privately").click();
+  await p.getByText("Only you in Studio",{exact:true}).waitFor();
+  assert.equal(log("call").length,1);
+  assert.deepEqual(log("call")[0].arguments,{build:"735",stage:"Test"});
 });
 test("A form withdrawn during submission releases the request and keeps the private draft out of chat",async t=>{
   const {p,row,card,state,log}=await mount(t,"participant",390);
@@ -522,6 +539,8 @@ test("A provider request with a lost response opens the right receipt",async t=>
   await start();await frame.locator("#ask").click();
   await button(p,"Run privately").click();
   await frame.getByText(/-32001 .*unconfirmed/).waitFor();
+  assert.ok(await p.locator(".ap-view-slot").evaluate(el=>el.inert&&Number(getComputedStyle(el).opacity)<1));
+  assert.equal(await button(p,"Check receipt").isEnabled(),true);
   await button(p,"Check receipt").click();
   await p.locator(".ap-answer").waitFor();
   assert.equal(log("call").length,1);assert.equal(log("receipt")[0].request_id,log("call")[0].request_id);
@@ -537,6 +556,9 @@ for(const [stateName,text] of [["failed","Failed: The operation failed."],
     else state.outcome=stateName;
     await start();await frame.locator("#ask").click();await button(p,"Run privately").click();
     await frame.getByText(text,{exact:true}).waitFor();
+    const active=stateName==="rejected";
+    assert.deepEqual(await p.locator(".ap-view-slot").evaluate(el=>
+      [!el.inert,getComputedStyle(el).opacity==="1"]),[active,active]);
     assert.equal(await button(p,"Check receipt").count(),stateName==="rejected"?0:1);
     assert.equal(log("call").length,1);
     assert.deepEqual(log("receipt"),[]);

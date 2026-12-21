@@ -219,7 +219,7 @@ export function present({main,bar,resource,tool,source,active,submit,receipt,exi
           banner.textContent=status;
           bar.append(banner);
           if(requestId){
-            const open=button(saved?"Open private result":"Check receipt",()=>receipt(requestId));
+            const open=button(saved?"Open private result":"Check receipt",()=>receipt(requestId),saved?"":"ap-primary");
             bar.append(open);
             if(restore)open.focus({preventScroll:true});
           }

@@ -150,8 +150,8 @@ _REQUEST = re.compile(r"\b(?:what|which|return|extract|read|find|give|report|sho
 _CONTEXT = re.compile(r"[?!;]|\b(?:from|for|in|on|using|given|when|where|did|does)\b")
 _OUTPUT_TYPE = re.compile(r"\bas (?:an? )?(integer|boolean|string|strings|list of strings|text)\b")
 _COMPOUND = re.compile(r"\b(?:and|or|with)\b|[|,+]")
-_OPENER = r"""["'\s]*[=:({\[<]["'\s]*"""
-_LABEL = r"(?<![\w.-])([\w.-]{1,64})" + _OPENER
+_OPENER = agent_synthesis.OPENER
+_LABEL = agent_synthesis.LABEL
 _HEADER = re.compile(r"(?<![\w.-])([\w.-]{1,64})[ \t]+#?([\w.-]{1,64})[ \t]*:")
 RECORD_HELP = "Choose one record. Name its identifier or provide just that record as the tool input."
 _FILLER = {"failed", "failing", "fail", "field", "value", "only", "output", "result"}
@@ -259,6 +259,8 @@ def _embedded(record, marker):
 
 def _label(db, card, records):
     """Return a demonstrated key, an empty string for unknown, or None for a known collision."""
+    if reader := card.get("reader"):
+        return reader["field"]
     if (db is None or "operation" in card
             or card["contract"] != dict(input="string", output="string")):
         return ""
@@ -331,8 +333,17 @@ def _named_keys(text, keys):
 
 def _shared_collision(card, goal, record):
     """A shared reader may use a literal slice. Its private examples cannot prove a separator here."""
-    if ("operation" not in card or not isinstance(record, str)
-            or card["contract"] != dict(input="string", output="string")):
+    if not isinstance(record, str) or card["contract"] != dict(input="string", output="string"):
+        return False
+    if reader := card.get("reader"):
+        field = reader["field"]
+        keys = re.findall(_LABEL, record)
+        if keys and field not in keys:
+            return True
+        # A literal-only executable cannot skip an earlier qualified field.
+        return not reader["bounded"] and any(_embedded(record, m) for m in
+                                            re.findall(re.escape(field) + _OPENER, record))
+    if "operation" not in card:
         return False
     # A field mentioned in the question alone does not turn a document tool into a reader.
     name, purpose = card["name"], _subject(card["purpose"])
@@ -431,6 +442,8 @@ def _record_fields(goal, source):
 def _reader(card, fields, label=""):
     if fields is None:
         return False
+    if card.get("reader"):
+        return True
     if "operation" not in card:
         return bool(label)
     keys, wanted = fields
@@ -512,6 +525,8 @@ def rank(cards, row, value=None, *, db=None):
 
 def pin(card):
     fields = ("id", "version", "digest", "name")
+    if "reader" in card:
+        fields += ("reader",)
     if "operation" in card:
         fields += ("shared", "kind", "actor", "operation", "revision")
     return {key: card[key] for key in fields}

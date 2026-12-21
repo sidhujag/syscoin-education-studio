@@ -197,13 +197,16 @@ class RequestedField(TestCase):
         self.assertEqual(self.run_goal("Read the identifier", packet)["text"], "West")
         self.assertEqual(self.run_goal("Return the ID and identifier", packet)["state"], "help")
 
-    def test_literal_suffix_collision_is_held_even_for_an_explicit_tool(self):
+    def test_field_reader_skips_a_suffix_collision_even_for_an_explicit_tool(self):
         reader = self.parser("Port", "port", "Read the port")
         for key in ("home_port", "home.port", "home-port"):
             packet = f"{key}[Berlin] port[Oslo]"
-            with self.subTest(key=key), patch.object(agent_wasm, "run", side_effect=AssertionError):
+            with self.subTest(key=key):
                 for tool in ("auto", "Port", reader["id"]):
-                    self.assertEqual(self.run_goal("Read the port", packet, tool=tool)["state"], "help")
+                    self.assertEqual(self.run_goal("Read the port", packet, tool=tool)["text"], "Oslo")
+                    with patch.object(agent_wasm, "run", side_effect=AssertionError):
+                        self.assertEqual(self.run_goal("Read the port", f"{key}[Berlin]", tool=tool)["state"],
+                                         "help")
         for tool in ("auto", "Port"):
             packet = "port[Oslo] home_port[Berlin]"
             self.assertEqual(self.run_goal("Read the port", packet, tool=tool)["text"], "Oslo")

@@ -4,6 +4,7 @@ from unittest import TestCase
 from unittest.mock import patch
 
 from studio import agent_decisions, agent_discovery, agent_local, agent_models, agent_tools, agent_wasm, org_store
+from studio import agent_synthesis
 from studio.agent import Agent
 from tests import test_agent_decisions as fixture, test_agent_discovery as shared
 from tests.test_agent_tools import copy_tool
@@ -257,7 +258,13 @@ class Providers(TestCase):
         packet = "run 22: crate[other] package[elsewhere] @4. " + record
         goal = t.agent.goal("Which crate name failed on run 23?", text=packet,
                             tool="auto", shared=True, exact=True, contacts={})
-        t.h.reply(next(key for key, method in self.menu.items() if method["provider"] == "auxpow"))
+        # The general title offers both providers. Only one verified field
+        # matches this narrower request, even though both advertise "crate".
+        with t.agent.store() as db:
+            row = db.execute("SELECT * FROM goals WHERE id=?", (goal,)).fetchone()
+            methods = agent_decisions._methods(db, t.agent.actor, row, None, t.agent)
+            self.assertEqual([m["actor"] for m in methods.values()], ["auxpow"])
+        t.h.reply(next(iter(methods)))
         with patch.object(t.reader, "use_shared", wraps=t.reader.use_shared) as invoke:
             result = t.agent.run(goal=goal, route=fixture.LLAMA, decide=True, steps=3)
             self.assertEqual(result["text"], "driver")
@@ -335,6 +342,69 @@ class Providers(TestCase):
 
 
 @fixture.ENGINE
+class PortableReader(shared.Connected):
+    def setUp(self):
+        super().setUp()
+        from studio.agent_connector import Studio
+        author = Agent.create(self.h.root / "author", "Flint")
+        host = Studio(self.team, "protocol", clock=lambda: self.now)
+        host.authorize(author, kinds=["tool"], expires=self.now + 60)
+        author.connect(host)
+
+        def samples(a, b):
+            return [dict(input=f"a target[{a}]!", output=a), dict(input=f"b:target[{b}]?", output=b)]
+
+        tool = author.synthesize("Architecture", samples("amd64", "armv7"), objective="Architecture",
+                                 purpose="Read hardware identifier")
+        author.share("tool", tool["id"], version=tool["version"])
+        transfer, = author.sync()
+        self.assertEqual(self.agent.search("Architecture"), [])
+        reviewer = transfer["reviewer"]
+        pair = transfer["id"], transfer["version"]
+        with org_store.database(self.team, write=True) as db:
+            result = agent_tools.evaluate(db, reviewer, *pair, samples("riscv", "mips"),
+                                          objective="Architecture", request_id="check", now=self.now)
+            self.assertTrue(result["ok"])
+            agent_tools.approve(db, reviewer, *pair, now=self.now, reason="Fresh tests passed.")
+
+    def test_verified_field_with_unrelated_title_survives_transfer_and_restart(self):
+        card, = self.agent.search("Architecture")
+        self.assertEqual(card["reader"], dict(field="target", scope="record", bounded=True, version=1))
+        for private in ("tests", "source", "armv7", "mips", "riscv", "amd64"):
+            self.assertNotIn(private, str(card))
+        for structured in (False, True):
+            for row in ("build 8: previous_target[x86] target[arm64].",
+                        "build 8: target[arm64] previous_target[x86]."):
+                goal = self.agent.goal(Records.question, args="build 81: target[wrong]. " + row, tool="auto",
+                                       exact=True, shared=True, contacts={})
+                if structured:
+                    self.h.reply("use:1")
+                    first = self.decision(goal)
+                    self.assertNotIn("previous_target", str(self.h.llama.request.call_args))
+                else:
+                    first = self.agent.run(goal=goal)
+                self.assertEqual(first["state"], "ready")
+                self.reopen()
+                with patch.object(self.reader, "use_shared", wraps=self.reader.use_shared) as send:
+                    self.assertEqual(self.agent.run(goal=goal, steps=2)["text"], "arm64")
+                    send.assert_called_once()
+                    self.assertEqual(send.call_args.args[2], row)
+
+    def test_missing_and_repeated_fields_stop_before_invocation(self):
+        with patch.object(self.reader, "use_shared", side_effect=AssertionError("Misrouted call")):
+            for bad in ("previous_target[x86]", "target[x86] target[mips]"):
+                goal = self.agent.goal(Records.question, args="build 7: target[wrong]. build 8: " + bad,
+                                       tool="auto", exact=True, shared=True, contacts={})
+                self.assertEqual(self.agent.run(goal=goal, steps=3)["state"], "help")
+
+    def test_changed_executable_never_inherits_a_field_from_examples(self):
+        proposal = agent_synthesis.proposal("Hardware", [
+            dict(input="a target[v7]!", output="v7"), dict(input="b:target[v8]?", output="v8")])
+        self.assertEqual(agent_synthesis.reader(proposal)["field"], "target")
+        self.assertIsNone(agent_synthesis.reader(dict(proposal, source=copy_tool()["source"])))
+
+
+@fixture.ENGINE
 class QualifiedFields(shared.Connected):
     question = "Read the target for build 8."
     shadowed = "build 8: previous_target[x86] target[arm64]."
@@ -346,12 +416,15 @@ class QualifiedFields(shared.Connected):
         def examples(a, b):
             return [dict(input=f"a target[{a}]!", output=a), dict(input=f"b:target[{b}]?", output=b)]
 
-        options = dict(objective="Target", purpose="Read hardware identifier")
-        training = examples("armv7", "amd64")
-        self.assertTrue(self.agent.synthesize("Target", training, **options)["ok"])
+        # Exercise an actual first-literal executable. Newly learned readers
+        # can skip a qualified key, so they no longer recreate this case.
+        proposal = agent_synthesis.proposal("Target", examples("armv7", "amd64"),
+                                            purpose="Read hardware identifier")
+        proposal["source"] = agent_synthesis._compile([("target[", "]")])
+        self.assertTrue(self.agent.author(proposal, objective="Target")["ok"])
         with org_store.database(self.team, write=True) as db:
-            tool = agent_tools.synthesize(db, "auxpow", "Target", training, request_id="train",
-                                          now=self.now, **options)
+            tool = agent_tools.author(db, "auxpow", proposal, request_id="train",
+                                      now=self.now, objective="Target")
             pair = tool["id"], tool["version"]
             reviewer = agent_tools.submit(db, "auxpow", *pair, now=self.now)
             checked = agent_tools.evaluate(db, reviewer, *pair, examples("riscv", "mips"),

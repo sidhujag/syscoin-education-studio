@@ -10,6 +10,10 @@ import re
 from . import agent_wasm as wasm
 
 
+OPENER = r"""["'\s]*[=:({\[<]["'\s]*"""
+LABEL = r"(?<![\w.-])([\w.-]{1,64})" + OPENER
+
+
 def _slice(sources, values, fields=()):
     """Construct two byte predicates that agree on every demonstration."""
     if len(set(values)) < 2 or not all(values):
@@ -62,13 +66,24 @@ def _induce(sources, targets):
     return program, parts[0], variation
 
 
-def _seek(symbol, token):
+def _seek(symbol, token, *, field=False):
     """Emit comparisons for this learned boundary, with no external library."""
     data = token.encode()
     probes = []
     for i, c in enumerate(data):
         probes.append(f'(br_if $miss (i32.ne (i32.load8_u offset={i} (local.get $p)) (i32.const {c})))')
-    return f"""(func {symbol} (param $p i32) (param $n i32) (result i32)
+    if field:
+        # A qualified key is a distinct field. Inspect the previous byte only
+        # on a literal match and never read before the start of the buffer.
+        probes.append("""(if (local.get $p) (then
+    (local.set $prev (i32.load8_u (i32.sub (local.get $p) (i32.const 1))))
+    (br_if $miss (i32.le_u (i32.sub (local.get $prev) (i32.const 48)) (i32.const 9)))
+    (br_if $miss (i32.le_u (i32.sub (i32.or (local.get $prev) (i32.const 32)) (i32.const 97)) (i32.const 25)))
+    (br_if $miss (i32.eq (local.get $prev) (i32.const 95)))
+    (br_if $miss (i32.le_u (i32.sub (local.get $prev) (i32.const 45)) (i32.const 1)))
+    (br_if $miss (i32.ge_u (local.get $prev) (i32.const 128)))))""")
+    local = " (local $prev i32)" if field else ""
+    return f"""(func {symbol} (param $p i32) (param $n i32) (result i32){local}
  (loop $next
   (if (i32.gt_u (i32.add (local.get $p) (i32.const {len(data)})) (local.get $n)) (then unreachable))
   (block $miss
@@ -79,7 +94,7 @@ def _seek(symbol, token):
  unreachable)"""
 
 
-def _compile(program):
+def _compile(program, *, field=False):
     routines, code = [], ["(local.set $w (i32.const 32768))"]
     for step in program:
         if isinstance(step, str):
@@ -90,7 +105,7 @@ def _compile(program):
         left, right = step
         if left:
             symbol = f"$s{len(routines)}"
-            routines.append(_seek(symbol, left))
+            routines.append(_seek(symbol, left, field=field))
             code.append(f"(local.set $a (i32.add (call {symbol} (i32.const 0) (local.get $n)) "
                         f"(i32.const {len(left.encode())})))")
         else:
@@ -109,6 +124,29 @@ def _compile(program):
                       '(i32.sub (local.get $w) (i32.const 32768))))'])
 
 
+def _field(program):
+    return (len(program) == 1 and isinstance(program[0], tuple)
+            and re.fullmatch(LABEL, program[0][0]) is not None)
+
+
+def reader(manifest):
+    """Reveal just a field and its scope, derived from a verified single-slice program."""
+    if manifest["contract"] != {"input": "string", "output": "string"}:
+        return
+    tests = manifest["tests"]
+    bounds = _slice([t["input"] for t in tests], [t["output"] for t in tests])
+    if not bounds or not (match := re.search(LABEL + "$", bounds[0])):
+        return
+    # A transfer can have any origin or public title. Neither the declared
+    # purpose nor coincidentally matching examples establish the executable.
+    field = _field([bounds])
+    if manifest["source"] != _compile([bounds], field=field):
+        if not field or manifest["source"] != _compile([bounds]):
+            return
+        field = False
+    return dict(version=1, scope="record", field=match[1], bounded=field or match.start() > 0)
+
+
 def proposal(name, examples, *, purpose=None):
     """Generate a new module and a deterministic variation test, offline."""
     if type(examples) is not list or not 2 <= len(examples) < wasm.LIMITS["cases"]:
@@ -124,5 +162,5 @@ def proposal(name, examples, *, purpose=None):
     extra = dict(input=sources[0].replace(variable, marker, 1),
                  output="".join(marker if t == variable else t for t in tokens))
     return dict(name=name, purpose=purpose or f"Extract {name} from text",
-                source=_compile(program), capabilities=[], dependencies=[],
+                source=_compile(program, field=_field(program)), capabilities=[], dependencies=[],
                 contract=dict(input="string", output="string"), tests=[*examples, extra])

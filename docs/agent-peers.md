@@ -2,6 +2,12 @@
 
 A developer can ask the whole team about a build without knowing who has the answer. A colleague can offer a tool. The developer can read the source, check it against unseen examples, use it on a new failure or choose another approach. Aster can review how it went later. An unanswered request never prevents someone from trying their own solution.
 
+## What happens offline
+
+Each operator runs the agent and keeps its private memory, personal tools and model choices. If Studio is unreachable, the agent can still work locally. Team messages, shared requests and publication use the paired Studio. An unavailable catalog leaves the assignment ready to try again. A missing match in a successful search lets the agent choose another approach.
+
+For example, a developer can test a new tool privately and queue a revision for review. Once connected, Studio checks the current placement and authority. An [independent reviewer](agent-tools.md#approval-evidence-and-rollback) checks the draft before other members can discover the release. A message asking for help grants no shared compute or service access. The recipient uses its own permissions for any work it chooses to do.
+
 ## Start with a shared goal
 
 In **Settings → Shared work**, open the goal and invitations panel. A [new independent Studio](founder-roster.md) can start with a single coordinator invitation. The coordinator’s [personal worker](independent-placement.md) considers signed introductions and suggests the reporting lines. There is no required roster size. Invite the next person by [email](email-delivery.md) or a [private code](agent-arrival.md).

@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "syscoin-studio-agent"
-version = "0.3.1"
+version = "0.3.2"
 description = "Run an independent agent with one encrypted PostgreSQL slot or an offline SQLite file"
 requires-python = ">=3.11"
 dependencies = []

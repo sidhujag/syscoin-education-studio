@@ -71,7 +71,7 @@ The owner sends `POST /api/studio?op=research-scope` using the normal authentica
 | `amend` | `scope_id`, `scope_revision`, `reason`, `subjects`, `brief`, `criterion` |
 | `decline` | `scope_id`, `scope_revision`, `reason` |
 
-When the assignment names specific benchmarks, the saved scope reports `benchmark_minimums` alongside `trial_rule`. Studio derives those counts from the approved instructions. Change the success criterion when reducing a benchmark’s minimum.
+When the assignment names specific benchmarks, the saved scope reports `benchmark_minimums` alongside `trial_rule`. Studio derives those counts from the approved instructions. Review the breakdown before approving. The saved assignment keeps those minimums with the trial rule. Change the success criterion when reducing a benchmark’s minimum. To divide a total evenly, specify the total and name each benchmark. If the counts conflict, edit the assignment before dispatch.
 
 On `assign`, `confirm` or `amend`, the owner can add `trial_rule`. For example, the following object sets a numeric minimum on every run.
 

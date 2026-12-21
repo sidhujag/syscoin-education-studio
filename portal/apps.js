@@ -829,9 +829,10 @@ export function createApps(host){
     // Lists show progress alongside the search field.
     if(!["directory","shared","updates","results"].includes(v.kind))
       main.append(showProgress(loading,"Loading…","Still loading…"));
-    const render={directory:directory,shared:directory,updates:directory,match:matchPage,app:appPage,tool:toolPage,
+    const render={directory:directory,shared:directory,updates:directory,match:matchPage,app:appPage,
+      tool:()=>toolPage(v,token,inlineArgs,loading),
       results:history,result:receipt,preview:preview,card:detail,provider:providerPage,managed,install};
-    Promise.resolve().then(()=>live(token)&&render[v.kind](v,token,inlineArgs)).catch(e=>{
+    Promise.resolve().then(()=>live(token)&&render[v.kind](v,token)).catch(e=>{
       if(!live(token))return;
       // Tools can be offline while local results and consent still work.
       bar.replaceChildren();
@@ -1439,7 +1440,7 @@ export function createApps(host){
   }
   const sameReceipt=(r,app,source)=>r.native===true&&r.present===false&&
     r.app===app.id&&r.revision===app.revision&&r.request_id===source;
-  async function toolPage(view,token,inlineArgs){
+  async function toolPage(view,token,inlineArgs,loading){
     const {app,tool,retry,invite}=view,choice=retry?.again?.choice||view.choice;
     // Consume a single explicit navigation click. Repainting or going Back
     // must never start even a read again.
@@ -1556,10 +1557,11 @@ export function createApps(host){
       }else if(review&&[403,409,428].includes(e.status))run.disabled=true;
       recoverFocus(run.disabled?actions.firstElementChild:run);
     }
-    // An inline run can keep this page pending after the form is already
-    // visible. Its status now covers both the access check and the call.
-    main.replaceChildren(form);
-    if(invite)form.before(hint(line(item.name,appSource(app))));
+    // The form now owns progress during an inline run. A single-operation
+    // app also has a results link and settings above the same form.
+    loading?.remove();
+    if(invite)main.append(hint(line(item.name,appSource(app))));
+    main.append(form);
     if(!app.native)offerProvider(form,app,item,{tool:item.name,version:item.version},item,view.invite);
     if(!app.native&&app.enabled&&app.permissions.invoke&&app.permissions.present&&item.present&&
        origin.destination&&!origin.readOnly){

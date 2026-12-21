@@ -439,6 +439,22 @@ test("Disable in another tab clears an open form and rechecks without contacting
   assert.equal(await p.getByLabel("Build",{exact:true}).inputValue(),"");
 });
 
+for(const [width,guest] of [[320,false],[1320,true]]){
+  test("An app with one operation keeps its settings and private results at "+width,async t=>{
+    const p=await mount(t,width,844,{guest});
+    await p.evaluate(()=>fx.open());await fill(p);
+    const access=p.getByText("Access & updates",{exact:true});
+    await access.click();await byName(p,"Disable app").waitFor();
+    await access.click();await click(p,"My results");
+    await p.getByText("No private results yet.").waitFor();
+    await click(p,"Back");await byName(p,"Run privately").waitFor();
+    assert.equal(await p.getByLabel("Build",{exact:true}).inputValue(),"735");
+    assert.equal(await byName(p,"My results").count(),1);
+    assert.equal(await access.count(),1);
+    assert.deepEqual(await calls(p,"call"),[]);assert.deepEqual(await calls(p,"preferences"),[]);
+  });
+}
+
 test("A provider outage leaves local results and personal controls reachable",async t=>{
   const p=await mount(t);
   await p.evaluate(()=>{fx.hook=d=>{if(d.action==="tools")throw Object.assign(Error("offline"),{status:409});};fx.open();});

@@ -309,6 +309,36 @@ class Library(TestCase):
         self.assertEqual([r["id"] for r in result["tools"]], [ref])
         self.assertFalse(result["truncated"])
 
+    def test_guide_lookahead_counts_only_eligible_examples_and_preserves_browse_mix(self):
+        from studio import org_guides
+        from tests.test_org_guides import CARD
+
+        def add(n, example):
+            with self.p.db() as db:
+                who = store.member(db, "coordinator")
+                fields = dict(CARD, title=f"Orchard packaging {n}", id=0, revision=0,
+                              source_note=0, action="share_studio", example=example)
+                self.assertIn("Shared", org_guides.apply(db, who, {}, dict(guide=fields), self.p.now))
+        for n in range(6):
+            add(n, "Check the package label.")
+        add(6, "Keep the package confidential.")
+        query = "Orchard packaging"
+        first = self.page(query)
+        self.assertEqual(len(first["guides"]), 6)
+        self.assertFalse(first["truncated"])
+        add(7, "Check the label again.")
+        page = self.page(query)
+        self.assertTrue(page["truncated"])
+        self.assertEqual([r["title"] for r in page["guides"]], [f"{query} {i}" for i in (7, 5, 4, 3, 2, 1)])
+        key = library.reference_key("guides", first["guides"][-1])
+        self.assertFalse(self.page(key)["truncated"])
+        self.assertEqual(self.page(key)["guides"], first["guides"][-1:])
+        for limit in (1, 4, 6):
+            browse = self.page("@guides", limit=limit)
+            self.assertTrue(browse["truncated"])
+            self.assertEqual(len(browse["guides"]), limit)
+            self.assertEqual(browse["guides"][-1]["title"], f"{query} 7")
+
     def test_complete_unicode_entries_count_and_byte_budget(self):
         self.tool()
         with self.p.db() as db:

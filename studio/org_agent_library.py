@@ -279,8 +279,13 @@ def page(db, now, actor, query, *, limit=6, vector=None):
         if reports:
             candidates["lessons"] = reports
             result["lessons"] = []
-    guides = matching_guides(db, now, actor, scope, grants, query, limit, vector)
+    guides = matching_guides(db, now, actor, scope, grants, query, limit + 1, vector)
     if guides:
+        # The extra card signals truncation. Keep the member example reserved
+        # by @guides on the visible page, even for a one-card request.
+        if (query.casefold() == "@guides" and len(guides) > limit and guides[-1].get("author")
+                and not any(row.get("author") for row in guides[:-1])):
+            guides[-2], guides[-1] = guides[-1], guides[-2]
         # Keep complete cards, balanced with field reports from actual members.
         candidates = dict(guides=guides, **candidates)
         result["guides"] = []

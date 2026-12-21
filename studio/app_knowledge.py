@@ -94,7 +94,10 @@ def _search(c, args):
             if row["key"] != selected:
                 actions.append(Action("search", "Recheck reference", _target(row), dict(query=row["key"]),
                                       row=i, group=group))
-    return _reply(f"References found · {len(sources)}", page, actions=actions, sources=tuple(sources))
+    summary = f"References found · {len(sources)}"
+    if page["truncated"]:
+        summary = f"Showing {len(sources)} references. Narrow the search for more matches."
+    return _reply(summary, page, actions=actions, sources=tuple(sources))
 
 
 def _public_target(scope, target, action):

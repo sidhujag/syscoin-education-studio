@@ -99,6 +99,9 @@ def _seek(symbol, token, *, field=False):
  unreachable)"""
 
 
+_RUN = '(func (export "run") (param $n i32) (result i32)'
+
+
 def _compile(program, *, field=False):
     routines, code = [], ["(local.set $w (i32.const 32768))"]
     for step in program:
@@ -124,7 +127,7 @@ def _compile(program, *, field=False):
                      "(memory.copy (local.get $w) (local.get $a) (local.get $size))",
                      "(local.set $w (i32.add (local.get $w) (local.get $size)))"))
     return "\n".join(['(module (memory (export "memory") 1 1)', *routines,
-                      '(func (export "run") (param $n i32) (result i32)',
+                      _RUN,
                       '(local $a i32) (local $size i32) (local $w i32)', *code,
                       '(i32.sub (local.get $w) (i32.const 32768))))'])
 
@@ -138,15 +141,51 @@ def has_probe(tests):
     return len(tests) >= 3 and isinstance(tests[-1]["input"], str) and _probe(tests[:-1]) in tests[-1]["input"]
 
 
+def _fork_program(source):
+    """Recover a candidate slice program when the original examples are private.
+
+    A recipient's checks can have different separators or constant columns.
+    Read only the literal bytes and slice boundaries emitted by _compile.
+    The caller checks the whole module byte for byte before using the result.
+    """
+    helpers, marker, body = source.partition(_RUN)
+    if not marker or "\n(func $s" not in helpers:
+        return []
+    program, literal = [], bytearray()
+    try:
+        tokens = iter(helpers.split("\n(func $s")[1:])
+        def delimiter(line):
+            if "(call $s" not in line:
+                return ""
+            values = re.findall(r"load8_u offset=\d+ \(local.get \$p\)\) \(i32.const (\d{1,3})\)", next(tokens))
+            return bytes(map(int, values)).decode()
+        left = ""
+        for line in body.splitlines():
+            if byte := re.fullmatch(r"\(i32.store8 \(local.get \$w\) \(i32.const (\d{1,3})\)\)", line):
+                literal.append(int(byte[1]))
+            elif line.startswith("(local.set $a "):
+                if literal:
+                    program.append(literal.decode())
+                    literal.clear()
+                left = delimiter(line)
+            elif line.startswith("(local.set $size "):
+                program.append((left, delimiter(line)))
+        if literal:
+            program.append(literal.decode())
+    except (ValueError, StopIteration):
+        return []
+    return program
+
+
 def reader(manifest, *, synthesized=False):
     """Publish only the labels read by a verified generated program."""
     if manifest["contract"] != {"input": "string", "output": "string"}:
         return
-    tests = manifest["tests"]
-    try:
+    if synthesized:
+        tests = manifest["tests"]
         program, _, _ = _induce([t["input"] for t in tests], [t["output"] for t in tests])
-    except ValueError:
-        return
+    else:
+        program = _fork_program(manifest["source"])
     # Captions and separators do not turn a record reader into a document
     # tool. Check every slice, not just the first varying part of the output.
     matches = [re.search(LABEL + "$", step[0]) for step in program if isinstance(step, tuple)]

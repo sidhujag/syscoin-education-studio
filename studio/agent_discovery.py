@@ -301,9 +301,11 @@ def _record_keys(source, wanted):
                 parts = _key_parts(key)
                 canonical = tuple(term for _, term in parts)
                 keys.setdefault(canonical, set()).add(key)
-                # A missing base key cannot be filled by its qualified sibling.
-                # Its empty entry is populated if the real field occurs later.
+                # A missing base key cannot be filled by its qualified sibling,
+                # regardless of which side the qualifier is on.
                 for i in range(1, len(canonical)):
+                    if canonical[0] in overlap:
+                        keys.setdefault(canonical[:i], set())
                     if canonical[i] in overlap:
                         keys.setdefault(canonical[i:], set())
     return explicit, keys
@@ -452,30 +454,9 @@ def _compatible(cards, row, value, kind):
         yield card
 
 
-def _record_fields(goal, source):
-    selected = record_input(goal, source)
-    if selected == source:
-        return source, None
-    # A reader can advertise a field anywhere in the packet, or the question
-    # can request it even when no record contains it. Keep examples private.
-    keys = _concepts(" ".join(re.findall(_LABEL, source)))
-    requested = "?" in goal or _REQUEST.search(goal) or _OUTPUT_TYPE.search(goal)
-    return selected, (keys, _concepts(_subject(goal)) if requested else set())
-
-
-def _reader(card, fields, label=""):
-    if fields is None:
-        return False
-    if card.get("reader") or label:
-        return True
-    # A fork keeps the executable but replaces its examples. The new
-    # examples need not reproduce the original delimiters. Apply the same
-    # record selection to local and shared text methods in that case.
-    if card["contract"] != dict(input="string", output="string"):
-        return False
-    keys, wanted = fields
-    declared = _concepts(_subject(card["purpose"]))
-    return bool(keys & (_concepts(card["name"]) | declared) or wanted & declared)
+def _reader(card, labels=()):
+    """Only demonstrated record readers receive a selected part of a document."""
+    return bool(card.get("reader") or labels)
 
 
 def rank(cards, row, value=None, *, db=None):
@@ -484,7 +465,8 @@ def rank(cards, row, value=None, *, db=None):
     goal = row["objective"].strip().casefold()
     objective = _terms(goal)
     source = row["brief"] if value is None else value
-    selected, fields = (source, None) if learning else _record_fields(goal, source)
+    selected = source if learning else record_input(goal, source)
+    scoped = selected != source
     if selected is not None:
         # Format hints and key collisions must concern this record alone.
         source = selected
@@ -515,7 +497,7 @@ def rank(cards, row, value=None, *, db=None):
         labels = _labels(db, card, records) if not learning else []
         if labels is None or _shared_collision(card, goal, selected):
             continue
-        if _reader(card, fields, labels):
+        if scoped and _reader(card, labels):
             card = dict(card, select_record=True)
         if automatic:
             if card.get("manual_only"):
@@ -578,6 +560,6 @@ def current(db, agent, row, selected):
         if pin(card) == selected:
             source = row["brief"] if value is None else value
             goal = row["objective"].casefold()
-            record, fields = _record_fields(goal, source)
+            record = record_input(goal, source)
             if not _shared_collision(card, goal, record):
-                return connection, _reader(card, fields)
+                return connection, record != source and _reader(card)

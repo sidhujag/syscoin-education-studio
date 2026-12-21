@@ -69,6 +69,17 @@ class Records(TestCase):
             answer = self.agent.run(goal=goal, steps=3, decide=structured, route=fixture.LLAMA if structured else "")
             self.assertEqual(answer["text"], packet)
 
+    def test_document_tool_scope_does_not_come_from_its_description(self):
+        examples = [dict(input=s, output=s) for s in ("full report", "all rows")]
+        echo = dict(copy_tool(), tests=examples, purpose="Return the full report unchanged.")
+        self.assertTrue(self.agent.author(echo, objective="echo")["ok"])
+        for label in ("report", "text"):
+            packet = f"build 1: {label}[old].\nbuild 8: {label}[new]."
+            for question in ("Return the full report.", "Return the full report about build 8."):
+                with self.subTest(label=label, question=question):
+                    goal = self.agent.goal(question, args=packet, tool="echo", exact=True)
+                    self.assertEqual(self.agent.run(goal=goal, steps=3)["text"], packet)
+
     def test_alphabetic_ids_and_unlabelled_single_record(self):
         prompt = "Return the target for run A as a list of strings."
         self.assertEqual(agent_discovery.record_input(prompt, "run A: target[arm64]."), "run A: target[arm64].")
@@ -520,6 +531,21 @@ class FormattedReaders(shared.Connected):
                     with patch.object(self.reader, "use_shared", side_effect=AssertionError("Wrong key")):
                         self.assertEqual(self.agent.run(goal=task, steps=3)["state"], "help")
 
+    def test_a_missing_field_cannot_be_supplied_by_a_longer_key(self):
+        def examples(a, b):
+            return [dict(input=f"p approved.on[{a}].", output=a),
+                    dict(input=f"q:approved.on[{b}]!", output=b)]
+        earlier = "request 1: approved[yes] approved.on[Thursday]."
+        selected = "request 2: approved.on[Friday]."
+        for remote in (True, False):
+            self.compare("Visits", "Read approved.on", "Read approved.on for request 2.", earlier,
+                         selected, "request 2: approved[yes].", "Friday", examples, remote=remote)
+            goal = self.agent.goal("Return only the approved field for request 2.", args=earlier+" "+selected,
+                                   tool="auto", shared=remote, exact=True, contacts={})
+            with patch.object(self.reader, "use_shared", side_effect=AssertionError("Unexpected call")), \
+                    patch.object(agent_wasm, "run", side_effect=AssertionError("Unexpected run")):
+                self.assertEqual(self.agent.run(goal=goal, steps=3)["state"], "help")
+
     def test_words_inside_a_field_cannot_change_what_is_requested(self):
         def examples(a, b):
             return [dict(input=f"p check[{a}].", output=a), dict(input=f"q:check[{b}]!", output=b)]
@@ -546,7 +572,7 @@ class FormattedReaders(shared.Connected):
         ], purpose="Read part and state")
         method["tests"] = [
             dict(input="job 8: part[west] state[open].", output="west | open"),
-            dict(input="job 9: part[east] state[closed].", output="east | closed"),
+            dict(input="job 9: part[east] state[open].", output="east | open"),
         ]
         self.assertTrue(self.agent.author(method, objective="Check parts")["ok"])
         first = "job 1: part[front] state[old]."
@@ -563,6 +589,16 @@ class FormattedReaders(shared.Connected):
                 else:
                     self.assertEqual(answer["text"], "axle | new")
                     execute.assert_called_once()
+
+    def test_forked_reader_scope_requires_the_exact_executable(self):
+        program = ["Résumé ", ("café[", "]"), " → ", ("col[", "]"), "."]
+        source = agent_synthesis._compile(program, field=True)
+        card = dict(source=source, contract=dict(input="string", output="string"), tests=[])
+        self.assertEqual(agent_synthesis.reader(card)["fields"], ["café", "col"])
+        for other in (source+"\n;; extra", source.replace("memory.copy", "memory.fill", 1),
+                      source.replace("i32.const 195", "i32.const 999", 1), copy_tool()["source"]):
+            self.assertNotEqual(source, other)
+            self.assertIsNone(agent_synthesis.reader(dict(card, source=other)))
 
     def test_example_key_cannot_vouch_for_an_executable_that_reads_only_a_suffix(self):
         label = "current_successful_build_architecture_id"

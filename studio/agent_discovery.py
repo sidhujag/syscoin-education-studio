@@ -370,7 +370,8 @@ def _prose(value):
 def _record_subject(head, goal):
     """A reference to a selected record may use its noun, identifier or both."""
     # A note may identify the record in the question instead of a heading.
-    reference = head or _REFERENT.search(_OUTPUT_TYPE.sub("", goal.casefold()).rstrip(" .?!"))
+    reference = head or _HEADER.match(goal.lstrip()) or _REFERENT.search(
+        _OUTPUT_TYPE.sub("", goal.casefold()).rstrip(" .?!"))
     if not reference:
         return None
     owner = re.escape(reference[1].casefold())
@@ -380,7 +381,7 @@ def _record_subject(head, goal):
     return rf"{owner}(?:['’]s)?"
 
 
-def _different_field(phrase, goal, owner, text):
+def _different_field(phrase, goal, owner, text, declared, compound):
     """Require the compound field, even if the tool title matches."""
     label = _prose(phrase)
     if owner:
@@ -392,17 +393,31 @@ def _different_field(phrase, goal, owner, text):
         return False
     wanted = _prose(_subject(_OUTPUT_TYPE.sub("", goal.casefold()))).strip()
     if owner:
-        wanted = re.sub(rf"^(?:the )?{owner} ", "", wanted)
+        wanted = re.sub(_word(owner) + r"\s+", "", wanted, count=1)
     field = named[1]
+    if _COMPOUND.search(wanted) and not compound:
+        return True
     # Without a heading the first word may itself identify the subject.
     # Dropping that word is safe only if the shortened label is unique.
     if not owner and " " in field and _concepts(wanted) == _concepts(field.partition(" ")[2]):
         shortened = field.partition(" ")[2]
         return len(re.findall(_word(re.escape(shortened)), _prose(text))) != 1
-    if not re.search(_word(re.escape(field)), wanted):
-        return " " in field
-    # "Previous tax code" must not silently reduce to "tax code".
-    return not _COMPOUND.search(wanted) and not _concepts(wanted) <= _concepts(field)
+    match = re.search(_word(re.escape(field)), wanted)
+    if not match and " " in field:
+        return True
+    if compound:
+        return False  # The complete declaration is checked in rank().
+    if match and _concepts(wanted[:match.start()]):
+        return True  # "Previous tax code" cannot silently reduce to "tax code".
+    # Allow a declared meaning for an opaque label, but never infer one
+    # from a tool title or ignore another explicit field in the record.
+    requested = _concepts(wanted)
+    if requested <= _concepts(field) or not (_REQUEST.search(goal.casefold()) or "?" in goal):
+        return False
+    if not match and any(re.search(_word(re.escape(word)) + r"(?:\s+(?:is|was|are|were)\b|\s*[:=])",
+                                   _prose(text)) for word in requested):
+        return True
+    return declared is not None and not requested <= _concepts(_subject(declared))
 
 
 def _ambiguous_field(field, text, subject):
@@ -422,7 +437,7 @@ def _ambiguous_field(field, text, subject):
     return len(ends) != 1
 
 
-def ambiguous_input(reader, text, goal=""):
+def ambiguous_input(reader, text, goal="", *, declared=None):
     """A literal search will use its first occurrence, even inside a different key."""
     if not reader or not isinstance(text, str):
         return False
@@ -449,7 +464,7 @@ def ambiguous_input(reader, text, goal=""):
         # A complete owner in the selector is still a qualifier. Compare
         # it to the record instead of trusting the examples' subject.
         field = re.sub(r"^.*?['’]s\s+(?=\w)", "", phrase, flags=re.I)
-        if (head or goal) and _different_field(phrase, goal, owner, text):
+        if (head or goal) and _different_field(phrase, goal, owner, text, declared, reader.get("partial")):
             return True
         first = end - len(field if head else phrase)
         if first and re.match(r"[\w.-]", text[first - 1]):
@@ -459,6 +474,7 @@ def ambiguous_input(reader, text, goal=""):
         prefix = text[:first]
         if re.search(r"\w\s+\Z", prefix):
             qualifier = prefix[head.end():] if head else prefix
+            qualifier = re.split(r"(?<=[.!?;,])\s+", qualifier)[-1]
             if not re.fullmatch(subject, qualifier.strip(), re.I):
                 return True
         if _ambiguous_field(phrase, text, subject):
@@ -474,7 +490,8 @@ def _shared_collision(card, goal, record):
         fields = _reader_keys(reader)
         # A brief can still offer a choice of lines. The selected line
         # is checked again before execution and before delivery.
-        if reader.get("openings") and all(ambiguous_input(reader, line, goal) for line in record.splitlines()):
+        if reader.get("openings") and all(ambiguous_input(reader, line, goal, declared=card["purpose"])
+                                          for line in record.splitlines()):
             return True
         keys = set(re.findall(_LABEL, record))
         if keys and not keys.issuperset(fields):

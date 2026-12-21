@@ -608,6 +608,47 @@ class FormattedReaders(shared.Connected):
                     other = body + f" {noun} payment status is paid."
                     self.assertFalse(agent_discovery.ambiguous_input(reader, other, question))
 
+    def test_subject_before_or_after_question_can_identify_a_correction(self):
+        opening = "the delivery status is "
+        examples = [dict(input=opening + v + ".", output=v) for v in ("red", "blue")]
+        reader = agent_synthesis.reader(agent_synthesis.proposal("Status", examples))
+        text = opening + "pending."
+        for prompt in ("Delivery A9: read the delivery status.", "What is the delivery status for delivery #A9?"):
+            with self.subTest(prompt=prompt):
+                self.assertFalse(agent_discovery.ambiguous_input(reader, text, prompt))
+                update = text + " Correction—delivery A9 status is ready."
+                self.assertTrue(agent_discovery.ambiguous_input(reader, update, prompt))
+
+    def test_a_title_is_not_a_declaration_of_what_the_tool_extracts(self):
+        def samples(first, second):
+            return [dict(input=f"route {i}: the platform is {word}.", output=word)
+                    for i, word in enumerate((first, second))]
+        tool = self.agent.synthesize("Platform and fare", samples("one", "two"),
+                                    objective="Platform and fare", purpose="Read the platform")
+        self.assertTrue(tool["ok"])
+        for other in ("", " The fare is twelve."):
+            for field in ("fare", "platform and fare", "platform"):
+                with self.subTest(field=field, other=other):
+                    request = f"Read the {field} for route 9."
+                    value = "route 9: the platform is seven." + other
+                    goal = self.agent.goal(request, tool="auto", args=value, exact=True)
+                    result = self.agent.run(goal=goal, steps=3)
+                    if field == "platform":
+                        self.assertEqual(result.get("text"), "seven", result)
+                    else:
+                        self.assertEqual(result["state"], "help", result)
+
+    def test_an_explicit_field_can_start_in_the_second_sentence(self):
+        for name in ("rental", "payment"):
+            examples = [dict(input=f"the {name} status is {v}.", output=v) for v in ("blue", "red")]
+            reader = agent_synthesis.reader(agent_synthesis.proposal("Status", examples))
+            other = "rental" if name == "payment" else "payment"
+            phrase = f"the {name} status is open."
+            for text in (f"The {other} status is valid. " + phrase, phrase + f" The {other} status is valid."):
+                with self.subTest(text=text):
+                    self.assertFalse(agent_discovery.ambiguous_input(reader, text, f"Read the {name} status."))
+                    self.assertTrue(agent_discovery.ambiguous_input(reader, text, "Read the status."))
+
     def test_missing_and_extra_qualifiers_are_checked_before_using_a_reader(self):
         for head, field in (("", "tax code"), ("order 25: ", "order's tax code")):
             examples = [dict(input=f"the {field} is {v}.", output=v) for v in ("blue", "red")]

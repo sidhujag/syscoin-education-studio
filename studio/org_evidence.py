@@ -232,7 +232,7 @@ _DIVIDE=r"(?:split|divided?|distributed?|allocated?|shared?)"
 _DETERMINER=r"(?:(?:all|the|these|those) ){0,2}"
 _GROUP=rf"{_DETERMINER}(?:{_COUNT} )?{_RUN_DETAIL}{_RUN_KIND}"
 _DIVISION=rf"(?:{_DIVIDE} (?:equally|evenly)|(?:equally|evenly) {_DIVIDE}|(?:equal|even) split)"
-_EVEN=re.compile(rf"\b(?:{_GROUP}[ ,:]+{_DIVISION}|{_DIVISION}(?: (?:of )?{_GROUP})?|"
+_EVEN=re.compile(rf"\b(?:({_GROUP})[ ,:]+{_DIVISION}|{_DIVISION}(?: (?:of )?{_GROUP})?|"
                  rf"{_DIVIDE} (?:{_GROUP}|them|{_DETERMINER}total) (?:equally|evenly))\b")
 _UNCLEAR_SHARE=re.compile(rf"\b(?:{_COUNT}(?:[./–-]| (?:or|to) ){_COUNT}|several|a few|multiple|many)"
                           rf"(?: (?:runs?|trials?|executions?))? (?:{_SHARE})\b")
@@ -472,12 +472,24 @@ def _benchmark_minimums(terms,minimum=0):
     required=dict.fromkeys(sorted(_benchmarks(terms)),1)
     if not required:
         return {}
-    even=_EVEN.search(terms) and len(required)>1
-    total=max([minimum,*_counts(terms)]) if even else 0
+    # Keep a named row together before treating punctuation as a separator.
+    terms=re.sub(rf"\b({_FIXTURE_NAMES})\s*[:—–]\s*(?={_COUNT} {_RUN_DETAIL}{_RUN_KIND})",r"\1 ",terms)
+    terms=re.sub(r"[—–&+:]",",",terms)
+    even=len(required)>1 and _EVEN.search(terms)
     if even:
-        terms=_EVEN.sub(" ",terms)
-    # A colon introducing the breakdown ends the total just as a comma does.
-    terms=_REQUIRES.sub(lambda m:" " if _aggregate(m) else m[0],re.sub(r"[—–&+:]",",",terms))
+        quantities=_counts(terms)
+        def distribution(match):
+            # “Four runs, split evenly” gives the total. In “A once, B
+            # three times, split evenly” the last count still belongs to B.
+            if match[1]:
+                before=_SENTENCE.split(terms[:match.start()])[-1]
+                named=_benchmarks(_CLAUSE.split(before)[-1])
+                # A single quantity following a list of subjects is shared.
+                if named and (_REQUIRES.search(before) or _benchmarks(before)==named):
+                    return match[1]
+            return " "
+        terms=_EVEN.sub(distribution,terms)
+    terms=_REQUIRES.sub(lambda m:" " if _aggregate(m) else m[0],terms)
     for sentence in _SENTENCE.split(terms)[::2]:
         names=_benchmarks(sentence)
         if len(counts:=_counts(sentence))==1:
@@ -497,6 +509,11 @@ def _benchmark_minimums(terms,minimum=0):
             for name in names:
                 required[name]=max([required[name],*_counts(clause)])
     if even:
+        total=max([minimum,*quantities])
+        # If no overall quantity was given, equal named counts already
+        # specify the split. Their sum is the minimum for the assignment.
+        if not minimum and quantities==_counts(terms) and set(required.values())=={total}:
+            return required
         per,remainder=divmod(total,len(required))
         if remainder or per<max(required.values()):
             raise TrialRuleError("Specify an equal number of runs for each benchmark and a matching total.")

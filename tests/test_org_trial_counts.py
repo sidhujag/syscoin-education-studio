@@ -124,6 +124,20 @@ class Counts(TestCase):
                             with self.assertRaises(org_evidence.TrialRuleError):
                                 org_research._requirement("Compare",brief,TARGETS,FOUR)
 
+    def test_equal_split_keeps_each_named_quantity_and_can_infer_the_total(self):
+        for brief in ("Run lookup-v1 twice and zksys-rpc-v1 twice, split evenly.",
+                      "Run lookup-v1 × 2, zksys-rpc-v1 × 2. Split evenly.",
+                      "Run lookup-v1: 2 runs, zksys-rpc-v1: 2 runs, equally distributed.",
+                      "Run lookup-v1 and zksys-rpc-v1 for four runs split evenly.",
+                      "Run lookup-v1 & zksys-rpc-v1: four runs split evenly."):
+            with self.subTest(brief=brief):
+                self.assertEqual(org_research._requirement("Compare",brief,TARGETS),FOUR)
+        for brief in ("Run lookup-v1 once and zksys-rpc-v1 thrice, split evenly.",
+                      "Run lookup-v1: 3 runs, zksys-rpc-v1: 1 run. Distribute equally.",
+                      "Run lookup-v1 for one run, zksys-rpc-v1 for three runs, split evenly."):
+            with self.subTest(brief=brief),self.assertRaises(org_evidence.TrialRuleError):
+                org_research._requirement("Compare",brief,TARGETS,FOUR)
+
     def test_reopen_preserves_approved_counts_before_any_worker_reservation(self):
         brief="Run lookup-v1 and zksys-rpc-v1. Split equally between both benchmarks."
         with self.lab.write() as db:

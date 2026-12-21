@@ -131,7 +131,7 @@ test("Only the isolated Apps relay permits embedding and only public portraits p
   }
 });
 
-test("The optional Meet stage packages only its private bootstrap and shared visuals",t=>{
+test("The optional Meet stage excludes the portal, scripts and private settings",t=>{
   const root=mkdtempSync(path.join(tmpdir(),"studio-meet-build-"));
   t.after(()=>rmSync(root,{recursive:true,force:true}));
   const host=path.join(root,"ops/meet"),out=path.join(host,"stage-assets");
@@ -141,20 +141,16 @@ test("The optional Meet stage packages only its private bootstrap and shared vis
   copy(script);
   copy(stageHelper);
   const build=()=>execFileSync("python3",["-B",script],{cwd:root,env:{PATH:process.env.PATH},stdio:"pipe"});
-  const visual=["stage.js","presence.js","portrait-image.js","p01.png","team.png"];
-  const boot=["stage.html","meet_stage.js"];
-  for(const file of boot){
-    assert.ok(!assets.includes(file));
-    copy("ops/meet/"+file);
-  }
-  for(const file of ["ops/meet/.env","ops/meet/api-token","portal/app.js"])writeFileSync(path.join(root,file),"fixture");
-  assert.throws(build,/Missing or invalid stage asset/);
+  copy("scripts/stage_fonts.py");
+  for(const file of ["ops/meet/.env","ops/meet/api-token","portal/app.js","portal/team.png","portal/p01.png"])
+    writeFileSync(path.join(root,file),"fixture");
+  const fontBuild=()=>execFileSync("python3",["-B",script],{cwd:root,
+    env:{PATH:process.env.PATH,STUDIO_MEET_FONT_PACKAGES:host},stdio:"pipe"});
+  assert.throws(fontBuild,/Expected the pinned Debian package/);
   assert.ok(!readdirSync(host).includes("stage-assets"));
-  for(const file of visual)copy("portal/"+file);
   build();
-  assert.deepEqual(readdirSync(out).sort(),[...visual,...boot].sort());
-  for(const file of [...visual,...boot])assert.deepEqual(readFileSync(path.join(out,file)),
-    readFileSync(path.join(root,visual.includes(file)?"portal":"ops/meet",file)));
+  assert.deepEqual(readdirSync(out),["fonts"]);
+  assert.deepEqual(readdirSync(path.join(out,"fonts")),[]);
   assert.throws(build,/clean staging copy/);
 });
 
@@ -169,7 +165,6 @@ test("Public and Meet builds opt into the same reviewed media on clean copies on
   write("studio/cloud_snapshot.py","def package(): pass");
   write("scripts/setup_org_models.py","def main(argv): pass");
   for(const file of assets)write("portal/"+file,file);
-  for(const file of ["stage.html","meet_stage.js"])write("ops/meet/"+file,file);
   const build=(script,options={})=>execFileSync("python3",["-B","scripts/build_"+script+".py"],
     {cwd,env:{PATH:process.env.PATH,...options},stdio:"pipe"});
   const options={STUDIO_MOTION_PORTRAITS:"p01,p16",STUDIO_ARTICULATED_PORTRAITS:"p02,p10",

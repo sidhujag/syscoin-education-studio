@@ -4,9 +4,6 @@ from base64 import b64encode
 from contextlib import asynccontextmanager
 import json
 import os
-from pathlib import Path
-from tempfile import TemporaryDirectory
-import threading
 import time
 from types import SimpleNamespace
 from unittest import IsolatedAsyncioTestCase, TestCase
@@ -355,52 +352,6 @@ class Adapter(TestCase):
             for failure in (OSError(),lease.subprocess.TimeoutExpired("check",2)):
                 run.side_effect=failure
                 self.assertFalse(lease.stage_ready())
-        for success in (True,False):
-            driver=Mock()
-            driver.execute_script.return_value=success
-            with patch.object(renderer,"browser",return_value=driver):
-                if success:
-                    renderer.preflight()
-                else:
-                    with self.assertRaises(RuntimeError):
-                        renderer.preflight()
-                driver.quit.assert_called_once()
-
-    def test_articulation_video_requires_a_staged_portrait_and_local_browser(self):
-        with TemporaryDirectory() as tmp, patch.object(renderer, "ROOT", Path(tmp)):
-            motion = Path(tmp) / "motion"
-            motion.mkdir()
-            for key in ("p01", "p16", "p17"):
-                (motion / f"{key}-articulation.webm").write_bytes(key.encode())
-
-            def get(key, host="127.0.0.1"):
-                request = Mock(path=f"/motion/{key}-articulation.webm", client_address=(host, 80))
-                renderer.Handler.do_GET(request)
-                return request
-
-            for key in ("p01", "p16"):
-                get(key).send.assert_called_once_with("video/webm", key.encode())
-            for rejected in (get("p02"), get("p17"), get("p01", "192.0.2.1")):
-                rejected.send.assert_not_called()
-                rejected.send_error.assert_called_once_with(404)
-
-    def test_approved_clip_asset_is_local_and_requires_the_exact_webm_name(self):
-        with TemporaryDirectory() as tmp, patch.object(renderer, "ROOT", Path(tmp)):
-            clips = Path(tmp) / "clips"
-            clips.mkdir()
-            for name in ("paper-2.webm", "paper-2.mp4", "Paper.webm", "a" * 41 + ".webm"):
-                (clips / name).write_bytes(b"fixture")
-            def get(name, host="127.0.0.1"):
-                request = Mock(path="/clips/" + name, client_address=(host, 80))
-                renderer.Handler.do_GET(request)
-                return request
-            local = get("paper-2.webm")
-            local.send.assert_called_once_with("video/webm", b"fixture")
-            local.send_error.assert_not_called()
-            for rejected in (get("paper-2.webm", "192.0.2.1"), get("paper-2.mp4"), get("Paper.webm"),
-                             get("missing.webm"), get("paper-2.webm?v=1"), get("a" * 41 + ".webm")):
-                rejected.send.assert_not_called()
-                rejected.send_error.assert_called_once_with(404)
 
     def test_exact_camera_destination_and_no_other_output(self):
         api = Mock(return_value={"id":"bot_1"}, supports_roster=True)
@@ -419,34 +370,45 @@ class Adapter(TestCase):
         self.assertFalse(command._allowed("",dict(body, voice_agent_settings={"url":stage,"screenshare_url":stage})))
         api.assert_called_once()
 
-    def test_pinned_manager_handshake_and_eof_blank_a_single_offer(self):
-        app = renderer.Renderer()
-        self.addCleanup(app.close)
-        closed = threading.Event()
-        driver = Mock()
-        driver.execute_async_script.return_value = {"type":"answer","sdp":"synthetic"}
-        driver.execute_script.return_value = "rendered"
-        approved = {"name":"Test","sequence":0}
-        class Stream:
-            send = Mock()
-            def close(self):
-                closed.set()
-            def __iter__(self):
-                return iter([json.dumps(approved)])
-        stream = Stream()
-        offer = {"type":"offer","sdp":"synthetic"}
-        data = {"url":"https://studio-voice.internal:8443/studio-stage/"+"q"*43}
-        with patch.object(renderer,"browser",return_value=driver),patch.object(renderer,"connect",return_value=stream) as dial:
-            self.assertEqual(app.request("/keepalive",{}),{})
-            self.assertEqual(app.request("/offer",offer)["type"],"answer")
-            self.assertEqual(app.request("/start_streaming",data),{})
-            self.assertTrue(closed.wait(2))
+
+class RendererControl(IsolatedAsyncioTestCase):
+    async def test_only_the_internal_stage_has_a_connection(self):
+        url = "https://studio-voice.internal:8443/studio-stage/" + "a"*43
+        for bad in (None, "", url+"?query", url[:-1], url.replace("stage","audio"),
+                    url.replace("studio-voice.internal","other.invalid")):
             with self.assertRaises(ValueError):
-                app.request("/start_streaming",data)
+                await renderer.connect(bad)
+
+    async def test_one_visit_owns_the_offer_even_while_connecting(self):
+        from unittest.mock import AsyncMock
+        app = renderer.Renderer(Mock(), Mock())
+        request = {"type":"offer", "sdp":"test"}
+        fake = SimpleNamespace(answer=AsyncMock(return_value={"type":"answer"}),
+                               start=AsyncMock(), close=AsyncMock(), stream=None)
+        with patch.object(renderer, "Visit", return_value=fake) as session:
+            self.assertEqual(await app.request("/keepalive",{}), {})
             with self.assertRaises(ValueError):
-                app.request("/offer",offer)
-            self.assertEqual(app.request("/shutdown",{}),{})
-            dial.assert_called_once_with(data["url"])
-        self.assertEqual(driver.execute_script.call_args.args, ("studioStage.end()",))
-        stream.send.assert_called_once_with("rendered")
-        driver.quit.assert_called_once()
+                await app.request("/start_streaming",{})
+            self.assertEqual((await app.request("/offer", request))["type"], "answer")
+            with self.assertRaises(ValueError):
+                await app.request("/offer",request)
+            session.assert_called_once()
+            await app.request("/start_streaming", {"url":"example"})
+            fake.start.assert_awaited_once_with({"url":"example"})
+            for bad in (("/shutdown",{"unexpected":1}),("/other",{}),("/keepalive",None)):
+                with self.assertRaises(ValueError):
+                    await app.request(*bad)
+            await app.request("/shutdown",{})
+            self.assertIsNone(app.visit)
+            fake.close.assert_awaited_once()
+
+    async def test_timeout_or_failed_offer_releases_its_reservation(self):
+        from unittest.mock import AsyncMock
+        app = renderer.Renderer(Mock(), Mock())
+        for error in (ValueError, TimeoutError, asyncio.CancelledError):
+            visit = SimpleNamespace(answer=AsyncMock(side_effect=error),close=AsyncMock())
+            with patch.object(renderer, "Visit", return_value=visit):
+                with self.assertRaises(error):
+                    await app.request("/offer",{})
+                visit.close.assert_awaited_once()
+                self.assertIsNone(app.visit)

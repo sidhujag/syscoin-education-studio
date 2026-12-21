@@ -1,6 +1,6 @@
 """Assemble just the files for the optional, private Meet renderer."""
 from pathlib import Path
-from shutil import copyfile
+import os
 import sys
 from tempfile import TemporaryDirectory
 
@@ -18,18 +18,13 @@ def build(root):
     # configuration, credentials or recordings belong in this mount.
     with TemporaryDirectory(dir=host) as tmp:
         stage = Path(tmp)
-        for folder, names in (
-            (host, ("stage.html", "meet_stage.js")),
-            (root / "portal", ("stage.js", "presence.js", "portrait-image.js", "p01.png", "team.png")),
-        ):
-            for name in names:
-                source = folder / name
-                if source.is_symlink() or not source.is_file():
-                    raise SystemExit(f"Missing or invalid stage asset: {name}")
-                copyfile(source, stage / name)
-                (stage / name).chmod(0o644)
+        fonts = stage / "fonts"
+        fonts.mkdir(mode=0o755)
+        if source := os.getenv("STUDIO_MEET_FONT_PACKAGES"):
+            from scripts import stage_fonts
+            stage_fonts.stage(Path(source), fonts)
         stage_call_assets.stage(root / "portal", stage)
-        # The unprivileged browser may have a different UID from the operator.
+        # The renderer runs as an unprivileged user.
         stage.chmod(0o755)
         stage.rename(output)
 

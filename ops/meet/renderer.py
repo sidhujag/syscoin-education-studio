@@ -1,201 +1,259 @@
-"""Optional one-bot renderer for Attendee edcbb5e WebpageStreamerManager.
-
-The URL in the admission is the worker's private HTTPS upgrade endpoint.
-Never navigate to a supplied page. Run only our mounted renderer and feed
-its display model through the existing, one-use private relay.
-"""
+"""One visit on the private Attendee network. Silent, send-only WebRTC output."""
+import asyncio
 from contextlib import suppress
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from fractions import Fraction
 import json
 import logging
 from pathlib import Path
 import re
 import ssl
-import threading
+import sys
+import time
 
-ROOT = Path("/studio/stage-assets")
 URL = r"https://studio-voice\.internal:8443/studio-stage/[a-zA-Z0-9_-]{43}"
-ASSETS = {"/stage.html": "text/html", "/p01.png": "image/png", "/team.png": "image/png",
-          **{"/"+name+".js": "text/javascript" for name in ("meet_stage", "presence", "stage", "portrait-image")}}
 
 
-def browser():
-    # Both executables, the driver and websockets are in the pinned host image.
-    from selenium import webdriver
-    from selenium.webdriver.chrome.service import Service
-    options = webdriver.ChromeOptions()
-    for flag in ("--headless=new", "--disable-background-networking", "--disable-component-update",
-                 "--disable-sync", "--no-first-run", "--autoplay-policy=no-user-gesture-required"):
-        options.add_argument(flag)
-    return webdriver.Chrome(service=Service("/usr/local/bin/chromedriver"), options=options)
-
-
-def connect(url):
-    from websockets.sync.client import connect as open_socket
-    if not re.fullmatch(URL, url):
+async def connect(url):
+    if not isinstance(url,str) or not re.fullmatch(URL, url):
         raise ValueError()
+    from websockets.asyncio.client import connect as open_socket
     tls = ssl.create_default_context(cafile="/studio/leaf.pem")
-    return open_socket(url.replace("https:", "wss:", 1), ssl=tls, open_timeout=5,
-                       close_timeout=1, max_size=65536, max_queue=2)
+    return await open_socket(url.replace("https:", "wss:", 1), ssl=tls, open_timeout=5,
+                             close_timeout=1, max_size=65536, max_queue=2)
+
+
+def video_track(display, root):
+    from aiortc import VideoStreamTrack
+    from av import VideoFrame
+
+    class Output(VideoStreamTrack):
+        def __init__(self):
+            super().__init__()
+            self.display = display.Display(root)
+            self.packet = self.painted = self.last = None
+            self.started = self.next = time.monotonic()
+            self.played = 0
+            self.failed = False
+
+        def clear(self):
+            self.packet = self.painted = self.last = None
+            self.display.close()
+
+        def blank(self):
+            frame = VideoFrame(1280, 720, "yuv420p")
+            for plane, byte in zip(frame.planes, (16,128,128)):
+                plane.update(bytes([byte]) * plane.buffer_size)
+            return frame
+
+        async def recv(self):
+            await asyncio.sleep(max(0, self.next - time.monotonic()))
+            now = time.monotonic()
+            # The sender asks for another frame after it has processed
+            # the previous one. Never acknowledge a queued replacement.
+            self.last, self.painted = self.painted, None
+            packet = self.packet
+            frame = None
+            if packet is not None:
+                try:
+                    image = self.display.render(packet)
+                    frame = VideoFrame.from_ndarray(image, format="bgra").reformat(format="yuv420p")
+                    if packet.expired():
+                        raise ValueError()
+                    self.painted = packet
+                    self.played = time.monotonic()
+                except Exception:
+                    # Never leave a captured final slide on a live transport.
+                    self.failed = True
+                    self.clear()
+                    frame = None
+            if frame is None:
+                frame = self.blank()
+            frame.pts = int((now - self.started) * 90000)
+            frame.time_base = Fraction(1,90000)
+            # Documents need occasional progress updates. Reserve higher
+            # rates for actual footage and articulation.
+            moving = packet and (packet.data["motion"] or "clip" in (packet.data["deck"] or {}))
+            self.next = now + (1/24 if moving else 1/8)
+            return frame
+
+        def stop(self):
+            self.clear()
+            super().stop()
+
+    return Output()
+
+
+class Visit:
+    def __init__(self, display, root):
+        from aiortc import RTCPeerConnection, RTCConfiguration
+        self.pc = RTCPeerConnection(RTCConfiguration(iceServers=[]))
+        self.video = video_track(display,root)
+        self.display = display
+        self.task = self.stream = None
+        self.until = time.monotonic() + 15
+
+    async def answer(self, data):
+        from aiortc import AudioStreamTrack, RTCSessionDescription
+        if set(data) != {"type","sdp"} or data["type"] != "offer" or not isinstance(data["sdp"],str):
+            raise ValueError()
+        await self.pc.setRemoteDescription(RTCSessionDescription(**data))
+        # The upstream browser offers its microphone. Decline all receive
+        # directions. Attendee waits for two tracks, so add only silence.
+        if sorted(t.kind for t in self.pc.getTransceivers()) != ["audio","video"]:
+            raise ValueError()
+        self.sender = self.pc.addTrack(self.video)
+        self.pc.addTrack(AudioStreamTrack())
+        for channel in self.pc.getTransceivers():
+            channel.direction = "sendonly"
+        await self.pc.setLocalDescription(await self.pc.createAnswer())
+        local = self.pc.localDescription
+        if local.sdp.count("a=sendonly") != 2 or "a=candidate:" not in local.sdp:
+            raise ValueError()
+        return {"sdp":local.sdp, "type":local.type}
+
+    async def start(self, data):
+        if self.task or set(data) != {"url"}:
+            raise ValueError()
+        self.stream = await connect(data["url"])
+        self.until = time.monotonic() + 80
+        self.task = asyncio.create_task(self.pump())
+
+    async def pump(self):
+        prior = None
+        try:
+            async for raw in self.stream:
+                packet = self.display.Packet.accept(json.loads(raw),prior)
+                if self.video.failed:
+                    break
+                self.video.packet = prior = packet
+                # A connected peer alone says nothing about frame playout.
+                last = self.video.last
+                shown = (self.pc.connectionState=="connected" and last and not last.expired()
+                         and last.order==packet.order and last.data["portrait"]==packet.data["portrait"]
+                         and bool(last.data["deck"])==bool(packet.data["deck"])
+                         and time.monotonic()-self.video.played < 1)
+                if shown:
+                    stats = await self.sender.getStats()
+                    shown = any(s.type == "outbound-rtp" and s.packetsSent for s in stats.values())
+                await self.stream.send("rendered" if shown else "waiting")
+        except Exception:
+            pass  # Omit media contents, connection strings and capability URLs.
+        finally:
+            self.video.clear()
+            with suppress(Exception):
+                await self.stream.close()
+
+    async def close(self):
+        self.video.stop()
+        if self.task:
+            self.task.cancel()
+            await asyncio.gather(self.task, return_exceptions=True)
+        await self.pc.close()
 
 
 class Renderer:
-    """One offer, one feed, one fresh browser. Never attach a new visit to an old offer."""
-    def __init__(self):
-        self.lock = threading.Lock()
-        self.driver = self.stream = self.timer = None
+    """Serial control requests. Never pair a new visit to an old offer."""
+    def __init__(self, display, root):
+        self.display = display
+        self.root = root
+        self.visit = None
+        self.lock = asyncio.Lock()
 
-    def close(self):
-        if self.timer:
-            self.timer.cancel()
-        if self.stream:
-            with suppress(Exception):
-                self.stream.close()
-        if self.driver:
-            with suppress(Exception):
-                self.driver.quit()
-        self.timer = self.stream = self.driver = None
+    async def clear(self):
+        visit, self.visit = self.visit, None
+        if visit:
+            await visit.close()
 
-    def timeout(self, seconds):
-        if self.timer:
-            self.timer.cancel()
-        self.timer = threading.Timer(seconds, self.expire)
-        self.timer.daemon = True
-        self.timer.start()
+    async def expire(self):
+        while True:
+            await asyncio.sleep(1)
+            async with self.lock:
+                if self.visit and time.monotonic() >= self.visit.until:
+                    await self.clear()
 
-    def expire(self):
-        with self.lock:
-            if self.timer is threading.current_thread():
-                self.close()
-
-    def pump(self, driver, stream):
-        try:
-            for raw in stream:
-                status = driver.execute_script("return studioStage.update(arguments[0])", json.loads(raw))
-                if status not in ("waiting", "rendered"):
-                    break
-                stream.send(status)
-        except Exception:
-            pass
-        finally:
-            with self.lock:
-                if self.driver is driver:
-                    # Keep sending black frames. Abruptly removing a stream
-                    # can leave the final picture frozen until bot departure.
-                    with suppress(Exception):
-                        driver.execute_script("studioStage.end()")
-                    with suppress(Exception):
-                        stream.close()
-
-    def request(self, route, data):
-        with self.lock:
-            if route == "/shutdown":
-                self.close()
-            elif route == "/offer":
-                if (self.driver or set(data) != {"type", "sdp"} or data["type"] != "offer"
-                        or not isinstance(data["sdp"], str)):
-                    raise ValueError()
-                self.driver = browser()
+    async def request(self, route, data):
+        if not isinstance(data, dict):
+            raise ValueError()
+        async with self.lock:
+            if route == "/shutdown" and not data:
+                await self.clear()
+            elif route == "/offer" and not self.visit:
+                self.visit = Visit(self.display, self.root)
                 try:
-                    self.driver.set_script_timeout(6)
-                    self.driver.set_page_load_timeout(5)
-                    self.driver.get("http://127.0.0.1:8000/stage.html")
-                    answer = self.driver.execute_async_script(
-                        "studioStage.answer(arguments[0]).then(arguments[1],()=>arguments[1](null))",data)
-                    if not answer or answer.get("type") != "answer":
-                        raise ValueError()
-                    # Protect an orphaned offer if no start follows.
-                    self.timeout(15)
-                    return answer
-                except Exception:
-                    self.close()
+                    return await asyncio.wait_for(self.visit.answer(data),6)
+                except BaseException:
+                    await self.clear()
                     raise
-            elif route == "/start_streaming":
-                if not self.driver or self.stream or set(data) != {"url"}:
-                    raise ValueError()
-                self.stream = connect(data["url"])
-                self.timeout(80)
-                threading.Thread(target=self.pump, args=(self.driver,self.stream), daemon=True).start()
-            elif route == "/keepalive":
-                if self.stream:
-                    self.timeout(80)
+            elif route == "/start_streaming" and self.visit:
+                await self.visit.start(data)
+            elif route == "/keepalive" and not data:
+                if self.visit and self.visit.stream:
+                    self.visit.until = time.monotonic() + 80
             else:
                 raise ValueError()
             return {}
 
 
-class Handler(BaseHTTPRequestHandler):
-    # Only the paired Attendee instance can reach this renderer's internal
-    # network. Static assets are available only to our local Chrome process.
-    renderer = Renderer()
-    ready = False
-
-    def log_message(self, *args):
-        pass
-
-    def send(self, content, body):
-        self.send_response(200)
-        self.send_header("Content-Type", content)
-        self.send_header("Content-Length", str(len(body)))
-        self.send_header("Cache-Control", "no-store")
-        self.send_header("Content-Security-Policy", "default-src 'none'; script-src 'self'; "
-                         "img-src 'self'; media-src 'self'; frame-ancestors 'none'; base-uri 'none'")
-        self.send_header("Permissions-Policy", "microphone=(), camera=(), display-capture=()")
-        self.end_headers()
-        self.wfile.write(body)
-
-    def do_GET(self):
-        if self.path == "/ready" and self.client_address[0] == "127.0.0.1" and self.ready:
-            return self.send("text/plain", b"ready")
-        kind = ASSETS.get(self.path)
-        if (re.fullmatch(r"/motion/p(?:0[1-9]|1[0-6])-(?:listening|speaking|articulation)\.webm", self.path)
-                or re.fullmatch(r"/clips/[a-z][a-z0-9-]{0,39}\.webm", self.path)):
-            kind = "video/webm"
-        if self.client_address[0] != "127.0.0.1" or not kind:
-            return self.send_error(404)
-        path = ROOT / self.path[1:]
-        if not path.is_file():
-            return self.send_error(404)
-        self.send(kind, path.read_bytes())
-
-    def do_POST(self):
-        try:
-            size = int(self.headers.get("Content-Length", 0))
-            if self.client_address[0] == "127.0.0.1" or not 0 <= size <= 65536:
-                raise ValueError()
-            self.connection.settimeout(5)
-            payload = json.loads(self.rfile.read(size)) if size else {}
-            if not isinstance(payload, dict):
-                raise ValueError()
-            answer = self.renderer.request(self.path, payload)
-        except Exception:
-            return self.send_error(400)
-        self.send("application/json", json.dumps(answer).encode())
-
-
-def preflight():
-    """Never publish readiness until a fresh sandboxed browser proves this exact mount."""
-    driver = browser()
+def preflight(display, root):
+    from aiortc import AudioStreamTrack, RTCPeerConnection
+    from websockets.asyncio.client import connect as open_socket
+    from av import Codec
+    Codec("libvpx","w")
+    Codec("libopus","w")
+    if not root.is_dir():
+        raise ValueError()
+    painter = display.Display(root)
     try:
-        driver.set_page_load_timeout(8)
-        driver.get("http://127.0.0.1:8000/stage.html")
-        if driver.execute_script("""
-            const stream=document.querySelector('canvas').captureStream(24);
-            const live=stream.getVideoTracks()[0]?.readyState==='live';
-            stream.getTracks().forEach(t=>t.stop());
-            return live && typeof window.studioStage?.answer==='function' &&
-                !!window.RTCPeerConnection && !!window.AudioContext;
-        """) is not True:
-            raise RuntimeError("Renderer preflight failed.")
+        packet = display.Packet.accept(dict(name="Studio",motion=False,portrait="",speaking=False,
+            deck={"title":"Review","steps":[{"title":"Example","text":"日本語 · हिन्दी · ਪੰਜਾਬੀ · العربية · 👋"}]},
+            sequence=1,camera_order=0,expires=int(time.time()*1000)+4000))
+        painter.render(packet)
+        for asset in root.glob("*/*.webm"):
+            clip = display.Clip(asset)
+            try:
+                clip.at(0).to_ndarray(format="bgra")
+            finally:
+                clip.close()
     finally:
-        driver.quit()
+        painter.close()
 
 
-if __name__ == "__main__":
+async def main():
+    from aiohttp import web
+    sys.path.insert(0,str(Path(__file__).resolve().parent))
+    import display
+    preflight(display,display.ROOT)
+    renderer = Renderer(display,display.ROOT)
+
+    async def ready(request):
+        if request.remote != "127.0.0.1":
+            raise web.HTTPNotFound()
+        return web.Response(text="ready")
+
+    async def control(request):
+        if request.remote == "127.0.0.1":
+            raise web.HTTPForbidden()
+        try:
+            raw = await asyncio.wait_for(request.read(),5)
+            output = await renderer.request(request.path, json.loads(raw) if raw else {})
+        except Exception:
+            raise web.HTTPBadRequest() from None
+        return web.json_response(output)
+
+    app = web.Application(client_max_size=65537)
+    app.router.add_get("/ready", ready)
+    for path in ("/offer","/start_streaming","/keepalive","/shutdown"):
+        app.router.add_post(path,control)
+    runner = web.AppRunner(app,access_log=None)
+    await runner.setup()
+    try:
+        await web.TCPSite(runner,"0.0.0.0",8000).start()
+        await renderer.expire()
+    finally:
+        await runner.cleanup()
+        await renderer.clear()
+
+
+if __name__=="__main__":
     logging.disable(logging.CRITICAL)
-    with ThreadingHTTPServer(("0.0.0.0", 8000), Handler) as server:
-        serving = threading.Thread(target=server.serve_forever, daemon=True)
-        serving.start()
-        preflight()
-        Handler.ready = True
-        serving.join()
+    asyncio.run(main())

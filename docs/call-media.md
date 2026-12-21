@@ -62,7 +62,12 @@ export STUDIO_MOTION_PORTRAITS=p01,p02
 export STUDIO_ARTICULATED_PORTRAITS=p03
 export STUDIO_PRESENTATION_CLIPS=review-steps,intro
 python3 -B scripts/build_portal.py
+# On a Meet build host with the reviewed font packages
+export STUDIO_MEET_FONT_PACKAGES=/path/to/reviewed-font-packages
 python3 -B scripts/build_meet_stage.py
+sh scripts/test_meet_stage.sh
 ```
+
+The optional Meet renderer draws slides in the existing participant image. [Set up its fonts and run the offline video test](../ops/meet/README.md#optional-outgoing-ai-camera-and-demonstrations) before enabling it. The portal has no Meet font dependency.
 
 Both builds check WebM headers, regular files, complete selections and size limits of 8 MiB per file and 64 MiB total. Symlinks are rejected. Replace the complete output from a clean build when changing or removing media. The portal uses `public/` and the Meet renderer uses `ops/meet/stage-assets/`. Neither build grants call access.

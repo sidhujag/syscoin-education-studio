@@ -1,0 +1,241 @@
+"""Render approved media on one visit's playback clock. No capture devices."""
+from dataclasses import dataclass
+from pathlib import Path
+import re
+import time
+
+import av
+import cv2
+import numpy as np
+
+import paint
+
+cv2.setNumThreads(1)
+ROOT = Path("/studio/stage-assets")
+CLIP = r"[a-z][a-z0-9-]{0,39}"
+FACE = r"p(?:0[1-9]|1[0-6])"
+
+
+class Clip:
+    """Decode a local, reviewed, silent WebM in real time with bounded buffering."""
+    def __init__(self, path, loop=False):
+        if path.is_symlink() or not path.is_file() or not 0 < path.stat().st_size <= 8 * 1024 * 1024:
+            raise ValueError()
+        self.source = path.open("rb")
+        self.video = None
+        self.loop = loop
+        try:
+            self.video = av.open(self.source, "r", format="webm")
+            stream, = self.video.streams
+            if (stream.type != "video" or stream.codec_context.name not in ("vp8","vp9")
+                    or not 0 < stream.width <= 2560 or not 0 < stream.height <= 1440):
+                raise ValueError()
+            stream.thread_count = 1
+            self.offset = self.end = 0
+            self.last = None
+            self.next = self.first()
+        except Exception:
+            self.close()
+            raise
+
+    def first(self):
+        self.frames = self.video.decode(video=0)
+        frame = next(self.frames, None)
+        if frame is None or frame.time is None:
+            raise ValueError()
+        self.start = frame.time
+        return frame
+
+    def at(self, seconds):
+        # Limit catch-up after a slow frame. Discard old material instead of
+        # putting it on another call's clock or retaining a frozen picture.
+        for _ in range(60):
+            if self.next is None:
+                return self.last if seconds < self.end else None
+            when = self.next.time - self.start + self.offset
+            if when > seconds:
+                if self.last is not None and seconds - self.previous > 2:
+                    raise ValueError()
+                return self.last
+            self.previous = when
+            self.last, self.next = self.next, next(self.frames, None)
+            if self.next is None:
+                end = self.offset + (self.video.duration or 0) / av.time_base
+                self.end = max(when + .04, min(end, when + 2))
+                if not self.loop:
+                    return self.last if seconds < self.end else None
+                self.video.seek(0)
+                self.offset = self.end
+                self.next = self.first()
+        raise ValueError()
+
+    def close(self):
+        if self.video:
+            self.video.close()
+        self.source.close()
+
+
+def _number(n):
+    return type(n) is int and 0 <= n < 1 << 53
+
+
+@dataclass(frozen=True)
+class Packet:
+    data: dict
+    deadline: float
+    order: tuple
+    camera_start: float
+    deck_start: float
+
+    def expired(self):
+        return time.monotonic() >= self.deadline or self.data["expires"] <= time.time() * 1000
+
+    @classmethod
+    def accept(cls, data, prior=None):
+        # Never inherit approval from an expired update, including after a
+        # wall clock change. A stopped deck cannot return on a heartbeat.
+        if not isinstance(data, dict) or (prior and prior.expired()):
+            raise ValueError()
+        now = time.monotonic()
+        order = (data["camera_order"], data["sequence"])
+        motion, portrait, deck = data["motion"], data["portrait"], data["deck"]
+        if (not _number(data["expires"]) or not all(map(_number, order))
+                or not paint._text(data["name"],128) or type(data["speaking"]) is not bool
+                or (type(motion) is not bool and motion != "articulation")
+                or (not re.fullmatch(FACE,portrait) if motion else portrait != "")):
+            raise ValueError()
+        remaining = data["expires"] / 1000 - time.time()
+        if not 0 < remaining <= 6:
+            raise ValueError()
+        if deck is not None:
+            if isinstance(deck,dict) and set(deck)=={"clip"}:
+                if not re.fullmatch(CLIP,deck["clip"]):
+                    raise ValueError()
+            else:
+                paint.validate(deck)
+        levels = data.get("levels", [])
+        if not isinstance(levels, list) or len(levels) > 16:
+            raise ValueError()
+        for at, level in levels:
+            if not _number(at) or not _number(level) or level > 3 or at >= data["expires"]:
+                raise ValueError()
+        camera_start = deck_start = now
+        if prior:
+            if any(x < y for x,y in zip(order,prior.order)):
+                raise ValueError()
+            if order[1]==prior.order[1]:
+                if deck is not None and deck != prior.data["deck"]:
+                    raise ValueError()
+                deck_start = prior.deck_start
+            if order[0]==prior.order[0]:
+                if motion and (portrait,motion) != (prior.data["portrait"],prior.data["motion"]):
+                    raise ValueError()
+                camera_start = prior.camera_start
+        return cls(data, now + remaining, order, camera_start, deck_start)
+
+    def level(self):
+        if not self.data["speaking"]:
+            return 0
+        now = int(time.time()*1000)
+        for at,level in reversed(self.data.get("levels", [])):
+            if 0 <= now-at < 100:
+                return level
+        return 0
+
+
+def _place(output, pixels, left, top, width, height):
+    h, w = pixels.shape[:2]
+    ratio = min(width/w, height/h)
+    if ratio != 1:
+        w,h = max(1,round(w*ratio)), max(1,round(h*ratio))
+        pixels = cv2.resize(pixels,(w,h),interpolation=cv2.INTER_LINEAR)
+    x,y = left+(width-w)//2,top+(height-h)//2
+    output[y:y+h,x:x+w] = pixels
+
+
+class Display:
+    """The media track is the sole owner of decoders and slide buffers."""
+    def __init__(self, root=ROOT):
+        self.root = root
+        self.cameras = []
+        self.clip = self.label = self.slide = None
+        self.order = self.face = None
+
+    def close(self):
+        for camera in self.cameras:
+            camera.close()
+        self.cameras.clear()
+        if self.clip:
+            self.clip.close()
+        self.clip = self.order = self.face = self.slide = self.label = None
+
+    def _camera(self, packet, now):
+        data = packet.data
+        key = (data["portrait"], data["motion"])
+        if key != self.face:
+            for video in self.cameras:
+                video.close()
+            self.cameras.clear()
+            self.face = key
+            if key[1]:
+                names = ("articulation",) if key[1]=="articulation" else ("listening","speaking")
+                for state in names:
+                    path = self.root / "motion" / f"{key[0]}-{state}.webm"
+                    self.cameras.append(Clip(path, loop=True))
+        if not self.cameras:
+            return
+        frames = [clip.at(now-packet.camera_start) for clip in self.cameras]
+        if key[1] != "articulation":
+            return frames[int(data["speaking"])].to_ndarray(format="bgra")
+        grid = frames[0].to_ndarray(format="bgra")
+        h,w = np.array(grid.shape[:2])//2
+        row,column = divmod(packet.level(),2)
+        return grid[row*h:(row+1)*h,column*w:(column+1)*w]
+
+    def _presentation(self, packet, now):
+        deck = packet.data["deck"]
+        if self.order != packet.order[1] or deck is None:
+            if self.clip:
+                self.clip.close()
+            self.clip = self.slide = None
+            self.order = packet.order[1]
+            if deck and "clip" in deck:
+                self.clip = Clip(self.root / "clips" / (deck["clip"]+".webm"))
+        seconds = max(0,now-packet.deck_start)
+        if not deck or seconds >= 80:
+            return
+        if self.clip:
+            frame = self.clip.at(seconds)
+            return frame.to_ndarray(format="bgra") if frame else None
+        index, fraction = divmod(seconds, 8)
+        index = int(index)
+        if index >= len(deck["steps"]):
+            return
+        items = deck["steps"][index].get("items",[])
+        active = int(len(items)*fraction/8)
+        if not self.slide or self.slide[:2] != (index,active):
+            self.slide = index,active,paint.slide(deck,index,active)
+        pixels = self.slide[2].copy()
+        span = 1184/len(deck["steps"])
+        left = 54+int(index*span)
+        pixels[641:653,left:left+int((span-12)*fraction/8)] = paint.color(paint.GOLD)
+        return pixels
+
+    def render(self, packet):
+        now = time.monotonic()
+        if packet.expired():
+            raise ValueError()
+        camera = self._camera(packet,now)
+        slide = self._presentation(packet,now)
+        inline = slide is not None and camera is not None
+        output = paint.canvas()
+        if slide is not None:
+            _place(output, slide, 0, 90 if inline else 0, 960 if inline else 1280, 540 if inline else 640)
+        if camera is not None:
+            _place(output,camera,980 if inline else 0,222 if inline else 0,280 if inline else 1280,158 if inline else 720)
+        key = (packet.data["name"], 280 if inline else 480)
+        if not self.label or self.label[0]!=key:
+            self.label = key,paint.caption(*key)
+        x,y = (980,402) if inline else (20,640)
+        output[y:y+76,x:x+key[1]] = self.label[1]
+        return output

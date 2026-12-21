@@ -4,6 +4,8 @@ The outer Apps call selects a specific tool. The existing domain receiver gets
 the original, independently signed request. No provider or worker runs here.
 """
 
+from dataclasses import replace
+
 from . import cloud_assembly, org_arrivals, org_founder, org_peer_compute as cpu, org_peer_hosts
 from . import org_peer_resources as uses, org_peer_services, org_store as store
 from .agent_store import digest, encode
@@ -56,8 +58,21 @@ def _shared(ctx):
         return scope
 
 
+def _key(result, args):
+    # For receipt pages anchor at the first visible row, not the original query.
+    if "events" in result:
+        # Zero checks the latest empty page for a first use. One stays
+        # before every receipt when the requested older page was empty.
+        if not result["events"]:
+            return 1 if args.get("before") else 0
+        return result["events"][0]["id"] + 1
+    if "services" in result:
+        return result["services"][0]["grant_id"] if result["services"] else 0
+    return result["id"]
+
+
 def _signed(scope, name, title, description, *, command=None, channel="resource", write=False,
-            optional=(), **inputs):
+            optional=(), view=None, item=None, **inputs):
     """Only the commands explicitly registered below can reach these receivers."""
     action = command or name
     exchange = cpu.exchange if channel == "compute" else uses.exchange
@@ -73,9 +88,22 @@ def _signed(scope, name, title, description, *, command=None, channel="resource"
             raise store.Conflict("Check the original signed request.")
         result = exchange(ctx.db, ctx.now, ctx.row, packet["data"], "placed",
                           signed=packet, deployment=ctx.deployment)
-        return _reply(title, result)
+        reply = _reply(title, result)
+        if item:
+            return replace(reply, sources=(_key(result, args), digest(result)))
+        return reply
 
-    return Tool(name, title, description, invoke, inputs=inputs,
+    def current(ctx, proof):
+        # Only local projections. Never repeat a signed operation or expire jobs.
+        try:
+            if item:
+                return (isinstance(proof, list) and len(proof) == 2 and type(proof[0]) is int
+                        and digest(item(ctx, proof[0])) == proof[1])
+            return digest(_reply(title, view(ctx)).data) == proof
+        except store.Conflict:
+            return False
+
+    return Tool(name, title, description, invoke, inputs=inputs, recheck=current if view or item else None,
                 required=tuple(k for k in inputs if k not in optional), scope=digest([channel, scope]),
                 channel=channel, command=action, operation=write, write=write)
 
@@ -140,6 +168,12 @@ def _owner_uses(ctx, args):
                   timestamps=_times(page["events"], ("at",)))
 
 
+def _review(ctx):
+    from . import org_peer_review
+    page, offered = org_peer_review._view(ctx.db, ctx.actor, ctx.now, standing=True, deployment=ctx.deployment)
+    return dict(page=page, offered=offered)
+
+
 def _resources(ctx):
     if ctx.owner:
         if batch := _team(ctx):
@@ -166,20 +200,28 @@ def _resources(ctx):
     if not scope:
         return
     yield _signed(scope.grant, "catalog", "Shared access",
-                  "Check the current shared goal and permitted resource types.")
+                  "Check the current shared goal and permitted resource types.",
+                  view=lambda c: uses._catalog(c.db, scope))
     if manager:
         yield _signed(scope.grant, "uses", "Resource use", "List use receipts in your reporting line.",
-                      command="overview", before=_BEFORE, optional=("before",))
-        yield _signed(scope.grant, "inspect", "Inspect receipt", "Read one signed use receipt.", id=_USE)
+                      command="overview", before=_BEFORE, optional=("before",),
+                      item=lambda c, key: uses.overview(c.db, c.actor, c.now, before=key))
+        yield _signed(scope.grant, "inspect", "Inspect receipt", "Read one signed use receipt.", id=_USE,
+                      item=lambda c, key: uses.inspect(c.db, c.now, c.actor, key))
         yield _signed(scope.grant, "restrict", "Restrict access",
                       "Hold this member’s access to the resource on this receipt.",
                       id=_USE, reason=_REASON, write=True)
         yield _signed(scope.grant, "review", "Review activity", "Read recent uses and CPU grants for review.",
-                      command="notice", grant=_GRANT)
+                      command="notice", grant=_GRANT, view=_review)
         yield _signed(scope.grant, "decision", "Review decision",
                       "Restrict one offered resource or revoke one offered CPU permission.",
                       command="supervise", grant=_GRANT, target=_text("Offered target"),
                       stamp=_text("Offer stamp", 64), reason=dict(_REASON, enum=list(REVIEW_REASONS)), write=True)
+
+
+def _service_result(ctx, key):
+    row = org_peer_services._record(ctx.db, ctx.actor, key=key)
+    return org_peer_services._result(ctx.db, ctx.now, ctx.actor, ctx.deployment, row)
 
 
 def _services(ctx):
@@ -188,9 +230,11 @@ def _services(ctx):
             and (seat := uses._token(ctx.db, scope, "services"))):
         return
     key = digest([seat, ctx.deployment])
-    yield _signed(key, "list", "Approved services", "List approved methods, prices and remaining limits.",
-                  command="services", grant=_GRANT, after=_text("Next page", 64), optional=("grant", "after"))
     services = org_peer_services._services(ctx.db, ctx.now, ctx.actor, ctx.deployment, seat)
+
+    yield _signed(key, "list", "Approved services", "List approved methods, prices and remaining limits.",
+                  command="services", grant=_GRANT, after=_text("Next page", 64), optional=("grant", "after"),
+                  item=lambda c, first: org_peer_services._page(services, seat, c.deployment, {}, first=first))
     if services:
         current = digest([key, [(s["grant_id"], s["revision"], s["target"]) for s in services]])
         fields = dict(grant=_GRANT, grant_id=_PERMISSION, revision=_number("Permission revision"),
@@ -200,7 +244,15 @@ def _services(ctx):
         yield _signed(current, "request", "Request service", "Reserve the approved amount and queue this exact plan.",
                       **fields, digest=_text("Plan digest", 64), write=True)
     yield _signed(key, "result", "Service result", "Check the original operation’s receipt and permitted result.",
-                  grant=_GRANT, operation=_OPERATION)
+                  grant=_GRANT, operation=_OPERATION, item=_service_result)
+
+
+def _host_result(ctx, key):
+    # Existing outcomes outlive a listing heartbeat, but not the original authority.
+    job = ctx.db.execute("SELECT * FROM org_peer_host_jobs WHERE id=? AND applicant=? AND actor=?",
+                         (key, ctx.row["id"], ctx.actor)).fetchone()
+    offer = job and org_peer_hosts._authorized(ctx.db, ctx.now, job["host"])
+    return org_peer_hosts._result(ctx.db, ctx.now, offer, job)
 
 
 def _hosts(ctx):
@@ -208,14 +260,15 @@ def _hosts(ctx):
     if not (seat := org_peer_hosts._binding(ctx.db, scope)):
         return
     fields = dict(host=_text("Host ID", 64), grant=_GRANT)
-    yield _signed(seat, "list", "Worker hosts", "Discover live offers without starting any work.", command="hosts")
+    yield _signed(seat, "list", "Worker hosts", "Discover live offers without starting any work.", command="hosts",
+                  view=lambda c: dict(hosts=list(org_peer_hosts.offers(c.db, c.now, c.row, seat))))
     if next(org_peer_hosts.offers(ctx.db, ctx.now, ctx.row, seat), None):
         yield _signed(seat, "request", "Request host work",
                       "Queue a listed method, such as capacity or launch_workers. Launch needs staffing approval.",
                       command="host_request", write=True, **fields, method=_METHOD, purpose=_PURPOSE,
                       arguments=_ARGUMENTS)
     yield _signed(seat, "result", "Host result", "Check progress or collect the original result.",
-                  command="host_result", **fields, operation=_OPERATION)
+                  command="host_result", **fields, operation=_OPERATION, item=_host_result)
 
 
 def _owner_cpu(ctx, args):
@@ -254,18 +307,20 @@ def _compute(ctx):
     if not member or member[3] != ctx.row["reference"]:
         return
     scope = digest([member[1], ctx.deployment])
-    yield _signed(scope, "status", "My CPU access", "Read your current quotas and jobs.", channel="compute")
+    yield _signed(scope, "status", "My CPU access", "Read your current quotas and jobs.", channel="compute",
+                  view=lambda c: cpu._status(view, c.actor))
     if grant := next(cpu._permissions(view, ctx.actor), None):
         token = cpu._token(grant)
         yield _signed(token, "submit", "Submit CPU job", "Check status first. A new numeric job needs available quota.",
                       channel="compute", write=True, grant=_GRANT, purpose=_PURPOSE, program=_text("Program", 6000))
         yield _signed(token, "pull", "CPU result", "Collect one signed CPU job receipt and available output.",
-                      channel="compute", grant=_GRANT, id=_JOB)
+                      channel="compute", grant=_GRANT, id=_JOB, item=lambda c, key: cpu._pull(c.db, grant, key))
     if view.scope.seat(ctx.actor).rank != "staff":
         yield _signed(scope, "overview", "Team CPU jobs", "Review CPU use in your reporting line.",
-                      channel="compute")
+                      channel="compute", view=lambda c: cpu._report(view, c.actor))
         yield _signed(scope, "inspect", "Inspect CPU job", "Read the program, numeric output and signed proof.",
-                      channel="compute", id=_JOB)
+                      channel="compute", id=_JOB,
+                      item=lambda c, key: cpu.inspect(c.db, c.now, key, actor=c.actor, deployment=c.deployment))
         yield _signed(scope, "revoke", "Revoke CPU access", "End one current permission in your reporting line.",
                       channel="compute", write=True, id=_PERMISSION, reason=_REASON)
 

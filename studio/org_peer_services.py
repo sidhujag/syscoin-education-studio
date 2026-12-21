@@ -62,7 +62,7 @@ def _services(db, now, actor, deployment, seat, target=None):
     return choices
 
 
-def _page(services, seat, deployment, data):
+def _page(services, seat, deployment, data, *, first=0):
     """Keep an entire approved target together, including all 16 possible operations."""
     fields = ("target", "connection", "action", "grant_id", "revision", "remaining",
               "available_micros", "expires_at", "evidence", "remedy", "operations")
@@ -72,7 +72,13 @@ def _page(services, seat, deployment, data):
     if type(after) is not str or after and data.get("grant") != seat:
         raise store.Conflict(_CHANGED)
     start = 0
-    if after:
+    if first:
+        # Internally revalidate a returned page by grant, without a stored
+        # input cursor or repeated scans of all preceding pages.
+        start = next((i for i, item in enumerate(entries) if item["grant_id"] == first), None)
+        if start is None:
+            raise store.Conflict(_CHANGED)
+    elif after:
         # A grant, its price limits or its inventory may have changed between reads.
         start = next((i for i in range(1,len(entries)) if digest([snapshot,i])==after), None)
         if start is None:
@@ -132,6 +138,13 @@ def current(db, now, row, deployment):
     return bool(_available(db, now, row["actor"], deployment, _record(db, row["actor"], key=row["id"])))
 
 
+def _result(db, now, actor, deployment, old):
+    result = _receipt(old)
+    if old["state"] == "succeeded" and _available(db, now, actor, deployment, old):
+        result["response"] = json.loads(old["response"])
+    return result
+
+
 def exchange(db, now, row, data, state, *, signed, deployment):
     """The arrival route has authenticated this packet and its fresh serial."""
     actor, action = row["member"], data.get("action")
@@ -149,10 +162,7 @@ def exchange(db, now, row, data, state, *, signed, deployment):
             if (action == "result" and set(data) != {"action", "grant", "operation"}
                     or action == "request" and old["payload"] != digest(data)):
                 raise store.Conflict(_CHANGED)
-            result = _receipt(old)
-            if old["state"] == "succeeded" and _available(db, now, actor, deployment, old):
-                result["response"] = json.loads(old["response"])
-            return result
+            return _result(db, now, actor, deployment, old)
     if not (action == "preview" and set(data) == _PREVIEW or
             action == "request" and set(data) == _PREVIEW | {"operation", "digest"}):
         raise ValueError(_CHANGED)

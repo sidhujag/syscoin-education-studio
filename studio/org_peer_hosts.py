@@ -164,6 +164,18 @@ def status(db, now, actor, id):
         return result
 
 
+def _result(db, now, offer, job):
+    _requester(db,now,offer,job)
+    result=dict(id=job["id"],state=job["state"])
+    if job["state"]=="succeeded":
+        if job["response"] is None:
+            return dict(result,state="withheld")
+        result["response"]=json.loads(job["response"])
+        if digest([job["state"],result["response"]])!=job["outcome"]:
+            raise store.Conflict(_CHANGED)
+    return result
+
+
 def _request(db, now, row, scope, data, signed, offer):
     operation=identifier(data["operation"])
     job=db.execute("SELECT * FROM org_peer_host_jobs WHERE actor=? AND operation=?",
@@ -174,15 +186,7 @@ def _request(db, now, row, scope, data, signed, offer):
         if (job["permission"]!=data["grant"] or job["applicant"]!=row["id"]
                 or data["action"]=="host_request" and job["payload"]!=digest(data)):
             raise store.Conflict(_CHANGED)
-        _requester(db,now,offer,job)
-        result=dict(id=job["id"],state=job["state"])
-        if job["state"]=="succeeded":
-            if job["response"] is None:
-                return dict(result,state="withheld")
-            result["response"]=json.loads(job["response"])
-            if digest([job["state"],result["response"]])!=job["outcome"]:
-                raise store.Conflict(_CHANGED)
-        return result
+        return _result(db, now, offer, job)
     if (data["action"]!="host_request" or offer["expires"]<=now
             or data["method"] not in [m["name"] for m in json.loads(offer["methods"])]):
         raise store.Conflict(_CHANGED)

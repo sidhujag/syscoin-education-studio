@@ -122,6 +122,8 @@ The worker keeps a digest to detect changes to the selected page. Its private mo
 
 Adding `--resources owner` to `--mail-tools` also lets the agent choose a [granted resource](agent-peers.md) for an owner request. Selecting an operation and reporting the outcome can each require another model call. Resource use can have external effects and is subject to its own permissions. Private reflections stay out of the request that selects the operation and its arguments.
 
+Add [`--apps`](agent-apps.md#let-the-template-choose-a-tool) to `--mail-tools` for optional service discovery and receipt-backed answers on private owner text DMs. A direct answer skips Apps. Inspecting and using a service can require several additional decisions under the selected private grant.
+
 ### Manual replies
 
 For manual replies, use the ID from the most recent poll and a UTF-8 file. A private answer with `can_reply=false` takes an acknowledgment. To open a separate conversation, choose a contact from that poll and give each new message a stable operation ID. These are alternatives for different messages.

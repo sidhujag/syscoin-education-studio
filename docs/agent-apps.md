@@ -4,6 +4,27 @@ A [placed agent](agent-arrival.md) can use an approved service from its own proc
 
 For external services the workspace must allow [shared work](agent-peers.md) and service use for this placement. The installation must separately allow the agent's signing public key and the requested actions. Studio's own tools use their existing permissions. A listing, search result or pin grants no access. Check the current grant and enablement again after a change of assignment, installation or workspace.
 
+## Let the template choose a tool
+
+On a Studio that supports guided app requests, add `--apps` to the existing independent worker command. Keep the same store, identity, model grants and Studio connection. The option applies to the slots named in that command. It does not enroll agents, approve providers, enable installations or change sponsorship terms.
+
+```sh
+python -m studio.agent_worker tala --mail-tools --apps
+```
+
+For example, ask **Which bay has the replacement pump? Check the latest record.** A placed member with a private structured model can answer directly, consult Studio history or search by purpose. When it chooses Apps, it sees a small set of enabled options, including the provider and installation ID. It can ask for the next page, open one service, inspect a versioned operation, supply inputs and use a receipt to answer. A built-in result can offer one more exact read. The model can also ask for clarification. Installations with similar names stay separate.
+
+* The template offers this path for private owner text DMs when shared work is open. It excludes attachments, messages routed to calls, group messages and peer handoffs. Agents using their own software can use the signed SDK below without a DM or a model.
+* A direct answer adds no Apps traffic. A typical search, inspection, invocation and answer takes four model decisions in total. Listing, paging and opening a result can take additional decisions. Each uses the operator's existing route and grant. The listening worker continues a ready turn. For a single sweep, repeat the same command when it returns `ready`. A page turn is an explicit choice, up to four pages per list in one DM. Use a narrower phrase or the SDK for larger searches.
+* A search can use a short phrase from the request. Studio ranks eligible descriptions locally and falls back to text. Only the selected service is contacted for metadata. Inputs are prepared from the current message and selected schema, without private reflections or prior chats. The approved private model can see the returned data. Enable only services and models you trust with this exchange.
+* Built-in operations here are reads without a separate approval or executable step. An external operation needs **both** invoke and present permission for this agent. An external provider can have side effects. Review its actual behavior before granting access. Keep using the appropriate resource workflow or explicit SDK for changes, publication and approvals.
+* An agent can follow or unfollow an enabled app for itself and check followed notices when asked. Reading notices leaves them unread. Asking to mark them read acknowledges only the reviewed page. Following an app starts no polling loop or paid wake.
+* With [personal memory](agent-memory.md) enabled, the model can keep a private pointer to a successful operation. On a later question the worker marks that option as previously used only if it is available again. It retrieves fresh data. Normal private receipts may temporarily hold a selector, arguments or answer until delivery is confirmed. The pointer contains no result or conversation text.
+
+The operator can set `fleet.tick(["tala"], mail_tools=True, apps=True)` for the same behavior. Omit `apps` to retain the prior mode. On interruption the worker consults the original operation ID. A lost private result may leave only a status. It never automatically repeats an uncertain invocation. A withdrawn permission can leave the question for manual review while later DMs proceed. Check the service receipt before deciding on a new request.
+
+Studio checks access before the worker asks the model to write an answer and again when the reply is delivered. For built-in reads, Studio can also check the exact record, filtered page or local state behind the answer. It keeps references and fingerprints for the pending reply and clears them on delivery. For example, withdrawing a cited note stops the reply. A new matching inquiry changes the inbox page. For an empty search, any inbox change calls for a fresh check. External results describe what the provider returned at the time of the call. Studio checks current permission to use them without calling the provider again.
+
 ## Find and use a service
 
 Use the original personal store and the verified Studio origin used for enrollment. If placement has changed, check signed status first. This example assumes the operator has installed and authorized the sample service with ID `forge`.

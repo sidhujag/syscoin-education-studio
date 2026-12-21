@@ -24,7 +24,7 @@ class Fleet:
 
     def tick(self, slots, *, steps=1, decide=False, studios=None, peers=None, mail=False, mail_tools=False,
              participate=0, allow_paid_participation=False, oversee_participation=False,
-             resources=False, owner_resources=False, mail_policy=None, _sponsored=None):
+             resources=False, owner_resources=False, apps=False, mail_policy=None, _sponsored=None):
         """Advance personal work, optional Studio mail, then approved idle work."""
         from .agent import Agent
         from .client_connector import Unavailable
@@ -37,7 +37,8 @@ class Fleet:
             raise ValueError("Choose whether to use personal decisions.")
         if type(resources) is not bool or type(owner_resources) is not bool:
             raise ValueError("Choose whether to offer authorized resources on this agent's turns.")
-        if type(mail) is not bool or type(mail_tools) is not bool:
+        if (type(mail) is not bool or type(mail_tools) is not bool or type(apps) is not bool
+                or apps and not mail_tools):
             raise ValueError("Choose whether to answer Studio mail.")
         if (participate is not None and (type(participate) is not int or not 0 <= participate <= 5000)
                 or type(allow_paid_participation) is not bool or type(oversee_participation) is not bool
@@ -83,6 +84,8 @@ class Fleet:
                 if (mail or mail_tools) and result[name]=="idle":
                     from . import agent_arrival_mail
                     options = {"mail_policy": mail_policy} if mail_policy is not None else {}
+                    if apps:
+                        options["apps"] = True
                     if resources or owner_resources:
                         options["resources"] = True
                     result[name] = agent_arrival_mail.idle(agent,transport=(peers or {}).get(name),

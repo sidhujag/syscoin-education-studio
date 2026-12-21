@@ -287,6 +287,22 @@ class Knowledge(TestCase):
         self.assertNotIn(USE, encode(current))
         self.assertNotIn("gamma", encode(current))
 
+    def test_excluded_guide_examples_cannot_displace_an_eligible_search_hit(self):
+        from studio import org_guides
+        from tests.test_org_guides import CARD
+        with self.w.db(write=True) as db:
+            who = store.member(db, self.w.members[0])
+            for i in range(7):
+                fields = dict(CARD, title=f"Release packaging {i}", id=0, revision=0, source_note=0,
+                              action="share_studio", example="Keep the report confidential." if i else "Verify both builds.")
+                result = org_guides.apply(db, who, {}, dict(guide=fields), self.w.now)
+                self.assertIn("Shared", result)
+        page = self.call(1, "search", query="Release packaging")
+        guide, = page["guides"]
+        self.assertEqual(guide["example"], "Verify both builds.")
+        self.assertEqual(self.call(1, "search", query=guide["key"])["guides"], [guide])
+        self.assertNotIn("confidential", json.dumps(page))
+
     def test_shared_notes_supersession_starter_guides_and_private_exclusion(self):
         from studio import org_knowledge
         with self.w.db(write=True) as db:

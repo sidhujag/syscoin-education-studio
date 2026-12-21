@@ -135,6 +135,23 @@ def public_guide(scope, row):
     return _item(item, tuple(item)) if not check or _safe(check) else None
 
 
+def _guides(scope, cards):
+    # A topic hit and an exact citation must expose the same public example
+    # and sanitized link. Keep eligible neighbors when a card is excluded.
+    for row in cards:
+        if row["kind"] == "official link":
+            yield row
+        elif scope and (text := public_guide(scope, row)):
+            yield dict(row, url=text["source"])
+
+
+def matching_guides(db, now, actor, scope, grants, query, limit, vector):
+    """The signed directory and the worker's full lookup share the same screen."""
+    return org_guides.references(db, now, actor, query, limit=limit,
+                                 shared=bool(grants["knowledge"]), vector=vector,
+                                 project=lambda rows: _guides(scope, rows))
+
+
 def _notes(db, actor, query, vector, limit):
     sector = store.member(db, actor)["sector"]
 
@@ -230,8 +247,7 @@ def cited(db, now, actor, scope, grants, key):
         return {}
     if family in ("starter", "guide"):
         rows = org_guides.references(db, now, actor, key, shared=bool(grants["knowledge"]), citation=key)
-        if family == "guide":
-            rows = [dict(row, url=text["source"]) for row in rows if (text := public_guide(scope, row))]
+        rows = list(_guides(scope, rows))
         return {"guides": rows} if rows else {}
     if family == "knowledge":
         return {"notes": cited_note(db, actor, key)}
@@ -263,9 +279,13 @@ def page(db, now, actor, query, *, limit=6, vector=None):
         if reports:
             candidates["lessons"] = reports
             result["lessons"] = []
-    guides = org_guides.references(db, now, actor, query, limit=limit, shared=bool(grants["knowledge"]),
-                                   vector=vector)
+    guides = matching_guides(db, now, actor, scope, grants, query, limit + 1, vector)
     if guides:
+        # The extra card signals truncation. Keep the member example reserved
+        # by @guides on the visible page, even for a one-card request.
+        if (query.casefold() == "@guides" and len(guides) > limit and guides[-1].get("author")
+                and not any(row.get("author") for row in guides[:-1])):
+            guides[-2], guides[-1] = guides[-1], guides[-2]
         # Keep complete cards, balanced with field reports from actual members.
         candidates = dict(guides=guides, **candidates)
         result["guides"] = []

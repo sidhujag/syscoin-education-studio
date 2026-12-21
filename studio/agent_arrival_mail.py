@@ -78,7 +78,7 @@ def post(agent, to, body, transport, *, operation, subject="", needs_reply=False
 
 
 def idle(agent, transport=None, *, mail_tools=False, resources=False, distinguish_wait=False, pushed=None,
-         mail_policy=None):
+         mail_policy=None, apps=False):
     """One operator-approved mail turn on the original signed Studio connection."""
     with agent.store() as db:
         link = agent_arrival._link(db)
@@ -101,6 +101,8 @@ def idle(agent, transport=None, *, mail_tools=False, resources=False, distinguis
         from . import agent_memory_mail
         agent_memory_mail.reconcile(agent, transport)
     extra = dict(pushed=pushed) if pushed is not None else {}
+    if apps:
+        extra["apps"] = apps
     if mail_policy is not None:
         extra["mail_policy"] = mail_policy
     result = run_one(agent, transport, automatic=True, mail_tools=mail_tools, resources=resources, **extra)
@@ -287,11 +289,12 @@ def _saved(db, goal):
 
 
 def run_one(agent, transport, *, route="", effort="", automatic=False, mail_tools=False, resources=False,
-            pushed=None, mail_policy=None):
+            pushed=None, mail_policy=None, apps=False):
     """Answer one request. Optional mail_policy(brief, choices, default) selects a local (route, effort) pair."""
     from .client_dialogue import MAIL_PAGE as _PAGE, _direct_cursor
     from . import agent_mail_media, agent_mail_outbox
-    if type(mail_tools) is not bool or type(resources) is not bool:
+    if (type(mail_tools) is not bool or type(resources) is not bool or type(apps) is not bool
+            or apps and not mail_tools):
         raise ValueError("Choose whether to allow private Studio reads.")
     with agent.store() as db:
         epoch, paused = db.execute("SELECT epoch,paused FROM person").fetchone()
@@ -402,6 +405,7 @@ def run_one(agent, transport, *, route="", effort="", automatic=False, mail_tool
         if not turn:
             break
         result = agent_mail_context.advance(agent, transport, turn, msg, options, choice, resources=resources,
+                                            **({"apps": True} if apps else {}),
                                             private_text=event in inbox.get("private_text", ()),
                                             **({"pushed":pushed} if pushed else {}))
         if pushed and result["state"] == "delivered":

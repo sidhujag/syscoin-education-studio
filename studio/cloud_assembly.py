@@ -597,7 +597,8 @@ def exchange(service,request):
             raise ValueError()
         media = org_arrival_media.Previews(service.swarm.db_path, request.get("data"))
         return cloud_email_invites.exchange(service,db,int(time.time()),row["batch"],request,
-                                            handler=partial(org_arrival_mail.handle,media=media),vector=vector)
+                                            handler=partial(org_arrival_mail.handle,media=media,service=service),
+                                            vector=vector)
 
 
 async def endpoint(request,get_service):

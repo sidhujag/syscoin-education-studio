@@ -3,7 +3,7 @@ from dataclasses import dataclass
 from itertools import islice
 
 from . import agent_history, agent_store, app_discovery, app_semantics, org_agent_library as library
-from . import org_apps, org_arrival_mail, org_field_reports, org_guides, org_library_view as owner
+from . import org_apps, org_arrival_mail, org_field_reports, org_library_view as owner
 from . import org_people, org_people_view, org_store as store
 
 
@@ -132,8 +132,7 @@ def _published(ctx, query, kinds, vector):
             if grants["knowledge"] and "solution" in kinds:
                 groups["lessons"] = org_field_reports.matches(scope, query, 100, vector=vector)
             if "guide" in kinds:
-                groups["guides"] = org_guides.references(db, now, actor, query, limit=100,
-                                                        shared=bool(grants["knowledge"]), vector=vector)
+                groups["guides"] = library.matching_guides(db, now, actor, scope, grants, query, 100, vector)
         for group, rows in groups.items():
             for row in rows:
                 card = _worker_card(group, row, scope)
@@ -261,7 +260,7 @@ class Search:
         return dict(items=items, next=after, truncated=after is not None or max(counts.values()) >= 100)
 
 
-def prepare(ctx, data, listings, intent=None):
+def prepare(ctx, data, listings, intent=None, *, owner_dm=None):
     """Ingress supplies the authenticated actor, verified intent and current eligible app listings."""
     org_apps.fields(data, "query", "cursor kinds")
     query = agent_store.text(data["query"], 640).strip()
@@ -272,8 +271,9 @@ def prepare(ctx, data, listings, intent=None):
             or len(kinds) != len(set(kinds))):
         raise ValueError("Choose distinct discovery categories.")
     cursor = store.integer(data.get("cursor", 0), 0, 2*_HYBRID-1, "search position")
+    signed = data if owner_dm is None else dict(data, owner_dm=owner_dm)
     if ctx.agent and (not isinstance(intent, dict) or intent.get("action") != "reference-search"
-                      or intent.get("data") != dict(purpose=agent_history.PURPOSE, selector=agent_store.digest(data))):
+                      or intent.get("data") != dict(purpose=agent_history.PURPOSE, selector=agent_store.digest(signed))):
         raise ValueError("Sign the discovery selector.")
     if not ctx.agent and intent is not None:
         raise PermissionError()

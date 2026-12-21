@@ -22,6 +22,27 @@ def saved(db, actor, request):
         return db.execute("SELECT * FROM org_app_results WHERE actor=? AND request=?", (actor, request)).fetchone()
 
 
+def _bind_sources(db, row, event, answer):
+    """Keep only the minimum return address until this pending DM is settled."""
+    db.execute("""CREATE TABLE IF NOT EXISTS org_app_sources(
+        event INTEGER NOT NULL, receipt INTEGER NOT NULL, refs TEXT NOT NULL,
+        PRIMARY KEY(event,receipt)) WITHOUT ROWID""")
+    refs = digest(answer.data) if answer.sources is None else answer.sources
+    db.execute("INSERT INTO org_app_sources(receipt,event,refs) VALUES(?,?,?)",
+               (row["id"], event, encode(refs)))
+
+
+def check_sources(db, access, row, event):
+    """Authority to open an app can survive the withdrawal of a particular item."""
+    adapter = access.native
+    verify = adapter.tools[row["tool"]].recheck
+    if verify:
+        require(seats.installed(db, "org_app_sources"))
+        proof = db.execute("SELECT refs FROM org_app_sources WHERE receipt=? AND event=?",
+                           (row["id"], event)).fetchone()
+        require(proof and verify(adapter.context, json.loads(proof[0])))
+
+
 def _receipt(access, row):
     require(row and row["app"] == access.install.profile["id"] and row["binding"] == access.binding)
     result = dict(app=row["app"], revision=row["revision"], tool=row["tool"], version=row["version"],
@@ -162,7 +183,10 @@ def _local(db, access, data, session):
         VALUES(?,?,?,?,?,?,?,?,'succeeded',?,?)""",
         (access.actor, data["request_id"], _checksum(data), data["app"], data["revision"], access.binding,
          tool.name, data["version"], tool.title, saved_at))
-    receipt = _receipt(access, saved(db, access.actor, data["request_id"]))
+    row = saved(db, access.actor, data["request_id"])
+    if tool.recheck and getattr(session, "question", None):
+        _bind_sources(db, row, session.question["event"], answer)
+    receipt = _receipt(access, row)
     result = dict(item=dict(receipt, **adapter.private_view(answer)))
     if access.actor == "owner":
         result["view_stamp"] = access.view_stamp

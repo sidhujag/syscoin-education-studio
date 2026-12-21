@@ -4,7 +4,8 @@ from unittest.mock import patch
 from urllib.parse import unquote
 from uuid import uuid4
 
-from studio import agent_apps, cloud_mail, org_mail, org_store as store
+from studio import agent_apps, cloud_learning, cloud_mail, org_mail, org_store as store
+from tests.test_agent_app_turn import guided
 from tests import test_app_mail_actions as actions, test_org_outbound as fixture
 
 
@@ -49,6 +50,75 @@ class MailReading(TestCase):
 
     def search(self, **args):
         return self.w.worker("search_inbox", **args)["data"]["items"]
+
+    def test_answer_rechecks_the_filtered_page_and_the_exact_record_separately(self):
+        self.allow()
+        self.arrive(dict(subject="Spring edition", text="Please check the index."))
+        ref = self.search(query="spring")[0]["reference"]
+        client, read = guided(self.w.f, "studio.mail", "What is in the spring edition?")
+        search = read("search_inbox", query="spring")
+        exact = read("read_inquiry", reference=ref)
+        with self.w.f.db() as db:
+            refs = [r[0] for r in db.execute("SELECT refs FROM org_app_sources")]
+            self.assertEqual(len(refs), 2)
+            self.assertNotRegex("".join(refs).lower(), "spring|index")
+        self.arrive(dict(subject="Winter edition"))
+        client.check_answer([search, exact])
+        self.arrive(dict(subject="New spring issue"))
+        with self.assertRaises(ValueError):
+            client.check_answer([search])
+        client.check_answer([exact])
+        self.ui.follow(self.link("revoke_read"), confirm=True)
+        with self.assertRaises(ValueError):
+            client.check_answer([exact])
+        self.assertFalse(self.w.posts)
+
+    def test_reply_only_inquiry_is_withheld_when_reply_permission_ends(self):
+        self.w.grant()
+        f = self.w.f
+        client, read = guided(f, "studio.mail", "Which inquiries may you reply to?")
+        choices, status = read("choices"), read("mail_status")
+        client.check_answer([choices, status])
+        with f.db(True) as db:
+            cloud_learning.decide(db, f.now, dict(action="revoke", id=self.w.grant_id,
+                                  request_id=uuid4().hex, revision=1), deployment="build")
+        for receipt in (choices, status):
+            with self.assertRaises(ValueError):
+                client.check_answer([receipt])
+        self.assertFalse(self.w.posts)
+
+    def test_unsubmitted_draft_changes_only_its_own_negative_receipt(self):
+        w = self.w
+        w.grant()
+        args = w.review()
+        client, read = guided(w.f, "studio.mail", "Has the spring delivery been queued?")
+        key = "status-spring-2026"
+        missing = read("mail_status", request=key)
+        other = read("mail_status", request="status-winter-2026")
+        client.check_answer([missing, other])
+        with w.f.db() as db:
+            for refs, in db.execute("SELECT refs FROM org_app_sources"):
+                self.assertNotIn("status-", refs)
+        queued = w.worker("submit", reqid=key, **args)["data"]
+        self.assertEqual(queued["status"], "queued")
+        client.check_answer([other, read("mail_status", request=key)])
+        with self.assertRaises(ValueError):
+            client.check_answer([missing])
+        self.assertFalse(w.posts)
+
+    def test_empty_and_nonempty_choice_lists_recheck_new_options(self):
+        client, read = guided(self.w.f, "studio.mail", "How many choices are available?")
+        empty = read("choices")
+        client.check_answer([empty])
+        self.w.grant()
+        with self.assertRaises(ValueError):
+            client.check_answer([empty])
+        first = read("choices")
+        client.check_answer([first])
+        self.arrive(dict(subject="One more question"))
+        with self.assertRaises(ValueError):
+            client.check_answer([first])
+        self.assertFalse(self.w.posts)
 
     def reference(self):
         self.arrive()

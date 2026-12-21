@@ -1,6 +1,7 @@
 """On-demand reference cards. Links and examples are data, never delegated tools."""
 from datetime import date, datetime, timezone
 from hashlib import sha256
+from itertools import islice
 import json
 import re
 
@@ -351,7 +352,7 @@ def _other_topic(heading,names):
     return names and heading & _TOPICS and not heading & names
 
 
-def _matches(cards,query,actor,limit,*,hosted=False):
+def _matches(cards,query,actor,limit,*,hosted=False,project=None):
     browse=query in ("@guides","@guides:mine")
     targeted=query.startswith("@guides:")
     topic=query.removeprefix("@guides:").strip()
@@ -391,15 +392,20 @@ def _matches(cards,query,actor,limit,*,hosted=False):
     matches.sort(key=lambda pair:-pair[0])
     if wanted:
         matches.sort(key=lambda pair: title_key(pair[1]["title"]) != wanted)
-    selected=[card for _,card in matches[:limit]]
+    # A restricted reader can exclude otherwise public examples. Screen in
+    # rank order so those cards do not consume that reader's result slots.
+    ranked=(card for _,card in matches)
+    if project:
+        ranked=iter(project(ranked))
+    selected=list(islice(ranked,limit))
     if query=="@guides" and not any(c.get("author") for c in selected):
-        latest=next((c for _,c in matches if c.get("author")),None)
+        latest=next((c for c in ranked if c.get("author")),None)
         if latest:
             selected[-1:]=[latest]
     return selected
 
 
-def references(db,now,actor,query,limit=4,*,shared=True,vector=None,citation=""):
+def references(db,now,actor,query,limit=4,*,shared=True,vector=None,citation="",project=None):
     """Read public cards for a current independent seat. Never export a team's shelf."""
     from . import org_peer_resources
     if (not isinstance(query,str) or not query.strip() or type(limit) is not int or limit<1
@@ -424,7 +430,7 @@ def references(db,now,actor,query,limit=4,*,shared=True,vector=None,citation="")
     if citation:
         return [card for card in public if card["kind"]=="member note" and not card["source_note"]
                 and f"guide:{card['id']}:{card['revision']}"==citation]
-    selected=_matches(public,query,actor,limit)
+    selected=_matches(public,query,actor,limit,project=project)
     if catalog and len(selected)<limit:
         from . import org_semantic
         _,names=_topics(query)

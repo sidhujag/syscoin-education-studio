@@ -271,6 +271,40 @@ def _worker(db, actor, row, now):
     return attempt
 
 
+def _cost(row):
+    price = row["cost"]
+    estimate = row["estimate"] if row["estimate"] is not None else row["reserve"]
+    return price, price if price is not None else estimate, row["elapsed_ms"]
+
+
+def _mail_turns(rows):
+    # A signed owner turn pins one private route and grant for all decisions.
+    # Its compacted receipt survives a private backup without the mailbox.
+    pending = {}
+    for row in rows:
+        request = row["request_id"]
+        if not row["goal"] and not row["check_id"] and row["scope"] == "private" and row["kind"] == "ordinary":
+            prefix, _, stamp = request.partition(":")
+            key = stamp, row["route"], row["effort"], row["payer"]
+            if prefix == "mail-choose" and len(stamp) == 64 and row["state"] == "completed":
+                proposal = json.loads(row["proposed"]) if row["proposed"] else {}
+                if not row["text"] or proposal.get("action") in ("apps", "app_updates"):
+                    pending[key] = [row]
+                    continue
+            elif prefix.startswith("mail-app-") and key in pending:
+                from . import agent_app_turn
+                if request in agent_app_turn.requests(stamp):
+                    pending[key].append(row)
+                    continue
+        yield row, None
+    for turn in pending.values():
+        # Only compact() after the matching signed delivery clears every draft.
+        # A held or revoked turn has incurred costs but is not a failed answer.
+        delivered = all(r["state"] == "completed" and not r["text"] and not r["proposed"] for r in turn)
+        failed = any(r["state"] == "failed" and r["reason"] not in DISCARDED for r in turn)
+        yield turn[0], Attempt([_cost(r) for r in turn], delivered, delivered or failed)
+
+
 def attempts(db, actor, objective, now=None):
     """Original attempts first. Continuations belong to their starting request."""
     from .agent_store import digest
@@ -280,7 +314,12 @@ def attempts(db, actor, objective, now=None):
               LEFT JOIN agent_model_trials t ON t.actor=s.actor AND t.goal=s.goal""" if linked else ""
     registration = "coalesce(t.check_id,r.check_id)" if linked else "r.check_id"
     primary = "AND (s.root IS NULL OR s.root=r.usage_ref)" if linked else ""
-    fallback = "coalesce(s.goal,r.usage_ref)" if linked else "r.usage_ref"
+    # Keep a late App continuation and its root together across the case limit.
+    fallback = """CASE WHEN r.scope='private' AND (r.request_id GLOB 'mail-choose:*'
+        OR r.request_id GLOB 'mail-app-*:*') THEN 'turn:' || substr(r.request_id,-64)
+        ELSE r.usage_ref END"""
+    if linked:
+        fallback = f"coalesce(s.goal,{fallback})"
     # Select recent cases before loading attempts. A late retry brings its
     # entire original comparison back, even across a long gap in activity.
     rows = db.execute(f"""WITH attempts AS (
@@ -294,19 +333,18 @@ def attempts(db, actor, objective, now=None):
         FROM attempts a JOIN agent_model_runs r ON r.rowid=a.seq
         WHERE a.sample IN (SELECT sample FROM attempts GROUP BY sample ORDER BY max(seq) DESC LIMIT ?)
         ORDER BY a.seq""", (actor, objective, _SAMPLE_LIMIT))
-    for row in rows:
+    for row, mail in _mail_turns(rows):
         task = row["task"]
-        if row["goal"]:
+        if mail:
+            task, attempt = "answer", mail
+        elif row["goal"]:
             attempt = _worker(db, actor, row, now)
         else:
             task = "helper" if row["kind"] == "helper" else "answer"
-            cost = row["cost"]
-            estimate = row["estimate"] if row["estimate"] is not None else row["reserve"]
-            costs = [(cost, cost if cost is not None else estimate, row["elapsed_ms"])]
             delivered = row["state"] == "completed" and not row["proposed"]
             active = row["reason"] not in DISCARDED and (not row["check_id"] or
                 row["question"] is not None and not row["withdrawn"] and row["state"] != "unknown")
-            attempt = Attempt(costs, delivered, active)
+            attempt = Attempt([_cost(row)], delivered, active)
             if row["question"] and attempt.eligible:
                 passed = delivered and digest(row["text"].strip()) == row["expected"]
                 attempt.check = ((row["question"], row["expected"]), int(passed))

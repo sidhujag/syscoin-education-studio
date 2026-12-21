@@ -666,13 +666,21 @@ def opened(plan, items, check):
 
 
 
-def stage(db, request, frame, draft):
+def stage(db, request, frame, draft, *, app_lookup=False):
     """A model receipt is not a successful action. Do not learn from it yet."""
     if not frame or not frame.source or not frame.current(db):
         return
     candidate = frame.candidate(draft)
     context = dict(scope=frame.scope, revision=frame.revision, draft=candidate,
                    recall=frame.recall, check=frame.check)
+    if frame.event and app_lookup:
+        # A tool pointer can be chosen only after the result. Keep the exact
+        # source and locally matched fingerprints from this verified frame.
+        context["event_check"] = json.loads(frame.source)["events"][str(frame.event)]
+        pointers = {key: card["key"] for card in frame.cards if card.get("key")
+                    for key in card["origins"].get("apps", {})}
+        if pointers:
+            context["pointers"] = pointers
     if frame.local_progress is not None:
         context["progress_check"] = digest(frame.local_progress)
     db.execute("INSERT OR IGNORE INTO agent_pending_insights(request,data,event) VALUES(?,?,?)",

@@ -254,21 +254,23 @@ def offer(ctx):
                        "reference": _REFERENCE,
                        "intent": {"type": "string", "title": "Action", "enum": ["join", "rejoin", "leave"]}})
     elif _independent(ctx):
-        yield Tool("voice_status", "My voice permissions", "Check your own private voice and Meet approval.", _status)
+        yield Tool("voice_status", "My voice permissions", "Check your own private voice and Meet approval.", _status,
+                   recheck=lambda c, stamp: digest(_voice(c)) == stamp)
         if not (grant := _grant(ctx, meeting=True)):
             return
         scope = digest([ctx.deployment, ctx.row["reference"], grant])
         if _reader(ctx):
             binding = getattr(getattr(ctx.service, "calendar_reader", None), "binding", "")
             yield Tool("my_invitations", "My invitations", "Check my private invitations, changes and cancellations.",
-                       _mine, scope=digest([scope, binding]))
+                       _mine, scope=digest([scope, binding]),
+                       recheck=lambda c, stamp: digest(_mine(c, {}).data) == stamp)
         # Keep a just-completed request recoverable under this same approval.
         if org_peer_access.installed(ctx.db, "org_voice_call_grants") and ctx.db.execute("""
                 SELECT 1 FROM org_voice_call_grants g JOIN org_calls c ON c.id=g.call
                 WHERE g.applicant=? AND g.revision=? AND c.deployment=? AND c.actor=? AND c.channel='Meet' LIMIT 1""",
                 (*grant, ctx.deployment, ctx.actor)).fetchone():
             yield Tool("my_visit", "My active visit", "Check this visit and any eligible speech references.",
-                       _active, scope=scope)
+                       _active, scope=scope, recheck=lambda c, stamp: digest({"meet": _visit(c, speech=True)}) == stamp)
             yield Tool("leave", "Leave this Meet", "Request departure. Stay out until the owner asks you back.",
                        _leave, write=True, inputs={"reference": _REFERENCE}, required=("reference",), scope=scope)
 

@@ -54,6 +54,9 @@ class Reply:
     data: dict
     actions: tuple = field(default=(), kw_only=True)
     timestamps: tuple = field(default=(), kw_only=True)
+    # Only for a guided reply. Supply opaque row references and hashes, never
+    # inputs or private content. The default binds the whole data projection.
+    sources: tuple | None = field(default=None, kw_only=True, repr=False)
 
 
 @dataclass(frozen=True)
@@ -72,6 +75,9 @@ class Tool:
     operation: bool = field(default=False, kw_only=True)
     revision: str = field(default="1", kw_only=True)
     scope: str = field(default="", kw_only=True)
+    # Optional read-only projection over the current transaction. Describing
+    # this tool never calls it. No service or model work during revalidation.
+    recheck: object = field(default=None, kw_only=True)
 
     def describe(self):
         schema = dict(type="object", properties=self.inputs, required=list(self.required),
@@ -191,34 +197,44 @@ def _stamp(access, subscription):
 
 
 def follow(db, access, subscribe):
-    """Baseline the caller's view. No backfill or separate copy of the source."""
-    ctx = access.native.context
+    """Baseline a view. Retain a worker's change token even after an unfollow."""
+    worker = access.actor != "owner" and not access.actor.startswith("human-")
+    if not access.native and not worker:
+        return
     db.execute("""CREATE TABLE IF NOT EXISTS org_app_follows(
         actor TEXT, app TEXT, subscription TEXT NOT NULL, stamp TEXT NOT NULL,
         PRIMARY KEY(actor,app)) WITHOUT ROWID""")
-    key = (ctx.actor, access.native.app.id)
-    if subscribe:
+    key = (access.actor, access.install.profile["id"])
+    if subscribe and access.native:
         # Acknowledgements for a former subscription must not clear a new
         # notice even if its source has returned to the exact same value.
         subscription = token_hex(16)
         stamp = _stamp(access, subscription)
         require(stamp, "Reconnect the app to follow its updates.")
         db.execute("INSERT OR REPLACE INTO org_app_follows VALUES(?,?,?,?)", (*key, subscription, stamp))
+    elif worker:
+        # Replacing a subscription must invalidate an older model decision in
+        # either direction. An empty stamp is never a followed native notice.
+        db.execute("INSERT OR REPLACE INTO org_app_follows VALUES(?,?,?,?)", (*key, token_hex(16), ""))
     else:
         db.execute("DELETE FROM org_app_follows WHERE actor=? AND app=?", key)
 
 
+def subscriptions(db, actor):
+    from . import org_peer_access
+    if not org_peer_access.installed(db, "org_app_follows"):
+        return {}
+    return {row["app"]: row for row in db.execute(
+        "SELECT app,subscription,stamp FROM org_app_follows WHERE actor=?", (actor,))}
+
+
 def changes(ctx, hub, data):
     """A hint to read the source again. Showing a hint never acknowledges it."""
-    from . import org_peer_access
     from .org_apps import fields
     db, actor = ctx.db, ctx.actor
     ack = data["action"] == "acknowledge"
     fields(data, "app revision stamp" if ack else "")
-    saved = {}
-    if org_peer_access.installed(db, "org_app_follows"):
-        saved = {row["app"]: row for row in db.execute(
-            "SELECT app,subscription,stamp FROM org_app_follows WHERE actor=?", (actor,))}
+    saved = subscriptions(db, actor)
     result = []
     for access in hub.following(db, ctx.now, actor):
         profile = access.install.profile

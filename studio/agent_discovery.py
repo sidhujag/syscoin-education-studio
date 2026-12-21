@@ -361,7 +361,11 @@ def _named_keys(text, keys):
     return found
 
 
-_PROSE_ALIAS = re.compile(_word("|".join(_ALIASES)))
+# Use the same ordered vocabulary as discovery. Literal keys and record
+# selection stay exact. Only prose comparisons expand the aliases.
+_PROSE_TERMS = {" ".join(words): term.casefold() for words, term in client_terms._ALIASES.items()}
+_PROSE_TERMS.update(_ALIASES)
+_PROSE_ALIAS = re.compile(_word("|".join(map(re.escape, sorted(_PROSE_TERMS, key=len, reverse=True)))))
 
 
 def _prose(value):
@@ -369,7 +373,7 @@ def _prose(value):
     # same aliases as discovery. The executable still needs its exact opening.
     value = re.sub(r"\s+", " ", value.casefold())
     value = re.sub(r"(?<=\w)['’]s(?= )", "", value)
-    return _PROSE_ALIAS.sub(lambda m: _ALIASES[m[0]], value)
+    return _PROSE_ALIAS.sub(lambda m: _PROSE_TERMS[m[0]], value)
 
 
 def _record_subject(head, goal):
@@ -379,9 +383,9 @@ def _record_subject(head, goal):
         _OUTPUT_TYPE.sub("", goal.casefold()).rstrip(" .?!"))
     if not reference:
         return None
-    owner = re.escape(reference[1].casefold())
+    owner = re.escape(_prose(reference[1]))
     if reference[2]:
-        token = r"#?" + re.escape(reference[2].casefold())
+        token = r"#?" + re.escape(_prose(reference[2]))
         owner = rf"(?:{owner}(?:\s+{token})?|{token})"
     return rf"{owner}(?:['’]s)?"
 
@@ -430,9 +434,13 @@ def _different_field(phrase, goal, owner, text, declared, compound):
     # qualifier before that name identifies a sibling, not an update.
     subject = "the|its" if not owner else rf"(?:the\s+)?{owner}|the|its"
     boundary = _field_boundary(subject)
-    if match:
-        boundary = rf"(?:{boundary}|{_word(re.escape(field))}\s+)"
-    if any(re.search(boundary + re.escape(word) + r"(?:\s+(?:is|was|are|were)\b|\s*[:=])", evidence)
+    # Retain the order and all qualifiers of a requested name, even
+    # when none of them occur in the method's literal opening.
+    phrase = " ".join(term.casefold() for _, term in _key_parts(wanted) if term in requested)
+    separator = r"(?:\s+(?:is|was|are|were)\b|\s*[:=])"
+    if phrase and re.search(_word(re.escape(phrase)) + separator, evidence):
+        return True
+    if any(re.search(boundary + re.escape(word.casefold()) + separator, evidence)
            for word in missing):
         return True
     return declared is not None and not requested <= _concepts(_subject(declared))
@@ -496,7 +504,7 @@ def ambiguous_input(reader, text, goal="", *, declared=None):
         if re.search(r"\w\s+\Z", prefix):
             qualifier = prefix[head.end():] if head else prefix
             qualifier = re.split(r"(?<=[.!?;,])\s+", qualifier)[-1]
-            if not re.fullmatch(subject, qualifier.strip(), re.I):
+            if not re.fullmatch(subject, _prose(qualifier.strip()), re.I):
                 return True
         if _ambiguous_field(phrase, text, subject):
             return True

@@ -664,6 +664,28 @@ class FormattedReaders(shared.Connected):
                     self.assertFalse(agent_discovery.ambiguous_input(reader,base,goal))
                     self.assertTrue(agent_discovery.ambiguous_input(reader,base+f" Correction—the {other} is gold.",goal))
 
+    def test_declared_compound_names_remain_distinct_from_the_learned_opening(self):
+        examples = [dict(input=f"the mark is {v}.", output=v) for v in ("red","blue")]
+        reader = agent_synthesis.reader(agent_synthesis.proposal("Read",examples))
+        prompt = "Read the tracking ID for order B."
+        for label,expected in (("tracking identifier",True),("tracking ID",True),("payment ID",False)):
+            text = f"order B: the mark is green. The {label} is yellow."
+            with self.subTest(label=label):
+                self.assertEqual(agent_discovery.ambiguous_input(reader,text,prompt,
+                                  declared="Read the tracking identifier"),expected)
+
+    def test_record_and_field_use_the_same_vocabulary_for_corrections(self):
+        for subject,field,edit in (("CPU","CPU temperature","A9 temperature"),
+                                   ("pkg","pkg status","A9 status"),
+                                   ("order","transaction ID","tx identifier")):
+            examples = [dict(input=f"the {field} is {v}.",output=v) for v in ("red","blue")]
+            reader = agent_synthesis.reader(agent_synthesis.proposal("Read",examples))
+            base = f"{subject} A9: the {field} is green."
+            question = f"Read the {field} for {subject} A9."
+            with self.subTest(field=field):
+                self.assertFalse(agent_discovery.ambiguous_input(reader,base,question))
+                self.assertTrue(agent_discovery.ambiguous_input(reader,base+f" Correction—{edit} is gold.",question))
+
     def test_an_explicit_field_can_start_in_the_second_sentence(self):
         for name in ("rental", "payment"):
             examples = [dict(input=f"the {name} status is {v}.", output=v) for v in ("blue", "red")]

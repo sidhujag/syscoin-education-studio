@@ -28,7 +28,7 @@ A run instruction in the title also counts. “Run lookup-v1 twice. Run zksys-rp
 
 For an extra round, state the final minimum for each benchmark. “Five in total, two apiece” allows the fifth run on either benchmark. Choose a whole number for each minimum. To describe someone else’s published results, ask for a citation. Ask for local reproduction only when the assignment needs new runs.
 
-If a paper reports two runs of `lookup-v1` and three of `zksys-rpc-v1`, “Reproduce those counts locally” requires that same split. A new instruction sets its own minimum. “Use four local runs total” allows two of each, and “Run only `lookup-v1` twice” requires just two lookup runs.
+If a paper reports two runs of `lookup-v1` and three of `zksys-rpc-v1`, “Reproduce those counts locally” requires that same split. Restating the matching total as “Reproduce those counts locally (five runs total)” keeps both minimums. A new instruction sets its own minimum. “Use four local runs total” allows two of each, and “Run only `lookup-v1` twice” requires just two lookup runs.
 
 Choose **Observe results** or check each benchmark’s own target when the metrics have different units. Use separate assignments for numeric targets in different units.
 

@@ -461,3 +461,36 @@ class Counts(TestCase):
                     self.assertEqual(org_research._requirement(**row)["minimum_executions"],sum(expected.values()))
         self.assertEqual(org_research._requirement("Compare",f"Run {self.NAMES}.",
             "At least two each to check the study’s reported result. "+TARGETS),FOUR)
+
+    def test_restating_the_total_preserves_the_requested_counts(self):
+        source="The paper reports one run of lookup-v1 and three runs of zksys-rpc-v1."
+        request="Reproduce those counts locally (four runs total). "+TARGETS
+        with self.lab.write() as db:
+            task=self.c.f.task(db,FOUR,brief=source,criterion=request)
+            context=self.samples(db)
+            self.assertEqual(context["research_assignment"]["benchmark_minimums"],{"lookup-v1":1,rpc.NAME:3})
+            with self.assertRaises(store.Conflict):
+                self.lab.trial_task(db,context,[1,3,4,5],**task)
+            self.assertEqual(org_sessions.reserved(db,q.NOW+10),0)
+            job=self.lab.trial_task(db,context,[1,4,5,6],**task)
+            self.assertEqual(self.lab.fixture.review(db,self.finish(db,job)),"met")
+        store.init(self.lab.db,q.NOW+30)
+        with store.database(self.lab.db) as db:
+            self.assertEqual(self.c.f.f.standing(db),(1,0,70000,1,70000))
+
+    def test_only_an_explicit_count_reference_can_adopt_a_split_with_a_total(self):
+        source=f"The paper reports two runs each for {self.NAMES}."
+        any_split=dict.fromkeys(COUNTS,1)
+        for request,expected,total in (
+                ("Repeat the reported split. Four runs in total.",COUNTS,4),
+                ("Reproduce both benchmarks locally (4 runs total).",any_split,4),
+                ("Reproduce both and report the counts. Four runs total.",any_split,4),
+                ("Reproduce both with any split (four runs total).",any_split,4),
+                ("Reproduce those counts. Use five runs total.",any_split,5),
+                ("Reproduce those counts for lookup-v1 only (two runs total).",{"lookup-v1":2},2),
+                ("Reproduce those counts. Use one run of lookup-v1 and three runs of zksys-rpc-v1.",
+                 {"lookup-v1":1,rpc.NAME:3},4)):
+            with self.subTest(request=request):
+                row=dict(title="Confirm",brief=source,criterion=request+" "+TARGETS)
+                self.assertEqual(org_evidence.benchmark_minimums(row),expected)
+                self.assertEqual(org_research._requirement(**row),dict(FOUR,minimum_executions=total))

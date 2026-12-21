@@ -245,6 +245,9 @@ _REPORTED_AFTER=re.compile(
 # A decimal point belongs to the threshold, not the sentence boundary.
 _CLAUSE=re.compile(r"(\.(?!\d)|[!?;,\n]|\b(?:and|but|then)\b)")
 _REPEAT=r"(?:reproduce|replicate|re-?run|repeat)"
+_COUNT_OBJECT=re.compile(r" (?:the |those |these |that |this |their |its )?(?:[\w-]+['’]s? )?"
+                         r"(?:same |reported |published |original )?(?:per-benchmark |benchmark |run |trial |execution )?"
+                         r"(?:counts|split|allocation|distribution)\b")
 _REPRODUCE=re.compile(rf"\b(?:{_REPEAT}|locally|compute pool|{_FIXTURE_NAMES}|(?:local|studio) (?:compute|runs?|trials?)"
                       r"|(?:execution|run) (?:ids?|receipts?))\b")
 _NO_REPEAT=re.compile(rf"\b(?:do not|don['’]t|never) (?:{_REPEAT}|run|use (?:the )?(?:studio )?compute pool)\b")
@@ -544,17 +547,29 @@ def _matching_fixtures(choice,runs,rule):
     return True
 
 
-def _published_counts(text,cited,selected):
+def _published_counts(text,cited,request):
     """Resolve a reference using the same count rules as a direct instruction."""
+    terms=request.string
+    totals=_counts(terms)
+    if totals:
+        # A new local quantity takes precedence. Only an explicit reference
+        # to the split can restate its total without replacing the split.
+        if not _COUNT_OBJECT.match(terms,request.end()) or not all(map(_aggregate,_REQUIRES.finditer(terms))):
+            return ""
     # A shared count and its subjects can occur in separate sentences.
+    selected=_benchmarks(terms)
     amounts=_benchmark_minimums(text+"\n"+"\n".join(sorted(cited or selected)))
-    parts=[f"{n} runs of {name}" for name,n in amounts.items() if not selected or name in selected]
+    if selected:
+        amounts={name:n for name,n in amounts.items() if name in selected}
+    parts=[f"{n} runs of {name}" for name,n in amounts.items()]
+    minimum=sum(amounts.values())
     # A total for the full study cannot be assigned to just one subject.
     if not selected or cited<=selected:
         total=max(_counts(text),default=0)
-        if total>sum(amounts.values()):
+        if total>minimum:
             parts.append(f"{total} runs total")
-    return ", ".join(parts)
+            minimum=total
+    return ", ".join(parts) if all(n==minimum for n in totals) else ""
 
 
 def _measurement_terms(text):
@@ -654,12 +669,12 @@ def _measurement_terms(text):
     # The count and the request can be in different approved fields.
     if repeat and not _REQUIRES.search(terms):
         terms=affirmative
-        if published and (request:=re.search(rf"\b{_REPEAT}\b",terms)):
-            # Bind the amounts to this request, not an additional round.
-            if amounts:=_published_counts("\n".join(published),cited,_benchmarks(terms)):
-                stop=_SENTENCE.search(terms,request.end())
-                end=stop.start() if stop else len(terms)
-                terms=terms[:end]+", "+amounts+terms[end:]
+    if published and (request:=re.search(rf"\b{_REPEAT}\b",terms)):
+        # Bind the amounts to this request, not an additional round.
+        if amounts:=_published_counts("\n".join(published),cited,request):
+            stop=_SENTENCE.search(terms,request.end())
+            end=stop.start() if stop else len(terms)
+            terms=terms[:end]+", "+amounts+terms[end:]
     # Explicitly selected benchmarks take priority. With a local instruction
     # but no fresh names, use the subjects from the approved source material.
     if cited and not _benchmarks(terms) and (_local_research(terms) or _REPRODUCE.search(terms)):

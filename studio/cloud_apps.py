@@ -110,15 +110,18 @@ def _check(db, now, hub, actor, evidence, event):
         return
     require(isinstance(evidence, list) and 1 <= len(evidence) <= 2)
     for item in evidence:
-        require(isinstance(item, dict) and set(item) == {"app", "revision", "request_id", "approval"})
+        require(isinstance(item, dict) and set(item) - {"query"} == {"app", "revision", "request_id", "approval"})
         access = hub.target(db, now, actor, item)
         require(access.enabled and digest(access.authority) == item["approval"])
         row = org_app_results.saved(db, actor, request_id(item))
         receipt = org_app_results._receipt(access, row)
         require(receipt["state"] == "succeeded" and
                 (receipt.get("effect") == "read" if access.native else receipt["present"]))
+        if "query" in item:
+            require(access.native and access.native.tools[row["tool"]].channel == "reference-search"
+                    and isinstance(item["query"], str))
         if access.native:
-            org_app_results.check_sources(db, access, row, event)
+            org_app_results.check_sources(db, access, row, event, query=item.get("query"))
 
 
 def check_delivery(service, db, now, row, msg, evidence):

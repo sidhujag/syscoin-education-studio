@@ -235,6 +235,47 @@ class AppTurn(TestCase):
         self.assertFalse(self.answers())
         self.assertEqual((self.actions().count("call"), len(self.prompts)), (1, 4))
 
+    def add_note(self, title):
+        from studio import org_knowledge
+        with org_store.database(self.f.path, write=True) as db:
+            org_knowledge.remember(db, sector="studio", kind="note", title=title,
+                body="Park outside.", source="Inventory desk", shared=True, now=int(time.time()))
+
+    def after_empty_search(self, title):
+        self.ask("Please search Knowledge for Cedarwood. How many notes match?")
+        self.inputs = [("apps", "search Knowledge"), ("inspect:search", ""),
+                       ("call", '{"query":"Cedarwood"}'), ("answer", "No matches.")]
+        self.ready(3)
+        def added(req):
+            reply = self.f.exchange(req)
+            if req["data"].get("action") == "call":
+                self.add_note(title)
+            return reply
+        return self.wake(send=added)
+
+    def test_new_match_after_empty_search_stops_report(self):
+        self.assertEqual(self.after_empty_search("Cedarwood"), "held")
+        self.assertEqual(len(self.prompts), 3)
+        self.assertFalse(self.answers())
+        with org_store.database(self.f.path) as db:
+            self.assertNotIn("Cedarwood", db.execute("SELECT refs FROM org_app_sources").fetchone()[0])
+
+    def test_unrelated_addition_preserves_empty_search(self):
+        self.assertEqual(self.after_empty_search("Freight"), "completed")
+        self.assertEqual(self.answers(), ["No matches."])
+
+    def test_second_match_changes_count_at_delivery_and_on_cold_retry(self):
+        self.inventory()
+        self.inputs[-1] = ("answer", "One note matches.")
+        def added(req):
+            if req["action"] == "deliver":
+                self.add_note("Cargo lift schedule")
+            return self.f.exchange(req)
+        self.assertIn(self.wake(send=added), ("held", "check slot"))
+        self.assertEqual(self.wake(), "held")
+        self.assertFalse(self.answers())
+        self.assertEqual((self.actions().count("call"), len(self.prompts)), (1, 4))
+
     def test_unrelated_withdrawal_preserves_the_answer_and_the_exact_receipt(self):
         self.inventory()
         def changed(req):

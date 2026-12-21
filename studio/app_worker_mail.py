@@ -203,12 +203,12 @@ def _worker(ctx):
             return _current(ctx, ctx.actor)
 
 
-def _private(ctx):
+def _private(ctx, *, selected=None):
     row = _worker(ctx)
     if not row:
         raise PermissionError
     who = store.member(ctx.db, ctx.actor)
-    return row, who, mail.turn(ctx.db, who, {}, ctx.now, worker=row)
+    return row, who, mail.turn(ctx.db, who, {}, ctx.now, worker=row, selected=selected)
 
 
 def _grants(ctx, row):
@@ -393,7 +393,9 @@ def _draft(ctx, args):
 
 def _submit(ctx, args):
     _check(args)
-    row, who, context = _private(ctx)
+    # Later arrivals can displace a reviewed draft from the six suggestions.
+    # Reopen its one eligible choice, then verify the original draft and expiry.
+    row, who, context = _private(ctx, selected=args["id"])
     previous = ctx.db.execute("""SELECT stamp,expires FROM org_worker_mail_drafts
         WHERE actor=? AND request=? AND inbox=? AND submission IS NULL AND expires>?""",
         (ctx.actor,args["draft"],row["id"],ctx.now)).fetchone()

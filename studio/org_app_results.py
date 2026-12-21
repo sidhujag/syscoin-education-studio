@@ -32,7 +32,7 @@ def _bind_sources(db, row, event, answer):
                (row["id"], event, encode(refs)))
 
 
-def check_sources(db, access, row, event):
+def check_sources(db, access, row, event, *, query=None):
     """Authority to open an app can survive the withdrawal of a particular item."""
     adapter = access.native
     verify = adapter.tools[row["tool"]].recheck
@@ -40,7 +40,8 @@ def check_sources(db, access, row, event):
         require(seats.installed(db, "org_app_sources"))
         proof = db.execute("SELECT refs FROM org_app_sources WHERE receipt=? AND event=?",
                            (row["id"], event)).fetchone()
-        require(proof and verify(adapter.context, json.loads(proof[0])))
+        selector = {} if query is None else dict(query=query)
+        require(proof and verify(adapter.context, json.loads(proof[0]), **selector))
 
 
 def _receipt(access, row):

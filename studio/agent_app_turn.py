@@ -260,6 +260,9 @@ class Turn:
         for step in ("read", "next"):
             self.evidence.append(dict(app=app["id"], revision=app["revision"],
                                       request_id="app-" + digest([self.key, step]), approval=plan["tool"]["approval"]))
+            if app["native"] and plan["tool"].get("protocol", {}).get("channel") == "reference-search":
+                # Return the original selector for local rechecks. Studio stores only its digest.
+                self.evidence[-1]["query"] = plan["arguments"]["query"]
             with ExitStack() as running:
                 result = self._decide(step, lambda: self._read(step, plan, running))
             if result.get("state") != "completed":

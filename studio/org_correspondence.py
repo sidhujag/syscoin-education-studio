@@ -358,7 +358,7 @@ def inquiry(m):
                 question=org_mail._EMAIL.sub("[address]",m["body"])[:480])
 
 
-def turn(db,who,context,now,*,worker=None):
+def turn(db,who,context,now,*,worker=None,selected=None):
     """Private mail projection. Signed worker callers supply their current approval."""
     if not _private_member(db,who,context,worker):
         return {}
@@ -369,6 +369,8 @@ def turn(db,who,context,now,*,worker=None):
     choices=[]
     if a:
         for o in _options(db,a,now,worker=worker):
+            if selected is not None and o["id"]!=selected:
+                continue
             if o["action"]=="meeting" and len(choices)>=2:
                 continue
             m,c=o["source"],o["contact"]
@@ -380,7 +382,7 @@ def turn(db,who,context,now,*,worker=None):
             else:
                 choice.update(inquiry(m))
             choices.append(choice)
-            if len(choices)>=6:
+            if selected is not None or len(choices)>=6:
                 break
 
     if choices:

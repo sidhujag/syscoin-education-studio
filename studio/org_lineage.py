@@ -183,11 +183,13 @@ admission. A future invitation may have no live meet yet.""" + CHANGE_GUIDE
 CALENDAR_CHANGED = "My calendar changed while I was replying. I can’t confirm the other details."
 
 
-def private_calendar(db,swarm,who,now):
+def private_calendar(db,swarm,who,now,*,following=False):
     """Look up this member's display data only, with no mail or attendance authority."""
     from . import org_readers
     read=getattr(swarm,"org_calendar",None)
     if read and not org_readers.reading(who):
+        if following:
+            return read(db,who["id"],now,following=True)
         return deepcopy(read(db,who["id"],now))
 
 

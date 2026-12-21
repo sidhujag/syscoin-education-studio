@@ -47,9 +47,13 @@ def _calendar(member, name, calendar, *, owner=False):
     if not calendar or calendar["state"] != "checked":
         text = f"Calendar is unavailable for {name}."
     else:
-        count = len(calendar["invitations"])
+        shown = len(calendar["invitations"])
+        count = calendar.get("total", shown)
         changes = len(calendar.get("recent_changes", ()))
-        text = f"{name} · {count} invitation{'s' if count != 1 else ''} · {changes} recent change{'s' if changes != 1 else ''}"
+        text = f"{name} · {count} invitation{'s' if count != 1 else ''}"
+        if count > shown:
+            text += f" (showing {shown})"
+        text += f" · {changes} recent change{'s' if changes != 1 else ''}"
         # Calendar titles and times never identify or authorize a visit.
         if owner:
             actions = (_check(member, name),)
@@ -152,12 +156,16 @@ def _status(ctx, args):
                  actions=reads if status["meet"] else ())
 
 
-def _mine(ctx, args):
+def _personal_calendar(ctx, *, following=False):
     from . import org_lineage
     if not _grant(ctx, meeting=True) or not _reader(ctx):
         raise PermissionError()
     who = store.member(ctx.db, ctx.actor)
-    calendar = org_lineage.private_calendar(ctx.db, ctx.service.swarm, who, ctx.now)
+    return who, org_lineage.private_calendar(ctx.db, ctx.service.swarm, who, ctx.now, following=following)
+
+
+def _mine(ctx, args):
+    who, calendar = _personal_calendar(ctx)
     return _calendar(ctx.actor, who["name"], calendar)
 
 
@@ -229,7 +237,7 @@ def changes(ctx):
         status = _voice(ctx)
         if not status["meet"]:
             return digest(status)
-        calendar = _mine(ctx, {}).data["calendar"] if _reader(ctx) else None
+        calendar = _personal_calendar(ctx, following=True)[1] if _reader(ctx) else None
         return digest([status, calendar, _visit(ctx)])
     if not ctx.owner:
         return None

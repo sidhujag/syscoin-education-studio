@@ -25,6 +25,8 @@ The operator can set `fleet.tick(["tala"], mail_tools=True, apps=True)` for the 
 
 Studio checks access before the worker asks the model to write an answer and again when the reply is delivered. For built-in reads, Studio can also check the exact record, filtered page or local state behind the answer. It keeps references and fingerprints for the pending reply and clears them on delivery. For example, withdrawing a cited note stops the reply. A new matching inquiry changes the inbox page. For an empty search, any inbox change calls for a fresh check. External results describe what the provider returned at the time of the call. Studio checks current permission to use them without calling the provider again.
 
+For guided Knowledge answers, update the worker and API together. Version 0.3.1 sends the original search selector again when checking a pending reply. Studio compares the permitted page with its fingerprint, so a new match can invalidate an earlier “nothing found” answer. A direct key checks the named item. Older workers can still use the ordinary SDK, but Studio holds a guided reply if it lacks the evidence needed to check a new search. Keep the original store, placement and request IDs when updating.
+
 ## Find and use a service
 
 Use the original personal store and the verified Studio origin used for enrollment. If placement has changed, check signed status first. This example assumes the operator has installed and authorized the sample service with ID `forge`.

@@ -399,6 +399,7 @@ test("A participant can review personal access from a summary and go back to the
   state.hook=body=>{
     if(body.action==="preferences"){
       assert.equal(body.enabled,true);
+      assert.equal(body.from_event,card.event);
       app.enabled=true;
       delete card.can_enable;
       card.data={checks:24};card.stamp="s2";
@@ -415,31 +416,93 @@ test("A participant can review personal access from a summary and go back to the
   assert.equal(requests.some(d=>["preferences","call","tools"].includes(d.action)),false);
   await button(p,"Enable app").click();
   await p.getByText(/Enabled for you/).waitFor();
-  await p.locator(".apps-host").getByRole("button",{name:"Back",exact:true}).click();
+  await shot(p,"guest-return-320");
+  await button(p,"Back to snapshot").click();
   await p.locator(".apps-host").getByText("24",{exact:true}).waitFor();
   await shot(p,"guest-enabled-320");
   assert.equal(await button(p,"Review app access").count(),0);
   assert.equal(requests.filter(d=>d.action==="preferences").length,1);
-  assert.equal(requests.some(d=>["call","share","vote"].includes(d.action)),false);
+  assert.equal(requests.some(d=>["tools","describe","call","share","vote"].includes(d.action)),false);
   assert.equal(await fits(p),true);
   await button(p,"Close Apps").click();
   assert.equal(await draft.inputValue(),"I’ll check.");
   assert.deepEqual(writes,[]);
 });
 
-test("Reviewing access to a previous revision cannot prompt to enable its replacement",async t=>{
-  const {p,requests,card,app}=await mount(t,{role:"participant"});
+test("Reviewing access to a live poll recovers a lost enable response without contacting the provider",async t=>{
+  const {p,card,app,requests}=await mount(t,{role:"participant",width:390});
   app.enabled=false;
+  const {counts,choices,choice}=card;
   for(const key of ["choices","choice","counts"])delete card[key];
-  Object.assign(card,{mode:"snapshot",can_enable:true});
+  card.can_enable=true;
   await p.locator(".ph-main .ap-open").click();
-  await button(p,"Review app access").waitFor();
-  app.revision="r2";
   await button(p,"Review app access").click();
-  await p.getByText("Access to this shared result has changed.",{exact:true}).waitFor();
-  assert.equal(await button(p,"Enable app").count(),0);
-  assert.equal(requests.some(d=>["preferences","tools","call"].includes(d.action)),false);
+  await button(p,"Enable app").waitFor();
+  const saves=[];
+  await p.route("**/api/studio?op=apps",async route=>{
+    const body=route.request().postDataJSON();
+    if(body.action!=="preferences")return route.fallback();
+    saves.push(body);app.enabled=true;delete card.can_enable;
+    Object.assign(card,{counts,choices,choice,data:{times:choices},stamp:"s2"});
+    return route.abort();
+  });
+  await button(p,"Enable app").click();
+  await button(p,"Back to poll").click();
+  await p.locator(".apps-host .ap-choice").first().waitFor();
+  assert.equal(saves.length,1);
+  assert.equal(saves[0].from_event,card.event);
+  assert.equal(requests.some(d=>!["catalog","shared"].includes(d.action)),false);
 });
+
+for(const change of ["previous revision","different operation","removed post"]){
+  test("Reviewing access to a "+change+" cannot prompt to enable its replacement",async t=>{
+    const {p,requests,card,app}=await mount(t,{role:"participant"});
+    app.enabled=false;
+    for(const key of ["choices","choice","counts"])delete card[key];
+    Object.assign(card,{mode:"snapshot",can_enable:true});
+    await p.locator(".ph-main .ap-open").click();
+    await button(p,"Review app access").waitFor();
+    if(change==="previous revision")app.revision="r2";
+    if(change==="different operation")delete card.can_enable;
+    if(change==="removed post")card.event++;
+    await button(p,"Review app access").click();
+    await p.getByText("Access to this shared result has changed.",{exact:true}).waitFor();
+    assert.equal(await button(p,"Enable app").count(),0);
+    assert.equal(requests.some(d=>["preferences","tools","call"].includes(d.action)),false);
+  });
+}
+
+for(const role of ["owner","participant"]){
+  test("A late app access lookup leaves the "+role+" draft and caret alone",async t=>{
+    const {p,dm,card,app,requests}=await mount(t,{role,width:1320});
+    if(role==="owner")await dm();
+    app.enabled=false;
+    for(const key of ["choices","choice","counts"])delete card[key];
+    Object.assign(card,{mode:"snapshot",can_enable:true});
+    const area=role==="owner"?"#messages":".ph-main";
+    const draft=p.locator(role==="owner"?"#draft":".ph-main textarea");
+    await draft.fill("Do deploy.");
+    let release;
+    const wait=new Promise(done=>{release=done;});
+    t.after(release);
+    await p.route("**/api/studio?op=apps",async route=>{
+      const body=route.request().postDataJSON();
+      if(body.action==="catalog"&&body.query===app.id)await wait;
+      return route.fallback();
+    });
+    await p.locator(area+" .ap-open").last().click();
+    await button(p,"Review app access").click();
+    await p.clock.fastForward(2300);
+    await p.getByText("Still loading…",{exact:true}).waitFor();
+    await draft.focus();await draft.evaluate(el=>el.setSelectionRange(2,2));
+    await p.keyboard.type(" n");release();
+    await button(p,"Enable app").waitFor();
+    await p.keyboard.type("ot");
+    assert.equal(await draft.inputValue(),"Do not deploy.");
+    assert.equal(await draft.evaluate(el=>el===document.activeElement&&el.selectionStart),6);
+    assert.equal(requests.some(d=>!["catalog","shared"].includes(d.action)),false);
+  });
+}
 
 test("A human author label stays on one line in a narrow channel",async t=>{
   const {p,human,history}=await mount(t,{width:320,height:690});

@@ -379,11 +379,15 @@ class Directory:
         return dict(page, pins=pins[:12])
 
     def preferences(self, db, now, actor, data):
-        fields(data, "app revision", "enabled pinned subscribed")
+        fields(data, "app revision", "enabled pinned subscribed from_event")
         item = self.target(db, now, actor, data)
         patch = {k: data[k] for k in ("enabled", "pinned", "subscribed") if k in data}
         if not patch or not all(type(v) is bool for v in patch.values()):
             raise ValueError("Choose which personal setting to change.")
+        if "from_event" in data:
+            from . import org_app_chat
+            require(patch == {"enabled": True})
+            org_app_chat.check_enable(db, now, self, actor, data)
         old = item.prefs
         state = dict(old, **patch)
         if not state["enabled"]:

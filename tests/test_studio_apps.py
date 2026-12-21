@@ -316,6 +316,32 @@ class Apps(TestCase):
                 self.assertEqual(waited,[i])
                 self.assertEqual(len(self.calls),int(i=="current"))
 
+    def test_enable_from_shared_result_checks_that_exact_operation_at_save(self):
+        target = self.open()
+        self.api(dict(CALL, **target))
+        share = dict(source=REQ, destination=self.dest, **target)
+        preview = self.api(dict(action="preview", **share))
+        card = self.api(dict(action="share", mode="live", request_id=preview["post_id"],
+                             stamp=preview["stamp"], **share))["item"]
+        enable = dict(action="preferences", enabled=True, from_event=card["event"], **target)
+        self.entry["access"][self.room.actor] = dict(invoke=["hidden"], revision="2")
+        self.install()
+        self.assertRaises(store.Conflict, self.api, enable, "guest")
+        item, = self.api(dict(action="catalog"), "guest")["items"]
+        self.assertTrue(item["permissions"]["invoke"])
+        self.assertFalse(item["enabled"])
+        self.entry["access"][self.room.actor] = GRANT
+        self.install()
+        self.assertRaises(store.Conflict, self.api, dict(enable, from_event=card["event"]+1), "guest")
+        self.assertTrue(self.api(enable, "guest")["item"]["enabled"])
+        app, = self.client.catalog()["items"]
+        shared, = self.client.shared(self.dest, events=[card["event"]])["items"]
+        self.assertTrue(shared["can_enable"])
+        self.assertRaises((ValueError, store.Conflict), self.client.preferences, app,
+                          enabled=True, from_event=card["event"]+1)
+        self.assertTrue(self.client.preferences(app, enabled=True, from_event=card["event"])["enabled"])
+        self.assertEqual(len(self.calls), 1)
+
     def test_inline_live_card_and_backfill_only_from_subscription(self):
         target = self.open()
         self.api(dict(CALL,**target))

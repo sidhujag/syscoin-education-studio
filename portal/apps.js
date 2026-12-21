@@ -574,7 +574,7 @@ export function createApps(host){
         Object.assign(app,next,{view_stamp:next.view_stamp});
         // Pin and Follow can finish independently. Keep a live private
         // answer and an open confirmation in place only under the same grant.
-        if(sameAccess&&main.childElementCount){
+        if(sameAccess&&main.childElementCount&&!(v.fromCard&&!app.enabled)){
           syncPreferences(app);
           if(v.kind==="app"||v.kind==="tool"||v.viewStamp)return;
         }
@@ -1173,7 +1173,7 @@ export function createApps(host){
   async function preference(app,values,control){
     const token=serial,entry=session;
     if(!live(token)||control.disabled)return;
-    const observed=current().observed;
+    const {observed,fromCard}=current();
     const matches=()=>Object.keys(values).every(key=>app[key]===values[key]);
     control.disabled=true;
     const info=progressInStatus(status(),"Saving…","Still saving. Please wait…");
@@ -1188,7 +1188,8 @@ export function createApps(host){
     }
     reveal();
     try{
-      const {item}=await host.api({action:"preferences",...identity(app),...values});
+      const guard=fromCard&&values.enabled?{from_event:fromCard.event}:{};
+      const {item}=await host.api({action:"preferences",...identity(app),...values,...guard});
       if(entry!==session)return;
       settingsChange++;
       if("enabled" in values)host.changed?.(null);
@@ -1277,13 +1278,23 @@ export function createApps(host){
     return box;
   }
   async function appPage(v,token){
-    if(typeof v.app==="string"){
-      const app=await lookup(v.app);
+    if(v.fromCard&&!v.app.enabled){
+      // An installation can still allow a different operation. Check the
+      // shared event itself before offering to enable it for this one.
+      const [app,card]=await Promise.all([typeof v.app==="string"?lookup(v.app):v.app,
+        currentCard(v.fromCard)]);
       if(!live(token))return;
-      if(v.cardRevision&&(v.cardRevision!==app.revision||!app.permissions.invoke)){
+      const allowed=app.enabled?card?.data!=null:card?.can_enable;
+      if(!allowed||v.fromCard.revision!==app.revision||!app.permissions.invoke){
         main.append(hint("Access to this shared result has changed."));return;
       }
-      v.app=app;v.title=app.name;paint();
+      v.app=app;
+    }else if(typeof v.app==="string"){
+      const app=await lookup(v.app);
+      if(!live(token))return;
+      // The panel is already open. A late lookup must respect focus
+      // that has moved back to the conversation.
+      v.app=app;v.title=app.name;paint(true);
       return;
     }
     const a=v.app;
@@ -1300,6 +1311,11 @@ export function createApps(host){
     }
     main.append(div("identity",logo(a.name),div("copy",node("strong","",a.provider),
       hint(line(a.native?"Built-in app":a.builtin?"Built into Studio":a.id,a.enabled?"Enabled for you":"Off for you")))));
+    if(a.enabled&&v.fromCard){
+      // Reviewing a shared post doesn't need a provider connection.
+      main.append(button(v.fromCard.mode==="live"?"Back to poll":"Back to snapshot",back,"ap-primary"));
+      return;
+    }
     if(a.description)main.append(hint(a.description));
     if(!a.enabled){
       const enable=button("Enable app",()=>preference(a,{enabled:true},enable),"ap-primary");
@@ -1734,11 +1750,13 @@ export function createApps(host){
     if(launcher)launch(view,launcher);
     else push(view,justShared);
   }
-  async function detail(v,token){
-    const {event,destination}=v.card;
+  async function currentCard({event,destination,app,revision}){
     const {items}=await host.api({action:"shared",destination,events:[event]});
+    return items.find(row=>row.event===event&&row.app===app&&row.revision===revision);
+  }
+  async function detail(v,token){
+    const c=await currentCard(v.card);
     if(!live(token))return;
-    const c=items.find(row=>row.event===event&&row.app===v.card.app&&row.revision===v.card.revision);
     if(!c){
       main.append(hint("This shared item is no longer available."));return;
     }
@@ -1749,7 +1767,7 @@ export function createApps(host){
     if(c.can_enable){
       // Only a deliberate visit opens the catalog. A second action is
       // required to enable the app and Back reads the current card again.
-      const review=button("Review app access",()=>push({kind:"app",app:c.app,title:c.name,cardRevision:c.revision}));
+      const review=button("Review app access",()=>push({kind:"app",app:c.app,title:c.name,fromCard:c}));
       review.ariaDescription=appSource(c);
       bar.append(hint("This app is off for you. Enable it to see the shared details."),review);
       return;

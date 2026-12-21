@@ -455,6 +455,15 @@ _PREVIEW = {"action", "app", "revision", "source", "destination"}
 _WRITE = {"action", "stamp", "request_id"}
 
 
+def check_enable(db, now, hub, actor, data):
+    """Check the shared operation under the same transaction as personal consent."""
+    event = store.integer(data["from_event"], 1, _MAX, "message")
+    card = _View(db, now, hub, actor).exact(event)
+    if (card["app"] != data["app"] or card["revision"] != data["revision"]
+            or not card.get("can_enable")):
+        raise store.Conflict(_CLOSED)
+
+
 def dispatch(db, now, hub, actor, data):
     action = data.get("action") if isinstance(data, dict) else None
     view = _View(db, now, hub, actor)

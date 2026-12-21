@@ -139,8 +139,9 @@ class Client:
         return self._send("install_change", app=preview["item"]["id"], installed=preview["installed"],
                           preview=preview["preview"], request_id=request_id)["receipt"]
 
-    def preferences(self, app, *, enabled=None, pinned=None, subscribed=None):
-        changes = dict(enabled=enabled, pinned=pinned, subscribed=subscribed)
+    def preferences(self, app, *, enabled=None, pinned=None, subscribed=None, from_event=None):
+        """Use enabled=True and from_event to require access to a particular shared result."""
+        changes = dict(enabled=enabled, pinned=pinned, subscribed=subscribed, from_event=from_event)
         if self._question:
             changes["follow_stamp"] = app["follow_stamp"]
         return self._send("preferences", **_app(app),

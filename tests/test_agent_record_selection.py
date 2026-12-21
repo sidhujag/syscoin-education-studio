@@ -614,7 +614,8 @@ class FormattedReaders(shared.Connected):
         reader = agent_synthesis.reader(agent_synthesis.proposal("Status", examples))
         text = opening + "pending."
         for prompt in ("Delivery A9: read the delivery status.", "What is the delivery status for delivery #A9?",
-                       "For delivery A9, read the delivery status.", "For delivery A9, what is the delivery status?"):
+                       "For delivery A9, read the delivery status.", "For delivery A9, what is the delivery status?",
+                       "For delivery A9 read the delivery status.", "For delivery A9 please report the delivery status."):
             with self.subTest(prompt=prompt):
                 self.assertFalse(agent_discovery.ambiguous_input(reader, text, prompt))
                 update = text + " Correction—delivery A9 status is ready."
@@ -645,11 +646,23 @@ class FormattedReaders(shared.Connected):
         reader = agent_synthesis.reader(agent_synthesis.proposal("Target address", examples))
         goal = "Read the target address for project 7."
         for sibling, hold in (("", False), ("The target directory is src.", False),
-                              ("The target address is home.", True), ("The address is home.", True)):
+                              ("The target address is home.", True), ("The address is home.", True),
+                              ("The return address is home.", False)):
             with self.subTest(sibling=sibling):
                 value = "project 7: target is main. " + sibling
                 self.assertEqual(agent_discovery.ambiguous_input(reader, value, goal,
                                                                 declared="Read the target address"), hold)
+
+    def test_short_and_long_names_identify_the_same_field_in_a_correction(self):
+        for full,short in (("identifier","ID"), ("architecture","arch"), ("package","pkg")):
+            for first,other in ((full,short),(short,full)):
+                with self.subTest(first=first, other=other):
+                    examples = [dict(input=f"the {first} is {v}.", output=v) for v in ("blue","red")]
+                    reader = agent_synthesis.reader(agent_synthesis.proposal("Project field",examples))
+                    base = f"project 7: the {first} is green."
+                    goal = f"Read the {other} for project 7."
+                    self.assertFalse(agent_discovery.ambiguous_input(reader,base,goal))
+                    self.assertTrue(agent_discovery.ambiguous_input(reader,base+f" Correction—the {other} is gold.",goal))
 
     def test_an_explicit_field_can_start_in_the_second_sentence(self):
         for name in ("rental", "payment"):

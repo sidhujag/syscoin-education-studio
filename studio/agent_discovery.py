@@ -158,7 +158,8 @@ _COMPOUND = re.compile(r"[|,+]|" + _word("and|or|with"))
 _OPENER = agent_synthesis.OPENER
 _LABEL = agent_synthesis.LABEL
 _PREPOSITIONS = ("for", "from", "on", "in", "of", "about")
-_REFERENT = re.compile(r"\b(?:" + "|".join(_PREPOSITIONS) + r")\s+(?:the\s+)?([\w.-]+)(?:\s+#?([\w.-]+))?(?=$|[,;:])")
+_REFERENT = re.compile(r"\b(?:" + "|".join(_PREPOSITIONS) + r")\s+(?:the\s+)?([\w.-]+)(?:\s+#?([\w.-]+))?"
+                      rf"(?=$|[,;:]|\s+(?:\w+\s+)*{_REQUEST.pattern})")
 _HEADER = re.compile(r"(?<![\w.-])([\w.-]{1,64})[ \t]+#?([\w.-]{1,64})[ \t]*:")
 RECORD_HELP = "Choose one record. Name its identifier or provide just that record as the tool input."
 _FILLER = {"failed", "failing", "fail", "field", "value", "only", "output", "result"}
@@ -360,11 +361,15 @@ def _named_keys(text, keys):
     return found
 
 
+_PROSE_ALIAS = re.compile(_word("|".join(_ALIASES)))
+
+
 def _prose(value):
-    # Only comparison ignores presentation and possessives. The
-    # executable must still find its exact opening.
+    # Compare a question, a learned field and its corrections using the
+    # same aliases as discovery. The executable still needs its exact opening.
     value = re.sub(r"\s+", " ", value.casefold())
-    return re.sub(r"(?<=\w)['’]s(?= )", "", value)
+    value = re.sub(r"(?<=\w)['’]s(?= )", "", value)
+    return _PROSE_ALIAS.sub(lambda m: _ALIASES[m[0]], value)
 
 
 def _record_subject(head, goal):
@@ -379,6 +384,11 @@ def _record_subject(head, goal):
         token = r"#?" + re.escape(reference[2].casefold())
         owner = rf"(?:{owner}(?:\s+{token})?|{token})"
     return rf"{owner}(?:['’]s)?"
+
+
+def _field_boundary(subject):
+    """Start of a standalone reference, excluding other field qualifiers."""
+    return rf"(?:^|[^\w\s.-] ?|[.-] |\b(?:{subject}) )"
 
 
 def _different_field(phrase, goal, owner, text, declared, compound):
@@ -416,7 +426,13 @@ def _different_field(phrase, goal, owner, text, declared, compound):
     if not missing:
         return False
     evidence = _prose(text)
-    if any(re.search(_word(re.escape(word)) + r"(?:\s+(?:is|was|are|were)\b|\s*[:=])", evidence)
+    # A shortened declaration may stand for the output. A different
+    # qualifier before that name identifies a sibling, not an update.
+    subject = "the|its" if not owner else rf"(?:the\s+)?{owner}|the|its"
+    boundary = _field_boundary(subject)
+    if match:
+        boundary = rf"(?:{boundary}|{_word(re.escape(field))}\s+)"
+    if any(re.search(boundary + re.escape(word) + r"(?:\s+(?:is|was|are|were)\b|\s*[:=])", evidence)
            for word in missing):
         return True
     return declared is not None and not requested <= _concepts(_subject(declared))
@@ -437,7 +453,7 @@ def _ambiguous_field(field, text, subject):
         # The record's name can replace itself in a correction, not an
         # unrelated qualifier such as "payment" in "payment status".
         aliases = subject if re.fullmatch(subject, qualifier, re.I) else "the|its"
-        boundary = rf"(?:^|[^\w\s.-] ?|[.-] |\b(?:{aliases}) )"
+        boundary = _field_boundary(aliases)
         ends.update(m.end() for m in re.finditer(boundary + re.escape(field), text, re.I))
     return len(ends) != 1
 

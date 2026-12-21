@@ -1219,6 +1219,11 @@ export function createApps(host){
       }
     }catch(e){
       if(entry!==session)return;
+      // Another session may already have enabled this app, or this post
+      // may have lost its grant. Read both again without repeating the save.
+      if(fromCard&&values.enabled&&e?.status===409&&live(token)){
+        return push({kind:"app",app:app.id,title:app.name,fromCard,conflict:message(e)},true);
+      }
       // A missing response can mean the preference is already saved. Read
       // the current state, including disabled apps, without a second write.
       if(!definite(e)){
@@ -1287,10 +1292,13 @@ export function createApps(host){
       const [app,card]=await Promise.all([typeof v.app==="string"?lookup(v.app):v.app,
         currentCard(v.fromCard)]);
       if(!live(token))return;
-      const allowed=app.enabled?card?.data!=null:card?.can_enable;
-      if(!allowed||v.fromCard.revision!==app.revision||!app.permissions.invoke){
-        main.append(hint("Access to this shared result has changed."));return;
+      const allowed=app.enabled?card?.data!=null||card?.choices:card?.can_enable;
+      if(!allowed||v.fromCard.revision!==app.revision||!app.permissions.invoke||(v.conflict&&!app.enabled)){
+        main.append(status(v.conflict||"Access to this shared result has changed."),
+          button("Back to post",back,"ap-primary"));
+        return;
       }
+      delete v.conflict;
       v.app=app;
     }else if(typeof v.app==="string"){
       const app=await lookup(v.app);
@@ -1329,9 +1337,9 @@ export function createApps(host){
       const allowed=a.native?native:a.permissions.invoke?(a.permissions.present?
         "You choose when to run privately and share permitted results.":"You can run privately. Sharing is unavailable."):
         "You don’t have permission to run operations.";
-      const box=div("box",heading("Enable for yourself"),hint(allowed+" Enabling won’t send anything from your chat or follow updates."));
+      const box=div("box",heading("Enable for yourself"),hint(allowed+" Enabling won’t send anything from your chat or follow updates."),enable);
+      // The next save replaces the status beside the button, even on refusal.
       if(checkEnable)box.append(status("This app is still off. Try again."));
-      box.append(enable);
       main.append(box);
       return;
     }

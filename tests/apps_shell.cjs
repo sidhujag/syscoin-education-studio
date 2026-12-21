@@ -429,7 +429,7 @@ test("A participant can review personal access from a summary and go back to the
   assert.deepEqual(writes,[]);
 });
 
-test("A lost Enable request explains that access stayed off and waits for an explicit retry",async t=>{
+for(const outcome of ["success","access changed","enabled elsewhere"])test("A lost Enable request waits for a manual retry and checks the current choice: "+outcome,async t=>{
   const {p,app,card,requests}=await mount(t,{role:"participant",width:320,height:568});
   app.enabled=false;
   const {counts,choices,choice}=card;
@@ -438,14 +438,21 @@ test("A lost Enable request explains that access stayed off and waits for an exp
   await p.locator(".ph-main .ap-open").click();
   await button(p,"Review app access").click();
   const saves=[];
+  let finish;
+  const retry=new Promise(resolve=>{finish=resolve;});
   await p.route("**/api/studio?op=apps",async route=>{
     const body=route.request().postDataJSON();
     if(body.action!=="preferences")return route.fallback();
     saves.push(body);
     if(saves.length===1)return route.abort();
+    await retry;
+    if(outcome==="access changed")return route.fulfill({status:409,
+      json:{error:"Reopen this conversation to check the message and audience."}});
     app.enabled=true;
     delete card.can_enable;
     Object.assign(card,{counts,choices,choice,data:{times:choices},stamp:"s2"});
+    if(outcome==="enabled elsewhere")return route.fulfill({status:409,
+      json:{error:"The workspace changed. Refresh before trying again."}});
     await route.fulfill({json:{item:app}});
   });
   await button(p,"Enable app").click();
@@ -455,7 +462,24 @@ test("A lost Enable request explains that access stayed off and waits for an exp
   assert.equal(saves.length,1);
   assert.equal(await fits(p),true);
   await button(p,"Enable app").click();
-  await button(p,"Back to poll").waitFor();
+  try{
+    await p.getByRole("status").filter({hasText:/saving/i}).waitFor();
+    assert.equal(await notice.count(),0);
+    assert.equal(await button(p,"Enable app").isDisabled(),true);
+  }finally{finish();}
+  if(outcome==="access changed"){
+    await p.getByText("Reopen this conversation to check the message and audience.",{exact:true}).waitFor();
+    assert.equal(app.enabled,false);
+    await button(p,"Back to post").waitFor();
+    await shot(p,"guest-enable-declined-320");
+  }else{
+    await button(p,"Back to poll").waitFor();
+    const panel=p.locator(".apps-host");
+    assert.match(await panel.innerText(),/Enabled for you/);
+    assert.doesNotMatch(await panel.innerText(),/Off for you|Refresh before trying again/);
+    if(outcome==="enabled elsewhere")await shot(p,"guest-enabled-elsewhere-320");
+  }
+  assert.equal(await button(p,"Enable app").count(),0);
   assert.equal(await notice.count(),0);
   assert.deepEqual(saves.map(body=>body.from_event),[card.event,card.event]);
   assert.equal(requests.some(d=>!["catalog","shared"].includes(d.action)),false);

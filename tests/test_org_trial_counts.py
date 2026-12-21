@@ -404,3 +404,60 @@ class Counts(TestCase):
         store.init(self.lab.db,q.NOW+30)
         with store.database(self.lab.db) as db:
             self.assertEqual(self.c.f.f.standing(db),(1,0,70000,1,70000))
+
+    def test_reproduce_the_published_split_before_launch_and_across_reopens(self):
+        source="The paper reports two runs of lookup-v1 and three runs of zksys-rpc-v1."
+        request="Reproduce those counts locally. "+TARGETS
+        with self.lab.write() as db:
+            task=self.c.f.f.owner(db,source,request)
+            context=self.samples(db)
+            scope=context["research_assignment"]
+            self.assertEqual(scope["benchmark_minimums"],{"lookup-v1":2,rpc.NAME:3})
+            self.assertEqual(scope["trial_rule"],dict(FOUR,minimum_executions=5))
+            for ids in ([1,4],[1,3,4,5],[1,2,4,5,6]):
+                with self.subTest(ids=ids),self.assertRaises(store.Conflict):
+                    self.lab.trial_task(db,context,ids,**task)
+            self.assertEqual(org_sessions.reserved(db,q.NOW+10),0)
+            job=self.lab.trial_task(db,context,[1,3,4,5,6],**task)
+            self.assertEqual(self.lab.fixture.review(db,self.finish(db,job)),"met")
+        for delta in (30,31):
+            store.init(self.lab.db,q.NOW+delta)
+            with store.database(self.lab.db) as db:
+                self.assertEqual(self.c.f.f.standing(db),(1,0,70000,1,70000))
+
+    def test_reported_counts_are_context_until_adopted(self):
+        source="The paper reports one run of lookup-v1 and three runs of zksys-rpc-v1."
+        self.assertEqual(org_research._requirement("Review",source,"Cite these results."),{})
+        for request,counts,total in (
+                ("Repeat those counts locally.",{"lookup-v1":1,rpc.NAME:3},4),
+                ("Reproduce those counts for zksys-rpc-v1 only.",{rpc.NAME:3},3),
+                ("Use four local runs total.",dict.fromkeys(COUNTS,1),4),
+                ("Run only lookup-v1 twice locally.",{"lookup-v1":2},2),
+                ("Reproduce two runs per benchmark locally.",COUNTS,4)):
+            with self.subTest(request=request):
+                row=dict(title="Compare",brief=source,criterion=request+" "+TARGETS)
+                self.assertEqual(org_evidence.benchmark_minimums(row),counts)
+                self.assertEqual(org_research._requirement(**row),dict(FOUR,minimum_executions=total))
+
+    def test_reported_lower_bound_does_not_raise_an_independent_local_requirement(self):
+        source=f"The paper reports at least three runs each for {self.NAMES}."
+        for title,brief in (("Compare",source),(source,"Check the results.")):
+            with self.subTest(title=title):
+                self.assertEqual(org_research._requirement(title,brief,"Cite the paper."),{})
+                self.assertEqual(org_research._requirement(title,brief,self.LOCAL+" "+TARGETS,FOUR),FOUR)
+                self.assertEqual(org_research._requirement(title,brief,"Reproduce those counts locally. "+TARGETS),
+                                 dict(FOUR,minimum_executions=6))
+        self.assertEqual(org_research._requirement("Compare",f"Run at least three runs each for {self.NAMES}.",
+                                                   TARGETS),dict(FOUR,minimum_executions=6))
+
+    def test_the_report_and_the_action_can_share_a_sentence(self):
+        for report in ("one run of lookup-v1 and three runs of zksys-rpc-v1",
+                       "lookup-v1 once and zksys-rpc-v1 three times"):
+            for request,expected in (("repeat those counts locally",{"lookup-v1":1,rpc.NAME:3}),
+                                     ("run only lookup-v1 twice locally",{"lookup-v1":2})):
+                row=dict(title="Compare",brief=f"The paper reports {report}, then {request}.",criterion=TARGETS)
+                with self.subTest(row=row):
+                    self.assertEqual(org_evidence.benchmark_minimums(row),expected)
+                    self.assertEqual(org_research._requirement(**row)["minimum_executions"],sum(expected.values()))
+        self.assertEqual(org_research._requirement("Compare",f"Run {self.NAMES}.",
+            "At least two each to check the study’s reported result. "+TARGETS),FOUR)

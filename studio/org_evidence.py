@@ -402,7 +402,7 @@ def _objective(*fields,research=True):
     def quoted(m):
         # An imperative quoted from a source is about that source. Quoting
         # the owner's own requirement, or asking to reproduce it, still binds.
-        if m[1] in ('"',"'") and _REQUEST.search(key(m[2])):
+        if m[1] in ('"',"'") and _REQUEST.search(_REQUIRES.sub(" ",key(m[2]))):
             lead=_SENTENCE.split(key(m.string[:m.start()]))[-1]
             if _ATTRIBUTION.search(lead) and not (_REQUEST.search(lead) or _OBLIGATION.search(lead)):
                 # Preserve only the public subjects, so a separate local
@@ -544,16 +544,41 @@ def _matching_fixtures(choice,runs,rule):
     return True
 
 
+def _published_counts(text,cited,selected):
+    """Resolve a reference using the same count rules as a direct instruction."""
+    # A shared count and its subjects can occur in separate sentences.
+    amounts=_benchmark_minimums(text+"\n"+"\n".join(sorted(cited or selected)))
+    parts=[f"{n} runs of {name}" for name,n in amounts.items() if not selected or name in selected]
+    # A total for the full study cannot be assigned to just one subject.
+    if not selected or cited<=selected:
+        total=max(_counts(text),default=0)
+        if total>sum(amounts.values()):
+            parts.append(f"{total} runs total")
+    return ", ".join(parts)
+
+
 def _measurement_terms(text):
     """Separate published observations from the measurements we must make."""
     def supply_noun(m):
         # “Five total, two each” omits the noun. “Five total runs” already has one.
         return m[0] if _REQUIRES.match(m.string,m.start()) else m[0]+"runs "
 
+    def times(clause):
+        counts={"once":"one","twice":"two","thrice":"three","second time":"two","third time":"three"}
+        # Retain "a second time" so a specified final count remains
+        # distinguishable from an instruction to add another round.
+        return _TIMES.sub(lambda m:f"{m[0]} {m[1] or counts[m[0]]} runs",clause)
+
     def count(m):
         if _REPORTED_BEFORE.search(m.string,0,m.start()) or _REPORTED_AFTER.match(m.string,m.end()):
             return " "
         return m[0]
+
+    def directive(part):
+        # A counted noun (“one run”) is not an imperative.
+        action=_REQUIRES.sub(" ",part)
+        return (_REQUEST.search(action) or _LOCAL_ACTION.search(action)
+                or re.search(r"\b(?:fresh|local|locally|studio)\b",part))
 
     # A citation can identify the subjects of a later instruction. Store
     # its names separately from any quantities the authors reported.
@@ -562,19 +587,21 @@ def _measurement_terms(text):
     def reported(part,following=False):
         source=_ATTRIBUTION.search(_CLAUSE.split(part,1)[0])
         continuation=following and _REPORTED_NEXT.match(part)
-        if not (source or continuation or _PUBLISHED.search(part)):
+        attribution=continuation or source or _PUBLISHED.search(part)
+        if not attribution:
             return False
         names=_benchmarks(part)
         shared=(source or continuation) and _DISTRIBUTED.search(part)
         if not (names or shared or continuation):
             return False
-        if (_REQUEST.search(part) or _LOCAL_ACTION.search(part)
-                or re.search(r"\b(?:fresh|local|locally|studio|at least|minimum)\b",part)):
+        # “At least two ... to check the study” is a local lower bound.
+        # “The study reports at least two ...” bounds the published count.
+        if directive(part) or re.search(r"\b(?:at least|minimum)\b",part[:attribution.start()]):
             return False
         cited.update(names)
-        if shared:
-            for m in _REQUIRES.finditer(_SHORT_COUNT.sub(supply_noun,part)):
-                published.append(m[1]+" runs "+("total" if _aggregate(m) else "each"))
+        part=times(_SHORT_COUNT.sub(supply_noun,part))
+        if _REQUIRES.search(part):
+            published.append(part)
         return True
 
     # Process lists before separating names at "and". A direct continuation
@@ -583,9 +610,13 @@ def _measurement_terms(text):
     source=False
     for i in range(0,len(sentences),2):
         if sentences[i].strip():
-            source=reported(sentences[i],source)
+            # Keep a published list intact up to the next directive.
+            clauses=_CLAUSE.split(sentences[i])
+            end=next((j for j in range(2,len(clauses),2) if directive(clauses[j])),len(clauses))
+            source=reported("".join(clauses[:end]),source)
             if source:
-                sentences[i]=" "
+                sentences[i]=" "+"".join(clauses[end:])
+                source=end==len(clauses)
     # Prohibitions can restate the excluded quantity, so remove them before
     # either the direct count or cross-field reproduction check.
     parts=[_NO_REPEAT.split(part,1)[0] for part in _CLAUSE.split("".join(sentences))]
@@ -603,10 +634,7 @@ def _measurement_terms(text):
         if shorthand:
             parts[i]=clause=_SHORT_COUNT.sub(supply_noun,clause)
         if _LOCAL_ACTION.search(clause) or _REPRODUCE.search(clause) or _DISTRIBUTED.search(clause):
-            counts={"once":"one","twice":"two","thrice":"three","second time":"two","third time":"three"}
-            # Retain "a second time" so a specified final count remains
-            # distinguishable from an instruction to add another round.
-            parts[i]=_TIMES.sub(lambda m:f"{m[0]} {m[1] or counts[m[0]]} runs",clause)
+            parts[i]=times(clause)
     affirmative="".join(parts)
     repeat=False
     for i in range(0,len(parts),2):
@@ -626,8 +654,12 @@ def _measurement_terms(text):
     # The count and the request can be in different approved fields.
     if repeat and not _REQUIRES.search(terms):
         terms=affirmative
-        if published and re.search(rf"\b{_REPEAT}\b",affirmative):
-            terms+="\n"+"\n".join(published)
+        if published and (request:=re.search(rf"\b{_REPEAT}\b",terms)):
+            # Bind the amounts to this request, not an additional round.
+            if amounts:=_published_counts("\n".join(published),cited,_benchmarks(terms)):
+                stop=_SENTENCE.search(terms,request.end())
+                end=stop.start() if stop else len(terms)
+                terms=terms[:end]+", "+amounts+terms[end:]
     # Explicitly selected benchmarks take priority. With a local instruction
     # but no fresh names, use the subjects from the approved source material.
     if cited and not _benchmarks(terms) and (_local_research(terms) or _REPRODUCE.search(terms)):

@@ -28,6 +28,8 @@ A run instruction in the title also counts. “Run lookup-v1 twice. Run zksys-rp
 
 For an extra round, state the final minimum for each benchmark. “Five in total, two apiece” allows the fifth run on either benchmark. Choose a whole number for each minimum. To describe someone else’s published results, ask for a citation. Ask for local reproduction only when the assignment needs new runs.
 
+If a paper reports two runs of `lookup-v1` and three of `zksys-rpc-v1`, “Reproduce those counts locally” requires that same split. A new instruction sets its own minimum. “Use four local runs total” allows two of each, and “Run only `lookup-v1` twice” requires just two lookup runs.
+
 Choose **Observe results** or check each benchmark’s own target when the metrics have different units. Use separate assignments for numeric targets in different units.
 
 For “each output must be above 0.5”, choose **Numeric target** with > 0.5. To ask whether the outputs exceeded that value, choose **Observe results** and phrase it as a question. A single assignment supports one check. If the brief requires both matching outputs and a numeric bound, or an interval with two bounds, separate those checks before launch. An earlier vote that lacked the necessary evidence stays in the history with its charges and no longer counts toward verified credit.

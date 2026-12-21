@@ -520,6 +520,50 @@ class FormattedReaders(shared.Connected):
                     with patch.object(self.reader, "use_shared", side_effect=AssertionError("Wrong key")):
                         self.assertEqual(self.agent.run(goal=task, steps=3)["state"], "help")
 
+    def test_words_inside_a_field_cannot_change_what_is_requested(self):
+        def examples(a, b):
+            return [dict(input=f"p check[{a}].", output=a), dict(input=f"q:check[{b}]!", output=b)]
+        earlier = "booking 1: check[owed] check-in[dawn]."
+        selected = "booking 2: check[paid] check-in[noon]."
+        for remote in (True, False):
+            self.compare("Booking log", None, "Return only the check for booking 2.", earlier,
+                         selected, "booking 2: check-in[noon].", "paid", examples, remote=remote)
+            for field in ("check-in", "check.in", "get-check", "check.for", "in.check", "check_with"):
+                for extra in (f" {field}[noon]", ""):
+                    with self.subTest(shared=remote, field=field, extra=extra):
+                        task = self.agent.goal(f"Return only the {field} for booking 2.", tool="auto",
+                                               args=f"{earlier} booking 2: check[paid]{extra}.",
+                                               shared=remote, exact=True, contacts={})
+                        with patch.object(self.reader, "use_shared", side_effect=AssertionError("Wrong key")):
+                            self.assertEqual(self.agent.run(goal=task, steps=3)["state"], "help")
+
+    def test_new_local_examples_preserve_the_requested_record(self):
+        # A recipient uses its own checks. Shared context around both
+        # fields in those checks gives different inferred delimiters.
+        method = agent_synthesis.proposal("Parts", [
+            dict(input="p part[one] state[ok].", output="one | ok"),
+            dict(input="q:state[red] part[two]!", output="two | red"),
+        ], purpose="Read part and state")
+        method["tests"] = [
+            dict(input="job 8: part[west] state[open].", output="west | open"),
+            dict(input="job 9: part[east] state[closed].", output="east | closed"),
+        ]
+        self.assertTrue(self.agent.author(method, objective="Check parts")["ok"])
+        first = "job 1: part[front] state[old]."
+        second = "job 2: part[axle] state[new]."
+        for packet in (first, first+" "+second, second+" "+first):
+            self.reopen()
+            goal = self.agent.goal("Report part and state for job 2.", tool="auto", args=packet,
+                                   exact=True, contacts={})
+            with patch.object(agent_wasm, "run", wraps=agent_wasm.run) as execute:
+                answer = self.agent.run(goal=goal, steps=3)
+                if packet == first:
+                    self.assertEqual(answer["state"], "help")
+                    execute.assert_not_called()
+                else:
+                    self.assertEqual(answer["text"], "axle | new")
+                    execute.assert_called_once()
+
     def test_example_key_cannot_vouch_for_an_executable_that_reads_only_a_suffix(self):
         label = "current_successful_build_architecture_id"
         examples = [dict(input=f"a {label}[north]!", output="north"),

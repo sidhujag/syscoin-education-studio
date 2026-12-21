@@ -146,10 +146,15 @@ def _terms(source):
     return set(re.findall(r"\w+", source.casefold()))
 
 
-_REQUEST = re.compile(r"\b(?:what|which|return|extract|read|find|give|report|show|tell|identify|need|get)\b")
-_CONTEXT = re.compile(r"[?!;]|\b(?:from|for|in|on|using|given|when|where|did|does)\b")
-_OUTPUT_TYPE = re.compile(r"\bas (?:an? )?(integer|boolean|string|strings|list of strings|text)\b")
-_COMPOUND = re.compile(r"\b(?:and|or|with)\b|[|,+]")
+def _word(pattern):
+    """Only standalone words delimit prose. A dot or dash can join parts of a field."""
+    return rf"(?<![\w.-])(?:{pattern})(?!\w|[.-]+\w)"
+
+
+_REQUEST = re.compile(_word("what|which|return|extract|read|find|give|report|show|tell|identify|need|get"))
+_CONTEXT = re.compile(r"[?!;]|" + _word("from|for|in|on|using|given|when|where|did|does"))
+_OUTPUT_TYPE = re.compile(_word("as (?:an? )?(integer|boolean|string|strings|list of strings|text)"))
+_COMPOUND = re.compile(r"[|,+]|" + _word("and|or|with"))
 _OPENER = agent_synthesis.OPENER
 _LABEL = agent_synthesis.LABEL
 _HEADER = re.compile(r"(?<![\w.-])([\w.-]{1,64})[ \t]+#?([\w.-]{1,64})[ \t]*:")
@@ -316,6 +321,11 @@ def _named_keys(text, keys):
     tokens = {}
     for name in re.findall(r"\w+(?:[.-]+\w+)*", text):
         if re.search(r"[._-]", name):
+            # An absent qualified field is not a request for one of its
+            # components, even if the other word is normally ignored.
+            key = tuple(term for _, term in _key_parts(name))
+            if key not in keys and any(t in key for candidate in keys for t in candidate):
+                return None
             tokens.setdefault(tuple(client_terms._words(name)), set()).add(name.casefold())
     found = set()
     i = 0
@@ -456,10 +466,13 @@ def _record_fields(goal, source):
 def _reader(card, fields, label=""):
     if fields is None:
         return False
-    if card.get("reader"):
+    if card.get("reader") or label:
         return True
-    if "operation" not in card:
-        return bool(label)
+    # A fork keeps the executable but replaces its examples. The new
+    # examples need not reproduce the original delimiters. Apply the same
+    # record selection to local and shared text methods in that case.
+    if card["contract"] != dict(input="string", output="string"):
+        return False
     keys, wanted = fields
     declared = _concepts(_subject(card["purpose"]))
     return bool(keys & (_concepts(card["name"]) | declared) or wanted & declared)

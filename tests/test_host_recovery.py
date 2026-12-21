@@ -4,7 +4,8 @@ from types import SimpleNamespace
 from unittest import TestCase
 from unittest.mock import patch
 
-from studio import agent_hiring, agent_host, agent_local, agent_resources, org_arrivals
+from studio import agent_arrival, agent_arrival_mail, agent_hiring, agent_host, agent_local, agent_models
+from studio import agent_resources, org_arrivals, org_formation
 from studio.agent import Agent
 from studio.agent_store import digest
 from tests import test_agent_host as host, test_agent_hiring as clock
@@ -71,6 +72,74 @@ class Recovery(TestCase):
         self.assertEqual(agent_hiring.run_team(h.fleet, h.cfg, transport=h.send), ["submitted"] * len(submissions))
         with h.provider.store() as db:
             self.assertFalse(db.execute("SELECT 1 FROM operator_jobs").fetchone())
+
+    def competing(self, index, *, commit=True):
+        h = self.h
+        if index:
+            self.people.append(dict(PROFILE, name="Rory Lee"))
+        h.cfg = replace(h.cfg, max_agents=len(self.people), grants=(clock.LOCAL,))
+        with h.f.db() as db:
+            for _ in range(org_formation._MAX_ACTIVE - 2 - len(self.people)):
+                org_arrivals.invite(db, clock.NOW, batch=h.f.batch)
+        self.drop(index=index, joining=commit, commit=commit)
+        with h.f.db() as db:
+            org_arrivals.invite(db, clock.NOW, batch=h.f.batch)
+            submitted = list(db.execute("SELECT id,name FROM org_arrivals WHERE state='submitted' ORDER BY id"))
+        return [dict(name=r["name"], application=r["id"]) for r in submitted]
+
+    def test_lost_first_join_survives_a_full_batch_and_works_once_after_placement(self):
+        [submitted] = self.competing(0)
+        h = self.h
+        self.assertEqual(h.sweep(), "completed")
+        before = h.result(self.ref)
+        self.assertEqual(before["response"], dict(state="partial", people=[
+            submitted, dict(name=clock.OTHER["name"], state="unavailable")]))
+        self.assertEqual(self.info()["remaining"], 1)
+        self.assertEqual([s["state"] for s in self.info()["slots"]], ["invited", "unused"])
+        clock.NOW += org_arrivals.TTL + 1
+        h.f.place()
+        def team():
+            return agent_hiring.run_team(h.fleet, h.cfg, transport=h.send)
+        self.assertEqual(team(), ["idle"])
+        child = Agent(h.fleet.slot(self.original[0]["slot"]))
+        agent_arrival_mail.post(h.f.agent, agent_arrival.receipt(child)["member"], "Which build passed?",
+                                h.send, operation="check", needs_reply=True)
+        with patch.object(agent_models, "complete", return_value=("Build 17 passed.", (8, 2))) as model:
+            self.assertEqual(team(), ["completed"])
+            self.assertEqual(team(), ["idle"])
+            model.assert_called_once()
+        self.assertEqual([p["data"]["body"] for p in h.f.sent if p["action"] == "deliver"], ["Build 17 passed."])
+        self.assertEqual(h.sweep(), "idle")  # renew the listing after the elapsed TTL
+        replacement = h.request("replacement", args=dict(people=[dict(PROFILE, name="Cole Ray")]))
+        self.assertEqual(h.sweep(), "completed")
+        self.assertEqual(h.result(replacement)["state"], "succeeded")
+        self.assertEqual(h.result(self.ref), before)
+        self.assertEqual(self.info()["remaining"], 0)
+
+    def test_middle_commit_is_checkpointed_before_reporting_the_last_unissued_slot(self):
+        submitted = self.competing(1)
+        self.assertEqual(len(submitted), 2)
+        h = self.h
+        def lose(packet):
+            result = h.send(packet)
+            if packet["data"].get("action") == "eligible" and packet["data"].get("completed") == 2:
+                raise TimeoutError
+            return result
+        lose.studio_origin = h.cfg.origin
+        self.assertEqual(h.sweep(send=lose), "held")
+        self.assertEqual([s["state"] for s in self.info()["slots"]], ["invited", "invited", "draft"])
+        self.assertEqual(h.sweep(), "completed")
+        self.assertEqual(h.result(self.ref)["response"], dict(state="partial", people=[
+            *submitted, dict(name="Rory Lee", state="unavailable")]))
+        self.assertEqual(self.info()["remaining"], 1)
+        self.assertEqual([p["data"] for p in h.f.sent if p["action"] == "join" and p["data"] in self.people],
+                         self.people[:2])
+
+    def test_no_commit_releases_only_the_unissued_reservations(self):
+        self.assertEqual(self.competing(0, commit=False), [])
+        self.assertEqual(self.h.sweep(), "failed")
+        self.assertEqual(self.info()["remaining"], 2)
+        self.assertEqual(self.h.sweep(), "idle")
 
     def test_confirmed_expiry_restores_only_unused_capacity(self):
         self.drop()

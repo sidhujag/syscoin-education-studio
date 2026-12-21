@@ -106,6 +106,11 @@ def _run(agent, choice, options, current, prompt, request, offer, limit):
                         context="private",personal=offer,before_send=current,output_limit=limit,owner_control=True)
 
 
+def _confirmed(outcome):
+    """A position-by-position host receipt is already an answer. No extra inference."""
+    return dict(state="completed", text=_text(outcome["owner_report"], 1200), proposal={"action": "answer"})
+
+
 def advance(agent,transport,prompt,choice,options,request,*,current,verify,answer):
     # Private reflections used to interpret the original question are not
     # included in the packet that generates shared service arguments.
@@ -147,6 +152,9 @@ def advance(agent,transport,prompt,choice,options,request,*,current,verify,answe
     # outcomes must never trigger a replacement session or a fresh request.
     if outcome["state"]=="unknown" and "job" not in outcome:
         return dict(state="unknown")
+    if "owner_report" in outcome:
+        verify()
+        return _confirmed(outcome)
     if fresh:
         # A resource that replies immediately mustn't charge for a second
         # decision in a single wake. On restart collect the same operation.

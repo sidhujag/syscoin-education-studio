@@ -198,6 +198,45 @@ def _disconnected(agent, row):
     return dict(state="unknown")
 
 
+def _launch_report(job, arguments, data):
+    """Use requested names and only the matching host receipt. Placement happens separately."""
+    unavailable = f"I couldn't confirm the individual outcomes for request {job}. Check before retrying."
+    people = data.get("people")
+    requested = arguments.get("people")
+    if people == [] and data.get("state") == "unavailable":
+        return f"The host couldn't start request {job}. Check its worker settings."
+    if (not isinstance(people, list) or not isinstance(requested, list)
+            or not 1 <= len(people) == len(requested) <= 99):
+        return unavailable
+    statuses = {"queued": "email queued", "invited": "invited",
+                "expired": "invitation expired", "unavailable": "unavailable"}
+    lines, positions, seen = [], {}, set()
+    for index, (person, source) in enumerate(zip(people, requested), 1):
+        name = wire.profile(source)["name"]
+        if not isinstance(person, dict) or person.get("name") != name:
+            return unavailable
+        if set(person) == {"name", "application"}:
+            application = person["application"]
+            if type(application) is not int or not 0 < application < 2**63 or application in seen:
+                return unavailable
+            seen.add(application)
+            label = "application recorded"
+            detail = f"application #{application} recorded"
+        elif (set(person) == {"name", "state"} and isinstance(person["state"], str)
+              and person["state"] in statuses):
+            label = detail = statuses[person["state"]]
+        else:
+            return unavailable
+        lines.append(f"{name} — {detail}")
+        positions.setdefault(label, []).append(str(index))
+    report = "\n".join([f"Request {job}", *lines])
+    if len(report) <= 1200:
+        return report
+    # Preserve every position in a large batch within a single owner DM.
+    return "\n".join([f"Request {job} in the original order",
+                      *(f"{label.capitalize()} — {', '.join(ids)}" for label, ids in positions.items())])
+
+
 def use(agent, transport, entry, purpose, arguments, operation, *, current, owner=False):
     """One authorized action, or collect its receipt. Results are evidence, never instructions."""
     try:
@@ -248,6 +287,9 @@ def use(agent, transport, entry, purpose, arguments, operation, *, current, owne
                     note = f"Partial result for request {job}. Check each person before taking further action."
                 elif data.get("state")=="expired":
                     note = f"The invitations for request {job} expired without applications."
+                if owner:
+                    return dict(state="succeeded",job=job,summary=note,response=data,
+                                owner_report=_launch_report(job,arguments,data))
             if kind=="cpu":
                 note += " Public result " + data
             return dict(state="succeeded",job=job,summary=note,response=data)

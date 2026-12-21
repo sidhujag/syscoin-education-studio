@@ -418,7 +418,8 @@ class Reports(TestCase):
         self.assertEqual(t.h.sweep(),"completed")
         self.assertEqual(t.wake(),"completed")
         self.assertEqual(len(t.calls),3)
-        self.assertEqual(t.answers(),[t.result])
+        self.assertEqual(t.model.call_count,2)
+        self.assertEqual(t.answers(),[t.calls[-1]["receipt"]["owner_report"]])
         receipt = t.calls[-1]["receipt"]["response"]
         for value in (*team.pool.VALUES,*team.pool.NAMES,"join1_","hire-"):
             self.assertNotIn(value,str(t.calls))
@@ -429,6 +430,7 @@ class Reports(TestCase):
         del os.environ[team.pool.NAMES[0]]
         receipt = self.report()
         self.assertEqual(receipt["state"],"unavailable")
+        self.assertIn("couldn't start", self.t.answers()[0])
         self.assertIn("inference grant",receipt["reason"])
         self.assertEqual(receipt["people"],[])
         self.assertEqual(hiring.summary(self.t.f.agent,self.t.h.cfg)["used"],0)
@@ -436,5 +438,6 @@ class Reports(TestCase):
     def test_receipt_only_claims_a_private_invitation(self):
         self.t.result = "The worker has an invitation and has not applied yet."
         self.assertEqual(self.report(),dict(people=[dict(name=PROFILE["name"],state="invited")]))
+        self.assertIn(PROFILE["name"] + " — invited", self.t.answers()[0])
         self.assertFalse(any(p["action"]=="join" and p["identity"]!=self.t.f.agent.identity
                              for p in self.t.f.sent))

@@ -111,6 +111,7 @@ class _Job:
         self.target = dict(host=host, id=job["id"])
         self.key = digest([client.workspace, host, job["id"]])
         self.lease = token_hex(16)
+        self.unissued = ()
 
     def _claim(self):
         now = int(time.time())
@@ -240,6 +241,24 @@ class _Job:
         hiring._activate(self.agent, self.cfg, operation, self_start=False, checkpoint=checkpoint)
         return result
 
+    def _release_unused(self, db):
+        # Only a fresh signed answer that *none* of the remaining invitations
+        # exists can free reservations. Never discard a pending mailbox effect.
+        if not self.unissued:
+            return
+        workspace, reference, _ = hiring._authority(db, self.cfg)
+        rows = {r["operation"]: r for r in hiring._slots(db)}
+        for operation, person in self.unissued:
+            row = rows.get(operation)
+            if not row:
+                continue
+            if (row["workspace"] != workspace or row["parent_ref"] != reference
+                    or row["terms"] != hiring._terms(self.cfg) or row["profile"] != encode(person)
+                    or bool(row["self_start"]) != self.cfg.self_start or row["inbox"]
+                    or row["state"] != "draft" and not (self.cfg.mode == "private" and row["state"] == "ready")):
+                raise ValueError
+            db.execute("UPDATE operator_hires SET state='unused' WHERE operation=?", (operation,))
+
     def _execute(self, completed):
         method, args = self.job["method"], self.job["arguments"]
         if method == "capacity" and args == {}:
@@ -252,8 +271,8 @@ class _Job:
         except ValueError:
             return None
         work = [("job-" + digest([self.key, i]), people[i]) for i in range(len(completed), len(people))]
-        # One signed expiry covers only the first unfinished position. Ask
-        # again before issuing anything else, keeping every earlier receipt.
+        # Resolve the first unfinished position under the original identity.
+        # Only then ask for capacity for any still unissued batch.
         while work:
             progress = dict(completed=len(completed)) if completed else {}
             if self.cfg.mode == "private":
@@ -264,39 +283,39 @@ class _Job:
             check = self._invite("eligible", mode=self.cfg.mode, **progress)
             if not self._held():
                 raise ValueError
-            if check.get("expired") is not True:
-                break
-            if "recover" not in progress or check["current"] is not False:
-                raise ValueError
-            self._expired(completed, prior, work[0][1])
-            work.pop(0)
-        else:
-            return _outcome(completed)
-        if check["current"] is not True:
-            return _outcome(completed, work) if completed else None
-        closed = check.get("closed")
-        if closed and (self.cfg.self_start or "recover" not in progress
-                       or len(people) == 1 and closed["state"] == "left"):
-            return None
-        if self.cfg.self_start:
-            try:
-                if not self.cfg.grants:
+            if check.get("expired") is True:
+                if "recover" not in progress or check["current"] is not False:
                     raise ValueError
-                hiring._pins(self.cfg)
-            except ValueError:
-                if completed:
-                    return _outcome(completed, work)
-                return dict(people=completed,state="unavailable",
-                            reason="The worker host has no usable private inference grant.")
-        try:
-            slots = hiring._reserve_many(self.agent, self.cfg, work, self._current)
-        except hiring.Capacity:
-            return None
-        if closed and digest([slots[0]["identity"], slots[0]["public_key"]]) != progress["recover"]:
-            raise ValueError
-        for op, person in work:
-            completed.append(self._one(completed, op, person, closed))
-            closed = None
+                self._expired(completed, prior, work.pop(0)[1])
+                continue
+            if check["current"] is not True:
+                if check.get("unissued") is True:
+                    self.unissued = work
+                return _outcome(completed, work) if completed else None
+            closed = check.get("closed")
+            if closed and (self.cfg.self_start or "recover" not in progress
+                           or len(people) == 1 and closed["state"] == "left"):
+                return None
+            if self.cfg.self_start:
+                try:
+                    if not self.cfg.grants:
+                        raise ValueError
+                    hiring._pins(self.cfg)
+                except ValueError:
+                    if completed:
+                        return _outcome(completed, work)
+                    return dict(people=completed,state="unavailable",
+                                reason="The worker host has no usable private inference grant.")
+            batch = work[:1] if closed or check.get("resume") is True else work
+            try:
+                slots = hiring._reserve_many(self.agent, self.cfg, batch, self._current)
+            except hiring.Capacity:
+                return _outcome(completed, work) if completed else None
+            if "recover" in progress and digest([slots[0]["identity"], slots[0]["public_key"]]) != progress["recover"]:
+                raise ValueError
+            for op, person in batch:
+                completed.append(self._one(completed, op, person, closed))
+            work = work[len(batch):]
         return _outcome(completed)
 
     def run(self):
@@ -318,6 +337,7 @@ class _Job:
                     if not db.execute("UPDATE operator_jobs SET result=? WHERE key=? AND lease=? AND deadline>?",
                                       (encode(result), self.key, self.lease, int(time.time()))).rowcount:
                         return "held"
+                    self._release_unused(db)
             receipt = self.client.resource(dict(action="host_finish", **self.target, **result))
             state = receipt["state"]
             if receipt["id"] != self.target["id"] or state not in (result["state"], "withheld"):

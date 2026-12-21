@@ -242,6 +242,20 @@ class Counts(TestCase):
             brief=f"Run {pair}. For {group}, split two trials evenly between the benchmarks."
             self.assertEqual(org_research._requirement("Compare",brief,TARGETS),two)
 
+    def test_word_wrapping_does_not_change_an_individual_floor_or_a_shared_total(self):
+        pair=f"Run lookup-v1 and {rpc.NAME}. "
+        for instruction,n in (("For each benchmark, two independent runs are required.",4),
+                              ("For every benchmark two distinct executions are required.",4),
+                              ("For both benchmarks, please split two trials evenly between them.",2),
+                              ("Split two trials evenly between both benchmarks, then cite both runs.",2)):
+            words=instruction.split()
+            for i in range(1,len(words)+1):
+                brief=pair+" ".join(words[:i])+"\n"+" ".join(words[i:])
+                terms=dict(title="Compare",brief=brief.rstrip(),criterion=TARGETS)
+                with self.subTest(terms=terms):
+                    self.assertEqual(org_research._requirement(**terms),dict(FOUR,minimum_executions=n))
+                    self.assertEqual(org_evidence.benchmark_minimums(terms,n),dict.fromkeys(COUNTS,n//2))
+
     def test_the_same_obligation_can_distribute_trials_or_costs(self):
         for noun,expected in (("trials",COUNTS),("trial costs",dict.fromkeys(COUNTS,1))):
             terms=dict(title="Compare",brief=f"Run lookup-v1 and {rpc.NAME}. Four trials total.",

@@ -395,6 +395,8 @@ def _separate_comparison(previous,line):
     observed=_OBSERVATION.search(tail)
     if not observed:
         return False
+    if _OBLIGATION.search(_CLAUSE.split(line,1)[0]):
+        return True
     content=tail[observed.end():].strip()
     if _INTRO.fullmatch(content) or content.endswith((" a"," an"," the")):
         return False
@@ -445,8 +447,7 @@ def _objective(*fields,research=True):
                 blocks[-1]+=", "+line
             elif (start or heading or raw.lstrip().startswith("•") or label
                     or (_REQUEST.match(line) and _FIXTURE.search(line) and _FIXTURE.search(blocks[-1]))
-                    or _separate_comparison(blocks[-1],line)
-                    or _OBLIGATION.search(_CLAUSE.split(line,1)[0])):
+                    or _separate_comparison(blocks[-1],line)):
                 blocks.append(line)
             else:
                 blocks[-1]+=" "+line
@@ -505,12 +506,7 @@ def _benchmark_minimums(terms,minimum=0):
     terms=re.sub(r"[—–&+:]",",",terms)
     # A comma after a leading modifier is internal to the instruction,
     # even across a line wrap. Bind it before counting or splitting clauses.
-    def bind_modifier(m):
-        # A direct instruction to divide a total has its own recipients.
-        if _DIVIDE.match(terms,m.end()):
-            return m[0]
-        return _SUBJECT_JOIN.sub(" ",m[1])+" "
-    terms=_COUNT_MODIFIER.sub(bind_modifier,terms)
+    terms=_COUNT_MODIFIER.sub(lambda m:_SUBJECT_JOIN.sub(" ",m[1])+" ",terms)
     # The split may precede or follow its group quantity, including in
     # another sentence. Named or per-benchmark quantities still bind.
     sentences=_SENTENCE.split(terms)[::2]
@@ -528,7 +524,10 @@ def _benchmark_minimums(terms,minimum=0):
         if not counts:
             continue
         total=max(total,*counts)
-        sentence=_REQUIRES.sub(lambda m:" " if _aggregate(m) else m[0],sentence)
+        # The object of a split is a total, independently of modifiers,
+        # its recipients, or references to the same runs later in the text.
+        divided={m.start(1) for m in _DIVIDE.finditer(sentence) if m[1]} if split else ()
+        sentence=_REQUIRES.sub(lambda m:" " if m.start() in divided or _aggregate(m) else m[0],sentence)
         names=_benchmarks(sentence)
         remaining=_counts(sentence)
         if len(remaining)!=len(counts):

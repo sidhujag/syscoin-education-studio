@@ -2,7 +2,7 @@
 from dataclasses import dataclass
 import json
 
-from . import app_discovery, app_mcp, org_app_views, org_peer_access as seats, org_store as store
+from . import app_discovery, app_mcp, org_app_chat, org_app_forms, org_app_views, org_peer_access as seats, org_store as store
 from .agent_store import digest, encode
 from .org_apps import CHANGED, fields, request_id, require
 
@@ -146,9 +146,9 @@ def prepare(db, access, data, *, session=None):
             fields(data, "app revision tool reference", "version")
         elif action == "call":
             fields(data, "app revision tool version arguments request_id",
-                   "protocol proof operator" if access.native else "provider_stamp")
+                   "protocol proof operator" if access.native else "provider_stamp form_ref")
         else:
-            fields(data, "app revision tool version")
+            fields(data, "app revision tool version", "" if access.native else "form_ref")
         require(isinstance(data["tool"], str) and access.permits("invoke", data["tool"]))
         if action == "resolve":
             from .app_search import _operation_id
@@ -174,6 +174,8 @@ def prepare(db, access, data, *, session=None):
 def _schema(access, data, item):
     if item.pop("interactive", False) is True:
         org_app_views.offer(access, item, item["name"], item["version"])
+    if "form_ref" in data:
+        return dict(app=access.profile(), item=dict(item, form_ref=data["form_ref"]))
     if data["action"] == "resolve":
         return dict(app=access.profile(), item=item)
     return dict(item=item)
@@ -218,6 +220,7 @@ class Remote:
     def resolve(self, session):
         if self.data["action"] == "call":
             return self._invoke(session)
+        signer = None
         if self.access.native:
             allowed = self.access.native.listings()
         else:
@@ -227,12 +230,15 @@ class Remote:
                 raise store.Conflict("The app directory is unavailable. Retry when it reconnects.") from None
             with session.transaction() as (db, now, hub):
                 require(self._current(hub, db, now))
+                org_app_chat.check_form(db, now, hub, self.access.actor, self.data)
+                signer = org_app_forms.signer(db, self.access)
             allowed = [item for item in items if self.access.permits("invoke", item["name"])]
         if self.data["action"] in ("resolve", "describe"):
             for item in allowed:
                 if item["name"] == self.data["tool"] and item["version"] == self.data.get("version", item["version"]):
                     require(len(encode(item).encode()) <= 180000)
                     item = dict(item, present=self.access.permits("present", item["name"]))
+                    org_app_forms.offer(self.access, signer, item)
                     return _schema(self.access, self.data, item)
             raise store.Conflict(CHANGED)
         rows = allowed if self.access.native else [dict(name=item["name"], title=item["title"][:200], description=item["description"][:600],
@@ -247,6 +253,8 @@ class Remote:
             with session.transaction() as (db, now, hub):
                 require(self._current(hub, db, now, original=allowed))
         page = app_discovery.search(rows, query, cursor, semantic=scores, inputs=self.data.get("inputs"))
+        for item in page["items"]:
+            org_app_forms.offer(self.access, signer, item)
         if progress:
             page.update(progress)
         return page
@@ -267,6 +275,7 @@ class Remote:
                 duplicate = _duplicate(db, access, data)
                 if duplicate:
                     return False
+                org_app_chat.check_form(db, now, hub, access.actor, data)
                 db.execute("""INSERT INTO org_app_results(
                     actor,request,checksum,app,revision,binding,tool,version,state,updated)
                     VALUES(?,?,?,?,?,?,?,?,'unconfirmed',?)""",

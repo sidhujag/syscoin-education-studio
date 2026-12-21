@@ -85,7 +85,7 @@ class Following(TestCase):
         self.assertFalse(self.f.calls)
         item, = self.prompts[1]["shared_updates"]
         self.assertEqual(item, dict(app="storehouse", name="Team stock check", updated=card["updated"],
-                                    inspect="inspect:1", provider="Depot", operation="stock_check"))
+                                    inspect="inspect:1", provider="Depot", operation="stock_check", title="Stock check"))
         self.assertEqual(self.prompts[2]["operation"]["inputSchema"], _TOOL["inputSchema"])
 
         def drop(packet):
@@ -152,6 +152,20 @@ class Following(TestCase):
     def test_withdrawal_after_input_choice_stops_the_call(self):
         self.begin(3)
         self.sender.preferences(self.publisher, enabled=False)
+        self.assertEqual(self.wake(), "held")
+        self.assertEqual(len(self.prompts), 3)
+        self.assertFalse(self.f.calls)
+        self.assertEqual(len(self.worker.history()), 1)
+
+    def test_publisher_withdraws_during_final_provider_discovery(self):
+        self.begin(3)
+
+        def withdraw(*args, **kwargs):
+            self.sender.preferences(self.publisher, enabled=False)
+            self.sender.preferences(self.publisher, enabled=True)
+            return self.invoke(*args, **kwargs)
+
+        self.f.transport.side_effect = withdraw
         self.assertEqual(self.wake(), "held")
         self.assertEqual(len(self.prompts), 3)
         self.assertFalse(self.f.calls)

@@ -418,23 +418,25 @@ class Directory:
         return dict(item=self.viewer(db, now, actor, data["app"]))
 
     def card_source(self, db, now, actor, app, revision, source, *, published=False):
-        from . import org_app_results
+        from . import org_app_forms, org_app_results
         access = self.access(db, now, actor, app)
         if not access or access.install.profile["revision"] != revision or not (published or access.enabled):
             return None
         if source.startswith("form:"):
             # A blank form points at an exact operation. No provider read,
             # inputs, private receipt or capability travels with it.
-            match = re.fullmatch(r"form:([0-9a-f]{64}):(.{1,128})", source)
-            if not match or access.native or not access.enabled:
+            if access.native or not access.enabled:
                 return None
-            version, tool = match.groups()
+            match = org_app_forms.parse(db, access, source, published)
+            if not match:
+                return None
+            version, tool, title = match
             if (not tool.isprintable() or not tool.strip() or not access.permits("invoke", tool)
                     or not access.permits("present", tool)):
                 return None
             profile = access.install.profile
             return dict(form=True, name=profile["name"], provider=profile["provider"], tool=tool,
-                        version=version, summary="Form · " + tool, authority=access.authority)
+                        version=version, summary=title or "Form · " + tool, authority=access.authority)
         row = org_app_results.saved(db, actor, source)
         if (row and row["binding"] == access.binding and row["app"] == app and row["state"] == "succeeded"
                 and access.permits("present", row["tool"])):

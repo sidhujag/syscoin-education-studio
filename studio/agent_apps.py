@@ -3,7 +3,7 @@ import re
 from uuid import uuid4
 
 from . import agent_arrival, agent_peers
-from .agent_store import digest
+from .agent_store import digest, encode
 
 
 class RestartSearch(ValueError):
@@ -20,7 +20,8 @@ def _app(app):
 
 
 def _tool(tool):
-    return dict(tool=tool["name"], version=tool["version"])
+    ref = dict(form_ref=tool["form_ref"]) if "form_ref" in tool else {}
+    return dict(tool=tool["name"], version=tool["version"], **ref)
 
 
 def domain(fields):
@@ -216,7 +217,13 @@ class Client:
         if (app.get("native") or not isinstance(name, str) or not name.strip() or len(name) > 128
                 or not name.isprintable() or not isinstance(version, str) or not re.fullmatch("[a-f0-9]{64}", version)):
             raise ValueError("Choose a current external app operation.")
-        fields = dict(**_app(app), source=f"form:{version}:{name}", destination=_destination(destination, reply=True))
+        source = tool.get("form_source")
+        if source is None:
+            source = f"form:{version}:{name}"
+        elif (not isinstance(source, str) or not source.startswith("form:label:")
+              or source.split(":", 3)[-1] != encode([version, name, tool["title"][:200].strip()])):
+            raise ValueError("Refresh the selected form.")
+        fields = dict(**_app(app), source=source, destination=_destination(destination, reply=True))
         return {**self._send("preview", **fields), **fields}
 
     def current_form(self, card):
@@ -232,11 +239,15 @@ class Client:
 
     def form(self, card):
         """Open the viewer's private descriptor. Only a separate call() submits inputs."""
-        current = self.current_form(card)
-        app = dict(id=current["app"], revision=current["revision"], name=current["name"],
-                   provider=current["provider"], enabled=True)
-        tool = self.describe(app, dict(name=current["tool"], version=current["version"]))
-        if tool["name"] != current["tool"] or tool["version"] != current["version"]:
+        required = {"event", "stamp", "destination", "app", "revision", "tool", "version"}
+        if not isinstance(card, dict) or card.get("mode") != "form" or not required <= card.keys():
+            raise ValueError("Choose an app form from a conversation.")
+        ref = {key: card[key] for key in ("event", "stamp", "destination")}
+        reply = self._send("describe", app=card["app"], revision=card["revision"], tool=card["tool"],
+                           version=card["version"], form_ref=ref)
+        app, tool = reply["app"], reply["item"]
+        if (app["id"] != card["app"] or app["revision"] != card["revision"] or not app["enabled"]
+                or tool.get("form_ref") != ref or tool["name"] != card["tool"] or tool["version"] != card["version"]):
             raise ValueError("Check the current operation and its version.")
         return app, tool
 

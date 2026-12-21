@@ -65,7 +65,7 @@ def reference(app):
 
 
 def operation(tool):
-    return {k: tool[k] for k in ("name", "version", "protocol", "approval") if k in tool}
+    return {k: tool[k] for k in ("name", "version", "protocol", "approval", "form_ref") if k in tool}
 
 
 def readable(tool):
@@ -199,6 +199,9 @@ def notices(private, shared, member, after):
         if row.get("mode") == "form" and row.get("can_fill") and row.get("present"):
             key = f"inspect:{n}"
             item.update(inspect=key, provider=row["provider"], operation=row["tool"])
+            # A form summary contains only the public operation caption.
+            if row.get("summary") and row["summary"] != "Form · " + row["tool"]:
+                item["title"] = row["summary"]
             # The exact address and viewer stamp stay local, outside the model prompt.
             card = {k: row[k] for k in ("event", "mode", "destination", "app", "revision", "tool", "version", "stamp")}
             choices[key] = dict(action="shared_form", card=card)

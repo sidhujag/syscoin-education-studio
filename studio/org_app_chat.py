@@ -481,6 +481,32 @@ _PREVIEW = {"action", "app", "revision", "source", "destination"}
 _WRITE = {"action", "stamp", "request_id"}
 
 
+class FormChanged(store.Conflict):
+    """The post no longer describes this viewer's request."""
+
+
+def check_form(db, now, hub, actor, data):
+    """Keep a form selection tied to its exact post up to dispatch.
+
+    The recipient can separately select the same tool from the directory.
+    The reference is a condition on this request, never a grant.
+    """
+    if "form_ref" not in data:
+        return
+    ref = data["form_ref"]
+    if not isinstance(ref, dict) or set(ref) != {"event", "stamp", "destination"}:
+        raise ValueError("Choose the current form.")
+    event = store.integer(ref["event"], 1, _MAX, "message")
+    try:
+        card = _View(db, now, hub, actor).exact(event)
+    except store.Conflict:
+        raise FormChanged(_CLOSED) from None
+    if (not card.get("can_fill") or card["mode"] != "form"
+            or any(card[k] != ref[k] for k in ("stamp", "destination"))
+            or any(card[k] != data[k] for k in ("app", "revision", "tool", "version"))):
+        raise FormChanged(_CLOSED)
+
+
 def check_enable(db, now, hub, actor, data):
     """Check the shared operation under the same transaction as personal consent."""
     event = store.integer(data["from_event"], 1, _MAX, "message")

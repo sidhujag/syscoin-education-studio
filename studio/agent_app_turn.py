@@ -159,8 +159,6 @@ class Turn:
             app, tool = self.client.resolve(selected["hit"])
         elif selected["action"] == "shared_form":
             app, tool = self.client.form(selected["card"])
-            # The publisher or audience could have changed during schema discovery.
-            self.client.current_form(selected["card"])
         else:
             app = selected["app"]
             tool = self.client.describe(app, selected["tool"])
@@ -261,8 +259,10 @@ class Turn:
         if plan.get("action") != "call":
             return result
         if selected["action"] == "shared_form":
-            # A later poll submits under this worker's own current approval.
-            self.client.current_form(selected["card"])
+            # Keep the exact invitation on resumed plans as well. Studio
+            # checks it under the same lock as the operation reservation.
+            if not plan["tool"].get("form_ref"):
+                raise ValueError("Reopen the current shared form.")
         app = plan["app"]
         for step in ("read", "next"):
             self.evidence.append(dict(app=app["id"], revision=app["revision"],

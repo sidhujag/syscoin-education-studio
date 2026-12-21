@@ -82,7 +82,11 @@ def _action(db, now, hub, actor, data, session=None):
         if action == "updates" and any(hub.following(db, now, actor)):
             page["following"] = True
         return page
-    return org_app_results.prepare(db, hub.target(db, now, actor, data), data, session=session)
+    result = org_app_results.prepare(db, hub.target(db, now, actor, data), data, session=session)
+    if isinstance(result, org_app_results.Remote):
+        # Already committed operations can still recover their own receipt.
+        org_app_chat.check_form(db, now, hub, actor, data)
+    return result
 
 
 def _pending(db, now, row, question):

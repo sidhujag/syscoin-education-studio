@@ -150,6 +150,53 @@ class Forms(TestCase):
         f.discovery.assert_not_called()
         f.transport.assert_not_called()
 
+    def test_search_caption_comes_from_the_exact_operation_and_current_publisher(self):
+        f = self.f
+        title = "Which rooms are free?"
+        f.discovery.return_value = [dict(fixture.TOOL, title=title, version=_VERSION)]
+        listing, = f.api(dict(self.app, action="tools"))["items"]
+        source = listing["form_source"]
+        full = f.api(dict(self.app, action="describe", tool=_NAME, version=_VERSION))["item"]
+        self.assertEqual(source, full["form_source"])
+        f.discovery.reset_mock()
+        self.assertRaises(ValueError, f.api, dict(self.preview, source=source.replace(title, "Another title")))
+        self.assertRaises(ValueError, f.api, dict(self.preview, source=source.replace(_VERSION, "d"*64)))
+        f.api(dict(self.app, action="preferences", enabled=True), "guest")
+        self.assertRaises(ValueError, f.api, dict(self.preview, source=source), "guest")
+        review = dict(self.preview, source=source)
+        view = f.api(review)
+        self.assertEqual(view["title"], title)
+        post = dict(review, action="share", mode="form", stamp=view["stamp"], request_id=view["post_id"])
+        card = f.api(post)["item"]
+        for query in (title, "free", _NAME):
+            self.assertEqual(self.worker(reader=True).shared(f.dest, query)["items"][0]["event"], card["event"])
+        self.assertNotIn("form_source", card)
+        self.assertEqual(card["tool"], _NAME)
+        f.discovery.assert_not_called()
+        f.transport.assert_not_called()
+
+    def test_open_rechecks_source_and_completed_calls_recover_independently(self):
+        f = self.f
+        event = f.api(self.publish())["item"]["event"]
+        reader = self.worker(reader=True)
+        profile, = reader.catalog()["items"]
+        reader.preferences(profile, enabled=True, from_event=event)
+        card, = reader.shared(f.dest)["items"]
+        app, tool = reader.form(card)
+        key = agent_apps.request_id()
+        result = reader.call(app, tool, {"floor": 3}, request_id=key)
+
+        def withdraw(server):
+            f.api(dict(self.app, action="preferences", enabled=False))
+            return [dict(fixture.TOOL, version=_VERSION)]
+
+        f.discovery.side_effect = withdraw
+        self.assertRaises(ValueError, reader.form, card)
+        self.assertEqual(reader.call(app, tool, {"floor": 3}, request_id=key), result)
+        self.assertRaises(ValueError, reader.call, app, tool, {"floor": 3}, request_id=agent_apps.request_id())
+        self.assertEqual(len(f.calls), 1)
+        self.assertEqual(reader.receipt(app, key), result)
+
     def test_pending_request_must_also_allow_its_history(self):
         f = self.f
         author = self.worker()
@@ -288,6 +335,30 @@ class Forms(TestCase):
         self.assertIn(long_name, f.api(dict(self.preview, source=prefix+long_name))["title"])
         f.discovery.assert_not_called()
         f.transport.assert_not_called()
+
+    def test_caption_and_retry_survive_reopening_in_a_human_only_workspace(self):
+        from studio import org_app_forms, org_arrivals, org_peer_access, org_store
+        from types import SimpleNamespace
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+
+        folder = self.enterContext(TemporaryDirectory())
+        path = Path(folder) / "human.db"
+        org_store.init(path, founder_only=True)
+        with org_store.database(path) as db:
+            self.assertFalse(org_peer_access.installed(db, "org_arrival_signer"))
+            entry = self.f.service.apps.read().items[self.app["app"]]
+            access = SimpleNamespace(install=entry, authority=("owner", 1), permits=lambda _: True)
+            tool = dict(fixture.TOOL, version=_VERSION, title="Book a desk", present=True)
+            org_app_forms.offer(access, org_app_forms.signer(db, access), tool)
+        org_store.init(path, founder_only=True)
+        with org_store.database(path, write=True) as db:
+            org_arrivals.install(db)
+            again = dict(tool)
+            original = again.pop("form_source")
+            org_app_forms.offer(access, org_app_forms.signer(db, access), again)
+            self.assertEqual(tool, again)
+            self.assertEqual(org_app_forms.parse(db, access, original, False), (_VERSION, _NAME, "Book a desk"))
 
     def test_builtin_operation_cannot_be_posted_as_external_form(self):
         from studio import app_native

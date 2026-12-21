@@ -44,9 +44,10 @@ def _current(db, now, hub, actor, data, session):
     common = "app revision provider_stamp "
     reply = dict(app=data["app"], revision=data["revision"])
     if "tool" in data:
-        fields(data, common + "tool version")
+        fields(data, common + "tool version", "form_ref")
         require(all(isinstance(data[k], str) and 1 <= len(data[k]) <= 128 for k in ("tool", "version")))
         check_form(access, data, session)
+        org_app_chat.check_form(db, now, hub, actor, data)
         reply.update(tool=data["tool"], version=data["version"])
     else:
         if "event" in data:

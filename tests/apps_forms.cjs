@@ -378,6 +378,22 @@ test("A required manual choice and an exact wide integer stay intact on the wire
   await p.getByText("Only you in Studio",{exact:true}).waitFor();
   assert.equal(sent.length,1);assert.match(sent[0],/"build":9007199254740993\b/);
 });
+for(const [kind,invalid,valid,expected] of [["integer","735.00000000000001","7.3500e2",735],
+  ["number","0.30000000000000001","0.3000",0.3]]){
+  test("Free "+kind+" entry refuses a rounded value and accepts equivalent notation",async t=>{
+    const {row,log,tool}=await mount(t);
+    tool.inputSchema.properties.build={type:kind};
+    await button(row,"Fill privately").click();
+    await row.locator("select").last().selectOption({label:"Test"});
+    const input=row.locator("input");
+    await input.fill(invalid);await button(row,"Run privately").click();
+    assert.equal(await input.evaluate(el=>el.validity.customError),true);
+    assert.deepEqual(log("call"),[]);
+    await input.fill(valid);await button(row,"Run privately").click();
+    await row.page().getByText("Only you in Studio",{exact:true}).waitFor();
+    assert.deepEqual(log("call").map(x=>x.arguments.build),[expected]);
+  });
+}
 test("Chat and app drafts stay separate and return to the right event and caret",async t=>{
   const {p,row,log}=await mount(t,"owner",1320);
   await p.locator("#draft").fill("Leave this unsent");

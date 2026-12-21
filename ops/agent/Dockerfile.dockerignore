@@ -82,6 +82,7 @@
 !studio/client_expenses.py
 !studio/client_feed.py
 !studio/client_invites.py
+!studio/client_json.py
 !studio/client_live.py
 !studio/client_mail.py
 !studio/client_media.py

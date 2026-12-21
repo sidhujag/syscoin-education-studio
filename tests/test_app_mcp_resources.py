@@ -206,10 +206,11 @@ class Wire(unittest.TestCase):
     def test_json_array_false_and_malformed_json(self):
         self.pages[0][0]["mimeType"] = "application/json"
         version = self.version()
-        for raw, parsed in [('["one",false,0,null]', ["one", False, 0, None]), ("false", False)]:
+        for raw, parsed in [('["one",false,0,null]', ["one", False, 0, None]), ("false", False),
+                            ('{"id":9.007199254740993e15}', {"id": 9007199254740993})]:
             self.content = dict(contents=[dict(uri=URI, text=raw, mimeType="application/json; charset=utf-8")])
             self.assertEqual(self.run_read(version)["data"], parsed)
-        for raw in ("broken", "NaN", "1e500", '{"price":0,"price":1}'):
+        for raw in ("broken", "NaN", "1e500", '{"price":0.30000000000000001}', '{"price":0,"price":1}'):
             self.content = dict(contents=[dict(uri=URI, text=raw)])
             self.assertRaises(app_mcp.Rejected, self.run_read, version)
 

@@ -273,6 +273,16 @@ function resultBody(result,choose){
 
 // Render ordinary object schemas. Omit untouched optional inputs. An enum
 // option's value is its index, so false, 0, null and strings stay distinct.
+// Compare the entered digits with the JSON spelling, allowing equivalent
+// exponents and trailing zeroes. valueAsNumber can round a fraction to an ID.
+function decimalKey(text){
+  const [base,power="0"]=text.toLowerCase().split("e");
+  const [whole,fraction=""]=base.replace(/^-/,"").split(".");
+  const digits=(whole+fraction).replace(/^0+/,"");
+  if(!digits)return "0";
+  const significant=digits.replace(/0+$/,"");
+  return (base.startsWith("-")?"-":"")+significant+"e"+(Number(power)-fraction.length+digits.length-significant.length);
+}
 function field(schema,required,native){
   if(!schema||typeof schema!=="object")return;
   const options=(schema.anyOf||schema.oneOf)?.filter(v=>v.type!=="null");
@@ -311,7 +321,8 @@ function field(schema,required,native){
     const length=Array.from(input.value).length;
     const v=value();
     input.setCustomValidity(length&&kind!=="string"&&!exact(v)&&
-      (!Number.isFinite(v)||unsafe(v)||kind==="integer"&&!Number.isInteger(v))?"Enter a number within the supported range.":
+      (!Number.isFinite(v)||unsafe(v)||kind==="integer"&&!Number.isInteger(v)||
+       decimalKey(input.value)!==decimalKey(String(v)))?"Enter a number within the supported range.":
       kind==="string"&&length&&length<schema.minLength?"Use at least "+schema.minLength+" characters.":
       kind==="string"&&length>schema.maxLength?"Use at most "+schema.maxLength+" characters.":"");
   });

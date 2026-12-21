@@ -8,6 +8,8 @@ import os
 import re
 from urllib.parse import urlsplit
 
+from . import app_mcp_wire, client_json
+
 
 _VIEW_MIME = "text/html;profile=mcp-app"
 _VIEW_BYTES = 512 * 1024
@@ -111,6 +113,9 @@ class _Provider:
     credential = None
     refused = False
 
+    def __init__(self):
+        self.numbers = app_mcp_wire.Numbers()
+
     async def _status(self, response):
         # Suppress redirect targets (logged by the SDK) and prevent a 3xx
         # body from being mistaken for a successful JSON or event stream.
@@ -129,11 +134,13 @@ class _Provider:
         except Rejected:
             raise
         except Exception:
-            if self.refused:
+            if self.refused or self.numbers.invalid:
                 raise Rejected("The app refused the request.") from None
             raise RuntimeError("The app did not confirm a result.") from None
 
     def public(self, value):
+        if self.numbers.invalid:
+            raise Rejected("The app returned an unsupported number.")
         if self.credential and _encode(self.credential)[1:-1] in _encode(value):
             raise Rejected("The app returned private connection details.")
         return value
@@ -141,13 +148,11 @@ class _Provider:
     async def connect(self, stack, server):
         # Only the operator's installation config reaches this function. Never
         # splice an argument into the command, environment, URL or credentials.
-        from mcp import Client, StdioServerParameters
+        from mcp import Client
 
         if command := endpoint(server):
-            from mcp.client.stdio import stdio_client
-
-            params = StdioServerParameters(command=command[0], args=command[1:])
-            transport = stdio_client(params, errlog=stack.enter_context(open(os.devnull, "w")))
+            errlog = stack.enter_context(open(os.devnull, "w"))
+            transport = app_mcp_wire.stdio(command, errlog, self.numbers)
         else:
             import httpx2
             from mcp.client.streamable_http import streamable_http_client
@@ -164,7 +169,7 @@ class _Provider:
             http = await stack.enter_async_context(httpx2.AsyncClient(
                 headers=headers, trust_env=False, max_redirects=0, timeout=10,
                 event_hooks={"response": [self._status]}))
-            transport = streamable_http_client(server["url"], http_client=http)
+            transport = streamable_http_client(server["url"], http_client=app_mcp_wire.HTTP(http, self.numbers))
         extensions = None
         if server.get("views"):
             from mcp.client import advertise
@@ -338,7 +343,7 @@ async def _read(client, uri, advertised, title):
     data, summary = None, part.text
     if mime == "application/json":
         try:
-            data = json.loads(part.text, object_pairs_hook=_object)
+            data = json.loads(part.text, object_pairs_hook=_object, parse_float=client_json.number)
         except (ValueError, RecursionError):
             raise Rejected("Expected JSON resource content.") from None
         if isinstance(data, (dict, list)) and data:

@@ -1,10 +1,8 @@
 """Portable, model-independent decisions for a private Studio Apps turn."""
 from dataclasses import dataclass
-from decimal import Decimal
 import json
-import math
 
-from . import agent_store, client_dialogue, model
+from . import agent_store, client_dialogue, client_json, model
 from .agent_decisions import Choices
 from .agent_store import digest, encode
 from .client_dialogue import mail_text
@@ -77,25 +75,10 @@ def readable(tool):
             and not tool.get("protocol", {}).get("operation"))
 
 
-def _number(token):
-    """Preserve exact IDs and refuse decimal inputs the wire would round."""
-    number = float(token)
-    if not math.isfinite(number):
-        raise ValueError
-    exact = Decimal(token)
-    # Beyond the safe integer range, even a binary-exact float can be
-    # serialized with different decimal digits. Send the original integer.
-    if abs(number) >= 2**53 and exact == exact.to_integral_value():
-        return int(exact)
-    if Decimal(str(number)) != exact:
-        raise ValueError
-    return number
-
-
 def arguments(text, schema):
     from .client_provider import _unique
     try:
-        args = json.loads(text, object_pairs_hook=_unique, parse_float=_number)
+        args = json.loads(text, object_pairs_hook=_unique, parse_float=client_json.number)
         if not isinstance(args, dict) or len(encode(args).encode()) > 22000:
             raise ValueError
         agent_store._check(args)

@@ -14,7 +14,7 @@ from fastapi import FastAPI, Request, WebSocket
 from fastapi.responses import JSONResponse
 from starlette.concurrency import run_in_threadpool
 
-from . import cloud_identity, cloud_media, cloud_provider, cloud_vault, cloud_view
+from . import client_json, cloud_identity, cloud_media, cloud_provider, cloud_vault, cloud_view
 from . import org_capacity, org_chat, org_replies, org_routes, org_runtime, org_store, organization
 from .pg_store import Pool, controls
 from .pg_workspace import Workspace
@@ -819,7 +819,8 @@ def routes(service=None):
                     return error(413, "Request too large.")
                 raw.extend(chunk)
             try:
-                data = json.loads(raw.decode("utf-8"), parse_constant=_invalid, object_pairs_hook=_unique)
+                data = json.loads(raw.decode("utf-8"), parse_constant=_invalid, object_pairs_hook=_unique,
+                                  parse_float=client_json.number if op == "apps" else float)
             except (RecursionError,ValueError):
                 return error(400, "Invalid request.")
             if op=="voice" and len(raw)>12288 and (not isinstance(data,dict) or data.get("action")!="update"):

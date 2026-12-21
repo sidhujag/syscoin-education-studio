@@ -128,13 +128,39 @@ class Records(TestCase):
 
     def test_a_possible_continuation_cannot_silently_end_the_record(self):
         q = "Read the target for build 8."
-        for label in ("Latest update", "Correction on Thursday", "Correction on May 12",
+        for label in ("Latest update", "Latest Update", "ROOM CORRECTION", "Updated Tuesday",
+                      "15 July", "Friday 24th", "Revision #2", "Correction on Thursday", "Correction on May 12",
+                      "Updated 2026-05-01", "Updated 3pm", "updated 11AM", "Revised 9AM", "Earlier 5PM",
                       "Correction at 3 PM (UTC) on Monday", "At 3:15 p.m. on Thu., Dec 4",
                       "Updated at 9 AM (GMT) on Tue. Dec 4", "December 4th",
                       "Revised 7:30 p.m. US Central", "Updated on the same day"):
             with self.subTest(label=label):
                 packet = f"Build 8: target[arm64]. {label}: target[x86]."
                 self.assertIsNone(agent_discovery.record_input(q,packet))
+
+    def test_numbered_entries_of_different_kinds_can_share_a_line_and_number(self):
+        for number in ("2", "3"):
+            task = "task 2: delivered to Oslo"
+            ticket = f"ticket {number}: delivered to Lisbon"
+            text = f"task 20: delivered to Basel {task} {ticket}"
+            for label, expected in (("task 2", task), (f"ticket {number}", ticket)):
+                q = f"Read the destination for {label}."
+                self.assertEqual(agent_discovery.record_input(q, text),expected)
+        self.assertIsNone(agent_discovery.record_input("Read the destination for 2.", task + " ticket 2: closed"))
+
+    def test_time_in_a_continuation_is_not_an_identifier(self):
+        for preposition in ("at", "to", "from", "by", "until", "after", "before"):
+            with self.subTest(preposition=preposition):
+                row = f"{self.chosen} Moved {preposition} 2:30 PM."
+                self.assertEqual(agent_discovery.record_input(self.question, self.earlier + " " + row), row)
+                self.assertIsNone(agent_discovery.record_input(self.question, row + " Now target[revised]."))
+
+    def test_a_different_kind_can_still_use_a_compact_identifier(self):
+        q = "Read the target for build 8."
+        for label in ("batch 3PM", "batch 9am", "Batch #K-4PM", "job S4", "Node 3", "shipment Red"):
+            with self.subTest(label=label):
+                packet = self.chosen + f" {label}: target[x86]."
+                self.assertEqual(agent_discovery.record_input(q,packet),self.chosen)
 
     def test_next_heading_of_any_kind_never_supplies_the_field(self):
         before = "build 7: target[first]. "

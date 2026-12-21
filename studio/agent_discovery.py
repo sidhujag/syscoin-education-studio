@@ -162,8 +162,12 @@ _PREPOSITIONS = ("for", "from", "on", "in", "of", "about")
 _DASHES = r"\u00ad\u2010-\u2015\u2212-"
 _ID_CHAR = rf"[\w.{_DASHES}]"
 _HEADER_TOKEN = re.compile(_ID_CHAR + r"+(?=[ \t]*:)")
-_MONTHS = frozenset(m.casefold() for m in (*calendar.month_name, *calendar.month_abbr) if m)
+_CALENDAR = frozenset(name.casefold() for name in (*calendar.month_name, *calendar.month_abbr,
+                                                   *calendar.day_name, *calendar.day_abbr) if name)
 _DAY = re.compile(r"(?:0?[1-9]|[12]\d|3[01])(?:st|nd|rd|th)?", re.I)
+_NUMERIC_DATE = re.compile(r"\d{1,4}[-.]\d{1,2}[-.]\d{1,4}")
+_TIME_PREPOSITIONS = frozenset(("at", "to", "from", "by", "until", "after", "before", "since", "around",
+                                "between", "through", "past"))
 _REFERENT = re.compile(r"\b(?:" + "|".join(_PREPOSITIONS) + rf")\s+(?:the\s+)?([\w.-]+)(?:\s+#?({_ID_CHAR}+))?"
                       rf"(?=$|[,;:]|\s+(?:\w+\s+)*{_REQUEST.pattern})")
 # A sentence ending in a quantity ("24 kg. Correction: ...") is
@@ -185,6 +189,35 @@ RECORD_HELP = "Choose one record. Name its identifier or provide just that recor
 _FILLER = {"failed", "failing", "fail", "field", "value", "only", "output", "result"}
 _ALIASES = {"id": "identifier", "arch": "architecture", "cpu": "processor", "pkg": "package",
             "crate": "package"}
+
+
+def _new_record(current, previous, header, clock):
+    """A change of kind needs more than two capitalized words and a colon."""
+    kind, code = header.groups()
+    marked = header.string[header.start(2)-1] == "#"
+    if marked:
+        # A numbered heading might be a second revision of this record.
+        return kind.islower() or not code.isdecimal()
+    if not previous or kind.casefold() in (*_PREPOSITIONS, "at"):
+        return False
+    # Dates can run in either order. A time embedded in an identifier
+    # (for example K-4PM) is distinct from a whole clock reading.
+    if (kind.casefold() in _CALENDAR and _DAY.fullmatch(code)
+            or code.casefold() in _CALENDAR or _NUMERIC_DATE.fullmatch(code)):
+        return False
+    if previous[-1] not in "\n.;!?])}":
+        # Compact tables can run numbered entries together without any
+        # punctuation. Require a consistent numbering style in both rows.
+        return (not clock and kind.islower() and current[2].isdecimal()
+                and code.isdecimal() and not kind.endswith("ed"))
+    if code.isalpha():
+        # Unmarked names need a label/name contrast, as in "run Red".
+        return (len(code) == 1 and code.isupper()) or (kind.islower() and code.istitle())
+    if clock:
+        # A compact hour is also prose after a dated action. Keep this
+        # ambiguous unless it has the form of a label followed by an ID.
+        return kind.islower() and not kind.endswith("ed")
+    return True
 
 
 def record_input(question, source, *, legacy=False):
@@ -212,8 +245,10 @@ def record_input(question, source, *, legacy=False):
         return prefix + "\0" * (len(m[0]) - len(prefix))
 
     headings = _CLOCK.sub(mask, source)
+    # A time after a preposition ("moved to 2:30 PM") describes the
+    # existing record. A potential ID after a noun still needs checking.
     heads = [h for h in _HEADER.finditer(headings)
-             if not (h[1].casefold() == "at" and _CLOCK.match(source, h.start(2)))]
+             if not (h[1].casefold() in _TIME_PREPOSITIONS and _CLOCK.match(source, h.start(2)))]
     if not heads:
         return None if repeated(source) else source
     tokens = [word.rstrip(".") for word in re.findall(_ID_CHAR + "+", _OUTPUT_TYPE.sub("", goal))]
@@ -275,17 +310,9 @@ def record_input(question, source, *, legacy=False):
         stamp = _CLOCK.match(source, other.start(2))
         if stamp and stamp[1]:
             return None
-        if other[1].casefold() != head[1].casefold() and source[other.start(2)-1] != "#":
-            # Two words ending in a colon can also introduce a correction
-            # or a date. Require a separate entry and a distinct identifier
-            # when the kind changes. Preserve literal names like "run Red".
-            # Ignore punctuation inside a timestamp, such as the dot in p.m.
+        if other[1].casefold() != head[1].casefold():
             previous = headings[head.end():end].rstrip(" \t")
-            kind, code = other[1].casefold(), other[2]
-            if (not previous or previous[-1] not in "\n.;!?])}"
-                    or kind in (*_PREPOSITIONS, "at")
-                    or code.isalpha() and code.islower()
-                    or kind in _MONTHS and _DAY.fullmatch(code)):
+            if not _new_record(head, previous, other, stamp):
                 return None
     record = source[head.start():end].rstrip()
     # Shared authorizations cover one line. Never drop a continuation or

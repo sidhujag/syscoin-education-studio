@@ -21,7 +21,7 @@ _OUTCOMES = {
     "ack": "I marked the reviewed updates read.",
     "partial": "I couldn't confirm that every update was marked read.",
     "unknown": "I couldn't confirm a usable result. I haven't repeated the operation.",
-    "private": "The operation succeeded, but its private result is no longer available.",
+    "private": "The app confirmed the request, but I can no longer read the result. I haven't run it again.",
 }
 
 
@@ -87,8 +87,12 @@ class Turn:
         # after this operation changed the subscription or read position.
         with self.agent.store(write=True) as db:
             db.execute("UPDATE arrival_app_runs SET outcome=? WHERE request=? AND outcome=''", (outcome, request))
-            saved = db.execute("SELECT outcome FROM arrival_app_runs WHERE request=?", (request,)).fetchone()[0]
-        return _answer(_OUTCOMES[saved])
+            saved = db.execute("SELECT outcome FROM arrival_app_runs WHERE request=?", (request,)).fetchone()
+            if not saved:
+                # A newer worker can settle and compact this turn while an
+                # old transport is still unwinding. Never recreate the claim.
+                raise agent_arrival.Superseded("Another worker settled this request.")
+        return _answer(_OUTCOMES[saved[0]])
 
     def _decide(self, step, prepare):
         request = _request(self.key, step)

@@ -54,6 +54,9 @@ class Reply:
     data: dict
     actions: tuple = field(default=(), kw_only=True)
     timestamps: tuple = field(default=(), kw_only=True)
+    # Only for a guided reply. Supply opaque row references and hashes, never
+    # inputs or private content. The default binds the whole data projection.
+    sources: tuple | None = field(default=None, kw_only=True, repr=False)
 
 
 @dataclass(frozen=True)
@@ -72,6 +75,9 @@ class Tool:
     operation: bool = field(default=False, kw_only=True)
     revision: str = field(default="1", kw_only=True)
     scope: str = field(default="", kw_only=True)
+    # Optional read-only projection over the current transaction. Describing
+    # this tool never calls it. No service or model work during revalidation.
+    recheck: object = field(default=None, kw_only=True)
 
     def describe(self):
         schema = dict(type="object", properties=self.inputs, required=list(self.required),

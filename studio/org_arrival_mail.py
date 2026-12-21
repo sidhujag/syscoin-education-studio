@@ -433,6 +433,11 @@ def handle(db, now, applicant, action, data, *, intent=None, vector=None, media=
                     raise store.Conflict("Review this private answer.")
                 cloud_apps.check_delivery(service, db, now, applicant, msg, data["app_evidence"])
             sent = _deliver(db, now, actor, msg, body)
+            # Retire all temporary sources for this DM in the delivery
+            # transaction, including a read whose response never arrived.
+            # A lost delivery ACK uses the existing signed receipt.
+            if msg["kind"] == "message" and _installed(db, "org_app_sources"):
+                db.execute("DELETE FROM org_app_sources WHERE event=?", (event,))
             if "app_evidence" in data:
                 # Keep this mutable result out of ambient history. The owner's
                 # original question remains a valid personal return address.

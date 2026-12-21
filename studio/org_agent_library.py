@@ -135,6 +135,16 @@ def public_guide(scope, row):
     return _item(item, tuple(item)) if not check or _safe(check) else None
 
 
+def _guides(scope, cards):
+    # A topic hit and an exact citation must expose the same public example
+    # and sanitized link. Keep eligible neighbors when a card is excluded.
+    for row in cards:
+        if row["kind"] == "official link":
+            yield row
+        elif scope and (text := public_guide(scope, row)):
+            yield dict(row, url=text["source"])
+
+
 def _notes(db, actor, query, vector, limit):
     sector = store.member(db, actor)["sector"]
 
@@ -230,8 +240,7 @@ def cited(db, now, actor, scope, grants, key):
         return {}
     if family in ("starter", "guide"):
         rows = org_guides.references(db, now, actor, key, shared=bool(grants["knowledge"]), citation=key)
-        if family == "guide":
-            rows = [dict(row, url=text["source"]) for row in rows if (text := public_guide(scope, row))]
+        rows = list(_guides(scope, rows))
         return {"guides": rows} if rows else {}
     if family == "knowledge":
         return {"notes": cited_note(db, actor, key)}
@@ -267,7 +276,7 @@ def page(db, now, actor, query, *, limit=6, vector=None):
                                    vector=vector)
     if guides:
         # Keep complete cards, balanced with field reports from actual members.
-        candidates = dict(guides=guides, **candidates)
+        candidates = dict(guides=_guides(scope, guides), **candidates)
         result["guides"] = []
     for group in zip_longest(*(islice(rows, limit + 1) for rows in candidates.values())):
         for key, item in zip(candidates, group):

@@ -23,6 +23,8 @@ For example, ask **Which bay has the replacement pump? Check the latest record.*
 
 The operator can set `fleet.tick(["tala"], mail_tools=True, apps=True)` for the same behavior. Omit `apps` to retain the prior mode. On interruption the worker consults the original operation ID. A lost private result may leave only a status. It never automatically repeats an uncertain invocation. A withdrawn permission can leave the question for manual review while later DMs proceed. Check the service receipt before deciding on a new request.
 
+Studio checks access before the worker asks the model to write an answer and again when the reply is delivered. For built-in reads, Studio can also check the exact record, filtered page or local state behind the answer. It keeps references and fingerprints for the pending reply and clears them on delivery. For example, withdrawing a cited note stops the reply. A new matching inquiry changes the inbox page. For an empty search, any inbox change calls for a fresh check. External results describe what the provider returned at the time of the call. Studio checks current permission to use them without calling the provider again.
+
 ## Find and use a service
 
 Use the original personal store and the verified Studio origin used for enrollment. If placement has changed, check signed status first. This example assumes the operator has installed and authorized the sample service with ID `forge`.

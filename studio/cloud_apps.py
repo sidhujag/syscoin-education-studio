@@ -101,7 +101,7 @@ def _follow_stamp(access, subscriptions):
     return digest([access.authority, bool(access.prefs["subscribed"]), token])
 
 
-def _check(db, now, hub, actor, evidence):
+def _check(db, now, hub, actor, evidence, event):
     """Verify the current view without reopening a provider or disclosing the data."""
     if isinstance(evidence, dict) and set(evidence) == {"after", "updates"}:
         private = _action(db, now, hub, actor, dict(action="changes"))["items"]
@@ -117,6 +117,8 @@ def _check(db, now, hub, actor, evidence):
         receipt = org_app_results._receipt(access, row)
         require(receipt["state"] == "succeeded" and
                 (receipt.get("effect") == "read" if access.native else receipt["present"]))
+        if access.native:
+            org_app_results.check_sources(db, access, row, event)
 
 
 def check_delivery(service, db, now, row, msg, evidence):
@@ -128,7 +130,7 @@ def check_delivery(service, db, now, row, msg, evidence):
     hub = service.apps.read()
     session = _Session(service, actor, lambda: True, fields=row)
     require(session.attach(db, now, hub))
-    _check(db, now, hub, actor, evidence)
+    _check(db, now, hub, actor, evidence, msg["id"])
 
 
 class _Session:
@@ -191,7 +193,7 @@ class _Session:
             require(_pending(db, now, placement(db, self.actor), self.question))
             if data["action"] == "check_answer":
                 require(set(data) == {"action", "evidence"})
-                _check(db, now, hub, self.actor, data["evidence"])
+                _check(db, now, hub, self.actor, data["evidence"], self.question["event"])
                 return dict(current=True)
             if data["action"] == "preferences":
                 stamp = data.pop("follow_stamp", None)

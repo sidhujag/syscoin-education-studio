@@ -11,10 +11,10 @@ from .agent_store import digest, encode
 from .app_native import Action, App, Reply, Tool
 
 
-def _reply(summary, data, *, actions=(), timestamps=()):
+def _reply(summary, data, *, actions=(), timestamps=(), sources=None):
     if len(encode(data).encode()) > 22_000:
         raise store.Conflict("Use the original Studio view or signed transfer for this full record.")
-    return Reply(summary, data, actions=tuple(actions), timestamps=timestamps)
+    return Reply(summary, data, actions=tuple(actions), timestamps=timestamps, sources=sources)
 
 
 def _target(row):
@@ -57,6 +57,18 @@ def _worker(c):
     return scope
 
 
+def _references_current(c, sources):
+    # Reopen the exact rows, without a topic search or a new use receipt.
+    # New unrelated matches must not retire a still-current source.
+    scope, grants = library._access(c.db, c.now, c.actor)
+    for key, stamp in sources:
+        page = library.cited(c.db, c.now, c.actor, scope, grants, key)
+        if not any(library.reference_key(group, row) == key and digest(row) == stamp
+                   for group, rows in page.items() for row in rows):
+            return False
+    return True
+
+
 def _search(c, args):
     _worker(c)
     selector = agent_history.selector(args["query"])
@@ -71,17 +83,18 @@ def _search(c, args):
     # Derive navigation keys after recording the unchanged history projection.
     actions = []
     selected = library.citation(query.removeprefix("@guides:"))
-    count = 0
+    sources = []
     for group in ("notes", "guides", "contributions", "tools", "lessons"):
         for i, row in enumerate(page.get(group, ())):
-            row["key"] = library.reference_key(group, row)
+            key = library.reference_key(group, row)
+            sources.append((key, digest(row)))
+            row["key"] = key
             if group in ("contributions", "tools"):
                 row.update(status=org_library_view.method_status(row), task_key=f"peer:{row['target']}")
             if row["key"] != selected:
                 actions.append(Action("search", "Recheck reference", _target(row), dict(query=row["key"]),
                                       row=i, group=group))
-            count += 1
-    return _reply(f"References found · {count}", page, actions=actions)
+    return _reply(f"References found · {len(sources)}", page, actions=actions, sources=tuple(sources))
 
 
 def _public_target(scope, target, action):
@@ -104,6 +117,18 @@ def _public_target(scope, target, action):
         if action in ("withdraw", "report_evidence", "method_receipt") and kind == "contribution" and form in ("recipe", "tool"):
             return
     raise store.Conflict("Select the current public opportunity, method or evidence.")
+
+
+def _opportunity(row):
+    return {k: row[k] for k in ("id", "title", "body", "expected", "exclusive", "state", "until")}
+
+
+def _opportunities_current(c, sources):
+    if not sources:
+        return True
+    board = org_peers.Board(_worker(c), references=True, opportunities=[key for key, _ in sources])
+    return all(digest(_opportunity(board.get(key, kind="opportunity", states=("open", "claimed")))) == stamp
+               for key, stamp in sources)
 
 
 def _board(name, c, args):
@@ -142,8 +167,7 @@ def _board(name, c, args):
                 result["result"] = dict(id=old["id"], state="ended")
         return _reply("Original board receipt." if old else "No matching write.", result)
     if command == "sync":
-        keys = ("id", "title", "body", "expected", "exclusive", "state", "until")
-        items = [{k: row[k] for k in keys} for row in result["records"]
+        items = [_opportunity(row) for row in result["records"]
                  if row["kind"] == "opportunity" and row["audience"] == "studio"
                  and row["state"] in ("open", "claimed") and not row.get("oversight")]
         page = dict(grant=result["grant"], items=items, before=result["before"])
@@ -155,7 +179,8 @@ def _board(name, c, args):
             actions.append(Action("opportunities", "Next page", "Earlier public method requests",
                                   dict(args, before=page["before"])))
         dates = ("until",) if any(row["until"] > 0 for row in items) else ()
-        return _reply(f"Public requests on this page · {len(items)}", page, actions=actions, timestamps=dates)
+        return _reply(f"Public requests on this page · {len(items)}", page, actions=actions, timestamps=dates,
+                      sources=tuple((row["id"], digest(row)) for row in items))
     if command == "fetch":
         return _reply("Public tool retrieved. Check it locally before use.", result)
     if command == "claim" and org_peers.Board(scope).claims.get(result["id"]) != result["lease"]:
@@ -214,7 +239,7 @@ def offer(c):
     else:
         yield Tool("search", "Search Knowledge", "Find shared methods and tools by topic or exact reference key.",
                    _search, inputs=dict(query=_text(200)), required=("query",), channel="reference-search",
-                   command="history", scope=binding)
+                   command="history", scope=binding, recheck=_references_current)
         if resources._token(c.db, scope, "tools"):
             yield Tool("acquire_tool", "Retrieve a public tool", "Get one current artifact privately for local checks. Record its purpose.",
                        partial(_board, "acquire_tool"), inputs=dict(grant=_HASH, target=_ID, purpose=_text(240)),
@@ -223,7 +248,7 @@ def offer(c):
 
     yield Tool("opportunities", "Find method requests", "Read a page of public opportunities and your current board grant.",
                partial(_board, "opportunities"), inputs=dict(before=dict(type="integer", minimum=0)),
-               channel="board", command="sync", scope=scope.grant)
+               channel="board", command="sync", scope=scope.grant, recheck=_opportunities_current)
 
     yield Tool("method_receipt", "Check a board write", "Recover your original public record ID or an active reservation after a lost reply.",
                partial(_board, "method_receipt"), inputs=dict(operation=_text(100), checksum=_HASH),

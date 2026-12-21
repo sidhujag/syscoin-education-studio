@@ -6,9 +6,27 @@ import time
 from unittest import TestCase
 from unittest.mock import patch
 
-from studio import agent_apps, agent_arrival, agent_cloud, agent_inference, agent_models, agent_worker
-from studio import app_mcp, app_native, cloud_provider, org_apps, org_store, organization
+from studio import agent_app_turn, agent_apps, agent_arrival, agent_cloud, agent_inference, agent_models, agent_worker
+from studio import agent_local, app_mcp, app_native, client_dialogue, cloud_provider, org_apps, org_store, organization
 from tests import test_agent_apps, test_agent_mail_archive
+
+
+def guided(team, app_id, question):
+    """Sign native tool calls for a pending private owner question."""
+    event = team.owner("message", member_id="coordinator", body=question)["event_id"]
+    inbox = agent_arrival.call(team.agent, "poll", {}, team.send)["result"]
+    message = next(m for m in inbox["messages"] if m["id"] == event)
+    sdk = agent_apps.Client(team.agent, team.send, owner_dm=message)
+    app = next(a for a in sdk.catalog()["items"] if a["id"] == app_id)
+
+    def read(name, **args):
+        item = next(i for i in sdk.tools(app)["items"] if i["name"] == name)
+        tool = sdk.describe(app, item)
+        request = agent_apps.request_id()
+        reply = sdk.call(app, tool, args, request_id=request)
+        assert reply["state"] == "succeeded"
+        return dict(app=app_id, revision=app["revision"], request_id=request, approval=tool["approval"])
+    return sdk, read
 
 
 class AppTurn(TestCase):
@@ -168,6 +186,68 @@ class AppTurn(TestCase):
         self.assertFalse(self.f.calls)
         with self.agent.store() as db:
             self.assertEqual(db.execute("SELECT count(*) FROM arrival_app_runs").fetchone()[0], 0)
+        with org_store.database(self.f.path) as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM org_app_sources").fetchone()[0], 0)
+
+    def inventory(self):
+        from studio import org_knowledge
+        with org_store.database(self.f.path, write=True) as db:
+            self.stock, self.other = [org_knowledge.remember(db, sector="studio", kind="note",
+                title=title, body=body, source="Inventory desk", shared=True, now=int(time.time()))
+                for title, body in (("Cargo lift", "Use the east entrance."), ("Pallets", "Bay six."))]
+        self.event = self.ask("Please search Knowledge for Cargo lift. Where can I enter?")
+        self.inputs = [("apps", "search Knowledge"), ("inspect:search", ""),
+                       ("call", '{"query":"Cargo lift"}'), ("answer", "Use the east entrance.")]
+        self.ready(3)
+
+    def withdraw(self, key):
+        from studio import org_knowledge
+        with org_store.database(self.f.path, write=True) as db:
+            self.assertTrue(org_knowledge.withdraw(db, key, now=int(time.time())))
+
+    def test_withdrawn_source_is_checked_before_reporting_without_storing_the_query_or_answer(self):
+        self.inventory()
+        def changed(req):
+            result = self.f.exchange(req)
+            if req["data"].get("action") == "call":
+                self.assertIn("east entrance", str(result))
+                self.withdraw(self.stock)
+            return result
+        self.assertEqual(self.wake(send=changed), "held")
+        self.assertEqual(len(self.prompts), 3)
+        self.assertFalse(self.answers())
+        with org_store.database(self.f.path) as db:
+            row, = db.execute("SELECT event,refs,data FROM org_app_sources s JOIN org_app_results r ON r.id=s.receipt")
+            self.assertEqual(row["event"], self.event)
+            self.assertIn(f"knowledge:{self.stock}", row["refs"])
+            self.assertNotIn("Cargo lift", row["refs"])
+            self.assertNotIn("east entrance", row["refs"])
+            self.assertEqual(row["data"], "null")
+
+    def test_source_withdrawn_after_precheck_stops_delivery_and_a_cold_retry(self):
+        self.inventory()
+        def race(req):
+            if req["action"] == "deliver":
+                self.withdraw(self.stock)
+            return self.f.exchange(req)
+        self.assertIn(self.wake(send=race), ("held", "check slot"))
+        self.assertEqual(self.wake(), "held")
+        self.assertFalse(self.answers())
+        self.assertEqual((self.actions().count("call"), len(self.prompts)), (1, 4))
+
+    def test_unrelated_withdrawal_preserves_the_answer_and_the_exact_receipt(self):
+        self.inventory()
+        def changed(req):
+            if req["action"] == "deliver":
+                self.withdraw(self.other)
+                self.f.exchange(req)
+                raise TimeoutError
+            return self.f.exchange(req)
+        self.assertEqual(self.wake(send=changed), "check slot")
+        self.withdraw(self.stock)
+        self.assertEqual(self.wake(), "idle")
+        self.assertEqual(self.answers(), ["Use the east entrance."])
+        self.assertEqual(self.actions().count("call"), 1)
 
     def test_only_readable_menu_items_and_a_subscribe_only_app(self):
         self.ask("Please check Tools and Knowledge for me.")
@@ -255,6 +335,54 @@ class AppTurn(TestCase):
             self.assertEqual(provider.call_count, 1)
         self.assertIn("couldn't confirm", self.answers()[0])
         self.assertEqual(len(self.prompts), 3)
+
+    def test_a_status_without_a_native_body_can_answer_an_ordinary_dm(self):
+        message = "Please search Knowledge for the agent startup guide. What comes first?"
+        for reply in agent_app_turn._OUTCOMES.values():
+            self.assertTrue(client_dialogue.safe_answer(
+                dict(kind="message", sender="owner", body=message), reply, history=True), reply)
+        self.ask(message)
+        self.inputs = [("apps", "search Knowledge"), ("inspect:search", ""),
+                       ("call", '{"query":"@guides:startup"}')]
+        self.ready(3)
+        def lost(request):
+            response = self.f.exchange(request)
+            if request["data"].get("action") == "call":
+                self.assertEqual(response["result"]["item"]["state"], "succeeded")
+                raise TimeoutError
+            return response
+        self.assertEqual(self.wake(send=lost), "completed")
+        self.assertEqual(self.wake(), "idle")
+        self.assertEqual(self.answers(), [agent_app_turn._OUTCOMES["private"]])
+        with org_store.database(self.f.path) as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM org_app_sources").fetchone()[0], 0)
+        self.assertEqual((self.actions().count("call"), self.actions().count("receipt"), len(self.prompts)),
+                         (1, 1, 3))
+
+    def test_suspended_worker_returns_after_recovery_and_compaction(self):
+        self.start()
+        self.ready(3)
+        committed, resume = Event(), Event()
+        now = int(time.time())
+        def delayed(request):
+            result = self.f.exchange(request)
+            if request["data"].get("action") == "call":
+                committed.set()
+                self.assertTrue(resume.wait(15))
+                raise TimeoutError
+            return result
+        with ThreadPoolExecutor(1) as pool, patch.object(agent_local, "now", return_value=now) as clock:
+            earlier = pool.submit(self.wake, send=delayed)
+            try:
+                self.assertTrue(committed.wait(5))
+                clock.return_value = now + 60
+                self.assertEqual(self.wake(), "completed")
+            finally:
+                resume.set()
+            self.assertEqual(earlier.result(10), "busy")
+        self.assertEqual(self.wake(), "idle")
+        self.assertEqual(self.answers(), ["The check passed."])
+        self.assertEqual((len(self.f.calls), len(self.prompts)), (1, 4))
 
     def test_inflight_operation_never_blocks_the_event_permanently(self):
         self.start()

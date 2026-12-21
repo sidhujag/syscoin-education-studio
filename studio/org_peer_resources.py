@@ -266,6 +266,11 @@ def restrict(db, actor, now, id, operation, reason, *, restore=False):
     return dict(id=receipt,action=action,event=id)
 
 
+def _catalog(db, scope):
+    rights={r:key for r in _RESOURCES if (key:=_token(db,scope,r))}
+    return dict(grant=scope.grant,goal=scope.goal,direction=scope.direction,resources=rights)
+
+
 def exchange(db, now, row, data, state, *, signed, deployment, vector=None):
     """One signed request, authenticated by org_arrivals in this transaction."""
     actor=row["member"]
@@ -283,8 +288,7 @@ def exchange(db, now, row, data, state, *, signed, deployment, vector=None):
             return dict(current=False)
         raise store.Conflict(_CHANGED)
     if action=="catalog" and set(data)=={"action"}:
-        rights={r:key for r in _RESOURCES if (key:=_token(db,scope,r))}
-        return dict(grant=scope.grant,goal=scope.goal,direction=scope.direction,resources=rights)
+        return _catalog(db, scope)
     if action in ("guides","guide_check"):
         from . import org_shared_guides
         return org_shared_guides.exchange(scope,signed,data)

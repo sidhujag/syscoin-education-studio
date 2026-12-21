@@ -10,6 +10,7 @@ from studio import agent_apps, agent_arrival, agent_history, app_meet, cloud_mee
 from studio import org_app_results, org_apps, org_attendance, org_store as store
 from studio.agent import Agent
 from tests import test_calendar_tags as tags, test_independent_voice as voice, test_operator_voice as operator
+from tests.test_agent_app_turn import guided
 
 
 def connect(team, send, agent=None):
@@ -50,6 +51,23 @@ class Invitations(Workspace):
             headers={"X-Studio-Request": "1", "Origin": self.t.service.config.origin})
         self.assertEqual(r.status_code, 200, r.text)
         return r.json()
+
+    def test_guided_answer_rechecks_current_invitations_without_contacting_calendar(self):
+        f, t = self.f, self.t
+        event = tags.event(self.tag)
+        first = f.publish([event])
+        t.api(dict(action="access", enabled=True, goal="Check invitations", preview=t.api()["access"]["preview"]))
+        client, read = guided(t, "studio.meet", "What meetings are coming up?")
+        invitations = read("my_invitations")
+        f.reader.session.get.reset_mock()
+        client.check_answer([invitations])
+        f.reader.session.get.assert_not_called()
+        t.now += 21
+        f.publish([dict(event, status="cancelled")], first)
+        f.reader.session.get.reset_mock()
+        with self.assertRaises(ValueError):
+            client.check_answer([invitations])
+        f.reader.session.get.assert_not_called()
 
     def test_same_authorized_calendar_and_cancellation_through_both_http_paths(self):
         f, t = self.f, self.t

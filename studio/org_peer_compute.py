@@ -388,6 +388,19 @@ def _status(view, actor):
     return result
 
 
+def _pull(db, grant, ident):
+    job = _job(db, _id(ident))
+    if not job or job["grant_id"]!=grant["id"]:
+        raise store.Conflict(_CHANGED)
+    _verify(db,job,grant)
+    reply = dict(_summary(job),proof=json.loads(job["proof"]),request=json.loads(job["request"]),
+                 program_sha256=job["program_sha256"],
+                 output_sha256=_sha(job["output"]) if job["output"] else "")
+    if job["state"]=="completed":
+        reply["output"] = job["output"]
+    return reply
+
+
 def exchange(db, now, row, data, state, *, signed, deployment=""):
     """Only the signed arrival route supplies the authenticated application and packet."""
     view = _View(db,now,deployment)
@@ -421,16 +434,7 @@ def exchange(db, now, row, data, state, *, signed, deployment=""):
         raise store.Conflict(_CHANGED)
     if action=="pull":
         _shape(data,"grant","id")
-        job = _job(db,_id(data["id"]))
-        if not job or job["grant_id"]!=grant["id"]:
-            raise store.Conflict(_CHANGED)
-        _verify(db,job,grant)
-        reply = dict(_summary(job),proof=json.loads(job["proof"]),request=json.loads(job["request"]),
-                     program_sha256=job["program_sha256"],
-                     output_sha256=_sha(job["output"]) if job["output"] else "")
-        if job["state"]=="completed":
-            reply["output"] = job["output"]
-        return reply
+        return _pull(db, grant, data["id"])
     _shape(data,"grant","purpose","program","operation")
     principal = "member:"+row["reference"]
     if prior := _cache(db,principal,data):

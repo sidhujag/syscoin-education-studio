@@ -509,7 +509,9 @@ class FormattedReaders(shared.Connected):
 
     def test_compiled_context_must_match_but_does_not_hide_a_correction(self):
         for opening, original in ((" the code is ", "shipment C: the code is grey."),
-                                  (": code is ", "shipment C: code is grey.")):
+                                  (": code is ", "shipment C: code is grey."),
+                                  (": the shipment's code is ", "shipment C: the shipment's code is grey."),
+                                  (": the shipment’s code is ", "shipment C: the shipment’s code is grey.")):
             cases = [dict(input=label + opening + value + ".", output=value)
                      for label, value in (("row", "red"), ("item", "green"))]
             reader = agent_synthesis.reader(agent_synthesis.proposal("Identifier", cases))

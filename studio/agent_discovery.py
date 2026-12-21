@@ -370,8 +370,12 @@ def ambiguous_input(reader, text):
         # The entire opening must match the program. To detect a correction
         # elsewhere, separate its field from shared punctuation, a clipped
         # header or a determiner the examples happened to have in common.
+        head = _HEADER.match(text)
+        subject = r"the|its"
+        if head:
+            subject = rf"(?:the\s+)?{re.escape(head[1])}(?:['’]s)?|{subject}"
         phrase = re.split(r"[:;!?\n](?=\W*\w)", text[first:first+size])[-1]
-        phrase = re.sub(r"^\W*(?:(?:the|its)\s+(?=\w))?", "", phrase, flags=re.I)
+        phrase = re.sub(rf"^\W*(?:(?:{subject})\s+(?=\w))?", "", phrase, flags=re.I)
         first += size - len(phrase)
         if first and re.match(r"[\w.-]", text[first - 1]):
             return True
@@ -379,10 +383,8 @@ def ambiguous_input(reader, text):
         # the record's own subject, including its possessive form.
         prefix = text[:first]
         if re.search(r"\w\s+\Z", prefix):
-            head = _HEADER.match(prefix)
-            subject = " ".join((prefix[head.end():] if head else prefix).split()).casefold()
-            named = head and re.fullmatch(r"(?:the )?" + re.escape(head[1].casefold()) + r"(?:['’]s)?", subject)
-            if subject not in ("the", "its") and not named:
+            qualifier = prefix[head.end():] if head else prefix
+            if not re.fullmatch(subject, qualifier.strip(), re.I):
                 return True
         # Execution is byte-exact. When testing uniqueness, a second
         # sentence can capitalize the same phrase or vary the spacing.

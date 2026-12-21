@@ -329,10 +329,6 @@ def request_measurements(db, actor, objective):
 
 def _pick(db, actor, objective, candidates, anchor, policy, task, now):
     _, observed = _measurements(db, actor, objective, now)
-    # An omitted effort means the configured model's default. Another
-    # model's differently ordered grant must not change the comparison.
-    effort = candidates[anchor]["effort"]
-    candidates = {r: c for r, c in candidates.items() if c["effort"] == effort}
     empty = _totals()
     stats = {r: observed.get((r, c["effort"], task), empty) for r, c in candidates.items()}
     common = set(stats[anchor]["checks"])
@@ -435,6 +431,10 @@ def choose(db, actor, *, objective="", route="", effort="", context="minimal",
     if not selected:
         return dict(base, reason="Grant the selected route on this machine or choose another one.")
 
+    # Resolve the configured default once, before pricing alternatives.
+    # A different order of the same approved efforts must not change it.
+    effort = effort or selected["efforts"][0]
+
     def held(c):
         if local_only and c["external"]:
             return "This goal uses built-in models only."
@@ -448,7 +448,7 @@ def choose(db, actor, *, objective="", route="", effort="", context="minimal",
             return "The selected model cannot process this modality."
         if not set(tools) <= set(c["tools"]) or delegate and not c["delegate"]:
             return "Request compatible tools and delegation or select a different route."
-        if effort and effort not in c["efforts"]:
+        if effort not in c["efforts"]:
             return "The selected effort is not supported."
         return ""
 
@@ -462,7 +462,7 @@ def choose(db, actor, *, objective="", route="", effort="", context="minimal",
     match_structure = match_structure or task == "decision"
     # A local selection cannot opt into an external adapter, including one
     # whose grant happens to use the same payer label.
-    candidates = {k: dict(c, effort=effort or c["efforts"][0]) for k, c in routes.items()
+    candidates = {k: dict(c, effort=effort) for k, c in routes.items()
                   if c["payer"] == selected["payer"] and not held(c)
                   and (selected["external"] or not c["external"])
                   and (selected["input_rate"] or not c["input_rate"])
@@ -495,10 +495,6 @@ def choose(db, actor, *, objective="", route="", effort="", context="minimal",
             reason = "Replanned before dispatch within the same payer's remaining allowance."
             policy = "fixed"
     if policy != "fixed":
-        level = candidates[chosen]["effort"]
-        for option in candidates.values():
-            if level in option["efforts"]:
-                option["effort"] = level
         chosen, reason = _pick(db, actor, objective, candidates, chosen, policy, task, now)
         if input_bound is None and chosen != selected["route"]:
             # A worker can persist a preview as just a route name. Do not

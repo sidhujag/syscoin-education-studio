@@ -73,6 +73,15 @@ class Recipient(TestCase):
         self.assertEqual(mail.run_one(self.f.a, self.transport, route=OTHER[0], effort="low")["state"], "delivered")
         self.assertEqual(self.used(), [(OTHER[0], "low")] * 2)
 
+    def test_unaffordable_saved_route_cannot_raise_effort_by_grant_order(self):
+        self.grant(BASE[0], input_rate=100, output_rate=100, budget_micros=50, payer="demo")
+        self.grant(OTHER[0], input_rate=1, output_rate=1, budget_micros=50,
+                   payer="demo", efforts=["high", "low"])
+        self.f.a.prefer(BASE[0], policy="fixed")
+        self.ask()
+        self.assertEqual([self.f.wake(), self.f.wake()], ["completed", "idle"])
+        self.assertEqual(self.used(), [(OTHER[0], "low")])
+
     def test_signed_brief_only_one_call_and_no_changed_preference(self):
         self.f.a.remember("Private cobalt thought.")
         event = self.ask()

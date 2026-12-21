@@ -114,6 +114,16 @@ class Routing(TestCase):
         self.assertEqual(self.provider.call_count, 3)
         self.assertEqual(len(self.f.answers()), 3)
 
+    def test_unpriced_default_effort_is_preserved_on_cheaper_route(self):
+        self.grant(FAST, input_rate=100, output_rate=100, budget_micros=50)
+        self.grant(CHEAP, input_rate=1, output_rate=1, budget_micros=50, efforts=["high", "low"])
+        self.agent.prefer(FAST, policy="fixed")
+        self.f.ask()
+        self.f.inputs = [("answer", "Checked.")]
+        self.assertEqual([self.f.wake(), self.f.wake()], ["completed", "idle"])
+        call, = self.provider.call_args_list
+        self.assertEqual((call.args[0], call.kwargs["effort"]), (CHEAP, "low"))
+
     def test_no_eligible_route_leaves_the_message_unspent(self):
         self.priced_history(131)
         self.grant(FAST, budget_micros=131)

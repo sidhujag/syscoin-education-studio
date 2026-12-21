@@ -481,6 +481,36 @@ class FormattedReaders(shared.Connected):
                          first, second, first, "confirmed", examples, remote=remote)
             self.check_ambiguous(remote, "status~cancelled;", "status~confirmed;", "previous_")
 
+    def test_the_compiled_selector_matters_even_under_an_unrelated_title(self):
+        def examples(a, b):
+            return [dict(input=f"a code is {a}.", output=a), dict(input=f"b:code is {b}.", output=b)]
+
+        first = "shipment A: code is old."
+        second = "shipment B: code is new. barcode is other."
+        question = "Read the identifier for shipment B."
+        for remote in (True, False):
+            self.compare("Identifier", "Read the identifier", question, first, second, first, "new",
+                         examples, remote=remote)
+            for body in ("barcode is old.", "barcode is old. code is new.",
+                         "code is old. code is new.", "updated, previous code is old."):
+                with self.subTest(body=body, shared=remote):
+                    goal = self.agent.goal(question, tool="Identifier", args=first+" shipment B: "+body,
+                                           exact=True, shared=remote, contacts={})
+                    with patch.object(self.reader, "use_shared", side_effect=AssertionError("Wrong code")):
+                        self.assertEqual(self.agent.run(goal=goal, steps=3)["state"], "help")
+
+    def test_every_slice_is_checked_before_using_a_saved_line(self):
+        cases = [dict(input=f"part[{a}] state~{b};", output=f"{a} | {b}")
+                 for a, b in (("axle", "new"), ("tyre", "old"))]
+        manifest = agent_synthesis.proposal("Parts", cases)
+        reader = agent_synthesis.reader(manifest)
+        self.assertNotIn("state", str(reader))
+        self.assertFalse(agent_discovery.ambiguous_input(reader, "part[gear] state~ok;"))
+        source = "part[gear] previous_state~bad;"
+        plan = dict(tool=dict(reader=reader), plan=source)
+        with self.assertRaises(agent_local._Wait):
+            agent_local._planned_input(dict(arguments="null"), plan, False)
+
     def test_an_interior_word_of_a_qualified_key_is_not_the_whole_field(self):
         def examples(a, b):
             return [dict(input=f"p review.approved.on[{a}].", output=a),

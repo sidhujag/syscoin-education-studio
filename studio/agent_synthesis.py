@@ -4,6 +4,7 @@ Induce a sequence of literal and slice instructions from demonstrations,
 then compile it. No application vocabulary, fixed delimiters or precompiled
 module is part of the learner.
 """
+from hashlib import sha256
 from os.path import commonprefix
 import re
 
@@ -178,7 +179,7 @@ def _fork_program(source):
 
 
 def reader(manifest, *, synthesized=False):
-    """Publish only the labels read by a verified generated program."""
+    """Describe selectors from the verified program, without publishing examples."""
     if manifest["contract"] != {"input": "string", "output": "string"}:
         return
     if synthesized:
@@ -202,9 +203,25 @@ def reader(manifest, *, synthesized=False):
     # Unlabelled slices still contribute to the result. A known label
     # covers only its own slice, even when it is the sole recognizable key.
     if len(matches) > 1 and len(matches) > len(fields):
-        return dict(version=1, scope="record", bounded=bounded, fields=fields, partial=True)
-    names = {"field": fields[0]} if len(fields) == 1 else {"fields": fields}
+        names = dict(fields=fields, partial=True)
+    else:
+        names = {"field": fields[0]} if len(fields) == 1 else {"fields": fields}
+    # A prose or custom opener is not a declared field. Pin the literal
+    # search the program performs without putting its text in discovery.
+    # Shared punctuation from the preceding column (e.g. "] ") is
+    # not part of the word that must be unique on the selected record.
+    openings = dict.fromkeys(re.sub(r"^\W+", "", left) for (left, _), match in zip(slices, matches)
+                             if not match and re.search(r"\w", left))
+    if openings:
+        names["openings"] = [[len(s), sha256(s.encode()).hexdigest()] for s in openings]
     return dict(version=1, scope="record", bounded=bounded, **names)
+
+
+def opening_positions(text, size, tag):
+    """Match the compiled opening without using the tool name or goal as a proxy."""
+    for i in range(len(text) - size + 1):
+        if sha256(text[i:i+size].encode()).hexdigest() == tag:
+            yield i
 
 
 def proposal(name, examples, *, purpose=None):

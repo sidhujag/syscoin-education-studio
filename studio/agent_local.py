@@ -187,11 +187,13 @@ def _planned_input(row, plan, select_record):
     saved = plan.get("select_record")
     if argument is not None and saved:
         # A boolean marks plans saved before every heading ended a record.
-        return _record(row["objective"], argument, legacy=saved is True)
-    if saved or select_record:
+        value = _record(row["objective"], argument, legacy=saved is True)
+    elif saved or select_record:
         source = row["brief"] if argument is None else argument
         if _record(row["objective"], source) != value:
             raise _Wait("help", "The selected record changed. Review the input and replan.")
+    if agent_discovery.ambiguous_input(plan["tool"].get("reader"), value):
+        raise _Wait("help", agent_discovery.RECORD_HELP)
     return value
 
 

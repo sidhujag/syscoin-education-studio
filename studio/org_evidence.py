@@ -224,7 +224,10 @@ _TIMES=re.compile(rf"\b(?:once|twice|thrice|({_COUNT}) times|second time|third t
 _UNIT_NAME=r"(?:benchmark|fixture|program|metric)"
 _SHARE=rf"(?:each|apiece|per(?: {_UNIT_NAME}|(?=\s*(?:$|[.,;:!?)—–]))))"
 _DISTRIBUTED=re.compile(rf"\b(?:both|all {_UNIT_NAME}s|every {_UNIT_NAME}|{_SHARE})\b")
-_COUNT_MODIFIER=re.compile(rf"(?:(?:for|on|in) )?{_DISTRIBUTED.pattern}(?: (?:{_UNIT_NAME}s?|of .+))?")
+_SUBJECT_JOIN=re.compile(rf"\band (?=(?:the )?(?:{_FIXTURE_NAMES})\b)")
+_COUNT_MODIFIER=re.compile(
+    rf"((?:^|[.!?;,]|\b(?:then|but|and)\b) *(?:(?:for|on|in) )?{_DISTRIBUTED.pattern}"
+    rf"(?: {_UNIT_NAME}s?| of [^.!?;,\n]+)?) *,\s*",re.M)
 _TOTAL=r"(?:in )?(?:total|overall|combined|altogether)"
 _SHORT_COUNT=re.compile(rf"(?<![\w.+-])({_COUNT}) (?=(?:(?:of|for) (?:{_FIXTURE_NAMES}|each)|{_SHARE}|{_TOTAL}|{_FIXTURE_NAMES})\b)")
 _MULTIPLIER=re.compile(rf"\b({_FIXTURE_NAMES})\s*(?:×|x(?=\s*\d))\s*(?:({_COUNT})\b(?!\.\d))?")
@@ -500,6 +503,14 @@ def _benchmark_minimums(terms,minimum=0):
     # Keep a named row together before treating punctuation as a separator.
     terms=re.sub(rf"\b({_FIXTURE_NAMES})\s*[:—–]\s*(?={_COUNT} {_RUN_DETAIL}{_RUN_KIND})",r"\1 ",terms)
     terms=re.sub(r"[—–&+:]",",",terms)
+    # A comma after a leading modifier is internal to the instruction,
+    # even across a line wrap. Bind it before counting or splitting clauses.
+    def bind_modifier(m):
+        # A direct instruction to divide a total has its own recipients.
+        if _DIVIDE.match(terms,m.end()):
+            return m[0]
+        return _SUBJECT_JOIN.sub(" ",m[1])+" "
+    terms=_COUNT_MODIFIER.sub(bind_modifier,terms)
     # The split may precede or follow its group quantity, including in
     # another sentence. Named or per-benchmark quantities still bind.
     sentences=_SENTENCE.split(terms)[::2]
@@ -538,13 +549,8 @@ def _benchmark_minimums(terms,minimum=0):
             # each” before looking for a new clause.
             end=match.end()+(group.end() if group else 0)
             # A conjunction inside the subject joins benchmarks, not actions.
-            lead=re.sub(rf"\band (?=(?:the )?(?:{_FIXTURE_NAMES})\b)", " ", before)
-            # A comma can close a modifier ("for each benchmark,")
-            # without ending its scope. Stop at a separate instruction.
-            clauses=_CLAUSE.split(lead)
-            subject=clauses[-1]
-            if len(clauses)>1 and clauses[-2]=="," and _COUNT_MODIFIER.fullmatch(clauses[-3].strip()):
-                subject=clauses[-3]+" "+subject
+            lead=_SUBJECT_JOIN.sub(" ",before)
+            subject=_CLAUSE.split(lead)[-1]
             tail=_CLAUSE.split(sentence[end:],1)[0]
             # A per-subject floor can precede or follow the number.
             # Recipients of a single total ("split across ...") do not

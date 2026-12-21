@@ -7,6 +7,7 @@ job without creating a new one. No transport holds a personal database lock.
 import json
 
 from . import agent_arrival as wire, agent_peer_compute, agent_peer_work, agent_resources, agent_store
+from . import client_dialogue
 from .agent_store import digest, encode, identifier
 
 
@@ -208,7 +209,7 @@ def _launch_report(job, arguments, data):
     if (not isinstance(people, list) or not isinstance(requested, list)
             or not 1 <= len(people) == len(requested) <= 99):
         return unavailable
-    statuses = {"queued": "email queued", "invited": "invited",
+    statuses = {"queued": "invitation queued", "invited": "invited",
                 "expired": "invitation expired", "unavailable": "unavailable"}
     lines, positions, seen = [], {}, set()
     for index, (person, source) in enumerate(zip(people, requested), 1):
@@ -230,9 +231,11 @@ def _launch_report(job, arguments, data):
         lines.append(f"{name} — {detail}")
         positions.setdefault(label, []).append(str(index))
     report = "\n".join([f"Request {job}", *lines])
-    if len(report) <= 1200:
+    if (len(report) <= 1200 and client_dialogue._safe(report)
+            and not client_dialogue.confidential(report) and not client_dialogue.REFERENCE.search(report)):
         return report
-    # Preserve every position in a large batch within a single owner DM.
+    # Large batches and names resembling private data still get a complete
+    # position-by-position receipt. The ordinary reply screen applies again.
     return "\n".join([f"Request {job} in the original order",
                       *(f"{label.capitalize()} — {', '.join(ids)}" for label, ids in positions.items())])
 
@@ -273,16 +276,21 @@ def use(agent, transport, entry, purpose, arguments, operation, *, current, owne
             return dict(state="succeeded",summary="Invitation queued." if kind=="email" else "Plan saved.")
         if state in ("queued","running","claimed","dispatch","pending"):
             return dict(state="waiting",job=job)
+        launch = kind == "host" and entry["method"] == "launch_workers"
         if kind=="host" and state=="withheld":
-            return dict(state=state,job=job,summary=f"Request {job} succeeded but the answer is unavailable. "
-                        "Check the result with the operator before considering another request.")
+            note = (f"Request {job} succeeded but the answer is unavailable. "
+                    "Check the result with the operator before considering another request.")
+            result = dict(state=state, job=job, summary=note)
+            if launch and owner:
+                result["owner_report"] = note
+            return result
         if state in ("succeeded","completed"):
             data = item.get("response",item.get("output"))
             if data is None:
                 return dict(state="held")
             agent_store._check(data)
             note = f"Request {job} completed."
-            if kind=="host" and entry["method"]=="launch_workers" and isinstance(data, dict):
+            if launch and isinstance(data, dict):
                 if data.get("state")=="partial":
                     note = f"Partial result for request {job}. Check each person before taking further action."
                 elif data.get("state")=="expired":
@@ -293,7 +301,12 @@ def use(agent, transport, entry, purpose, arguments, operation, *, current, owne
             if kind=="cpu":
                 note += " Public result " + data
             return dict(state="succeeded",job=job,summary=note,response=data)
-        return dict(state="unknown" if state=="unknown" else "failed",job=job)
+        status = "unknown" if state == "unknown" else "failed"
+        if launch and owner:
+            note = (f"The outcome of request {job} is unknown." if status == "unknown"
+                    else f"The host reported that request {job} failed.")
+            return dict(state=status, job=job, owner_report=note + " Check the roster before retrying.")
+        return dict(state=status, job=job)
     except wire.Superseded:
         return dict(state="waiting",unconfirmed=True)
     except OSError:

@@ -171,9 +171,57 @@ class Resources(TestCase):
         self.assertEqual(receipt["state"],"withheld")
         self.assertIn("succeeded",receipt["summary"])
         self.assertNotIn("response",receipt)
+        self.assertEqual(self.model.call_count, 2)
+        self.assertEqual(self.answers(), [receipt["summary"]])
         self.assertEqual(self.wake(),"idle")
         with self.f.db() as db:
             self.assertEqual(db.execute("SELECT count(*) FROM org_arrivals WHERE state='submitted'").fetchone()[0],1)
+
+    def test_failed_launch_never_promises_that_a_worker_joined(self):
+        from studio import org_arrivals, org_formation
+        self.h.second_host()
+        self.h.sweep()
+        self.method = "launch_workers"
+        self.args = {"people": [hosts.PROFILE, team.OTHER]}
+        self.result = "Both workers joined the team."
+        self.ask("Invite both reviewers.")
+        self.assertEqual(self.wake(), "ready")
+        self.assertEqual(self.wake(), "waiting")
+        def lose(packet):
+            if packet["data"].get("action") == "fulfill":
+                raise TimeoutError
+            return self.h.send(packet)
+        lose.studio_origin = self.h.cfg.origin
+        self.assertEqual(self.h.sweep(send=lose), "held")
+        with self.f.db() as db:
+            for _ in range(org_formation._MAX_ACTIVE - 3):
+                org_arrivals.invite(db, team.NOW, batch=self.f.batch)
+        self.assertEqual(self.h.sweep(), "failed")
+        self.assertEqual(self.wake(), "completed")
+        self.assertEqual(self.wake(), "idle")
+        self.assertEqual(self.model.call_count, 2)
+        reply, = self.answers()
+        self.assertIn("failed", reply)
+        self.assertNotIn("joined", reply)
+
+    def test_queued_invitations_and_screened_names_reach_owner_once_without_reinference(self):
+        self.h.second_host()
+        self.h.cfg = self.f.load(team.EMAIL, parent=self.h.cfg.parent, max_agents=2,
+                                 audience=list(self.h.cfg.audience))
+        self.assertEqual(self.h.sweep(), "idle")
+        self.method = "launch_workers"
+        self.args = {"people": [dict(hosts.PROFILE, name="Faith Lane"), dict(team.OTHER, name="Pin Chen")]}
+        self.ask("Invite both reviewers and tell me what happened.")
+        self.assertEqual(self.wake(), "ready")
+        self.assertEqual(self.wake(), "waiting")
+        self.assertEqual(self.h.sweep(), "completed")
+        self.assertEqual(self.wake(), "completed")
+        self.assertEqual(self.wake(), "idle")
+        self.assertEqual(self.model.call_count, 2)
+        reply, = self.answers()
+        self.assertIn("Invitation queued — 1, 2", reply)
+        self.assertNotIn("Faith Lane", reply)
+        self.assertNotIn("Pin Chen", reply)
 
     def test_launch_report_includes_late_positions_and_never_uses_unmatched_host_text(self):
         from studio.agent_shared import _launch_report

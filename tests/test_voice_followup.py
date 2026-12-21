@@ -337,6 +337,11 @@ class ResourceFollowup(TestCase):
         with patch.object(r, "ask", side_effect=speak):
             r.form(["Release quality"], [1])
         result = voice.process(s, calls.PRIVATE, dict(through=self.through))
-        self.assertIn(r.result, str(result["events"]))
+        # Voice reuses the confirmed per-person receipt sent to the owner's DM.
+        report, = r.answers()
+        only, = result["events"]
+        self.assertIn(report, only["content"])
+        self.assertNotIn(r.result, only["content"])
+        self.assertFalse(voice.process(s, calls.PRIVATE, dict(through=result["through"]))["events"])
         self.assertNotIn("join1_", str(result))
         self.assertFalse(r.f.posts)

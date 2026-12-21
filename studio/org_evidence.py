@@ -230,15 +230,14 @@ _COUNT_MODIFIER=re.compile(
     rf"(?: {_UNIT_NAME}s?| of [^.!?;,\n]+)?) *,\s*",re.M)
 _TOTAL=r"(?:in )?(?:total|overall|combined|altogether)"
 _SHORT_COUNT=re.compile(rf"(?<![\w.+-])({_COUNT}) (?=(?:(?:of|for) (?:{_FIXTURE_NAMES}|each)|{_SHARE}|{_TOTAL}|{_FIXTURE_NAMES})\b)")
+_NAMED_ROW=re.compile(rf"\b({_FIXTURE_NAMES})\s*[:—–]\s*(?={_COUNT} {_RUN_DETAIL}{_RUN_KIND})")
 _MULTIPLIER=re.compile(rf"\b({_FIXTURE_NAMES})\s*(?:×|x(?=\s*\d))\s*(?:({_COUNT})\b(?!\.\d))?")
 _DIVISION=r"(?:split|divided?|distributed?|allocated?|shared?)\b"
 _DIVIDE=re.compile(rf"\b{_DIVISION}(?: of)?(?: (?:all|the|these|those)\b)*"
                    rf"(?: (?:at least|exactly|a minimum of|a total of))?(?: ({_COUNT})\b(?!\.\d))?")
-_DIVIDED=re.compile(rf" (?:(?:must|shall|should|will|need to|have to) )?(?:(?:be|are|were) )?"
-                    rf"(?:(?:equally|evenly) )?{_DIVISION}")
 _EVEN=re.compile(r"\b(?:equally|evenly|(?:equal|even) split)\b")
 _RUN_OBJECT=re.compile(rf"(?:{_RUN_DETAIL}{_RUN_KIND}(?: {_TOTAL})?|{_TOTAL}|them|of them)")
-_RECIPIENTS=r"(?:between|among|across)"
+_RECIPIENTS=r"(?:between|among(?:st)?|across|over)"
 _UNCLEAR_SHARE=re.compile(rf"\b(?:{_COUNT}(?:[./–-]| (?:or|to) ){_COUNT}|several|a few|multiple|many)"
                           rf"(?: (?:runs?|trials?|executions?))? (?:{_SHARE})\b")
 _TOTAL_BEFORE=re.compile(r"\b(?:total(?: of)?|totall?ing|overall|altogether) $")
@@ -439,7 +438,7 @@ def _objective(*fields,research=True):
         for raw in _presentation(field).splitlines():
             heading=_ITEM.match(raw)
             line=key(raw[heading.end():] if heading else raw.lstrip(" \t•"))
-            label=_FIELD.match(line) or _CODE.match(line)
+            label=_FIELD.match(line) or _CODE.match(line) or _NAMED_ROW.match(line)
             if not line:
                 start=True
                 continue
@@ -507,7 +506,7 @@ def _benchmark_minimums(terms,minimum=0):
     if not required:
         return {}
     # Keep a named row together before treating punctuation as a separator.
-    terms=re.sub(rf"\b({_FIXTURE_NAMES})\s*[:—–]\s*(?={_COUNT} {_RUN_DETAIL}{_RUN_KIND})",r"\1 ",terms)
+    terms=_NAMED_ROW.sub(r"\1 ",terms)
     terms=re.sub(r"[—–&+:]",",",terms)
     # A comma after a leading modifier is internal to the instruction,
     # even across a line wrap. Bind it before counting or splitting clauses.
@@ -533,7 +532,15 @@ def _benchmark_minimums(terms,minimum=0):
         # precede or follow the verb, independently of the recipients.
         divided={m.start(1) for m in _DIVIDE.finditer(sentence) if m[1]} if split else ()
         def group_count(m):
-            return _aggregate(m) or split and (m.start() in divided or _DIVIDED.match(sentence,m.end()))
+            if _aggregate(m) or m.start() in divided:
+                return True
+            if split and (verb:=_DIVIDE.search(sentence,m.end())):
+                # A passive verb may follow several auxiliaries. Stop at
+                # another clause, named assignment or individual minimum.
+                bridge=sentence[m.end():verb.start()]
+                return not (_CLAUSE.search(bridge) or _benchmarks(bridge)
+                            or _DISTRIBUTED.search(bridge) or _REQUIRES.search(bridge))
+            return False
         sentence=_REQUIRES.sub(lambda m:" " if group_count(m) else m[0],sentence)
         names=_benchmarks(sentence)
         remaining=_counts(sentence)

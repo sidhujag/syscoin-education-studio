@@ -248,6 +248,9 @@ class Counts(TestCase):
                               ("For every benchmark two distinct executions are required.",4),
                               ("Split at least four trials evenly across the two benchmarks.",4),
                               ("Distribute exactly 4 trials evenly across both benchmarks.",4),
+                              ("Split exactly 4 distinct trials evenly over the two benchmarks.",4),
+                              ("For all benchmarks, the two trials are required to be split evenly between them.",2),
+                              ("For all benchmarks, the two trials are to be split evenly between them.",2),
                               ("For both benchmarks, the two trials must be split evenly between them.",2),
                               ("For both benchmarks, please split two trials evenly between them.",2),
                               ("Split two trials evenly between both benchmarks, then cite both runs.",2)):
@@ -288,6 +291,12 @@ class Counts(TestCase):
                       "Run lookup-v1 for one run, zksys-rpc-v1 for three runs, split evenly."):
             with self.subTest(brief=brief),self.assertRaises(org_evidence.TrialRuleError):
                 org_research._requirement("Compare",brief,TARGETS,FOUR)
+
+    def test_a_named_row_keeps_its_minimum_before_an_equal_split_instruction(self):
+        table="Run the benchmarks:\nlookup-v1: 2 runs\nzksys-rpc-v1: {} runs\nSplit the runs evenly."
+        self.assertEqual(org_research._requirement("Compare",table.format(2),TARGETS),FOUR)
+        with self.assertRaises(org_evidence.TrialRuleError):
+            org_research._requirement("Compare",table.format(3),TARGETS,FOUR)
 
     def test_reopen_preserves_approved_counts_before_any_worker_reservation(self):
         brief="Run lookup-v1 and zksys-rpc-v1. Split equally between both benchmarks."

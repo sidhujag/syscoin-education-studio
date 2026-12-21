@@ -459,6 +459,28 @@ class FormattedReaders(shared.Connected):
             self.compare("Booking status", "Read the status", "Read the status for booking 2.",
                          first, second, first, "confirmed", examples, remote=remote)
 
+            self.check_ambiguous(remote, "status is cancelled.", "status is confirmed.", "previous ")
+
+    def check_ambiguous(self, remote, old, current, prefix):
+        for line in (prefix + old, prefix + old + " " + current, old + " " + current):
+            for heading in ("", "booking 2: "):
+                with self.subTest(shared=remote, line=heading + line):
+                    question = "Read the status" + (" for booking 2." if heading else ".")
+                    goal = self.agent.goal(question, tool="auto", args=heading + line, exact=True,
+                                           shared=remote, contacts={})
+                    with patch.object(self.reader, "use_shared", side_effect=AssertionError("Ambiguous selection")):
+                        self.assertEqual(self.agent.run(goal=goal, steps=3)["state"], "help")
+
+    def test_custom_markers_do_not_use_an_earlier_or_qualified_value(self):
+        def examples(a, b):
+            return [dict(input=f"p status~{a};.", output=a), dict(input=f"q:status~{b};!", output=b)]
+        first = "booking 1: status~cancelled;."
+        second = "booking 2: status~confirmed;."
+        for remote in (True, False):
+            self.compare("Booking status", "Read the status", "Read the status for booking 2.",
+                         first, second, first, "confirmed", examples, remote=remote)
+            self.check_ambiguous(remote, "status~cancelled;", "status~confirmed;", "previous_")
+
     def test_an_interior_word_of_a_qualified_key_is_not_the_whole_field(self):
         def examples(a, b):
             return [dict(input=f"p review.approved.on[{a}].", output=a),

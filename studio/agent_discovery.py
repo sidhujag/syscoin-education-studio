@@ -359,12 +359,34 @@ def _named_keys(text, keys):
     return found
 
 
+def _ambiguous_prose(card, goal, record):
+    """With no field syntax, only a single unqualified mention is decisive."""
+    declared = _concepts(card["name"]) | _concepts(_subject(card["purpose"]))
+    wanted = _concepts(_subject(goal)) & declared
+    if not wanted:
+        return False
+    head = _HEADER.match(record)
+    seen = set()
+    for phrase in re.split(r"[;,:!?\n]|\.(?=\s|$)", record[head.end():] if head else record):
+        for i, term in enumerate(client_terms._terms(phrase)):
+            term = _ALIASES.get(term, term)
+            if term in wanted:
+                # A qualifier can change the meaning even when the
+                # requested word occurs only once (“previous status”).
+                if term in seen or (i and not seen):
+                    return True
+                seen.add(term)
+    return False
+
+
 def _shared_collision(card, goal, record):
     """A shared reader may use a literal slice. Its private examples cannot prove a separator here."""
     if not isinstance(record, str) or card["contract"] != dict(input="string", output="string"):
         return False
     if reader := card.get("reader"):
         fields = _reader_keys(reader)
+        if (not fields or reader.get("partial")) and _ambiguous_prose(card, goal, record):
+            return True
         keys = set(re.findall(_LABEL, record))
         if keys and not keys.issuperset(fields):
             return True

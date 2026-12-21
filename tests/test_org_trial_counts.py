@@ -160,6 +160,20 @@ class Counts(TestCase):
                     self.assertEqual(org_evidence.benchmark_minimums(terms,4),
                                      COUNTS if even else dict.fromkeys(COUNTS,1))
 
+    def test_split_scope_tracks_the_measured_noun_and_its_quantity(self):
+        pair=f"lookup-v1 and {rpc.NAME}"
+        for text,even in ((f"Run four trials of {pair}. Split the trials evenly.",True),
+                          (f"Split four runs evenly between {pair} and record each result.",True),
+                          (f"Run two trials of {pair} each and summarize the results.",True),
+                          (f"Run {pair}. Four runs total. The trial costs are split equally.",False),
+                          (f"Run {pair}. Four runs total. The trials are split equally.",True)):
+            with self.subTest(text=text):
+                terms=dict(title="Compare",brief=text,criterion=TARGETS)
+                self.assertEqual(org_research._requirement(**terms),FOUR)
+                self.assertEqual(org_research._requirement(**terms,rule=FOUR),FOUR)
+                self.assertEqual(org_evidence.benchmark_minimums(terms,4),
+                                 COUNTS if even else dict.fromkeys(COUNTS,1))
+
     def test_a_local_quantity_is_not_the_aggregate_for_a_later_split(self):
         for named in (f"at least three trials of {rpc.NAME}", f"{rpc.NAME} × 3",
                       f"three {rpc.NAME} runs", f"{rpc.NAME} three times"):

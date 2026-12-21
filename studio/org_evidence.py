@@ -481,8 +481,10 @@ def _run_split(sentence):
             # Ellipsis ("Split evenly") or a passive subject ("four runs
             # evenly split"). An unrelated subject supplies no run count.
             # In "the cost of the runs", only "cost" is being split.
-            subject=re.split(r"\b(?:of|from|for|with|on|by)\b",phrase[:split.start()],maxsplit=1)[0].strip()
-            if (not subject or _benchmarks(subject) or re.search(rf"\b{_RUN_KIND}",subject)
+            subject=re.split(r"\b(?:of|from|for|with|on|by|is|are|was|were|will|must|should|can|be)\b",
+                             phrase[:split.start()],maxsplit=1)[0].strip()
+            # In “trial costs” the run noun modifies a different subject.
+            if (not subject or re.search(rf"\b(?:{_FIXTURE_NAMES}|{_RUN_KIND})(?: {_TOTAL})?$",subject)
                     or re.fullmatch(r"(?:use )?(?:an? )?(?:equal|even)",subject)):
                 return split
 
@@ -495,16 +497,16 @@ def _benchmark_minimums(terms,minimum=0):
     # Keep a named row together before treating punctuation as a separator.
     terms=re.sub(rf"\b({_FIXTURE_NAMES})\s*[:—–]\s*(?={_COUNT} {_RUN_DETAIL}{_RUN_KIND})",r"\1 ",terms)
     terms=re.sub(r"[—–&+:]",",",terms)
-    even=False
+    # The split may precede or follow its group quantity, including in
+    # another sentence. Named or per-benchmark quantities still bind.
+    sentences=_SENTENCE.split(terms)[::2]
+    splits=[len(required)>1 and _run_split(sentence) for sentence in sentences]
+    even=any(splits)
     overall=False
     total=minimum
-    for sentence in _SENTENCE.split(terms)[::2]:
-        # The object and its modifiers can come in any order between
-        # “split” and “evenly”. Resolve quantities separately from intent.
-        split=len(required)>1 and _run_split(sentence)
+    for sentence,split in zip(sentences,splits):
         counts=_counts(sentence)
         if split:
-            even=True
             # “Split all four between them evenly” omits the counted noun.
             if not counts and split[1] and split[1]!="both":
                 total=max(total,_NUMBERS.get(split[1]) or int(split[1]))
@@ -527,17 +529,17 @@ def _benchmark_minimums(terms,minimum=0):
             group=re.match(rf"\s+(?:of|for|on) (?:the )?(?:{_FIXTURE_NAMES})\b"
                            rf"(?: and (?:the )?(?:{_FIXTURE_NAMES})\b)*",sentence[match.end():])
             bound=_benchmarks(match[0]) or (group and len(_benchmarks(group[0]))==1)
-            if (split and not bound and len(names)!=1 and not _SHARE_EACH.search(sentence)
+            # Scope “each” to the quantity it modifies. A new instruction
+            # such as “record each result” cannot multiply a trial count.
+            # Include the complete noun phrase in “two trials of A and B
+            # each” before looking for a new clause.
+            end=match.end()+(group.end() if group else 0)
+            scope=_CLAUSE.split(before)[-1]+" "+_CLAUSE.split(sentence[end:],1)[0]
+            if (even and not bound and len(names)!=1 and not _SHARE_EACH.search(scope)
                     and (not _benchmarks(before) or _benchmarks(before)==names)):
                 overall=True
                 continue
             # "Both runs" is a count. "Both need two runs" distributes it.
-            # A later instruction can refer to "each" of some other
-            # resource. It does not redistribute a named quantity.
-            scope=before+" "+sentence[match.end():]
-            if bound:
-                clause=next(part for part in _CLAUSE.split(sentence)[::2] if _REQUIRES.search(part))
-                scope=_REQUIRES.sub(" ",clause)
             if (len(required)==1 or _DISTRIBUTED.search(scope)
                     or (len(names)>1 and _benchmarks(before)==names)):
                 for name in names or required:

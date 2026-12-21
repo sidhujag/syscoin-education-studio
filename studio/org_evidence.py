@@ -322,6 +322,9 @@ _UNPARSED_BOUND=re.compile(r"\b(?:threshold|(?:lower|upper) bound|(?:minimum|max
 _TARGET=re.compile(r"\bmust (meet|reach|exceed|miss) (?:the |their )?(?:declared )?targets?\b")
 _REQUEST=re.compile(r"\b(?:use|require|perform|collect|conduct|submit|obtain|carry out|run|link|launch|"
                     r"execute|provide|include|needs?|measure|complete|compare|record|verify|confirm|repeat|reproduce|replicate)\b")
+# Before a quantity, coordinated actions can share one subject and
+# object ("for each program, run and record two trials").
+_ACTION_JOIN=re.compile(rf"({_REQUEST.pattern}) *(?:, *(?:and )?| and )(?:then )?(?=[a-z])")
 _BINDING_COUNT=re.compile(r"\b(?:mandatory|needed|necessary|obligatory|compulsory|essential)\b")
 _MEASUREMENTS=re.compile(r"\b(?:runs|executions?|trials?|reruns?|repetitions?|replications?|measurements?|invocations?)\b")
 _PUBLISHED=re.compile(r"\b(?:paper|authors?|published|public report|literature|reported|clinical trials?)\b")
@@ -588,7 +591,7 @@ def _benchmark_minimums(terms,minimum=0):
             end=match.end()+(group.end() if group else 0)
             # A conjunction inside the subject joins benchmarks, not actions.
             lead=_SUBJECT_JOIN.sub(" ",before)
-            subject=_CLAUSE.split(lead)[-1]
+            subject=_CLAUSE.split(_ACTION_JOIN.sub(r"\1 ",lead))[-1]
             tail=_CLAUSE.split(sentence[end:],1)[0]
             # A per-subject floor can precede or follow the number.
             # Recipients of a single total ("split across ...") do not
@@ -757,13 +760,20 @@ def _measurement_terms(text):
         # this assignment. The next clause gets its own decision.
         present=re.split(r"\b(?:was|were|had been)\b",part,maxsplit=1)[0]
         if amount:
+            # An infinitive inherits its governing verb. In a description
+            # of someone else's work, "needed to run" is one past action.
+            # A present passive ("are required to run") still binds.
+            # Look for the request in the governing clause. Methods and
+            # intentions of the cited authors can themselves name actions.
+            if not re.search(r"\b(?:is|are|you|we)\b",lead):
+                lead=lead.partition(" to ")[0]
             # A coordinated past verb takes its own object ("needed one
             # and needed three"). In "two are needed" the quantity is
             # the subject of the obligation, not the object of the verb.
             boundary=amount.start()
             present=(re.sub(r"\b(?:needed|required)\b"," ",present[:boundary])
                      +present[boundary:])
-        return (_REQUEST.search(lead) or _LOCAL_ACTION.search(lead) or _OBLIGATION.search(present)
+        return (_REQUEST.search(lead) or _LOCAL_ACTION.match(lead.strip()) or _OBLIGATION.search(present)
                 or (amount and _BINDING_COUNT.search(present)))
 
     # A citation can identify the subjects of a later instruction. Store

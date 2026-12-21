@@ -391,6 +391,20 @@ class Counts(TestCase):
                     self.assertEqual(org_research._requirement(**row),FOUR)
                     self.assertEqual(org_evidence.benchmark_minimums(row,4),COUNTS)
 
+    def test_shared_objects_after_coordinated_actions(self):
+        for past in ("needed to run", "had to perform", "planned to conduct", "used local compute to run"):
+            source=f"The authors reported one run of lookup-v1 and {past} three trials of {rpc.NAME}"
+            with self.subTest(past=past):
+                self.assertEqual(org_research._requirement("Compare",source+".","Cite the results."),{})
+                row=dict(title="Compare",brief=source+".",criterion="Reproduce those counts locally. "+TARGETS)
+                self.assertEqual(org_evidence.benchmark_minimums(row,4),{"lookup-v1":1,rpc.NAME:3})
+            for action in ("run and record", "execute and then verify", "collect, verify, and submit"):
+                with self.subTest(action=action,past=past):
+                    brief=source+", so for each benchmark, "+action+" two distinct trials."
+                    row=dict(title="Compare",brief=brief,criterion=TARGETS)
+                    self.assertEqual(org_research._requirement(**row),FOUR)
+                    self.assertEqual(org_evidence.benchmark_minimums(row,4),COUNTS)
+
     def test_rows_with_named_counts_stay_with_the_source_that_reported_them(self):
         for lead,gap,detail in (("\n","\n","distinct"),("\n\n- ","\n- ","local"),("\n- ","\n\n- ","studio"),
                                 ("\n\n","\n\n","independent"),(" ","\n\n","fresh"),(" ","\n\n- ","distinct")):

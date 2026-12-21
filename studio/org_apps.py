@@ -400,7 +400,7 @@ class Directory:
         prior = self._principals[actor][1].get(data["app"], _DEFAULT)
         rebound = "binding" in prior and prior["binding"] != item.binding
         epoch = prior["epoch"] + int(rebound or item.enabled != bool(state["enabled"]))
-        if item.native and state["subscribed"] != old["subscribed"]:
+        if state["subscribed"] != old["subscribed"]:
             from . import app_native
             app_native.follow(db, replace(item, prefs=dict(state, epoch=epoch)), state["subscribed"])
         db.execute("""INSERT OR REPLACE INTO org_app_preferences VALUES(?,?,?,?,?,?,?,?)""",

@@ -924,7 +924,9 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
                  (now+elapsed//1000, state, reason, text, proposal, elapsed, inputs, outputs, cost,
                   estimate, estimate or 0, actor, request_id))
         if updated.rowcount and state == "completed":
-            agent_memory.stage(db, request_id, frame, reflection)
+            app_lookup = bool(frame and personal and request_id.startswith("mail-choose:") and
+                              proposal and selection.get("action") == "apps")
+            agent_memory.stage(db, request_id, frame, reflection, app_lookup=app_lookup)
         return _record(db, actor, request_id)
 
 

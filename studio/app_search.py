@@ -261,7 +261,7 @@ class Search:
         return dict(items=items, next=after, truncated=after is not None or max(counts.values()) >= 100)
 
 
-def prepare(ctx, data, listings, intent=None):
+def prepare(ctx, data, listings, intent=None, *, owner_dm=None):
     """Ingress supplies the authenticated actor, verified intent and current eligible app listings."""
     org_apps.fields(data, "query", "cursor kinds")
     query = agent_store.text(data["query"], 640).strip()
@@ -272,8 +272,9 @@ def prepare(ctx, data, listings, intent=None):
             or len(kinds) != len(set(kinds))):
         raise ValueError("Choose distinct discovery categories.")
     cursor = store.integer(data.get("cursor", 0), 0, 2*_HYBRID-1, "search position")
+    signed = data if owner_dm is None else dict(data, owner_dm=owner_dm)
     if ctx.agent and (not isinstance(intent, dict) or intent.get("action") != "reference-search"
-                      or intent.get("data") != dict(purpose=agent_history.PURPOSE, selector=agent_store.digest(data))):
+                      or intent.get("data") != dict(purpose=agent_history.PURPOSE, selector=agent_store.digest(signed))):
         raise ValueError("Sign the discovery selector.")
     if not ctx.agent and intent is not None:
         raise PermissionError()

@@ -4,7 +4,8 @@ from dataclasses import dataclass
 import time
 
 from . import app_discovery, app_native, org_app_chat, org_app_results, org_arrivals, org_store as store
-from .org_apps import owner_preferences_stamp, placement, require
+from .agent_store import digest
+from .org_apps import owner_preferences_stamp, placement, request_id, require
 
 
 @dataclass(frozen=True)
@@ -22,7 +23,7 @@ class _Lookup:
             page = hub.catalog(db, now, session.actor, self.data, semantic=scores)
             if progress:
                 page.update(progress)
-            return page
+            return session.menu(db, now, hub, page)
 
 
 def _listings(hub):
@@ -37,11 +38,11 @@ class _Find:
     def resolve(self, session):
         progress = {}
         scores = self.plan.score(session.index(), progress=progress) if self.plan.metadata is not None else None
-        with session.transaction(write=bool(self.plan.intent)) as (_, _, hub):
+        with session.transaction(write=bool(self.plan.intent)) as (db, now, hub):
             page = self.plan.finish(hub.context, _listings(hub), scores)
             if not self.plan.cursor:
                 page.update(progress)
-            return page
+            return session.menu(db, now, hub, page)
 
 
 def _action(db, now, hub, actor, data, session=None):
@@ -53,7 +54,8 @@ def _action(db, now, hub, actor, data, session=None):
         return app_directory.dispatch(db, now, hub, actor, data, session)
     if action == "discover" and hub.context:
         from . import app_search
-        plan = app_search.prepare(hub.context, data, _listings(hub), intent=session.intent)
+        plan = app_search.prepare(hub.context, data, _listings(hub), intent=session.intent,
+                                  owner_dm=session.question)
         return _Find(plan)
     if action in ("changes", "acknowledge") and hub.context:
         return app_native.changes(hub.context, hub, data)
@@ -61,7 +63,8 @@ def _action(db, now, hub, actor, data, session=None):
         if data.get("query"):
             app_discovery.search([], data["query"], data.get("cursor", 0))
             return _Lookup(data, list(hub.listings(db, now, actor, data)))
-        return hub.catalog(db, now, actor, data)
+        page = hub.catalog(db, now, actor, data)
+        return session.menu(db, now, hub, page) if session else page
     if action == "preferences":
         return hub.preferences(db, now, actor, data)
     if action in ("preview", "shared", "share", "vote", "updates"):
@@ -80,6 +83,54 @@ def _action(db, now, hub, actor, data, session=None):
     return org_app_results.prepare(db, hub.target(db, now, actor, data), data, session=session)
 
 
+def _pending(db, now, row, question):
+    """Only the currently addressed, private text DM can authorize a guided app turn."""
+    from . import org_arrival_mail
+    if not row or row["sponsor"] or not isinstance(question, dict) or set(question) != {"event", "source"}:
+        return False
+    event = store.integer(question["event"], 1, 2**63-1, "message")
+    inbox = org_arrival_mail.handle(db, now, row, "poll", {}, candidates={event})
+    return (event in inbox.get("private_text", ()) and any(
+        msg["id"] == event and msg["source"] == question["source"] and msg["can_reply"]
+        and not msg.get("manual_only") and not msg.get("media") for msg in inbox["messages"]))
+
+
+def _follow_stamp(access, subscriptions):
+    app = access.install.profile["id"]
+    token = subscriptions[app]["subscription"] if app in subscriptions else None
+    return digest([access.authority, bool(access.prefs["subscribed"]), token])
+
+
+def _check(db, now, hub, actor, evidence):
+    """Verify the current view without reopening a provider or disclosing the data."""
+    if isinstance(evidence, dict) and set(evidence) == {"after", "updates"}:
+        private = _action(db, now, hub, actor, dict(action="changes"))["items"]
+        shared = _action(db, now, hub, actor, dict(action="updates", after=evidence["after"]))
+        require(evidence["updates"] == digest([private, shared]))
+        return
+    require(isinstance(evidence, list) and 1 <= len(evidence) <= 2)
+    for item in evidence:
+        require(isinstance(item, dict) and set(item) == {"app", "revision", "request_id", "approval"})
+        access = hub.target(db, now, actor, item)
+        require(access.enabled and digest(access.authority) == item["approval"])
+        row = org_app_results.saved(db, actor, request_id(item))
+        receipt = org_app_results._receipt(access, row)
+        require(receipt["state"] == "succeeded" and
+                (receipt.get("effect") == "read" if access.native else receipt["present"]))
+
+
+def check_delivery(service, db, now, row, msg, evidence):
+    """Run under the mail delivery write lock, including on delayed transmissions."""
+    from . import org_arrival_mail
+    actor = row["member"]
+    require(not row["sponsor"] and not msg.get("media") and
+            msg["id"] in org_arrival_mail._private_text(db, now, actor, [msg]))
+    hub = service.apps.read()
+    session = _Session(service, actor, lambda: True, fields=row)
+    require(session.attach(db, now, hub))
+    _check(db, now, hub, actor, evidence)
+
+
 class _Session:
     """Pin the original caller from admission to dispatch and disclosure."""
     def __init__(self, service, actor, authorize, *, fresh=None, fields=None):
@@ -89,6 +140,7 @@ class _Session:
         self.fresh, self.fields, self.intent = fresh, fields, None
         self.controls = False
         self.identity = None
+        self.question = self.approval = None
 
     def attach(self, db, now, hub):
         if not self.service.apps.native:
@@ -103,11 +155,69 @@ class _Session:
                                  getattr(self.service.config, "deployment", ""))
         return hub.attach(ctx, self.service.apps.native)
 
+    def menu(self, db, now, hub, page):
+        """Narrow only a DM worker's page. No remote catalog calls or extra schemas."""
+        if not self.question:
+            return page
+        from .agent_app_tools import readable
+        subscriptions = app_native.subscriptions(db, self.actor)
+        for row in page["items"]:
+            access = hub.access(db, now, self.actor, row.get("app", row["id"]))
+            require(access)
+            if row.get("kind") == "operation":
+                name = row["operation"]
+                row["usable"] = (readable(access.native.tools[name].describe()) if access.native
+                                 else access.permits("present", name))
+                continue
+            profile = access.profile()
+            flags = profile["permissions"]
+            if access.native:
+                flags["invoke"] = any(readable(t.describe()) for t in access.native.tools.values())
+            else:
+                flags["invoke"] = any(access.permits("present", name) for name in access.allowed.get("invoke", ()))
+            row.update(permissions=flags, subscribed=profile["subscribed"])
+            if flags["subscribe"]:
+                row["follow_stamp"] = _follow_stamp(access, subscriptions)
+        return page
+
     def begin(self, db, data):
         now, hub = int(time.time()), self.service.apps.read()
         self.identity = self.attach(db, now, hub)
         if not self.identity:
             raise PermissionError()
+        if self.fields and "owner_dm" in data:
+            data = dict(data)
+            self.question = data.pop("owner_dm")
+            require(_pending(db, now, placement(db, self.actor), self.question))
+            if data["action"] == "check_answer":
+                require(set(data) == {"action", "evidence"})
+                _check(db, now, hub, self.actor, data["evidence"])
+                return dict(current=True)
+            if data["action"] == "preferences":
+                stamp = data.pop("follow_stamp", None)
+                require(set(data) == {"action", "app", "revision", "subscribed"})
+                access = hub.target(db, now, self.actor, data)
+                require(access.enabled and access.permits("subscribe") and
+                        stamp == _follow_stamp(access, app_native.subscriptions(db, self.actor)))
+            elif data["action"] in ("resolve", "describe", "call"):
+                access = hub.target(db, now, self.actor, data)
+                approval = digest(access.authority)
+                if data["action"] == "call":
+                    require(data.pop("approval", None) == approval)
+                    if access.native:
+                        tool = access.native.selected(data)
+                        require(tool["effect"] == "read" and not tool["fresh"]
+                                and not tool.get("protocol", {}).get("operation"))
+                    else:
+                        require(isinstance(data.get("tool"), str) and access.permits("present", data["tool"]))
+                else:
+                    self.approval = approval
+            else:
+                require(data["action"] in ("discover", "catalog", "changes", "updates", "acknowledge", "receipt",
+                                           "tools"))
+                if data["action"] == "discover":
+                    require(isinstance(data.get("kinds"), list) and
+                            all(kind in ("app", "operation") for kind in data["kinds"]))
         return _action(db, now, hub, self.actor, data, self)
 
     @contextmanager
@@ -122,10 +232,16 @@ class _Session:
                     raise PermissionError()
                 # Only a terminal disposition may still be saved.
                 hub = None
+            if self.question and not settlement:
+                require(_pending(db, now, placement(db, self.actor), self.question))
             yield db, now, hub
 
     def resolve(self, result):
-        return result.resolve(self) if isinstance(result, (_Lookup, _Find, org_app_results.Remote)) else result
+        if isinstance(result, (_Lookup, _Find, org_app_results.Remote)):
+            result = result.resolve(self)
+        if self.approval:
+            result["item"] = dict(result["item"], approval=self.approval)
+        return result
 
     def index(self):
         index = getattr(self.service.swarm, "org_index", None)
@@ -208,7 +324,28 @@ def signed(service, request):
         if data.get("action") == "discover":
             from . import agent_history
             data, session.intent = agent_history.verify_intent(request)
-        result = session.begin(db, data)
-        require(session.identity[0] == "agent:" + row["public_key"])
+        # The socket and HTTPS transports deliberately treat unsigned errors
+        # as interruptions. Sign a definitive refusal for a bound DM so the
+        # worker can retire this selection without starving later questions.
+        guided = "owner_dm" in data
+        if guided:
+            db.execute("SAVEPOINT app_dm")
+        try:
+            result = session.begin(db, data)
+            require(session.identity[0] == "agent:" + row["public_key"])
+        except (PermissionError, ValueError):
+            if not guided:
+                raise
+            db.execute("ROLLBACK TO app_dm")
+            session.approval = None
+            result = dict(held=True)
+        if guided:
+            db.execute("RELEASE app_dm")
         db.execute("UPDATE org_arrivals SET serial=? WHERE id=?", (fields["serial"], row["id"]))
-    return org_arrivals.reply(row, "placed", request_id, signer, session.resolve(result))
+    try:
+        result = session.resolve(result)
+    except (PermissionError, ValueError):
+        if not guided:
+            raise
+        result = dict(held=True)
+    return org_arrivals.reply(row, "placed", request_id, signer, result)

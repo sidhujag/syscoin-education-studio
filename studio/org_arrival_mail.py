@@ -307,7 +307,8 @@ def _deliver(db, now, actor, msg, body):
     return sent
 
 
-def handle(db, now, applicant, action, data, *, intent=None, vector=None, media=None, candidates=None):
+def handle(db, now, applicant, action, data, *, intent=None, vector=None, media=None, candidates=None,
+           service=None):
     """Recheck the seat and exact input in the same transaction as the reply."""
     if action == "leave":
         return _leave(db, now, applicant)
@@ -378,7 +379,7 @@ def handle(db, now, applicant, action, data, *, intent=None, vector=None, media=
         if ctl["enabled"] and not busy:
             inbox = _incoming(db, now, who, applicant, ctl, groups_after=cursor, media=media, candidates=candidates)
         view = dict(enabled=bool(ctl["enabled"]), busy=bool(busy), messages=list(inbox),
-                    contacts=[] if data else list(_contacts(db, who).values()))
+                    contacts=[] if data or candidates is not None else list(_contacts(db, who).values()))
         if (view["messages"] and not applicant["sponsor"] and
                 (private := _private_text(db, now, actor, view["messages"]))):
             view["private_text"] = private
@@ -391,7 +392,8 @@ def handle(db, now, applicant, action, data, *, intent=None, vector=None, media=
         if recipient not in _contacts(db, who) or type(data["needs_reply"]) is not bool:
             raise ValueError("Choose a current contact and whether to request a reply.")
     elif action == "deliver" and set(data) in (_REPLY, _REPLY | _LOOKUP, _REPLY | _RECALL,
-                                               _REPLY | _LOOKUP | _RECALL):
+                                               _REPLY | _LOOKUP | _RECALL, _REPLY | {"app_evidence"},
+                                               _REPLY | _RECALL | {"app_evidence"}):
         event = store.integer(data["event"], 1, 2**63-1, "a message")
         key = "reply:" + str(event)
     else:
@@ -425,8 +427,18 @@ def handle(db, now, applicant, action, data, *, intent=None, vector=None, media=
                         msg, body, history=data["lookup"].get("action") == "history"):
                     raise store.Conflict("Review the current evidence before answering privately.")
                 page = view["page"]
+            if "app_evidence" in data:
+                from . import cloud_apps
+                if not service or not org_arrival_context.safe_answer(msg, body, history=True):
+                    raise store.Conflict("Review this private answer.")
+                cloud_apps.check_delivery(service, db, now, applicant, msg, data["app_evidence"])
             sent = _deliver(db, now, actor, msg, body)
-            if "lookup" in data or anchors:
+            if "app_evidence" in data:
+                # Keep this mutable result out of ambient history. The owner's
+                # original question remains a valid personal return address.
+                org_arrival_context.isolate(db, who, msg, {"action": "apps"}, {"items": []}, sent,
+                                            prior=anchors, now=now)
+            elif "lookup" in data or anchors:
                 org_arrival_context.isolate(db, who, msg, data.get("lookup", {}), page, sent, prior=anchors, now=now)
             if msg["kind"] == "message" and msg.get("media"):
                 from . import org_arrival_media, org_personal

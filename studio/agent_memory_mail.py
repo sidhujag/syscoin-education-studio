@@ -135,13 +135,24 @@ def _pointer(page, event):
     return {}
 
 
-def sending(db, request, data, page):
+def sending(db, request, data, page, *, app_pointer=None):
     """Bind a draft to its exact outgoing receipt, including any private read."""
     saved = memory.pending(db, request)
     if not saved:
         return
     if "lookup" in data:
         saved["draft"] = (_pointer(page, data["event"]) if data["lookup"]["action"] == "history" else {})
+    if app_pointer is not None:
+        # A result is mutable. Even a well-formed reflection from the initial
+        # decision must not turn a guess into an enduring fact about the app.
+        saved["draft"] = {}
+        if app_pointer and saved.get("event_check"):
+            key, terms = app_pointer
+            previous = saved.get("pointers", {}).get(key)
+            saved["draft"] = dict(topic="Studio app",
+                insight="Check the matching app again for current information.", summary="",
+                used=[previous] if previous else [], importance=1, parents=[], terms=terms,
+                origins=dict(events={str(data["event"]): saved["event_check"]}, apps={key: True}))
     db.execute("UPDATE agent_pending_insights SET data=?,checksum=? WHERE request=?",
                (encode(saved), digest(data), request))
 

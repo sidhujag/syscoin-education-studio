@@ -250,7 +250,7 @@ def isolate(db, who, msg, lookup, page, sent, *, prior=(), now=None):
         org_arrival_media.mark(db, sent)
     # Keep ordinary recall and already-established owner corrections intact.
     # The lookup answer itself is always isolated, even on an empty result.
-    hide_question = lookup and not _owner_correction(db, now, who["id"], msg)
+    hide_question = lookup and lookup.get("action") != "apps" and not _owner_correction(db, now, who["id"], msg)
     dialogue.View(who, context, "owner", lookup, conversations).isolate(db, sent, context if hide_question else {})
     if lookup.get("action") != "worklog" or not org_project_sources._installed(db):
         return

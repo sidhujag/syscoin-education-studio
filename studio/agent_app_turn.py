@@ -1,0 +1,275 @@
+"""Optional model-directed SDK use in one signed, private owner conversation.
+
+Resume decisions from the ordinary model ledger. A new poll can fund at most one
+more decision. Keep service data out of the ledger and never redispatch a lost call.
+"""
+from contextlib import ExitStack, contextmanager
+
+from . import agent_app_tools as tools, agent_apps, agent_arrival, agent_inference as ai
+from . import agent_local, agent_memory as memory, agent_memory_mail as recall, agent_store
+from .agent_store import digest, encode
+
+
+_PAGES = ("", "2", "3", "4")
+EFFECTS = ("read", "next", "follow", "acknowledge")
+_STEPS = tuple(name + page for name in ("find", "list") for page in _PAGES) + ("form", "read", "next")
+_OUTCOMES = {
+    "on": "I followed the selected app for updates.",
+    "off": "I stopped following the selected app.",
+    "unverified": "I couldn't confirm the current subscription.",
+    "changed": "The updates changed. I left the current notices unread.",
+    "ack": "I marked the reviewed updates read.",
+    "partial": "I couldn't confirm that every update was marked read.",
+    "unknown": "I couldn't confirm a usable result. I haven't repeated the operation.",
+    "private": "The operation succeeded, but its private result is no longer available.",
+}
+
+
+def _request(key, step):
+    return f"mail-app-{step}:{key}"
+
+
+def requests(key):
+    return tuple(_request(key, step) for step in _STEPS)
+
+
+def _answer(text):
+    return dict(state="completed", text=text, proposal=dict(action="answer"))
+
+
+class Turn:
+    def __init__(self, agent, transport, msg, choice, options, key, current):
+        self.agent, self.transport, self.msg = agent, transport, msg
+        self.current, self.key, self.initial = current, key, "mail-choose:" + key
+        self.choice, self.options = choice, options
+        self.client = agent_apps.Client(agent, transport, before_dispatch=current, owner_dm=msg)
+        self.pointer = ()
+        self.evidence = []
+        with agent.store() as db:
+            self.pointers = (memory.pending(db, self.initial) or {}).get("pointers", {})
+
+    def _question(self):
+        # A request can be superseded while metadata or model arguments were in flight.
+        inbox = agent_arrival.call(self.agent, "poll", {}, self.transport)
+        if inbox["state"] != "placed" or self.msg not in inbox["result"]["messages"]:
+            raise ValueError("Review the current owner request.")
+        recall.recheck(self.agent, self.transport, self.msg, self.initial)
+
+    @contextmanager
+    def _claim(self, step, plan):
+        """Commit a request ID before any operation. Recovery is read-only."""
+        request = "app-" + digest([self.key, step])
+        with self.agent.store(write=True) as db:
+            if not self.current(db):
+                raise ValueError("Check the current placement and model.")
+            db.execute("""CREATE TABLE IF NOT EXISTS arrival_app_runs(
+                        request TEXT PRIMARY KEY, checksum TEXT NOT NULL, until INTEGER NOT NULL,
+                        outcome TEXT NOT NULL DEFAULT '')""")
+            row = db.execute("SELECT checksum,until,outcome FROM arrival_app_runs WHERE request=?",
+                             (request,)).fetchone()
+            if row and row[0] != digest(plan):
+                raise ValueError("Review the original operation.")
+            if row and row[1] > agent_local.now():
+                raise agent_arrival.Superseded("A matching operation is in flight.")
+            if not row:
+                db.execute("INSERT INTO arrival_app_runs(request,checksum,until) VALUES(?,?,?)",
+                           (request, digest(plan), agent_local.now()+60))
+        try:
+            yield request, not row, row[2] if row else ""
+        finally:
+            if not row:
+                # A hard stop expires the wait, never the no-redispatch rule.
+                with self.agent.store(write=True) as db:
+                    db.execute("UPDATE arrival_app_runs SET until=0 WHERE request=?", (request,))
+
+    def _finish(self, request, outcome):
+        # A cold retry of a delivery must agree with its outbox checksum even
+        # after this operation changed the subscription or read position.
+        with self.agent.store(write=True) as db:
+            db.execute("UPDATE arrival_app_runs SET outcome=? WHERE request=? AND outcome=''", (outcome, request))
+            saved = db.execute("SELECT outcome FROM arrival_app_runs WHERE request=?", (request,)).fetchone()[0]
+        return _answer(_OUTCOMES[saved])
+
+    def _decide(self, step, prepare):
+        request = _request(self.key, step)
+        with self.agent.store() as db:
+            saved = ai.receipt(db, self.agent.actor, request)
+        if saved:
+            return saved
+        task, offer = prepare()
+        if not offer:
+            return task
+        task.update(subject=self.msg["subject"], message=self.msg["body"])
+        if len(encode(task).encode()) > 63000:
+            return _answer("That app response is too large to review. Can you narrow the request?")
+        agent_store._check(task)
+        if step in ("read", "next"):
+            task = recall.answering(self.agent, self.transport, self.msg, self.initial, task)
+        if self.evidence or offer.evidence:
+            self.client.check_answer(self.evidence or offer.evidence)
+        # The menu and schema reads were themselves bound to this pending
+        # signed question. Avoid fetching the entire inbox again for them.
+        with agent_store.database(self.agent.path, detached=True) as db:
+            outcome = ai.infer(db, self.agent.actor, encode(task), objective=self.options["objective"],
+                request_id=request, now=agent_local.now(), route=self.choice["route"], effort=self.choice["effort"],
+                context="private", personal=offer, before_send=self.current, owner_control=True,
+                output_limit=2048 if step == "form" else 1024)
+        if (outcome["state"] == "completed" and
+                (outcome["proposal"] or {}).get("action") not in ("answer", "remember")):
+            return dict(state="ready")
+        return outcome
+
+    def _find(self, intent, pending, last):
+        if intent["action"] == "app_updates":
+            after = self.client.update_position()
+            private, shared = self.client.changes(), self.client.updates(after=after)
+            return tools.notices(private, shared, self.client.member, after)
+        cursor = pending.get("cursor", 0)
+        if intent["query"] and not pending.get("directory"):
+            page = self.client.discover(intent["query"], kinds=["operation", "app"], cursor=cursor)
+            if cursor or any(i.get("usable") or i.get("enabled") and i.get("permissions") for i in page["items"]):
+                return tools.menu(page, self.pointers, last=last)
+        page = self.client.catalog(filter="enabled", cursor=cursor)
+        return tools.menu(page, self.pointers, directory=True, last=last)
+
+    def _select(self, name, choice):
+        """A page turn is an explicit model choice, never speculative enumeration."""
+        pending = {}
+        for suffix in _PAGES:
+            last = suffix == _PAGES[-1]
+            def prepare():
+                if name == "find":
+                    return self._find(choice, pending, last)
+                app = choice["app"]
+                phrase = tools.intent("apps", choice.get("query", ""), self.msg["body"])["query"]
+                page = self.client.tools(app, phrase, cursor=pending.get("cursor", 0))
+                return tools.menu(page, self.pointers, app=app, last=last)
+            result = self._decide(name + suffix, prepare)
+            pending = result.get("proposal") or {}
+            if pending.get("action") != "more":
+                return result
+        raise ValueError("Narrow the app selection.")
+
+    def _form(self, selected):
+        if selected["action"] == "resolve":
+            app, tool = self.client.resolve(selected["hit"])
+        else:
+            app = selected["app"]
+            tool = self.client.describe(app, selected["tool"])
+        if not tools.readable(tool):
+            return _answer("This operation needs a separate change or approval. I didn't run it."), None
+        if not app.get("native") and not tool.get("present"):
+            return _answer("I don't have permission to share this app's result with you."), None
+        return tools.form(app, tool)
+
+    def _follow(self, plan):
+        app, desired = plan["app"], plan["subscribed"]
+        with self._claim("follow", plan) as (request, fresh, saved):
+            if saved:
+                return _answer(_OUTCOMES[saved])
+            if fresh:
+                try:
+                    item = self.client.preferences(app, subscribed=desired)
+                except OSError:
+                    fresh = False
+            if not fresh:
+                catalog = self.client.catalog(app["id"], filter="enabled")
+                item = next((x for x in catalog["items"] if x["id"] == app["id"]), {})
+            if (item.get("revision") != app["revision"] or not item.get("enabled")
+                    or item.get("subscribed") is not desired):
+                return self._finish(request, "unverified")
+            return self._finish(request, "on" if desired else "off")
+
+    def _acknowledge(self, plan):
+        # The decision and exact page digest are durable before either cursor moves.
+        with self._claim("acknowledge", plan) as (request, fresh, saved):
+            if saved:
+                return _answer(_OUTCOMES[saved])
+            if not fresh:
+                return self._finish(request, "partial")
+            private, shared = self.client.changes(), self.client.updates()
+            if plan["check"] != digest([private, shared]):
+                return self._finish(request, "changed")
+            for change in private:
+                self.client.acknowledge(change)
+            if private and shared["items"]:
+                self._question()
+            self.client.ack(shared)
+            return self._finish(request, "ack")
+
+    def _read(self, step, plan, running):
+        app, tool, args = plan["app"], plan["tool"], plan["arguments"]
+        if step == "next":
+            self.client.check_answer(self.evidence[:-1])
+            item = self.client.describe(app, tool)
+            if (item.get("approval") != tool.get("approval") or not tools.readable(item)
+                    or set(item["inputSchema"].get("required", ())) - args.keys()):
+                return _answer("That selection needs additional input or approval."), None
+        # A built-in read has no stored body. Keep its claim through the
+        # reporting decision so a concurrent wake cannot win with status only.
+        request, fresh, saved = running.enter_context(self._claim(step, plan))
+        if saved:
+            return _answer(_OUTCOMES[saved]), None
+        if fresh:
+            try:
+                result = self.client.call(app, tool, args, request_id=request)
+            except OSError:
+                fresh = False
+        if not fresh:
+            try:
+                result = self.client.receipt(app, request)
+            except agent_arrival.Superseded:
+                raise
+            except ValueError:
+                result = dict(state="unknown")
+        if result.get("state") != "succeeded":
+            return self._finish(request, "unknown"), None
+        if (result["request_id"], result["app"], result["revision"], result["tool"], result["version"]) != (
+                request, app["id"], app["revision"], tool["name"], tool["version"]):
+            raise ValueError("Review the selected operation receipt.")
+        if app["native"] and "data" not in result:
+            return self._finish(request, "private"), None
+        if not app["native"] and not result.get("present"):
+            raise ValueError("Review the current sharing permission.")
+        return tools.report(result, follow=step == "read" and app["native"])
+
+    def advance(self, intent):
+        result = self._select("find", intent)
+        selected = result.get("proposal") or {}
+        if selected.get("action") == "open":
+            result = self._select("list", selected)
+            selected = result.get("proposal") or {}
+        if selected.get("action") == "follow":
+            return self._follow(selected)
+        if selected.get("action") == "acknowledge":
+            return self._acknowledge(selected)
+        if selected.get("evidence"):
+            self.evidence = selected["evidence"]
+            return _answer(result["text"])
+        if selected.get("action") not in ("resolve", "describe"):
+            return result
+        result = self._decide("form", lambda: self._form(selected))
+        plan = result.get("proposal") or {}
+        if plan.get("action") != "call":
+            return result
+        app = plan["app"]
+        for step in ("read", "next"):
+            self.evidence.append(dict(app=app["id"], revision=app["revision"],
+                                      request_id="app-" + digest([self.key, step]), approval=plan["tool"]["approval"]))
+            with ExitStack() as running:
+                result = self._decide(step, lambda: self._read(step, plan, running))
+            if result.get("state") != "completed":
+                return result
+            if not result.get("usage_ref"):
+                self.evidence.clear()
+                return result
+            decision = result["proposal"] or {}
+            if decision.get("action") == "remember":
+                topic = self.msg["body"]
+                terms = sorted(memory._terms(topic) | memory._labels(topic, writing=True))[:36]
+                self.pointer = tools.identity(app, plan["tool"]["name"]), terms
+                return _answer(result["text"])
+            if decision.get("action") != "next":
+                return result
+            plan = dict(decision, app=app, tool=dict(decision["tool"], approval=plan["tool"]["approval"]))
+        raise ValueError("Review this operation in the app.")

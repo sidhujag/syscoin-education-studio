@@ -56,8 +56,8 @@ def _destination(target, *, reply=False):
 class _Connection(agent_peers.Client):
     """Use the signed exchange without exposing peer outbox or board methods on Apps."""
 
-    def __init__(self, agent, transport):
-        super().__init__(agent, transport)
+    def __init__(self, agent, transport, before_dispatch):
+        super().__init__(agent, transport, before_dispatch=before_dispatch)
         with agent.store() as db:
             super()._guard(db)
             self.member = agent_arrival._link(db)["member"]
@@ -76,21 +76,28 @@ class _Connection(agent_peers.Client):
 class Client:
     """Use one current signed placement. Pass catalog and tool items to pin their versions."""
 
-    def __init__(self, agent, transport):
-        self._link = _Connection(agent, transport)
+    def __init__(self, agent, transport, *, before_dispatch=None, owner_dm=None):
+        self._link = _Connection(agent, transport, before_dispatch)
         self._pending = None
+        self._question = (None if owner_dm is None else
+                          dict(event=owner_dm["id"], source=owner_dm["source"]))
 
     @property
     def member(self):
         return self._link.member
 
     def _send(self, action, **fields):
+        if self._question and action in ("discover", "catalog", "resolve", "describe", "call", "receipt", "tools",
+                                         "preferences", "acknowledge", "check_answer", "changes", "updates"):
+            fields["owner_dm"] = self._question
         if "request_id" in fields and (not isinstance(fields["request_id"], str)
                                       or not re.fullmatch(r"[a-zA-Z0-9_-]{16,80}", fields["request_id"])):
             raise ValueError("Use a stable Apps request ID for this action.")
         with self._link.agent.store() as db:
             self._link._guard(db)
         result = self._link._send(dict(action=action, **fields), channel="apps")
+        if result == {"held": True}:
+            raise ValueError("Review this request and its current app permissions.")
         if action in ("catalog", "tools", "discover") and result.get("restart"):
             raise RestartSearch(RestartSearch.message)
         return result
@@ -134,6 +141,8 @@ class Client:
 
     def preferences(self, app, *, enabled=None, pinned=None, subscribed=None):
         changes = dict(enabled=enabled, pinned=pinned, subscribed=subscribed)
+        if self._question:
+            changes["follow_stamp"] = app["follow_stamp"]
         return self._send("preferences", **_app(app),
                           **{k: v for k, v in changes.items() if v is not None})["item"]
 
@@ -154,6 +163,10 @@ class Client:
     def call(self, app, tool, arguments, *, request_id):
         """Make one explicit invocation. Recover a missing reply with receipt()."""
         extra = {}
+        if self._question:
+            if not tool.get("approval"):
+                raise ValueError("Inspect this operation for the current owner message.")
+            extra["approval"] = tool["approval"]
         if app.get("native") and tool.get("protocol"):
             extra["protocol"] = tool["protocol"]
             if tool["protocol"]["channel"] == "board":
@@ -163,6 +176,17 @@ class Client:
 
     def receipt(self, app, request_id):
         return self._send("receipt", **_app(app), request_id=request_id)["item"]
+
+    def check_answer(self, evidence):
+        """Recheck only the named receipts or update references for this owner DM."""
+        if (not self._question or self._send("check_answer", evidence=evidence) != {"current": True}
+                or isinstance(evidence, dict) and self.update_position() != evidence["after"]):
+            raise ValueError("Review the source of this answer.")
+
+    def update_position(self):
+        """Return the last locally acknowledged position for this placement."""
+        with self._link.agent.store() as db:
+            return self._cursor(db)
 
     def cancel_pending(self, app, request_id):
         """Block a missing built-in request ID, or recover the effect already committed."""
@@ -236,6 +260,8 @@ class Client:
                 return
             if current != start:
                 raise ValueError("Another consumer changed the position. Read updates again.")
+            if self._link.before_dispatch and not self._link.before_dispatch(db):
+                raise ValueError("Review this worker's current permission to acknowledge updates.")
             db.execute("""CREATE TABLE IF NOT EXISTS app_updates(
                 workspace TEXT, reference TEXT, position INTEGER NOT NULL, PRIMARY KEY(workspace,reference))""")
             db.execute("""INSERT INTO app_updates VALUES(?,?,?) ON CONFLICT(workspace,reference)

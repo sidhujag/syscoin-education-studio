@@ -26,9 +26,16 @@ def compact(db, reference, event, reply, source, checksum):
     answer, action = "mail-answer:" + stamp, "mail-tool:" + stamp
     requests = ("mail-choose:" + stamp, answer, action,
                 "mail-result-" + digest(answer), "mail-result-" + digest(action))
+    from . import agent_app_turn
+    requests += agent_app_turn.requests(stamp)
+    if db.execute("SELECT 1 FROM sqlite_master WHERE name='arrival_app_runs'").fetchone():
+        # The exact signed reply permanently closes this turn. Its temporary
+        # operation claims and confirmation codes can be discarded together.
+        db.executemany("DELETE FROM arrival_app_runs WHERE request=?",
+                       (("app-" + digest([stamp, step]),) for step in agent_app_turn.EFFECTS))
     rows = db.execute("""SELECT request_id,proposed FROM agent_model_runs
-        WHERE actor=? AND request_id IN (?,?,?,?,?) AND scope='private'
-          AND state='completed' AND ended IS NOT NULL AND text!=''""", (actor, *requests)).fetchall()
+        WHERE actor=? AND request_id IN (SELECT value FROM json_each(?)) AND scope='private'
+          AND state='completed' AND ended IS NOT NULL AND text!=''""", (actor, encode(requests))).fetchall()
     for request, proposed in rows:
         proposal = json.loads(proposed) if proposed else None
         receipt = None

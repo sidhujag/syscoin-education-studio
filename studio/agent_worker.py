@@ -36,6 +36,8 @@ def _advance(fleet, slot, args, answer=None):
                 options["mail_policy"] = args.mail_policy
             if args.mail_tools:
                 options["mail_tools"] = True
+                if getattr(args, "apps", False):
+                    options["apps"] = True
         if args.participate != 0 and slot not in args.pending:
             options.update(participate=args.participate,allow_paid_participation=args.allow_paid_participation,
                            oversee_participation=args.oversee_participation)
@@ -100,6 +102,9 @@ def configuration(argv):
     parser.add_argument("--mail-tools", action="store_true",
                         help="Enable --mail and let a private model check one scoped Studio page for an "
                              "owner DM. A lookup can cost a second model call on a later poll.")
+    parser.add_argument("--apps", action="store_true",
+                        help="With --mail-tools, let the private model discover and use enabled Studio "
+                             "apps for owner DMs. Additional decisions can spend the existing grant.")
     parser.add_argument("--participate", type=_participation, default=0, metavar="N|ongoing",
                         help="Approve 1 to 5000 voluntary decisions or ongoing participation per new "
                              "slot on its first shared goal. Restarting does not renew a limit.")
@@ -119,6 +124,8 @@ def configuration(argv):
     parser.add_argument("--parallel", type=int, default=1, choices=range(1, 17), metavar="N",
                         help="Offer 1 to 16 lanes across slots (default 1). Extra answers can incur charges.")
     args = parser.parse_intermixed_args(argv)
+    if args.apps and not args.mail_tools:
+        raise ValueError("Use --apps with --mail-tools.")
     slots = list(dict.fromkeys(args.slots))
     if len(slots) > 100 or (args.allow_paid_participation or args.oversee_participation) and args.participate == 0:
         raise ValueError

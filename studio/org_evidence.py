@@ -453,8 +453,7 @@ def _objective(*fields,research=True):
             item=research and (_NAMED_ROW.match(line) or _MULTIPLIER.match(line))
             # Keep a breakdown with its introduction, including a citation.
             # A quantity can wrap. End its row once the counted noun arrives.
-            if item and len(blocks)>begin and (listing or introduces_list(blocks[-1])
-                    or not start and (_MULTIPLIER.search(blocks[-1]) or _NAMED_ROW.search(blocks[-1]))):
+            if item and len(blocks)>begin and (listing or introduces_list(blocks[-1])):
                 blocks[-1]=blocks[-1].rstrip(".,;")+", "+line
             elif (start or item or heading or raw.lstrip().startswith("•") or label
                     or (_REQUEST.match(line) and _FIXTURE.search(line) and _FIXTURE.search(blocks[-1]))
@@ -463,7 +462,9 @@ def _objective(*fields,research=True):
                 listing=False
             else:
                 blocks[-1]+=" "+line
-            listing=bool(listing or item)
+            # Inline first rows and rows on their own lines introduce the
+            # same table. A subsequent local instruction starts a new block.
+            listing=bool(listing or research and (_NAMED_ROW.search(line) or _MULTIPLIER.search(line)))
             start=bool(label or line.endswith((".","!","?",";")))
             if listing:
                 row=blocks[-1].rsplit(",",1)[-1].strip()

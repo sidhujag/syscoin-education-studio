@@ -319,7 +319,7 @@ class Counts(TestCase):
             self.assertTrue(self.lab.trial_task(db,context,[1,3,4,5],**task))
 
     def test_copied_rows_bind_each_benchmark_only_when_reproduction_is_requested(self):
-        for separator in (", ", "\n", "\n- "):
+        for separator in (", ", "\n", "\n- ", "\n\n", ",\n\n"):
             breakdown=f"lookup-v1 × 1{separator}zksys-rpc-v1 × 3."
             with self.subTest(separator=separator):
                 direct=dict(title="Compare",brief="Run "+breakdown,criterion=TARGETS)
@@ -334,7 +334,8 @@ class Counts(TestCase):
                 self.assertEqual(org_evidence.benchmark_minimums(override,4),COUNTS)
 
     def test_rows_with_named_counts_stay_with_the_source_that_reported_them(self):
-        for lead,gap in (("\n","\n"),("\n\n- ","\n- "),("\n- ","\n\n- "),("\n\n","\n\n")):
+        for lead,gap in (("\n","\n"),("\n\n- ","\n- "),("\n- ","\n\n- "),("\n\n","\n\n"),
+                         (" ","\n\n"),(" ","\n\n- ")):
             brief=f"The authors reported:{lead}lookup-v1: 1 run.{gap}zksys-rpc-v1: 3 distinct\nruns."
             with self.subTest(brief=brief):
                 self.assertEqual(org_research._requirement("Compare",brief,"Cite these results."),{})

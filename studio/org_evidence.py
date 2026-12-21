@@ -325,8 +325,7 @@ _REQUEST=re.compile(r"\b(?:use|require|perform|collect|conduct|submit|obtain|car
                     r"execute|provide|include|needs?|measure|complete|compare|record|verify|confirm|repeat|reproduce|replicate)\b")
 # A fronted subject governs the coordinated actions up to the first
 # measured quantity. Subsequent requests get their own subject.
-_ACTIONS=re.compile(rf"({_LEADING}(?:each|every|both|all|per) (?:of (?:the )?)?{_UNIT_NAME}s?\b)"
-                    rf"([^.;!?\n]*?)(?={_REQUIRES.pattern})",re.M)
+_ACTIONS=re.compile(rf"({_LEADING}{_DISTRIBUTED.pattern})([^.;!?\n]*?)(?={_REQUIRES.pattern})",re.M)
 _BINDING_COUNT=re.compile(r"\b(?:mandatory|needed|necessary|obligatory|compulsory|essential)\b")
 _MEASUREMENTS=re.compile(r"\b(?:runs|executions?|trials?|reruns?|repetitions?|replications?|measurements?|invocations?)\b")
 _PUBLISHED=re.compile(r"\b(?:paper|authors?|published|public report|literature|reported|clinical trials?)\b")
@@ -436,13 +435,19 @@ def _objective(*fields,research=True):
     def quoted(m):
         # An imperative quoted from a source is about that source. Quoting
         # the owner's own requirement, or asking to reproduce it, still binds.
-        if m[1] in ('"',"'") and _REQUEST.search(_REQUIRES.sub(" ",key(m[2])).partition(" to ")[0]):
-            lead=_SENTENCE.split(key(m.string[:m.start()]))[-1]
-            if _ATTRIBUTION.search(lead) and not (_REQUEST.search(lead) or _OBLIGATION.search(lead)):
-                # Preserve only the public subjects, so a separate local
-                # instruction can still refer to them.
-                return " ".join(sorted(_benchmarks(key(m[2]))))
-        return m[0]
+        if m[1] not in ('"',"'"):
+            return m[0]
+        lead=_SENTENCE.split(key(m.string[:m.start()]))[-1]
+        if not _ATTRIBUTION.search(lead) or _REQUEST.search(lead) or _OBLIGATION.search(lead):
+            return m[0]
+        quote=key(m[2])
+        # First person in an attributed statement refers to the source,
+        # including after a conjunction. Keep its quantities available
+        # to an explicit request for reproduction.
+        quote=re.sub(r"\b(?:we|i)\b","they",quote)
+        if _REQUEST.search(_REQUIRES.sub(" ",quote).partition(" to ")[0]):
+            return " ".join(sorted(_benchmarks(quote)))
+        return quote
 
     def introduces_list(text):
         return text.endswith(":") or (_ATTRIBUTION.search(text)
@@ -733,7 +738,7 @@ def _join_modifier(terms):
     # comma, both for separating a citation and for assigning counts.
     terms=_COUNT_MODIFIER.sub(lambda m:_SUBJECT_JOIN.sub(" ",m[1])+" ",terms)
     def coordinated(m):
-        if re.search(r"\bbut\b",m[2]) or _benchmarks(m[2]):
+        if re.search(r"\bbut\b",m[2]) or _benchmarks(m[2]) and not m[2].startswith(" of "):
             return m[0]
         return m[1]+re.sub(r"\s*(?:,|\b(?:and|then)\b)\s*"," ",m[2])
     return _ACTIONS.sub(coordinated,terms)

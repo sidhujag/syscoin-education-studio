@@ -410,6 +410,22 @@ class Counts(TestCase):
                     self.assertEqual(org_research._requirement(**row),FOUR)
                     self.assertEqual(org_evidence.benchmark_minimums(row,4),COUNTS)
 
+    def test_coordination_respects_the_speaker_and_the_complete_group(self):
+        for phrase in ("each", "each of the two benchmarks", "both programs", "every benchmark"):
+            row=dict(title="Compare",criterion=TARGETS,
+                     brief=f"Compare lookup-v1 and {rpc.NAME}. For {phrase}, schedule and run two trials.")
+            with self.subTest(phrase=phrase):
+                self.assertEqual(org_research._requirement(**row),FOUR)
+                self.assertEqual(org_evidence.benchmark_minimums(row,4),COUNTS)
+        for speaker in ("we","they","I"):
+            brief=f'The authors reported: “We ran one trial of lookup-v1 and {speaker} went on to run three trials of {rpc.NAME}.”'
+            with self.subTest(speaker=speaker):
+                self.assertEqual(org_research._requirement("Compare",brief,"Cite their findings."),{})
+                for ask,counts in (("Reproduce those counts locally.",{"lookup-v1":1,rpc.NAME:3}),
+                                   ("Run two trials per program locally.",COUNTS)):
+                    row=dict(title="Compare",brief=brief,criterion=ask+" "+TARGETS)
+                    self.assertEqual(org_evidence.benchmark_minimums(row,4),counts)
+
     def test_rows_with_named_counts_stay_with_the_source_that_reported_them(self):
         for lead,gap,detail in (("\n","\n","distinct"),("\n\n- ","\n- ","local"),("\n- ","\n\n- ","studio"),
                                 ("\n\n","\n\n","independent"),(" ","\n\n","fresh"),(" ","\n\n- ","distinct")):

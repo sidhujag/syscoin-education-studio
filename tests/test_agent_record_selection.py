@@ -447,6 +447,35 @@ class FormattedReaders(shared.Connected):
                     if remote:
                         self.assertEqual(sent.call_args.args[2], key)
 
+    def test_verified_prose_extractor_gets_only_the_requested_booking(self):
+        def examples(a, b):
+            return [dict(input=f"p status is {a}.", output=a), dict(input=f"q: status is {b}.", output=b)]
+
+        # Each demonstration ends with the same delimiter. No schema or
+        # field delimiter is needed to recognize a generated extractor.
+        first = "booking 1: status is cancelled."
+        second = "booking 2: status is confirmed."
+        for remote in (True, False):
+            self.compare("Booking status", "Read the status", "Read the status for booking 2.",
+                         first, second, first, "confirmed", examples, remote=remote)
+
+    def test_an_interior_word_of_a_qualified_key_is_not_the_whole_field(self):
+        def examples(a, b):
+            return [dict(input=f"p review.approved.on[{a}].", output=a),
+                    dict(input=f"q:review.approved.on[{b}]!", output=b)]
+
+        first = "request 1: approved[yes] review.approved.on[Thursday]."
+        second = "request 2: review.approved.on[Friday]."
+        for remote in (True, False):
+            self.compare("Review date", "Read review.approved.on", "Read review.approved.on for request 2.",
+                         first, second, first, "Friday", examples, remote=remote)
+            for field in ("approved", "review.approved", "approved.on"):
+                goal = self.agent.goal(f"Return only the {field} field for request 2.", args=first+" "+second,
+                                       tool="auto", shared=remote, exact=True, contacts={})
+                with self.subTest(field=field, remote=remote), \
+                        patch.object(self.reader, "use_shared", side_effect=AssertionError("Wrong key")):
+                    self.assertEqual(self.agent.run(goal=goal, steps=3)["state"], "help")
+
     def test_shared_and_personal_captions_do_not_disable_field_boundaries(self):
         def examples(a, b):
             return [dict(input=f"a target[{a}]!", output="Architecture: " + a),

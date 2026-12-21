@@ -301,13 +301,15 @@ def _record_keys(source, wanted):
                 parts = _key_parts(key)
                 canonical = tuple(term for _, term in parts)
                 keys.setdefault(canonical, set()).add(key)
-                # A missing base key cannot be filled by its qualified sibling,
-                # regardless of which side the qualifier is on.
-                for i in range(1, len(canonical)):
-                    if canonical[0] in overlap:
-                        keys.setdefault(canonical[:i], set())
-                    if canonical[i] in overlap:
-                        keys.setdefault(canonical[i:], set())
+                # Every component can be a key in its own right. A missing
+                # one cannot be supplied by a longer qualified key.
+                for term in overlap:
+                    keys.setdefault((term,), set())
+                # Qualified tokens can also appear within a longer alias
+                # (“previous order transaction_id”). The longest key wins.
+                for i in range(2, len(canonical)):
+                    keys.setdefault(canonical[:i], set())
+                    keys.setdefault(canonical[-i:], set())
     return explicit, keys
 
 

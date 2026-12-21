@@ -188,10 +188,11 @@ def reader(manifest, *, synthesized=False):
         program = _fork_program(manifest["source"])
     # Captions and separators do not turn a record reader into a document
     # tool. Check every slice, not just the first varying part of the output.
-    matches = [re.search(LABEL + "$", step[0]) for step in program if isinstance(step, tuple)]
+    slices = [step for step in program if isinstance(step, tuple)]
+    if not any(left or right for left, right in slices):
+        return  # Whole-input transforms do not select a record.
+    matches = [re.search(LABEL + "$", left) for left, _ in slices]
     fields = list(dict.fromkeys(m[1] for m in matches if m))
-    if not fields and len(matches)<2:
-        return
     # Never infer the behavior of arbitrary code from a title or examples.
     bounded = manifest["source"] == _compile(program, field=True)
     if not bounded and manifest["source"] != _compile(program):
@@ -200,7 +201,7 @@ def reader(manifest, *, synthesized=False):
         return
     # Unlabelled slices still contribute to the result. A known label
     # covers only its own slice, even when it is the sole recognizable key.
-    if len(matches)>len(fields):
+    if len(matches) > 1 and len(matches) > len(fields):
         return dict(version=1, scope="record", bounded=bounded, fields=fields, partial=True)
     names = {"field": fields[0]} if len(fields) == 1 else {"fields": fields}
     return dict(version=1, scope="record", bounded=bounded, **names)

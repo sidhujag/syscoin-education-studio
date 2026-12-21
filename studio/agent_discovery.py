@@ -157,6 +157,8 @@ _OUTPUT_TYPE = re.compile(_word("as (?:an? )?(integer|boolean|string|strings|lis
 _COMPOUND = re.compile(r"[|,+]|" + _word("and|or|with"))
 _OPENER = agent_synthesis.OPENER
 _LABEL = agent_synthesis.LABEL
+_PREPOSITIONS = ("for", "from", "on", "in", "of", "about")
+_REFERENT = re.compile(r"\b(?:" + "|".join(_PREPOSITIONS) + r")\s+(?:the\s+)?([\w.-]+)(?:\s+#?([\w.-]+))?$")
 _HEADER = re.compile(r"(?<![\w.-])([\w.-]{1,64})[ \t]+#?([\w.-]{1,64})[ \t]*:")
 RECORD_HELP = "Choose one record. Name its identifier or provide just that record as the tool input."
 _FILLER = {"failed", "failing", "fail", "field", "value", "only", "output", "result"}
@@ -189,9 +191,8 @@ def record_input(question, source, *, legacy=False):
     if prefix := _HEADER.match(goal.lstrip()):
         names.add(prefix.groups())
         start = 2
-    prepositions = ("for", "from", "on", "in", "of", "about")
     for i, (prep, kind, ident) in enumerate(zip(tokens, tokens[1:], tokens[2:])):
-        if i < start or prep not in prepositions:
+        if i < start or prep not in _PREPOSITIONS:
             continue
         start = i + 3
         # Pointing to this record, its kind or a supplied field names no ID.
@@ -202,7 +203,7 @@ def record_input(question, source, *, legacy=False):
         names.add((kind, ident))
     # A trailing ID alone may identify just one header. If it has no
     # match, do not silently use the only record that was supplied.
-    if len(tokens) >= start + 2 and tokens[-2] in prepositions:
+    if len(tokens) >= start + 2 and tokens[-2] in _PREPOSITIONS:
         candidates = [h for h in heads if h[2].casefold() == tokens[-1]]
         if len(candidates) != 1:
             return None
@@ -366,28 +367,50 @@ def _prose(value):
     return re.sub(r"(?<=\w)['’]s(?= )", "", value)
 
 
-def _different_field(phrase, goal, owner):
+def _record_subject(head, goal):
+    """A reference to a selected record may use its noun, identifier or both."""
+    # A note may identify the record in the question instead of a heading.
+    reference = head or _REFERENT.search(_OUTPUT_TYPE.sub("", goal.casefold()).rstrip(" .?!"))
+    if not reference:
+        return None
+    owner = re.escape(reference[1].casefold())
+    if reference[2]:
+        token = r"#?" + re.escape(reference[2].casefold())
+        owner = rf"(?:{owner}(?:\s+{token})?|{token})"
+    return rf"{owner}(?:['’]s)?"
+
+
+def _different_field(phrase, goal, owner, text):
     """Require the compound field, even if the tool title matches."""
     label = _prose(phrase)
     if owner:
         label = re.sub(rf"^{owner}\s+", "", label, flags=re.I)
     # A learned opening can also be a verb phrase. Only check a noun
     # phrase with a visible field separator.
-    named = re.match(r"([\w.-]+(?:\s+[\w.-]+)+?)(?:\s+(?:is|was|are|were)\b|[^\w\s.-])", label)
+    named = re.match(r"([\w.-]+(?:\s+[\w.-]+)*?)(?:\s+(?:is|was|are|were)\b|[^\w\s.-])", label)
     if not named:
         return False
-    wanted = _prose(_subject(goal))
-    words = named[1].split()
+    wanted = _prose(_subject(_OUTPUT_TYPE.sub("", goal.casefold()))).strip()
+    if owner:
+        wanted = re.sub(rf"^(?:the )?{owner} ", "", wanted)
+    field = named[1]
     # Without a heading the first word may itself identify the subject.
-    # Its omission cannot change the rest of the requested phrase.
-    if not owner and _concepts(wanted) == _concepts(" ".join(words[1:])):
-        words = words[1:]
-    return not re.search(_word(r"\s+".join(map(re.escape, words))), wanted)
+    # Dropping that word is safe only if the shortened label is unique.
+    if not owner and " " in field and _concepts(wanted) == _concepts(field.partition(" ")[2]):
+        shortened = field.partition(" ")[2]
+        return len(re.findall(_word(re.escape(shortened)), _prose(text))) != 1
+    if not re.search(_word(re.escape(field)), wanted):
+        return " " in field
+    # "Previous tax code" must not silently reduce to "tax code".
+    return not _COMPOUND.search(wanted) and not _concepts(wanted) <= _concepts(field)
 
 
 def _ambiguous_field(field, text, subject):
     """Compare references, keeping distinct qualified fields apart."""
-    field, text = _prose(field), _prose(text)
+    # Authors may switch between words and punctuation in a correction.
+    # Compare the label independently of how the value is introduced.
+    separator = r"(?:\s+(?:is|was|are|were)\b|\s*[:=])\s*"
+    field, text = (re.sub(separator, " = ", _prose(s)) for s in (field, text))
     ends = {m.end() for m in re.finditer(r"(?<![\w.-])" + re.escape(field), text)}
     # A correction can drop a subject ("booking status is" becomes
     # "its status is"). Count the same reference just once. "The shipping
@@ -411,10 +434,9 @@ def ambiguous_input(reader, text, goal=""):
         # elsewhere, separate its field from shared punctuation, a clipped
         # header or a determiner the examples happened to have in common.
         head = _HEADER.match(text)
-        owner = None
+        owner = _record_subject(head, goal)
         subject = r"the|its"
-        if head:
-            owner = rf"{re.escape(head[1])}(?:\s+#?{re.escape(head[2])})?(?:['’]s)?"
+        if owner:
             subject = rf"(?:the\s+)?{owner}|{subject}"
         phrase = re.split(r"[:;!?\n](?=\W*\w)", text[first:first+size])[-1]
         phrase = re.sub(r"^\W*(?:(?:the|its)\s+(?=\w))?", "", phrase, flags=re.I)
@@ -427,7 +449,7 @@ def ambiguous_input(reader, text, goal=""):
         # A complete owner in the selector is still a qualifier. Compare
         # it to the record instead of trusting the examples' subject.
         field = re.sub(r"^.*?['’]s\s+(?=\w)", "", phrase, flags=re.I)
-        if (head or goal) and _different_field(phrase, goal, owner):
+        if (head or goal) and _different_field(phrase, goal, owner, text):
             return True
         first = end - len(field if head else phrase)
         if first and re.match(r"[\w.-]", text[first - 1]):

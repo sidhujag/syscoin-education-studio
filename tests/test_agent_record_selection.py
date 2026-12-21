@@ -593,6 +593,34 @@ class FormattedReaders(shared.Connected):
             self.assertFalse(agent_discovery.ambiguous_input(reader, text, f"Read the {query}."))
             self.assertTrue(agent_discovery.ambiguous_input(reader, text, "Read the shipping code."))
 
+    def test_repeated_identity_in_a_note_or_record_can_identify_a_correction(self):
+        opening = "the booking status is "
+        examples = [dict(input=opening + v + ".", output=v) for v in ("red", "blue")]
+        reader = agent_synthesis.reader(agent_synthesis.proposal("Status", examples))
+        for head in ("", "booking H7: "):
+            body = head + opening + "pending."
+            question = "Read the booking status for booking H7."
+            for noun in ("H7's", "booking #H7’s", "booking H7", "#H7"):
+                with self.subTest(head=head, noun=noun):
+                    for link in (" is ", ": ", " = "):
+                        update = body + f" Correction—{noun} status{link}ready."
+                        self.assertTrue(agent_discovery.ambiguous_input(reader, update, question))
+                    other = body + f" {noun} payment status is paid."
+                    self.assertFalse(agent_discovery.ambiguous_input(reader, other, question))
+
+    def test_missing_and_extra_qualifiers_are_checked_before_using_a_reader(self):
+        for head, field in (("", "tax code"), ("order 25: ", "order's tax code")):
+            examples = [dict(input=f"the {field} is {v}.", output=v) for v in ("blue", "red")]
+            reader = agent_synthesis.reader(agent_synthesis.proposal("Previous orders", examples))
+            text = head + f"the {field} is green. The shipping code is gold."
+            context = " for order 25." if head else "."
+            for request in ("code", "previous tax code", "tax code"):
+                with self.subTest(head=head, request=request):
+                    question = f"Read the {request}" + context
+                    self.assertEqual(agent_discovery.ambiguous_input(reader, text, question), request != "tax code")
+            corrected = head + f"the {field} is green. Correction—the order’s tax code is gold."
+            self.assertTrue(agent_discovery.ambiguous_input(reader, corrected, "Read the tax code" + context))
+
     def test_every_slice_is_checked_before_using_a_saved_line(self):
         cases = [dict(input=f"part[{a}] state~{b};", output=f"{a} | {b}")
                  for a, b in (("axle", "new"), ("tyre", "old"))]

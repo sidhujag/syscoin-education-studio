@@ -215,11 +215,11 @@ _NUMBERS={word:i for sequence in ("one two three four five six seven eight nine 
 _NUMBERS.update(both=2,ambos=2,ambas=2)
 _COUNT=r"(?:\d{1,3}|"+'|'.join(_NUMBERS)+r")"
 _FIXTURE_NAMES="|".join(map(re.escape,org_compute.MEASUREMENTS))
-_REQUIRES=re.compile(rf"\b({_COUNT})\s+"
-    r"(?:(?:distinct|successful|separate|fresh|completed|different|independent|unique|linked|submitted|measured|compute|cpu|gpu|local|studio|total|overall|combined)\s+){0,5}"
-    rf"(?:(?:{_FIXTURE_NAMES})\s+)?"
-    r"(?:executions?|trials?|(?:benchmark )?runs?|reruns?|invocations?|measurements?|"
-    r"repetitions?|replications?|experiments?|ejecuci[oó]n(?:es)?|pruebas?)\b")
+_RUN_KIND=(r"(?:executions?|trials?|(?:benchmark )?runs?|reruns?|invocations?|measurements?|"
+           r"repetitions?|replications?|experiments?|ejecuci[oó]n(?:es)?|pruebas?)\b")
+_RUN_DETAIL=(r"(?:(?:distinct|successful|separate|fresh|completed|different|independent|unique|linked|submitted|"
+             r"measured|compute|cpu|gpu|local|studio|total|overall|combined)\s+){0,5}")
+_REQUIRES=re.compile(rf"\b({_COUNT})\s+{_RUN_DETAIL}(?:(?:{_FIXTURE_NAMES})\s+)?{_RUN_KIND}")
 _TIMES=re.compile(rf"\b(?:once|twice|thrice|({_COUNT}) times|second time|third time)\b")
 _SHARE=r"(?:each|apiece|per(?: (?:benchmark|fixture|program|metric)|(?=\s*(?:$|[.,;:!?)—–]))))"
 _DISTRIBUTED=re.compile(rf"\b(?:both|{_SHARE})\b")
@@ -229,10 +229,11 @@ _MULTIPLIER=re.compile(rf"\b({_FIXTURE_NAMES})\s*(?:×|x(?=\s*\d))\s*(?:({_COUNT
 _DIVIDE=r"(?:split|divided?|distributed?|allocated?|shared?)"
 # A total can come before, after, or inside a distribution instruction.
 # Group only that quantity with the split. Named floors still apply.
-_GROUP=rf"(?:(?:all|the|these|those) ){{0,2}}{_REQUIRES.pattern}"
+_DETERMINER=r"(?:(?:all|the|these|those) ){0,2}"
+_GROUP=rf"{_DETERMINER}(?:{_COUNT} )?{_RUN_DETAIL}{_RUN_KIND}"
 _DIVISION=rf"(?:{_DIVIDE} (?:equally|evenly)|(?:equally|evenly) {_DIVIDE}|(?:equal|even) split)"
 _EVEN=re.compile(rf"\b(?:{_GROUP}[ ,:]+{_DIVISION}|{_DIVISION}(?: (?:of )?{_GROUP})?|"
-                 rf"{_DIVIDE} {_GROUP} (?:equally|evenly))\b")
+                 rf"{_DIVIDE} (?:{_GROUP}|them|{_DETERMINER}total) (?:equally|evenly))\b")
 _UNCLEAR_SHARE=re.compile(rf"\b(?:{_COUNT}(?:[./–-]| (?:or|to) ){_COUNT}|several|a few|multiple|many)"
                           rf"(?: (?:runs?|trials?|executions?))? (?:{_SHARE})\b")
 _TOTAL_BEFORE=re.compile(r"\b(?:total(?: of)?|totall?ing|overall|altogether) $")
@@ -724,7 +725,9 @@ def _expand_multipliers(terms):
         if not 1<=count<=8 or amounts.setdefault(name,count)!=count:
             raise TrialRuleError("Give one consistent count of one to eight runs for each benchmark.")
         # Each row binds one subject, even when wrapping folded its newline.
-        return f"{name} {count} runs,"
+        # Keep the name attached to the count, even before a trailing
+        # distribution instruction such as “split evenly”.
+        return f"{count} runs of {name},"
     return _MULTIPLIER.sub(expand,terms)
 
 

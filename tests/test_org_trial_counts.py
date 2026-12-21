@@ -103,6 +103,27 @@ class Counts(TestCase):
             with self.subTest(brief=brief),self.assertRaises(org_evidence.TrialRuleError):
                 org_research._requirement("Compare",brief,TARGETS)
 
+    def test_distribution_can_refer_to_an_earlier_total_without_repeating_it(self):
+        for directive in ("Split the runs evenly.", "Divide these trials equally.", "Split them evenly.",
+                          "Distribute all the distinct executions evenly.", "Split the total equally."):
+            with self.subTest(directive=directive):
+                row=dict(title="Compare",brief="Run lookup-v1 and zksys-rpc-v1. Four runs total.",
+                         criterion=directive+" "+TARGETS)
+                self.assertEqual(org_research._requirement(**row,rule=FOUR),FOUR)
+                self.assertEqual(org_evidence.benchmark_minimums(row),COUNTS)
+
+    def test_equal_distribution_cannot_discard_the_last_named_minimum(self):
+        for left,right in (("lookup-v1",rpc.NAME),(rpc.NAME,"lookup-v1")):
+            for split in ("split evenly","equally distributed","divide the runs evenly"):
+                for n in (1,2,3):
+                    with self.subTest(left=left,split=split,n=n):
+                        brief=f"Run {left} × {n}, {right} × {4-n}, {split}."
+                        if n==2:
+                            self.assertEqual(org_research._requirement("Compare",brief,TARGETS,FOUR),FOUR)
+                        else:
+                            with self.assertRaises(org_evidence.TrialRuleError):
+                                org_research._requirement("Compare",brief,TARGETS,FOUR)
+
     def test_reopen_preserves_approved_counts_before_any_worker_reservation(self):
         brief="Run lookup-v1 and zksys-rpc-v1. Split equally between both benchmarks."
         with self.lab.write() as db:

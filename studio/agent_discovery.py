@@ -169,7 +169,7 @@ _HEADER = re.compile(r"(?<![\w.-])([\w.-]{0,63}\w)[ \t]+#?" + rf"({_ID_CHAR}{{1,
 # spelled-out zone. Mask only this span, preserving all source offsets.
 _CLOCK = re.compile(
     r"(?<!\w)((?:[01]?\d|2[0-3]):)[0-5]\d(?::[0-5]\d(?:[.,]\d+)?)?(?!\d)"
-    r"(?:[^\S\r\n]*(?:am|pm)\b)?"
+    r"(?:[^\S\r\n]*[ap]\.?[^\S\r\n]*m\b\.?)?"
     r"(?:(?:[^\S\r\n]+[^\W\d_]+){1,4}[^\S\r\n]+time\b)?"
     r"(?:[^\S\r\n]*(?:utc|gmt)?[+-]\d{1,2}(?::?[0-5]\d)?\b)?"
     r"(?:[^\S\r\n]+(?-i:[A-Z]{2,5})(?=[,:;.]))?:?", re.I)

@@ -684,6 +684,7 @@ class FormattedReaders(shared.Connected):
                        "Correction at 2:30 PM UTC:", "Correction at 8:20:45 AM PDT:",
                        "Correction at 9:08\u202fAM EST:", "9:08\u00a0am Eastern Time: Correction,",
                        "14:30:02.500 UTC: Correction,", "At 8:00 local time: Correction,",
+                       "Correction at 2:30 p.m. Central Time:", "At 9:30 a. m. Pacific Time: Correction,",
                        "14:30:00 UTC: Correction,", "2:30 PM: Correction,",
                        "At 5:09 am UTC+5: Correction,", "At 09:09:09 UTC+05:30: Correction,"):
             note = record.replace("Correction:", prefix)

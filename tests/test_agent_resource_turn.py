@@ -225,6 +225,40 @@ class Resources(TestCase):
         self.assertNotIn("application #", reply)
         self.assertEqual(sum(r["data"].get("action") == "host_request" for r in self.f.sent), 1)
 
+    def test_changed_outcome_after_interrupted_delivery_frees_the_next_message(self):
+        from studio.agent_store import digest
+        self.h.second_host()
+        self.h.sweep()
+        self.method = "launch_workers"
+        self.args = {"people": [hosts.PROFILE, team.OTHER]}
+        event = self.ask("Invite both reviewers.")
+        self.assertEqual([self.wake(), self.wake(), self.h.sweep()], ["ready", "waiting", "completed"])
+        attempts = []
+
+        def interrupt(packet):
+            if packet["action"] == "deliver":
+                attempts.append(packet["data"])
+                raise TimeoutError("reply lost")
+            return self.h.send(packet)
+
+        interrupt.studio_origin = self.h.cfg.origin
+        self.assertEqual(self.wake(send=interrupt), "check slot")
+        original, = attempts
+        self.assertIn("application #", original["body"])
+        self.h.cfg = self.f.load(parent="provider", audience=[])
+        self.h.sweep()
+        self.assertEqual(self.wake(), "held")
+        self.ask("Which month follows March?")
+        self.model.side_effect = None
+        self.model.return_value = json.dumps(dict(action="answer", text="April.")), (38, 4)
+        self.assertEqual(self.wake(), "completed")
+        self.assertEqual(self.answers(), ["April."])
+        self.assertEqual(self.model.call_count, 3)
+        self.assertEqual(sum(r["data"].get("action") == "host_request" for r in self.f.sent), 1)
+        with self.f.agent.store() as db:
+            row = db.execute("SELECT checksum,reply FROM arrival_outgoing WHERE event=?", (event,)).fetchone()
+            self.assertEqual(tuple(row), (digest(original), None))
+
     def test_queued_invitations_and_screened_names_reach_owner_once_without_reinference(self):
         self.h.second_host()
         self.h.cfg = self.f.load(team.EMAIL, parent=self.h.cfg.parent, max_agents=2,

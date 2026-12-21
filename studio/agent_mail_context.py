@@ -394,14 +394,19 @@ def advance(agent, transport, turn, msg, options, choice, *, resources=False, pr
     except ValueError:
         return result("held",block=True)
     data = dict(query,body=body,**anchors)
-    with agent.store(write=True) as db:
-        if not current(db):
-            return result("held")
-        from . import agent_mail_outbox
-        if not channel:
-            recall.sending(db, initial, data, observed["page"] if check else {},
-                           app_pointer=app_turn.pointer if app_turn else None)
-        agent_mail_outbox.stage(db, turn["reference"], data)
+    from . import agent_mail_outbox
+    try:
+        with agent.store(write=True) as db:
+            if not current(db):
+                return result("held")
+            agent_mail_outbox.stage(db, turn["reference"], data)
+            if not channel:
+                recall.sending(db, initial, data, observed["page"] if check else {},
+                               app_pointer=app_turn.pointer if app_turn else None)
+    except agent_mail_outbox.DeliveryConflict:
+        # A changed permission or result can change a recovered answer. Leave
+        # the original checksum for receipt checks and free the next message.
+        return result("held", block=True)
     # The workspace checks the original source and evidence again inside
     # its reply transaction. The transport and model never share a DB lock.
     sent = agent_arrival.call(agent,"deliver",data,transport)["result"]

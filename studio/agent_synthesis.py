@@ -208,13 +208,8 @@ def reader(manifest, *, synthesized=False):
         names = {"field": fields[0]} if len(fields) == 1 else {"fields": fields}
     # A prose or custom opener is not a declared field. Pin the literal
     # search the program performs without putting its text in discovery.
-    # Keep the final phrase. The learned context may also include a
-    # clipped header or punctuation from a preceding column.
-    openings = {}
-    for (left, _), match in zip(slices, matches):
-        if not match and re.search(r"\w", left):
-            phrase = re.split(r"[:;!?\n](?=\W*\w)", left)[-1]
-            openings[re.sub(r"^\W+", "", phrase)] = None
+    openings = dict.fromkeys(left for (left, _), match in zip(slices, matches)
+                             if not match and re.search(r"\w", left))
     if openings:
         names["openings"] = [[len(s), sha256(s.encode()).hexdigest()] for s in openings]
     return dict(version=1, scope="record", bounded=bounded, **names)

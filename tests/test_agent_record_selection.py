@@ -460,7 +460,7 @@ class FormattedReaders(shared.Connected):
                          first, second, first, "confirmed", examples, remote=remote)
 
             self.check_ambiguous(remote, "status is cancelled.", "status is confirmed.", "previous ")
-            for subject in ("the", "its", "the booking’s"):
+            for subject in ("the", "its", "the booking’s", "the\u00a0booking’s"):
                 source = f"booking 2: {subject} status is confirmed."
                 key = self.agent.goal("Read the status for booking 2.", tool="auto", args=source,
                                       shared=remote, exact=True, contacts={})
@@ -498,6 +498,7 @@ class FormattedReaders(shared.Connected):
                          examples, remote=remote)
             for body in ("barcode is old.", "barcode is old. code is new.",
                          "code is old. code is new.", "updated, previous code is old.",
+                         "previous\u00a0code is old.", "previous\u202fcode is old.",
                          "code is old. Code is new.", "code is old. Update — CODE  IS new.",
                          "code is old. Actually, code\tis new."):
                 with self.subTest(body=body, shared=remote):
@@ -505,6 +506,20 @@ class FormattedReaders(shared.Connected):
                                            exact=True, shared=remote, contacts={})
                     with patch.object(self.reader, "use_shared", side_effect=AssertionError("Wrong code")):
                         self.assertEqual(self.agent.run(goal=goal, steps=3)["state"], "help")
+
+    def test_compiled_context_must_match_but_does_not_hide_a_correction(self):
+        for opening, original in ((" the code is ", "shipment C: the code is grey."),
+                                  (": code is ", "shipment C: code is grey.")):
+            cases = [dict(input=label + opening + value + ".", output=value)
+                     for label, value in (("row", "red"), ("item", "green"))]
+            reader = agent_synthesis.reader(agent_synthesis.proposal("Identifier", cases))
+            self.assertNotIn("code", str(reader))
+            self.assertFalse(agent_discovery.ambiguous_input(reader, original))
+            self.assertTrue(agent_discovery.ambiguous_input(reader, "shipment C: its code is blue."))
+            for correction in ("the code is blue.", "its code is blue.", "code is blue."):
+                with self.subTest(opening=opening, correction=correction):
+                    text = original + " Actually, " + correction
+                    self.assertTrue(agent_discovery.ambiguous_input(reader, text))
 
     def test_every_slice_is_checked_before_using_a_saved_line(self):
         cases = [dict(input=f"part[{a}] state~{b};", output=f"{a} | {b}")

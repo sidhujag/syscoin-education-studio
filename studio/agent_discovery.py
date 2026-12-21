@@ -365,21 +365,28 @@ def ambiguous_input(reader, text):
         return False
     for size, tag in reader.get("openings", ()):
         first = agent_synthesis.opening_offset(text, size, tag)
-        if first is None or (first and re.match(r"[\w.-]", text[first - 1])):
+        if first is None:
+            return True
+        # The entire opening must match the program. To detect a correction
+        # elsewhere, separate its field from shared punctuation, a clipped
+        # header or a determiner the examples happened to have in common.
+        phrase = re.split(r"[:;!?\n](?=\W*\w)", text[first:first+size])[-1]
+        phrase = re.sub(r"^\W*(?:(?:the|its)\s+(?=\w))?", "", phrase, flags=re.I)
+        first += size - len(phrase)
+        if first and re.match(r"[\w.-]", text[first - 1]):
             return True
         # A qualifier in the same phrase can change the meaning. Allow
         # the record's own subject, including its possessive form.
         prefix = text[:first]
-        if re.search(r"\w[ \t]+$", prefix):
+        if re.search(r"\w\s+\Z", prefix):
             head = _HEADER.match(prefix)
-            subject = prefix[head.end():] if head else prefix
-            if subject.strip().casefold() not in ("the", "its"):
-                if not head or not re.fullmatch(r"(?:the )?" + re.escape(head[1]) + r"(?:['’]s)?",
-                                                subject.strip(), re.I):
-                    return True
+            subject = " ".join((prefix[head.end():] if head else prefix).split()).casefold()
+            named = head and re.fullmatch(r"(?:the )?" + re.escape(head[1].casefold()) + r"(?:['’]s)?", subject)
+            if subject not in ("the", "its") and not named:
+                return True
         # Execution is byte-exact. When testing uniqueness, a second
         # sentence can capitalize the same phrase or vary the spacing.
-        parts = re.split(r"(\s+)", text[first:first+size])
+        parts = re.split(r"(\s+)", phrase)
         phrase = "".join(r"\s+" if part.isspace() else re.escape(part) for part in parts)
         if len(re.findall(r"(?<![\w.-])" + phrase, text, re.I)) != 1:
             return True

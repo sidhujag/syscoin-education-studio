@@ -200,10 +200,20 @@ class Challenge:
                     "SELECT 1 FROM originated WHERE goal=?", (goal,)).fetchone()):
                 raise Unavailable("Reconcile the outstanding work on its original device.")
         if state in ("ready", "routing", "route_check") or (state == "held" and phase == "tool"):
+            if "withdrawal" in job:
+                return dict(state="held", operation=operation, goal=goal, reason="The assignment was withdrawn.")
+
+            def assigned(_db, _row):
+                # The coordinator can withdraw while the catalogue read is in flight.
+                active = self.board.inspect()["active"]
+                return bool(active and active["operation"] == operation and active.get("goal") == goal
+                            and "withdrawal" not in active)
+
             # Keep the route fence through practice and the first inference.
             # A lost shared tool response reuses its exact operation key.
-            state = agent.run(goal=goal, steps=2 if phase == "learn" else 1,
-                              route=route, effort=effort)["state"]
+            state = agent_local.run(agent, goal=goal, steps=2 if phase == "learn" else 1,
+                                    route=route, effort=effort,
+                                    selection=assigned if method == "apply" else None)["state"]
         if state not in ("completed", "failed", "help"):
             return dict(state=state, operation=operation, goal=goal)
         trace = _delivery(agent, goal)

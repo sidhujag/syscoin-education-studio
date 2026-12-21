@@ -271,3 +271,74 @@ class Counts(TestCase):
         store.init(self.lab.db,q.NOW+30)
         with store.database(self.lab.db) as db:
             self.assertEqual(self.c.f.f.standing(db),(1,0,70000,1,70000))
+
+    def test_short_counts_keep_the_split_and_the_overall_floor(self):
+        names="lookup-v1 and zksys-rpc-v1"
+        for title,brief,criterion,total in (
+                ("Compare",f"Run {names}, two each.","",4),
+                ("Two apiece",f"Run {names}.","",4),
+                (names,"2 each.","",4),
+                ("Compare",f"Run {names}.","Require two of each.",4),
+                ("Compare",f"Run {names}.","Four runs in total, two per.",4),
+                ("Compare",f"Run {names}.","Two runs apiece, five overall.",5),
+                ("Compare",f"Run {names}.","Five in total, two each.",5),
+                ("Compare",f"Run {names}.","Require ‘two each’.",4)):
+            terms=dict(title=title,brief=brief,criterion=criterion+" "+TARGETS)
+            with self.subTest(terms=terms):
+                self.assertEqual(org_evidence.benchmark_minimums(terms),COUNTS)
+                self.assertEqual(org_research._requirement(**terms),dict(FOUR,minimum_executions=total))
+        for brief in ("Use two per metric.","Two each."):
+            terms=dict(title="Measure lookup speedup",brief=brief,criterion=TARGETS)
+            self.assertEqual(org_evidence.benchmark_minimums(terms),{"lookup-v1":2})
+            self.assertEqual(org_research._requirement(**terms)["minimum_executions"],2)
+        terms=dict(title="Compare",brief=f"Run {names}.",criterion="Four total, two citations each. "+TARGETS)
+        self.assertEqual(org_research._requirement(**terms),FOUR)
+        self.assertEqual(org_evidence.benchmark_minimums(terms),dict.fromkeys(COUNTS,1))
+        terms["criterion"]="Use two each and three of zksys-rpc-v1. "+TARGETS
+        self.assertEqual(org_research._requirement(**terms),dict(FOUR,minimum_executions=5))
+        self.assertEqual(org_evidence.benchmark_minimums(terms),{"lookup-v1":2,rpc.NAME:3})
+
+    def test_published_distribution_and_local_reproduction_are_distinct(self):
+        names="lookup-v1 and zksys-rpc-v1"
+        brief=f"Read the authors’ published report on {names}."
+        for instruction in ("Cite the two runs per benchmark reported by the authors.",
+                            "The authors reported ‘two runs per benchmark.’ Cite the paper.",
+                            "Cite the authors’ statement ‘Run each benchmark twice.’",
+                            f"The paper says “Run {names} twice each.” Report the findings.",
+                            "According to the authors, the counts were two apiece."):
+            with self.subTest(instruction=instruction):
+                self.assertEqual(org_research._requirement("Summarize published results",brief,instruction),{})
+        self.assertEqual(org_research._requirement("Reading","Find examples of both approaches.",
+                                                   "Cite two each."),{})
+        published="The authors reported ‘two runs per benchmark.’"
+        terms=dict(title="Confirm",brief=published,criterion=f"Reproduce those counts for {names}.")
+        self.assertEqual(org_evidence.benchmark_minimums(terms),COUNTS)
+        self.assertEqual(org_research._requirement(**terms),dict(trials.OBSERVE,minimum_executions=4))
+        terms["criterion"]=f"Use four local runs total for {names}."
+        self.assertEqual(org_evidence.benchmark_minimums(terms),dict.fromkeys(COUNTS,1))
+        for request in ("Reproduce the two runs per benchmark reported by the authors.",
+                        "Reproduce the authors’ ‘two each’ locally."):
+            terms=dict(title="Confirm",brief=f"Run {names}.",criterion=request)
+            self.assertEqual(org_evidence.benchmark_minimums(terms),COUNTS)
+            self.assertEqual(org_research._requirement(**terms),dict(trials.OBSERVE,minimum_executions=4))
+
+    def test_unspecified_distribution_needs_clarification_despite_an_approved_total(self):
+        for count in ("several per benchmark","a few each","2.5 each","two or three each"):
+            with self.subTest(count=count),self.assertRaises(org_evidence.TrialRuleError):
+                org_research._requirement("Compare","Run lookup-v1 and zksys-rpc-v1.",
+                                         f"Four runs total. Require {count}. "+TARGETS,FOUR)
+
+    def test_short_split_is_enforced_before_reservation_and_after_restart(self):
+        with self.lab.write() as db:
+            task=self.c.f.task(db,FOUR,brief="Run lookup-v1 and zksys-rpc-v1.",
+                               criterion="Four runs in total, two each. "+TARGETS)
+            context=self.samples(db)
+            with self.assertRaises(store.Conflict):
+                self.lab.trial_task(db,context,[1,4,5,6],**task)
+            self.assertEqual(org_sessions.reserved(db,q.NOW+10),0)
+            job=self.lab.trial_task(db,context,[1,3,4,5],**task)
+            self.assertEqual(self.lab.fixture.review(db,self.finish(db,job)),"met")
+        for delta in (30,31):
+            store.init(self.lab.db,q.NOW+delta)
+            with store.database(self.lab.db) as db:
+                self.assertEqual(self.c.f.f.standing(db),(1,0,70000,1,70000))

@@ -578,7 +578,7 @@ function readJSON(text){
   if(!/\d{16}/.test(text))return JSON.parse(text);
   return JSON.parse(text,(_,value,context)=>{
     if(typeof value==="number"&&!Number.isSafeInteger(value)&&context?.source&&
-       /^-?\d+$/.test(context.source)&&JSON.rawJSON)return JSON.rawJSON(context.source);
+       /^-?\d+$/.test(context.source)&&JSON.rawJSON&&JSON.isRawJSON)return JSON.rawJSON(context.source);
     return value;
   });
 }

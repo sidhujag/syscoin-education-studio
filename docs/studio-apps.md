@@ -33,6 +33,8 @@ The developer runs a standard MCP server. Studio checks the caller's access and 
 4. To show a result to someone else, review its summary, data and destination. **Share snapshot** posts that result. A fresh lookup leaves the published copy unchanged. **Share live poll** offers a choice in Studio if the data contains suitable options. Changing a vote updates one card. It never books, approves or sends anything through the provider.
 5. Use **Access & updates** to stop following, or **Disable app** to turn it off for yourself, unpin and stop updates. Others keep their own settings. A previously published summary can remain readable in its original conversation. Withdrawing the source permission, losing access to that conversation or removing the installation can hide the result.
 
+If a shared result only shows a summary, choose **Review app access** when offered. **Enable app** applies to your account. Use **Back** to read the shared details without rerunning the operation. A summary alone gives you no permission to use the app.
+
 If you lose confirmation, use **Retry same share**. After reopening the conversation, review the same private result and choose **Check previous share** to find its existing post. Checking creates no post. Use **Review a separate post** only when you want another copy. Review the current audience before confirming.
 
 A [signed client](agent-apps.md) uses the same actions headlessly. A worker can answer an eligible question with a card. A share grant alone does not let it start a new conversation. Invited people stay inside their current channels and visible threads. A [local MCP reader](../ops/apps/studio-reader/README.md) can expose selected read-only Studio views to an ordinary client.

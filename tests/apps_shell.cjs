@@ -205,11 +205,13 @@ test("If a client cannot keep full digits an optional enum cannot silently pick 
 
 for(const [limitation,name] of [
   ["no raw JSON","Older browsers keep a text receipt but cannot show or share rounded result IDs"],
+  ["no raw recognition","A parser without raw value recognition cannot show or share rounded result IDs"],
   ["no original token","A parser without source tokens cannot show or share rounded result IDs"]
 ])test(name,async t=>{
   const {p,dm,state,pick,run,requests}=await mount(t);
   await p.evaluate(limitation=>{
     if(limitation==="no raw JSON")JSON.rawJSON=undefined;
+    else if(limitation==="no raw recognition")JSON.isRawJSON=undefined;
     else{
       const parse=JSON.parse;
       JSON.parse=(text,revive)=>parse(text,revive?(key,value)=>revive(key,value):undefined);
@@ -386,6 +388,75 @@ for(const [role,width] of [["participant",320],["participant",390],["viewer",880
     assert.deepEqual(writes,[]);assert.ok(await fits(p));
   });
 }
+
+test("A participant can review personal access from a summary and go back to the snapshot",async t=>{
+  const {p,requests,state,card,app,writes}=await mount(t,{role:"participant",width:320,height:690});
+  app.enabled=false;
+  for(const key of ["choices","choice","counts"])delete card[key];
+  Object.assign(card,{mode:"snapshot",summary:"Build 735 passed.",can_enable:true});
+  const draft=p.locator(".ph-main textarea");
+  await draft.fill("I’ll check.");
+  state.hook=body=>{
+    if(body.action==="preferences"){
+      assert.equal(body.enabled,true);
+      app.enabled=true;
+      delete card.can_enable;
+      card.data={checks:24};card.stamp="s2";
+      return {item:app};
+    }
+  };
+  const before=requests.length;
+  await p.locator(".ph-main .ap-open").click();
+  await button(p,"Review app access").waitFor();
+  await shot(p,"guest-summary-access-320");
+  assert.deepEqual(requests.slice(before).map(d=>d.action),["shared"]);
+  await button(p,"Review app access").click();
+  await button(p,"Enable app").waitFor();
+  assert.equal(requests.some(d=>["preferences","call","tools"].includes(d.action)),false);
+  await button(p,"Enable app").click();
+  await p.getByText(/Enabled for you/).waitFor();
+  await p.locator(".apps-host").getByRole("button",{name:"Back",exact:true}).click();
+  await p.locator(".apps-host").getByText("24",{exact:true}).waitFor();
+  await shot(p,"guest-enabled-320");
+  assert.equal(await button(p,"Review app access").count(),0);
+  assert.equal(requests.filter(d=>d.action==="preferences").length,1);
+  assert.equal(requests.some(d=>["call","share","vote"].includes(d.action)),false);
+  assert.equal(await fits(p),true);
+  await button(p,"Close Apps").click();
+  assert.equal(await draft.inputValue(),"I’ll check.");
+  assert.deepEqual(writes,[]);
+});
+
+test("Reviewing access to a previous revision cannot prompt to enable its replacement",async t=>{
+  const {p,requests,card,app}=await mount(t,{role:"participant"});
+  app.enabled=false;
+  for(const key of ["choices","choice","counts"])delete card[key];
+  Object.assign(card,{mode:"snapshot",can_enable:true});
+  await p.locator(".ph-main .ap-open").click();
+  await button(p,"Review app access").waitFor();
+  app.revision="r2";
+  await button(p,"Review app access").click();
+  await p.getByText("Access to this shared result has changed.",{exact:true}).waitFor();
+  assert.equal(await button(p,"Enable app").count(),0);
+  assert.equal(requests.some(d=>["preferences","tools","call"].includes(d.action)),false);
+});
+
+test("A human author label stays on one line in a narrow channel",async t=>{
+  const {p,human,history}=await mount(t,{width:320,height:690});
+  human.name="Sam Miller";
+  history.at(-1).app_card.audience="#Infrastructure · 3 people";
+  history.at(-1).app_card.destination={thread:"group:8",root:0};
+  Object.assign(history.at(-2),{member_id:human.id,subject:"Human participant: "+human.name});
+  await p.locator("#show-chats").tap();await p.locator('#chat-rail [data-thread="group:8"]').tap();
+  const label=p.locator('#messages [data-message="38"] .message-head small');
+  await label.waitFor();
+  await shot(p,"human-name-320");
+  assert.equal(await label.evaluate(el=>{
+    const range=document.createRange();range.selectNodeContents(el);
+    return range.getClientRects().length;
+  }),1);
+  assert.equal(await fits(p),true);
+});
 
 test("An independent text-only DM keeps Apps separate from media and owner controls",async t=>{
   const {p,dm,writes,requests}=await mount(t,{independent:true});

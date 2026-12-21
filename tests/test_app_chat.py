@@ -390,6 +390,31 @@ class AppChat(TestCase):
         self.assertRaises(store.Conflict, self.prepare, self.agent, choice)
         self.assertEqual(self.shared("owner", self.dm)[0]["event"], result["item"]["event"])
 
+    def test_enable_hint_only_for_permitted_snapshot_with_details(self):
+        self.post("owner", self.main, mode="snapshot")
+        self.hub.enabled.remove(self.guest)
+        card, = self.shared(self.guest, self.main)
+        self.assertIs(card.get("can_enable"), True)
+        self.assertNotIn("data", card)
+        self.hub.invoke.remove(self.guest)
+        denied, = self.shared(self.guest, self.main)
+        self.assertNotIn("data", denied)
+        self.assertNotIn("can_enable", denied)
+        self.assertNotEqual(denied["stamp"], card["stamp"])
+        self.hub.invoke.add(self.guest)
+        self.hub.enabled.add(self.guest)
+        opened, = self.shared(self.guest, self.main)
+        self.assertEqual(opened["data"], self.hub.data)
+        self.assertNotIn("can_enable", opened)
+
+    def test_text_only_snapshot_never_promises_unavailable_details(self):
+        self.hub.data = None
+        self.post("owner", self.main, mode="snapshot")
+        self.hub.enabled.remove(self.guest)
+        card, = self.shared(self.guest, self.main)
+        self.assertNotIn("can_enable", card)
+        self.assertNotIn("data", card)
+
     def test_grant_recheck_and_plain_fallback(self):
         share = self.prepare("owner", self.main)
         self.hub.summary = "A different receipt"

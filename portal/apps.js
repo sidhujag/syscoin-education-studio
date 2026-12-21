@@ -42,9 +42,11 @@ const unsafe=value=>typeof value==="number"&&Number.isInteger(value)&&!Number.is
 function rounded(value){
   return unsafe(value)||value&&typeof value==="object"&&Object.values(value).some(rounded);
 }
-// A client can support raw JSON yet receive an already parsed result.
-// Keep the receipt text and never offer to share digits we cannot verify.
-const lostDigits=r=>rounded(r.data);
+// Reading a token and writing it back are separate capabilities. With
+// both, integer IDs are raw tokens and large scientific measurements
+// (which JS also classifies as integers) can still be plotted.
+const lossless=()=>JSON.rawJSON&&JSON.isRawJSON&&JSON.parse("0",(_,v,context)=>context?.source==="0");
+const lostDigits=r=>!lossless()&&rounded(r.data);
 const label=text=>String(text).replaceAll("_"," ").replace(/^\w/,s=>s.toUpperCase());
 const id=()=>crypto.randomUUID();
 const identity=app=>({app:app.id,revision:app.revision});
@@ -1277,7 +1279,11 @@ export function createApps(host){
   async function appPage(v,token){
     if(typeof v.app==="string"){
       const app=await lookup(v.app);
-      if(live(token)){v.app=app;v.title=app.name;paint();}
+      if(!live(token))return;
+      if(v.cardRevision&&(v.cardRevision!==app.revision||!app.permissions.invoke)){
+        main.append(hint("Access to this shared result has changed."));return;
+      }
+      v.app=app;v.title=app.name;paint();
       return;
     }
     const a=v.app;
@@ -1740,6 +1746,14 @@ export function createApps(host){
     main.append(hint(line("Shared by "+c.author,c.audience)));
     const slot=div("slot");main.append(slot);
     card(slot,c,true);
+    if(c.can_enable){
+      // Only a deliberate visit opens the catalog. A second action is
+      // required to enable the app and Back reads the current card again.
+      const review=button("Review app access",()=>push({kind:"app",app:c.app,title:c.name,cardRevision:c.revision}));
+      review.ariaDescription=appSource(c);
+      bar.append(hint("This app is off for you. Enable it to see the shared details."),review);
+      return;
+    }
     if(c.data==null&&!c.choices)return;
     // A focused result can be pinned directly. Read permitted catalog
     // metadata only here. Rendering the timeline never visits an app.

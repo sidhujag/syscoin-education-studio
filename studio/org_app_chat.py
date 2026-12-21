@@ -316,14 +316,17 @@ class _View:
         if not source or digest(source) != row["checksum"]:
             return
         viewer = self.hub.viewer(db, now, actor, app, tool=source["tool"])
-        full = bool(viewer and viewer["revision"] == row["revision"] and viewer["enabled"]
-                    and viewer["permissions"]["invoke"])
+        eligible = bool(viewer and viewer["revision"] == row["revision"] and viewer["permissions"]["invoke"])
+        full = eligible and viewer["enabled"]
         card = dict(event=event, app=app, revision=row["revision"], name=source["name"],
                     provider=source["provider"], tool=source["tool"], summary=source["summary"],
                     author=audience.names[author], destination=dict(thread=audience.thread, root=audience.root),
                     audience=audience.label, mode=row["mode"], updated=row["updated"])
-        if full and source.get("data") is not None:
-            card["data"] = source["data"]
+        if eligible and source.get("data") is not None:
+            if full:
+                card["data"] = source["data"]
+            else:
+                card["can_enable"] = True
         own = 0
         if full and row["mode"] == "live":
             choices = _choices(source["data"])
@@ -336,7 +339,8 @@ class _View:
                     selected, own = choice, seq
             card.update(choices=choices, counts=counts, choice=selected)
         # A different voter changing their mind need not invalidate my own intent.
-        card["stamp"] = digest([actor, event, audience.revision, row["checksum"], full, own])
+        access = "disabled" if card.get("can_enable") else full
+        card["stamp"] = digest([actor, event, audience.revision, row["checksum"], access, own])
         return card
 
     def exact(self, event):

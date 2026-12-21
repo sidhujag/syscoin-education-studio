@@ -114,6 +114,35 @@ class Resources(TestCase):
     def test_exact_retry_during_expiry_keeps_the_owner_answer_open(self):
         self.observe_running(lost=True)
 
+    def test_partial_launch_after_lost_second_invitation_is_reported_per_person(self):
+        from studio import org_arrivals
+        self.enterContext(patch.object(team, "NOW", team.NOW))
+        self.h.sweep()
+        self.method = "launch_workers"
+        self.args = {"people":[hosts.PROFILE, team.OTHER]}
+        self.ask("Invite two workers and tell me what happened to each.")
+        self.assertEqual(self.wake(), "ready")
+        self.assertEqual(self.wake(), "waiting")
+        def lose(packet):
+            answer = self.h.send(packet)
+            if packet["data"].get("action") == "fulfill" and packet["data"]["index"] == 1:
+                raise TimeoutError
+            return answer
+        lose.studio_origin = self.h.cfg.origin
+        self.assertEqual(self.h.sweep(send=lose), "held")
+        team.NOW += org_arrivals.TTL + 1
+        self.assertEqual(self.h.sweep(), "completed")
+        self.assertEqual(self.wake(), "completed")
+        receipt = self.calls[-1]["receipt"]
+        self.assertIn("partial", receipt["summary"].lower())
+        person, expired = receipt["response"]["people"]
+        self.assertEqual(person["name"], hosts.PROFILE["name"])
+        self.assertIn("application", person)
+        self.assertEqual(expired, {"name":team.OTHER["name"],"state":"expired"})
+        self.assertEqual(self.wake(), "idle")
+        self.assertEqual(self.answers(), [self.result])
+        self.assertEqual(len(self.calls), 3)
+
     def test_pre_upgrade_success_without_an_answer_is_reported_as_withheld(self):
         self.h.second_host()
         self.h.sweep()

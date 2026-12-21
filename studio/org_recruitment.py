@@ -174,6 +174,11 @@ def _resume(db, now, old, grant, mode, person, *, completed, recover):
     state = arrivals._state(db, seat)
     if state in ("submitted", "placed") or state == "invited" and now < seat["expires"]:
         return {}
+    # The same provider may have missed the last invitation reply. Only
+    # confirm expiry for this exact unclaimed signer, never from a denial.
+    if (state == "invited" and not seat["submitted"] and now >= seat["expires"]
+            and recover == digest([seat["identity"], seat["public_key"]])):
+        return dict(expired=True)
     # A coordinator can finish reviewing a direct application before its host
     # has the join receipt. Never substitute another invitation from this signer.
     if (state in ("declined", "left") and seat["submitted"]
@@ -236,6 +241,8 @@ def _host(db, now, row, data, get_key):
                                       recover=recover if i == completed else None)
                     if receipt is None:
                         return dict(current=False)
+                    if receipt.get("expired"):
+                        return dict(current=False, expired=True)
                     result.update(receipt)
             return dict(current=needed <= _capacity(db, now, issuer["batch"], grant, active)["available"], **result)
     except ValueError:

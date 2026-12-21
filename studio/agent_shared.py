@@ -243,6 +243,11 @@ def use(agent, transport, entry, purpose, arguments, operation, *, current, owne
                 return dict(state="held")
             agent_store._check(data)
             note = f"Request {job} completed."
+            if kind=="host" and entry["method"]=="launch_workers" and isinstance(data, dict):
+                if data.get("state")=="partial":
+                    note = f"Partial result for request {job}. Check each person before taking further action."
+                elif data.get("state")=="expired":
+                    note = f"The invitations for request {job} expired without applications."
             if kind=="cpu":
                 note += " Public result " + data
             return dict(state="succeeded",job=job,summary=note,response=data)

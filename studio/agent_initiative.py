@@ -449,7 +449,12 @@ def _snapshot(client, spec, previous, operation, *, recheck=None, reminder=None)
     def unseen(card):
         return {digest(["public",i]) for i in _notices(card,actor,reviewed) if i>seen} - reviewed
 
+    brief = None
     for page in client.pages(grant=spec["grant"]):
+        guidance_now = page.get("role_brief", "")
+        if brief is not None and guidance_now != brief:
+            raise ValueError("Check the current role guidance.")
+        brief = guidance_now
         if page["actor"]!=spec["member"] or page["goal"]!=spec["goal"]:
             raise ValueError("Check the current assignment.")
         people.update(page.get("people",{}))
@@ -502,6 +507,10 @@ def _snapshot(client, spec, previous, operation, *, recheck=None, reminder=None)
         stamps[str(row["id"])] = row["task"]["stamp"]
         prompt["team_only"] = True
     else:
+        # A brief can inform an already permitted turn. It is never a notice,
+        # a new reason to wake, public evidence or a reason to accept a task.
+        if brief:
+            prompt["role_brief"] = brief
         prompt["your_evidence"] = spec["focus"]
         if guidance:
             prompt["onboarding_context"] = guidance
@@ -602,7 +611,7 @@ def _copies_note(page, title, content):
     # Compare each complete note, even with a label or additional public text.
     # The same encoding covers nested service arguments and quoted strings.
     packet = encode([title,content])
-    return any(encode(note)[1:-1] in packet for key in ("onboarding_context","personal_reminder")
+    return any(encode(note)[1:-1] in packet for key in ("onboarding_context","personal_reminder","role_brief")
                if (note:=page.get(key,"").strip()))
 
 

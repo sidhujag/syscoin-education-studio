@@ -160,11 +160,18 @@ def _methods(msg, seat, check, resources, private_text, apps):
     return methods
 
 
+def _question(msg):
+    question = dict(subject=msg["subject"], message=msg["body"])
+    if msg["kind"] == "message" and msg.get("sender") == "owner" and msg.get("role_brief"):
+        question["role_brief"] = msg["role_brief"]
+    return question
+
+
 def price(db, actor, msg, seat, options, frame, *, resources, private_text, apps):
     """The same prompt and fields as the first structured text request."""
     methods = _methods(msg, seat, False, resources, private_text, apps)
     offer = _Mail(methods, {}, {}, 0, 0, "")
-    prompt = encode(dict(subject=msg["subject"], message=msg["body"]))
+    prompt = encode(_question(msg))
     now = agent_local.now()
     bound = ai.message_bound(db, actor, now, prompt, offer, frame)
     return ai.choose(db, actor, **options, match_structure=True, now=now, input_bound=bound,
@@ -226,7 +233,7 @@ def advance(agent, transport, turn, msg, options, choice, *, resources=False, pr
     if receipt and receipt["state"]!="completed":
         return result(receipt["state"],block=receipt["state"]=="failed")
     query = dict(event=event,source=source)
-    prompt = dict(subject=msg["subject"],message=msg["body"])
+    prompt = _question(msg)
     methods = _methods(msg, seat, check, resources, private_text, apps)
     if channel:
         # An addressed room post is not a private owner instruction. A

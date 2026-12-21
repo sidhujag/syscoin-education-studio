@@ -214,7 +214,13 @@ def _incoming(db, now, who, applicant, ctl, event=None, *, groups_after=None, me
             hidden = org_arrival_media._marked(db, [m["id"] for m in direct])
             direct = [m for m in direct if m["id"] not in hidden]
             private = any(m["sender"] == "owner" for m in direct)
+    # Only the placed recipient's private owner requests carry work guidance.
+    # Include it in the source check so a superseded reply cannot be delivered.
+    from . import org_role_briefs
+    brief = private and org_role_briefs.current(db, actor)
     for item in direct:
+        if brief and item["sender"] == "owner":
+            item["role_brief"] = brief
         item["source"] = digest([applicant["reference"], actor, epoch, item])
 
     # As on a hosted turn, give private owner questions their own response.

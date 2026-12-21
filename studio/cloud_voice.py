@@ -132,7 +132,7 @@ def _private_view(db,who,now,query="",*,person=None,before=None,own_notes=None,e
 
 def setup(db, who, now, model, *, shared=False, swarm=None, screen=False):
     """Let the voice model listen while Responses looks up context or uses a tool."""
-    from . import cloud_toolkit, org_arrival_mail, org_directory
+    from . import cloud_toolkit, org_arrival_mail, org_directory, org_role_briefs
     actor=who["id"]
     independent=actor in org_arrival_mail.external(db)
     if independent:
@@ -140,6 +140,11 @@ def setup(db, who, now, model, *, shared=False, swarm=None, screen=False):
         org_directory.orient(db,who,person,private=False)
     else:
         person=cloud_memory.identity(db,who,now,private=not shared)
+    # Private hosted calls already include this in the working identity.
+    # Keep the normal room filter. Never load the independent worker's private notes.
+    if independent or shared:
+        if brief:=org_role_briefs.current(db,actor):
+            person["role_brief"]=brief
     if shared:
         for field,value in list(person.items()):
             if isinstance(value,list):

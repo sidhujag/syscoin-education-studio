@@ -198,11 +198,12 @@ def _planned_input(row, plan, select_record):
 
 
 class Personal:
-    def __init__(self, agent, row, lease, route, effort, selection=None):
+    def __init__(self, agent, row, lease, route, effort, selection=None, answer_note=""):
         self.agent, self.goal, self.lease = agent, row["id"], lease
         self.objective = client_expenses.objective_id(row["objective"])
         self.route, self.effort = route, effort
         self.selection = selection
+        self.answer_note = answer_note
         self.candidate = None
         self.select_record = False
         self.reply = None
@@ -292,6 +293,8 @@ class Personal:
             if row["phase"] == "plan":
                 self._plan(db, row)
             prompt = _prompt(db, row)
+            if row["phase"] == "answer" and self.route and self.route not in agent_models.LOCAL:
+                prompt = self.answer_note + prompt
             pin = digest(self.candidate) if self.candidate else None
             argument = json.loads(row["arguments"])
             select_line = pin is not None and argument is None
@@ -427,7 +430,7 @@ class Personal:
                         **route_notice(db, self.agent.actor, self.goal))
 
 
-def run(agent, *, goal, route, effort, steps, selection=None):
+def run(agent, *, goal, route, effort, steps, selection=None, answer_note=""):
     if type(steps) is not int or steps < 1:
         raise ValueError("Choose a positive number of steps.")
     lease = uuid4().hex
@@ -488,7 +491,7 @@ def run(agent, *, goal, route, effort, steps, selection=None):
             routing(db, row["id"])
         resume_tool = row["phase"] == "tool" and agent_relay.recovering(db, row["id"])
         db.execute("UPDATE goals SET lease=?,deadline=? WHERE id=?", (lease, now() + 300, row["id"]))
-    driver = Personal(agent, row, lease, route, effort, selection)
+    driver = Personal(agent, row, lease, route, effort, selection, answer_note)
     turn = Turn(_step(agent.identity, row))
     try:
         if resume_tool:

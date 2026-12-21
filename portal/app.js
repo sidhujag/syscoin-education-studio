@@ -2,7 +2,7 @@ import { $, node, text, showProgress, departmentName, memberRole, matchesMember,
 import { paintPortrait, workspacePortraits } from "./portraits.js";
 import { researchPanel } from "./research.js";
 import { communityPanel } from "./community.js";
-import { chatPanel, memberPreferences } from "./chat.js";
+import { chatPanel, memberPreferences, roleGuidance } from "./chat.js";
 import { inboxPanel } from "./inbox.js";
 import { memberInspection } from "./oversight.js";
 import { groups } from "./groups.js";
@@ -80,7 +80,7 @@ function syncApps(){
         if(!allowed()||!owner()||!roster.has(id))return "This person is no longer available.";
         const reason=switchReason();
         if(reason)return reason;
-        if(tools.hasDraft()||preferences.editing()||selected!==id&&chat.hasDraft())
+        if(tools.hasDraft()||profileEdits()||selected!==id&&chat.hasDraft())
           return "Finish your draft or save your changes before opening a profile.";
         if(selected!==id)inspect(id);
         else{
@@ -157,6 +157,8 @@ const chat=chatPanel({api,name:memberName,steering,apps:()=>apps,busy:()=>busy,r
   names:()=>[...roster.values(),...(briefing?.retired||[])].map(person=>person.name)});
 const currentMember=()=>owner()&&!retired&&!thread&&roster.has(selected)?selected:null;
 const preferences=memberPreferences(api,currentMember);
+const guidance=roleGuidance(api,currentMember);
+const profileEdits=()=>preferences.editing()||guidance.editing();
 const inspection=memberInspection(api,currentMember);
 const meetVideo=meetVideoSettings(api,()=>Date.now()<session?.expires_at*1000?currentMember():null);
 const picker=groups({api,state:()=>state,allowed:()=>owner()&&!busy&&!retired,refresh,
@@ -238,7 +240,7 @@ const rail=chatNavigation({api,tools,switchReason,allowed:hasRail,roster:()=>ros
   createReason(){
     const reason=switchReason();
     if(reason)return reason;
-    if(chat.hasDraft()||tools.hasDraft()||preferences.editing())return "Save or clear your draft before creating a channel.";
+    if(chat.hasDraft()||tools.hasDraft()||profileEdits())return "Save or clear your draft before creating a channel.";
   },
   create:()=>picker.open(null),
   close:leaveChat,
@@ -278,7 +280,7 @@ const inbox=inboxPanel({api,name:memberName,unread:rail.unread,owner:()=>owner()
   canSwitch(key){
     if(busy||retired||!owner()||tools.busy()||tools.hasDraft())return false;
     if(conversation()===key)return true;
-    if(voice.active()||chat.hasDraft()||preferences.editing()||pendingPost||document.querySelector("dialog[open]:not(#chat-inbox):not(#detail)")){
+    if(voice.active()||chat.hasDraft()||profileEdits()||pendingPost||document.querySelector("dialog[open]:not(#chat-inbox):not(#detail)")){
       if($("detail").open)text("receipt","New message in your inbox. Finish here to open it.");
       return false;
     }
@@ -1085,7 +1087,7 @@ function resetThread(){
   openingHistory=null;
   delivery=null;
   tools.reset(!!selected&&$("detail").open);
-  preferences.reset();inspection.reset();portraits.show(null);
+  preferences.reset();guidance.reset();inspection.reset();portraits.show(null);
   // Release the local previews before revoking the previous member's
   // preview mode. Otherwise teardown redraws an image during pagehide.
   steering.reset();chat.reset();
@@ -1636,7 +1638,8 @@ function canLeaveChat(){
   const warning=tools.uncertain()?"Delivery of your thread reply is unconfirmed. ":"";
   if(draft&&busy&&pendingPost?.dispatched)return confirm(warning+"Your message may still be delivered. Close this chat and discard any unsaved edits?");
   if(warning||pendingPost?.uncertain)return confirm(warning+(pendingPost?.uncertain?"Message delivery is unconfirmed. ":"")+
-    (chat.hasDraft()||preferences.editing()?"Leave without checking and discard unsaved edits?":"Leave without checking delivery?"));
+    (chat.hasDraft()||profileEdits()?"Leave without checking and discard unsaved edits?":"Leave without checking delivery?"));
+  if(guidance.editing())return confirm("Leave this chat and discard unsaved profile and message drafts?");
   if(preferences.editing())return confirm(draft?
     "Discard your draft and unsaved voice and memory changes?":"Discard unsaved voice and memory changes?");
   return !draft||confirm("Discard the unsent draft?");
@@ -1701,7 +1704,7 @@ function setFormer(value){
   $("draft").readOnly=value;
   $("post").disabled=busy||value;
   if(value){
-    preferences.reset();inspection.reset();portraits.show(null);
+    preferences.reset();guidance.reset();inspection.reset();portraits.show(null);
     clearSchedule();
     $("direct-mode").hidden=true;
     drawMeet();
@@ -1861,6 +1864,7 @@ function drawMessages(list,auth=session){
   const hidePages=!list.before&&!messageCursor;
   const restore=$("pages").hidden!==hidePages?rememberPosition($("messages")):null;
   const person=thread?null:roster.get(selected);
+  if(!thread&&(list.role_brief||!messageCursor))guidance.draw(list.role_brief);
   if(thread)drawAudience(list);
   else if(person?.independent){
     preferences.reset();inspection.reset();

@@ -645,6 +645,23 @@
 <code id="calendar-tag" dir="ltr"></code>
 <small>In Google Calendar, add Meet to an event you organize and turn off guest editing. End the title with this exact tag. Use one space between tags.</small>
 </div>
+<details id="member-guidance" hidden>
+<summary>Role guidance</summary>
+<label for="role-brief">How should this teammate support the shared goal?</label>
+<textarea id="role-brief" rows="4" maxlength="800" aria-describedby="role-hint"
+ placeholder="What should they notice, prioritize or follow up on?"></textarea>
+<small id="role-hint">Use work guidance only. This goes to this teammate and their worker and may shape calls and shared work. It grants no access and starts no work. Changing the assignment clears it.</small>
+<div id="role-conflict" hidden>
+<strong>Saved guidance</strong>
+<p id="role-current"></p>
+<button id="role-keep" type="button" class="quiet">Keep my draft</button>
+</div>
+<div class="buttons">
+<small id="role-note" role="status"></small>
+<button id="role-reset" type="button" class="quiet" hidden>Use saved</button>
+<button id="role-save" type="button" disabled>Save guidance</button>
+</div>
+</details>
 <details id="member-preferences" hidden>
 <summary>Voice and memory</summary>
 <div class="preference-fields">

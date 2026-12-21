@@ -34,7 +34,7 @@ READS = {"meet-host","personal-profiles","session", "snapshot", "settings", "mes
          "inbox","cleanup","community","learning","member-inspection","member-standing","assembly","peers","knowledge","worklog","thread_files"}
 WRITES = {"channel-people","channel-post","channel-preview","set-meet-host","prepare-profiles","storyboard", "nonce", "login", "logout", "save-key", "reveal-key", "control", "message", "reply", "decision", "assignment", "seen", "cleanup",
           "resource", "heartbeat", "compute", "batch", "group", "group-message", "upload", "media", "remove-media", "sessions", "voice", "steer", "maintenance", "browser", "contribute", "learning_action","public",
-          "member-preferences", "research-scope","assembly","task-link","calculation-check","apps","portrait"}
+          "member-preferences", "role-brief", "research-scope","assembly","task-link","calculation-check","apps","portrait"}
 
 
 @dataclass(frozen=True)
@@ -337,7 +337,8 @@ class Service:
                     if report["id"] in held:
                         report["title"] = "Source on hold"
                 cloud_media.describe(self.pool,items,db=db)
-                from . import org_checkins, org_pods, org_arrival_mail, org_arrival_media
+                from . import org_checkins, org_pods, org_arrival_mail, org_arrival_media, org_role_briefs
+                brief=org_role_briefs.profile(db,member)
                 # The owner can edit the profile from any page. A fresh read
                 # recovers a lost save receipt or a conflict in another tab.
                 prefs=None if member in org_arrival_mail.external(db) else org_pods.preferences(db,member)
@@ -354,6 +355,7 @@ class Service:
                              "before":history["before"], "reports":reports,**history["owner"],
                              **({"preferences":prefs.view(),"schedule":schedule} if prefs else {"voice":available}),
                              **({"media_previews":True} if previews else {}),
+                             **({"role_brief":brief} if brief else {}),
                              **({"direct":direct} if direct else {}),
                              **({"task":task} if task else {}),**({"directions":steering} if steering else {}),
                              **({"learning":learning} if learning else {})})
@@ -590,6 +592,13 @@ class Service:
                 return error(403, "This action needs an individual invitation and the right role.")
         if user.role != "owner":
             return error(403, "Owner permission required.")
+        if op=="role-brief":
+            from . import org_role_briefs
+            with org_store.database(self.swarm.db_path,write=True) as db:
+                # The edit may have waited for another workspace writer.
+                if auth.validate(session)!=user:
+                    return error(401, "Sign in to Studio.")
+                return response({"role_brief":org_role_briefs.save(db,data)})
         if op=="assembly":
             from . import cloud_assembly
             if not data:

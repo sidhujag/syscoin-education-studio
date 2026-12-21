@@ -44,7 +44,7 @@ def overview(db):
 
 def orient(db,who,person,*,private):
     """Same organizational facts when no work turn and contact packet are available."""
-    from . import org_brain, org_direction
+    from . import org_brain, org_direction, org_role_briefs
     person.update(position(db,who["id"]))
     person["contacts"]=[r["name"] for r in org_brain._contacts(db,who).values()]
     if not private:
@@ -53,6 +53,8 @@ def orient(db,who,person,*,private):
         person["purpose"]=org_direction.PURPOSE
         if private:
             person["current_priority"]=store.settings(db)["goal"]
+            if brief:=org_role_briefs.current(db,who["id"]):
+                person["role_brief"]=brief
         if who["sector"] in ("marketing","community"):
             person["initiative"]=org_direction.OUTREACH[0]
 

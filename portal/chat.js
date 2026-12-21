@@ -76,6 +76,79 @@ export function memberPreferences(api,member){
   return {draw,reset,editing};
 }
 
+// This belongs to the appointment, including independent workers whose
+// private voice and memory settings are controlled by their own operator.
+export function roleGuidance(api,member){
+  const panel=$("member-guidance"),field=$("role-brief"),save=$("role-save");
+  const undo=$("role-reset"),keep=$("role-keep"),compare=$("role-conflict");
+  let saved=null,pending=null,uncertain=null,conflict=false;
+  const valid=row=>row&&row.member===member()&&row.member&&typeof row.assignment==="string"&&
+    !!row.assignment&&Number.isSafeInteger(row.revision)&&row.revision>=0&&typeof row.text==="string";
+  const editing=()=>!!saved&&!!(pending||uncertain||conflict||field.value.trim()!==saved.text);
+  function controls(note=""){
+    save.disabled=!!pending||conflict||!editing();
+    save.textContent=saved?.text&&!field.value.trim()?"Clear guidance":"Save guidance";
+    undo.hidden=!!pending||!editing();
+    compare.hidden=!conflict;
+    text("role-current",conflict?saved.text||"No saved guidance.":"");
+    text("role-note",pending?"Saving…":note);
+  }
+  function reset(){
+    saved=pending=uncertain=null;
+    conflict=false;field.value="";
+    panel.hidden=true;panel.open=false;
+    controls();
+  }
+  function draw(row){
+    if(!valid(row)){reset();return;}
+    if(saved&&row.revision<saved.revision)return;
+    const changed=saved&&row.assignment!==saved.assignment;
+    if(!saved||changed){
+      reset();panel.hidden=false;
+      saved=row;field.value=row.text;
+      controls(changed?"Assignment changed. Check the new role before editing.":"");
+      return;
+    }
+    if(row.revision===saved.revision)return;
+    const sent=pending||uncertain;
+    const confirmed=sent&&sent.text===row.text;
+    const dirty=editing()&&field.value.trim()!==row.text;
+    saved=row;pending=uncertain=null;
+    conflict=dirty&&!confirmed;
+    if(!dirty&&field.value!==row.text&&(!confirmed||document.activeElement!==field))field.value=row.text;
+    controls(conflict?"Changed elsewhere. Compare the two versions.":
+      confirmed?(dirty?"Earlier draft saved.":row.text?"Saved.":"Guidance cleared."):"Updated elsewhere.");
+  }
+  field.oninput=()=>controls(conflict?"Compare the two versions before saving.":"");
+  undo.onclick=()=>{
+    if(!saved||pending)return;
+    field.value=saved.text;uncertain=null;conflict=false;controls();
+  };
+  keep.onclick=()=>{if(conflict){conflict=false;controls("Draft kept. Save to replace the current guidance.");}};
+  save.onclick=async()=>{
+    if(!saved||saved.member!==member()||!panel.open||panel.hidden||save.disabled)return;
+    const request=pending={...saved,text:field.value.trim()};
+    uncertain=null;controls();
+    try{
+      const {role_brief:row}=await api("role-brief",request);
+      if(pending!==request||member()!==request.member)return;
+      if(!valid(row)||row.assignment!==saved.assignment||row.text!==request.text||
+        row.revision<=saved.revision)throw Error();
+      draw(row);
+    }catch(error){
+      if(pending!==request||member()!==request.member)return;
+      pending=null;
+      if(error.status===400){controls("Use plain work guidance without private details.");return;}
+      // A fresh conversation read can still confirm a lost response. Only
+      // another explicit save can write, always against the displayed revision.
+      uncertain=request;
+      controls(error.status===409?"Assignment or guidance changed. Check the next update.":
+        "Save unconfirmed. Your draft is here.");
+    }
+  };
+  return {draw,reset,editing};
+}
+
 function initials(name){
   return name.trim().split(/\s+/u).slice(0,2).map(word=>[...word][0]).join("");
 }

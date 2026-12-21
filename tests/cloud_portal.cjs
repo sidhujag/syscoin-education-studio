@@ -7651,6 +7651,103 @@ function memberChoices(member,revision=0,voice="",recall=6){
   return {member,revision,voice,recall,default_voice:member==="eng"?"marin":"shimmer",
     voices:["marin","shimmer","ash","cedar"]};
 }
+async function guidanceChat(t,width,independent=true){
+  const page=await portal(t,{width}),{p,open,handlers}=page;
+  const scope={current:{member:"eng",assignment:"assignment-1",revision:0,text:""}};
+  const snapshot=handlers.snapshot;
+  handlers.snapshot=()=>{const data=snapshot();data.members[1].independent=independent;return data;};
+  handlers.messages=member=>({member,role_brief:scope.current,
+    ...(!independent?{preferences:memberChoices(member)}:{}),
+    items:[{id:4,member_id:member,body:"Note from "+member,created_at:now}]});
+  handlers["role-brief"]=b=>({role_brief:scope.current={...b,revision:b.revision+1}});
+  await open();await p.click("#branches button");await p.waitForSelector("#messages article");
+  assert.ok(await p.isHidden("#role-brief"));
+  await p.click("#profile-toggle");await p.click("#member-guidance summary");
+  return {...page,scope};
+}
+for(const width of [320,1180])test("Role guidance · save and clear leave a quoted draft and the operator's choices intact "+width,async t=>{
+  const {p,scope,posts}=await guidanceChat(t,width,width===320);
+  const old=scope.current;
+  assert.equal(await p.isHidden("#member-preferences"),width===320);
+  assert.ok(await p.isDisabled("#role-save"));
+  await p.click("#messages .reply-action");await p.fill("#draft","This stays here.");
+  await p.fill("#role-brief","  Check who is waiting.  ");
+  await p.clock.fastForward(3800);
+  assert.equal(await p.inputValue("#role-brief"),"  Check who is waiting.  ");
+  assert.equal(posts.length,0);
+  await p.click("#role-save");await p.waitForSelector("#role-note:text-is('Saved.')");
+  assert.ok(await p.isDisabled("#role-save"));
+  assert.equal(await p.inputValue("#role-brief"),"Check who is waiting.");
+  await p.fill("#role-brief","");await p.click("#role-save:text-is('Clear guidance')");
+  await p.waitForSelector("#role-note:text-is('Guidance cleared.')");
+  assert.deepEqual(posts,[{op:"role-brief",body:{...old,text:"Check who is waiting."}},
+    {op:"role-brief",body:{...old,revision:1}}]);
+  assert.equal(await p.inputValue("#draft"),"This stays here.");
+  assert.match(await p.innerText("#quote"),/Note from eng/);
+  assert.ok(await p.locator("#person-more").evaluate(b=>b.scrollWidth<=b.clientWidth));
+});
+for(const commit of [false,true])test("Role guidance · lost save response "+(commit?"after":"before")+" write",async t=>{
+  const {p,handlers,posts,scope}=await guidanceChat(t,390);
+  const save=handlers["role-brief"];
+  handlers["role-brief"]=body=>{if(commit)save(body);return "drop";};
+  await p.fill("#role-brief","Ask once.");await p.click("#role-save");
+  await p.waitForSelector("#role-note:has-text('unconfirmed')");
+  await p.clock.fastForward(4100);
+  if(commit){
+    await p.waitForSelector("#role-note:text-is('Saved.')");
+    assert.ok(await p.isDisabled("#role-save"));
+    assert.equal(posts.length,1);
+  }else{
+    assert.equal(posts.length,1);
+    assert.equal(await p.inputValue("#role-brief"),"Ask once.");
+    handlers["role-brief"]=save;
+    await p.click("#role-save");await p.waitForSelector("#role-note:text-is('Saved.')");
+    assert.deepEqual(posts[0],posts[1]);
+  }
+  assert.equal(scope.current.revision,1);
+});
+test("Role guidance · new edits survive a delayed response and an older read",async t=>{
+  const {p,handlers,posts}=await guidanceChat(t,390);
+  const ack=Promise.withResolvers(),sent=Promise.withResolvers();
+  handlers["role-brief"]=body=>{sent.resolve(body);return ack.promise;};
+  await p.fill("#role-brief","First.");await p.click("#role-save");
+  const first=await sent.promise;
+  await p.fill("#role-brief","Ask the team.");
+  await p.locator("#role-brief").evaluate(el=>el.setSelectionRange(4,7,"backward"));
+  assert.ok(await p.isDisabled("#role-save"));
+  ack.resolve({role_brief:{...first,revision:1}});
+  await p.waitForSelector("#role-note:has-text('Earlier draft saved')");
+  await p.clock.fastForward(4100);await p.keyboard.type("our");
+  assert.equal(await p.inputValue("#role-brief"),"Ask our team.");
+  await p.click("#role-reset");
+  assert.equal(await p.inputValue("#role-brief"),"First.");
+  assert.equal(posts.length,1);
+});
+test("Role guidance · compare a concurrent edit before replacing it, discard on reassignment",async t=>{
+  const {p,handlers,scope,posts}=await guidanceChat(t,320);
+  const save=handlers["role-brief"];
+  await p.fill("#role-brief","Mine");
+  handlers["role-brief"]=()=>{scope.current={...scope.current,revision:1,text:"Current."};
+    return {status:409,error:"Changed."};};
+  await p.click("#role-save");await p.waitForSelector("#role-note:has-text('changed')");
+  await p.clock.fastForward(4100);
+  await p.waitForSelector("#role-current:text-is('Current.')");
+  assert.equal(await p.inputValue("#role-brief"),"Mine");
+  assert.ok(await p.isDisabled("#role-save"));
+  await p.click("#role-keep");
+  handlers["role-brief"]=save;
+  await p.click("#role-save");await p.waitForSelector("#role-note:text-is('Saved.')");
+  assert.equal(scope.current.text,"Mine");assert.equal(scope.current.revision,2);
+  await p.fill("#role-brief","Previous assignment.");
+  scope.current={...scope.current,assignment:"assignment-2",text:""};
+  await p.clock.fastForward(4100);
+  await p.waitForFunction(()=>!document.querySelector("#member-guidance").open);
+  await p.click("#member-guidance summary");
+  assert.equal(await p.inputValue("#role-brief"),"");
+  assert.ok(await p.isDisabled("#role-save"));
+  assert.equal(posts.length,2);
+});
+
 async function preferenceChat(t,width=390){
   const page=await portal(t,{width}),{p,open,handlers}=page;
   const choices={eng:memberChoices("eng"),"dev-1":memberChoices("dev-1")};

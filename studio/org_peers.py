@@ -226,6 +226,11 @@ class Board:
                 data["direction"] = scope.direction
                 data["role"] = scope._members[scope.actor]["role"]
                 data["rank"] = scope.seat(scope.actor).rank
+            # Saving this appointment's brief is a distinct owner decision.
+            # It never opts a worker into a shared goal or a check-in.
+            from . import org_role_briefs
+            if brief := org_role_briefs.current(scope.db, scope.actor):
+                data["role_brief"] = brief
             # A busy task can have a commitment for every occupied seat. Keep
             # the signed reply within its envelope without dropping recipients.
             people = self.people(page)

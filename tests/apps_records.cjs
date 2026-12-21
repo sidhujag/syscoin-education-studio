@@ -114,6 +114,15 @@ test("A summary alone needs no record or extra controls",async t=>{
   assert.equal(await p.innerText(".ap-result"),"Done");
   assert.equal(await p.locator(".ap-json,.ap-values").count(),0);
 });
+for(const data of [false,0,"","Status text",[],{}]){
+  test("A structured result retains "+JSON.stringify(data)+" even without fields",async t=>{
+    const p=await mount(t,320,{summary:"From the app",data});
+    assert.equal(await p.locator(".ap-json summary").count(),1);
+    await p.locator(".ap-json summary").click();
+    assert.deepEqual(JSON.parse(await p.textContent(".ap-json pre")),data);
+    assert.deepEqual(await p.evaluate(()=>actions),["tools","describe","call"]);
+  });
+}
 
 const samples=[12,16,9,15,18,14,19];
 for(const width of [320,390,880,1320]){

@@ -34,7 +34,17 @@ const line=(...items)=>items.filter(Boolean).join(" · ");
 // Names and providers need not be unique. Keep the installation visible
 // from selection through review, even when it is the sole search hit.
 export const appSource=a=>line(a.provider,!a.native&&(a.app||a.id));
-const display=value=>typeof value==="boolean"?(value?"Yes":"No"):String(value);
+const exact=value=>JSON.isRawJSON?.(value);
+const display=value=>exact(value)?value.rawJSON:typeof value==="boolean"?(value?"Yes":"No"):String(value);
+// Older browsers and custom clients may have already rounded an integer
+// before the panel received it. A rounded enum or default is not consent.
+const unsafe=value=>typeof value==="number"&&Number.isInteger(value)&&!Number.isSafeInteger(value);
+function rounded(value){
+  return unsafe(value)||value&&typeof value==="object"&&Object.values(value).some(rounded);
+}
+// The receipt is still valid when a browser lacks lossless JSON support.
+// Keep its text and never offer a review of digits we cannot verify.
+const lostDigits=r=>!JSON.rawJSON&&rounded(r.data);
 const label=text=>String(text).replaceAll("_"," ").replace(/^\w/,s=>s.toUpperCase());
 const id=()=>crypto.randomUUID();
 const identity=app=>({app:app.id,revision:app.revision});
@@ -101,7 +111,11 @@ function series(values,list){
 function resultBody(result,choose){
   const body=div("result",node("p","ap-answer",result.summary));
   const data=result.data;
-  if(!data||typeof data!=="object"||!Object.keys(data).length)return body;
+  if(data==null)return body;
+  if(lostDigits(result)){
+    body.append(hint("This browser can’t show the exact digits. Check the receipt in the SDK or a newer browser."));
+    return body;
+  }
   // Private built-in results may include choices for this same installation.
   // Shared objects, provider data and old receipts never create controls.
   const actions=choose&&Array.isArray(result.actions)?result.actions:[];
@@ -192,7 +206,7 @@ function resultBody(result,choose){
   function render(value,depth=0,inArray=false,group=null,choices=[]){
     if(value===null)return node("span","ap-empty","Not provided");
     if(value==="")return node("span","ap-empty","Empty text");
-    if(typeof value!=="object")return display(value);
+    if(typeof value!=="object"||exact(value))return display(value);
     const array=Array.isArray(value),entries=Object.entries(value);
     if(!entries.length)return node("span","ap-empty",array?"No items":"No fields");
     if(depth>=6||entries.length>remaining)return node("span","ap-empty","See JSON for details");
@@ -241,7 +255,7 @@ function resultBody(result,choose){
     values=div("article");
     reading(values,data,0,[]);
   }else values=render(data);
-  if(values.matches("dl:empty")&&!actions.length)return body;
+  if(values.matches?.("dl:empty")&&!actions.length)return body;
   const raw=node("details","ap-json");
   const summary=node("summary","","View JSON");
   summary.dataset.returnKey="view-json";
@@ -264,11 +278,14 @@ function field(schema,required,native){
   const type=Array.isArray(schema.type)?schema.type.filter(v=>v!=="null"): [schema.type];
   const kind=type.length===1?type[0]:null;
   const choices=schema.enum??(Object.hasOwn(schema,"const")?[schema.const]:kind==="boolean"?[true,false]:null);
-  if(Array.isArray(choices)&&choices.length&&choices.every(v=>v===null||["string","boolean","number"].includes(typeof v))){
+  if(Array.isArray(choices)&&choices.length&&choices.every(v=>v===null||exact(v)||["string","boolean","number"].includes(typeof v))){
     const input=node("select");
     input.append(new Option(required?"Choose…":"Use default",""));
-    choices.forEach((v,i)=>input.append(new Option(native&&kind==="boolean"?display(v):String(v),String(i))));
-    const index=choices.length===1&&required?0:choices.indexOf(schema.default);
+    const labels=choices.map(v=>native&&kind==="boolean"?display(v):exact(v)?v.rawJSON:String(v));
+    const distinct=new Set(labels).size===choices.length;
+    choices.forEach((v,i)=>input.append(new Option(distinct?labels[i]:JSON.stringify(v),String(i))));
+    const index=choices.length===1&&required?0:choices.findIndex(v=>v===schema.default||
+      exact(v)&&exact(schema.default)&&v.rawJSON===schema.default.rawJSON);
     if(index>=0)input.value=String(index);
     return {input,value:()=>input.value===""?undefined:choices[Number(input.value)]};
   }
@@ -280,14 +297,23 @@ function field(schema,required,native){
     if(Number.isFinite(schema.minimum))input.min=schema.minimum;
     if(Number.isFinite(schema.maximum))input.max=schema.maximum;
   }
-  if(schema.default!=null)input.value=String(schema.default);
+  const wide=kind!=="string"&&exact(schema.default);
+  if(wide){
+    // The built-in number spinner changes a wide default even at step 1.
+    input.type="text";input.inputMode="numeric";
+  }
+  if(schema.default!=null)input.value=wide?schema.default.rawJSON:String(schema.default);
+  const value=()=>input.value===""?undefined:kind==="string"?input.value:
+    wide?(/^-?(?:0|[1-9]\d*)$/.test(input.value)?JSON.rawJSON(input.value):NaN):input.valueAsNumber;
   input.addEventListener("input",()=>{
     const length=Array.from(input.value).length;
-    input.setCustomValidity(kind==="integer"&&length&&!Number.isSafeInteger(input.valueAsNumber)?"Enter a whole number within the supported range.":
+    const v=value();
+    input.setCustomValidity(length&&kind!=="string"&&!exact(v)&&
+      (!Number.isFinite(v)||unsafe(v)||kind==="integer"&&!Number.isInteger(v))?"Enter a number within the supported range.":
       kind==="string"&&length&&length<schema.minLength?"Use at least "+schema.minLength+" characters.":
       kind==="string"&&length>schema.maxLength?"Use at most "+schema.maxLength+" characters.":"");
   });
-  return {input,value:()=>input.value===""?undefined:kind==="string"?input.value:input.valueAsNumber};
+  return {input,value};
 }
 function selectedTarget(choice,app=null,tool=null){
   const target=div("target");
@@ -311,6 +337,10 @@ function operationForm(app,tool,draft,submit,choice){
   form.append(heading(tool.title||label(tool.name)));
   if(choice)form.append(selectedTarget(choice));
   if(tool.description)form.append(hint(tool.description));
+  if(rounded(schema)||rounded(choice?.arguments)){
+    form.append(hint("This browser can’t keep the exact digits for this operation. Use the SDK or ask for a text identifier."));
+    return {form};
+  }
   let supported=schema.type==="object"&&[...required].every(k=>Object.hasOwn(schema.properties||{},k));
   for(const [key,s] of Object.entries(schema.properties||{})){
     if(choice&&Object.hasOwn(choice.arguments,key))continue;
@@ -738,7 +768,9 @@ export function createApps(host){
     const token=++serial,v=current();
     if(checking&&checking.app!==v.app)finishCheck(true);
     if(!valid(origin))return;
-    const recover=focus&&!returning&&v.kind==="result"&&document.activeElement===document.body;
+    // The outgoing heading or button can still own focus until it is detached.
+    // Wait for the receipt control, then leave any newly focused input alone.
+    const recover=focus&&!returning&&v.kind==="result";
     clearTimeout(timer);reloadSearch=null;main.replaceChildren();bar.replaceChildren();tabs.replaceChildren();body.scrollTop=0;
     const title=node("h2","ap-heading",v.title);
     title.tabIndex=-1;title.title=v.title;
@@ -991,7 +1023,11 @@ export function createApps(host){
     }else main.append(hint(line("Shared in this chat",origin.label)));
     return list(v,token,{name:updates?"Filter shared updates":"Search shared items",local:updates,
       read:updates?readUpdates.read:cursor=>host.api({action:"shared",destination:origin.destination,query:v.query||"",cursor}),
-      item:c=>row(c.summary,line(c.name,c.mode==="live"?"Live":"Snapshot",c.author,c.audience),()=>openCard(c),c.name),
+      item:c=>{
+        const entry=row(c.summary,line(c.name,c.mode==="live"?"Live":"Snapshot",c.author,c.audience),()=>openCard(c),c.name);
+        entry.querySelector(".ap-copy").prepend(node("span","ap-kind",appSource(c)));
+        return entry;
+      },
       empty:updates?"No shared updates yet.":"No app results have been shared here."}).then(()=>readUpdates?.ready);
   }
 
@@ -1564,7 +1600,7 @@ export function createApps(host){
     }
     main.append(resultBody(r));
     const actions=div("actions");
-    if(r.present&&app.permissions.present&&origin.destination&&!origin.readOnly){
+    if(r.present&&app.permissions.present&&origin.destination&&!origin.readOnly&&!lostDigits(r)){
       const share=button("Share…",()=>push({kind:"preview",title:"Review sharing",app,source}),"ap-primary");
       share.dataset.returnKey="share";actions.append(share);
     }
@@ -1585,14 +1621,15 @@ export function createApps(host){
       host.api({action:"receipt",...identity(app),request_id:source})
     ]);
     if(!live(token))return;
-    if(item.state!=="succeeded"||!item.present||item.summary!==view.title){
+    if(item.state!=="succeeded"||!item.present||item.summary!==view.title||lostDigits(item)){
       main.append(hint("This result is no longer available to share."));return;
     }
     main.append(div("audience",hint("Share as yourself with"),heading(view.audience)),hint(line(app.name,appSource(app))));
     const key=JSON.stringify([app.id,app.revision,source,destination.thread,destination.root]);
     const saved=sends.get(key);
+    const previous=!saved&&view.post_id!==v.separate&&view.previous;
     const controls=div("segments"),help=hint(),notice=status(),send=button("",publish,"ap-primary");
-    let mode=saved?.body.mode||(v.stamp===view.stamp&&v.mode)||"snapshot";
+    let mode=saved?.body.mode||previous?.mode||(v.stamp===view.stamp&&v.mode)||"snapshot";
     v.stamp=view.stamp;
     function select(value){
       v.mode=mode=value;
@@ -1613,6 +1650,16 @@ export function createApps(host){
     recipient.title=view.audience;
     const confirmation=div("confirmation",recipient,send);
     main.append(help,resultBody(item));bar.append(confirmation,notice);
+    function separate(){
+      return button("Review a separate post",()=>{
+        if(!live(token))return;
+        sends.delete(key);
+        // Review applies only to the same result, audience and last publication.
+        v.separate=view.post_id;
+        v.mode="snapshot";
+        paint();
+      },"ap-link");
+    }
     function locked(record){
       for(const el of controls.children)el.disabled=true;
       const changed=record.body.stamp!==view.stamp;
@@ -1622,10 +1669,7 @@ export function createApps(host){
       notice.textContent=record.pending?"Waiting for confirmation.":changed?
         "Delivery is unconfirmed and the audience changed. Check Shared before starting over. ":
         "Delivery is unconfirmed. Retry the same share to check or finish it without a duplicate.";
-      if(changed&&!record.pending)notice.append(button("Review a separate post",()=>{
-        if(!live(token))return;
-        sends.delete(key);paint();
-      },"ap-link"));
+      if(changed&&!record.pending)notice.append(separate());
       if(!record.pending)recoverFocus(changed?notice.querySelector("button"):send);
     }
     function rejected(error){
@@ -1633,7 +1677,13 @@ export function createApps(host){
       notice.replaceChildren(message(error)+" ",button("Check audience again",()=>paint(),"ap-link"));
       recoverFocus(notice.querySelector("button"));
     }
-    if(saved){
+    if(previous){
+      controls.remove();
+      help.textContent=mode==="live"?"Previously shared here as a live poll.":"Previously shared here as a snapshot.";
+      send.textContent="Check previous share";
+      send.disabled=!previous.request_id;
+      notice.append(previous.request_id?"Checking won’t post again. ":"The result or audience changed. ",separate());
+    }else if(saved){
       locked(saved);
       if(saved.pending)saved.resume=error=>{
         if(!live(token))return;
@@ -1644,7 +1694,16 @@ export function createApps(host){
     }
     async function publish(){
       if(!live(token)||send.disabled)return;
-      const job=sends.get(key)||{body:{action:"share",...base,mode,stamp:view.stamp,request_id:id()}};
+      const body={action:"share",...base,mode,stamp:view.stamp};
+      if(previous){
+        send.disabled=true;notice.textContent="Checking…";
+        try{
+          const {item}=await host.api({...body,request_id:previous.request_id,check_only:true});
+          if(live(token))openCard(item,true);
+        }catch(e){if(live(token))rejected(e);}
+        return;
+      }
+      const job=sends.get(key)||{body:{...body,request_id:view.post_id||id()}};
       if(job.pending||job.body.stamp!==view.stamp)return;
       job.pending=true;sends.set(key,job);locked(job);
       try{
@@ -1673,7 +1732,7 @@ export function createApps(host){
     const {event,destination}=v.card;
     const {items}=await host.api({action:"shared",destination,events:[event]});
     if(!live(token))return;
-    const c=items.find(row=>row.event===event);
+    const c=items.find(row=>row.event===event&&row.app===v.card.app&&row.revision===v.card.revision);
     if(!c){
       main.append(hint("This shared item is no longer available."));return;
     }
@@ -1689,7 +1748,9 @@ export function createApps(host){
     catch(e){if(live(token))main.append(hint(message(e)));return;}
     if(!live(token)||app.revision!==c.revision||!app.enabled||!app.permissions.invoke)return;
     pinControl(app);
-    bar.append(button("Open app privately",()=>openApp(app)),hint("Your private runs won’t change this post."));
+    const open=button("Open app privately",()=>openApp(app));
+    open.ariaDescription=appSource(c);
+    bar.append(open,hint("Your private runs won’t change this post."));
   }
 
   // An inline card receives only the current chat projection. Reading or
@@ -1709,11 +1770,13 @@ export function createApps(host){
     slot.dataset.appStamp=c.stamp;
     slot.dataset.appFull=String(full);
     const livePoll=c.mode==="live";
-    const header=div("card-head",logo(c.name),div("copy",node("strong","",c.name),node("small","",c.provider)),
+    const source=appSource(c);
+    const header=div("card-head",logo(c.name),div("copy",node("strong","",c.name),node("small","",source)),
       node("span",livePoll?"ap-live":"ap-snapshot",livePoll?"Live poll":"Snapshot"));
     const box=div("card",header,full?resultBody(c):node("p","ap-summary",c.summary));
+    box.setAttribute("role","group");
+    box.ariaLabel=line(c.name,source,"Shared by "+c.author,c.audience);
     if(!full){
-      box.ariaLabel=line("Shared by "+c.author,c.audience);
       box.append(hint(c.destination?.thread.startsWith("owner:")?c.audience:line(c.author,c.audience)));
     }
     const notice=status(),options=[],time=node("small","",when(c.updated));
@@ -1727,9 +1790,11 @@ export function createApps(host){
       });
       box.append(opts);
     }else if(livePoll)notice.textContent="Only the shared summary is available.";
-    if(!full)box.append(div("foot",time,button("Open",e=>{
-      if(session===entry)openCard(c,false,e.currentTarget);
-    },"ap-open")));
+    if(!full){
+      const open=button("Open",e=>{if(session===entry)openCard(c,false,e.currentTarget);},"ap-open");
+      open.ariaDescription=source;
+      box.append(div("foot",time,open));
+    }
     box.append(notice);slot.replaceChildren(box);
     cards.set(slot,renderVote);
     renderVote();
@@ -1756,7 +1821,7 @@ export function createApps(host){
         const selected=c.choice===index;
         b.lastChild.textContent=c.counts[index];
         b.ariaPressed=String(selected);
-        b.ariaLabel=line(c.choices[index],String(c.counts[index])+" votes",selected?"Withdraw vote":"Vote");
+        b.ariaLabel=line(c.choices[index],String(c.counts[index])+" votes",selected?"Withdraw vote":"Vote",source);
         b.ariaDisabled=String(!!job&&(job.pending||!changed));
       }
       notice.textContent="";
@@ -1764,6 +1829,7 @@ export function createApps(host){
       else if(changed)notice.textContent="Poll changed. "+(c.choice==null?"No vote is selected.":"Your current choice is "+c.choices[c.choice]+".");
       else if(job){
         const retry=button("Retry same vote",()=>vote(job.body.choice,job),"ap-link");
+        retry.ariaDescription=source;
         retry.dataset.returnKey="retry-vote:"+c.event;
         notice.append("Vote unconfirmed. ",retry);
       }else if(same&&error)notice.textContent=error;

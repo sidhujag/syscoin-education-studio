@@ -295,8 +295,12 @@ async def _call(client, item, arguments, resource):
         raise Rejected("The app could not complete this request.")
     text = "\n".join(part.text for part in result.content if isinstance(part, types.TextContent)).strip()
     data = result.structured_content
-    return {"summary": text or "This result has no text preview.",
-            "data": data if isinstance(data, dict) else None}
+    # MCP permits any JSON value. The SDK uses None for both absent and explicit null.
+    if not text and data is None:
+        if "structured_content" not in result.model_fields_set:
+            raise Rejected("The app returned no supported content.")
+        text = "The app returned JSON null."
+    return {"summary": text or "This result has no text preview.", "data": data}
 
 
 async def _run(server, request=None):

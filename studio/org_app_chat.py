@@ -40,6 +40,7 @@ def _install(db):
         id INTEGER PRIMARY KEY, actor TEXT NOT NULL, request TEXT NOT NULL, checksum TEXT NOT NULL,
         event INTEGER NOT NULL REFERENCES org_app_cards(event) ON DELETE CASCADE,
         UNIQUE(actor,request))""")
+    db.execute("CREATE INDEX IF NOT EXISTS org_app_post_event ON org_app_posts(event,id)")
     db.execute("""CREATE TABLE IF NOT EXISTS org_app_votes(
         event INTEGER REFERENCES org_app_cards(event) ON DELETE CASCADE, actor TEXT,
         choice INTEGER, seq INTEGER NOT NULL, PRIMARY KEY(event,actor)) WITHOUT ROWID""")
@@ -220,6 +221,29 @@ class _View:
         view = dict(audience=label, stamp=stamp, choices=_choices(source.get("data")), title=source["summary"])
         return view, audience, reply, checksum
 
+    def publication(self, data):
+        """Recover the author's own last share, even after closing the browser."""
+        view, audience, _, checksum = self.preview(data)
+        if self.agent:
+            return view
+        row = next(_rows(self.db, """c.actor=? AND c.app=? AND c.revision=? AND c.source=?
+            AND c.thread=? AND c.root=?""", (self.actor, data["app"], data["revision"], data["source"],
+                                            audience.thread, audience.root), "ORDER BY c.event DESC LIMIT 1"), None)
+        last = None
+        if row and self.visible(audience, row):
+            last = row["event"]
+            # The first receipt created the card. Later receipts include votes.
+            post = self.db.execute("""SELECT request,checksum FROM org_app_posts
+                WHERE event=? AND actor=? ORDER BY id LIMIT 1""", (last, self.actor)).fetchone()
+            previous = view["previous"] = dict(mode=row["mode"])
+            if post and row["checksum"] == checksum:
+                original = dict(data, action="share", mode=row["mode"], request_id=post["request"], stamp=view["stamp"])
+                if digest(original) == post["checksum"]:
+                    previous["request_id"] = post["request"]
+        # Concurrent previews before a commit must also agree on one request.
+        view["post_id"] = digest(["publication", view["stamp"], last])
+        return view
+
     def share(self, data):
         view, audience, reply, checksum = self.preview(data)
         if data["stamp"] != view["stamp"]:
@@ -321,7 +345,7 @@ class _View:
             raise store.Conflict(_CLOSED)
         return card
 
-    def write(self, data):
+    def write(self, data, *, check_only=False):
         db, actor = self.db, self.actor
         request = data["request_id"]
         if not isinstance(request, str) or not _REQUEST.fullmatch(request):
@@ -334,6 +358,8 @@ class _View:
             if checksum != prior["checksum"]:
                 raise store.Conflict("Use a different request ID.")
             return self.exact(prior["event"])
+        if check_only:
+            raise store.Conflict(_CLOSED)
         voting = data["action"] == "vote"
         if voting:
             event = store.integer(data["event"], 1, _MAX, "message")
@@ -429,16 +455,20 @@ def dispatch(db, now, hub, actor, data):
     action = data.get("action") if isinstance(data, dict) else None
     view = _View(db, now, hub, actor)
     if action == "preview" and set(data) == _PREVIEW:
-        return view.preview(data)[0]
+        return view.publication(data)
     if ((action == "shared" and "destination" in data
          and set(data) <= {"action", "destination", "query", "cursor", "events"})
             or (action == "updates" and set(data) <= {"action", "after"})):
         return _page(view, data)
+    check_only = action == "share" and not view.agent and data.get("check_only") is True
+    if check_only:
+        data = dict(data)
+        del data["check_only"]
     if ((action == "share" and set(data) == _PREVIEW | _WRITE | {"mode"})
             or (action == "vote" and set(data) == _WRITE | {"event", "choice"})):
         db.execute("SAVEPOINT app_publication")
         try:
-            return dict(item=view.write(data))
+            return dict(item=view.write(data, check_only=check_only))
         except Exception:
             db.execute("ROLLBACK TO app_publication")
             raise

@@ -144,6 +144,87 @@ test("No Apps setting leaves chat, media and network alone",async t=>{
   assert.equal(assets.some(path=>path.includes("apps")),false);assert.deepEqual(requests,[]);
 });
 
+// Test real JSON on both sides of the browser boundary. Parsing either body
+// as a JS number in the harness would hide a request for the wrong build.
+for(const [first,second] of [["9007199254740992","9007199254740993"],
+                            ["939126185500000000","939126185500000001"],
+                            ["-9223372036854775807","-9223372036854775808"]]){
+  test("Build selection and saved output keep the full ID "+second,async t=>{
+    const {p,dm,state,pick,requests}=await mount(t,{width:320});
+    const large=JSON.rawJSON(second),both=[JSON.rawJSON(first),large],sent=[];
+    p.on("request",req=>{
+      if(req.url().endsWith("?op=apps")&&req.postDataJSON().action==="call")sent.push(req.postData());
+    });
+    let result;
+    state.hook=d=>{
+      if(d.action==="describe")return {item:{name:"check",version:"v1",present:true,
+        inputSchema:{type:"object",required:["build","compare"],properties:{
+          build:{type:"integer",title:"Build",enum:both,default:large},
+          compare:{type:"integer",const:JSON.rawJSON(first)},baseline:{type:"integer",default:large}}}}};
+      if(d.action==="call"){
+        result={request_id:d.request_id,state:"succeeded",summary:"Build failed.",present:true,
+          app:d.app,revision:d.revision,tool:d.tool,version:d.version,updated:1800000000,
+          data:{build:large,recent:both,text:second}};
+        return {item:result};
+      }
+      if(d.action==="receipt")return {item:result};
+      if(d.action==="preview")return {title:result.summary,choices:[],stamp:"ok",audience:"Sam"};
+    };
+    await dm();await pick();
+    const field=p.getByLabel("Build",{exact:true});
+    assert.deepEqual(await field.locator("option").allTextContents(),["Choose…",first,second]);
+    assert.equal(await field.inputValue(),"1");
+    assert.equal(await p.getByLabel("Baseline",{exact:true}).inputValue(),second);
+    await field.selectOption({index:1});await field.selectOption({index:2});
+    await button(p,"Run privately").click();await p.locator(".ap-answer").waitFor();
+    assert.equal(sent.length,1);
+    assert.ok(sent[0].includes('"arguments":{"build":'+second+',"compare":'+first+',"baseline":'+second+'}'));
+    for(const preview of [false,true]){
+      if(preview)await button(p,"Share…").click();
+      await p.getByText("View JSON",{exact:true}).click();
+      assert.equal(await p.locator(".ap-json pre").textContent(),JSON.stringify(result.data,null,2));
+      assert.equal(await p.locator(".ap-values dd").first().textContent(),second);
+    }
+    assert.equal(requests.filter(d=>d.action==="call").length,1);
+    assert.equal(requests.some(d=>d.action==="share"),false);
+    assert.equal(await fits(p),true);
+  });
+}
+
+test("If a client cannot keep full digits an optional enum cannot silently pick a different build",async t=>{
+  const {p,dm,state,pick,requests}=await mount(t);
+  await p.evaluate(()=>{JSON.rawJSON=undefined;});
+  state.hook=d=>d.action==="describe"?{item:{name:"check",version:"v1",present:true,
+    inputSchema:{type:"object",properties:{build:{type:"number",enum:[
+      JSON.rawJSON("9007199254740992"),JSON.rawJSON("9007199254740993")]}}}}}:null;
+  await dm();await pick();
+  assert.match(await p.locator(".ap-form").innerText(),/exact/i);
+  assert.equal(await button(p,"Run privately").count(),0);
+  assert.equal(requests.some(d=>d.action==="call"),false);
+});
+
+test("Older browsers keep a text receipt but cannot show or share rounded result IDs",async t=>{
+  const {p,dm,state,pick,run,requests}=await mount(t);
+  await p.evaluate(()=>{JSON.rawJSON=undefined;});
+  let item;
+  state.hook=d=>{
+    if(d.action==="call"){
+      item={app:d.app,revision:d.revision,tool:d.tool,request_id:d.request_id,
+        state:"succeeded",present:true,summary:"Build failed.",data:{latest:[JSON.rawJSON("9007199254740993")]}};
+      return {item};
+    }
+    if(d.action==="receipt")return {item};
+  };
+  await dm();await pick();await run();
+  await p.getByText("Build failed.",{exact:true}).waitFor();
+  const message=await p.locator(".ap-result").innerText();
+  assert.match(message,/exact digits/);
+  assert.doesNotMatch(message,/9007199254740992/);
+  assert.equal(await p.locator(".ap-json").count(),0);
+  assert.equal(await button(p,"Share…").count(),0);
+  assert.equal(requests.filter(d=>d.action==="call").length,1);
+});
+
 test("Directory has no implied destination and only explicit pins add a shortcut",async t=>{
   const {p,dm,run,writes,requests}=await mount(t);
   await shot(p,"owner-directory-entry");

@@ -42,9 +42,9 @@ const unsafe=value=>typeof value==="number"&&Number.isInteger(value)&&!Number.is
 function rounded(value){
   return unsafe(value)||value&&typeof value==="object"&&Object.values(value).some(rounded);
 }
-// The receipt is still valid when a browser lacks lossless JSON support.
-// Keep its text and never offer a review of digits we cannot verify.
-const lostDigits=r=>!JSON.rawJSON&&rounded(r.data);
+// A client can support raw JSON yet receive an already parsed result.
+// Keep the receipt text and never offer to share digits we cannot verify.
+const lostDigits=r=>rounded(r.data);
 const label=text=>String(text).replaceAll("_"," ").replace(/^\w/,s=>s.toUpperCase());
 const id=()=>crypto.randomUUID();
 const identity=app=>({app:app.id,revision:app.revision});

@@ -203,9 +203,18 @@ test("If a client cannot keep full digits an optional enum cannot silently pick 
   assert.equal(requests.some(d=>d.action==="call"),false);
 });
 
-test("Older browsers keep a text receipt but cannot show or share rounded result IDs",async t=>{
+for(const [limitation,name] of [
+  ["no raw JSON","Older browsers keep a text receipt but cannot show or share rounded result IDs"],
+  ["no original token","A parser without source tokens cannot show or share rounded result IDs"]
+])test(name,async t=>{
   const {p,dm,state,pick,run,requests}=await mount(t);
-  await p.evaluate(()=>{JSON.rawJSON=undefined;});
+  await p.evaluate(limitation=>{
+    if(limitation==="no raw JSON")JSON.rawJSON=undefined;
+    else{
+      const parse=JSON.parse;
+      JSON.parse=(text,revive)=>parse(text,revive?(key,value)=>revive(key,value):undefined);
+    }
+  },limitation);
   let item;
   state.hook=d=>{
     if(d.action==="call"){

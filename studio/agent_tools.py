@@ -605,11 +605,19 @@ def withdraw(db, actor, tool_id, version, *, now, reason):
 
 
 def _card(row, manifest, shared):
-    reader = agent_synthesis.reader(manifest)
-    return dict(id=row["id"], version=row["version"], digest=row["digest"], author=row["author"],
+    card = dict(id=row["id"], version=row["version"], digest=row["digest"], author=row["author"],
                 name=row["name"], purpose=manifest["purpose"], contract=manifest["contract"],
-                abi=manifest["abi"], shared=shared, capabilities=manifest["capabilities"],
-                **({"reader": reader} if reader else {}))
+                abi=manifest["abi"], shared=shared, capabilities=manifest["capabilities"])
+    try:
+        reader = agent_synthesis.reader(manifest, synthesized=row["origin"] == "examples-v1")
+    except ValueError:
+        # Keep the release visible for review without inferring that its
+        # executable checks the same field boundaries as its examples.
+        card["manual_only"] = True
+    else:
+        if reader:
+            card["reader"] = reader
+    return card
 
 
 def _available(db, actor, row, shared_only, now):

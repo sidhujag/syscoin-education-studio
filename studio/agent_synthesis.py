@@ -129,7 +129,7 @@ def _compile(program, *, field=False):
                       '(i32.sub (local.get $w) (i32.const 32768))))'])
 
 
-def reader(manifest):
+def reader(manifest, *, synthesized=False):
     """Publish only the labels read by a verified generated program."""
     if manifest["contract"] != {"input": "string", "output": "string"}:
         return
@@ -147,6 +147,8 @@ def reader(manifest):
     # Never infer the behavior of arbitrary code from a title or examples.
     bounded = manifest["source"] == _compile(program, field=True)
     if not bounded and manifest["source"] != _compile(program):
+        if synthesized:
+            raise ValueError("Recheck the learned field boundaries before automatic selection.")
         return
     names = {"field": fields[0]} if len(fields) == 1 else {"fields": fields}
     return dict(version=1, scope="record", bounded=bounded, **names)

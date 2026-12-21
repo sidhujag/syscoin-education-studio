@@ -495,6 +495,8 @@ def rank(cards, row, value=None, *, db=None):
         if _reader(card, fields, labels):
             card = dict(card, select_record=True)
         if automatic:
+            if card.get("manual_only"):
+                continue
             # A word shared by two distinct record keys cannot substitute
             # for the requested field, even if its parser has been retired.
             if named and labels:
@@ -533,8 +535,7 @@ def rank(cards, row, value=None, *, db=None):
 
 def pin(card):
     fields = ("id", "version", "digest", "name")
-    if "reader" in card:
-        fields += ("reader",)
+    fields += tuple(k for k in ("reader", "manual_only") if k in card)
     if "operation" in card:
         fields += ("shared", "kind", "actor", "operation", "revision")
     return {key: card[key] for key in fields}

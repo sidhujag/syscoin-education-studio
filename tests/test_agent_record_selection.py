@@ -472,6 +472,22 @@ class FormattedReaders(shared.Connected):
                     with patch.object(self.reader, "use_shared", side_effect=AssertionError("Wrong output")):
                         self.assertEqual(self.agent.run(goal=goal, steps=3)["state"], "help")
 
+    def test_example_key_cannot_vouch_for_an_executable_that_reads_only_a_suffix(self):
+        label = "current_successful_build_architecture_id"
+        examples = [dict(input=f"a {label}[north]!", output="north"),
+                    dict(input=f"b:{label}[south]?", output="south")]
+        method = agent_synthesis.proposal("Architecture", examples)
+        method["source"] = agent_synthesis._compile([(label[-24:] + "[", "]")])
+        with patch.object(agent_synthesis, "proposal", return_value=method):
+            self.assertTrue(self.agent.synthesize("Architecture", examples, objective="Architecture")["ok"])
+        self.reopen()
+        with self.agent.store() as db:
+            card, = agent_tools.discover(db, self.agent.actor, "Architecture")
+        self.assertTrue(card["manual_only"])
+        row = f"build 8: prior_successful_build_architecture_id[east] {label}[west]."
+        goal = self.agent.goal(f"Report the {label} for build 8.", args=row, tool="auto", exact=True)
+        self.assertEqual(self.agent.run(goal=goal, steps=3)["state"], "help")
+
     def test_field_width_includes_the_whole_key_before_the_delimiter(self):
         for size in (31, 32, 37, 64):
             label = "field_" + "a" * (size - 6)

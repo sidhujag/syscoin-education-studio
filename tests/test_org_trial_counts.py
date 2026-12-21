@@ -214,6 +214,19 @@ class Counts(TestCase):
             brief=pair+f"Split two trials evenly across {noun}."
             self.assertEqual(org_research._requirement("Compare",brief,TARGETS,two),two)
 
+    def test_fronted_per_benchmark_counts_keep_their_scope(self):
+        pair=f"Compare lookup-v1 and {rpc.NAME}. "
+        for group in ("each benchmark","every benchmark","both benchmarks"):
+            for join in (" ", ", ", ": "):
+                terms=dict(title="Compare",brief=pair+"For "+group+join+"run two trials.",
+                           criterion=TARGETS)
+                with self.subTest(terms=terms):
+                    self.assertEqual(org_research._requirement(**terms),FOUR)
+                    self.assertEqual(org_evidence.benchmark_minimums(terms,4),COUNTS)
+        for instruction in ("Record each result", "Check each result", "For each reviewer"):
+            brief=pair+instruction+", split four trials evenly."
+            self.assertEqual(org_research._requirement("Compare",brief,TARGETS),FOUR)
+
     def test_the_same_obligation_can_distribute_trials_or_costs(self):
         for noun,expected in (("trials",COUNTS),("trial costs",dict.fromkeys(COUNTS,1))):
             terms=dict(title="Compare",brief=f"Run lookup-v1 and {rpc.NAME}. Four trials total.",

@@ -456,6 +456,22 @@ class FormattedReaders(shared.Connected):
                          "shipment 2: previous_lot[old] destination[Tokyo].", "new | Tokyo", examples,
                          remote=remote)
 
+    def test_generic_multi_field_reader_never_answers_a_single_field_request(self):
+        def examples(a, b):
+            return [dict(input=f"lot[{a}] destination[west].", output=f"{a} | west"),
+                    dict(input=f"p:destination[east] lot[{b}]!", output=f"{b} | east")]
+        packet = "shipment 1: lot[first] destination[Rome]."
+        current = "shipment 2: lot[new] destination[Tokyo]."
+        for remote in (True, False):
+            self.compare("Dispatch", None, "Report lot and destination for shipment 2.",
+                         packet, current, "shipment 2: lot[new].", "new | Tokyo", examples, remote=remote)
+            for field in ("lot", "destination"):
+                with self.subTest(remote=remote, field=field):
+                    goal = self.agent.goal(f"Report the {field} for shipment 2.", args=packet + " " + current,
+                                           tool="auto", exact=True, shared=remote, contacts={})
+                    with patch.object(self.reader, "use_shared", side_effect=AssertionError("Wrong output")):
+                        self.assertEqual(self.agent.run(goal=goal, steps=3)["state"], "help")
+
     def test_field_width_includes_the_whole_key_before_the_delimiter(self):
         for size in (31, 32, 37, 64):
             label = "field_" + "a" * (size - 6)

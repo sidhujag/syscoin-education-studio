@@ -497,9 +497,13 @@ def rank(cards, row, value=None, *, db=None):
         if automatic:
             # A word shared by two distinct record keys cannot substitute
             # for the requested field, even if its parser has been retired.
-            if named:
-                supplied = ({tuple(client_terms._words(label)) for label in labels} if labels else
-                            _named_keys(_subject(card["purpose"]), keys))
+            if named and labels:
+                # A verified reader emits every selected field. A generic
+                # description cannot make a compound answer a single value.
+                if named != {tuple(client_terms._words(label)) for label in labels}:
+                    continue
+            elif named:
+                supplied = _named_keys(_subject(card["purpose"]), keys)
                 if supplied == set():
                     supplied = _named_keys(name, keys)
                 if supplied is None or (supplied and not named <= supplied):

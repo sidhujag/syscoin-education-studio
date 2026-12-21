@@ -257,9 +257,10 @@ _LOCAL=re.compile(rf"\b(?:compute pool|{_FIXTURE_NAMES}|(?:execution|run) (?:ids
 _NOUN=re.compile(r"\b(?:executions?|ejecuci[oó]n(?:es)?)\b")
 _PUBLIC_SOURCE=r"(?:the |a |its |their )?(?:(?:published |public )?(?:paper|study|authors?)|(?:published |public )report|literature)\b"
 _ATTRIBUTION=re.compile(rf"\b(?:{_PUBLIC_SOURCE}|the report|published results?)\b")
-_REPORT_VERB=r"(?:describ(?:e|es|ed)|(?:report|document|list|record)(?:s|ed)?)"
+_REPORT_VERB=r"(?:(?:describ|not)(?:e|es|ed)|(?:report|document|list|record)(?:s|ed)?)"
 _REPORTED_BEFORE=re.compile(rf"\b(?:paper|study|report|authors?|published account)(?:'s? | of | {_REPORT_VERB} (?:the )?)$")
-_REPORTED_NEXT=re.compile(rf"^\s*(?:it|they) {_REPORT_VERB}\b")
+_REPORTING=re.compile(rf" (?:{_REPORT_VERB}|\w+ed|ran|found|wrote)\b")
+_REPORTED_NEXT=re.compile(rf"^\s*(?:it|they){_REPORTING.pattern}")
 _REPORTED_AFTER=re.compile(
     rf" (?:as )?(?:(?:reported|documented|described|listed|recorded) )?(?:in|by|from) {_PUBLIC_SOURCE}")
 # A decimal point belongs to the threshold, not the sentence boundary.
@@ -480,7 +481,8 @@ def _objective(*fields,research=True):
             if listing:
                 row=blocks[-1].rsplit(",",1)[-1].strip()
                 times=_MULTIPLIER.match(row)
-                start=start or bool(_REQUIRES.search(row) or times and times[2])
+                if not row.endswith((" was"," were"," is"," are")):
+                    start=start or bool(_REQUIRES.search(row) or times and times[2])
     return "\n".join(blocks)
 
 
@@ -533,9 +535,7 @@ def _benchmark_minimums(terms,minimum=0):
     # Keep a named row together before treating punctuation as a separator.
     terms=_NAMED_ROW.sub(r"\1 ",terms)
     terms=re.sub(r"[—–&+:]",",",terms)
-    # A comma after a leading modifier is internal to the instruction,
-    # even across a line wrap. Bind it before counting or splitting clauses.
-    terms=_COUNT_MODIFIER.sub(lambda m:_SUBJECT_JOIN.sub(" ",m[1])+" ",terms)
+    terms=_join_modifier(terms)
     # The split may precede or follow its group quantity, including in
     # another sentence. Named or per-benchmark quantities still bind.
     sentences=_SENTENCE.split(terms)[::2]
@@ -723,6 +723,12 @@ def _published_counts(text,cited,request):
     return ", ".join(parts) if all(n==minimum for n in totals) else ""
 
 
+def _join_modifier(terms):
+    # A leading "for each benchmark," belongs to the action after the
+    # comma, both for separating a citation and for assigning counts.
+    return _COUNT_MODIFIER.sub(lambda m:_SUBJECT_JOIN.sub(" ",m[1])+" ",terms)
+
+
 def _measurement_terms(text):
     """Separate published observations from the measurements we must make."""
     def supply_noun(m):
@@ -747,15 +753,19 @@ def _measurement_terms(text):
         # condition can also follow its subject in the passive voice.
         amount=_REQUIRES.search(part) or _MULTIPLIER.search(part)
         lead=part[:amount.start()] if amount else part
-        return (_REQUEST.search(lead) or _LOCAL_ACTION.search(lead) or _OBLIGATION.search(part)
-                or (amount and _BINDING_COUNT.search(part)))
+        # Past conditions describe that sample, not an obligation on
+        # this assignment. The next clause gets its own decision.
+        present=re.split(r"\b(?:was|were|had been)\b",part,maxsplit=1)[0]
+        return (_REQUEST.search(lead) or _LOCAL_ACTION.search(lead) or _OBLIGATION.search(present)
+                or (amount and _BINDING_COUNT.search(present)))
 
     # A citation can identify the subjects of a later instruction. Store
     # its names separately from any quantities the authors reported.
     cited=set()
     published=[]
     def reported(part,following=False):
-        source=_ATTRIBUTION.search(_CLAUSE.split(part,1)[0])
+        first=_CLAUSE.split(part,1)[0]
+        source=_ATTRIBUTION.search(first)
         continuation=following and _REPORTED_NEXT.match(part)
         attribution=continuation or source or _PUBLISHED.search(part)
         if not attribution:
@@ -766,7 +776,12 @@ def _measurement_terms(text):
             return False
         # “At least two ... to check the study” is a local lower bound.
         # “The study reports at least two ...” bounds the published count.
-        if directive(part) or re.search(r"\b(?:at least|minimum)\b",part[:attribution.start()]):
+        # A reporting verb scopes the following measurements to that
+        # source. A separate command later in the sentence was split off
+        # below. A command before the attribution still belongs to us.
+        prefix=part[:attribution.start()]
+        narration=continuation or (source and _REPORTING.match(first,source.end()))
+        if directive(prefix if narration else part) or re.search(r"\b(?:at least|minimum)\b",prefix):
             return False
         cited.update(names)
         part=times(_SHORT_COUNT.sub(supply_noun,part))
@@ -781,7 +796,7 @@ def _measurement_terms(text):
     for i in range(0,len(sentences),2):
         if sentences[i].strip():
             # Keep a published list intact up to the next directive.
-            clauses=_CLAUSE.split(sentences[i])
+            clauses=_CLAUSE.split(_join_modifier(sentences[i]))
             end=next((j for j in range(2,len(clauses),2) if directive(clauses[j])),len(clauses))
             source=reported("".join(clauses[:end]),source)
             if source:

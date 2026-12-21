@@ -115,6 +115,7 @@ def connect(db_path):
 
 
 def init(path, now=None, *, founder_only=False, pending_founder=False):
+    """Initialize a local database or return a fresh in-memory workspace image."""
     now = int(time.time() if now is None else now)
     from . import org_app_forms, org_chat, org_decisions, org_departments, org_guide_catalog, org_signoffs
     from . import org_readers, org_projects, org_growth, org_semantic, org_personality, org_agenda, org_recall, org_inboxes
@@ -149,6 +150,9 @@ def init(path, now=None, *, founder_only=False, pending_founder=False):
         org_cost_sources.recover(db)
         if db.execute("SELECT 1 FROM sqlite_master WHERE name='org_studies'").fetchone():
             org_study_expenses.install(db, reconcile=True)
+        if path == ":memory:":
+            db.commit()
+            return db.serialize()
 
 
 def settings(db):

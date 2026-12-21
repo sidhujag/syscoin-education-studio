@@ -523,6 +523,24 @@ class FormattedReaders(shared.Connected):
                     text = original + " Actually, " + correction
                     self.assertTrue(agent_discovery.ambiguous_input(reader, text))
 
+    def test_a_possessive_can_be_complete_or_clipped_without_hiding_the_field(self):
+        for possessive in ("'s", "’s"):
+            for subjects in (("booking", "order"), ("booking", "booking")):
+                samples = [dict(input=f"{name} {i}: the {name}{possessive} status is {value}.", output=value)
+                           for i, (name, value) in enumerate(zip(subjects, ("closed", "open")))]
+                reader = agent_synthesis.reader(agent_synthesis.proposal("Status", samples))
+                body = f"booking 2: the booking{possessive} status is closed."
+                with self.subTest(subjects=subjects, possessive=possessive):
+                    self.assertFalse(agent_discovery.ambiguous_input(reader, body))
+                    self.assertTrue(agent_discovery.ambiguous_input(reader, body.replace("the booking", "the room")))
+                    self.assertTrue(agent_discovery.ambiguous_input(reader, body+" Correction, its status is open."))
+            samples = [dict(input=f"{label}the booking{possessive} status is {value}.", output=value)
+                       for label, value in (("A:", "closed"), ("B ", "open"))]
+            reader = agent_synthesis.reader(agent_synthesis.proposal("Status", samples))
+            body = f"the booking{possessive} status is closed."
+            self.assertFalse(agent_discovery.ambiguous_input(reader, body))
+            self.assertTrue(agent_discovery.ambiguous_input(reader, body+" Actually, its status is open."))
+
     def test_every_slice_is_checked_before_using_a_saved_line(self):
         cases = [dict(input=f"part[{a}] state~{b};", output=f"{a} | {b}")
                  for a, b in (("axle", "new"), ("tyre", "old"))]

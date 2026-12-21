@@ -376,7 +376,13 @@ def ambiguous_input(reader, text):
             subject = rf"(?:the\s+)?{re.escape(head[1])}(?:['’]s)?|{subject}"
         phrase = re.split(r"[:;!?\n](?=\W*\w)", text[first:first+size])[-1]
         phrase = re.sub(rf"^\W*(?:(?:{subject})\s+(?=\w))?", "", phrase, flags=re.I)
-        first += size - len(phrase)
+        # Training across different subjects can leave an opening
+        # beginning with just the possessive suffix. Its owner still
+        # qualifies the field and must match the selected record.
+        end = first + size
+        if text[:end - len(phrase)].endswith(("'", "’")):
+            phrase = re.sub(r"^s\s+(?=\w)", "", phrase, flags=re.I)
+        first = end - len(phrase)
         if first and re.match(r"[\w.-]", text[first - 1]):
             return True
         # A qualifier in the same phrase can change the meaning. Allow
@@ -386,8 +392,9 @@ def ambiguous_input(reader, text):
             qualifier = prefix[head.end():] if head else prefix
             if not re.fullmatch(subject, qualifier.strip(), re.I):
                 return True
-        # Execution is byte-exact. When testing uniqueness, a second
-        # sentence can capitalize the same phrase or vary the spacing.
+        # Corrections can omit the subject even without a record header.
+        # Normalize only for uniqueness. Execution stays byte-exact.
+        phrase = re.sub(r"^.*?['’]s\s+(?=\w)", "", phrase, flags=re.I)
         parts = re.split(r"(\s+)", phrase)
         phrase = "".join(r"\s+" if part.isspace() else re.escape(part) for part in parts)
         if len(re.findall(r"(?<![\w.-])" + phrase, text, re.I)) != 1:

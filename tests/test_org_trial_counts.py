@@ -293,10 +293,12 @@ class Counts(TestCase):
                 org_research._requirement("Compare",brief,TARGETS,FOUR)
 
     def test_a_named_row_keeps_its_minimum_before_an_equal_split_instruction(self):
-        table="Run the benchmarks:\nlookup-v1: 2 runs\nzksys-rpc-v1: {} runs\nSplit the runs evenly."
-        self.assertEqual(org_research._requirement("Compare",table.format(2),TARGETS),FOUR)
-        with self.assertRaises(org_evidence.TrialRuleError):
-            org_research._requirement("Compare",table.format(3),TARGETS,FOUR)
+        table="Run the benchmarks:\nlookup-v1: 2 runs\nzksys-rpc-v1: {}\nSplit the runs evenly."
+        for form in ("{} runs","{}\nruns","{} distinct\nruns","at least {} runs"):
+            with self.subTest(form=form):
+                self.assertEqual(org_research._requirement("Compare",table.format(form.format(2)),TARGETS),FOUR)
+                with self.assertRaises(org_evidence.TrialRuleError):
+                    org_research._requirement("Compare",table.format(form.format(3)),TARGETS,FOUR)
 
     def test_reopen_preserves_approved_counts_before_any_worker_reservation(self):
         brief="Run lookup-v1 and zksys-rpc-v1. Split equally between both benchmarks."
@@ -330,6 +332,15 @@ class Counts(TestCase):
                 # A new local instruction takes precedence over a paper.
                 override=dict(published,criterion="Reproduce each benchmark twice locally. "+TARGETS)
                 self.assertEqual(org_evidence.benchmark_minimums(override,4),COUNTS)
+
+    def test_rows_with_named_counts_stay_with_the_source_that_reported_them(self):
+        brief="The authors reported:\nlookup-v1: 1 run\nzksys-rpc-v1: 3 distinct\nruns."
+        self.assertEqual(org_research._requirement("Compare",brief,"Cite these results."),{})
+        for directive,expected in (("Reproduce those counts locally.",{"lookup-v1":1,rpc.NAME:3}),
+                                   ("Run two trials of each benchmark locally.",COUNTS)):
+            terms=dict(title="Compare",brief=brief,criterion=directive+" "+TARGETS)
+            self.assertEqual(org_research._requirement(**terms),FOUR)
+            self.assertEqual(org_evidence.benchmark_minimums(terms,4),expected)
 
     def test_amendment_compares_the_original_equal_split_against_its_authorized_total(self):
         brief="Run lookup-v1 and zksys-rpc-v1. Split evenly between both."

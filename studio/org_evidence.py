@@ -230,7 +230,7 @@ _COUNT_MODIFIER=re.compile(
     rf"(?: {_UNIT_NAME}s?| of [^.!?;,\n]+)?) *,\s*",re.M)
 _TOTAL=r"(?:in )?(?:total|overall|combined|altogether)"
 _SHORT_COUNT=re.compile(rf"(?<![\w.+-])({_COUNT}) (?=(?:(?:of|for) (?:{_FIXTURE_NAMES}|each)|{_SHARE}|{_TOTAL}|{_FIXTURE_NAMES})\b)")
-_NAMED_ROW=re.compile(rf"\b({_FIXTURE_NAMES})\s*[:—–]\s*(?={_COUNT} {_RUN_DETAIL}{_RUN_KIND})")
+_NAMED_ROW=re.compile(rf"\b({_FIXTURE_NAMES})[ \t]*[:—–][ \t]*")
 _MULTIPLIER=re.compile(rf"\b({_FIXTURE_NAMES})\s*(?:×|x(?=\s*\d))\s*(?:({_COUNT})\b(?!\.\d))?")
 _DIVISION=r"(?:split|divided?|distributed?|allocated?|shared?)\b"
 _DIVIDE=re.compile(rf"\b{_DIVISION}(?: of)?(?: (?:all|the|these|those)\b)*"
@@ -433,29 +433,36 @@ def _objective(*fields,research=True):
     blocks=[]
     for field in fields:
         start=True
+        listing=False
         if research:
             field=_SPANS.sub(quoted,field.translate(_QUOTES))
         for raw in _presentation(field).splitlines():
             heading=_ITEM.match(raw)
             line=key(raw[heading.end():] if heading else raw.lstrip(" \t•"))
-            label=_FIELD.match(line) or _CODE.match(line) or _NAMED_ROW.match(line)
             if not line:
                 start=True
+                listing=False
                 continue
-            # An observation on a preceding line cannot excuse another
-            # obligation. A sentence may itself wrap between any two words.
-            if (research and not start and _MULTIPLIER.match(line)
-                    and (blocks[-1].endswith(":") or _MULTIPLIER.search(blocks[-1]))):
-                # A copied breakdown is one list, including when a source
-                # rather than a local instruction introduces the rows.
-                blocks[-1]+=", "+line
-            elif (start or heading or raw.lstrip().startswith("•") or label
+            label=_FIELD.match(line) or _CODE.match(line)
+            item=research and (_NAMED_ROW.match(line) or _MULTIPLIER.match(line))
+            # Keep a breakdown with its introduction, including a citation.
+            # A quantity can wrap. End its row once the counted noun arrives.
+            if item and (listing or not start and (blocks[-1].endswith(":") or _MULTIPLIER.search(blocks[-1])
+                                                   or _NAMED_ROW.search(blocks[-1]))):
+                blocks[-1]=blocks[-1].rstrip(".,;")+", "+line
+            elif (start or item or heading or raw.lstrip().startswith("•") or label
                     or (_REQUEST.match(line) and _FIXTURE.search(line) and _FIXTURE.search(blocks[-1]))
                     or _separate_comparison(blocks[-1],line)):
                 blocks.append(line)
+                listing=False
             else:
                 blocks[-1]+=" "+line
+            listing=bool(listing or item)
             start=bool(label or line.endswith((".","!","?",";")))
+            if listing:
+                row=blocks[-1].rsplit(",",1)[-1].strip()
+                times=_MULTIPLIER.match(row)
+                start=start or bool(_REQUIRES.search(row) or times and times[2])
     return "\n".join(blocks)
 
 

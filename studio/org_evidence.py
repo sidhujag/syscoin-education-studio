@@ -320,7 +320,8 @@ _UNPARSED_BOUND=re.compile(r"\b(?:threshold|(?:lower|upper) bound|(?:minimum|max
                            r"or (?:higher|lower|more|less|better))\b")
 _TARGET=re.compile(r"\bmust (meet|reach|exceed|miss) (?:the |their )?(?:declared )?targets?\b")
 _REQUEST=re.compile(r"\b(?:use|require|perform|collect|conduct|submit|obtain|carry out|run|link|launch|"
-                    r"execute|provide|include|need|complete|compare|record|verify|confirm|repeat|reproduce|replicate)\b")
+                    r"execute|provide|include|needs?|measure|complete|compare|record|verify|confirm|repeat|reproduce|replicate)\b")
+_BINDING_COUNT=re.compile(r"\b(?:mandatory|needed|necessary|obligatory|compulsory|essential)\b")
 _MEASUREMENTS=re.compile(r"\b(?:runs|executions?|trials?|reruns?|repetitions?|replications?|measurements?|invocations?)\b")
 _PUBLISHED=re.compile(r"\b(?:paper|authors?|published|public report|literature|reported|clinical trials?)\b")
 _UNCLEAR_TEST=re.compile(r"\b(?:must|shall|only if|unless|threshold|tolerance|within|consistent|converge|"
@@ -740,14 +741,14 @@ def _measurement_terms(text):
         return m[0]
 
     def directive(part):
-        # Neither the noun nor the modifiers in a reported quantity
-        # ("one fresh local run") are a new instruction.
-        # In "three trials run locally" the participle describes the
-        # trials. An instruction to run them comes before the count.
-        action=re.sub(rf"{_REQUIRES.pattern}(?: run\b)?"," ",part)
-        # A source can specify the environment of its measurements, e.g.
-        # "on a local CPU". Look for an action or binding requirement.
-        return _REQUEST.search(action) or _LOCAL_ACTION.search(action) or _OBLIGATION.search(action)
+        # In a report, an imperative introduces its quantity. Everything
+        # after that quantity can describe how the authors ran the test
+        # (including “were run on a local compute node”). A binding
+        # condition can also follow its subject in the passive voice.
+        amount=_REQUIRES.search(part) or _MULTIPLIER.search(part)
+        lead=part[:amount.start()] if amount else part
+        return (_REQUEST.search(lead) or _LOCAL_ACTION.search(lead) or _OBLIGATION.search(part)
+                or (amount and _BINDING_COUNT.search(part)))
 
     # A citation can identify the subjects of a later instruction. Store
     # its names separately from any quantities the authors reported.
@@ -858,7 +859,8 @@ def _local_research(terms):
     """Only local actions have to be backed by compute receipts."""
     return bool(_LOCAL.search(terms) or _LOCAL_ACTION.search(terms)
                 or (_REQUIRES.search(terms) and (_NOUN.search(terms) or re.search(r"\bruns?\b",terms)
-                                                  or _REQUEST.search(terms) or _REPRODUCE.search(terms)))
+                                                  or _REQUEST.search(terms) or _REPRODUCE.search(terms)
+                                                  or _OBLIGATION.search(terms) or _BINDING_COUNT.search(terms)))
                 or any(_REQUEST.search(part) and _MEASUREMENTS.search(part) for part in _CLAUSE.split(terms)))
 
 

@@ -349,14 +349,17 @@ class Counts(TestCase):
                             self.assertEqual(org_evidence.benchmark_minimums(terms,4),expected)
 
     def test_source_hardware_and_new_obligations_are_separate(self):
-        for suffix in ("on a local CPU", "run locally", "on a fresh server", "using Studio"):
+        for suffix in ("on a local CPU", "run locally", "on a fresh server", "using Studio",
+                       "were run locally", "on a local compute node", "run using the local compute pool"):
             brief=f"The authors reported:\n- lookup-v1: 1 run\n- zksys-rpc-v1: 3 trials {suffix}."
             with self.subTest(suffix=suffix):
                 self.assertEqual(org_research._requirement("Compare",brief,"Cite the results."),{})
                 self.assertEqual(org_evidence.benchmark_minimums(dict(title="Compare",brief=brief,
                     criterion="Run two trials of each benchmark locally. "+TARGETS),4),COUNTS)
         for request in ("we require two runs of each benchmark", "two fresh runs of each benchmark are required",
-                        "two runs of each benchmark must be completed"):
+                        "two runs of each benchmark must be completed",
+                        "two runs of each benchmark are mandatory", "two trials per benchmark are needed",
+                        "our team needs two trials per benchmark", "measure two runs per benchmark"):
             brief="The paper reports one run of lookup-v1 and three runs of zksys-rpc-v1, but "+request
             with self.subTest(request=request):
                 row=dict(title="Compare",brief=brief,criterion=TARGETS)

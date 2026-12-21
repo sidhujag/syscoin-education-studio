@@ -6,7 +6,7 @@ const {mkdirSync,mkdtempSync,readFileSync,readdirSync,rmSync,writeFileSync}=requ
 const {tmpdir}=require("node:os");
 const path=require("node:path");
 const config=require("../vercel.json");
-const assets=["access.js","app.js","apps-shell.css","apps-shell.js","apps.css","apps.js","chat-nav.js","chat-size.js","chat.js","community.js","engineering.js","groups.js","hosting.js","inbox.js","index.html","knowledge.css","knowledge.js","learning.js","media.js","oversight.js","participants.css","participants.js","peer-compute.js","peers.js","public.js","research.js","resources.js","signin.html","signin.js","storyboard.js","style.css","syscoin.svg","thread-files.js","ui.js","voice.js","work.js","worklog.js"];
+const assets=["access.js","app-sandbox.html","app-view.js","app.js","apps-shell.css","apps-shell.js","apps.css","apps.js","chat-nav.js","chat-size.js","chat.js","community.js","engineering.js","groups.js","hosting.js","inbox.js","index.html","knowledge.css","knowledge.js","learning.js","media.js","oversight.js","participants.css","participants.js","peer-compute.js","peers.js","public.js","research.js","resources.js","signin.html","signin.js","storyboard.js","style.css","syscoin.svg","thread-files.js","ui.js","voice.js","work.js","worklog.js"];
 
 function headers(route){
   const values={};
@@ -90,14 +90,24 @@ test("The deployment filter preserves a pinned Git commit for private Studio fix
   assert.match(config.functions["api/studio.py"].excludeFiles,/\.git\/\*\*/);
 });
 
-test("Static files and the same-origin Studio API forbid caching and embedding",()=>{
+test("Only the isolated Apps relay permits embedding and all assets forbid caching",()=>{
   for(const route of ["/","/api/studio",...assets.map(file=>"/"+file)]){
     const fields=headers(route);
     assert.match(fields["Cache-Control"],/\bno-store\b/);
-    assert.equal(fields["X-Frame-Options"],"DENY");
     assert.equal(fields["X-Content-Type-Options"],"nosniff");
     const policy=fields["Content-Security-Policy"];
     assert.match(policy,/default-src 'none'/);
+    if(route==="/app-sandbox.html"){
+      assert.equal(fields["X-Frame-Options"],"SAMEORIGIN");
+      assert.equal(fields["Referrer-Policy"],"no-referrer");
+      assert.match(policy,/frame-ancestors 'self';/);
+      assert.match(policy,/^sandbox allow-scripts;/);
+      for(const directive of ["connect-src","frame-src","form-action","object-src","base-uri","worker-src"])
+        assert.ok(policy.includes(directive+" 'none';"),directive);
+      assert.doesNotMatch(policy,/unsafe-eval|allow-same-origin|https?:/);
+      continue;
+    }
+    assert.equal(fields["X-Frame-Options"],"DENY");
     assert.match(policy,/frame-ancestors 'none'/);
     assert.doesNotMatch(policy,/unsafe-inline|unsafe-eval/);
   }

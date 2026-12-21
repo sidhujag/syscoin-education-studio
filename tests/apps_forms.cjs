@@ -1,0 +1,530 @@
+// The shipped owner and participant portals. No provider, messages or network.
+const {after,before,test}=require("node:test");
+const assert=require("node:assert/strict");
+const path=require("node:path");
+const {chromium}=require("playwright-core");
+const {headers}=require("../vercel.json");
+const site="https://forms.example.invalid";
+let browser;
+before(async()=>{browser=await chromium.launch({executablePath:process.env.CHROME_PATH});});
+after(()=>browser?.close());
+const button=(p,name)=>p.getByRole("button",{name,exact:true});
+const shot=(p,name)=>process.env.STUDIO_TEST_SHOTS&&
+  p.screenshot({path:path.join(process.env.STUDIO_TEST_SHOTS,"form-"+name+".png")});
+
+async function mount(t,role="owner",width=390,access="on"){
+  const owner=role==="owner",p=await browser.newPage({viewport:{width,height:840},
+    hasTouch:width<600,offline:true,serviceWorkers:"block"});
+  p.setDefaultTimeout(3500);
+  const now=Math.floor(Date.now()/1000),errors=[],seen=[],state={},results=new Map();
+  await p.clock.install({time:new Date(now*1000)});
+  p.on("pageerror",e=>{
+    // Playwright's serviceWorkers:"block" injects a navigator.serviceWorker
+    // read on every frame, even where the browser's sandbox forbids it.
+    if(state.html&&e.message==="Failed to read the 'serviceWorker' property from 'Navigator': Service worker is disabled because the context is sandboxed and lacks the 'allow-same-origin' flag.")return;
+    errors.push(e.message);
+  });
+  t.after(async()=>{await p.close();assert.deepEqual(errors,[]);});
+  const user={role,apps:true,email:role+"@example.invalid",expires_at:now+3600,channels:!owner,conversations:true};
+  const human={id:"human-"+"7".repeat(32),name:"Janet Li"};
+  const members=[{id:"coordinator",name:"Aster",role:"Coordinator",sector:"studio"},
+    {id:"eng",name:"Sam",role:"Engineer",sector:"engineering",manager_id:"coordinator"}];
+  const room={id:8,title:"Infrastructure",latest:39,revision:7,updated_at:now,app_revision:1};
+  const app={id:"lab",revision:"r1",name:"Build status",provider:"Test Lab",enabled:access==="on",
+    permissions:{invoke:access!=="none",present:true,subscribe:true}};
+  const tool={name:"check",version:"a".repeat(64),title:"Check a build",present:true,
+    inputSchema:{type:"object",required:["build","stage"],properties:{
+      build:{type:"string",title:"Build",minLength:2},stage:{type:"string",enum:["Test","Release"]}}}};
+  const destination={thread:owner?"owner:eng":"group:8",root:0};
+  const card={event:39,app:app.id,name:app.name,revision:app.revision,provider:app.provider,tool:tool.name,
+    version:tool.version,destination,stamp:"s1",author:"Sam",audience:owner?"Private with Sam":"#Infrastructure · 3 people",
+    mode:"form",summary:"Form · check",updated:now,can_fill:app.enabled,can_enable:access==="off"};
+  const items=Array.from({length:39},(_,i)=>({id:i+1,created_at:now-45+i,member_id:"eng",body:"Checking build "+(i+1)}));
+  Object.assign(items.at(-1),{body:"Shared an app form.",app_card:card});
+  const log=action=>seen.filter(b=>b.action===action);
+  function application(b){
+    switch(b.action){
+    case "catalog":return {items:[app],pins:[],next:null};
+    case "tools":return {items:[tool],next:null};
+    case "describe":return b.form_ref?{app,item:{...tool,form_ref:b.form_ref}}:{item:tool};
+    case "view":return {app:app.id,revision:app.revision,tool:tool.name,version:tool.version,
+      html:state.html,...(b.source?{summary:results.get(b.source).summary,data:results.get(b.source).data}:{})};
+    case "view_check":return {current:app.enabled};
+    case "shared":return {items:items.at(-1).app_card?[card]:[],next:null};
+    case "preview":return {title:card.summary,audience:card.audience,form:true,stamp:"fresh",choices:[],post_id:"post1"};
+    case "share":return {item:card};
+    case "preferences":
+      app.enabled=b.enabled;Object.assign(card,{stamp:"after",can_fill:true,can_enable:false});
+      return {item:app};
+    case "call":{
+      const item={request_id:b.request_id,state:"succeeded",summary:"Build "+b.arguments.build+" passed.",
+        present:true,app:b.app,revision:b.revision,tool:b.tool,version:b.version,data:{days:7},updated:now};
+      if(state.html)Object.assign(item,{provider_view:true,provider_stamp:"a".repeat(32)});
+      results.set(b.request_id,item);return {item};
+    }
+    case "receipt":return {item:results.get(b.request_id)};
+    default:throw Error("Unexpected action "+b.action);
+    }
+  }
+  await p.route("**/*",async route=>{
+    try{
+      const req=route.request(),u=new URL(req.url());
+      assert.equal(u.origin,site);
+      if(u.pathname!=="/api/studio"){
+        assert.match(u.pathname,/^\/(?:[\w-]+\.(js|css|svg)|app-sandbox\.html)?$/);
+        if(u.pathname==="/app-sandbox.html")state.frames=(state.frames||0)+1;
+        return await route.fulfill({path:path.join(__dirname,"../portal",u.pathname==="/"?"index.html":u.pathname),
+          headers:Object.fromEntries(headers.filter(r=>new RegExp("^"+r.source+"$").test(u.pathname)&&
+              !(state.noPolicy&&r.source==="/app-sandbox.html"))
+            .flatMap(r=>r.headers.map(h=>[h.key,h.value])))});
+      }
+      const op=u.searchParams.get("op"),member=u.searchParams.get("member"),root=Number(u.searchParams.get("root"));
+      if(req.method()==="POST")assert.equal(op,"apps");
+      let json;
+      switch(op){
+      case "session":json=user;break;
+      case "snapshot":json={now,members,version:1,usage:{calls:0,budget:1},enabled:false,projects:[],activity:[],cases:[],
+        app_revision:room.app_revision};break;
+      case "conversations":json={channels:[room]};break;
+      case "messages":json={member,items:member==="eng"?items:[]};break;
+      case "channel-list":json={...human,channels:[room],members,tasks:[]};break;
+      case "channel-read":case "conversation":
+        json={thread:"group:8",group:{...room,members:["eng"],people:[human]},names:{[human.id]:human.name},
+          ...(root?{root:items.find(row=>row.id===root),items:[]}: {items})};break;
+      case "apps":{
+        const body=req.postDataJSON();seen.push(body);
+        if(state.wait===body.action)await state.gate;
+        if(body.form_ref&&(!card.can_fill||card.stamp!==body.form_ref.stamp))
+          return await route.fulfill({status:410,json:{error:"This form changed. Reopen it from the chat."}});
+        if(state.fail===body.action)return await route.fulfill({status:503,json:{error:"Unavailable"}});
+        if(body.action==="view_check"&&!app.enabled)
+          return await route.fulfill({status:409,json:{error:"Check access."}});
+        json=application(body);
+        if(state.drop===body.action){state.drop=null;return await route.abort();}
+        break;
+      }
+      default:throw Error("Unexpected request "+op);
+      }
+      await route.fulfill({json});
+    }catch(e){errors.push(e.message);await route.abort().catch(()=>{});}
+  });
+  await p.goto(site,{waitUntil:"domcontentloaded"});
+  if(owner)await p.locator('#people [data-member="eng"]').click();
+  const row=p.locator((owner?"#messages":".ph-main .ph-feed")+' [data-message="39"] .ap-card');
+  await row.waitFor();
+  const poll=async()=>{
+    const tick=p.waitForResponse(r=>r.url().includes(owner?"op=snapshot":"op=channel-list"));
+    await p.clock.fastForward(6100);await tick;
+  };
+  return {p,app,tool,card,state,row,log,items,room,poll};
+}
+for(const role of ["owner","participant"])for(const width of [320,390,1320]){
+  test(role+" fills the exact operation privately at "+width,async t=>{
+    const {p,app,tool,card,row,log,poll}=await mount(t,role,width);
+    await poll();
+    assert.deepEqual(log("describe"),[]);assert.deepEqual(log("call"),[]);
+    assert.match(await row.innerText(),/Test Lab · lab/);
+    await shot(p,role+"-"+width);
+    await button(row,"Fill privately").click();
+    const input=row.locator("input"),run=button(row,"Run privately");
+    await input.fill("7");await run.click();assert.deepEqual(log("call"),[]);
+    await input.fill("735");await run.click();assert.deepEqual(log("call"),[]);
+    await row.locator("select").selectOption({label:"Test"});
+    await input.focus();await input.evaluate(el=>el.setSelectionRange(2,2));
+    await poll();
+    assert.deepEqual(await input.evaluate(el=>[el===document.activeElement,el.selectionStart,el.value]),[true,2,"735"]);
+    assert.equal(await row.evaluate(n=>n.scrollWidth<=n.clientWidth+1),true);
+    await shot(p,"edit-"+role+"-"+width);
+    await run.click();
+    await p.getByText("Only you in Studio",{exact:true}).waitFor();
+    const form_ref={event:39,destination:card.destination,stamp:card.stamp};
+    assert.deepEqual(log("describe"),[{action:"describe",app:app.id,revision:app.revision,tool:tool.name,version:tool.version,form_ref}]);
+    assert.deepEqual(log("shared"),[{action:"shared",destination:card.destination,events:[39]}]);
+    assert.deepEqual(log("call")[0].form_ref,form_ref);
+    assert.equal(log("call").length,1);
+    assert.deepEqual(log("call")[0].arguments,{build:"735",stage:"Test"});
+    assert.equal(log("call")[0].version,tool.version);
+    assert.equal(log("share").length,0);
+    assert.equal(log("preview").length,0);
+  });
+}
+
+async function edit(row){
+  await button(row,"Fill privately").click();
+  await row.locator("input").first().fill("735");await row.locator("select").selectOption({label:"Test"});
+}
+async function pick(p,owner){
+  await p.locator((owner?"#send":".ph-main")+" .apps-add").click();
+  await p.locator(".apps-result").first().click();
+  await p.locator(".ap-panel .ap-form").waitFor();
+}
+for(const role of ["owner","participant"]){
+  test(role+" shares only a blank form, reviews audience and retries the same share",async t=>{
+    const {p,card,log,state,tool}=await mount(t,role,role==="owner"?1320:320);
+    await pick(p,role==="owner");
+    await p.locator(".ap-panel .ap-field input").fill("Private draft");
+    await button(p,"Share blank form…").click();
+    const send=button(p,"Share form");
+    await send.waitFor();
+    const base={app:card.app,revision:card.revision,destination:card.destination,source:"form:"+tool.version+":"+tool.name};
+    assert.deepEqual(log("preview"),[{action:"preview",...base}]);
+    assert.equal(log("share").length,0);assert.equal(log("receipt").length,0);assert.equal(log("call").length,0);
+    assert.ok((await p.locator(".ap-panel").innerText()).includes(card.audience));
+    assert.doesNotMatch(await p.locator(".ap-panel").innerText(),/Private draft/);
+    await shot(p,"review-"+role);
+    state.drop="share";
+    await send.click();
+    await button(p,"Retry same share").click();
+    await p.getByText("Shared in chat",{exact:true}).waitFor();
+    assert.deepEqual(log("share"),Array(2).fill({action:"share",...base,mode:"form",stamp:"fresh",request_id:"post1"}));
+    assert.deepEqual(log("receipt"),[]);assert.deepEqual(log("call"),[]);
+    await button(p,"Back").click();
+    assert.equal(await p.locator(".ap-panel .ap-field input").inputValue(),"Private draft");
+    assert.equal(log("share").length,2);
+  });
+  test(role+" lost private reply uses one receipt with no automatic send",async t=>{
+    const {p,row,log,state,poll}=await mount(t,role);
+    await edit(row);state.drop="call";
+    await row.locator("input").press("Enter");
+    await button(p,"Check receipt").waitFor();
+    await poll();
+    assert.equal(log("receipt").length,0);
+    await button(p,"Check receipt").click();
+    await p.getByText("Only you in Studio",{exact:true}).waitFor();
+    assert.equal(log("receipt")[0].request_id,log("call")[0].request_id);
+    await button(p,"Back").click();await p.locator(".ap-panel .ap-form").waitFor();
+    assert.equal(log("call").length,1);assert.equal(log("share").length,0);
+  });
+  test(role+" must enable for themselves and reopen the exact post",async t=>{
+    const {p,row,log}=await mount(t,role,390,"off");
+    assert.equal(await button(row,"Fill privately").count(),0);
+    await button(row,"Open").click();await button(p,"Review app access").click();
+    const enable=button(p,"Enable app");
+    await enable.waitFor();assert.deepEqual(log("preferences"),[]);assert.deepEqual(log("describe"),[]);
+    await enable.click();await button(p,"Back to form").click();
+    const open=button(p,"Open private form");
+    await open.waitFor();
+    assert.equal(log("preferences")[0].from_event,39);
+    assert.deepEqual(log("describe"),[]);
+    await open.click();await p.locator(".ap-panel .ap-field input").fill("713");
+    assert.equal(log("describe").length,1);assert.deepEqual(log("call"),[]);
+  });
+}
+test("A changed invitation refuses old input at submission",async t=>{
+  const {p,row,card,log}=await mount(t);
+  await edit(row);card.stamp="changed";
+  await button(row,"Run privately").click();await p.getByText(/This form changed/).waitFor();
+  assert.equal(log("call").length,0);
+  assert.equal(log("describe").length,1);
+});
+test("A form withdrawn during submission releases the request and keeps the private draft out of chat",async t=>{
+  const {p,row,card,state,log}=await mount(t,"participant",390);
+  await edit(row);
+  let release;
+  state.wait="call";state.gate=new Promise(ok=>{release=ok;});
+  const pending=p.waitForRequest(r=>r.url().endsWith("?op=apps")&&r.postDataJSON().action==="call");
+  await button(row,"Run privately").click();await pending;
+  delete card.can_fill;release();
+  await p.getByText(/This form changed/).waitFor();
+  assert.equal(await button(p,"Run privately").isDisabled(),true);
+  assert.equal(log("call").length,1);
+  assert.deepEqual(log("receipt"),[]);assert.deepEqual(log("share"),[]);
+  await button(p,"Close Apps").click();
+  assert.doesNotMatch(await row.innerText(),/735/);
+});
+test("The publisher reviews the exact server supplied caption before sharing",async t=>{
+  const {p,tool,log}=await mount(t,"owner",1320);
+  tool.form_source="form:label:"+"d".repeat(64)+":"+JSON.stringify([tool.version,tool.name,"Build status"]);
+  await pick(p,true);
+  await button(p,"Share blank form…").click();await button(p,"Share form").click();
+  await p.getByText("Shared in chat",{exact:true}).waitFor();
+  assert.equal(log("preview")[0].source,tool.form_source);
+  assert.equal(log("share")[0].source,tool.form_source);
+  assert.deepEqual(log("call"),[]);
+});
+test("A stale post cannot open the schema and the new summary offers no action",async t=>{
+  const {p,row,room,poll,log,card}=await mount(t);
+  delete card.can_fill;
+  await button(row,"Fill privately").click();
+  await row.getByText(/This form changed/).waitFor();
+  room.app_revision++;await poll();
+  await button(row,"Fill privately").waitFor({state:"hidden"});
+  await button(row,"Open").click();await p.locator(".ap-panel .ap-summary").waitFor();
+  assert.doesNotMatch(await p.locator(".ap-panel").innerText(),/Open private form|Review app access/);
+  assert.equal(log("describe").length,1);
+  assert.equal(log("describe")[0].form_ref.event,39);
+  assert.deepEqual(log("call"),[]);
+});
+test("Schema delay never steals the composer or submits a draft",async t=>{
+  const {p,row,state,log}=await mount(t);
+  let release;
+  state.wait="describe";state.gate=new Promise(ok=>{release=ok;});
+  const describe=p.waitForRequest(r=>r.url().endsWith("?op=apps")&&r.postDataJSON().action==="describe");
+  await button(row,"Fill privately").click();await describe;
+  const draft=p.locator("#draft");await draft.fill("Do deploy.");await draft.evaluate(el=>el.setSelectionRange(2,2));
+  release();await row.locator("input").waitFor();
+  await p.keyboard.type(" not");assert.equal(await draft.inputValue(),"Do not deploy.");
+  assert.deepEqual(log("call"),[]);
+});
+test("A large form uses the same exact operation directly in the panel",async t=>{
+  const {p,row,log,tool}=await mount(t,"participant",320);
+  for(const key of ["os","date","release"])tool.inputSchema.properties[key]={type:"string"};
+  await button(row,"Fill privately").click();await p.locator(".ap-panel .ap-field input").first().waitFor();
+  assert.equal(await row.locator("input").count(),0);
+  assert.equal(log("describe").length,1);assert.equal(log("tools").length,0);
+  assert.equal(log("call").length,0);
+});
+test("A required manual choice and an exact wide integer stay intact on the wire",async t=>{
+  const {p,row,log,tool}=await mount(t);
+  tool.inputSchema.properties.build={type:"integer",enum:[JSON.rawJSON("9007199254740992"),JSON.rawJSON("9007199254740993")]};
+  const sent=[];
+  p.on("request",r=>{if(r.url().endsWith("?op=apps")&&r.postDataJSON().action==="call")sent.push(r.postData());});
+  await button(row,"Fill privately").click();
+  await row.locator("select").last().selectOption({label:"Test"});await button(row,"Run privately").click();
+  assert.deepEqual(log("call"),[]);
+  await row.locator("select").first().selectOption({label:"9007199254740993"});await button(row,"Run privately").click();
+  await p.getByText("Only you in Studio",{exact:true}).waitFor();
+  assert.equal(sent.length,1);assert.match(sent[0],/"build":9007199254740993\b/);
+});
+test("Chat and app drafts stay separate and return to the right event and caret",async t=>{
+  const {p,row,log}=await mount(t,"owner",1320);
+  await p.locator("#draft").fill("Leave this unsent");
+  await edit(row);
+  assert.equal(await p.locator("#draft").inputValue(),"Leave this unsent");
+  await p.locator("#draft").fill("");
+  const input=row.locator("input");
+  await input.focus();await input.evaluate(el=>el.setSelectionRange(1,2));
+  await p.locator('#chat-rail [data-thread="dm:coordinator"]').click();
+  await row.waitFor({state:"hidden"});
+  await pick(p,true);
+  assert.equal(await p.locator(".ap-panel input").first().inputValue(),"");
+  await button(p,"Close Apps").click();
+  await p.locator('#chat-rail [data-thread="dm:eng"]').click();
+  await button(row,"Fill privately").click();await input.waitFor();
+  assert.deepEqual(await input.evaluate(el=>[el.value,el.selectionStart,el.selectionEnd]),["735",1,2]);
+  assert.equal(await p.locator("#draft").inputValue(),"");
+  await button(row,"Open").click();
+  await button(p,"Open private form").click();
+  assert.equal(await p.locator(".ap-panel .ap-field input").inputValue(),"735");
+  assert.equal(await input.count(),0);
+  assert.equal(log("call").length,0);
+});
+test("A changed operation version and a changed grant cannot silently run",async t=>{
+  const {p,row,tool,log}=await mount(t);
+  tool.version="b".repeat(64);
+  await button(row,"Fill privately").click();
+  await row.getByText(/no longer available/).waitFor();
+  assert.equal(await row.locator("input").count(),0);
+  tool.present=false;
+  await pick(p,true);
+  assert.equal(await button(p,"Share blank form…").count(),0);
+  assert.equal(log("call").length,0);
+});
+test("Leaving before final confirmation cannot run on a later page",async t=>{
+  const {p,row,state,log}=await mount(t,"owner",1320);
+  await edit(row);
+  let release;
+  state.wait="shared";state.gate=new Promise(ok=>{release=ok;});
+  const gate=p.waitForRequest(r=>r.url().endsWith("?op=apps")&&r.postDataJSON().action==="shared");
+  await button(row,"Run privately").click();await gate;
+  await button(p,"Close Apps").click();
+  release();await p.clock.fastForward(6500);
+  await button(row,"Fill privately").click();await row.locator("input").waitFor();
+  assert.equal(await row.locator("input").inputValue(),"735");
+  assert.deepEqual(log("call"),[]);
+});
+test("An active private call reserves the same operation until its receipt",async t=>{
+  const {p,row,state,log}=await mount(t,"participant",1320);
+  await edit(row);
+  let release;
+  state.wait="call";state.gate=new Promise(ok=>{release=ok;});
+  const call=p.waitForRequest(r=>r.url().endsWith("?op=apps")&&r.postDataJSON().action==="call");
+  await button(row,"Run privately").click();await call;await button(p,"Close Apps").click();
+  await button(row,"Fill privately").click();
+  await button(p,"Check receipt").waitFor();
+  assert.equal(await button(p,"Run privately").isDisabled(),true);
+  release();
+  await p.getByText(/Request finished/).waitFor();
+  await button(p,"Check receipt").click();
+  await p.getByText("Only you in Studio",{exact:true}).waitFor();
+  assert.equal(log("call").length,1);
+  assert.equal(log("receipt")[0].request_id,log("call")[0].request_id);
+});
+
+test("Shared lists an invitation and opens the pinned private operation without a present grant",async t=>{
+  const {p,app,log,card}=await mount(t,"participant");
+  app.permissions.present=false;
+  await p.locator(".ph-main .apps-add").click();await p.locator(".apps-shared").click();
+  const entry=p.locator(".ap-row").first();await entry.waitFor();
+  assert.match(await entry.innerText(),/Build status · Form/);
+  await entry.click();
+  const open=button(p,"Open private form");
+  await open.waitFor();assert.deepEqual(log("describe"),[]);
+  await open.click();await p.locator(".ap-panel input").first().waitFor();
+  assert.equal(log("describe")[0].version,card.version);
+  assert.equal(log("tools").length,0);assert.equal(await button(p,"Share blank form…").count(),0);
+  assert.equal(log("call").length,0);
+});
+test("The discussion root stays in the blank review without sending the thread draft",async t=>{
+  const {p,log,card}=await mount(t,"owner",1320);
+  card.destination={thread:"group:8",root:0};
+  await p.locator('#chat-rail [data-thread="group:8"]').click();
+  await p.locator('#messages [data-message="38"] .thread-open').click();
+  await p.locator("#discussion-draft").fill("Leave this out");
+  await p.locator(".discussion-compose .apps-add").click();
+  await p.locator(".apps-result").first().click();
+  await button(p,"Share blank form…").click();await button(p,"Share form").waitFor();
+  assert.deepEqual(log("preview")[0].destination,{thread:"group:8",root:38});
+  assert.doesNotMatch(JSON.stringify(log("preview")),/Leave this out/);
+  await button(p,"Close Apps").click();
+  assert.equal(await p.locator("#discussion-draft").inputValue(),"Leave this out");
+  assert.deepEqual(log("share"),[]);assert.deepEqual(log("call"),[]);
+});
+
+// A tiny MCP Apps peer, served through the shipped relay and actual CSP.
+// No scripts run when a message, a form or a result appears in the timeline.
+const viewFixture=`<!doctype html>
+<input id="build" value="735"><button disabled id="ask">Check</button><output></output>
+<script>
+ const send=body=>parent.postMessage({jsonrpc:"2.0",...body},"*");
+ const ask=document.querySelector("#ask"),output=document.querySelector("output");
+ let lastField;
+ document.addEventListener("focusin",e=>lastField=e.target.matches("input")?e.target:null);
+ addEventListener("focus",()=>{if(document.activeElement===document.body)lastField?.focus({preventScroll:true});});
+ let schema;
+ addEventListener("message",e=>{
+   const msg=e.data,body=msg.params;
+   if(msg.id===1){
+     schema=msg.result.hostContext.toolInfo?.tool;
+     send({method:"ui/notifications/initialized"});
+   }else if(msg.method==="ui/notifications/tool-input"){
+     output.textContent=JSON.stringify(body.arguments);
+     ask.disabled=!schema;
+   }else if(msg.method==="ui/notifications/tool-result"){
+     output.textContent+=" "+body.content[0].text;
+   }else if(msg.id===2){
+     output.textContent=msg.error?"Cancelled":msg.result.content[0].text;
+   }else if(msg.id===3)output.textContent=String(msg.error?.code);
+ });
+ ask.onclick=()=>send({id:2,method:"tools/call",params:{name:schema.name,
+   arguments:{build:document.querySelector("#build").value,stage:"Test"}}});
+ send({id:1,method:"ui/initialize",params:{protocolVersion:"2026-01-26",
+   appInfo:{name:"Independent viewer",version:"1"},appCapabilities:{}}});
+</script>`;
+async function interactive(t,role="owner",width=1320){
+  const self=await mount(t,role,width);
+  const {p,tool,state,log}=self;
+  state.html=viewFixture;
+  Object.assign(tool,{provider_view:true,provider_stamp:"b".repeat(32)});
+  await pick(p,role==="owner");
+  const open=button(p,"Open interactive view");
+  await open.waitFor();
+  assert.deepEqual(log("view"),[]);
+  assert.equal(state.frames,undefined);
+  const frame=p.frameLocator(".ap-view-frame").frameLocator("iframe");
+  const start=async()=>{await open.click();await frame.locator("#ask:enabled").waitFor();};
+  return {...self,frame,start,open};
+}
+for(const [role,width] of [["owner",1320],["participant",320]]){
+  test(role+" provider form and receipt use one exact approved operation",async t=>{
+    const {p,log,frame,tool,state,open,start}=await interactive(t,role,width);
+    await start();
+    assert.deepEqual(p.frames().map(f=>f.url()),[site+"/",site+"/app-sandbox.html","about:srcdoc"]);
+    for(const f of p.frames().slice(1))assert.equal(await f.evaluate(()=>window.origin),"null");
+    await frame.locator("#ask").click();
+    const review=p.locator(".ap-view-review");
+    await review.waitFor();assert.match(await review.innerText(),/735/);
+    assert.deepEqual(log("call"),[]);
+    await button(p,"Go back").click();
+    await frame.getByText("Cancelled").waitFor();
+    await frame.locator("input").fill("748");
+    await frame.locator("#ask").click();
+    await button(p,"Run privately").click();
+    await frame.getByText("Build 748 passed.").waitFor();
+    const [request]=log("call");
+    assert.equal(request.version,tool.version);
+    assert.equal(request.provider_stamp,tool.provider_stamp);
+    assert.deepEqual(request.arguments,{build:"748",stage:"Test"});
+    await button(p,"Open private result").click();
+    await open.waitFor();
+    assert.equal(state.frames,1);
+    await open.click();
+    await frame.getByText("{} Build 748 passed.").waitFor();
+    assert.equal(await frame.locator("#ask").isEnabled(),false);
+    assert.equal(log("view")[1].source,request.request_id);
+    assert.equal(log("view")[1].provider_stamp,"a".repeat(32));
+    await button(p,"Back").click();
+    await p.locator(".ap-answer").waitFor();
+    assert.equal(p.frames().length,1);
+    assert.equal(log("call").length,1);assert.deepEqual(log("share"),[]);
+  });
+  test(role+" provider view can retain its own focused input through expand, restore and changing docks",async t=>{
+    const {p,state,frame,log,start}=await interactive(t,role,width);
+    await start();
+    await frame.locator("input").fill("926");
+    await button(p,"Expand app").click();
+    await button(p,"Return to panel").click();
+    await frame.locator("input").focus();
+    await frame.locator("input").selectText();
+    await p.setViewportSize({width:width===320?1320:390,height:710});
+    await p.locator(width===320?".apps-host[open]:not(:modal)":".apps-host:modal").waitFor();
+    await p.keyboard.type("735");
+    assert.equal(await frame.locator("input").inputValue(),"735");
+    await p.setViewportSize({width,height:844});
+    await p.locator(width!==320?".apps-host[open]:not(:modal)":".apps-host:modal").waitFor();
+    await p.keyboard.type("9");
+    assert.equal(await frame.locator("input").inputValue(),"7359");
+    assert.equal(state.frames,1);
+    assert.equal(log("view").length,1);assert.deepEqual(log("call"),[]);
+  });
+}
+test("A provider request with a lost response opens the right receipt",async t=>{
+  const {p,log,frame,state,start}=await interactive(t,"participant",390);
+  state.drop="call";
+  await start();await frame.locator("#ask").click();
+  await button(p,"Run privately").click();await button(p,"Check receipt").click();
+  await p.locator(".ap-answer").waitFor();
+  assert.equal(log("call").length,1);assert.equal(log("receipt")[0].request_id,log("call")[0].request_id);
+  assert.equal(state.frames,1);
+});
+test("A provider view cannot call another tool or supply an inexact integer",async t=>{
+  const {p,frame,log,start}=await interactive(t);
+  await start();
+  for(const [name,n,code] of [["different",1,-32601],["check",Number.MAX_SAFE_INTEGER+1,-32602]]){
+    await frame.locator("input").evaluate((_,{name,n})=>{
+      parent.postMessage({jsonrpc:"2.0",id:3,method:"tools/call",params:{name,arguments:{build:n}}},"*");
+    },{name,n});
+    await frame.getByText(String(code)).waitFor();
+  }
+  assert.equal(await p.locator(".ap-view-review").count(),0);
+  assert.deepEqual(log("call"),[]);
+});
+test("Confirmed withdrawal retires an open provider review without submission",async t=>{
+  const {p,app,frame,room,log,poll,start}=await interactive(t);
+  await start();await frame.locator("#ask").click();await p.locator(".ap-view-review").waitFor();
+  app.enabled=false;room.app_revision++;
+  await poll();await button(p,"Back to Studio").waitFor();
+  assert.equal(p.frames().length,1);
+  assert.equal(await button(p,"Run privately").count(),0);
+  assert.equal(log("view_check").length,1);assert.deepEqual(log("call"),[]);
+});
+test("A delayed provider response cannot reopen a closed form",async t=>{
+  const {p,open,state,log}=await interactive(t);
+  let release;
+  state.wait="view";state.gate=new Promise(ok=>{release=ok;});
+  const reply=p.waitForResponse(r=>r.url().endsWith("?op=apps")&&r.request().postDataJSON().action==="view");
+  await open.click();await button(p,"Close Apps").click();release();await reply;
+  await pick(p,true);await open.waitFor();
+  assert.equal(state.frames,undefined);assert.equal(log("view").length,1);
+  assert.deepEqual(log("call"),[]);
+});
+test("A missing sandbox policy cannot receive a provider document",async t=>{
+  const {p,state,open,log}=await interactive(t);
+  state.noPolicy=true;
+  await open.click();
+  await p.locator(".ap-view-frame").waitFor({state:"attached"});
+  await p.clock.fastForward(11000);
+  await button(p,"Back to Studio").click();await open.waitFor();
+  assert.equal(state.frames,1);assert.equal(p.frames().length,1);
+  assert.deepEqual(log("call"),[]);
+});

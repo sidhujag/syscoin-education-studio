@@ -20,6 +20,8 @@
 /portal/*
 !/portal/index.html
 !/portal/app.js
+!/portal/app-sandbox.html
+!/portal/app-view.js
 !/portal/apps.js
 !/portal/apps.css
 !/portal/apps-shell.js

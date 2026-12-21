@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="referrer" content="no-referrer">
+<title>Studio app viewer</title>
+<style>
+  html,body,iframe{display:block;width:100%;height:100%;margin:0;border:0}
+</style>
+<body>
+<script>
+"use strict";
+// This fixed relay is served with an HTTP sandbox, so even on a Studio
+// hostname its effective origin must be opaque. Missing headers fail closed.
+if(window.origin==="null"&&parent!==window){
+  const ready="ui/notifications/sandbox-proxy-ready",load="ui/notifications/sandbox-resource-ready";
+  const host=location.origin;
+  let view;
+  addEventListener("message",e=>{
+    const packet=e.data;
+    if(e.ports.length||!packet||packet.jsonrpc!=="2.0")return;
+    const reserved=typeof packet.method==="string"&&packet.method.startsWith("ui/notifications/sandbox-");
+    if(e.source===parent&&e.origin===host){
+      if(view&&packet.method==="ui/notifications/sandbox-focus"&&document.hasFocus())view.contentWindow.focus();
+      if(!view&&packet.method===load&&typeof packet.params?.html==="string"){
+        view=document.createElement("iframe");
+        view.title="Interactive app";
+        view.sandbox="allow-scripts allow-same-origin";
+        view.referrerPolicy="no-referrer";
+        // Inherit the relay's sandbox, CSP and permission restrictions.
+        view.srcdoc=packet.params.html;
+        document.body.append(view);
+      }else if(view&&!reserved)view.contentWindow.postMessage(packet,"*");
+    }else if(view&&e.source===view.contentWindow&&e.origin==="null"&&!reserved){
+      parent.postMessage(packet,host);
+    }
+  });
+  parent.postMessage({jsonrpc:"2.0",method:ready,params:{}},host);
+}
+</script>
+</body>
+</html>

@@ -1,5 +1,5 @@
-// The shell owns the session and chat. Everything below is native UI over the
-// same authorized operations a headless client sees. No server-supplied markup.
+// The shell owns the session and chat. Native controls use the same operations
+// as the headless SDK. Opted-in provider markup stays inside the isolated relay.
 import {node,showProgress} from "./ui.js";
 
 const symbols={
@@ -434,7 +434,7 @@ export function createApps(host){
   const stack=[],drafts=new Map(),calls=new Map(),sends=new Map(),votes=new Map();
   const cards=new Map();
   let session=0,serial=0,pinRead=0,accessRead=0,origin,expanded=false,timer,pruning=false;
-  let discovery=false,reloadSearch,settingsChange=0,checking;
+  let discovery=false,reloadSearch,settingsChange=0,checking,closeProvider;
   const installs=new Map();
   const current=()=>stack.at(-1);
   const valid=o=>!document.hidden&&(!host.current||host.current(o));
@@ -448,6 +448,7 @@ export function createApps(host){
   }
   function close(){
     if(!stack.length)return;
+    stopProvider();
     finishCheck(true);
     serial++;clearTimeout(timer);stack.length=0;origin=null;reloadSearch=null;
     document.removeEventListener("visibilitychange",visibility);
@@ -493,7 +494,11 @@ export function createApps(host){
   }
   function back(){
     if(stack.length<2)return close();
-    stack.pop();paint(true);
+    const from=stack.pop();
+    // A provider view checks its own operation. Its prior page can still
+    // hold old preferences, even the opposite value of Enabled.
+    if(from.kind==="provider"&&current()?.app?.id)current().checkReturn=true;
+    paint(true);
   }
   function escape(){
     if(!current())return false;
@@ -503,6 +508,8 @@ export function createApps(host){
   }
   function visibility(){
     if(document.hidden){
+      stopProvider();
+      if(current()?.kind==="provider")current().opened=false;
       remember();serial++;clearTimeout(timer);reloadSearch=null;main.replaceChildren();tabs.replaceChildren();bar.replaceChildren();return;
     }
     if(valid(origin))refresh();
@@ -542,6 +549,21 @@ export function createApps(host){
   async function checkAccess(revision,change){
     let v=current();
     if(!live(serial))return;
+    if(v.kind==="provider"){
+      const token=serial;
+      if(!v.opened){
+        if(!main.childElementCount)providerStopped(v,"Open the interactive view again to continue.",true);
+        return;
+      }
+      try{
+        const check=await host.api({action:"view_check",...v.ref});
+        if(check?.current!==true)throw Error();
+      }catch(e){
+        if(change===accessRead&&live(token))providerStopped(v,definite(e)?
+          "Access changed. Return to Studio for the current item.":"Couldn’t check access. The view was closed.",!definite(e));
+      }
+      return;
+    }
     // Older servers supply only the workspace revision. It can excuse one
     // matching notification, never a later change back to the same value.
     const applied=v.applied;
@@ -766,8 +788,12 @@ export function createApps(host){
     }
   }
   function paint(returning=false,focus=true){
+    stopProvider();
     if(current()?.expired)return back();
     const token=++serial,v=current();
+    // An inline Run belongs only to this opening, never to Back or a refresh.
+    const inlineArgs=v.inlineArgs;
+    delete v.inlineArgs;
     if(checking&&checking.app!==v.app)finishCheck(true);
     if(!valid(origin))return;
     // The outgoing heading or button can still own focus until it is detached.
@@ -780,6 +806,12 @@ export function createApps(host){
     const size=toolButton(expanded?"restore":"expand",expanded?"Return to panel":"Expand app",resize);
     size.classList.add("ap-size");
     top.replaceChildren(toolButton("back","Back",back),title,size,toolButton("close","Close Apps",close));
+    if(v.checkReturn){
+      delete v.checkReturn;
+      bar.append(showProgress(hint(""),"Checking access…","Still checking access…"));
+      refresh();
+      return;
+    }
     if(v.kind==="tool"){
       // Back may beat a refresh or follow a failed one. Resolve access
       // before restoring even a single field of the previous form.
@@ -798,8 +830,8 @@ export function createApps(host){
     if(!["directory","shared","updates","results"].includes(v.kind))
       main.append(showProgress(loading,"Loading…","Still loading…"));
     const render={directory:directory,shared:directory,updates:directory,match:matchPage,app:appPage,tool:toolPage,
-      results:history,result:receipt,preview:preview,card:detail,managed,install};
-    Promise.resolve().then(()=>live(token)&&render[v.kind](v,token)).catch(e=>{
+      results:history,result:receipt,preview:preview,card:detail,provider:providerPage,managed,install};
+    Promise.resolve().then(()=>live(token)&&render[v.kind](v,token,inlineArgs)).catch(e=>{
       if(!live(token))return;
       // Tools can be offline while local results and consent still work.
       bar.replaceChildren();
@@ -1026,7 +1058,7 @@ export function createApps(host){
     return list(v,token,{name:updates?"Filter shared updates":"Search shared items",local:updates,
       read:updates?readUpdates.read:cursor=>host.api({action:"shared",destination:origin.destination,query:v.query||"",cursor}),
       item:c=>{
-        const entry=row(c.summary,line(c.name,c.mode==="live"?"Live":"Snapshot",c.author,c.audience),()=>openCard(c),c.name);
+        const entry=row(c.summary,line(c.name,c.mode==="form"?"Form":c.mode==="live"?"Live":"Snapshot",c.author,c.audience),()=>openCard(c),c.name);
         entry.querySelector(".ap-copy").prepend(node("span","ap-kind",appSource(c)));
         return entry;
       },
@@ -1296,7 +1328,7 @@ export function createApps(host){
       const [app,card]=await Promise.all([typeof v.app==="string"?findApp(v.app):v.app,
         currentCard(v.fromCard)]);
       if(!live(token))return;
-      const allowed=app&&(app.enabled?card?.data!=null||card?.choices:card?.can_enable);
+      const allowed=app&&(app.enabled?card?.can_fill||card?.data!=null||card?.choices:card?.can_enable);
       if(!allowed||v.fromCard.revision!==app.revision||!app.permissions.invoke||(v.conflict&&!app.enabled)){
         main.append(status(v.conflict||"Access to this shared result has changed."),
           button("Back to post",back,"ap-primary"));
@@ -1330,7 +1362,7 @@ export function createApps(host){
     delete v.checkEnable;
     if(a.enabled&&v.fromCard){
       // Reviewing a shared post doesn't need a provider connection.
-      main.append(button(v.fromCard.mode==="live"?"Back to poll":"Back to snapshot",back,"ap-primary"));
+      main.append(button(v.fromCard.mode==="form"?"Back to form":v.fromCard.mode==="live"?"Back to poll":"Back to snapshot",back,"ap-primary"));
       return;
     }
     if(a.description)main.append(hint(a.description));
@@ -1396,11 +1428,19 @@ export function createApps(host){
     delete record.resume;
     resume?.(error);
   }
-  const callKey=(app,tool)=>JSON.stringify([...scoped(app,tool),origin.destination?.thread,origin.destination?.root]);
+  const callKey=(app,tool,dest=origin?.destination)=>JSON.stringify([...scoped(app,tool),dest?.thread,dest?.root]);
+  // The private input belongs to this invitation. Pending calls still
+  // share the ordinary operation lock across all entry points.
+  function draftFor(app,key,choice,invite){
+    const name=invite?JSON.stringify([key,invite.event,invite.stamp]):
+      choice?JSON.stringify([key,choice.target,choice.arguments]):key;
+    if(!drafts.has(name))drafts.set(name,{app:app.id,fields:new Map(),id:Symbol()});
+    return drafts.get(name);
+  }
   const sameReceipt=(r,app,source)=>r.native===true&&r.present===false&&
     r.app===app.id&&r.revision===app.revision&&r.request_id===source;
-  async function toolPage(view,token){
-    const {app,tool,retry}=view,choice=retry?.again?.choice||view.choice;
+  async function toolPage(view,token,inlineArgs){
+    const {app,tool,retry,invite}=view,choice=retry?.again?.choice||view.choice;
     // Consume a single explicit navigation click. Repainting or going Back
     // must never start even a read again.
     const picked=view.picked;
@@ -1411,7 +1451,8 @@ export function createApps(host){
     }
     const prepared=view.prepared;
     delete view.prepared;
-    const item=prepared??(await host.api({action:"describe",...identity(app),tool:tool.name,version:tool.version})).item;
+    const item=prepared??(await host.api({action:"describe",...identity(app),tool:tool.name,version:tool.version,
+      ...formRef(invite)})).item;
     // A settings update can arrive during describe. Wait before restoring
     // the selection or acting on a read shortcut, just as for a private result.
     if(checking)await currentAccess(token);
@@ -1435,9 +1476,7 @@ export function createApps(host){
     }
     // A draft belongs to the particular target. Outstanding requests stay
     // visible even if the original form was reached by a different route.
-    const draftKey=choice?JSON.stringify([key,choice.target,choice.arguments]):key;
-    if(!drafts.has(draftKey))drafts.set(draftKey,{app:app.id,fields:new Map(),id:Symbol()});
-    const {fields:draft,id:formId}=drafts.get(draftKey);
+    const {fields:draft,id:formId}=draftFor(app,key,choice,invite);
     const note=status(),{form,run,actions}=review?changeReview(app,item,review,submit,back,retry,choice):
       operationForm(app,item,draft,submit,choice);
     const action=run?.textContent;
@@ -1445,10 +1484,22 @@ export function createApps(host){
     async function submit(args,run){
       // A fresh operation requires an empty slot. A retry must still own it.
       if(!live(token)||calls.get(key)!==retry||retry&&(!retry.again||retry.pending))return;
+      if(invite){
+        if(run.disabled)return;
+        for(const entry of form.elements)entry.disabled=true;
+        note.textContent="Checking form…";
+        try{await checkForm(invite);}
+        catch(e){
+          if(live(token))rejected(e);
+          return;
+        }
+        if(!live(token)||calls.has(key))return;
+      }
       if(change&&!review){
         push({kind:"tool",title:"Review change",app,tool,review:args,choice});return;
       }
-      const body=retry?.again.body||{action:"call",...identity(app),tool:item.name,version:item.version,arguments:args,request_id:id()};
+      const body=retry?.again.body||{action:"call",...identity(app),tool:item.name,version:item.version,
+        ...formRef(invite),arguments:args,request_id:id()};
       const {request_id}=body,record={request_id,pending:true,formId},check=accessRead;
       if(change)view.submission=record;
       if(app.native)record.again={body,tool,choice};
@@ -1497,16 +1548,25 @@ export function createApps(host){
       for(const entry of form.elements)entry.disabled=false;
       run.textContent=action;
       note.textContent=app.native&&e.status===428?"Confirm your sign-in in Settings. Your inputs are still here.":message(e);
-      if(review&&[403,409,428].includes(e.status))run.disabled=true;
+      if((invite&&e.status===410)||(review&&[403,409,428].includes(e.status)))run.disabled=true;
       recoverFocus(run.disabled?actions.firstElementChild:run);
     }
+    if(invite)main.append(hint(line(item.name,appSource(app))));
     main.append(form);
+    if(!app.native)offerProvider(form,app,item,{tool:item.name,version:item.version},item,view.invite);
+    if(!app.native&&app.enabled&&app.permissions.invoke&&app.permissions.present&&item.present&&
+       origin.destination&&!origin.readOnly){
+      main.append(button("Share blank form…",()=>push({kind:"preview",title:"Share blank form",app,
+        source:item.form_source||"form:"+item.version+":"+item.name,blank:true}),"ap-link ap-blank"));
+    }
     if(!run)return;
     bar.append(actions,note);
     const previous=calls.get(key);
     if(previous&&!retry){
       update();
       if(previous.pending)previous.resume=update;
+    }else if(invite&&inlineArgs){
+      await submit(inlineArgs,run);
     }else if(picked&&choice&&!change&&!review&&!item.fresh&&
              (item.inputSchema.required||[]).every(k=>Object.hasOwn(choice.arguments,k))){
       await submit(choice.arguments,run);
@@ -1640,6 +1700,7 @@ export function createApps(host){
       else recoverFocus(top.firstElementChild);
       return;
     }
+    offerProvider(main,app,r,{source});
     main.append(resultBody(r));
     const actions=div("actions");
     if(r.present&&app.permissions.present&&origin.destination&&!origin.readOnly&&!lostDigits(r)){
@@ -1654,16 +1715,102 @@ export function createApps(host){
     else if(!origin.destination||origin.readOnly)main.append(hint("To share, open My results from a conversation you can post in."));
   }
 
+  function stopProvider(){
+    closeProvider?.();
+    closeProvider=null;
+    main.classList.remove("ap-view");
+  }
+  function offerProvider(container,app,entry,target,tool,invite){
+    if(!entry.provider_view||!entry.provider_stamp||app.native)return;
+    const ref={...identity(app),...target,...formRef(invite),provider_stamp:entry.provider_stamp};
+    const open=button("Open interactive view",()=>{
+      if(!open.isConnected||open.disabled)return;
+      push({kind:"provider",title:app.name,provider:app,ref,tool,invite});
+    });
+    open.dataset.returnKey="provider";
+    open.ariaDescription=appSource(app);
+    const link=div("view-link",open,hint(invite?"Use the provider’s layout":"Provided by "+appSource(app)));
+    if(tool)container.firstElementChild.after(link);
+    else container.append(link);
+  }
+  function providerStopped(view,text,retry=false){
+    ++serial;
+    view.opened=false;
+    stopProvider();
+    main.replaceChildren(status(text));
+    bar.replaceChildren(button("Back to Studio",back));
+    if(retry)bar.append(button("Open again",()=>paint()));
+  }
+  async function providerPage(v,token){
+    const {provider:app,ref,tool,invite}=v,liveView=()=>live(token);
+    const key=tool&&callKey(app,tool);
+    const receipt=request_id=>showReceipt(app,request_id,null,true);
+    const waiting=key&&calls.get(key);
+    if(waiting){
+      main.append(status("This operation has an outstanding request."));
+      bar.append(button("Check receipt",()=>receipt(waiting.request_id)));
+      return;
+    }
+    v.opened=true;
+    try{
+      if(!liveView())return;
+      const [renderer,resource]=await Promise.all([import("./app-view.js"),host.api({action:"view",...ref})]);
+      if(checking)await currentAccess(token);
+      if(!liveView())return;
+      if(resource.app!==app.id||resource.revision!==app.revision||!resource.html||
+         (tool&&(resource.tool!==tool.name||resource.version!==tool.version)))throw Error();
+      closeProvider=renderer.present({main,bar,resource,tool,source:appSource(app),active:liveView,submit,receipt,exit:back});
+    }catch(e){
+      if(liveView())providerStopped(v,definite(e)?message(e):
+        "Couldn’t open the interactive view. You can still use Studio.",!definite(e));
+    }
+    async function submit(args){
+      if(!tool||!liveView())return;
+      if(invite){
+        try{await checkForm(invite);}
+        catch{
+          if(liveView())providerStopped(v,"Check the current form in chat before continuing.");
+          return;
+        }
+      }
+      if(checking)await currentAccess(token);
+      if(!liveView())return;
+      if(calls.has(key))return {requestId:calls.get(key).request_id};
+      const requestId=id(),record={request_id:requestId,pending:true};
+      calls.set(key,record);
+      try{
+        const {item}=await host.api({action:"call",...ref,arguments:args,request_id:requestId});
+        if(!item||item.request_id!==requestId||item.app!==app.id||item.revision!==app.revision||
+           item.tool!==tool.name||item.version!==tool.version)throw Error();
+        if(calls.get(key)!==record)return;
+        if(item.state!=="unconfirmed")calls.delete(key);
+        settle(record);
+        if(checking)await currentAccess(token);
+        if(!liveView())return;
+        return {item,requestId};
+      }catch(e){
+        if(calls.get(key)!==record)return;
+        const refused=definite(e)&&e.status!==409;
+        if(refused)calls.delete(key);
+        settle(record,refused?e:null);
+        if(invite&&e.status===410&&liveView()){
+          providerStopped(v,message(e));return;
+        }
+        return refused?{refused:true}:{requestId};
+      }
+    }
+  }
+
   async function preview(v,token){
     const {app,source}=v,{destination}=origin;
     if(!destination||origin.readOnly)return;
     const base={...identity(app),source,destination};
     const [view,{item}]=await Promise.all([
       host.api({action:"preview",...base}),
-      host.api({action:"receipt",...identity(app),request_id:source})
+      v.blank?{}:host.api({action:"receipt",...identity(app),request_id:source})
     ]);
     if(!live(token))return;
-    if(item.state!=="succeeded"||!item.present||item.summary!==view.title||lostDigits(item)){
+    if(v.blank?view.form!==true:item.state!=="succeeded"||!item.present||item.summary!==view.title||lostDigits(item)){
       main.append(hint("This result is no longer available to share."));return;
     }
     main.append(div("audience",hint("Share as yourself with"),heading(view.audience)),hint(line(app.name,appSource(app))));
@@ -1671,16 +1818,21 @@ export function createApps(host){
     const saved=sends.get(key);
     const previous=!saved&&view.post_id!==v.separate&&view.previous;
     const controls=div("segments"),help=hint(),notice=status(),send=button("",publish,"ap-primary");
-    let mode=saved?.body.mode||previous?.mode||(v.stamp===view.stamp&&v.mode)||"snapshot";
+    let mode=v.blank?"form":saved?.body.mode||previous?.mode||(v.stamp===view.stamp&&v.mode)||"snapshot";
     v.stamp=view.stamp;
     function select(value){
       v.mode=mode=value;
       for(const [i,b] of Array.from(controls.children).entries())b.ariaPressed=String(i===(value==="live"?1:0));
+      if(v.blank){
+        send.textContent="Share form";
+        help.textContent="Only the blank form is shared. People with access can fill it privately. Your inputs and results stay out of the chat.";
+        return;
+      }
       send.textContent=value==="live"?"Share live poll":"Share snapshot";
       help.textContent=value==="live"?"Share this result and let people vote on its options in Studio. Votes update this message.":
         "Share a fixed copy of this result. Later private runs won’t change it.";
     }
-    if(view.choices?.length){
+    if(!v.blank&&view.choices?.length){
       controls.append(segment("Snapshot","snapshot",mode,()=>select("snapshot")),
         segment("Live poll","live",mode,()=>select("live")));
       main.append(controls);
@@ -1691,7 +1843,9 @@ export function createApps(host){
     const recipient=node("span","ap-destination","To "+view.audience);
     recipient.title=view.audience;
     const confirmation=div("confirmation",recipient,send);
-    main.append(help,resultBody(item));bar.append(confirmation,notice);
+    if(v.blank)main.append(heading(view.title),help);
+    else main.append(help,resultBody(item));
+    bar.append(confirmation,notice);
     function separate(){
       return button("Review a separate post",()=>{
         if(!live(token))return;
@@ -1721,7 +1875,7 @@ export function createApps(host){
     }
     if(previous){
       controls.remove();
-      help.textContent=mode==="live"?"Previously shared here as a live poll.":"Previously shared here as a snapshot.";
+      help.textContent=v.blank?"This blank form was already shared here.":mode==="live"?"Previously shared here as a live poll.":"Previously shared here as a snapshot.";
       send.textContent="Check previous share";
       send.disabled=!previous.request_id;
       notice.append(previous.request_id?"Checking won’t post again. ":"The result or audience changed. ",separate());
@@ -1770,9 +1924,21 @@ export function createApps(host){
     if(launcher)launch(view,launcher);
     else push(view,justShared);
   }
-  async function currentCard({event,destination,app,revision}){
+  async function currentCard({event,destination,app,revision,mode,tool,version}){
     const {items}=await host.api({action:"shared",destination,events:[event]});
-    return items.find(row=>row.event===event&&row.app===app&&row.revision===revision);
+    return items.find(row=>row.event===event&&row.app===app&&row.revision===revision&&
+      (mode!=="form"||row.mode==="form"&&row.tool===tool&&row.version===version&&
+       row.destination.thread===destination.thread&&row.destination.root===destination.root));
+  }
+  // Keep invitations distinct from personal directory calls. Studio checks
+  // the reference again during discovery and at the dispatch boundary.
+  function formRef(c){
+    return c?{form_ref:{event:c.event,destination:c.destination,stamp:c.stamp}}:{};
+  }
+  async function checkForm(card){
+    const c=await currentCard(card);
+    if(!c?.can_fill||!c.stamp||c.stamp!==card.stamp)
+      throw Object.assign(Error("This form changed. Reopen it from the chat."),{status:409});
   }
   async function detail(v,token){
     const c=await currentCard(v.card);
@@ -1789,10 +1955,11 @@ export function createApps(host){
       // required to enable the app and Back reads the current card again.
       const review=button("Review app access",()=>push({kind:"app",app:c.app,title:c.name,fromCard:c}));
       review.ariaDescription=appSource(c);
-      bar.append(hint("This app is off for you. Enable it to see the shared details."),review);
+      bar.append(hint(c.mode==="form"?"This app is off for you. Review access to fill this form.":
+        "This app is off for you. Enable it to see the shared details."),review);
       return;
     }
-    if(c.data==null&&!c.choices)return;
+    if(c.mode==="form"?!c.can_fill:c.data==null&&!c.choices)return;
     // A focused result can be pinned directly. Read permitted catalog
     // metadata only here. Rendering the timeline never visits an app.
     let app;
@@ -1800,11 +1967,76 @@ export function createApps(host){
     catch(e){if(live(token))main.append(hint(message(e)));return;}
     if(!live(token)||app.revision!==c.revision||!app.enabled||!app.permissions.invoke)return;
     pinControl(app);
+    if(c.mode==="form"){
+      if(!app.native)bar.append(button("Open private form",()=>push({kind:"tool",title:app.name,app,
+        tool:{name:c.tool,version:c.version},invite:c}),"ap-primary"));
+      return;
+    }
+    offerProvider(main,app,c,{event:c.event,stamp:c.stamp});
     const open=button("Open app privately",()=>openApp(app));
     open.ariaDescription=appSource(c);
     bar.append(open,hint("Your private runs won’t change this post."));
   }
 
+  function formButton(c,box,notice,open){
+    const toggle=button("Fill privately",fill,"ap-open");
+    toggle.ariaExpanded="false";
+    open.addEventListener("click",hide);
+    function hide(){
+      toggle.ariaExpanded="false";toggle.textContent="Fill privately";
+      box.querySelector(".ap-inline")?.remove();
+    }
+    async function fill(){
+      if(toggle.ariaExpanded==="true")return hide();
+      if(current()?.invite?.event===c.event)close();
+      const context=host.origin(toggle),start=serial;
+      const active=()=>toggle.isConnected&&valid(context)&&serial===start;
+      if(!active()||context.destination?.thread!==c.destination.thread)return;
+      toggle.disabled=true;
+      notice.textContent="Checking form…";
+      try{
+        const {app,item}=await host.api({action:"describe",app:c.app,revision:c.revision,tool:c.tool,
+          version:c.version,...formRef(c)});
+        if(!active())return;
+        if(app?.id!==c.app||app.revision!==c.revision||app.native||!app.enabled||!app.permissions.invoke){
+          notice.textContent=unavailable;return;
+        }
+        if(item.name!==c.tool||item.version!==c.version){notice.textContent=unavailable;return;}
+        const key=callKey(app,item,context.destination);
+        const view={kind:"tool",title:app.name,app,tool:item,prepared:item,invite:c};
+        notice.textContent="";
+        // Larger forms and unresolved calls use the full panel directly.
+        if(calls.has(key)||Object.keys(item.inputSchema?.properties||{}).length>4)return launch(view,toggle);
+        const draft=draftFor(app,key,null,c);
+        const {form,run}=operationForm(app,item,draft.fields,args=>{
+          if(!form.isConnected)return;
+          hide();
+          if(!valid(context)||draftFor(app,key,null,c)!==draft){
+            notice.textContent="Reopen the form to check access.";return;
+          }
+          launch({...view,inlineArgs:args},toggle);
+        });
+        if(!run)return launch(view,toggle);
+        toggle.ariaExpanded="true";toggle.textContent="Hide form";
+        form.addEventListener("focusout",e=>{
+          const field=e.target;
+          draft.focus=field.dataset.returnKey;
+          draft.caret=field.selectionStart!=null?[field.selectionStart,field.selectionEnd,field.selectionDirection]:null;
+        });
+        box.append(div("inline",form,run));
+        if(document.activeElement===document.body||document.activeElement===toggle){
+          const prior=Array.from(form.elements).find(el=>draft.focus&&el.dataset.returnKey===draft.focus);
+          (prior||form.querySelector("input,select")||toggle).focus();
+          if(prior&&draft.caret&&prior.selectionStart!=null)prior.setSelectionRange(...draft.caret);
+        }
+      }catch(e){if(active())notice.textContent=message(e);}
+      finally{
+        toggle.disabled=false;
+        if(!active())notice.textContent="";
+      }
+    }
+    return toggle;
+  }
   // An inline card receives only the current chat projection. Reading or
   // voting on it never calls a provider. Reuse the same ID after a lost ACK.
   function card(slot,c,full=false){
@@ -1821,11 +2053,11 @@ export function createApps(host){
     slot.dataset.appEvent=String(c.event);
     slot.dataset.appStamp=c.stamp;
     slot.dataset.appFull=String(full);
-    const livePoll=c.mode==="live";
+    const livePoll=c.mode==="live",blank=c.mode==="form";
     const source=appSource(c);
     const header=div("card-head",logo(c.name),div("copy",node("strong","",c.name),node("small","",source)),
-      node("span",livePoll?"ap-live":"ap-snapshot",livePoll?"Live poll":"Snapshot"));
-    const box=div("card",header,full?resultBody(c):node("p","ap-summary",c.summary));
+      node("span",livePoll?"ap-live":"ap-snapshot",livePoll?"Live poll":blank?"Form":"Snapshot"));
+    const box=div("card",header,full&&!blank?resultBody(c):node("p","ap-summary",c.summary));
     box.setAttribute("role","group");
     box.ariaLabel=line(c.name,source,"Shared by "+c.author,c.audience);
     if(!full){
@@ -1845,7 +2077,8 @@ export function createApps(host){
     if(!full){
       const open=button("Open",e=>{if(session===entry)openCard(c,false,e.currentTarget);},"ap-open");
       open.ariaDescription=source;
-      box.append(div("foot",time,open));
+      if(blank&&c.can_fill)box.append(div("foot",formButton(c,box,notice,open),open));
+      else box.append(div("foot",time,open));
     }
     box.append(notice);slot.replaceChildren(box);
     cards.set(slot,renderVote);

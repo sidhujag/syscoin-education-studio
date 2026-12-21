@@ -361,7 +361,8 @@ class Counts(TestCase):
                         "two runs of each benchmark must be completed",
                         "two runs of each benchmark are mandatory", "two trials per benchmark are needed",
                         "our team needs two trials per benchmark", "measure two runs per benchmark",
-                        "for each benchmark, run two local trials", "for both benchmarks, require two trials each"):
+                        "for each benchmark, run two local trials", "for both benchmarks, require two trials each",
+                        "now for each benchmark, run two local trials", "therefore on each benchmark, run two trials"):
             brief="The paper reports one run of lookup-v1 and three runs of zksys-rpc-v1, but "+request
             with self.subTest(request=request):
                 row=dict(title="Compare",brief=brief,criterion=TARGETS)
@@ -379,6 +380,16 @@ class Counts(TestCase):
                     row=dict(title="Compare",brief=brief,criterion=directive+" "+TARGETS)
                     self.assertEqual(org_research._requirement(**row),FOUR)
                     self.assertEqual(org_evidence.benchmark_minimums(row,4),expected)
+
+    def test_past_verbs_can_have_separate_counts_before_a_local_request(self):
+        for verb in ("needed","required","used"):
+            brief=f"The authors reported they {verb} one run of lookup-v1 and {verb} three runs of zksys-rpc-v1"
+            with self.subTest(verb=verb):
+                self.assertEqual(org_research._requirement("Compare",brief,"Cite these results."),{})
+                for join in (", so for ", ". Now for ", ", but for "):
+                    row=dict(title="Compare",brief=brief+join+"each benchmark, run two trials.",criterion=TARGETS)
+                    self.assertEqual(org_research._requirement(**row),FOUR)
+                    self.assertEqual(org_evidence.benchmark_minimums(row,4),COUNTS)
 
     def test_rows_with_named_counts_stay_with_the_source_that_reported_them(self):
         for lead,gap,detail in (("\n","\n","distinct"),("\n\n- ","\n- ","local"),("\n- ","\n\n- ","studio"),

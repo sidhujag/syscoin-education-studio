@@ -226,7 +226,7 @@ _SHARE=rf"(?:each|apiece|per(?: {_UNIT_NAME}|(?=\s*(?:$|[.,;:!?)—–]))))"
 _DISTRIBUTED=re.compile(rf"\b(?:both|all {_UNIT_NAME}s|every {_UNIT_NAME}|{_SHARE})\b")
 _SUBJECT_JOIN=re.compile(rf"\band (?=(?:the )?(?:{_FIXTURE_NAMES})\b)")
 _COUNT_MODIFIER=re.compile(
-    rf"((?:^|[.!?;,]|\b(?:then|but|and)\b) *(?:(?:for|on|in) )?{_DISTRIBUTED.pattern}"
+    rf"((?:\b(?:for|on|in) |(?:^|[.!?;,]|\b(?:then|but|and)\b) *){_DISTRIBUTED.pattern}"
     rf"(?: {_UNIT_NAME}s?| of [^.!?;,\n]+)?) *,\s*",re.M)
 _TOTAL=r"(?:in )?(?:total|overall|combined|altogether)"
 _SHORT_COUNT=re.compile(rf"(?<![\w.+-])({_COUNT}) (?=(?:(?:of|for) (?:{_FIXTURE_NAMES}|each)|{_SHARE}|{_TOTAL}|{_FIXTURE_NAMES})\b)")
@@ -481,7 +481,7 @@ def _objective(*fields,research=True):
             if listing:
                 row=blocks[-1].rsplit(",",1)[-1].strip()
                 times=_MULTIPLIER.match(row)
-                if not row.endswith((" was"," were"," is"," are")):
+                if not row.endswith((" was"," were"," is"," are"," been")):
                     start=start or bool(_REQUIRES.search(row) or times and times[2])
     return "\n".join(blocks)
 
@@ -756,6 +756,13 @@ def _measurement_terms(text):
         # Past conditions describe that sample, not an obligation on
         # this assignment. The next clause gets its own decision.
         present=re.split(r"\b(?:was|were|had been)\b",part,maxsplit=1)[0]
+        if amount:
+            # A coordinated past verb takes its own object ("needed one
+            # and needed three"). In "two are needed" the quantity is
+            # the subject of the obligation, not the object of the verb.
+            boundary=amount.start()
+            present=(re.sub(r"\b(?:needed|required)\b"," ",present[:boundary])
+                     +present[boundary:])
         return (_REQUEST.search(lead) or _LOCAL_ACTION.search(lead) or _OBLIGATION.search(present)
                 or (amount and _BINDING_COUNT.search(present)))
 

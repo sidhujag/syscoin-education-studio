@@ -53,6 +53,13 @@ class Recipient(TestCase):
     def used(self):
         return [(c.args[0], c.kwargs["effort"]) for c in self.model.call_args_list]
 
+    def test_peer_reply_prices_the_unforced_choice_before_saving_it(self):
+        self.grant(OTHER[0], output_rate=1, budget_micros=1)
+        self.f.a.prefer(BASE[0], effort="low", policy="economy")
+        self.ask()
+        self.assertEqual(self.f.wake(), "completed")
+        self.assertEqual(self.used(), [BASE])
+
     def test_signed_brief_only_one_call_and_no_changed_preference(self):
         self.f.a.remember("Private cobalt thought.")
         event = self.ask()

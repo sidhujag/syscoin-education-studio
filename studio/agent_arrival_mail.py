@@ -239,12 +239,16 @@ def _next(db, reference, messages, mail_tools, fallback, deferred):
     return None, skipped, None, None
 
 
-def _offers(db, actor, default, objective, material):
+def _plain_bound(objective, material):
     """Ordinary text replies have no tools, private reminders or media payload."""
+    prompt = " ".join(objective.split()) + "\n" + material
+    return agent_inference._bound(prompt, "", None)
+
+
+def _offers(db, actor, default, objective, material):
     from . import agent_model_pool
     now = agent_local.now()
-    prompt = " ".join(objective.split()) + "\n" + material
-    bound = len(agent_store.encode([prompt, "", None]).encode()) + 512
+    bound = _plain_bound(objective, material)
     window = agent_inference._window(db, default["payer"], now)
     grants = {r["route"]: r for r in db.execute("SELECT * FROM agent_model_grants WHERE actor=?", (actor,))}
     options = {}
@@ -389,6 +393,14 @@ def run_one(agent, transport, *, route="", effort="", automatic=False, mail_tool
                         return dict(state="held", event=event)
                     options.update(route=first[0], effort=first[1])
             choice = agent_inference.choose(db, agent.actor, **options, match_structure=mode is not None)
+            price = False
+            if (choice["available"] and not options["route"] and not pending and mode != "resume"
+                    and "media" not in msg and choice["budget_micros"] is not None):
+                pref = agent_inference.preference(db, agent.actor, options["objective"])
+                price = pref is not None and choice["route"] != pref["route"]
+                if price and not (mode == "new" and choice["structured"]):
+                    choice = agent_inference.choose(db, agent.actor, **options, match_structure=True,
+                        now=agent_local.now(), input_bound=_plain_bound(objective, material), output_limit=1024)
             if not choice["available"]:
                 if mode == "new":
                     # No first attempt has started. A later explicit grant
@@ -404,17 +416,54 @@ def run_one(agent, transport, *, route="", effort="", automatic=False, mail_tool
                            (*saved, pending["id"]))
             elif saved and generation != saved[2]:
                 return {"state": "held", "event": event}
-            if mode == "resume" or mode == "new" and choice["structured"]:
-                from . import agent_mail_context
-                turn = agent_mail_context.reserve(db, link, msg, epoch, choice, generation)
-                options.update(route=choice["route"], effort=choice["effort"])
+            if mode != "resume" and not (mode == "new" and choice["structured"]):
+                break
+            from . import agent_mail_context
+            private_text = event in inbox.get("private_text", ())
+            if price:
+                # Do not commit an unpriced alternative, or hold a local write
+                # lock while reopening the owner's signed context.
+                db.execute("UPDATE arrival_incoming SET started=NULL WHERE reference=? AND event=?",
+                           (reference, event))
             else:
-                turn = None
-        if not turn:
-            break
+                turn = agent_mail_context.reserve(db, link, msg, epoch, choice, generation)
+        prepared = None
+        if price:
+            from . import agent_memory_mail
+            try:
+                frame = agent_memory_mail.prepare(agent, transport, msg, private_text=private_text,
+                                                   **({"snapshot": pushed.context} if pushed else {}))
+            except agent_arrival.Superseded:
+                return dict(state="busy", event=event)
+            except ValueError:
+                return dict(state="held", event=event)
+            prepared = dict(frame=frame)
+            with agent.store(write=True) as db:
+                if not db.execute("""SELECT 1 FROM arrival_link,person WHERE reference=? AND workspace=?
+                        AND member=? AND state='placed' AND NOT paused AND epoch=? AND identity=?""",
+                        (reference, link["workspace"], link["member"], epoch, agent.identity)).fetchone():
+                    return dict(state="held", event=event)
+                # A preference or account change while reopening history is
+                # a new selection. Never carry an old offer across payers.
+                if pref != agent_inference.preference(db, agent.actor, options["objective"]):
+                    return dict(state="held", event=event)
+                previous = choice
+                choice = agent_mail_context.price(db, agent.actor, msg, link["member"], options, frame,
+                                                  resources=resources, private_text=private_text, apps=apps)
+                if (not choice["available"] or not choice["structured"]
+                        or choice["payer"] != previous["payer"] or choice["effort"] != previous["effort"]):
+                    return dict(state="held", event=event)
+                if not db.execute("""UPDATE arrival_incoming SET started=source
+                        WHERE reference=? AND event=? AND source=? AND started IS NULL""",
+                        (reference, event, msg["source"])).rowcount:
+                    return dict(state="busy", event=event)
+                generation, = db.execute("SELECT generation FROM agent_model_grants WHERE actor=? AND route=?",
+                                         (agent.actor, choice["route"])).fetchone()
+                turn = agent_mail_context.reserve(db, link, msg, epoch, choice, generation)
+        options.update(route=choice["route"], effort=choice["effort"])
         result = agent_mail_context.advance(agent, transport, turn, msg, options, choice, resources=resources,
-                                            **({"apps": True} if apps else {}),
-                                            private_text=event in inbox.get("private_text", ()),
+                                            **({"apps": True} if apps else {}), private_text=private_text,
+                                            **({"prepared": prepared} if price else {}),
                                             **({"pushed":pushed} if pushed else {}))
         if pushed and result["state"] == "delivered":
             result["single"] = True

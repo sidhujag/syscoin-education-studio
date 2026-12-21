@@ -83,6 +83,40 @@ class Routing(TestCase):
             self.assertEqual(entry["mean_ms"], ms)
         self.assertEqual(self.turn(CHEAP, "fast", 2), [FAST, FAST])
 
+    def priced_history(self, ceiling):
+        self.grant(CHEAP, budget_micros=ceiling)
+        for route in (CHEAP, FAST, FAST, FAST):
+            self.assertEqual(self.turn(route, "fixed", 1), [route])
+        with self.agent.store() as db:
+            self.assertEqual(db.execute("SELECT sum(cost) FROM agent_model_runs").fetchone()[0], 130)
+        self.agent.prefer(FAST, effort="low", policy="economy")
+
+    def test_alternative_must_afford_the_entire_first_message(self):
+        self.priced_history(131)
+        self.agent.remember("Use a concise answer on this project.")
+        self.assertEqual(self.turn(FAST, "economy", 1), [FAST])
+        self.assertEqual(self.provider.call_count, 5)
+        self.assertEqual(len(self.f.answers()), 5)
+
+    def test_exhausted_alternative_does_not_strand_the_message(self):
+        self.priced_history(130)
+        self.assertEqual(self.turn(FAST, "economy", 1), [FAST])
+        self.assertEqual(self.provider.call_count, 5)
+
+    def test_no_eligible_route_leaves_the_message_unspent(self):
+        self.priced_history(131)
+        self.grant(FAST, budget_micros=131)
+        self.f.ask()
+        self.f.inputs = [("answer", "Checked.")]
+        for _ in range(2):
+            self.assertEqual(self.f.wake(), "held")
+        self.assertEqual(self.provider.call_count, 4)
+        self.assertEqual(len(self.f.answers()), 4)
+        self.grant(FAST)
+        self.assertEqual(self.f.wake(), "completed")
+        self.assertEqual(self.provider.call_args.args[0], FAST)
+        self.assertEqual(self.provider.call_count, 5)
+
     def test_only_compatible_approved_models_can_win(self):
         for route in (FAST, CHEAP):
             self.turn(route, "fixed", 1)

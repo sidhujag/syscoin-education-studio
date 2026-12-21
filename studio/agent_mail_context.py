@@ -145,8 +145,34 @@ def reserve(db, link, msg, epoch, choice, generation):
     return db.execute("SELECT * FROM arrival_reads WHERE reference=? AND event=?", key).fetchone()
 
 
+def _methods(msg, seat, check, resources, private_text, apps):
+    if msg["kind"] == "group":
+        return {}
+    methods = {}
+    if not check:
+        methods.update(worklog=True, task=True, history=True)
+        if apps and private_text and "media" not in msg:
+            methods.update(apps=True, app_updates=True)
+    if resources:
+        methods["resources"] = True
+    if not check and seat == "coordinator":
+        methods.update(search=True, thread=True)
+    return methods
+
+
+def price(db, actor, msg, seat, options, frame, *, resources, private_text, apps):
+    """The same prompt and fields as the first structured text request."""
+    methods = _methods(msg, seat, False, resources, private_text, apps)
+    offer = _Mail(methods, {}, {}, 0, 0, "")
+    prompt = encode(dict(subject=msg["subject"], message=msg["body"]))
+    now = agent_local.now()
+    bound = ai.message_bound(db, actor, now, prompt, offer, frame)
+    return ai.choose(db, actor, **options, match_structure=True, now=now, input_bound=bound,
+                     output_limit=1024, steering=resources or "apps" in methods)
+
+
 def advance(agent, transport, turn, msg, options, choice, *, resources=False, private_text=False, pushed=None,
-            apps=False):
+            apps=False, prepared=None):
     """At most one inference. A lookup pins only its receipt, never the raw page."""
     from . import agent_memory as memory, agent_memory_mail as recall
     source, event = msg["source"], msg["id"]
@@ -201,7 +227,7 @@ def advance(agent, transport, turn, msg, options, choice, *, resources=False, pr
         return result(receipt["state"],block=receipt["state"]=="failed")
     query = dict(event=event,source=source)
     prompt = dict(subject=msg["subject"],message=msg["body"])
-    methods = {}
+    methods = _methods(msg, seat, check, resources, private_text, apps)
     if channel:
         # An addressed room post is not a private owner instruction. A
         # coordinator has exactly the same answer-only scope as any member.
@@ -209,15 +235,6 @@ def advance(agent, transport, turn, msg, options, choice, *, resources=False, pr
             return result("held",block=True)
         if msg.get("human_participants"):
             prompt["human_participants"] = True
-    else:
-        if not check:
-            methods.update(worklog=True,task=True,history=True)
-            if apps and private_text and "media" not in msg:
-                methods.update(apps=True, app_updates=True)
-        if resources:
-            methods["resources"] = True
-        if not check and seat=="coordinator":
-            methods.update(search=True,thread=True)
     frame = None
     if check or receipt or "media" in msg:
         pushed = None
@@ -226,8 +243,8 @@ def advance(agent, transport, turn, msg, options, choice, *, resources=False, pr
         if not channel and (check or receipt):
             recall.recheck(agent, transport, msg, initial)
         elif not channel:
-            frame = recall.prepare(agent, transport, msg, private_text=private_text,
-                                   **({"snapshot": pushed.context} if pushed else {}))
+            frame = prepared["frame"] if prepared is not None else recall.prepare(
+                agent, transport, msg, private_text=private_text, **({"snapshot": pushed.context} if pushed else {}))
             if pushed and frame and (pushed.context is None or list(frame.recall) != [event]):
                 # A newer signed read supersedes the socket view.
                 pushed = None

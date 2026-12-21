@@ -227,7 +227,12 @@ _TOTAL=r"(?:in )?(?:total|overall|combined|altogether)"
 _SHORT_COUNT=re.compile(rf"(?<![\w.+-])({_COUNT}) (?=(?:(?:of|for) (?:{_FIXTURE_NAMES}|each)|{_SHARE}|{_TOTAL}|{_FIXTURE_NAMES})\b)")
 _MULTIPLIER=re.compile(rf"\b({_FIXTURE_NAMES})\s*(?:×|x(?=\s*\d))\s*(?:({_COUNT})\b(?!\.\d))?")
 _DIVIDE=r"(?:split|divided?|distributed?|allocated?|shared?)"
-_EVEN=re.compile(rf"\b(?:{_DIVIDE} (?:equally|evenly)|(?:equally|evenly) {_DIVIDE}|(?:equal|even) split)\b")
+# A total can come before, after, or inside a distribution instruction.
+# Group only that quantity with the split. Named floors still apply.
+_GROUP=rf"(?:(?:all|the|these|those) ){{0,2}}{_REQUIRES.pattern}"
+_DIVISION=rf"(?:{_DIVIDE} (?:equally|evenly)|(?:equally|evenly) {_DIVIDE}|(?:equal|even) split)"
+_EVEN=re.compile(rf"\b(?:{_GROUP}[ ,:]+{_DIVISION}|{_DIVISION}(?: (?:of )?{_GROUP})?|"
+                 rf"{_DIVIDE} {_GROUP} (?:equally|evenly))\b")
 _UNCLEAR_SHARE=re.compile(rf"\b(?:{_COUNT}(?:[./–-]| (?:or|to) ){_COUNT}|several|a few|multiple|many)"
                           rf"(?: (?:runs?|trials?|executions?))? (?:{_SHARE})\b")
 _TOTAL_BEFORE=re.compile(r"\b(?:total(?: of)?|totall?ing|overall|altogether) $")
@@ -469,8 +474,7 @@ def _benchmark_minimums(terms,minimum=0):
     even=_EVEN.search(terms) and len(required)>1
     total=max([minimum,*_counts(terms)]) if even else 0
     if even:
-        # “Four runs split equally between …” names one overall count.
-        terms=_REQUIRES.sub(lambda m:" " if _EVEN.match(terms[m.end():].lstrip(" ,:")) else m[0],terms)
+        terms=_EVEN.sub(" ",terms)
     # A colon introducing the breakdown ends the total just as a comma does.
     terms=_REQUIRES.sub(lambda m:" " if _aggregate(m) else m[0],re.sub(r"[—–&+:]",",",terms))
     for sentence in _SENTENCE.split(terms)[::2]:

@@ -238,15 +238,7 @@ def _decide(db,now,reviewer,actor,data):
         criterion=store.clean(data["criterion"],300,"success criterion")
         if brief==row["brief"] and criterion==row["criterion"] and not _covers(required,old):
             raise store.Conflict("Update the public assignment to reflect the narrower scope.")
-    # A brief-only amendment can add requirements. Replacing an approved
-    # measurement still requires an explicit change to the criterion.
     saved,minimums=_stored(row)
-    if action=="amend" and criterion==row["criterion"] and brief!=row["brief"]:
-        total=saved.get("minimum_executions",0)
-        counts=org_evidence.benchmark_minimums(dict(title=row["title"],brief=brief,criterion=criterion),total)
-        previous=minimums or org_evidence.benchmark_minimums(row,total)
-        if any(counts.get(k,0)<v for k,v in previous.items()):
-            raise org_evidence.TrialRuleError("Amend the success criterion to remove a required benchmark or run.")
     approved=bool(row["trial_approved"])
     if action=="decline":
         rule=json.loads(row["trial_rule"])
@@ -271,6 +263,14 @@ def _decide(db,now,reviewer,actor,data):
                                         criterion=criterion,**rule),bool(rule),prior=True)
     else:
         rule=_requirement(row["title"],brief,criterion)
+    # Compare the two distributions at their own approved totals. A
+    # larger total may strengthen an equal split without changing the test.
+    if action=="amend" and criterion==row["criterion"] and brief!=row["brief"]:
+        terms=dict(title=row["title"],brief=brief,criterion=criterion)
+        counts=org_evidence.benchmark_minimums(terms,rule.get("minimum_executions",0))
+        previous=minimums or org_evidence.benchmark_minimums(row,saved.get("minimum_executions",0))
+        if any(counts.get(k,0)<v for k,v in previous.items()):
+            raise org_evidence.TrialRuleError("Amend the success criterion to remove a required benchmark or run.")
     result=_save(db,now,ident,revision+1,action,reviewer,reason,row["title"],brief,criterion,required,rule,approved)
     db.execute("UPDATE org_research_scopes SET revision=?,open=? WHERE id=?",
                (revision+1,action!="decline",ident))

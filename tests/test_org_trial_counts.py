@@ -87,6 +87,10 @@ class Counts(TestCase):
                       "Use four runs split evenly between lookup-v1 and zksys-rpc-v1.",
                       "Run lookup-v1 and zksys-rpc-v1. Four runs total, evenly split.",
                       "Run lookup-v1 and zksys-rpc-v1. Four runs equally divided.",
+                      "Run lookup-v1 and zksys-rpc-v1. Split the four runs evenly.",
+                      "Evenly split four runs between lookup-v1 and zksys-rpc-v1.",
+                      "Divide four distinct trials equally between lookup-v1 and zksys-rpc-v1.",
+                      "Use an equal split of four trials between lookup-v1 and zksys-rpc-v1.",
                       "Minimum distinct runs by benchmark\nlookup-v1 × 2, zksys-rpc-v1 × 2"):
             with self.subTest(brief=brief):
                 self.assertEqual(org_research._requirement("Compare",brief,TARGETS),FOUR)
@@ -142,6 +146,17 @@ class Counts(TestCase):
             revision=approvals.amend(db,1,brief=brief+" Cite the receipt.",criterion=TARGETS,trial_rule=FOUR)
             self.assertEqual(revision["scope_revision"],2)
             self.assertEqual(org_research.board(db)[0]["benchmark_minimums"],COUNTS)
+
+    def test_brief_amendment_compares_each_split_at_its_own_total(self):
+        with self.lab.write() as db:
+            self.c.f.task(db,FOUR,brief="Run lookup-v1 once and zksys-rpc-v1 three times.",criterion=TARGETS)
+            brief="Run lookup-v1 and zksys-rpc-v1. Split evenly."
+            with self.assertRaises(org_evidence.TrialRuleError):
+                approvals.amend(db,1,brief=brief,criterion=TARGETS,trial_rule=FOUR)
+            rule=dict(FOUR,minimum_executions=6)
+            revision=approvals.amend(db,1,brief=brief,criterion=TARGETS,trial_rule=rule)
+            self.assertEqual(revision["scope_revision"],2)
+            self.assertEqual(org_research.board(db)[0]["benchmark_minimums"],dict.fromkeys(COUNTS,3))
 
     def test_repeat_word_does_not_change_whether_an_approval_is_historical(self):
         for verb in ("Run","Repeat"):

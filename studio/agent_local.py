@@ -192,7 +192,7 @@ def _planned_input(row, plan, select_record):
         source = row["brief"] if argument is None else argument
         if _record(row["objective"], source) != value:
             raise _Wait("help", "The selected record changed. Review the input and replan.")
-    if agent_discovery.ambiguous_input(plan["tool"].get("reader"), value):
+    if agent_discovery.ambiguous_input(plan["tool"].get("reader"), value, row["objective"]):
         raise _Wait("help", agent_discovery.RECORD_HELP)
     return value
 

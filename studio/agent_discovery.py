@@ -359,7 +359,27 @@ def _named_keys(text, keys):
     return found
 
 
-def ambiguous_input(reader, text):
+def _ambiguous_field(field, text, subject):
+    """Compare references, keeping distinct qualified fields apart."""
+    def prose(value):
+        # Only comparison ignores presentation and possessives. The
+        # executable has already located its exact opening.
+        value = re.sub(r"\s+", " ", value.casefold())
+        return re.sub(r"(?<=\w)['’]s(?= )", "", value)
+
+    field, text = prose(field), prose(text)
+    ends = {m.end() for m in re.finditer(r"(?<![\w.-])" + re.escape(field), text)}
+    # A correction can drop a subject ("booking status is" becomes
+    # "its status is"). Count the same reference just once. "The shipping
+    # code is" does not supply a second occurrence of "the tax code is".
+    boundary = rf"(?:^|[^\w\s] |\b(?:{subject}) )"
+    while len(field.split()) > 2:
+        field = field.partition(" ")[2]
+        ends.update(m.end() for m in re.finditer(boundary + re.escape(field), text, re.I))
+    return len(ends) != 1
+
+
+def ambiguous_input(reader, text, goal=""):
     """A literal search will use its first occurrence, even inside a different key."""
     if not reader or not isinstance(text, str):
         return False
@@ -385,6 +405,13 @@ def ambiguous_input(reader, text):
         # A complete owner in the selector is still a qualifier. Compare
         # it to the record instead of trusting the examples' subject.
         field = re.sub(r"^.*?['’]s\s+(?=\w)", "", phrase, flags=re.I)
+        if head and field == phrase:
+            # A noun can qualify a field without a possessive. It must
+            # identify the record or be part of the requested field.
+            qualifier = re.match(r"([\w.-]+)\s+(?=\w+\s+\w)", phrase)
+            if qualifier and qualifier[1].casefold() != head[1].casefold():
+                if qualifier[1].casefold() not in _subject(goal).split():
+                    return True
         first = end - len(field if head else phrase)
         if first and re.match(r"[\w.-]", text[first - 1]):
             return True
@@ -395,18 +422,8 @@ def ambiguous_input(reader, text):
             qualifier = prefix[head.end():] if head else prefix
             if not re.fullmatch(subject, qualifier.strip(), re.I):
                 return True
-        # Normalize only for uniqueness. Execution stays byte-exact.
-        folded = re.sub(r"\s+", " ", text.casefold())
-        phrase = re.sub(r"\s+", " ", phrase.casefold())
-        if len(re.findall(r"(?<![\w.-])" + re.escape(phrase), folded)) != 1:
+        if _ambiguous_field(phrase, text, subject):
             return True
-        # A shorter reference may omit the subject ("booking status is"
-        # then "its status is"). Match whole phrases at a clause boundary,
-        # so "shipping code is" stays distinct from "tax code is".
-        while len(phrase.split()) > 2:
-            phrase = phrase.partition(" ")[2]
-            if re.search(r"(?:^|(?:[.,:;!?—–]|\bthe|\bits) )" + re.escape(phrase), folded):
-                return True
     return False
 
 
@@ -418,7 +435,7 @@ def _shared_collision(card, goal, record):
         fields = _reader_keys(reader)
         # A brief can still offer a choice of lines. The selected line
         # is checked again before execution and before delivery.
-        if reader.get("openings") and all(ambiguous_input(reader, line) for line in record.splitlines()):
+        if reader.get("openings") and all(ambiguous_input(reader, line, goal) for line in record.splitlines()):
             return True
         keys = set(re.findall(_LABEL, record))
         if keys and not keys.issuperset(fields):

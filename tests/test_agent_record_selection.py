@@ -551,10 +551,21 @@ class FormattedReaders(shared.Connected):
                 with self.subTest(original=original):
                     self.assertFalse(agent_discovery.ambiguous_input(reader, original))
                     self.assertFalse(agent_discovery.ambiguous_input(reader, original+" The payment status is due."))
-                    for update in ("its status is closed.", "STATUS is closed.", "the status is closed."):
-                        self.assertTrue(agent_discovery.ambiguous_input(reader, original+" Correction — "+update))
-            if "'s" in phrase:
-                self.assertTrue(agent_discovery.ambiguous_input(reader, "room 2: " + phrase + "closed."))
+                    for update in ("its status", "STATUS", "the status", "the booking's status",
+                                   "the booking’s status", "the booking status"):
+                        for dash in ("—", "-"):
+                            text = f"{original} Correction {dash} {update} is closed."
+                            self.assertTrue(agent_discovery.ambiguous_input(reader, text))
+            for extra in ("", " The room status is open.", " The payment status is due."):
+                self.assertTrue(agent_discovery.ambiguous_input(reader, "room 2: " + phrase + "closed." + extra))
+
+    def test_an_explicitly_requested_qualifier_can_differ_from_the_record(self):
+        samples = [dict(input=f"order {i}: the tax code is {word}.", output=word)
+                   for i, word in enumerate(("red", "blue"))]
+        reader = agent_synthesis.reader(agent_synthesis.proposal("Tax", samples))
+        text = "order 2: the tax code is green. The shipping code is pink."
+        self.assertTrue(agent_discovery.ambiguous_input(reader, text, "Read the code for order 2."))
+        self.assertFalse(agent_discovery.ambiguous_input(reader, text, "Read the tax code for order 2."))
 
     def test_every_slice_is_checked_before_using_a_saved_line(self):
         cases = [dict(input=f"part[{a}] state~{b};", output=f"{a} | {b}")
@@ -566,7 +577,7 @@ class FormattedReaders(shared.Connected):
         source = "part[gear] previous_state~bad;"
         plan = dict(tool=dict(reader=reader), plan=source)
         with self.assertRaises(agent_local._Wait):
-            agent_local._planned_input(dict(arguments="null"), plan, False)
+            agent_local._planned_input(dict(arguments="null", objective="Read both fields."), plan, False)
 
     def test_an_interior_word_of_a_qualified_key_is_not_the_whole_field(self):
         def examples(a, b):

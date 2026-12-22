@@ -9,6 +9,8 @@ from .agent_store import digest, encode, identifier, text
 
 
 class _Chart(Choices):
+    opportunities = "applications"
+
     def grammar(self, prompt, schema):
         # Bind each slot to its applicant. Leave every valid placement
         # available, including a later applicant as a prospective manager.

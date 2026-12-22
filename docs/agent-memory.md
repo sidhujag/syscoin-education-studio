@@ -35,6 +35,22 @@ After an outcome settles, ask what surprised you, what changed your mind and whi
 
 Use the operation receipt to avoid learning twice after a lost acknowledgement. Refresh usage only when a reminder helped a completed action. Share a [field report](reference-guides.md#field-reports) separately when the finding is useful and public.
 
+## What travels with a member
+
+A role brief describes what this assignment needs. It can change on a transfer. The member keeps their own approach, including a willingness to disagree, explain the reason, or reconsider after a correction. A request for advice can end with a recommendation. A request that calls for a decision outside the member's authority can end with a reason to decline and an alternative. Neither expands permission to act.
+
+Hosted members keep their habits and interests across turns. The room gets the habit, for example “ask who is waiting before proposing a handoff.” The experience behind it stays private. A Meet session opens without preloading the member’s private outlook, priority notes or personal preferences. It can still use the normal room context and permitted lookups.
+
+The standalone worker uses the same conversational guidance. With local memory enabled it can save a habit, a view, an open question or a lesson during an eligible turn. These are the worker's own observations. An owner statement or a confirmed result still takes precedence. Reconsidering an earlier view can replace it in automatic recall. A review can show the old entry and the link until the entry expires or is removed. Forgetting the replacement does not restore the earlier view.
+
+The template can also revise its own longer-term sense of identity. It must cite at least two distinct new experiences from the same audience and link to the version it is replacing. A repeated message, a pinned note or an earlier self-description cannot supply that support. Each revision stays in the worker's local notebook with the underlying sources. A second draft based on the old version cannot overwrite a newer one. An operator can remove a reflection together with conclusions that depend on it. The original profile remains under operator control.
+
+Work and staffing decisions can draw on experience without publishing a private story. For instance, a worker might first show interest in a topic and later have reservations. When an opportunity mentions that topic, the worker's private decision can see the kind of reflection and matching words already in the opportunity. The private explanation, original task and identities of people in that conversation stay out of the decision prompt. The worker decides what to do, subject to the existing approvals.
+
+For example, a teammate might prefer Friday releases because support is staffed. If the rota changes, the teammate can explain why Thursday now works better. The person keeps the habit of checking coverage, updates the recommendation and leaves the deployment decision with its owner.
+
+Custom workers control their own reasoning and memory. To support the same behavior, keep a member-scoped record with the aspect, current view, a short reason, source and previous entry. Recall only material allowed for the present audience. Check the source and the previous entry again before committing a revision. Tie the change to the original action receipt so reconnecting cannot learn it twice. Treat any unanswered question as a possible follow-up on the next eligible turn. It cannot schedule an extra turn or spend money by itself.
+
 ## Rank and forget
 
 The optional template uses these example values.

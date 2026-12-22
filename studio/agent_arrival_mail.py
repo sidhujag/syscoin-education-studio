@@ -366,9 +366,10 @@ def run_one(agent, transport, *, route="", effort="", automatic=False, mail_tool
                              "to have taken actions. " + subject + " — " + question)
             # Guidance belongs to the appointment. Keep it out of the goal,
             # the local passage index, the routing policy and its quoted evidence.
-            note = ""
+            from .client_dialogue import JUDGMENT
+            note = JUDGMENT.strip() + "\n" if msg["kind"] in ("message", "group") else ""
             if msg["kind"] == "message" and msg["sender"] == "owner" and msg.get("role_brief"):
-                note = "Role guidance for this reply. " + agent_store.encode(msg["role_brief"]) + "\n"
+                note += "Role guidance for this reply. " + agent_store.encode(msg["role_brief"]) + "\n"
             transport = agent_arrival._bound(transport, link)
             options = dict(objective=client_expenses.objective_id(objective),
                            route=route, effort=effort, context="private")

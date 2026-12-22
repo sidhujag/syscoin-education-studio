@@ -21,6 +21,34 @@ class Assignments(TestCase):
         self.addCleanup(self.team.doCleanups)
         self.team.setUp()
 
+    def test_habit_follows_the_member_but_private_context_stays_out_of_meet(self):
+        from studio import client_dialogue, org_personality
+        habit="Check who is waiting before proposing a handoff."
+        thought="I should ask privately about the Rowan decision."
+        incident="A discussion about the cobalt rehearsal."
+        with store.database(self.team.path, write=True) as db:
+            actor="rpc"
+            assign(db,actor)
+            turn=db.execute("""INSERT INTO org_turns(member_id,epoch,started_at,deadline,model,status)
+                VALUES(?,1,?,?,?,'completed')""",(actor,self.team.now,self.team.now+30,"test")).lastrowid
+            view=org_personality.apply(db,store.member(db,actor),turn,self.team.now,
+                dict(action="add",kind="habit",id=0,perspective=thought,text=habit,why=incident))
+            self.assertEqual(view,thought)
+            db.execute("UPDATE org_minds SET outlook=? WHERE id=?",(view,actor))
+            db.execute("UPDATE org_members SET name='Brook' WHERE id=?",(actor,))
+        self.team.restart()
+        with store.database(self.team.path) as db:
+            for shared in (True,False):
+                for name in (actor,"auxpow"):
+                    profile=cloud_voice.setup(db,store.member(db,name),self.team.now+60,"offline",shared=shared)
+                    text=profile["instructions"]
+                    self.assertIn(client_dialogue.JUDGMENT,text)
+                    self.assertEqual(habit in text, name==actor)
+                    self.assertEqual(GUIDANCE in text, name==actor)
+                    self.assertEqual(thought in str(profile), name==actor and not shared)
+                    self.assertNotIn(incident,str(profile))
+        self.assertEqual(self.team.usage()["calls"],0)
+
     def test_one_current_recipient_in_text_and_calls_after_restart(self):
         with store.database(self.team.path, write=True) as db:
             actor = "rpc"

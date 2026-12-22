@@ -1,6 +1,7 @@
 """Live roster facts for conversations. Seeing a person grants no contact or work permissions."""
 import re
 
+from .client_dialogue import JUDGMENT
 from . import org_inboxes, org_lineage, org_projects, org_readers, org_roster, org_store as store
 
 
@@ -18,7 +19,7 @@ private messaging permission. Earlier check-ins may come from a former manager.
 Answer directly from available facts. Don't claim to have asked someone or promise an
 update on a check that hasn't actually started. Separate role and focus from assigned,
 queued and finished work. Use your own experience across conversations and choose what
-to share with the people present. Use only verified addresses. An unlinked inbox may exist elsewhere."""
+to share with the people present. Use only verified addresses. An unlinked inbox may exist elsewhere.""" + JUDGMENT
 
 
 def _person(row):

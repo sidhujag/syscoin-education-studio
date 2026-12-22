@@ -10,6 +10,7 @@ from .client_dialogue import _TASK, _THREAD, mail_text as _text, safe_answer, ta
 
 @dataclass(frozen=True)
 class _Mail(Choices):
+    conversation = True
     media: bool = False
     channel: bool = False
     message: str = ""
@@ -363,8 +364,9 @@ def advance(agent, transport, turn, msg, options, choice, *, resources=False, pr
         # delivery transaction checks source, eligibility and recall digest
         # against the live conversation before committing the reply.
         direct = pushed is not None and proposal == {"action": "answer"}
-        anchors = {} if channel else recall.recheck(agent, transport, msg, initial,
-                                                    **({"snapshot": pushed.context} if direct else {}))
+        anchors = {} if channel else recall.recheck(
+            agent, transport, msg, initial, snapshot=pushed.context if direct else None,
+            reply=body if proposal == {"action": "answer"} else None)
         if channel:
             from . import agent_mail_media
             if proposal != {"action":"answer"}:

@@ -21,6 +21,8 @@ def _knowledge_key(entries):
 
 @dataclass(frozen=True)
 class _Offer(Choices):
+    opportunities = "records"
+    conversation = True
     restricted = False
     has_result: bool = False
     has_references: bool = False
@@ -110,6 +112,7 @@ or an empty string in title and your message in text."""
 
 
 class _Team(_Offer):
+    opportunities = ""
     restricted = True
 
 

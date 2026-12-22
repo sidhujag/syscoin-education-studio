@@ -30,7 +30,7 @@ def refresh(db):
         db.execute("RELEASE refresh_notes")
 
 
-def identity(db, who, now, *, private=False, query="", managed=False):
+def identity(db, who, now, *, private=False, query="", managed=False, meeting=False):
     """One current perspective for the member, regardless of channel."""
     from . import org_directory
     fields = ("name","role","region","personality","interests")
@@ -38,14 +38,18 @@ def identity(db, who, now, *, private=False, query="", managed=False):
     from . import org_readers
     if org_readers.reading(who):
         person["simulation"]="Simulated reader. Give independent reactions. Don't claim real-world use."
-    org_directory.orient(db,who,person,private=private)
+    org_directory.orient(db,who,person,private=private and not meeting)
     if managed:
         from . import cloud_context
         cloud_context.managed(person)
-    if private:
+    if private and not meeting:
         person.update(org_directory.private(db,who,now,query))
     org_affect.attach(db,who["id"],now,person)
     person["traits"] = [row["text"] for row in org_personality.active(db,who["id"])]
+    # Carry style and the temporary delivery cue into the room. Do not
+    # preload the member's private observations or working notebook there.
+    if meeting:
+        return person
     inputs = org_lineage.Inputs()
     if step := inputs.focus(db,now,who):
         person["focus"] = step

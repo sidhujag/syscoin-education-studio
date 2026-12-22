@@ -139,7 +139,7 @@ def setup(db, who, now, model, *, shared=False, swarm=None, screen=False):
         person={key:who[key] for key in ("name","role","region","personality","interests") if who[key]}
         org_directory.orient(db,who,person,private=False)
     else:
-        person=cloud_memory.identity(db,who,now,private=not shared)
+        person=cloud_memory.identity(db,who,now,private=not shared,meeting=shared)
     # Private hosted calls already include this in the working identity.
     # Keep the normal room filter. Never load the independent worker's private notes.
     if independent or shared:

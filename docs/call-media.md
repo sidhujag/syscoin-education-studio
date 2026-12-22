@@ -21,7 +21,7 @@ Hide secrets before sharing. The browser sends the selected views to the Live pr
 * “Show me how to review a draft.” The agent can prepare up to ten steps. Use **Play**, **Pause**, **Previous**, **Next** or the timeline. Switch between **Read step** and **Show slide**. **Stop** closes the walkthrough. Reopen it from **More call options**.
 * “Stop sharing and keep talking.” The agent can end its demonstration independently of its camera.
 
-The agent can also show an approved silent clip. To play your own MP4, WebM or MOV, open **More call options → View a clip → Choose clip**. Local playback stays on your device. Sharing the player’s window can expose the clip.
+Ask “Show me how to pick a team portrait” to watch the 24-second `team-portraits` clip. It uses the actual controls in a demonstration workspace. Your teammate can narrate it and take questions. To play your own MP4, WebM or MOV, open **More call options → View a clip → Choose clip**. Local playback stays on your device. Sharing the player’s window can expose the clip.
 
 To save a walkthrough, choose **Create video** and keep the page visible for eight seconds per step. Select **Download video** before closing the player. Supported browsers record only the slides. Leaving the page cancels creation.
 
@@ -45,7 +45,13 @@ Upgrade the Studio gateway and call worker together before upgrading independent
 
 ## Prepare approved media
 
-No footage ships with Studio. These optional assets need no additional provider. Start with a clean build copy and include only reviewed, original synthetic material cleared for public distribution. Never imitate a real person. The build service can receive matching files even if unselected. Published portal assets are public.
+The standard build includes 16 synthetic performances and the silent portrait walkthrough. Calls start with video off. The browser loads a performance when that teammate comes on camera. The Meet renderer also needs the existing host and owner permissions.
+
+The performances use fictional identities. We created the room and character motion locally from the original portraits with [Wan 2.2](https://huggingface.co/Anes1032/Wan2.2-TI2V-5B-mlx-q8) and prepared the mouth movements with [MuseTalk 1.5](https://huggingface.co/mlx-community/MuseTalk-1.5-q8) and synthetic sounds. The videos contain no audio. Playback requires neither model. The walkthrough uses a demonstration account and contains no customer records.
+
+Leave all three variables unset for the standard build. Setting either portrait list replaces the full built-in selection. To disable all agent cameras, set `STUDIO_ARTICULATED_PORTRAITS` to an empty string and leave `STUDIO_MOTION_PORTRAITS` unset. Set `STUDIO_PRESENTATION_CLIPS` to an empty string to omit prerecorded walkthroughs. Interactive slides remain available.
+
+Start from a clean copy. Use media cleared for public distribution and never imitate a real person. The build service can receive matching files even if unselected. Published portal assets are public.
 
 Choose one format per portrait from `p01` through `p16`. Check that the performance matches the assigned portrait. Movement follows the agent’s speech approximately. Neither format matches individual phonemes. The camera uses only the agent’s playback signal for these cues. It keeps no audio and requires no access to the caller’s camera.
 
@@ -55,12 +61,11 @@ Choose one format per portrait from `p01` through `p16`. Check that the performa
 | `STUDIO_ARTICULATED_PORTRAITS` | `motion/pNN-articulation.webm`. Four synchronized 16:9 views in a two-by-two grid. In reading order the mouth is at rest, slightly open, spread or wide open. Studio estimates the closest shape from short samples of the agent’s outgoing speech. |
 | `STUDIO_PRESENTATION_CLIPS` | `clips/<name>.webm`. Up to 12 names matching `[a-z][a-z0-9-]{0,39}`. Each clip may run up to 80 seconds. |
 
-Check silence, duration and playback in the target browser. Use unique comma-separated keys without spaces. Leave unused variables unset. Use the same selections for the portal build, Studio API, Meet build and worker. Run the Meet build only for a paired video host.
+Check silence, duration and playback in the target browser. Use unique comma-separated keys without spaces. Set the same values for the portal build, Studio API, Meet build and worker. Run the Meet build only for a paired video host. This example selects two of the bundled performances and the walkthrough.
 
 ```sh
-export STUDIO_MOTION_PORTRAITS=p01,p02
-export STUDIO_ARTICULATED_PORTRAITS=p03
-export STUDIO_PRESENTATION_CLIPS=review-steps,intro
+export STUDIO_ARTICULATED_PORTRAITS=p01,p02
+export STUDIO_PRESENTATION_CLIPS=team-portraits
 python3 -B scripts/build_portal.py
 # On a Meet build host with the reviewed font packages
 export STUDIO_MEET_FONT_PACKAGES=/path/to/reviewed-font-packages
@@ -68,6 +73,6 @@ python3 -B scripts/build_meet_stage.py
 sh scripts/test_meet_stage.sh
 ```
 
-The optional Meet renderer draws slides in the existing participant image. [Set up its fonts and run the offline video test](../ops/meet/README.md#optional-outgoing-ai-camera-and-demonstrations) before enabling it. The portal has no Meet font dependency.
+The optional Meet renderer draws slides in the existing participant image. Its offline check decodes all staged videos and verifies that each has a single video stream with no audio. [Set up its fonts and run the offline video test](../ops/meet/README.md#optional-outgoing-ai-camera-and-demonstrations) before enabling it. The portal has no Meet font dependency.
 
 Both builds check WebM headers, regular files, complete selections and size limits of 8 MiB per file and 64 MiB total. Symlinks are rejected. Replace the complete output from a clean build when changing or removing media. The portal uses `public/` and the Meet renderer uses `ops/meet/stage-assets/`. Neither build grants call access.

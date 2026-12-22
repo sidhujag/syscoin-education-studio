@@ -1,29 +1,22 @@
 """Copy explicitly reviewed public WebM assets into a clean portal or Meet build."""
-import os
 from pathlib import Path
-import re
 from tempfile import TemporaryDirectory
 
-PORTRAIT_KEY = r"p(?:0[1-9]|1[0-6])"
-
-
-def _selected(key, pattern, limit):
-    value = os.getenv(key)
-    if not value:
-        return []
-    names = value.split(",")
-    if (len(names) > limit or len(set(names)) != len(names)
-            or not all(re.fullmatch(pattern, name) for name in names)):
-        raise SystemExit(f"Invalid {key}. Use unique, comma-separated keys.")
-    return names
+from studio import call_assets
 
 
 def stage(portal, output):
-    portraits = _selected("STUDIO_MOTION_PORTRAITS", PORTRAIT_KEY, 16)
-    articulated = _selected("STUDIO_ARTICULATED_PORTRAITS", PORTRAIT_KEY, 16)
+    portraits, articulated = call_assets.motion_keys()
+    for key, names in (("STUDIO_MOTION_PORTRAITS", portraits),
+                       ("STUDIO_ARTICULATED_PORTRAITS", articulated)):
+        if len(names) != len(set(names)) or not set(names).issubset(call_assets.PORTRAITS):
+            raise SystemExit(f"Invalid {key}. Use unique, comma-separated keys.")
     if set(portraits).intersection(articulated):
         raise SystemExit("STUDIO_MOTION_PORTRAITS and STUDIO_ARTICULATED_PORTRAITS must not overlap.")
-    clips = _selected("STUDIO_PRESENTATION_CLIPS", r"[a-z][a-z0-9-]{0,39}", 12)
+    try:
+        clips = call_assets.clips(strict=True)
+    except ValueError as exc:
+        raise SystemExit(str(exc)) from exc
     files = [f"motion/{key}-{state}.webm" for key in portraits for state in ("listening", "speaking")]
     # Four aligned performances share one 2x2 video and playback clock.
     files.extend(f"motion/{key}-articulation.webm" for key in articulated)

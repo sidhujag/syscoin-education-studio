@@ -7,6 +7,8 @@ const {tmpdir}=require("node:os");
 const path=require("node:path");
 const config=require("../vercel.json");
 const stageHelper="scripts/stage_call_assets.py";
+const mediaCatalog="studio/call_assets.py";
+const noMedia={STUDIO_ARTICULATED_PORTRAITS:"",STUDIO_PRESENTATION_CLIPS:""};
 const assets=["access.js","app-sandbox.html","app-view.js","app.js","apps-shell.css","apps-shell.js","apps.css","apps.js","call-media.css","call-media.js","chat-nav.js","chat-size.js","chat.js","community.js","engineering.js","groups.js","hosting.js","inbox.js","index.html","knowledge.css","knowledge.js","learning.js","media.js","oversight.js","p01.png","participants.css","participants.js","peer-compute.js","peers.js","portrait-image.js","portraits.css","portraits.js","presence.js","public.js","research.js","resources.js","signin.html","signin.js","stage.css","stage.js","storyboard.js","style.css","syscoin.svg","team.png","thread-files.js","ui.js","voice.js","work.js","worklog.js"];
 
 function headers(route){
@@ -35,7 +37,8 @@ test("The root Vercel build publishes only approved static assets and excludes p
   writeFileSync(path.join(cwd,"studio/cloud_snapshot.py"),readFileSync(path.join(__dirname,"../studio/cloud_snapshot.py")));
   mkdirSync(path.join(cwd,"api"));
   mkdirSync(path.join(cwd,"scripts"));
-  writeFileSync(path.join(cwd,stageHelper),readFileSync(path.join(__dirname,"..",stageHelper)));
+  for(const helper of [stageHelper,mediaCatalog])
+    writeFileSync(path.join(cwd,helper),readFileSync(path.join(__dirname,"..",helper)));
   writeFileSync(path.join(cwd,"scripts/build_portal.py"),readFileSync(path.join(__dirname,"../scripts/build_portal.py")));
   writeFileSync(path.join(cwd,"scripts/setup_org_models.py"),"def main(argv): pass");
 
@@ -45,11 +48,11 @@ test("The root Vercel build publishes only approved static assets and excludes p
   for(const file of [".env","api/studio.py","portal/.env","portal/unused.js","portal/app.js.map","vercel.json"]){
     writeFileSync(path.join(cwd,file),"fixture");
   }
-  execFileSync("/bin/sh",["-c",config.buildCommand],{cwd,env:{PATH:"/usr/bin:/bin"}});
+  execFileSync("/bin/sh",["-c",config.buildCommand],{cwd,env:{PATH:"/usr/bin:/bin",...noMedia}});
   const out=path.join(cwd,config.outputDirectory);
   assert.deepEqual(readdirSync(out).sort(),assets);
   writeFileSync(path.join(out,"unexpected"),"fixture");
-  assert.throws(()=>execFileSync("/bin/sh",["-c",config.buildCommand],{cwd,env:{PATH:"/usr/bin:/bin"},stdio:"pipe"}), /Command failed/);
+  assert.throws(()=>execFileSync("/bin/sh",["-c",config.buildCommand],{cwd,env:{PATH:"/usr/bin:/bin",...noMedia},stdio:"pipe"}), /Command failed/);
 
   for(const file of assets)assert.deepEqual(readFileSync(path.join(out,file)),readFileSync(path.join(cwd,"portal",file)));
   const page=readFileSync(path.join(out,"index.html"),"utf8");
@@ -66,7 +69,7 @@ test("The deployment filter preserves a pinned Git commit for private Studio fix
   const git=(...args)=>execFileSync("git",args,{cwd:root,env,encoding:"utf8"}).trim();
   git("init","-q","--template=");
   for(const dir of ["studio","scripts","portal"])mkdirSync(path.join(root,dir));
-  for(const file of ["studio/cloud_snapshot.py","scripts/build_portal.py",stageHelper]){
+  for(const file of ["studio/cloud_snapshot.py","scripts/build_portal.py",stageHelper,mediaCatalog]){
     writeFileSync(path.join(root,file),readFileSync(path.join(__dirname,"..",file)));
   }
   writeFileSync(path.join(root,"scripts/setup_org_models.py"),"def main(argv): pass");
@@ -88,7 +91,7 @@ test("The deployment filter preserves a pinned Git commit for private Studio fix
     "The Vercel filter must include every file needed to build the portal");
   assert.ok(ignored.includes(".git/config")&&ignored.includes(".git/index"));
   for(const file of ignored)rmSync(path.join(root,file));
-  const build=target=>execFileSync("/bin/sh",["-c",config.buildCommand],{cwd:root,env:{...env,
+  const build=target=>execFileSync("/bin/sh",["-c",config.buildCommand],{cwd:root,env:{...env,...noMedia,
     VERCEL_ENV:target,VERCEL_GIT_REPO_OWNER:"sidhujag",VERCEL_GIT_REPO_SLUG:"syscoin-education-studio",
     VERCEL_GIT_COMMIT_SHA:head}});
   build("production");
@@ -140,12 +143,14 @@ test("The optional Meet stage excludes the portal, scripts and private settings"
   const script="scripts/build_meet_stage.py";
   copy(script);
   copy(stageHelper);
-  const build=()=>execFileSync("python3",["-B",script],{cwd:root,env:{PATH:process.env.PATH},stdio:"pipe"});
+  mkdirSync(path.join(root,"studio"));
+  copy(mediaCatalog);
+  const build=()=>execFileSync("python3",["-B",script],{cwd:root,env:{PATH:process.env.PATH,...noMedia},stdio:"pipe"});
   copy("scripts/stage_fonts.py");
   for(const file of ["ops/meet/.env","ops/meet/api-token","portal/app.js","portal/team.png","portal/p01.png"])
     writeFileSync(path.join(root,file),"fixture");
   const fontBuild=()=>execFileSync("python3",["-B",script],{cwd:root,
-    env:{PATH:process.env.PATH,STUDIO_MEET_FONT_PACKAGES:host},stdio:"pipe"});
+    env:{PATH:process.env.PATH,...noMedia,STUDIO_MEET_FONT_PACKAGES:host},stdio:"pipe"});
   assert.throws(fontBuild,/Expected the pinned Debian package/);
   assert.ok(!readdirSync(host).includes("stage-assets"));
   build();
@@ -160,7 +165,7 @@ test("Public and Meet builds opt into the same reviewed media on clean copies on
   const write=(file,data)=>writeFileSync(path.join(cwd,file),data);
   for(const dir of ["ops/meet","scripts","studio","portal/motion","portal/clips"])
     mkdirSync(path.join(cwd,dir),{recursive:true});
-  for(const file of ["scripts/build_portal.py","scripts/build_meet_stage.py",stageHelper])
+  for(const file of ["scripts/build_portal.py","scripts/build_meet_stage.py",stageHelper,mediaCatalog])
     write(file,readFileSync(path.join(__dirname,"..",file)));
   write("studio/cloud_snapshot.py","def package(): pass");
   write("scripts/setup_org_models.py","def main(argv): pass");
@@ -176,7 +181,7 @@ test("Public and Meet builds opt into the same reviewed media on clean copies on
   const last=expected.at(-1);
   for(const file of [...expected.slice(0,-1),"clips/other.webm","motion/p02-listening.webm","motion/p03-articulation.webm"])
     write("portal/"+file,media(file));
-  build("portal");
+  build("portal",noMedia);
   assert.deepEqual(readdirSync(path.join(cwd,"public")).sort(),assets);
   for(const script of ["portal","meet_stage"])assert.throws(()=>build(script,options),/p16-listening/);
   assert.deepEqual(readdirSync(path.join(cwd,"public")).sort(),assets);
@@ -206,6 +211,29 @@ test("Public and Meet builds opt into the same reviewed media on clean copies on
       expected.filter(file=>file.startsWith(dir+"/")).map(file=>path.basename(file)).sort());
     for(const file of expected)assert.deepEqual(readFileSync(path.join(cwd,output,file)),media(file));
     assert.throws(()=>build(script),/clean/);
+  }
+});
+
+test("A standard build includes every teammate performance and the original walkthrough",t=>{
+  const cwd=mkdtempSync(path.join(tmpdir(),"studio-bundled-media-"));
+  t.after(()=>rmSync(cwd,{recursive:true,force:true}));
+  for(const dir of ["ops/meet","scripts","studio","portal/motion","portal/clips"])
+    mkdirSync(path.join(cwd,dir),{recursive:true});
+  const media=Array.from({length:16},(_,i)=>"motion/p"+String(i+1).padStart(2,"0")+"-articulation.webm");
+  media.push("clips/team-portraits.webm");
+  for(const file of ["scripts/build_portal.py","scripts/build_meet_stage.py",stageHelper,mediaCatalog,
+                    ...assets.concat(media).map(name=>"portal/"+name)])
+    writeFileSync(path.join(cwd,file),readFileSync(path.join(__dirname,"..",file)));
+  writeFileSync(path.join(cwd,"studio/cloud_snapshot.py"),"def package(): pass");
+  writeFileSync(path.join(cwd,"scripts/setup_org_models.py"),"def main(argv): pass");
+  writeFileSync(path.join(cwd,"portal/clips/unused.webm"),"unused");
+  for(const [script,output] of [["portal","public"],["meet_stage","ops/meet/stage-assets"]]){
+    execFileSync("python3",["-B","scripts/build_"+script+".py"],{cwd,env:{PATH:process.env.PATH}});
+    const root=path.join(cwd,output);
+    assert.deepEqual(readdirSync(path.join(root,"clips")),["team-portraits.webm"]);
+    assert.equal(readdirSync(path.join(root,"motion")).length,16);
+    for(const name of media)
+      assert.deepEqual(readFileSync(path.join(root,name)),readFileSync(path.join(cwd,"portal",name)),name);
   }
 });
 

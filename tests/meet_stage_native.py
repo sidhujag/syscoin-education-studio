@@ -1,6 +1,7 @@
 """Run in the pinned Meet image with scripts/test_meet_stage.sh and no network."""
 import asyncio
 from dataclasses import replace
+from itertools import chain
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import json
@@ -19,6 +20,30 @@ sys.path.insert(0, "/studio")
 import renderer as server
 import display
 import paint
+
+
+def check_staged_media(root):
+    """Decode the actual public files with the codecs used for a call."""
+    count = 0
+    for folder in ("clips", "motion"):
+        for path in sorted((root/folder).glob("*.webm")):
+            clip = display.Clip(path)
+            try:
+                total, last = 0, -1
+                for frame in chain((clip.next,), clip.frames):
+                    if frame.time is None or frame.time <= last or not 0 <= frame.time < 80:
+                        raise ValueError(f"Invalid frame time in {path.name}")
+                    last = frame.time
+                    total += 1
+                if total < 2:
+                    raise ValueError(f"No motion in {path.name}")
+                if path.stem.endswith("-articulation") and (frame.width%2 or frame.height%2):
+                    raise ValueError(f"Uneven performance grid in {path.name}")
+                print("Verified silent video", path.name, total, flush=True)
+                count += 1
+            finally:
+                clip.close()
+    return count
 
 
 def pattern(path, tones):
@@ -298,6 +323,8 @@ if __name__ == "__main__":
         pattern(ROOT/"motion/p02-listening.webm",(35,)*4)
         pattern(ROOT/"motion/p02-speaking.webm",(190,)*4)
         pattern(ROOT/"clips/paper.webm",(80,175,125,45))
+        if display.ROOT.is_dir():
+            print("Staged videos", check_staged_media(display.ROOT), flush=True)
         unittest.main(exit=False, verbosity=2).result.wasSuccessful() or sys.exit(1)
         start = time.monotonic()
         # The real ICE stack excludes localhost. Connect two fixture

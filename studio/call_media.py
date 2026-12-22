@@ -1,10 +1,10 @@
 """Call-local demonstration content and owner consent to an outgoing Meet stage."""
 from hashlib import sha256
 import json
-import os
 import re
 
 from . import org_peer_access, org_portraits, org_store as store, org_voice_access
+from .call_assets import clips, motion_keys
 
 
 def _identity(db, actor):
@@ -25,12 +25,13 @@ def _identity(db, actor):
 
 
 def motion(portrait):
-    """Operators may bundle an approved pair of silent clips for an original identity."""
+    """Return only the selected performance for the assigned portrait."""
     if portrait not in org_portraits.CHOICES:
         return
-    if portrait in os.getenv("STUDIO_ARTICULATED_PORTRAITS", "").split(","):
+    pairs, articulated = motion_keys()
+    if portrait in articulated:
         return dict(portrait=portrait, articulation=f"/motion/{portrait}-articulation.webm")
-    if portrait in os.getenv("STUDIO_MOTION_PORTRAITS", "").split(","):
+    if portrait in pairs:
         return dict(portrait=portrait, listening=f"/motion/{portrait}-listening.webm",
                     speaking=f"/motion/{portrait}-speaking.webm")
 
@@ -76,14 +77,6 @@ def settings(service, data, *, authorize):
                 (actor,current["binding"],current["revision"]+1,int(data["camera"]),int(data["present"])))
             current = media_options(db, actor)
         return {key:current[key] for key in ("revision","binding","camera","present","portrait")}
-
-
-def clips():
-    """Only operator-listed public clips, never a path chosen by an agent or a speaker."""
-    names = os.getenv("STUDIO_PRESENTATION_CLIPS", "").split(",")
-    if len(set(names)) == len(names) <= 12 and all(re.fullmatch(r"[a-z][a-z0-9-]{0,39}", x) for x in names):
-        return tuple(names)
-    return ()
 
 
 def offer(profile, *, camera=False, share=True):

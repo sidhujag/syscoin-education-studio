@@ -3,9 +3,7 @@ from collections import defaultdict
 from hashlib import sha256
 
 from . import org_founder, org_peer_access, org_people, org_store as store
-
-
-CHOICES = tuple(f"p{i:02d}" for i in range(1, 17))
+from .call_assets import PORTRAITS as CHOICES
 
 
 def _installed(db):

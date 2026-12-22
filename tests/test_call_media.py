@@ -45,7 +45,29 @@ class Visuals(TestCase):
             data.update({k:current[k] for k in ("camera","present","binding","revision")}, **edits)
         return voice.route(self.service,data)
 
+    def test_default_performances_do_not_start_the_camera_or_grant_meet_permission(self):
+        with patch.dict(os.environ,clear=True):
+            for key in org_portraits.CHOICES:
+                self.assertEqual(call_media.motion(key),dict(
+                    portrait=key,articulation=f"/motion/{key}-articulation.webm"))
+            self.assertIsNone(call_media.motion("p00"))
+            self.assertEqual(call_media.clips(),("team-portraits",))
+            options = self.options()
+            self.assertFalse(options["camera"] or options["present"])
+            reply = self.start()
+            self.assertEqual(reply["motion"],call_media.motion("p01"))
+            self.assertFalse(reply.get("agent_camera"))
+            self.assertNotIn("presentation",reply)
+
+    def test_an_explicit_empty_selection_removes_all_videos(self):
+        for setting in ("STUDIO_MOTION_PORTRAITS","STUDIO_ARTICULATED_PORTRAITS"):
+            with self.subTest(setting=setting), patch.dict(os.environ,{setting:"",
+                    "STUDIO_PRESENTATION_CLIPS":""},clear=True):
+                self.assertIsNone(call_media.motion("p01"))
+                self.assertEqual(call_media.clips(),())
+
     def test_real_sdk_and_replayed_response_no_second_effect(self):
+        self.enterContext(patch.dict(os.environ,STUDIO_MOTION_PORTRAITS=""))
         reply = self.start()
         self.assertNotIn("motion",reply)
         profile=self.f.requests[0][2]["session"]
@@ -137,6 +159,7 @@ class Visuals(TestCase):
         self.assertEqual(len(self.f.requests),1)
 
     def test_camera_unavailable_does_not_block_presenting_or_departure(self):
+        self.enterContext(patch.dict(os.environ, STUDIO_MOTION_PORTRAITS=""))
         self.assertNotIn("motion",self.start())
         result = self.step(request({"camera":True},"camera_on"),request())
         self.assertIn("error",output(result))

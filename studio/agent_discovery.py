@@ -235,13 +235,48 @@ def _new_record(current, previous, header, clock):
 
 # A long dash can join words to an ID without intervening spaces. Keep
 # complete IDs as written, including a dash inside a compound identifier.
-_PROSE_DASH = re.compile(r"[\u2012-\u2015](?=[^\W\d_])")
+_PROSE_DASH = re.compile(r"[\u2012-\u2015](?=\w)")
 _REFERENCE = re.compile(rf"#?\w(?:{_ID_CHAR}*\w)?")
 _PREDICATE = re.compile(r"\s+(?:now|still|already|no longer|has|had|is|was|will|can|must|"
                         r"should|needs?|became|remains?|uses?|moved|went|switched|changed|"
                         r"(?:\w+ed|\w+s)\s+(?:its|from|to|into|on|at|by|as|back|out|again|with))\b", re.I)
+# Short names can introduce measured values or predicates without a
+# type. A singular article rarely governs a plural noun. Treat an
+# inflected verb after a declared name as a possible reference.
+_MEASURED = re.compile(r"\s+(?:[\w-]+ly\s+)*(?:\w+(?<![su])s\b(?=\s+(?!(?:is|was)\b))|"
+                       r"\w+ed\s+(?:(?:about|exactly|at least|at most)\s+)?[+\-−$£€¥]?\s*\d)", re.I)
 _LIST_NOUN = re.compile(r"(?:id|identifier|no|num(?:ber)?|ref(?:erence)?|code|name|label|key)s?")
-_ARTICLE_NOUN = re.compile(r"\s+(?:new|different|second|separate|another|small|large|recent|single)\s+\w+\b", re.I)
+# Strip wrappers only when comparing punctuation between two references.
+# Preserve every character of an ID and of the record passed to a reader.
+_LIST_WRAPPERS = str.maketrans("", "", """()[]{}<>"'“”‘’«»`""")
+# An article can introduce a noun phrase governed by a singular verb
+# ("A price change affects B"). Do not count that noun as a new name.
+_ARTICLE_NOUN = re.compile(
+    r"\s+(?:(?:new|different|second|separate|another|small|large|recent|single)\s+\w+|"
+    r"(?:[\w-]+\s+){1,3}(?:revision|version|correction|amendment|update|edit|change)\s+"
+    r"(?:\w+s|was|will|can|may|has))\b", re.I)
+_LIST_LINK = re.compile(r"(?:,?\s*(?:and|or|&)|,|/|;|\+)", re.I)
+
+
+def _paired_names(body, identifier, siblings):
+    """Two declared IDs joined without a heading, e.g. 'B and A'."""
+    last, end = None, 0
+    for item in _REFERENCE.finditer(body):
+        word = item[0].lstrip("#").casefold()
+        if word in ("and", "or") and word != identifier and word not in siblings:
+            continue
+        between = body[end:item.start()]
+        # Field contents such as tag(A) aren't stand-alone names.
+        opening = between[-1:] in ("(", "[", "{", "<")
+        if opening and end and len(between) == 1:
+            last = None
+        else:
+            if ((word == identifier and last in siblings) or (last == identifier and word in siblings)):
+                if _LIST_LINK.fullmatch(between.translate(_LIST_WRAPPERS).strip()):
+                    return True
+            last = word
+        end = item.end()
+    return False
 
 
 def _refers_back(current, body, implicit, identifiers=(), siblings=()):
@@ -269,7 +304,19 @@ def _refers_back(current, body, implicit, identifiers=(), siblings=()):
             # In "P—Q—use ..." preserve the longest declared compound ID.
             # Either side of a dash can be prose. At each boundary keep the
             # longest declared compound, replacing only the separating dash.
-            breaks = [m.start() for m in _PROSE_DASH.finditer(token)]
+            def boundary(mark):
+                # A numeric suffix often extends an identifier (Bay—4).
+                # Before a number split only for a declared name of this
+                # kind, including a complete compound such as 17—11.
+                begin = mark.end()
+                if not token[begin].isdecimal():
+                    return True
+                def known(pos):
+                    piece = token[begin:pos].casefold()
+                    return piece == identifier or piece in siblings
+                return (len(token)-begin <= 64 and known(len(token)) or
+                        any(known(gap.start()) for gap in _PROSE_DASH.finditer(token, begin, begin+66)))
+            breaks = [m.start() for m in _PROSE_DASH.finditer(token) if boundary(m)]
             chunks, start, i = [], 0, 0
             while i < len(breaks):
                 if len(token)-start <= 65 and token[start:].lstrip("#").casefold() in identifiers:
@@ -288,6 +335,10 @@ def _refers_back(current, body, implicit, identifiers=(), siblings=()):
             return " ".join([*chunks,token[start:]])
         body = _REFERENCE.sub(segment, body)
     article = identifier in ("a", "an", "the")
+    # An article next to a second declared name can be the name itself.
+    # Numbers still need the quantity checks below (e.g. "box 8 and 7 items").
+    if (article or identifier in cues) and siblings and _paired_names(body, identifier, siblings):
+        return True
     # Keep the colon in an ISO time from turning the preceding word into a label.
     ordinary = article and not (_CHANGE.search(body)
                                 or re.search(_LABEL, _NUMERIC_DATE.sub(";", body.casefold())))
@@ -302,10 +353,11 @@ def _refers_back(current, body, implicit, identifiers=(), siblings=()):
         # A conjunction before an unrelated quantity gives no such evidence.
         # Labels such as "IDs" describe the entire coordinated group.
         # Either the record kind or the label can carry the plural.
+        separator = body[offset:match.start()]
+        joined = listing and _LIST_LINK.fullmatch(separator.translate(_LIST_WRAPPERS).strip())
         if prior in kinds or (previous in kinds and _LIST_NOUN.fullmatch(prior)):
             listing = "plural" if prior in plural or prior.endswith("s") or previous in plural else "singular"
-        elif not (prior in ("and", "or") or word in ("and", "or") or
-                  body[offset:match.start()].strip(" \t\r\n()") in (",", "&", "/")):
+        elif not (joined or prior in ("and", "or") or word in ("and", "or")):
             listing = False
         if implicit and _CHANGE.fullmatch(word) and body[match.end():match.end()+1] not in ("[", "]"):
             # A declared sibling can be the subject of a transition.
@@ -327,13 +379,15 @@ def _refers_back(current, body, implicit, identifiers=(), siblings=()):
             quoted = before != gap
             # Exclude a stored value such as state[IN] or code=[ "7" ].
             literal = before.endswith(("[", "{", "(", "<", "=")) and _VALUE_END.match(body, match.end())
-            if literal and (prior in cues or listing) and before.endswith("("):
-                # Parenthesized names can also be coordinated. Field values
-                # like tag(B7) stay literal without a subject cue.
-                literal = not body[offset:match.start()][:1].isspace()
+            if literal and (prior in cues or listing) and not before.endswith("="):
+                # In 'cases (B), (A) and (C)' a comma and surrounding
+                # wrappers still join two names. Attached field values
+                # like tag(B7) remain data, including after a list.
+                literal = not (joined or separator[:1].isspace() and "=" not in before)
             if article:
                 named = listing or raw.isupper() and (
                     match.start() in attached or _PREDICATE.match(body, match.end())
+                    or _MEASURED.match(body, match.end())
                     or (not ordinary and not _CHANGE.match(body, match.end()+1)
                         and not _ARTICLE_NOUN.match(body, match.end())))
             elif word.isdecimal():

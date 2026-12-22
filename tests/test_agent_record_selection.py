@@ -327,6 +327,26 @@ class Records(TestCase):
                 with self.subTest(code=code,valid=valid):
                     self.assertEqual(agent_discovery.record_input(goal,notes+valid),row)
 
+    def test_a_group_can_wrap_each_identifier_independently(self):
+        for code in ("A", "7", "M4", "Red", "Bay—East"):
+            row = f"box {code}: area[east]."
+            goal = f"Read the area for box {code}."
+            source = row+" box 18: area[north]. box 22: area[south]. Note #3: "
+            for group in ("box IDs", "box numbers", "boxes"):
+                for left, right in (("(",")"), ("[","]"), ("“","”"), ("","")):
+                    for join in (", ", ",", ",\u00a0", " & ", " / ", ", & "):
+                        for pos in range(3):
+                            ids = ["18", "22"]
+                            ids.insert(pos,code)
+                            names = join.join(left+x+right for x in ids)
+                            with self.subTest(group=group,names=names):
+                                self.assertIsNone(agent_discovery.record_input(goal,
+                                    source+f"Moved {group} {names} to area[west]."))
+            for note in (f"Moved boxes (18), ({code}9) and (22).",
+                         f"Moved boxes (18) and (22) to area[west]. Scanned tag({code}).",
+                         f"Moved box 18 and scanned tag [{code}]."):
+                self.assertEqual(agent_discovery.record_input(goal,source+note),row, note)
+
     def test_a_letter_can_be_the_subject_of_a_change_and_longer_ids_stay_whole(self):
         rows = "lot A: area[first]. lot A—East: area[second]. lot A—West: area[third]. Log #8: "
         for note,affected in (("A changed from first to fourth.","A"), ("A—its area is now fourth.","A"),
@@ -337,6 +357,32 @@ class Records(TestCase):
                     expected = None if affected == ident else f"lot {ident}: area[{area}]."
                     self.assertEqual(agent_discovery.record_input(
                         f"Read the area for lot {ident}.",rows+note),expected)
+
+    def test_coordinated_short_names_refer_to_each_sibling_in_either_order(self):
+        q = "Read the area for depot A."
+        chosen = "depot A: area[east]."
+        rows = chosen + " depot B: area[west]. depot A—East: area[north]. Log #7: "
+        for join in (" and ", " & ", ", ", " or "):
+            for pair in (("A", "B"), ("B", "A"), ("A", "A—East"), ("(A)", "(B)")):
+                with self.subTest(pair=pair, join=join):
+                    self.assertIsNone(agent_discovery.record_input(
+                        q, rows + join.join(pair) + " are both moving tomorrow."))
+        for text in ("A new delivery arrived for B.", "A second depot is open.",
+                     "We printed tag(A) and tag(B).", "B and A—East are both moving."):
+            self.assertEqual(agent_discovery.record_input(q, rows+text), chosen)
+
+    def test_an_em_dash_can_introduce_a_numeric_or_compound_name(self):
+        for ident in ("17-B", "5", "A", "Red", "Bay—East", "42—Beta", "A—4", "17—11"):
+            q = f"Read the area for shipment {ident}."
+            chosen = f"shipment {ident}: area[east]."
+            others = ["17-C", "7", ident+"—6", "Bay—North"]
+            packet = chosen + "".join(f" shipment {x}: area[west]." for x in others) + " Memo #6: "
+            for dash in ("–", "—", " — "):
+                for label in (ident, *others, ident+"—99"):
+                    with self.subTest(ident=ident,label=label,dash=dash):
+                        text = f"We corrected one shipment{dash}{label}{dash}use area[north]."
+                        self.assertEqual(agent_discovery.record_input(q,packet+text),
+                                         None if ident == label else chosen)
 
     def test_clock_and_articles_in_later_notes_are_not_bare_references(self):
         for code in ("A", "2", "30"):
@@ -351,6 +397,19 @@ class Records(TestCase):
             chosen = f"build 8: target[arm64]. Reviewed at {clock}."
             packet = chosen + " task #Q4: target[other]."
             self.assertEqual(agent_discovery.record_input(self.question, packet), chosen)
+
+    def test_measurements_after_a_one_letter_label_and_after_a_real_article(self):
+        q = "Read the amount for lot A."
+        chosen = "lot A: amount[31]."
+        rows = chosen + " lot B: amount[21]. Memo #4: "
+        for predicate in ("weighs 18 kg", "costs $15", "holds twenty items", "reached 18 miles",
+                          "currently contains 12 pages", "measured exactly 9 inches"):
+            with self.subTest(predicate=predicate):
+                self.assertIsNone(agent_discovery.record_input(q,rows+f"A {predicate} and B weighs 21 kg."))
+                self.assertEqual(agent_discovery.record_input(q,rows+f"B {predicate}."),chosen)
+        for note in ("A bus departs at noon.", "A new order costs $12.", "A status update follows.",
+                     "A price change affects B.", "A small correction applies to lot B."):
+            self.assertEqual(agent_discovery.record_input(q,rows+note),chosen)
 
     def test_a_different_kind_can_still_use_a_compact_identifier(self):
         q = "Read the target for build 8."

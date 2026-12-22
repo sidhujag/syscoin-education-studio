@@ -84,21 +84,25 @@ def _waiting(db,now,actor):
     return ""
 
 
-def _save(db,now,scope,version,decision,reviewer,reason,title,brief,criterion,required,rule,approved):
-    title=store.clean(title,100,"title")
-    brief=store.clean(brief,2000,"public brief")
-    criterion=store.clean(criterion,300,"success criterion")
-    if not any(c.isalnum() for c in criterion):
-        raise ValueError("State a success criterion.")
-    # Freeze the distribution with this exact approval. Keep the public
-    # trial_rule separate from its breakdown for both the portal and workers.
-    if rule and decision!="decline":
+def _distribution(title,brief,criterion,rule):
+    if rule:
         counts=org_evidence.benchmark_minimums(dict(title=title,brief=brief,criterion=criterion),
                                               rule["minimum_executions"])
         if counts:
             if sum(counts.values())>rule["minimum_executions"]:
                 raise org_evidence.TrialRuleError("Include enough distinct runs for each benchmark.")
             rule=dict(rule,benchmark_minimums=counts)
+    return rule
+
+
+def _save(db,now,scope,version,decision,reviewer,reason,title,brief,criterion,required,rule,approved):
+    title=store.clean(title,100,"title")
+    brief=store.clean(brief,2000,"public brief")
+    criterion=store.clean(criterion,300,"success criterion")
+    if not any(c.isalnum() for c in criterion):
+        raise ValueError("State a success criterion.")
+    if decision!="decline":
+        rule=_distribution(title,brief,criterion,rule)
     db.execute("""INSERT INTO org_research_versions(scope,revision,decision,reviewer,decided,reason,
                title,brief,criterion,subjects,trial_rule,trial_approved) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)""",
                (scope,version,decision,reviewer,now,reason,title,brief,criterion,store.compact(subjects(required)),
@@ -211,33 +215,8 @@ def _preserves(previous,rule):
         rule.get(k)==v for k,v in previous.items() if k!="minimum_executions")
 
 
-def _decide(db,now,reviewer,actor,data):
-    install(db)
-    ident=store.integer(data["scope_id"],1,2**63-1,"scope")
-    revision=store.integer(data["scope_revision"],1,2**63-1,"scope version")
+def _revision_rule(row,reviewer,data,brief,criterion):
     action=data["decision"]
-    reason=store.clean(data["reason"],350,"decision reason")
-    row=_pending(db,actor)
-    if (not row or row["id"]!=ident or row["revision"]!=revision or reviewer==actor
-            or action not in ("confirm","amend","decline")
-            or (action=="confirm" and row["decision"]!="propose")
-            or (reviewer!="owner" and (row["parent_id"]!=reviewer or row["origin"]=="owner"
-                                        or row["decision"]!="propose"))):
-        raise store.Conflict("Review the current version with an independent reviewer.")
-    if action!="decline":
-        _member(db,actor)
-        if not _live(db,row):
-            raise store.Conflict("The supporting evidence changed.")
-    old=json.loads(row["subjects"])
-    required=old if action=="decline" else subjects(data["subjects"])
-    if action=="confirm" and not _covers(required,old):
-        raise store.Conflict("Removing a subject requires an explicit amendment.")
-    brief,criterion=row["brief"],row["criterion"]
-    if action=="amend":
-        brief=store.clean(data["brief"],2000,"public brief")
-        criterion=store.clean(data["criterion"],300,"success criterion")
-        if brief==row["brief"] and criterion==row["criterion"] and not _covers(required,old):
-            raise store.Conflict("Update the public assignment to reflect the narrower scope.")
     saved,minimums=_stored(row)
     approved=bool(row["trial_approved"])
     if action=="decline":
@@ -271,6 +250,74 @@ def _decide(db,now,reviewer,actor,data):
         previous=minimums or org_evidence.benchmark_minimums(row,saved.get("minimum_executions",0))
         if any(counts.get(k,0)<v for k,v in previous.items()):
             raise org_evidence.TrialRuleError("Amend the success criterion to remove a required benchmark or run.")
+    return rule,approved
+
+
+def preview(db,now,data):
+    """Calculate only the run requirements. An actual decision checks everything afresh."""
+    action=data.get("decision")
+    keys={"decision","brief","criterion"}
+    if "trial_rule" in data:
+        keys.add("trial_rule")
+    if action=="assign":
+        keys.add("title")
+    elif action=="amend":
+        keys.update(("scope_id","scope_revision","member_id"))
+    else:
+        raise ValueError("Check a new or amended assignment.")
+    if data.keys()!=keys:
+        raise ValueError("Check only the proposed terms.")
+    brief=store.clean(data["brief"],2000,"public brief")
+    criterion=store.clean(data["criterion"],300,"success criterion")
+    if not any(c.isalnum() for c in criterion):
+        raise ValueError("State a success criterion.")
+    if action=="assign":
+        title=store.clean(data["title"],100,"title")
+        if "trial_rule" in data and data["trial_rule"] is None:
+            raise org_evidence.TrialRuleError("Choose a measurement or follow the brief.")
+        rule=_requirement(title,brief,criterion,data.get("trial_rule"))
+        approved="trial_rule" in data
+    else:
+        actor=data["member_id"]
+        ident=store.integer(data["scope_id"],1,2**63-1,"scope")
+        revision=store.integer(data["scope_revision"],1,2**63-1,"scope version")
+        row=_pending(db,actor)
+        if not row or row["id"]!=ident or row["revision"]!=revision or not _live(db,row):
+            raise store.Conflict("Reopen the latest assignment.")
+        title=row["title"]
+        rule,approved=_revision_rule(row,"owner",data,brief,criterion)
+    counts=_distribution(title,brief,criterion,rule).get("benchmark_minimums",{})
+    return dict(trial_rule=rule or None,trial_approved=approved,benchmark_minimums=counts)
+
+
+def _decide(db,now,reviewer,actor,data):
+    install(db)
+    ident=store.integer(data["scope_id"],1,2**63-1,"scope")
+    revision=store.integer(data["scope_revision"],1,2**63-1,"scope version")
+    action=data["decision"]
+    reason=store.clean(data["reason"],350,"decision reason")
+    row=_pending(db,actor)
+    if (not row or row["id"]!=ident or row["revision"]!=revision or reviewer==actor
+            or action not in ("confirm","amend","decline")
+            or (action=="confirm" and row["decision"]!="propose")
+            or (reviewer!="owner" and (row["parent_id"]!=reviewer or row["origin"]=="owner"
+                                        or row["decision"]!="propose"))):
+        raise store.Conflict("Review the current version with an independent reviewer.")
+    if action!="decline":
+        _member(db,actor)
+        if not _live(db,row):
+            raise store.Conflict("The supporting evidence changed.")
+    old=json.loads(row["subjects"])
+    required=old if action=="decline" else subjects(data["subjects"])
+    if action=="confirm" and not _covers(required,old):
+        raise store.Conflict("Removing a subject requires an explicit amendment.")
+    brief,criterion=row["brief"],row["criterion"]
+    if action=="amend":
+        brief=store.clean(data["brief"],2000,"public brief")
+        criterion=store.clean(data["criterion"],300,"success criterion")
+        if brief==row["brief"] and criterion==row["criterion"] and not _covers(required,old):
+            raise store.Conflict("Update the public assignment to reflect the narrower scope.")
+    rule,approved=_revision_rule(row,reviewer,data,brief,criterion)
     result=_save(db,now,ident,revision+1,action,reviewer,reason,row["title"],brief,criterion,required,rule,approved)
     db.execute("UPDATE org_research_scopes SET revision=?,open=? WHERE id=?",
                (revision+1,action!="decline",ident))

@@ -597,7 +597,7 @@ async function api(op, body, query="", keepalive=false,signal){
   }
   const item=sent?res.data:["apps","messages","conversation","channel-read"].includes(op)?
     readJSON(await res.text()):await res.json();
-  if(res.status<200||res.status>=300) throw Object.assign(Error(item.error||"Request failed."),{status:res.status,code:item.code});
+  if(res.status<200||res.status>=300) throw Object.assign(Error(item.error||"Request failed."),{status:res.status,code:item.code,field:item.field});
   return item;
 }
 function elapsed(t){

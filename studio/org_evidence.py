@@ -265,8 +265,28 @@ _QUOTED_SPEAKER=re.compile(_ATTRIBUTION.pattern.replace(" ",r"\s+"),re.I)
 # A reference work may be the object of a command or of a verb attributed
 # to somebody else. Its grammatical role is independent of its title.
 _SOURCE_OBJECT=re.compile(r"(?:(?:please|first|then|now|also|[\w-]+ly) )*"
-    r"(?:use|read|consult|check|cite|review|reference|study|consider|look up|refer to|compare)"
+    r"(?:use|read|consult|check|cite|review|reference|study|consider|compare|"
+    r"skim|scan|examine|inspect|see|note|evaluate|visit|revisit|open|find|search|"
+    r"(?:look|refer|go|start|begin|work|draw|learn|read|check|rely|turn|take a look) "
+    r"(?:at|up|over|through|in|into|to|with|from|on|out))"
     r"(?: (?:through|this|that|our|the|your|a|new|previous|published|original|cited|attached|provided))*$")
+# A request to consult part of a work can link the title by a preposition
+# or a second verb ("review the table in the paper", "read and review").
+_SOURCE_LINK=re.compile(r"(?:of|in|from|with|to|by|at|on|about|through|over|into)"
+                         r"(?: (?:this|that|our|the|your|a|new|previous|published|original|cited|attached|provided))*$")
+
+def _source_object(phrase):
+    if _SOURCE_OBJECT.fullmatch(phrase):
+        return True
+    # Only the last coordinated action governs the title. The command
+    # must start with an action, not a subject reporting its actions.
+    end=phrase.rsplit(" and ",1)[-1]
+    if _SOURCE_OBJECT.fullmatch(end):
+        return True
+    return (re.match(r"(?:(?:please|first|then|now|also|[\w-]+ly) )*"
+                     r"(?:read|review|use|consult|consider|study|take|get|make|look|go|come|start|check|see|compare|refer)\b",end)
+            and re.search(rf"\b{_SOURCE_LINK.pattern}",end))
+
 _REPORT_VERB=r"(?:(?:describ|not)(?:e|es|ed)|(?:report|document|list|record)(?:s|ed)?)"
 _REPORTED_BEFORE=re.compile(rf"\b(?:paper|study|report|authors?|published account)(?:'s? | of | {_REPORT_VERB} (?:the )?)$")
 _REPORTING=re.compile(rf" (?:{_REPORT_VERB}|\w+ed|ran|found|wrote)\b")
@@ -278,13 +298,19 @@ _CLAUSE=re.compile(r"(\.(?!\d)|[!?;,\n]|\b(?:and|but|then)\b)")
 _REPEAT=r"(?:reproduce|replicate|re-?run|repeat)"
 _COUNT_OBJECT=re.compile(r" (?:the |those |these |that |this |their |its )?(?:[\w-]+['’]s? )?"
                          r"(?:same |reported |published |original )?(?:per-benchmark |benchmark |run |trial |execution )?"
-                         r"(?:counts|split|allocation|distribution)\b")
+                         r"(?:counts|split|allocation|distribution|sample sizes)\b")
 # A request to *use* an allocation in a local run is a reference to
 # published quantities. Using the numbers in a report is not.
 _APPLY=r"(?:use|apply|adopt|follow|keep|match|maintain|carry over|stick to)"
-_LOCAL_COUNTS=re.compile(rf"\b{_APPLY}(?={_COUNT_OBJECT.pattern} "
-    r"(?:(?:here|locally)\b|(?:in|on|for|during) (?:our |the |these |your )?"
-    r"(?:local |new |own |fresh |studio )?(?:runs?|trials?|measurements?|executions?|reruns?|replications?|compute pool)\b))")
+_APPLY_COUNTS=re.compile(rf"\b{_APPLY}(?={_COUNT_OBJECT.pattern})")
+_LOCAL_CONTEXT=(r"(?:here|locally|(?:at|in|on|for|to|during|with|throughout|when doing) (?:our |the |these |your |my |this )?"
+                r"(?:(?:local|new|own|fresh|studio|benchmark|independent) )*"
+                r"(?:runs?|trials?|measurements?|executions?|reruns?|replications?|compute pool))\b")
+# Keep the action at the end of the match in both orders. Its object
+# still needs to bind the published split when a total is also stated.
+_LOCAL_COUNTS=re.compile(rf"\b(?:{_APPLY}(?={_COUNT_OBJECT.pattern} {_LOCAL_CONTEXT})|"
+    rf"{_LOCAL_CONTEXT},? (?:(?:please|also|now|then|just|[\w-]+ly) )*"
+    rf"{_APPLY}(?={_COUNT_OBJECT.pattern}(?! (?:as|in|for) (?:the |a )?(?:reference|context|report|summary|comparison)\b)))")
 _REPRODUCE=re.compile(rf"\b(?:{_REPEAT}|locally|compute pool|{_FIXTURE_NAMES}|(?:local|studio) (?:compute|runs?|trials?)"
                       r"|(?:execution|run) (?:ids?|receipts?))\b")
 _NO_REPEAT=re.compile(rf"\b(?:do not|don['’]t|never) (?:{_REPEAT}|run|{_APPLY}(?={_COUNT_OBJECT.pattern})"
@@ -358,6 +384,10 @@ _LOCAL_ACTION=re.compile(r"\b(?:replicate|re-?run|(?:local|studio) compute|"
 
 class TrialRuleError(store.Conflict):
     """A fixable measurement choice, distinct from a stale assignment version."""
+
+
+class RunMinimumError(TrialRuleError):
+    """The explicit total is too small for the requested measurements."""
 
 
 def trial_rule(rule):
@@ -522,7 +552,7 @@ def _blocks(fields,research,sources=None):
                 if previous.end()>speaker.start():
                     continue
                 between=before[previous.end():speaker.start()]
-                if _SENTENCE.search(between) or not _SOURCE_OBJECT.match(key(between)):
+                if _SENTENCE.search(between) or not _source_object(key(between)):
                     break
                 speaker=previous
             tail=before[speaker.end():]
@@ -553,13 +583,14 @@ def _blocks(fields,research,sources=None):
             # are a new subject, with or without a comma after study.
             # A reporting verb after the subject governs the caption,
             # even if the introduction contains no publication title.
-            if purpose and (re.search(rf"(?:{_ATTRIBUTION.pattern})$", clause)
-                            or re.match(rf"(?:(?:also|often|[\w-]+ly) )*{_REPORT_VERB}\b",lead)):
+            reporter=re.match(r"(?:(?:above|below|and|its|their|the|appendix)(?:,? ))*"
+                              r"(?:team|researchers|authors|they)\b",lead.lstrip(" ,"))
+            if _ATTRIBUTION.search(clause) or re.match(rf"(?:(?:also|often|[\w-]+ly) )*{_REPORT_VERB}\b",lead):
                 purpose=None
             # A speaker governs coordinated verbs as well as noun phrases.
             # "They schedule and perform ..." describes the authors. A
             # clause addressed to us starts its own instruction instead.
-            local=bool(purpose or _SOURCE_OBJECT.match(clause) or not clauses[0].strip())
+            local=not reporter and bool(purpose or _source_object(clause) or not clauses[0].strip())
             if any(instruction(part.strip(),standalone=local) and
                    (local or re.search(r"\bplease\b",part)
                     or i and (clauses[i-1]=="but" or clauses[i-1]=="then" and i>=3 and clauses[i-3]==","
@@ -1004,6 +1035,7 @@ def _measurement_terms(text,sources=()):
             # Do not discard a surviving imperative count just because its
             # purpose mentions the paper or uses a public data set.
             if (_PUBLISHED.search(clause) and not _LOCAL_ACTION.search(clause)
+                    and not _APPLY_COUNTS.search(clause)
                     and not re.search(r"\b(?:perform|conduct|execute|fresh|local|studio)\b",clause)
                     and not _REQUIRES.search(parts[i])):
                 parts[i]=" "
@@ -1212,7 +1244,7 @@ def _rule(choice,linked,approved=None,*,prior=False):
     if minimum>8:
         raise TrialRuleError(f"This assignment needs at least {minimum} distinct runs. Split it into assignments of up to 8 runs each.")
     if selected and selected<minimum and not prior:
-        raise TrialRuleError(f"Choose at least {minimum} distinct runs to meet this assignment.")
+        raise RunMinimumError(f"Choose at least {minimum} distinct runs to meet this assignment.")
     result=dict(minimum_executions=minimum,trial_check=rule or "observe")
     if rule=="target":
         result.update(comparator=approved["comparator"],target=approved["target"])

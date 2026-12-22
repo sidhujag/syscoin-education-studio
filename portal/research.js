@@ -72,7 +72,7 @@ function evidenceEditor(fields,item,amend){
     help.textContent={
       "":item?.trial_rule_error?"Choose a check, or revise the brief and success criterion for public reading.":
         inferred?"Studio will check the revised brief and success criterion. Choose a check to set it yourself.":
-        "For public reading, leave this unchanged. Choose a check to require Studio runs.",
+        "Studio uses the brief and success criterion to work out which runs are required.",
       observe:"Report the results even when the outputs differ.",
       equal_output:"Require identical outputs from at least two distinct runs.",
       target:"Every run must return a single value that satisfies this comparison.",
@@ -88,12 +88,14 @@ function evidenceEditor(fields,item,amend){
   warning.setAttribute("role","alert");warning.hidden=true;
   group.oninput=()=>{warning.hidden=true;};
   group.append(warning);fields.append(group);
-  function explain(message){
+  function explain(message,field){
     warning.textContent=message;warning.hidden=false;
-    check.focus();group.scrollIntoView({block:"nearest"});
+    const minimum=!count.disabled&&field==="minimum_executions";
+    group.scrollIntoView({block:"nearest"});
+    (minimum?count:check).focus();
     return false;
   }
-  return {explain,apply(body){
+  return {group,explain,apply(body){
     warning.hidden=true;
     const rule=check.value?{trial_check:check.value,minimum_executions:Number(count.value)}:null;
     if(inferred&&!rule)return true;
@@ -121,6 +123,66 @@ function evidenceEditor(fields,item,amend){
     if(rule||previous)body.trial_rule=rule;
     return true;
   }};
+}
+
+// Ask the same calculator that freezes the rule on approval. Only a
+// deliberate request sends the draft. Never send private review notes,
+// subjects, or the idempotency key for a real save.
+function runPreview({api,button,form,fields,evidence,item,decision,current}){
+  const result=node("div");
+  result.hidden=true;
+  result.setAttribute("role","status");
+  const check=button("Check required runs",async()=>{
+    if(!current()||request)return;
+    clear();
+    const draft={decision};
+    for(const name of item?["brief","criterion"]:["title","brief","criterion"]){
+      const control=form.elements.namedItem(name);
+      if(!control.reportValidity())return;
+      draft[name]=control.value.trim();
+    }
+    if(item)Object.assign(draft,{member_id:item.author,scope_id:item.scope_id,scope_revision:item.scope_revision});
+    if(!evidence.apply(draft))return;
+    const job=request=new AbortController();
+    check.disabled=true;
+    check.textContent="Checking…";
+    try{
+      const reading=await api("research-preview",draft,"",false,job.signal);
+      if(request!==job||!current())return;
+      const rule=reading?.trial_rule,split=reading?.benchmark_minimums;
+      if(typeof reading?.trial_approved!=="boolean"||!split||typeof split!=="object"||Array.isArray(split)||
+         (rule!==null&&(!Object.hasOwn(checks,rule?.trial_check)||
+            !Number.isInteger(rule?.minimum_executions)||rule.minimum_executions<1))||
+         (rule===null&&Object.keys(split).length)||
+         Object.values(split).some(n=>!Number.isInteger(n)||n<1))throw Error();
+      researchEvidence(result,reading);
+    }catch(error){
+      if(request!==job||!current())return;
+      if(error.code==="trial_rule")return evidence.explain(error.message,error.field);
+      result.textContent=error.status===409?"The assignment changed. Reopen it to check the new version.":
+        "Couldn’t check the required runs. Your draft hasn’t been saved.";
+    }finally{
+      if(request===job){
+        request=null;
+        check.disabled=false;
+        check.textContent="Check required runs";
+      }
+    }
+    result.hidden=false;
+    result.scrollIntoView({block:"nearest"});
+  });
+  let request;
+  function clear(){
+    request?.abort();
+    request=null;
+    check.disabled=false;
+    check.textContent="Check required runs";
+    result.hidden=true;
+    result.replaceChildren();
+  }
+  fields.addEventListener("input",clear);
+  evidence.group.append(check,result);
+  return clear;
 }
 
 // Work is polled. Keep edits and the exact request for an unconfirmed save
@@ -197,6 +259,12 @@ export function researchPanel({api,refresh,ready,members,version,memberName}){
     };
     modal.oncancel=e=>{if(waiting)e.preventDefault();};
     const at=version();
+    if(assign||amend){
+      const clear=runPreview({api,button,form,fields,evidence,item,decision,
+        current:()=>dialog===modal&&modal.open&&!fields.disabled&&ready()});
+      form.addEventListener("submit",clear);
+      modal.addEventListener("close",clear,{once:true});
+    }
     form.onsubmit=async e=>{
       e.preventDefault();
       if(waiting||dialog!==modal||!ready())return;
@@ -243,7 +311,7 @@ export function researchPanel({api,refresh,ready,members,version,memberName}){
           pending=null;fields.disabled=save.disabled=false;save.textContent=caption;
           if(evidence&&error.code==="trial_rule"){
             status.textContent="";
-            evidence.explain(error.message);
+            evidence.explain(error.message,error.field);
           }else status.textContent="Check the fields and limits, then try again.";
         }else{
           status.textContent="Save unconfirmed. Retry to check the same request.";

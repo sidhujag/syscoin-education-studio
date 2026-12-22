@@ -1026,6 +1026,38 @@ class Counts(TestCase):
                         self.assertEqual(org_evidence.benchmark_minimums(row,4),want)
                         self.assertEqual(org_research._requirement(**row),FOUR)
 
+    def test_a_table_can_follow_an_instruction_about_a_reference_work(self):
+        table="“lookup-v1: 1 trial\nzksys-rpc-v1: 3 trials.”"
+        for prefix in ("Look at the paper", "Study the table in the report", "Read and review the paper",
+                       "Use the setup from this study", "Please refer to the original paper"):
+            with self.subTest(prefix=prefix):
+                request=prefix+" first and run the following trials: "
+                orders=dict(title="Compare",brief=request+table,criterion=TARGETS)
+                self.assertEqual(org_research._requirement(**orders),FOUR)
+                self.assertEqual(org_evidence.benchmark_minimums(orders),{"lookup-v1":1,rpc.NAME:3})
+        for prefix in ("In the study the authors read the paper and run",
+                       "In their paper and its appendix the authors look at the results and run",
+                       "In this study, they describe how they schedule and perform"):
+            with self.subTest(prefix=prefix):
+                brief=prefix+" the following trials: "+table
+                self.assertEqual(org_research._requirement("Compare",brief,"Cite these results."),{})
+                row=dict(title="Compare",brief=brief,criterion="Run two trials for each benchmark locally. "+TARGETS)
+                self.assertEqual(org_evidence.benchmark_minimums(row),COUNTS)
+
+    def test_adopting_a_split_with_the_local_context_first(self):
+        brief="The study reports “lookup-v1: 1 trial\nzksys-rpc-v1: 3 trials.”"
+        for request in ("For our local trials, use those counts.", "Locally use the reported distribution.",
+                        "For this replication, please keep the published split.",
+                        "In our new benchmark runs follow those sample sizes.",
+                        "Apply these counts to our local runs.", "Use those counts for our local benchmark runs."):
+            with self.subTest(request=request):
+                row=dict(title="Compare",brief=brief,criterion=request+" "+TARGETS)
+                self.assertEqual(org_evidence.benchmark_minimums(row),{"lookup-v1":1,rpc.NAME:3})
+                self.assertEqual(org_research._requirement(**row),FOUR)
+        for request in ("Locally, do not adopt their split.", "For our runs, use those counts as context."):
+            row=dict(title="Compare",brief=brief,criterion=request+" Run two trials of each benchmark. "+TARGETS)
+            self.assertEqual(org_evidence.benchmark_minimums(row),COUNTS)
+
     def test_applying_reported_counts_to_the_local_trials(self):
         brief="The paper lists the following runs: “lookup-v1: 1 trial\nzksys-rpc-v1: 3 trials.”"
         for command in ("Use those counts locally.", "Follow their split for the local runs.",

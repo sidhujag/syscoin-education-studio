@@ -109,7 +109,7 @@ async function portal(t,{role="owner",width=1150,timezoneId}={}){
       assert.ok(Object.hasOwn(handlers,op),"Unexpected op "+op);
       const reply=await handlers[op](read?member:body,url.searchParams.get("before"),url.searchParams.get("job"),url.searchParams);
       if(reply==="drop")return route.abort();
-      return route.fulfill({json:reply.error?{error:reply.error,code:reply.code}:reply,status:reply.error?reply.status:200});
+      return route.fulfill({json:reply.error?{error:reply.error,code:reply.code,field:reply.field}:reply,status:reply.error?reply.status:200});
     }catch(e){errors.push(e.message);return route.abort();}
   });
   async function open(page="/",{host=false}={}){
@@ -8611,6 +8611,72 @@ async function reviewActions(p,dialog){
     await p.setViewportSize(original);await visible();
   }
 }
+
+for(const width of [320,1180])test("Research assignment · check required runs without approving anything at "+width,async t=>{
+  const {p,user,open,handlers,posts}=await portal(t,{width});
+  user.briefing=true;
+  let item,release;
+  const rule={trial_check:"meet_target",minimum_executions:4};
+  const split={"lookup-v1":3,"zksys-rpc-v1":1};
+  handlers.briefing=()=>({items:[],threads:[],retired:[],research:item?[item]:[]});
+  handlers["research-preview"]=async body=>{
+    if(body.trial_rule?.minimum_executions<4)
+      return {status:400,code:"trial_rule",field:"minimum_executions",error:"Choose at least 4 distinct runs to meet this assignment."};
+    if(body.brief==="First draft")await new Promise(resolve=>{release=resolve;});
+    return {trial_rule:rule,trial_approved:!!body.trial_rule,
+      benchmark_minimums:body.decision==="amend"?{"lookup-v1":2,"zksys-rpc-v1":2}:split};
+  };
+  handlers["research-scope"]=body=>{
+    item={...body,author:"dev-1",scope_id:12,scope_revision:1,trial_rule:rule,benchmark_minimums:split,
+      reviewer:"owner",waiting:"Waiting for the managed session allowance."};
+    return {ok:true,scope_id:12,scope_revision:1,decision:body.decision};
+  };
+  await open("/#activity");
+  const board=p.locator("#research-scopes"),form=p.locator("dialog[open] form");
+  await board.locator("summary").click();await board.getByText("Assign public research").click();
+  await form.getByLabel("Researcher").selectOption("dev-1");
+  await form.getByLabel("Assignment title").fill("Compare");
+  const brief=form.getByLabel("Public brief"),criterion=form.getByLabel("Success criterion");
+  await brief.fill("First draft");
+  await criterion.fill("All runs must meet their targets.");
+  const check=form.getByRole("button",{name:"Check required runs"});
+  const breakdown=form.getByText(/Required runs by benchmark/);
+  assert.equal(posts.length,0);
+  await check.click();
+  await form.getByText("Checking…").waitFor();
+  await brief.fill("Run three trials of lookup-v1 and one of zksys-rpc-v1.");
+  release();
+  await check.waitFor();
+  await check.click();
+  await breakdown.waitFor();
+  assert.match(await breakdown.innerText(),/lookup-v1 × 3, zksys-rpc-v1 × 1/);
+  assert.deepEqual(posts.map(r=>r.op),["research-preview","research-preview"]);
+  assert.deepEqual(Object.keys(posts[1].body).sort(),["brief","criterion","decision","title"]);
+  await form.getByLabel("Compute evidence").selectOption("meet_target");
+  await breakdown.waitFor({state:"hidden"});
+  await check.click();
+  await form.getByText(/Choose at least 4/).waitFor();
+  const count=form.getByLabel("Minimum distinct runs");
+  assert.ok(await count.evaluate(el=>el===document.activeElement));
+  await count.selectOption("4");
+  await form.getByLabel("Required subjects").fill("Benchmarks");
+  await check.click();
+  await breakdown.waitFor();
+  await reviewActions(p,p.locator(".research-editor"));
+  await form.getByRole("button",{name:"Assign research"}).click();
+  await board.getByText("Amend scope").click();
+  await criterion.fill("Run two trials of each benchmark locally.");
+  await form.getByLabel("Reason").fill("Private review note");
+  await check.click();
+  await form.getByText(/lookup-v1 × 2, zksys-rpc-v1 × 2/).waitFor();
+  const last=posts.at(-1);
+  assert.equal(last.op,"research-preview");
+  assert.equal(last.body.scope_revision,1);
+  for(const key of ["reason","subjects","request_id","title"])assert.ok(!(key in last.body));
+  assert.ok(await form.evaluate(el=>el.scrollWidth<=el.clientWidth));
+  await form.getByRole("button",{name:"Cancel"}).click();
+  assert.equal(posts.filter(r=>r.op==="research-scope").length,1);
+});
 
 for(const width of [320,1180])test("Research assignment · clarify evidence, retry and keep the target on edit at "+width,async t=>{
   const {p,user,open,handlers,posts}=await portal(t,{width});

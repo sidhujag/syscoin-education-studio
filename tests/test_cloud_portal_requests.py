@@ -58,6 +58,53 @@ class PortalRequests(TestCase):
             return (org_store.settings(db)["version"],org_routes.settings(db,self.service.swarm)["active"],
                     org_sessions.overview(db,0)["revision"])
 
+    def test_check_run_requirements_has_no_effect_and_uses_the_same_split_as_saving(self):
+        route="research-preview"
+        source="The paper reports these counts: “lookup-v1: 3 trials\nzksys-rpc-v1: 1 trial.”"
+        proposal=dict(decision="assign",title="Compare",brief=source,
+                      criterion="For our local runs, use those counts. All runs must meet their targets.")
+        def ledger():
+            with org_store.database(self.service.swarm.db_path) as db:
+                return (self.state(),db.execute("SELECT count(*) FROM org_events").fetchone()[0],
+                        [tuple(r) for r in db.execute("SELECT id,next_at FROM org_minds ORDER BY id")])
+        before=ledger()
+        self.service.identity.validate.return_value=SimpleNamespace(role="viewer")
+        self.post(route,proposal,403)
+        self.service.identity.validate.return_value=self.owner
+        for extra in (dict(subjects=["Blue"]),dict(request_id="unused"),dict(decision="confirm"),
+                      dict(trial_rule=None),dict(trial_rule=dict(more={})),dict(title="")):
+            self.post(route,dict(proposal,**extra),400)
+        self.assertIsNone(self.post(route,dict(proposal,criterion="Cite the findings."))["trial_rule"])
+        preview=self.post(route,proposal)
+        self.assertEqual(preview["benchmark_minimums"],{"lookup-v1":3,"zksys-rpc-v1":1})
+        self.assertEqual(preview["trial_rule"]["minimum_executions"],4)
+        self.assertFalse(preview["trial_approved"])
+        self.assertEqual(ledger(),before)
+        who=dict(version=1,member_id="protocol-research",subjects=["Benchmarks"])
+        self.post("research-scope",dict(proposal,**who,request_id="first"))
+        item,=self.client.get(API+"briefing").json()["research"]
+        self.assertEqual(item["scope_revision"],1)
+        for key in ("trial_rule","benchmark_minimums"):
+            self.assertEqual(item[key],preview[key])
+        before=ledger()
+        edit=dict(decision="amend",member_id=item["author"],scope_id=item["scope_id"],scope_revision=1,
+                  brief=source,criterion="Run two fresh trials of each benchmark locally. All runs must meet their targets.",
+                  trial_rule=dict(trial_check="meet_target",minimum_executions=4))
+        self.post(route,dict(edit,scope_revision=2),409)
+        self.post(route,dict(edit,scope_id=2),409)
+        weak=self.post(route,dict(edit,trial_rule=dict(edit["trial_rule"],minimum_executions=3)),400)
+        self.assertEqual(weak["code"],"trial_rule")
+        self.assertEqual(weak["field"],"minimum_executions")
+        updated=self.post(route,edit)
+        self.assertEqual(updated["benchmark_minimums"],{"lookup-v1":2,"zksys-rpc-v1":2})
+        self.assertTrue(updated["trial_approved"])
+        self.assertEqual(ledger(),before)
+        self.post("research-scope",dict({**edit,**who},request_id="second",reason="Use balanced samples."))
+        actual,=self.client.get(API+"briefing").json()["research"]
+        self.assertEqual(actual["scope_revision"],2)
+        self.assertEqual({k:actual[k] for k in updated},updated)
+        self.post(route,edit,409)
+
     def test_owner_research_scope_is_versioned_before_any_session_is_enabled(self):
         payload=dict(version=1,request_id="research-1",member_id="protocol-research",decision="assign",
                      title="Client check",brief="Compare all clients.",criterion="Report method support.",

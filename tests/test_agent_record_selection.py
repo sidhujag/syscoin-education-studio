@@ -140,12 +140,13 @@ class Records(TestCase):
                 self.assertEqual(self.agent.run(goal=task, steps=3).get("text"), "indigo")
 
     def test_selection_preserves_the_complete_key(self):
-        for join in ("_", "-", ".", "‿", "‐", "‑", "—", "－"):
+        for join in ("_", "-", ".", "‿", "‐", "‑", "—", "－", "'", "’", "＇", "\u0301’"):
             name = f"rack{join}target"
             text = f"entry {name}[violet]"
             with self.subTest(name=name):
                 self.assertEqual(agent_synthesis.label(name+"["), (0, name))
                 self.assertTrue(agent_synthesis.cuts_key(text, text.index("target")))
+                self.assertTrue(agent_synthesis.cuts_key(text, len("entry rack")))
                 for selected in (text, "target[violet]"):
                     goal = self.agent.goal("Target", tool="Target", exact=True, args=text,
                                            selection=source_ref.locate(text, selected))
@@ -157,7 +158,7 @@ class Records(TestCase):
 
     def test_row_names_use_the_same_boundary_as_field_names(self):
         label = "Row E"
-        for suffix in ("\u0301", "‿8", "–8", "\u200d7", "7", ""):
+        for suffix in ("\u0301", "‿8", "–8", "\u200d7", "7", "'K", "’K", ""):
             brief = f"{label}{suffix} target[North]\n{label} target[South]"
             goal = self.agent.goal(label, tool="Target", text=brief, exact=True,
                                    selection=source_ref.records(brief))

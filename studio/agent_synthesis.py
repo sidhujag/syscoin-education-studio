@@ -29,18 +29,21 @@ _PUNCTUATION = {"Pc": "_", "Pd": "-", "Pi": '"', "Pf": '"', "Ps": "[", "Pe": "]"
 
 def syntax(text):
     """One code point per input character. Only use this view to locate tokens."""
-    if text.isascii():
+    if text.isascii() and "'" not in text and '"' not in text:
         return text
     tokens = []
-    for c in text:
-        if not c.isascii():
+    for i, c in enumerate(text):
+        normal = normalize("NFKC", c)
+        if _infix(text, i, normal):
+            c = "_"
+        elif not c.isascii():
             kind = category(c)
             if kind.startswith("M") or kind == "Cf":
                 # A combining mark follows its base, whether a name or a symbol.
                 c = "_" if tokens and re.match(_PART, tokens[-1]) else " "
             elif kind in _PUNCTUATION:
                 c = _PUNCTUATION[kind]
-            elif len(normal := normalize("NFKC", c)) == 1:
+            elif len(normal) == 1:
                 c = normal
         tokens.append(c)
     return "".join(tokens)
@@ -60,17 +63,23 @@ def cuts_key(text, start, reader=None):
     """A prose delimiter needs a whole word. Field and row names need a whole identifier."""
     prose = reader and reader.get("fields") == [] and not reader.get("field_slot")
     part = r"\w" if prose else _PART
-    return 0 < start < len(text) and re.search(part + r"{2}\Z", syntax(text[:start + 1])) is not None
+    return 0 < start < len(text) and re.fullmatch(part + r"{2}", syntax(text[:start+2])[start-1:start+1]) is not None
+
+
+def _infix(text, i, c):
+    """A quote between word characters joins a token in every view of the source."""
+    if len(c) != 1 or c not in ("'", '"') and category(c) != "Pf":
+        return False
+    return 0 < i < len(text)-1 and all(
+        ch.isalnum() or category(ch) in ("Pc", "Cf") or category(ch).startswith("M")
+        for ch in (text[i-1], text[i+1]))
 
 
 def delimiter(text, i):
     """Keep original offsets and distinguish punctuation from word characters."""
     c = normalize("NFKC", text[i])
-    if len(c) != 1:
-        return
-    if (c in ("'", '"') or category(c) == "Pf") and i and re.fullmatch(r"\w.\w", text[i-1:i+2]):
-        return
-    return c
+    if len(c) == 1 and not _infix(text, i, c):
+        return c
 
 
 def enclosure(c):

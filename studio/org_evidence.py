@@ -262,6 +262,11 @@ _NOUN=re.compile(r"\b(?:executions?|ejecuci[oó]n(?:es)?)\b")
 _PUBLIC_SOURCE=r"(?:the |a |its |their )?(?:(?:published |public )?(?:paper|study|authors?)|(?:published |public )report|literature)\b"
 _ATTRIBUTION=re.compile(rf"\b(?:{_PUBLIC_SOURCE}|the report|published results?)\b")
 _QUOTED_SPEAKER=re.compile(_ATTRIBUTION.pattern.replace(" ",r"\s+"),re.I)
+# A reference work may be the object of a command or of a verb attributed
+# to somebody else. Its grammatical role is independent of its title.
+_SOURCE_OBJECT=re.compile(r"(?:(?:please|first|then|now|also|[\w-]+ly) )*"
+    r"(?:use|read|consult|check|cite|review|reference|study|consider|look up|refer to|compare)"
+    r"(?: (?:through|this|that|our|the|your|a|new|previous|published|original|cited|attached|provided))*$")
 _REPORT_VERB=r"(?:(?:describ|not)(?:e|es|ed)|(?:report|document|list|record)(?:s|ed)?)"
 _REPORTED_BEFORE=re.compile(rf"\b(?:paper|study|report|authors?|published account)(?:'s? | of | {_REPORT_VERB} (?:the )?)$")
 _REPORTING=re.compile(rf" (?:{_REPORT_VERB}|\w+ed|ran|found|wrote)\b")
@@ -274,9 +279,16 @@ _REPEAT=r"(?:reproduce|replicate|re-?run|repeat)"
 _COUNT_OBJECT=re.compile(r" (?:the |those |these |that |this |their |its )?(?:[\w-]+['’]s? )?"
                          r"(?:same |reported |published |original )?(?:per-benchmark |benchmark |run |trial |execution )?"
                          r"(?:counts|split|allocation|distribution)\b")
+# A request to *use* an allocation in a local run is a reference to
+# published quantities. Using the numbers in a report is not.
+_APPLY=r"(?:use|apply|adopt|follow|keep|match|maintain|carry over|stick to)"
+_LOCAL_COUNTS=re.compile(rf"\b{_APPLY}(?={_COUNT_OBJECT.pattern} "
+    r"(?:(?:here|locally)\b|(?:in|on|for|during) (?:our |the |these |your )?"
+    r"(?:local |new |own |fresh |studio )?(?:runs?|trials?|measurements?|executions?|reruns?|replications?|compute pool)\b))")
 _REPRODUCE=re.compile(rf"\b(?:{_REPEAT}|locally|compute pool|{_FIXTURE_NAMES}|(?:local|studio) (?:compute|runs?|trials?)"
                       r"|(?:execution|run) (?:ids?|receipts?))\b")
-_NO_REPEAT=re.compile(rf"\b(?:do not|don['’]t|never) (?:{_REPEAT}|run|use (?:the )?(?:studio )?compute pool)\b")
+_NO_REPEAT=re.compile(rf"\b(?:do not|don['’]t|never) (?:{_REPEAT}|run|{_APPLY}(?={_COUNT_OBJECT.pattern})"
+                      r"|use (?:the )?(?:studio )?compute pool)\b")
 _COPY=re.compile(r"\b(?:wording|(?:provided|supplied|quoted) (?:copy|text|excerpt|draft)"
                  r"|(?:draft|caption|glossary|excerpt|copy) (?:explicitly )?(?:say|state|mention|include|count|describe)s?"
                  r"|redacción|(?:borrador|glosario|extracto) (?:dice|menciona|incluye))\b")
@@ -503,6 +515,16 @@ def _blocks(fields,research,sources=None):
                 if not _SENTENCE.search(between) and (not between or
                         re.search(r"\b(?:they|researchers|authors|we|both|also|and|first)$",between)):
                     speaker=previous
+            # "The authors read the paper and run ..." still describes
+            # what the authors did. Walk back over coordinated objects
+            # without crossing a sentence, list or paragraph boundary.
+            for previous in reversed(speakers):
+                if previous.end()>speaker.start():
+                    continue
+                between=before[previous.end():speaker.start()]
+                if _SENTENCE.search(between) or not _SOURCE_OBJECT.match(key(between)):
+                    break
+                speaker=previous
             tail=before[speaker.end():]
             if re.search(r"\n\s*\n",tail.rstrip()) or _SENTENCE.search(key(tail)):
                 continue
@@ -526,10 +548,18 @@ def _blocks(fields,research,sources=None):
             clause=key(_SENTENCE.split(prefix)[-1])
             purpose=re.match(r"(?:please )?(?:(?:in order |so as )?to|for|when|after|before|"
                              r"in|given|using|with|during|following|as part of)\b[^,]*$",clause)
+            # An introductory phrase may already have its own object.
+            # In "In their study the authors describe ..." the authors
+            # are a new subject, with or without a comma after study.
+            # A reporting verb after the subject governs the caption,
+            # even if the introduction contains no publication title.
+            if purpose and (re.search(rf"(?:{_ATTRIBUTION.pattern})$", clause)
+                            or re.match(rf"(?:(?:also|often|[\w-]+ly) )*{_REPORT_VERB}\b",lead)):
+                purpose=None
             # A speaker governs coordinated verbs as well as noun phrases.
             # "They schedule and perform ..." describes the authors. A
             # clause addressed to us starts its own instruction instead.
-            local=bool(purpose or not clauses[0].strip())
+            local=bool(purpose or _SOURCE_OBJECT.match(clause) or not clauses[0].strip())
             if any(instruction(part.strip(),standalone=local) and
                    (local or re.search(r"\bplease\b",part)
                     or i and (clauses[i-1]=="but" or clauses[i-1]=="then" and i>=3 and clauses[i-3]==","
@@ -982,7 +1012,7 @@ def _measurement_terms(text,sources=()):
     if repeat and not _REQUIRES.search(terms):
         terms=affirmative
     terms=_expand_multipliers(terms)
-    if published and (request:=re.search(rf"\b{_REPEAT}\b",terms)):
+    if published and (request:=_LOCAL_COUNTS.search(terms) or re.search(rf"\b{_REPEAT}\b",terms)):
         # Bind the amounts to this request, not an additional round.
         if amounts:=_published_counts("\n".join(published),cited,request):
             stop=_SENTENCE.search(terms,request.end())

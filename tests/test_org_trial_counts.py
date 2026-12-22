@@ -998,6 +998,49 @@ class Counts(TestCase):
             with store.database(self.lab.db) as db:
                 self.assertEqual(self.c.f.f.standing(db),(1,0,70000,1,70000))
 
+    def test_context_is_the_object_of_the_first_command(self):
+        table = "“lookup-v1: 3 trials\nzksys-rpc-v1: 2 trials.”"
+        counts = {"lookup-v1":3,rpc.NAME:2}
+        for lead in ("Use the paper as context", "Read the study first", "Please review this paper",
+                     "Check the original paper for background", "Refer to the published study"):
+            for join in (" and ", ", then ", " and please "):
+                brief = lead+join+"rerun the trials below: "+table
+                with self.subTest(brief=brief):
+                    row=dict(title="Compare",brief=brief,criterion=TARGETS)
+                    self.assertEqual(org_evidence.benchmark_minimums(row),counts)
+                    self.assertEqual(org_research._requirement(**row),dict(FOUR,minimum_executions=5))
+        for lead in ("The authors read the study and run", "The authors list their timings and repeat"):
+            brief=lead+" the trials below: "+table
+            self.assertEqual(org_research._requirement("Compare",brief,"Cite the findings."),{})
+
+    def test_a_preface_does_not_turn_quoted_authors_into_the_executor(self):
+        for prefix in ("In their study", "In the paper", "For this study", "In the final section"):
+            for sep in (" ", ", ", "\n"):
+                brief=(prefix+sep+"the authors describe how they schedule and perform the trials: "
+                       "“lookup-v1: 1 trial\nzksys-rpc-v1: 3 trials.”")
+                with self.subTest(brief=brief):
+                    self.assertEqual(org_research._requirement("Compare",brief,"Cite these counts."),{})
+                    for action, want in (("Reproduce those counts locally.", {"lookup-v1":1,rpc.NAME:3}),
+                                         ("Run two fresh trials for each benchmark locally.",COUNTS)):
+                        row=dict(title="Compare",brief=brief,criterion=action+" "+TARGETS)
+                        self.assertEqual(org_evidence.benchmark_minimums(row,4),want)
+                        self.assertEqual(org_research._requirement(**row),FOUR)
+
+    def test_applying_reported_counts_to_the_local_trials(self):
+        brief="The paper lists the following runs: “lookup-v1: 1 trial\nzksys-rpc-v1: 3 trials.”"
+        for command in ("Use those counts locally.", "Follow their split for the local runs.",
+                        "Use the same run counts on the local compute pool.", "Apply their distribution here."):
+            with self.subTest(command=command):
+                row=dict(title="Compare",brief=brief,criterion=command+" "+TARGETS)
+                self.assertEqual(org_evidence.benchmark_minimums(row),{"lookup-v1":1,rpc.NAME:3})
+                self.assertEqual(org_research._requirement(**row),FOUR)
+        for command in ("Use those counts in the summary.", "Do not use those counts locally.",
+                        "Use those counts as context. Cite their findings."):
+            self.assertEqual(org_research._requirement("Compare",brief,command),{},command)
+        override="Use those counts as reference. Run two local trials per benchmark."
+        self.assertEqual(org_evidence.benchmark_minimums(dict(
+            title="Compare",brief=brief,criterion=override+" "+TARGETS)),COUNTS)
+
     def test_reported_counts_are_context_until_adopted(self):
         source="The paper reports one run of lookup-v1 and three runs of zksys-rpc-v1."
         self.assertEqual(org_research._requirement("Review",source,"Cite these results."),{})

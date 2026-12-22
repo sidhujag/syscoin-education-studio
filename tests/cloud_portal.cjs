@@ -8685,6 +8685,17 @@ for(const width of [320,1180])test("Research assignment · explicit evidence, re
   await form.getByText(/experiment-one × 3, other experiment × 1/).waitFor();
   const approval={trial_check:"meet_target",minimum_executions:4,benchmark_minimums:{"experiment-one":3,"other experiment":1}};
   assert.deepEqual(posts[0].body.trial_rule,approval);
+  const subjects=form.getByLabel("Required subjects");
+  const notice=form.getByText(/distinct subjects/);
+  await subjects.fill("Methods\nMETHODS");
+  await form.getByRole("button",{name:"Assign research"}).click();
+  await notice.waitFor();
+  assert.equal(posts.length,1);
+  await subjects.fill("Methods\nResults");
+  assert.equal(await notice.isVisible(),false);
+  await check.click();
+  await form.getByText(/experiment-one × 3, other experiment × 1/).waitFor();
+  assert.equal(await notice.isVisible(),false);
   await form.getByRole("button",{name:"Assign research"}).click();
   await board.getByRole("button",{name:"Amend scope"}).click();
   assert.deepEqual(posts.find(r=>r.op==="research-scope").body.trial_rule,approval);

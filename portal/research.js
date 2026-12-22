@@ -2,6 +2,8 @@ import { $, node } from "./ui.js";
 
 const checks={observe:"Observe results",equal_output:"Match outputs",target:"Numeric target",
   meet_target:"Meet benchmark",miss_target:"Miss benchmark"};
+const perBenchmark={meet_target:"Every run must meet its own benchmark target.",
+  miss_target:"Every run must miss its own benchmark target."};
 const comparisons={lt:"< Less than",lte:"≤ At most",eq:"= Exactly",gte:"≥ At least",gt:"> Greater than"};
 
 // Compare decimal values without rounding the owner's input to a JS number first.
@@ -30,8 +32,7 @@ export function researchEvidence(parent,{trial_rule:rule,trial_rule_error:error,
       "Evidence requirements haven’t been confirmed."));
     return;
   }
-  const condition={equal_output:"All outputs must match.",meet_target:"Every run must meet its benchmark target.",
-    miss_target:"Every run must miss its benchmark target.",observe:"Report the observed results. Outputs may differ.",
+  const condition={...perBenchmark,equal_output:"All outputs must match.",observe:"Report the observed results. Outputs may differ.",
     target:comparisons[rule.comparator]&&Number.isFinite(rule.target)&&
       "Every value "+comparisons[rule.comparator][0]+" "+rule.target+"."};
   const prefix=error?"Recorded requirement · ":trial_approved?"Owner selected · ":"";
@@ -118,8 +119,7 @@ function evidenceEditor(fields,item,amend,benchmarks,registry){
       observe:"Report the results even when the outputs differ.",
       equal_output:"Require identical outputs from at least two distinct runs.",
       target:"Every run must return a single value that satisfies this comparison.",
-      meet_target:"Every run must meet its own benchmark target.",
-      miss_target:"Every run must miss its own benchmark target."
+      ...perBenchmark
     }[kind];
     if(numeric||kind==="equal_output"){
       const selected=any.checked?[]:minima.filter(([,el])=>el.value).map(([name])=>name);
@@ -322,6 +322,7 @@ export function researchPanel({api,refresh,ready,members,version,memberName}){
     const cancel=button("Cancel",()=>modal.close());
     body.append(fields);buttons.append(save,cancel);form.append(body,status,buttons);modal.append(form);
     let waiting=false,pending;
+    fields.addEventListener("input",()=>{if(!pending)status.textContent="";});
     modal.onclose=()=>{
       modal.remove();
       if(dialog!==modal)return;

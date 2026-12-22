@@ -327,6 +327,35 @@ class Records(TestCase):
                 with self.subTest(code=code,valid=valid):
                     self.assertEqual(agent_discovery.record_input(goal,notes+valid),row)
 
+    def test_the_heading_governs_each_name_after_a_modifier_or_colon(self):
+        for identifier in ("19", "C7", "A", "Cyan"):
+            record=f"crate {identifier}: bay[30]."
+            goal=f"Read bay for crate {identifier}."
+            rows=record+" crate 31: bay[23]. crate 4: bay[19]. Log #2: "
+            for heading in ("these crates:", "crates numbered", "crate IDs:",
+                            "crates with the following numbers:", "crates labelled"):
+                for position in range(3):
+                    values=["31", "4"]
+                    values.insert(position,identifier)
+                    first,second,last=values
+                    for group in (f"({first}), ({second}) and ({last})", f"[{first}] & [{second}] & [{last}]"):
+                        with self.subTest(heading=heading,group=group):
+                            self.assertIsNone(agent_discovery.record_input(goal,
+                                rows+f"We moved {heading}\u00a0{group} to bay[62]."))
+            for prose in (f"Crates numbered (31) and ({identifier}8) moved.",
+                          f"We moved these crates: (31) and (4). Scan tag({identifier}).",
+                          f"The other crate has a name, tag({identifier})."):
+                self.assertEqual(agent_discovery.record_input(goal,rows+prose),record,prose)
+
+    def test_a_measurement_can_have_a_particle_and_a_preposition(self):
+        rows="bag A: mass[7]. bag B: mass[6]. Memo #4: "
+        goal="Read the mass for bag A."
+        for note in ("A weighed in at 15 kg.", "A came back at 15 kg.",
+                     "A, like B, now has a mass of 15 kg.", "At check-in A hit 15 kg."):
+            self.assertIsNone(agent_discovery.record_input(goal,rows+note),note)
+            self.assertEqual(agent_discovery.record_input(goal,rows+note.replace("A ","C ").replace("A,","C,")),
+                             "bag A: mass[7].",note)
+
     def test_a_group_can_wrap_each_identifier_independently(self):
         for code in ("A", "7", "M4", "Red", "Bay—East"):
             row = f"box {code}: area[east]."
@@ -403,7 +432,9 @@ class Records(TestCase):
         chosen = "lot A: amount[31]."
         rows = chosen + " lot B: amount[21]. Memo #4: "
         for predicate in ("weighs 18 kg", "costs $15", "holds twenty items", "reached 18 miles",
-                          "currently contains 12 pages", "measured exactly 9 inches"):
+                          "currently contains 12 pages", "measured exactly 9 inches", "cost $15",
+                          "took only 12 seconds", "sold 7 items", "by itself came in at 17 items",
+                          "alone weighs 18 kg"):
             with self.subTest(predicate=predicate):
                 self.assertIsNone(agent_discovery.record_input(q,rows+f"A {predicate} and B weighs 21 kg."))
                 self.assertEqual(agent_discovery.record_input(q,rows+f"B {predicate}."),chosen)

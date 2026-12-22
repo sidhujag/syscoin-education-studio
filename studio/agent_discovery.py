@@ -241,11 +241,28 @@ _PREDICATE = re.compile(r"\s+(?:now|still|already|no longer|has|had|is|was|will|
                         r"should|needs?|became|remains?|uses?|moved|went|switched|changed|"
                         r"(?:\w+ed|\w+s)\s+(?:its|from|to|into|on|at|by|as|back|out|again|with))\b", re.I)
 # Short names can introduce measured values or predicates without a
-# type. A singular article rarely governs a plural noun. Treat an
-# inflected verb after a declared name as a possible reference.
-_MEASURED = re.compile(r"\s+(?:[\w-]+ly\s+)*(?:\w+(?<![su])s\b(?=\s+(?!(?:is|was)\b))|"
-                       r"\w+ed\s+(?:(?:about|exactly|at least|at most)\s+)?[+\-−$£€¥]?\s*\d)", re.I)
+# type. A singular article rarely governs a plural noun. Before a
+# numeric amount the verb can have an unchanged past tense as well.
+# Keep the subject, predicate and measure adjacent so that a longer
+# noun phrase ("A new bag costs ...") does not become a reference.
+_SUBJECT_FOCUS = r"(?:(?:[\w-]+ly|alone|itself|also|too|even|by\s+itself|on\s+its\s+own)\s+)*"
+_MEASURED = re.compile(rf"\s+{_SUBJECT_FOCUS}(?:\w+(?<![su])s\b(?=\s+(?!(?:is|was)\b))|"
+                       r"\w+\s+(?:(?:about|exactly|at least|at most|roughly|around|only)\s+)?"
+                       r"[+\-−$£€¥]?\s*\d)", re.I)
+# A heading applies to every member, whether the author uses a noun
+# ("order numbers"), a modifier ("orders numbered") or both. Read these
+# only between the subject and its first value, never inside the list.
 _LIST_NOUN = re.compile(r"(?:id|identifier|no|num(?:ber)?|ref(?:erence)?|code|name|label|key)s?")
+_LIST_MODIFIER = re.compile(
+    r"with|having|under|bearing|the|these|following|as|by|of|"
+    r"\w+(?:ed|en)|known|below|above|here|next")
+_LIST_INTRO = re.compile(r"(?:\s|[:：,–—]|\.(?=\s))")
+# A phrase can interrupt the subject and its verb ("A, like B, ...").
+# A determiner cannot stand alone immediately before that comma.
+_PARENTHETICAL = re.compile(r"\s*[,，](?=\s)")
+_REPORTED_AMOUNT = re.compile(
+    rf"\s+{_SUBJECT_FOCUS}\w+\s+(?:in|out|back|up|down|through|off)\s+"
+    r"(?:at|as|to|of|by|for|with)\s+(?:(?:[a-z-]+)\s+){0,3}[+\-−$£€¥]?\s*\d", re.I)
 # Strip wrappers only when comparing punctuation between two references.
 # Preserve every character of an ID and of the record passed to a reader.
 _LIST_WRAPPERS = str.maketrans("", "", """()[]{}<>"'“”‘’«»`""")
@@ -273,7 +290,11 @@ def _paired_names(body, identifier, siblings):
         else:
             if ((word == identifier and last in siblings) or (last == identifier and word in siblings)):
                 if _LIST_LINK.fullmatch(between.translate(_LIST_WRAPPERS).strip()):
-                    return True
+                    # Bare numbers may be counts ("invoice 17 and 7 boxes").
+                    # In a pair of declared names enclosed separately, both
+                    # names remain references even without a repeated noun.
+                    if not identifier.isdecimal() or opening and between[:1] in (")", "]", "}", ">"):
+                        return True
             last = word
         end = item.end()
     return False
@@ -337,7 +358,8 @@ def _refers_back(current, body, implicit, identifiers=(), siblings=()):
     article = identifier in ("a", "an", "the")
     # An article next to a second declared name can be the name itself.
     # Numbers still need the quantity checks below (e.g. "box 8 and 7 items").
-    if (article or identifier in cues) and siblings and _paired_names(body, identifier, siblings):
+    if (article or identifier in cues or any(delim in body for delim in "([{<")) and siblings and (
+            _paired_names(body, identifier, siblings)):
         return True
     # Keep the colon in an ISO time from turning the preceding word into a label.
     ordinary = article and not (_CHANGE.search(body)
@@ -346,6 +368,7 @@ def _refers_back(current, body, implicit, identifiers=(), siblings=()):
     # Punctuation can enclose a name. Keep separators inside an ID,
     # but do not read a trailing dash or period as part of that ID.
     listing = False
+    heading = False
     for match in _REFERENCE.finditer(body):
         raw = match[0]
         word = raw.lstrip("#").casefold()
@@ -355,10 +378,16 @@ def _refers_back(current, body, implicit, identifiers=(), siblings=()):
         # Either the record kind or the label can carry the plural.
         separator = body[offset:match.start()]
         joined = listing and _LIST_LINK.fullmatch(separator.translate(_LIST_WRAPPERS).strip())
-        if prior in kinds or (previous in kinds and _LIST_NOUN.fullmatch(prior)):
-            listing = "plural" if prior in plural or prior.endswith("s") or previous in plural else "singular"
-        elif not (joined or prior in ("and", "or") or word in ("and", "or")):
-            listing = False
+        if prior in kinds:
+            listing = "plural" if prior in plural else "singular"
+            heading = True
+        elif heading and (_LIST_NOUN.fullmatch(prior) or _LIST_MODIFIER.fullmatch(prior)):
+            if prior.endswith("s") and _LIST_NOUN.fullmatch(prior):
+                listing = "plural"
+        else:
+            heading = False
+            if not (joined or prior in ("and", "or") or word in ("and", "or")):
+                listing = False
         if implicit and _CHANGE.fullmatch(word) and body[match.end():match.end()+1] not in ("[", "]"):
             # A declared sibling can be the subject of a transition.
             # A sentence break still starts an independent correction.
@@ -383,11 +412,13 @@ def _refers_back(current, body, implicit, identifiers=(), siblings=()):
                 # In 'cases (B), (A) and (C)' a comma and surrounding
                 # wrappers still join two names. Attached field values
                 # like tag(B7) remain data, including after a list.
-                literal = not (joined or separator[:1].isspace() and "=" not in before)
+                intro = separator.lstrip(")]}>”’»")
+                literal = not (joined or "=" not in before and _LIST_INTRO.match(intro))
             if article:
                 named = listing or raw.isupper() and (
                     match.start() in attached or _PREDICATE.match(body, match.end())
-                    or _MEASURED.match(body, match.end())
+                    or _MEASURED.match(body, match.end()) or _REPORTED_AMOUNT.match(body, match.end())
+                    or _PARENTHETICAL.match(body, match.end())
                     or (not ordinary and not _CHANGE.match(body, match.end()+1)
                         and not _ARTICLE_NOUN.match(body, match.end())))
             elif word.isdecimal():

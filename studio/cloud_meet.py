@@ -114,6 +114,24 @@ def _caption_messages(update):
         yield prefix+store.compact({**update,field:part,"part":f"{i}/{len(parts)}"})
 
 
+class _RoomUpdates:
+    """Bounded per-visit mailbox. Neither audio loop waits for the model."""
+    def __init__(self):
+        self.pending=deque(maxlen=10)
+        self.ready=asyncio.Event()
+
+    def append(self,update):
+        self.pending.append(update)
+        self.ready.set()
+
+    async def receive(self):
+        await self.ready.wait()
+        item=self.pending.popleft()
+        if not self.pending:
+            self.ready.clear()
+        return item
+
+
 class Floor:
     """Shared room state. Track each attendee's window and give one member the floor."""
     def __init__(self):
@@ -175,7 +193,11 @@ class _ForwardedAudio:
         """Drop the whole competing utterance. A trailing clause can reverse its meaning."""
         if not frame or not any(frame):
             return False
-        if arrived<self.muted_until+.4 or not floor.claim_frame(actor,frame):
+        continuing=arrived<self.muted_until+.4
+        if continuing or not floor.claim_frame(actor,frame):
+            if not continuing:
+                floor.listeners[actor].append(
+                    "The meeting audio channel was busy. Some of your speech was not sent.")
             self.muted_until=max(arrived,self.muted_until)+len(frame)/48000
             return False
         return True
@@ -260,7 +282,7 @@ async def relay(socket,live,bot,actor,floor,record,*,confirmed=None,name=None,ca
     last_output=None
     last_input=None
     announced=False
-    inbox=floor.listeners[actor]=deque(maxlen=10)
+    inbox=floor.listeners[actor]=_RoomUpdates()
     floor.admitted[actor]=forwarded.started
     quiet_ms=0
     async def input_audio():
@@ -315,11 +337,13 @@ async def relay(socket,live,bot,actor,floor,record,*,confirmed=None,name=None,ca
         if batch or tools or usage:
             queue.put_nowait((dict(lines=batch,tools=tools or [],**usage),tuple(playback(batch))))
 
-    async def send_caption(update):
-        for content in _caption_messages(update):
-            if draining:
-                return
-            await live.send(dict(type="session.thinking.append",delegation_id=None,content=content))
+    async def room_updates():
+        while True:
+            update=await inbox.receive()
+            for content in ((update,) if isinstance(update,str) else _caption_messages(update)):
+                if draining:
+                    return
+                await live.send(dict(type="session.thinking.append",delegation_id=None,content=content))
 
     async def checkpoint():
         # Let a concurrent DM see finished speech before the next heartbeat.
@@ -340,8 +364,6 @@ async def relay(socket,live,bot,actor,floor,record,*,confirmed=None,name=None,ca
             if not draining:
                 if opener:=floor.opening(actor,quiet_ms):
                     await live.send(opener)
-                while inbox and not draining:
-                    await send_caption(inbox.popleft())
             if time.monotonic()>=pulse:
                 pulse=time.monotonic()+12
                 submit(responses=[])
@@ -546,7 +568,7 @@ async def relay(socket,live,bot,actor,floor,record,*,confirmed=None,name=None,ca
 
     recorder=asyncio.create_task(persist())
     reader=asyncio.create_task(output_audio())
-    sources=[asyncio.create_task(fn()) for fn in (input_audio,heartbeat,checkpoint,leaving.wait)]
+    sources=[asyncio.create_task(fn()) for fn in (input_audio,heartbeat,checkpoint,room_updates,leaving.wait)]
     if captions:
         sources.append(asyncio.create_task(identify()))
     if guidance:

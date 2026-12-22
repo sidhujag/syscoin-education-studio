@@ -47,7 +47,15 @@ class Output(IsolatedAsyncioTestCase):
             return {"events":[]}
         floor=meet.Floor()
         peer=Peer()
-        await meet.relay(peer,events(floor),"bot_one","a",floor,save)
+        self.feedback=[]
+        feedback=self.feedback
+        class Live:
+            def __aiter__(self):
+                return events(floor)
+
+            async def send(self,event):
+                feedback.append(event)
+        await meet.relay(peer,Live(),"bot_one","a",floor,save)
         return len(peer.frames),[line["text"] for batch in batches for line in batch["lines"]]
 
     async def test_short_replies_cannot_change_a_previous_number(self):
@@ -111,6 +119,10 @@ class Output(IsolatedAsyncioTestCase):
                 yield words("Question",410,600,"input")
             with self.subTest(late=late):
                 self.assertEqual(await self.transcript(events),(0,["Question"]))
+                notice,=self.feedback
+                self.assertEqual(notice["type"],"session.thinking.append")
+                self.assertIn("not sent",notice["content"])
+                self.assertNotIn("Suppressed",notice["content"])
 
     async def test_sent_words_arrive_during_someone_elses_reply(self):
         async def events(floor):

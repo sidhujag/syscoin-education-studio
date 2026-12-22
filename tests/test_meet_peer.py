@@ -33,6 +33,7 @@ class Parting(IsolatedAsyncioTestCase):
         self.frames = []
         self.batches = []
         self.signals = []
+        self.notes = asyncio.Queue()
         self.confirmed = asyncio.Event()
         self.closing = asyncio.Event()
         self.lost = asyncio.Event()
@@ -64,6 +65,8 @@ class Parting(IsolatedAsyncioTestCase):
 
             async def send(self, event):
                 test.signals.append(event["type"])
+                if event["type"]=="session.thinking.append":
+                    test.notes.put_nowait(event["content"])
                 if event["type"] == "session.close":
                     test.closing.set()
 
@@ -251,6 +254,29 @@ class Parting(IsolatedAsyncioTestCase):
         await self.relay(events)
         self.assertFalse(self.frames)
         self.assertFalse(self.peer)
+
+    async def test_private_feedback_and_new_speech_are_independent(self):
+        self.floor.claim("peer",audio(0).delta)
+        async def events(_):
+            for t in (0,100,200):
+                yield audio(t)
+            yield words(0,"This was suppressed.")
+            # The private notice and the other member's receipt both arrive
+            # before the next heartbeat, even while audio is still flowing.
+            status=await asyncio.wait_for(self.notes.get(),1)
+            self.assertIn("not sent",status)
+            self.assertNotIn("suppressed",status)
+            self.floor.heard("peer","Sam","A different contribution.",time.monotonic())
+            other=await asyncio.wait_for(self.notes.get(),1)
+            self.assertEqual(json.loads(other.split(": ",1)[1]),
+                             dict(name="Sam",said="A different contribution."))
+            yield CLOSED
+
+        await self.relay(events)
+        self.assertTrue(self.notes.empty())
+        self.assertFalse(self.peer)
+        self.assertFalse(self.frames)
+        self.assertFalse(any(batch["lines"] for batch in self.batches))
 
     async def test_untimed_tail_without_enough_audio_cannot_be_shared_on_close(self):
         async def events(_):

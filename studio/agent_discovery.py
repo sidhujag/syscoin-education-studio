@@ -237,18 +237,46 @@ def _new_record(current, previous, header, clock):
 # complete IDs as written, including a dash inside a compound identifier.
 _PROSE_DASH = re.compile(r"[\u2012-\u2015](?=\w)")
 _REFERENCE = re.compile(rf"#?\w(?:{_ID_CHAR}*\w)?")
-_PREDICATE = re.compile(r"\s+(?:now|still|already|no longer|has|had|is|was|will|can|must|"
-                        r"should|needs?|became|remains?|uses?|moved|went|switched|changed|"
-                        r"(?:\w+ed|\w+s)\s+(?:its|from|to|into|on|at|by|as|back|out|again|with))\b", re.I)
-# Short names can introduce measured values or predicates without a
-# type. A singular article rarely governs a plural noun. Before a
-# numeric amount the verb can have an unchanged past tense as well.
-# Keep the subject, predicate and measure adjacent so that a longer
-# noun phrase ("A new bag costs ...") does not become a reference.
-_SUBJECT_FOCUS = r"(?:(?:[\w-]+ly|alone|itself|also|too|even|by\s+itself|on\s+its\s+own)\s+)*"
-_MEASURED = re.compile(rf"\s+{_SUBJECT_FOCUS}(?:\w+(?<![su])s\b(?=\s+(?!(?:is|was)\b))|"
-                       r"\w+\s+(?:(?:about|exactly|at least|at most|roughly|around|only)\s+)?"
-                       r"[+\-−$£€¥]?\s*\d)", re.I)
+# A declared name can also be an article. It is safer to keep the
+# reference unless another noun actually fills the role of subject.
+# In "A box weighed ...", box is the noun. In "A weighed just ...",
+# A itself is a possible subject, whatever quantity or qualifier follows.
+_AFTER_ARTICLE = re.compile(r"\s+([\w-]+)\b")
+_ARTICLE_OBJECT = re.compile(r"\s+(?:an?|the|its)\s+", re.I)
+_NOUN_PHRASE = re.compile(
+    r"\s+(?:new|another|second|separate|other|different|single|small|large|recent|fresh|"
+    r"third|previous|distinct|regular|similar|further|later|former|prior|additional)\s+[\w-]+"
+    r"|\s+(?:[\w-]+\s+){0,3}(?:adjustment|revision|version|correction|amendment|update|edit|change)\b", re.I)
+_VERB_AFTER_NOUN = re.compile(
+    r"(?:\s+\w+ly)?\s+(?:[\w-]+(?:s|ed)|is|was|will|can|may|could|might|would|must|should|had|"
+    r"came|went|got|took|hit|cost|sold|became|made)\b", re.I)
+_MODIFIER = re.compile(r"(?:[\w-]+ly|now|then|again|still|alone|also|too|itself|only|just|even|never|once|"
+                       r"by|on|along|together|already|almost|nearly|each|both|at|no)\b", re.I)
+_NOUN_LINK = re.compile(r"\s+(?:and|or|for|of|from|with|in|by|to)\b", re.I)
+_AUXILIARY = re.compile(r"(?:is|was|has|had|will|can|must|should|could|would|may|might|did|does|went|"
+                        r"got|took|put|came|cost|hit|sold|became|made|read)\b", re.I)
+
+
+def _name_or_article(body, end):
+    """Resolve an upper-case name without guessing the words after a verb."""
+    head = _AFTER_ARTICLE.match(body, end)
+    if not head:
+        return True
+    word = head[1].casefold()
+    if _MODIFIER.fullmatch(word) or _AUXILIARY.fullmatch(word):
+        return True
+    if _NOUN_PHRASE.match(body, end) and not _ARTICLE_OBJECT.match(body, head.end()):
+        return False
+    # A singular subject can introduce a verb with an -s ending, or a
+    # regular past-tense verb. Leave its complements unrestricted.
+    if word.endswith("ed") or (word.endswith("s") and not word.endswith(("ss", "us"))):
+        return True
+    after = head.end()
+    if _VERB_AFTER_NOUN.match(body, after) or _NOUN_LINK.match(body, after):
+        return False
+    return True
+
+
 # A heading applies to every member, whether the author uses a noun
 # ("order numbers"), a modifier ("orders numbered") or both. Read these
 # only between the subject and its first value, never inside the list.
@@ -257,46 +285,56 @@ _LIST_MODIFIER = re.compile(
     r"with|having|under|bearing|the|these|following|as|by|of|"
     r"\w+(?:ed|en)|known|below|above|here|next")
 _LIST_INTRO = re.compile(r"(?:\s|[:：,–—]|\.(?=\s))")
-# A phrase can interrupt the subject and its verb ("A, like B, ...").
-# A determiner cannot stand alone immediately before that comma.
-_PARENTHETICAL = re.compile(r"\s*[,，](?=\s)")
-_REPORTED_AMOUNT = re.compile(
-    rf"\s+{_SUBJECT_FOCUS}\w+\s+(?:in|out|back|up|down|through|off)\s+"
-    r"(?:at|as|to|of|by|for|with)\s+(?:(?:[a-z-]+)\s+){0,3}[+\-−$£€¥]?\s*\d", re.I)
 # Strip wrappers only when comparing punctuation between two references.
 # Preserve every character of an ID and of the record passed to a reader.
 _LIST_WRAPPERS = str.maketrans("", "", """()[]{}<>"'“”‘’«»`""")
-# An article can introduce a noun phrase governed by a singular verb
-# ("A price change affects B"). Do not count that noun as a new name.
-_ARTICLE_NOUN = re.compile(
-    r"\s+(?:(?:new|different|second|separate|another|small|large|recent|single)\s+\w+|"
-    r"(?:[\w-]+\s+){1,3}(?:revision|version|correction|amendment|update|edit|change)\s+"
-    r"(?:\w+s|was|will|can|may|has))\b", re.I)
-_LIST_LINK = re.compile(r"(?:,?\s*(?:and|or|&)|,|/|;|\+)", re.I)
+_LIST_JOIN = re.compile(r"(?:as\s+well\s+as|(?:together|along)\s+with|and|or|plus)\b", re.I)
+_LIST_LINK = re.compile(rf"(?:,?\s*(?:{_LIST_JOIN.pattern}|&)|,|/|;|\+)", re.I)
 
 
-def _paired_names(body, identifier, siblings):
-    """Two declared IDs joined without a heading, e.g. 'B and A'."""
-    last, end = None, 0
+def _paired_names(body, identifier, siblings, plural):
+    """A list can follow a value, as in 'Moved crates to bay[9]: (A), (B)'."""
+    chosen = peer = group = False
+    wrapped_count = end = join_end = 0
     for item in _REFERENCE.finditer(body):
+        if item.start() < join_end:
+            continue
         word = item[0].lstrip("#").casefold()
-        if word in ("and", "or") and word != identifier and word not in siblings:
+        join = _LIST_JOIN.match(body, item.start())
+        if join and word != identifier and word not in siblings:
+            join_end = join.end()
             continue
         between = body[end:item.start()]
-        # Field contents such as tag(A) aren't stand-alone names.
-        opening = between[-1:] in ("(", "[", "{", "<")
-        if opening and end and len(between) == 1:
-            last = None
-        else:
-            if ((word == identifier and last in siblings) or (last == identifier and word in siblings)):
-                if _LIST_LINK.fullmatch(between.translate(_LIST_WRAPPERS).strip()):
-                    # Bare numbers may be counts ("invoice 17 and 7 boxes").
-                    # In a pair of declared names enclosed separately, both
-                    # names remain references even without a repeated noun.
-                    if not identifier.isdecimal() or opening and between[:1] in (")", "]", "}", ">"):
-                        return True
-            last = word
+        bare = between.translate(_LIST_WRAPPERS).strip()
+        if not _LIST_LINK.fullmatch(bare):
+            chosen = peer = False
+            wrapped_count = 0
+        if re.search(r"[.!?;]", between):
+            group = False
+        if word in plural:
+            group = True
+        # The opening of a data value is not the start of an enumeration.
+        # Distinguish "tag(A)" and "tag=[ B ]" from ": (A), (X) and (B)".
+        prefix = between.rstrip()
+        wrapped = prefix.endswith(("(", "[", "{", "<"))
+        literal = wrapped and (end and len(prefix) == 1 or "=" in prefix)
         end = item.end()
+        if literal:
+            chosen = peer = False
+            wrapped_count = 0
+            continue
+        if wrapped:
+            wrapped_count += 1
+        # Bare numbers can be quantities ("invoice 17 and 7 items").
+        # A separately bracketed number is a distinct member of the list.
+        if word == identifier and (wrapped or not identifier.isdecimal()):
+            chosen = True
+        if word in siblings and (wrapped or not identifier.isdecimal()):
+            peer = True
+        # Other list members need not have their own entries. Without
+        # declared peers, require both a heading and coordinated names.
+        if chosen and (peer or (group and wrapped_count >= 2)):
+            return True
     return False
 
 
@@ -358,12 +396,9 @@ def _refers_back(current, body, implicit, identifiers=(), siblings=()):
     article = identifier in ("a", "an", "the")
     # An article next to a second declared name can be the name itself.
     # Numbers still need the quantity checks below (e.g. "box 8 and 7 items").
-    if (article or identifier in cues or any(delim in body for delim in "([{<")) and siblings and (
-            _paired_names(body, identifier, siblings)):
+    if (article or identifier in cues or any(delim in body for delim in "([{<")) and (
+            _paired_names(body, identifier, siblings, plural)):
         return True
-    # Keep the colon in an ISO time from turning the preceding word into a label.
-    ordinary = article and not (_CHANGE.search(body)
-                                or re.search(_LABEL, _NUMERIC_DATE.sub(";", body.casefold())))
     previous, prior, offset = "", "", 0
     # Punctuation can enclose a name. Keep separators inside an ID,
     # but do not read a trailing dash or period as part of that ID.
@@ -416,11 +451,7 @@ def _refers_back(current, body, implicit, identifiers=(), siblings=()):
                 literal = not (joined or "=" not in before and _LIST_INTRO.match(intro))
             if article:
                 named = listing or raw.isupper() and (
-                    match.start() in attached or _PREDICATE.match(body, match.end())
-                    or _MEASURED.match(body, match.end()) or _REPORTED_AMOUNT.match(body, match.end())
-                    or _PARENTHETICAL.match(body, match.end())
-                    or (not ordinary and not _CHANGE.match(body, match.end()+1)
-                        and not _ARTICLE_NOUN.match(body, match.end())))
+                    match.start() in attached or _name_or_article(body, match.end()))
             elif word.isdecimal():
                 # Distinguish a bare subject from a quantity ("and 7 items")
                 # or another numbered entity ("for account 7").

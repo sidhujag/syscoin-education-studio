@@ -356,6 +356,32 @@ class Records(TestCase):
             self.assertEqual(agent_discovery.record_input(goal,rows+note.replace("A ","C ").replace("A,","C,")),
                              "bag A: mass[7].",note)
 
+    def test_the_value_can_precede_a_list_with_wrapped_labels(self):
+        for code in ("Red", "8", "P7", "A"):
+            row=f"crate {code}: bay[3]."
+            goal=f"Read the bay for crate {code}."
+            prefix=row+" crate Blue: bay[6]. Memo #4: "
+            for group in (f"({code}), (Ivory) and (Blue)",f"(Ivory) and ({code})",
+                          f"(Blue) as well as ({code})",f"(Ivory), along with ({code})"):
+                text=prefix+"We moved these crates to bay[9]: "+group+"."
+                self.assertIsNone(agent_discovery.record_input(goal,text),text)
+            for other in ("(Ivory) and (Blue)",f"tag({code}) and tag(Blue)"):
+                text=prefix+"We moved these crates to bay[9]: "+other+"."
+                self.assertEqual(agent_discovery.record_input(goal,text),row,text)
+
+    def test_a_subject_persists_across_asides_and_quantity_modifiers(self):
+        goal="Read the mass for bag A."
+        row="bag A: mass[8]."
+        prefix=row+" bag B: mass[4]. Log #4: "
+        for text in ("A — along with B — now weighs 10 kg.", "A weighed just 10 kg.",
+                     "On a second try, A tipped the scales at 10 kg.", "A also now weighs 10 kg.",
+                     "A has a new adjustment to 10 kg.", "A received an update of 10 kg.",
+                     "At the depot A ended up in bay 84. The recorded mass is 10 kg."):
+            self.assertIsNone(agent_discovery.record_input(goal,prefix+text),text)
+        for text in ("A different shipment weighed just 10 kg.", "A new delivery is in bay 84.",
+                     "B tipped the scales at 10 kg.", "A second bag now weighs 10 kg."):
+            self.assertEqual(agent_discovery.record_input(goal,prefix+text),row,text)
+
     def test_a_group_can_wrap_each_identifier_independently(self):
         for code in ("A", "7", "M4", "Red", "Bay—East"):
             row = f"box {code}: area[east]."

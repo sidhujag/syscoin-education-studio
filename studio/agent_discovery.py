@@ -166,11 +166,11 @@ def record_line(row, scope, card):
         found = [(n, line) for n, line in lines if line.strip() and not ambiguous(card, line, scoped=True)]
         return found[0] if len(found) == 1 else None
     key = row["objective"].strip()
-    label = re.compile(r"\s*" + re.escape(key) + r"(?![\w.-])")
-    found = [(n, line) for n, line in lines if label.match(line)]
+    found = [(n, line) for n, line in lines if (content := line.lstrip()).startswith(key)
+             and not agent_synthesis.cuts_key(content, len(key))]
     if len(found) == 1:
         number, line = found[0]
-        if (first := _FIELDS.search(line)) and line[:first.start()].strip() == key:
+        if (first := _FIELDS.search(agent_synthesis.syntax(line))) and line[:first.start()].strip() == key:
             return number, line
 
 
@@ -178,15 +178,13 @@ def _reader_keys(reader):
     return reader["fields"] if "fields" in reader else [reader["field"]]
 
 
-def _bind(reader, text, scoped):
-    """Resolve fields on the record surface, preserving their original offsets."""
-    keys = set(_reader_keys(reader))
-    positions = agent_synthesis.positions(reader, text) or ()
-    covered = bytearray(len(text))
-    fields = {}
-    scan = end = 0
-    while label := _SURFACE.search(text, scan):
-        key = label[label.lastindex] if label.lastindex else None
+def _surface(text):
+    """Top-level labels and their original delimiter offsets, or no parse."""
+    groups = []
+    scan = 0
+    tokens = agent_synthesis.syntax(text)
+    while label := _SURFACE.search(tokens, scan):
+        key = text[slice(*label.span(label.lastindex))] if label.lastindex else None
         opener = label.start() + len(label[0].rstrip()) - 1
         opening = agent_synthesis.delimiter(text, opener)
         enclosed = agent_synthesis.enclosure(opening)
@@ -195,6 +193,41 @@ def _bind(reader, text, scoped):
         if key is None and not enclosed:
             scan = label.end()
             continue
+        stop = None
+        if enclosed:
+            stop = agent_synthesis.closing_offset(text, label.end(), opening)
+            if stop < 0:
+                return
+        groups.append((label, key, opener, stop))
+        scan = label.end() if stop is None else stop + 1
+    return groups
+
+
+def passages(brief, methods):
+    """Illustrate possible literal inputs. Only the worker chooses their relevance."""
+    for label, key, _, stop in _surface(brief) or ():
+        if key and stop is not None:
+            start = label.start()
+            quote = brief[start:stop+1]
+            for name, card in methods.items():
+                reader = card.get("reader") or {}
+                if (key == reader.get("field") and reader.get("forms")
+                        and not ambiguous(card, quote, scoped=True)):
+                    yield dict(method=name.replace("use:", "select:"), start=start, quote=quote)
+
+
+def _bind(reader, text, scoped):
+    """Resolve fields on the record surface, preserving their original offsets."""
+    keys = set(_reader_keys(reader))
+    positions = agent_synthesis.positions(reader, text) or ()
+    covered = bytearray(len(text))
+    fields = {}
+    groups = _surface(text)
+    if groups is None:
+        return
+    end = 0
+    for label, key, opener, stop in groups:
+        enclosed = stop is not None
         if not scoped:
             if keys and (not enclosed or re.search(r"\w", text[end:label.start()])):
                 return
@@ -206,9 +239,6 @@ def _bind(reader, text, scoped):
                 positions = ()
         start = end = label.end()
         if enclosed:
-            stop = agent_synthesis.closing_offset(text, start, opening)
-            if stop < 0:
-                return
             # A field owns the punctuation after its key. An anonymous group
             # owns only its content. A following marker may start on the close.
             inside = label.end(label.lastindex) if key else start
@@ -216,7 +246,6 @@ def _bind(reader, text, scoped):
                 inside = start
             covered[inside:stop] = b"\1" * (stop-inside)
             end = stop + 1
-        scan = end
         if key not in keys:
             continue
         if key in fields:
@@ -226,8 +255,9 @@ def _bind(reader, text, scoped):
             value = text[start:stop]
             opening, close = text[opener], text[stop]
             # A literal reader cannot borrow a neighbour's closing delimiter.
+            nested = re.finditer(_LABEL, agent_synthesis.syntax(value + close))
             if (not value.strip() or opening in value or close in value
-                    or any(agent_synthesis._close(m[0]) for m in re.finditer(_LABEL, value + close))
+                    or any(agent_synthesis._close(m[0]) for m in nested)
                     or opening == close and re.match(r"[^" + close + r"\r\n]+" + close + r"\s*[:=]", text[end:])):
                 return
     if keys != fields.keys() or not scoped and keys and re.search(r"\w", text[end:]):
@@ -250,13 +280,15 @@ def _agrees(text, positions, fields, offset, covered=None):
         if covered and (covered[first] or covered[finish-1]):
             return False
         marker = text[first:start]
-        if not text[start:stop].strip() or (not agent_synthesis._close(marker) and _FIELDS.search(text, start, stop)):
+        value = text[start:stop]
+        close = agent_synthesis._close(marker)
+        if not value.strip() or not close and _FIELDS.search(agent_synthesis.syntax(value)):
             return False
-        if label := re.search(agent_synthesis.LABEL + r"\Z", marker):
-            key = label[1]
-            if key not in fields or fields[key][0] != offset + first + label.start(1):
+        if label := agent_synthesis.label(marker):
+            index, key = label
+            if key not in fields or fields[key][0] != offset + first + index:
                 return False
-            if agent_synthesis._close(marker) and fields[key][1] != offset + finish:
+            if close and fields[key][1] != offset + finish:
                 return False
             seen.add(key)
         elif marker:
@@ -297,10 +329,10 @@ def ambiguous(card, record, *, scoped=False):
 def bind_input(row, card, record, scope):
     """A passage can select a field but cannot manufacture a key by cutting it."""
     from . import source_ref
-    if card.get("reader") and scope and (start := scope.get("start")) and _FIELDS.match(record):
+    if card.get("reader") and scope and (start := scope.get("start")):
         value = _input(row)
         source = row["brief"] if value is None else value
-        if not _FIELDS.match(source, start):
+        if agent_synthesis.cuts_key(source, start):
             return
     area = projection(card, record, scoped=scope is not None)
     if area is not None:
@@ -355,8 +387,8 @@ def _literal(card, goal, source):
     if not reader.get("partial") and keys == [goal]:
         return True
     # A method title cannot override a conflicting key in the input.
-    return named and not any(m[1] not in keys and m[1].casefold() == goal.casefold()
-                             for m in re.finditer(_LABEL, source))
+    return named and not any(key and key not in keys and key.casefold() == goal.casefold()
+                             for _, key, _, _ in _surface(source) or ())
 
 
 def rank(cards, row, value=None, *, db=None, choosing=False, scope=None):

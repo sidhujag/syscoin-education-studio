@@ -36,6 +36,8 @@ Use `**source_ref.record(value)` for one record the caller has already chosen. F
 
 If search asks for help, a worker can review the same source and replan with a specific passage. Each route checks the chosen input again before use. A flat set of fully delimited fields can also be read directly. Field names are case sensitive. The format must match the reader’s delimiters. An example inside another field is private to that field.
 
+Field names retain their exact spelling. The worker locates their boundaries in the original source, including combining marks and connecting punctuation. A passage can select a complete field inside an example. Cutting through a longer name cannot create a shorter key.
+
 The worker keeps the selected record intact when the method can read it directly. If a verified single-field reader would pick an earlier example inside a note, the worker can send the unique top-level field alone. It records the exact range as `input_ref` relative to that record before dispatch. Use `source_ref.read(record, input_ref)` to inspect the actual argument. This never rewrites the source. Choose a passage explicitly to read an example inside a note. If the method depends on surrounding fields or there are multiple candidates, a narrower input requires a new choice.
 
 Use these declarations only when the caller knows the format. A note elsewhere in a document may change the answer. Give the worker the full authorized source and let it consider the context before it chooses a passage or asks a question. A literal extraction establishes what a field contains. Whether it answers the question is a separate judgment.

@@ -66,7 +66,28 @@ class Decisions(TestCase):
         reopened = Agent(self.a.path)
         result = reopened.run(goal=goal, steps=2)
         self.assertEqual(result.get("text"), "revised", result)
+        self.assertEqual(result.get("decision"), decision)
+        self.assertEqual(Agent(self.a.path).run(goal=goal), result)
         self.assertEqual(self.llama.request.call_count, 1)
+
+    @ENGINE
+    def test_the_same_completed_goal_reports_the_same_decision(self):
+        from studio import source_ref
+        self.a.synthesize("Decode artifact", CASES, objective=OBJECTIVE)
+        brief = "crate[home] crate[away]"
+        for action, body in (("select:1", "crate[away]"), ("answer", "I have both."), ("clarify", "Which?")):
+            goal = self.a.goal("Which?", text=brief, tool="auto", exact=action != "answer")
+            self.reply(action, body=body)
+            result = self.a.run(goal=goal, route=LLAMA, steps=3, decide=True)
+            if action == "clarify":
+                self.assertEqual(result.get("state"), "help")
+                self.a.replan(goal, tool="Decode artifact", selection=source_ref.locate(brief, "crate[away]"))
+                result = self.a.run(goal=goal, steps=3)
+                self.assertNotIn("decision", result)
+            self.assertEqual(result.get("text"), body if action == "answer" else "away", result)
+            for mode in (False, True):
+                self.assertEqual(Agent(self.a.path).run(goal=goal, decide=mode), result)
+        self.assertEqual(self.llama.request.call_count, 3)
 
     @ENGINE
     def test_the_same_line_twice_has_two_distinct_references_after_reopening(self):
@@ -113,7 +134,7 @@ class Decisions(TestCase):
     @ENGINE
     def test_a_quote_cannot_create_a_new_field_by_trimming_its_key(self):
         self.a.synthesize("Read", CASES, objective=OBJECTIVE)
-        for prefix in ("old_", "journal.", "prior-", "前"):
+        for prefix in ("old_", "journal.", "prior-", "前", "cafe\u0301", "text\u200c", "单位\u203f"):
             source = prefix + "crate[old] crate[new]"
             goal = self.a.goal(OBJECTIVE, tool="auto", text=source, exact=True)
             self.reply("select:1", body="crate[old]")
@@ -124,6 +145,36 @@ class Decisions(TestCase):
                 self.reply("select:1", body="crate[new]")
                 self.decide(goal)
                 self.assertEqual(Agent(self.a.path).run(goal=goal, steps=2)["text"], "new")
+
+    @ENGINE
+    def test_reference_helps_copy_a_passage_but_cannot_choose_it(self):
+        self.a.synthesize("Decode artifact", CASES, objective=OBJECTIVE)
+        brief = 'Q17 crate[old]. memo=“crate[earlier]”.\nQ34 crate[new]. Q17 crate[new].'
+        goal = self.a.goal(OBJECTIVE, text=brief, tool="auto", exact=True)
+        self.reply("select:1", body=dict(quote="crate[new]", within="Q17 crate[new]"), line=2)
+        choice = self.decide(goal)
+        self.assertEqual(choice["selection"]["start"], brief.rindex("crate["))
+        self.assertEqual(Agent(self.a.path).run(goal=goal, steps=3)["text"], "new")
+        self.assertEqual(self.llama.request.call_count, 1)
+        offered = json.loads(self.llama.request.call_args.kwargs["body"])["messages"][-1]
+        self.assertEqual(json.loads(offered["content"])["passages"], [
+            dict(method="select:1", start=brief.index("crate["), quote="crate[old]"),
+            dict(method="select:1", start=brief.index("crate[new]"), quote="crate[new]"),
+            dict(method="select:1", start=brief.rindex("crate[new]"), quote="crate[new]"),
+        ])
+
+    def test_optional_references_cannot_crowd_out_the_original_or_skip_validation(self):
+        card = dict(name="Reader", purpose="Extract", contract={}, version=1)
+        options = decisions.Choices({"use:1": card}, {}, {}, 0, 1, "")
+        row = dict(objective="Read", brief="λ" * 20000)
+        with patch.object(decisions.agent_discovery, "passages", return_value=[dict(quote=row["brief"])]):
+            rendered = json.loads(decisions._prompt(row, options))
+            self.assertEqual(rendered["brief"], row["brief"])
+            self.assertNotIn("passages", rendered)
+        with patch.object(decisions.agent_discovery, "passages", return_value=[dict(quote="data")]):
+            with patch.object(decisions, "text", side_effect=ValueError("validation")):
+                with self.assertRaisesRegex(ValueError, "validation"):
+                    decisions._prompt(row, options)
 
     @ENGINE
     def test_selection_requires_original_evidence_and_is_never_offered_for_private_arguments(self):
@@ -141,6 +192,8 @@ class Decisions(TestCase):
         wire = str(self.llama.request.call_args)
         self.assertNotIn("secret crate", wire)
         self.assertNotIn("select:1", wire)
+        offered = json.loads(self.llama.request.call_args.kwargs["body"])["messages"][-1]
+        self.assertNotIn("passages", json.loads(offered["content"]))
 
     @ENGINE
     def test_ask_the_agent_after_a_local_miss_without_replacing_the_source(self):

@@ -42,6 +42,26 @@ class Records(TestCase):
             goal = self.agent.goal("Target", tool="auto", args=record, exact=True)
             self.assertEqual(self.agent.run(goal=goal, steps=3)["text"], "A1")
 
+    def test_learned_labels_use_the_original_spelling_at_every_step(self):
+        for i, field in enumerate(("me\u0301ter", "विक्रेता", "قِياس", "L‿ref", "Ａ－Ｂ", ".x", "-row")):
+            with self.subTest(field=field):
+                samples = [dict(input=f"p {field}[R5]!", output="R5"),
+                           dict(input=f"q:{field}[S8].", output="S8")]
+                self.assertTrue(self.agent.synthesize(f"Reader {i}", samples, objective=field)["ok"])
+                for packet, expect in ((f'note="{field}[F1]" {field}[A4]', "A4"),
+                                       (f"other{field}[F1]", None), (f"note({field}[F1])", None)):
+                    goal = self.agent.goal(field, tool="auto", exact=True, args=packet)
+                    answer = self.agent.run(goal=goal, steps=3)
+                    self.assertEqual(answer["state"], "completed" if expect else "help")
+                    if expect:
+                        self.assertEqual(answer["text"], expect)
+                    self.assertEqual(Agent(self.agent.path).run(goal=goal, steps=3), answer)
+                suffix = field + "[F1]"
+                full = "other" + suffix
+                goal = self.agent.goal(field, tool="auto", exact=True, args=full,
+                                       selection=source_ref.locate(full, suffix))
+                self.assertEqual(self.agent.run(goal=goal, steps=3)["state"], "help")
+
     def test_flat_input_does_not_reach_through_another_field(self):
         for nested in ('annotation="target[value]"', "annotation{target[value]}",
                        "other[x] annotation(target[value])"):
@@ -103,6 +123,19 @@ class Records(TestCase):
                         else:
                             self.assertEqual(Agent(self.agent.path).run(goal=key, decide=True), result)
 
+    def test_row_names_use_the_same_boundary_as_field_names(self):
+        label = "Row E"
+        for suffix in ("\u0301", "‿8", "\u200d7", "7", ""):
+            brief = f"{label}{suffix} target[North]\n{label} target[South]"
+            goal = self.agent.goal(label, tool="Target", text=brief, exact=True,
+                                   selection=source_ref.records(brief))
+            answer = self.agent.run(goal=goal, steps=3)
+            with self.subTest(suffix=suffix):
+                if suffix:
+                    self.assertEqual(answer.get("text"), "South", answer)
+                else:
+                    self.assertEqual(answer["state"], "help")
+
     def test_a_copy_within_another_value_is_not_an_extra_row(self):
         target = "Tag 8 target[Zulu]"
         other = "Tag 15 note[" + target + "]"
@@ -151,11 +184,37 @@ class Records(TestCase):
                         for prefix, v, suffix in (("#", "red", "!"), ("&", "blue", "?"))]
             reader = agent_synthesis.reader(agent_synthesis.proposal("Marker", examples))
             free, other = token("green"), token("grey")
-            for sep in ("", " = ", ":"):
-                named = "alias" + sep + other
+            for sep in ("alias", '"alias" = ', "alias:", "“alias”:", "alias：", "“alias”＝"):
+                named = sep + other
                 for text in (named, named + " " + free, other + " " + free):
                     self.assertTrue(agent_discovery.ambiguous_input(reader, text, scoped=True), text)
                 self.assertFalse(agent_discovery.ambiguous_input(reader, free + " " + named, scoped=True))
+
+    def test_evidence_for_a_variable_slot_is_local_to_each_reader(self):
+        def example(prefix, key, value):
+            return dict(input=f"{prefix}{key}[{value}]", output=value)
+        tool = agent_synthesis.proposal("My slot", [example("A ", "date", "one"), example("B:", "size", "two")])
+        a = example("c ", "count", "yellow")
+        b = example("d ", "mode", "green")
+        for tests, compatible in (([a, b], True), ([a], False), ([a, dict(input="![blue]", output="blue")], False)):
+            reader = agent_synthesis.reader(dict(tool, tests=tests))
+            self.assertEqual(bool(reader.get("field_slot")), compatible)
+            self.assertNotIn("count", json.dumps(reader))
+            self.assertEqual(agent_discovery.ambiguous_input(reader, "rate[white]", scoped=True), not compatible)
+            self.assertTrue(agent_discovery.ambiguous_input(reader, "rate[white] size[blue]", scoped=True))
+
+    def test_an_excerpt_cannot_cut_the_leading_word_of_a_compiled_marker(self):
+        examples = [dict(input="A active part[one]!", output="one"), dict(input="B:active part[two]?", output="two")]
+        self.agent.synthesize("Active", examples, objective="Choose")
+        quote = "active part[yellow]"
+        for prefix, ok in (("in", False), ("non-", False), ("“in", False), ("own:", True), ("", True)):
+            source = prefix + quote
+            key = self.agent.goal("Choose", tool="Active", args=source, exact=True,
+                                  selection=source_ref.locate(source, quote))
+            with self.subTest(prefix=prefix), patch.object(agent_tools, "execute", wraps=agent_tools.execute) as call:
+                result = self.agent.run(goal=key, steps=3)
+                self.assertEqual(result.get("text") if ok else result["state"], "yellow" if ok else "help")
+                self.assertEqual(call.call_count, int(ok))
 
     def test_opaque_marker_cannot_read_inside_a_group_or_quoted_name(self):
         examples = [dict(input="#<East>!", output="East"), dict(input="&<West>?", output="West")]

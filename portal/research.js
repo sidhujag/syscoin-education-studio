@@ -43,6 +43,8 @@ export function researchEvidence(parent,{trial_rule:rule,trial_rule_error:error,
     if(label)parent.append(node("small","",label));
   }
   const runs=Object.entries(benchmark_minimums||{}).map(([name,count])=>name+" × "+count);
+  if(!runs.length&&benchmark_minimums&&!error)
+    parent.append(node("p","research-evidence","Any eligible benchmark counts toward the total."));
   if(runs.length){
     parent.append(node("p","research-evidence","Required runs by benchmark · "+runs.join(", ")));
     const remaining=rule.minimum_executions-Object.values(benchmark_minimums).reduce((sum,n)=>sum+n,0);
@@ -85,12 +87,11 @@ function evidenceEditor(fields,item,amend,benchmarks,registry){
     }
   }
   const split=node("div","research-rule"),rows=node("div","research-options measured");
-  const any=node("input"),label=node("label","consent");
+  const any=node("input"),label=node("label","consent"),eligibility=node("small");
   any.type="checkbox";
   any.checked=!!previous&&item.trial_approved&&!Object.keys(item.benchmark_minimums||{}).length;
   label.append(any," Any eligible benchmark");
-  split.append(node("strong","","Minimum runs by benchmark"),
-    node("small","","Only selected benchmarks will count. The total can be higher."),rows,label);
+  split.append(node("strong","","Minimum runs by benchmark"),eligibility,rows,label);
   const minima=benchmarks.map((name,i)=>{
     const input=field(name,"benchmark-"+i,{"":"—"},rows);
     for(let n=1;n<=8;n++)input.add(new Option(n,n));
@@ -106,6 +107,8 @@ function evidenceEditor(fields,item,amend,benchmarks,registry){
     split.hidden=!measured||!minima.length;
     count.parentNode.hidden=count.disabled=!measured;
     for(const input of [compare,target])input.parentNode.hidden=input.disabled=!numeric;
+    eligibility.textContent=any.checked?"Choose one benchmark or a mix. No minimum applies to an individual benchmark.":
+      "Only selected benchmarks count. The total can be higher.";
     for(const [,input] of minima)input.disabled=any.checked;
     count.options[0].disabled=kind==="equal_output";
     const total=any.checked?0:minima.reduce((sum,[,input])=>sum+Number(input.value),0);
@@ -322,6 +325,12 @@ export function researchPanel({api,refresh,ready,members,version,memberName}){
     const cancel=button("Cancel",()=>modal.close());
     body.append(fields);buttons.append(save,cancel);form.append(body,status,buttons);modal.append(form);
     let waiting=false,pending;
+    function invalid(field,message){
+      status.textContent=message;
+      const control=form.elements.namedItem(field);
+      control.focus();
+      control.scrollIntoView({block:"center"});
+    }
     fields.addEventListener("input",()=>{if(!pending)status.textContent="";});
     modal.onclose=()=>{
       modal.remove();
@@ -361,12 +370,12 @@ export function researchPanel({api,refresh,ready,members,version,memberName}){
             .replace(/^[ .,:;!?¡¿。！？、，’‘“”«»'"*~`]+|[ .,:;!?¡¿。！？、，’‘“”«»'"*~`]+$/gu,"");
           const names=body.subjects.map(normalize);
           if(!names.length||names.length>8||new Set(names).size!==names.length||body.subjects.some(v=>v.length>60)){
-            status.textContent="Use 1–8 distinct subjects, up to 60 characters each.";return;
+            return invalid("subjects","Use 1–8 distinct subjects, up to 60 characters each.");
           }
           if(item?.subjects.some(s=>!names.includes(normalize(s)))){
-            if(!amend){status.textContent="Use Amend scope to remove a proposed subject.";return;}
+            if(!amend)return invalid("subjects","Use Amend scope to remove a proposed subject.");
             if(body.brief===item.brief&&body.criterion===item.criterion){
-              status.textContent="Update the brief or criterion to reflect this change.";return;
+              return invalid("criterion","Update the brief or criterion to reflect this change.");
             }
           }
           if(!evidence.apply(body))return;

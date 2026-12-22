@@ -71,6 +71,24 @@ def decision_usage(receipt):
             "estimate_micros", "elapsed_ms", "factors") if k in receipt}
 
 
+def _completed(db, row):
+    """Build the same result from the committed plan on first delivery and replay."""
+    result = dict(state="completed", goal=row["id"], text=row["result"])
+    for phase, value, receipt in db.execute("""SELECT phase,value,receipt FROM checkpoints
+            WHERE goal=? AND step<? ORDER BY step DESC""", (row["id"], row["step"])):
+        if phase == "decision":
+            choice = dict(json.loads(value), receipt=json.loads(receipt))
+            if choice["state"] == "completed":
+                return choice
+            result["decision"] = choice
+            break
+        if "receipt" not in result:
+            result["receipt"] = json.loads(receipt)
+        if phase not in ("tool", "summarize"):
+            break
+    return result
+
+
 def latest_decision(db, goal):
     return db.execute("""SELECT step,value,receipt FROM checkpoints WHERE goal=? AND phase='decision'
                          ORDER BY step DESC LIMIT 1""", (goal,)).fetchone()
@@ -446,7 +464,7 @@ class Personal:
             if following == "summarize" and (self.route or self.effort) and not agent_discovery.exact(db, self.goal):
                 routing(db, self.goal)
             current = db.execute("SELECT * FROM goals WHERE id=?", (self.goal,)).fetchone()
-            return _step(self.agent.identity, current)
+            return _completed(db, current) if following == "done" else _step(self.agent.identity, current)
 
     def advance(self, step, action, usage, observation):
         if step.kind == "tool":
@@ -460,8 +478,7 @@ class Personal:
         return self._save(step, action, usage, "tool")
 
     def finish(self, step, result, usage):
-        self._save(step, result, usage, "done")
-        return {"state": "completed", "goal": self.goal, "text": result, "receipt": usage}
+        return self._save(step, result, usage, "done")
 
     def pending(self, step):
         with self.agent.store() as db:
@@ -487,12 +504,7 @@ def run(agent, *, goal, route, effort, steps, selection=None):
             if not row:
                 return {"state": "idle", "reason": "Add a goal or inspect held work."}
         if row["state"] == "completed":
-            saved = db.execute("SELECT receipt FROM checkpoints WHERE goal=? AND step=?",
-                               (row["id"], row["step"] - 1)).fetchone()
-            result = dict(state="completed", goal=row["id"], text=row["result"])
-            if saved:
-                result["receipt"] = json.loads(saved["receipt"])
-            return result
+            return _completed(db, row)
         if row["deadline"] > now():
             return {"state": "busy", "goal": row["id"], "reason": "This step is already claimed."}
         from . import agent_relay

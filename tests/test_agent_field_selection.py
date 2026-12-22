@@ -221,7 +221,8 @@ class RequestedField(TestCase):
 
     def test_field_reader_skips_a_suffix_collision_even_for_an_explicit_tool(self):
         reader = self.parser("Port", "port", "Read the port")
-        for key in ("home_port", "home.port", "home-port"):
+        for key in ("home_port", "home.port", "home-port", "préport", "pre\u0301port",
+                    "अंport", "西\u200dport", "unit\u203fport"):
             packet = f"{key}[Berlin] port[Oslo]"
             with self.subTest(key=key):
                 for tool in ("auto", "Port", reader["id"]):
@@ -230,8 +231,8 @@ class RequestedField(TestCase):
                         self.assertEqual(self.run_goal("Read the port", f"{key}[Berlin]", tool=tool)["state"],
                                          "help")
         for tool in ("auto", "Port"):
-            packet = "port[Oslo] home_port[Berlin]"
-            self.assertEqual(self.run_goal("Read the port", packet, tool=tool)["text"], "Oslo")
+            for packet in ("port[Oslo] home_port[Berlin]", "⚓\ufe0fport[Oslo]"):
+                self.assertEqual(self.run_goal("Read the port", packet, tool=tool)["text"], "Oslo")
 
     def test_learned_separator_protects_a_real_match_after_a_longer_key(self):
         examples = [dict(input="a port[Tokyo]!", output="Tokyo"), dict(input="b port[Lima]?", output="Lima")]

@@ -164,7 +164,14 @@ def _prompt(row, choices):
         body["input_supplied_locally"] = True
     if choices.lines > 1 and (choices.practice or choices.methods or choices.authoring):
         body["brief"] = {str(n): line for n, line in enumerate(row["brief"].splitlines(), 1)}
-    return text(encode(body), 64000)
+    prompt = encode(body)
+    if choices.lines and choices.methods and not choices.practice:
+        refs = list(agent_discovery.passages(row["brief"], choices.methods))
+        if refs:
+            expanded = encode(dict(body, passages=refs))
+            if len(expanded.encode()) <= 64000:
+                prompt = expanded
+    return text(prompt, 64000)
 
 
 def _save(db, agent, row, choices, receipt, key, objective):

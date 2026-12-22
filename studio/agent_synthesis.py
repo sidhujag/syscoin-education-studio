@@ -13,7 +13,8 @@ from . import agent_wasm as wasm
 
 
 # Assignment and enclosure are independent ("field=[…]", "field: (…)").
-KEY = r"(?<![\w.-])([\w.-]{1,64})"
+_PART = r"[\w.-]"
+KEY = rf"(?<!{_PART})({_PART}{{1,64}})"
 BRACKET = r"[({\[<]"
 OPENER = rf"""["'\s]*(?:[=:](?:\s*{BRACKET})?|{BRACKET})["'\s]*"""
 LABEL = KEY + OPENER
@@ -22,9 +23,44 @@ LABEL = KEY + OPENER
 PAIRS = {"[": "]", "(": ")", "{": "}", "<": ">", '"': '"', "'": "'"}
 
 
+def syntax(text):
+    """One code point per input character. Only use this view to locate tokens."""
+    if text.isascii():
+        return text
+    tokens = []
+    for c in text:
+        if not c.isascii():
+            kind = category(c)
+            if kind.startswith("M") or kind == "Cf":
+                # A combining mark follows its base, whether a name or a symbol.
+                c = "_" if tokens and re.match(_PART, tokens[-1]) else " "
+            elif kind == "Pc":
+                c = "_"
+            elif kind in ("Pi", "Pf"):
+                c = '"'
+            elif len(normal := normalize("NFKC", c)) == 1:
+                c = normal
+        tokens.append(c)
+    return "".join(tokens)
+
+
+def label(text, pattern=LABEL):
+    """Locate on the syntax view and identify by the original spelling."""
+    if hit := re.search(pattern + r"\Z", syntax(text)):
+        return hit.start(), text[slice(*hit.span(1))]
+
+
+def _field(text):
+    return re.fullmatch(LABEL, syntax(text)) is not None
+
+
 def _close(left):
-    if left and re.search(LABEL + "$", left):
+    if label(left):
         return PAIRS.get(left.rstrip()[-1])
+
+
+def cuts_key(text, start):
+    return 0 < start < len(text) and re.search(_PART + r"{2}\Z", syntax(text[:start + 1])) is not None
 
 
 def delimiter(text, i):
@@ -107,8 +143,8 @@ def _slice(sources, values, fields=()):
     # A bounded delimiter must not start partway through a field name.
     # Keep the compact context for other kinds of text extraction.
     if len(left) > 32:
-        match = re.search(LABEL + "$", left)
-        left = match[0] if match and len(match[0]) > 32 else left[-32:]
+        marker = label(left)
+        left = left[marker[0]:] if marker and marker[0] < len(left) - 32 else left[-32:]
     right = _end(left, commonprefix(tails))
     # A common substring is not necessarily a common token. Do not
     # teach partial words from the varying context as delimiters.
@@ -240,7 +276,7 @@ def _compile(program, *, field=False):
         leading, trailing = left != step[0], right != step[1]
         if left:
             symbol = f"$s{len(routines)}"
-            routines.append(_seek(symbol, left, field=field and re.fullmatch(LABEL, left)))
+            routines.append(_seek(symbol, left, field=field and _field(left)))
             code.append(f"(local.set $a (i32.add (call {symbol} (i32.const 0) (local.get $n)) "
                         f"(i32.const {len(left.encode())})))")
         else:
@@ -330,7 +366,7 @@ def reader(manifest, *, synthesized=False):
     slices = [step for step in program if isinstance(step, tuple)]
     if not any(left or right for left, right in slices):
         return  # Whole-input transforms do not select a record.
-    matches = [re.search(LABEL + "$", left) for left, _ in slices]
+    matches = [label(left) for left, _ in slices]
     fields = list(dict.fromkeys(m[1] for m in matches if m))
     # Never infer the behavior of arbitrary code from a title or examples.
     bounded = manifest["source"] == _compile(program, field=True)
@@ -353,17 +389,19 @@ def reader(manifest, *, synthesized=False):
     forms, opaque = [], []
     for step in slices:
         left, right = _bounds(*step)
-        if re.fullmatch(LABEL, left) and right == _close(left):
+        if _field(left) and right == _close(left):
             forms.append([left, right])
         else:
             opaque.append([[len(s), sha256(s.encode()).hexdigest()] for s in (left, right)])
     # An unnamed delimiter can itself be the demonstrated field slot,
     # even when the key varies. Do not expose the keys or training text.
-    if synthesized and len(program) == 1 and not fields:
+    if len(program) == 1 and not fields:
         left, right = slices[0]
-        if PAIRS.get(left) == right and all(
-                re.search(KEY + r"\s*\Z", case["input"].partition(left)[0]) for case in tests):
-            names["field_slot"] = True
+        if PAIRS.get(left) == right:
+            labels = [label(case["input"].partition(left)[0], KEY + r"\s*")
+                      for case in manifest.get("tests", ())]
+            if all(labels) and len({label[1] for label in labels}) > 1:
+                names["field_slot"] = True
     if forms:
         names["forms"] = forms
     if opaque:
@@ -390,13 +428,13 @@ def positions(reader, text):
         if left is None or right is None:
             return
         pattern = re.escape(left)
-        if reader["bounded"] and re.fullmatch(LABEL, left):
+        if reader["bounded"] and _field(left):
             # _seek skips a qualified prefix and any preceding non-ASCII byte.
             pattern = r"(?<![\w.\-\x80-\U0010ffff])" + pattern
         hit = re.search(pattern, text)
         if not hit:
             return
-        if hit.start() and re.match(r"\w", left) and re.match(r"[\w.-]", text[hit.start()-1]):
+        if left and cuts_key(text, hit.start()):
             return
         stop = text.find(right, hit.end()) if right else len(text)
         if stop <= hit.end():

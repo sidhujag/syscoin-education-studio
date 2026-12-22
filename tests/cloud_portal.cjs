@@ -8690,6 +8690,7 @@ for(const width of [320,1180])test("Research assignment · explicit evidence, re
   await subjects.fill("Methods\nMETHODS");
   await form.getByRole("button",{name:"Assign research"}).click();
   await notice.waitFor();
+  await activeReviewField(subjects);
   assert.equal(posts.length,1);
   await subjects.fill("Methods\nResults");
   assert.equal(await notice.isVisible(),false);
@@ -8704,9 +8705,16 @@ for(const width of [320,1180])test("Research assignment · explicit evidence, re
   await form.getByLabel("Success criterion").fill("Any four measurements must pass.");
   await form.getByLabel("Any eligible benchmark").check();
   assert.ok(await counts[0].isDisabled());
+  await form.getByText(/No minimum applies to an individual benchmark/).waitFor();
+  assert.equal(await form.getByText(/Only selected benchmarks/).count(),0);
   await check.click();
   await form.locator('[role="status"]').getByText(/Minimum distinct executions/).waitFor();
   assert.deepEqual(posts.at(-1).body.trial_rule,{...approval,benchmark_minimums:{}});
+  await form.locator('[role="status"]').getByText("Any eligible benchmark counts toward the total.").waitFor();
+  await form.getByLabel("Any eligible benchmark",{exact:true}).uncheck();
+  await form.getByText(/Only selected benchmarks/).waitFor();
+  assert.equal(await counts[0].inputValue(),"3");
+  assert.equal(await counts[1].inputValue(),"1");
 });
 
 for(const width of [320,1180])test("Research assignment · check required runs without approving anything at "+width,async t=>{

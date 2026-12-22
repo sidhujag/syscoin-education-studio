@@ -198,6 +198,24 @@ class Records(TestCase):
                 packet = f"{chosen} {label} {code}: target[two]."
                 self.assertEqual(agent_discovery.record_input(q, packet), chosen)
 
+    def test_an_adjacent_note_can_refer_back_without_repeating_the_full_header(self):
+        for code in ("Q7", "IN", "7", "M", "P-63"):
+            original = f"task {code}: target[one]."
+            goal = f"Read the target for task {code}."
+            for note in (f"Use target[two] instead of one for {code}.",
+                         f"The actual value for task No. {code} is target[two].",
+                         f"At 8:00 PM: #{code} now has target[two].",
+                         f"Logged 2026-02-03T18:15Z: use target[two] for {code}.",
+                         "This task now has target[two].", "Operator correction, use target[two]."):
+                with self.subTest(code=code, note=note):
+                    source = f"{original} Entry #5: {note}"
+                    self.assertIsNone(agent_discovery.record_input(goal, source))
+            for sibling in (f"Use target[two] for task {code}0.", "A reading[7] in a log.",
+                            "target[two] status[updated].", "version[5]."):
+                with self.subTest(code=code, sibling=sibling):
+                    source = f"{original} entry #5: {sibling}"
+                    self.assertEqual(agent_discovery.record_input(goal, source), original)
+
     def test_a_clock_can_end_a_sentence_before_a_new_record(self):
         for clock in ("5 PM", "2:30 PM", "9 a.m"):
             chosen = f"build 8: target[arm64]. Reviewed at {clock}."

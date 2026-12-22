@@ -209,11 +209,26 @@ def _new_record(current, previous, header, clock, body):
             return False
     # A heading can sit inside an amendment or introduce one. A direct
     # reference back to the selected record makes the cut ambiguous too.
-    if _CHANGE.search(re.split(r"[.;!?\n]", previous)[-1]) or _CHANGE.match(body.lstrip()):
+    if _CHANGE.search(re.split(r"[.;!?\n]", previous)[-1]):
         return False
-    words = [token.rstrip(".") for token in re.findall(_ID_CHAR + "+", body.casefold())]
-    if (current[1].casefold(), current[2].casefold()) in zip(words, words[1:]):
-        return False
+    # A reference may give just the ID, or refer to "this" record.
+    # Require a cue for bare numbers and words that might just be prose.
+    subject, identifier = (part.casefold() for part in current.groups())
+    cues = {*_PREPOSITIONS, subject, "to", "number", "no", "id"}
+    prior, offset = "", 0
+    for match in re.finditer(r"#?" + _ID_CHAR + "+", body):
+        raw = match[0].rstrip(".")
+        word = raw.lstrip("#").casefold()
+        if _CHANGE.fullmatch(word) and body[match.end():match.end()+1] not in ("[", "]"):
+            return False
+        if word == subject and prior in ("this", "that", "same"):
+            return False
+        if word == identifier:
+            first = not prior or body[offset:match.start()].strip().endswith((":", ";"))
+            distinct = raw.isupper() or not (word.isalpha() or word.isdecimal())
+            if distinct or prior in cues or raw.startswith("#") or (first and raw == current[2]):
+                return False
+        prior, offset = word, match.end()
     # A separately marked identifier can follow any complete field, even
     # when its final dot also belongs to an abbreviation such as p.m.
     if header.string[header.start(2)-1] == "#":
@@ -327,7 +342,11 @@ def record_input(question, source, *, legacy=False):
             return None
         if other[1].casefold() != head[1].casefold():
             previous = headings[head.end():end].rstrip(" \t")
-            limit = heads[index + 2].start() if index + 2 < len(heads) else len(source)
+            # A clock in that entry (e.g. a logged time before a note)
+            # cannot hide a subsequent reference to the selected record.
+            limit = next((h.start() for h in heads[index + 2:]
+                          if not (_CLOCK.match(source, h.start(2))
+                                  or _NUMERIC_DATE.fullmatch(h[2].casefold()))), len(source))
             if not _new_record(head, previous, other, stamp, source[other.end():limit]):
                 return None
     record = source[head.start():end].rstrip()

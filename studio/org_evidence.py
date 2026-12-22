@@ -443,6 +443,13 @@ def _objective(*fields,research=True):
 
 def _blocks(fields,research,sources=None):
     """Unwrap prose without collapsing lists, labels or independent requirements."""
+    def instruction(clause):
+        action=_REQUEST.match(clause)
+        if not action:
+            return False
+        rest=clause[action.end():].lstrip()
+        return not rest or _REQUIRES.match(rest) or _TIMES.search(rest) or _REPRODUCE.match(clause)
+
     def separate_quotes(field):
         """Keep a speaker's introduction and its quoted measurements together."""
         # Only offsets in the supplied text can delimit the quotation.
@@ -451,7 +458,8 @@ def _blocks(fields,research,sources=None):
         pieces=[]
         start=0
         for match in _SOURCE_SPANS.finditer(field):
-            if not match[1]:
+            # A quoted subject can be the object of a local instruction.
+            if not match[1] or _FIXTURE.fullmatch(key(match[2])):
                 continue
             before=field[start:match.start()]
             speakers=list(_QUOTED_SPEAKER.finditer(before))
@@ -461,16 +469,18 @@ def _blocks(fields,research,sources=None):
             tail=before[speaker.end():]
             if re.search(r"\n\s*\n",tail.rstrip()) or _SENTENCE.search(key(tail)):
                 continue
-            # An instruction following the source still belongs to us.
-            # A noun in the introduction ("their run counts") issues none.
-            lead=key(tail) or key(before)
-            first,*rest=_CLAUSE.split(lead,1)
-            if (_REQUEST.match(first) or _OBLIGATION.search(lead)
-                    or rest and _REQUEST.search(rest[-1])):
+            # Keep the entire caption with its speaker, including coordinated
+            # noun phrases. A local action needs an object or measurement
+            # of its own, or can take the quotation itself as its object.
+            lead=key(tail)
+            if _OBLIGATION.search(lead) or any(instruction(clause.strip()) for clause in _CLAUSE.split(lead)):
                 continue
+            # The caption can name the subjects even if the quote only
+            # refers to "each". Its names stay with the cited work.
             sources.append(_blocks((match[2],),research))
-            # Preserve explicitly measured subjects outside the quote.
-            pieces.append(before if _FIXTURE.search(lead) else before[:speaker.start()])
+            if _FIXTURE.search(lead):
+                sources.append(" ".join(sorted(_benchmarks(lead))))
+            pieces.append(before[:speaker.start()])
             pieces.append(". ")
             start=match.end()
         return "".join((*pieces,field[start:]))

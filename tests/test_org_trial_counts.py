@@ -454,7 +454,9 @@ class Counts(TestCase):
         quote = "We ran one trial of lookup-v1. We also ran three trials of zksys-rpc-v1."
         request = "For each benchmark, schedule and run two fresh trials"
         for intro in ("The authors reported their run counts", "The paper gives the record of both runs",
-                      "The study lists the run-by-run results", "Published results"):
+                      "The study lists the run-by-run results", "Published results",
+                      "The authors provide their run totals", "The paper lists timings and run counts",
+                      "The paper records the run counts for lookup-v1 and zksys-rpc-v1"):
             source = f"{intro}: “{quote}”"
             with self.subTest(intro=intro):
                 self.assertEqual(org_research._requirement("Compare", source, "Cite the results."), {})
@@ -466,6 +468,15 @@ class Counts(TestCase):
                     row = dict(title="Compare", brief=brief, criterion=criterion)
                     self.assertEqual(org_research._requirement(**row), FOUR)
                     self.assertEqual(org_evidence.benchmark_minimums(row, 4), minima)
+
+    def test_a_quoted_benchmark_is_still_a_subject_of_the_local_request(self):
+        for lead in ("To verify the study, ", "Check the published report and "):
+            for instruction in ("please run", "run", "schedule and run"):
+                brief = f'{lead}{instruction} "lookup-v1" and "zksys-rpc-v1" twice each.'
+                row = dict(title="Compare", brief=brief, criterion=TARGETS)
+                with self.subTest(brief=brief):
+                    self.assertEqual(org_research._requirement(**row), FOUR)
+                    self.assertEqual(org_evidence.benchmark_minimums(row, 4), COUNTS)
 
     def test_a_quotation_has_one_speaker_across_sentence_and_action_boundaries(self):
         for quote in ("lookup-v1: 1 trial\nzksys-rpc-v1: 3 trials.",

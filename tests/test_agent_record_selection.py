@@ -261,6 +261,20 @@ class Records(TestCase):
             self.assertEqual(agent_discovery.ambiguous_input(reader, "rate[white]", scoped=True), not compatible)
             self.assertTrue(agent_discovery.ambiguous_input(reader, "rate[white] size[blue]", scoped=True))
 
+    def test_prose_marker_keeps_word_boundaries_on_both_sides_of_selection(self):
+        examples = [dict(input=f"light is {v}.", output=v) for v in ("gold", "lime")]
+        self.agent.synthesize("Light", examples, objective="Extract hue")
+        quote = "light is amber."
+        for prefix, ok in (("day", False), ("d\u0301", False), ("x_", False),
+                           ("entry.", True), ("entry—", True), ("two! ", True)):
+            source = prefix + quote
+            for passage in (quote, source):
+                with self.subTest(prefix=prefix, passage=passage):
+                    key = self.agent.goal("Extract hue", tool="Light", args=source, exact=True,
+                                          selection=source_ref.locate(source, passage))
+                    result = self.agent.run(goal=key, steps=3)
+                    self.assertEqual(result.get("text") if ok else result["state"], "amber" if ok else "help")
+
     def test_an_excerpt_cannot_cut_the_leading_word_of_a_compiled_marker(self):
         examples = [dict(input="A active part[one]!", output="one"), dict(input="B:active part[two]?", output="two")]
         self.agent.synthesize("Active", examples, objective="Choose")

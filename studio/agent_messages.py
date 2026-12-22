@@ -28,7 +28,7 @@ def _remember(db, reference, messages):
 
 
 def deliver(agent, event, body, transport):
-    """Reply to exactly one offered event, or mark a private answer read with ''."""
+    """Reply to one event or acknowledge an eligible delivery without posting."""
     with agent.store() as db:
         row = None
         if db.execute("SELECT 1 FROM sqlite_master WHERE name='arrival_incoming'").fetchone():

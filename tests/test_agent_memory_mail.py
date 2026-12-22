@@ -183,6 +183,29 @@ class OwnerMemory(TestCase):
         self.assertEqual([item.get("topic") for item in reminders], [None, "compiler"])
         self.assertEqual([s["id"] for s in reminders[-1]["sources"]], [event])
 
+    def test_earlier_speakers_are_relative_to_the_same_cold_participant(self):
+        self.ask("Several people missed the shuttle last week. What would you try?")
+        idea = "I'd try moving the stop closer to the entrance."
+        self.model.return_value = offer(idea)
+        self.wake()
+        self.ask("We changed the schedule and everyone got there. Does that change your mind?")
+        self.model.return_value = offer("I'd keep the new schedule.")
+        self.wake()
+        turn = self.packet()
+        received = turn["your_memory"]["recent_dialogue"]
+        sent = turn["your_memory"]["your_previous_replies"]
+        self.assertEqual(len(received), 1)
+        self.assertNotIn("entrance", str(received))
+        self.assertLess(received[0]["id"], sent[0]["id"])
+        history = received + sent
+        self.assertEqual([line["speaker"] for line in history], ["owner","you"])
+        self.assertEqual([line["basis"] for line in history],
+                         ["participant statement", "your past words only"])
+        self.assertEqual(list(history[-1])[:2], ["speaker","basis"])
+        self.assertEqual(history[-1]["text"], idea)
+        self.assertNotIn("entrance", turn["message"])
+        self.assertIn("schedule", turn["message"])
+
     def test_first_fresh_case_reopens_signed_original_and_only_the_operator_sees_the_lesson(self):
         first = self.teach()
         c = self.c
@@ -307,6 +330,43 @@ class OwnerMemory(TestCase):
         self.assertNotIn("Invalidated.",str(self.c.actor.reflections()))
         self.assertNotIn("Magnolia.",[i["body"] for i in self.f.history()])
 
+    def test_a_reconsidered_view_waits_for_a_confirmed_private_reply(self):
+        def proposal(position, index):
+            body, usage = offer(reply="Let's compare the evidence.", lesson=position)
+            data = json.loads(body)
+            data["reflection"].update(aspect="view", replaces=index)
+            return json.dumps(data), usage
+
+        self.ask()
+        self.model.return_value = proposal("Wait for a compiler dry run.", 0)
+        self.wake()
+        self.ask("The compiler dry run passed twice.")
+        self.model.return_value = proposal("The compiler now looks ready.", 2)
+        def lose(packet):
+            result = self.p.exchange(packet)
+            if packet["action"] == "deliver":
+                raise TimeoutError
+            return result
+        self.wake("check slot", lose)
+        row, = self.c.actor.reflections()
+        self.assertFalse(row["revised"])
+        self.wake("idle")
+        self.wake("idle")
+        active, = [r for r in self.c.actor.reflections() if not r["revised"]]
+        self.assertEqual(active["replaces"], row["id"])
+        self.assertEqual(len(self.c.requests("deliver")), 2)
+        self.assertEqual(self.model.call_count, 2)
+        self.ask("How do you feel about that compiler release?")
+        self.model.return_value = offer("Ready for review.")
+        self.wake()
+        cards = self.packet()["your_memory"]["reminders"]
+        self.assertEqual([c["thought"] for c in cards if c.get("aspect")], [active["insight"]])
+        self.assertNotIn(active["insight"], str(self.f.history()))
+        self.f.group_question()
+        self.model.return_value = "Let's check the results.", (4,2)
+        self.wake()
+        self.assertNotIn(active["insight"], str(self.model.call_args))
+
     def test_lost_delivery_reconciles_without_resending_or_repeating_inference(self):
         self.ask()
         self.model.return_value = offer(lesson="Prefer green Magnolia builds.")
@@ -323,6 +383,24 @@ class OwnerMemory(TestCase):
         self.assertEqual(len(self.c.requests("deliver")),1)
         self.assertEqual(len([p for p in self.c.requests("poll") if "receipt" in p]),1)
         self.assertEqual(self.model.call_count,1)
+
+    def test_draft_ineligible_for_history_is_held_locally_without_starving_later_messages(self):
+        self.teach()
+        delivered = self.c.requests("deliver")
+        self.ask("Is Magnolia still the compiler target?")
+        self.model.return_value = offer("Call the private number.", lesson="Never learn this draft.", used=[2])
+        self.wake("held")
+        self.assertTrue(self.packet()["your_memory"]["reminders"])
+        self.assertEqual(self.c.requests("deliver"), delivered)
+        self.assertNotIn("Never learn this draft", str(self.c.actor.reflections()))
+        self.ask("Tell me about the new layout.")
+        self.model.return_value = offer("The layout is ready for review.")
+        self.wake()
+        self.assertEqual(len(self.c.requests("deliver")), len(delivered)+1)
+        self.assertEqual(self.c.requests("deliver")[-1]["body"], "The layout is ready for review.")
+        self.wake("held")  # The first draft still awaits manual review.
+        self.assertEqual(self.model.call_count,3)
+        self.assertEqual(len(self.c.requests("deliver")),len(delivered)+1)
 
     def test_missing_first_receipt_does_not_starve_a_later_lesson(self):
         from studio import agent_memory_mail

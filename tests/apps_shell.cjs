@@ -77,7 +77,7 @@ async function mount(t,{role="owner",width=1320,height=846,apps=true,independent
       const req=route.request(),u=new URL(req.url());
       assert.equal(u.origin,origin);
       if(u.pathname!=="/api/studio"){
-        assert.match(u.pathname,/^\/(?:[\w-]+\.(js|css|svg))?$/);
+        assert.match(u.pathname,/^\/(?:[\w-]+\.(js|css|svg)|(?:p01|team)\.png)?$/);
         assets.push(u.pathname);
         if(styleGate&&u.pathname==="/apps-shell.css"){
           if(styleGate==="blocked")return await route.abort();

@@ -590,12 +590,22 @@ def _bound(prompt, instructions, schema):
     return len(_json([prompt, instructions, schema]).encode()) + 512
 
 
+def _conversation(offer, instructions):
+    # Price the same guidance the model sees. Existing receipts keep their
+    # original request identity, including on recovery after an upgrade.
+    if getattr(offer, "conversation", False):
+        from .client_dialogue import JUDGMENT
+        return instructions + JUDGMENT
+    return instructions
+
+
 def message_bound(db, actor, now, prompt, offer, frame):
     """Price the first private text decision before committing its route."""
     from . import agent_reflection
     instructions, schema = offer.contract()
+    instructions = _conversation(offer, instructions)
     prompt, instructions, schema, _ = agent_reflection.augment(
-        db, now, prompt, instructions, schema, goal="", frame=frame, decision=True, preview=True)
+        db, now, prompt, instructions, schema, goal="", frame=frame, decision=offer, preview=True)
     instructions, _ = _guidance(db, actor, now, instructions)
     return _bound(prompt, instructions, schema)
 
@@ -722,6 +732,7 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
         # for the next turn is stale. Other adapters have distinct contracts.
         optional_next = bool(goal and personal is not None and type(personal) is Choices
                              and personal.preferences)
+        instructions = _conversation(personal, instructions)
         plain = prompt, instructions, schema
         frame = None
         if (context == "private" and (personal is not None or goal)
@@ -733,7 +744,7 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
             if preview["available"] and preview["structured"]:
                 prompt, instructions, schema, frame = agent_reflection.augment(
                     db, now, prompt, instructions, schema, goal=goal, frame=memory,
-                    decision=personal is not None)
+                    decision=personal)
         selection = options
         # Dynamic statistics are attached only to a new send, after matching
         # the stable request identity. A replay never needs yesterday's balance.

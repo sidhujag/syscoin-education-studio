@@ -35,7 +35,7 @@ READS = {"meet-host","personal-profiles","session", "snapshot", "settings", "mes
          "inbox","cleanup","community","learning","member-inspection","member-standing","assembly","peers","knowledge","worklog","thread_files"}
 WRITES = {"channel-people","channel-post","channel-preview","set-meet-host","prepare-profiles","storyboard", "nonce", "login", "logout", "save-key", "reveal-key", "control", "message", "reply", "decision", "assignment", "seen", "cleanup",
           "resource", "heartbeat", "compute", "batch", "group", "group-message", "upload", "media", "remove-media", "sessions", "voice", "steer", "maintenance", "browser", "contribute", "learning_action","public",
-          "member-preferences", "research-scope","research-preview","assembly","task-link","calculation-check","apps"}
+          "member-preferences", "role-brief", "research-scope","research-preview","assembly","task-link","calculation-check","apps","portrait"}
 
 
 @dataclass(frozen=True)
@@ -353,7 +353,8 @@ class Service:
                     if report["id"] in held:
                         report["title"] = "Source on hold"
                 cloud_media.describe(self.pool,items,db=db)
-                from . import org_checkins, org_pods, org_arrival_mail, org_arrival_media
+                from . import org_checkins, org_pods, org_arrival_mail, org_arrival_media, org_role_briefs
+                brief=org_role_briefs.profile(db,member)
                 # The owner can edit the profile from any page. A fresh read
                 # recovers a lost save receipt or a conflict in another tab.
                 prefs=None if member in org_arrival_mail.external(db) else org_pods.preferences(db,member)
@@ -370,6 +371,7 @@ class Service:
                              "before":history["before"], "reports":reports,**history["owner"],
                              **({"preferences":prefs.view(),"schedule":schedule} if prefs else {"voice":available}),
                              **({"media_previews":True} if previews else {}),
+                             **({"role_brief":brief} if brief else {}),
                              **({"direct":direct} if direct else {}),
                              **({"task":task} if task else {}),**({"directions":steering} if steering else {}),
                              **({"learning":learning} if learning else {})})
@@ -545,6 +547,18 @@ class Service:
                 return response(cloud_people.route(self,user,op,data,member))
             except PermissionError:
                 return error(403, "This account needs a current channel invitation.")
+        if op == "portrait":
+            from . import cloud_people, org_portraits
+            actor = "owner" if user.role == "owner" else cloud_people.actor(user, self)
+            if not actor:
+                return error(403, "Choose a portrait for your own profile.")
+            with org_store.database(self.swarm.db_path, write=True) as db:
+                if auth.validate(session) != user or int(time.time()) >= user.expires_at:
+                    return error(401, "Sign in to Studio.")
+                try:
+                    return response(org_portraits.portal(db, actor, data))
+                except PermissionError:
+                    return error(403, "Check your current profile or team.")
         if op == "channel-people":
             if user.role != "owner":
                 return error(403, "Only the owner can manage channel access.")
@@ -594,6 +608,13 @@ class Service:
                 return error(403, "This action needs an individual invitation and the right role.")
         if user.role != "owner":
             return error(403, "Owner permission required.")
+        if op=="role-brief":
+            from . import org_role_briefs
+            with org_store.database(self.swarm.db_path,write=True) as db:
+                # The edit may have waited for another workspace writer.
+                if auth.validate(session)!=user:
+                    return error(401, "Sign in to Studio.")
+                return response({"role_brief":org_role_briefs.save(db,data)})
         if op=="assembly":
             from . import cloud_assembly
             if not data:
@@ -650,6 +671,17 @@ class Service:
                     return error(401, "Sign in to Studio.")
                 return response({**cloud_learning.view(db,int(time.time()),
                     deployment=getattr(self.config,"deployment","")),**receipt})
+        if op=="voice" and data.get("action")=="visuals":
+            from . import cloud_voice
+            fresh=bool(data.get("camera") or data.get("present"))
+            def authorize():
+                return auth.validate(session,fresh=fresh)==user
+            try:
+                if fresh and not authorize():
+                    raise PermissionError()
+                return response(cloud_voice.route(self,data,authorize=authorize))
+            except PermissionError:
+                return error(428, "Confirm with Google and review the current selection.")
         if op=="voice" and data.get("action")=="start":
             # Leave time for the final WebRTC transcript, usage and end receipts.
             if user.expires_at-int(time.time())<90:

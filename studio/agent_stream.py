@@ -247,6 +247,10 @@ class Connections:
             except Exception:
                 # Missing, paused, departed and unreadable slots lose the stream.
                 continue
+        self.activate(links)
+
+    def activate(self, links):
+        """Replace the set of signed placements without keeping a database open."""
         asyncio.run_coroutine_threadsafe(self._sync(links), self._loop).result()
 
     async def _sync(self, links):

@@ -46,6 +46,17 @@ class Command(TestCase):
     def test_no_general_api_or_alternate_media_destination(self):
         good = plan(*(link._ORIGIN + "/studio-audio/" + letter*43 for letter in "ab"))
         self.assertTrue(command._allowed("", good))
+        for seconds in (1801, 7200, 86400):
+            longer = deepcopy(good)
+            longer["automatic_leave_settings"]["max_uptime_seconds"] = seconds
+            self.assertFalse(command._allowed("", longer))
+            longer["automatic_leave_settings"]["silence_timeout_seconds"] = seconds
+            self.assertTrue(command._allowed("", longer))
+            for invalid in (seconds + 1, 0, True, float(seconds)):
+                longer["automatic_leave_settings"]["silence_timeout_seconds"] = invalid
+                self.assertFalse(command._allowed("", longer))
+        longer["automatic_leave_settings"].update(max_uptime_seconds=86401, silence_timeout_seconds=86401)
+        self.assertFalse(command._allowed("", longer))
         with patch.object(command, "HTTPConnection") as http:
             for path, body in (("/", None), ("/bot_1/leave", None), ("/bot_1/leave", {"extra": 1}),
                                ("/bot_1/transcript?cursor=1", None), ("/bot_1/participant_events?other=1", None),

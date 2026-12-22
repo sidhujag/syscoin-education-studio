@@ -334,7 +334,7 @@ def _capacity(db,now,spent,active):
 
 def _authorize(db,actor,expected):
     if actor!="coordinator" or skills._member(db,actor)["rank"]!="coordinator":
-        raise ValueError("Only Aster can allocate priority.")
+        raise ValueError("Only the coordinator can allocate priority.")
     if (not installed(db) or type(expected) is not int or expected!=revision(db)
             or not store.settings(db)["enabled"]):
         raise ValueError("The available priorities changed. Refresh before choosing.")
@@ -598,7 +598,7 @@ def offer(db,who,context,schema,now):
         "the intended objective and why it helped. largest_gap means the largest absolute adjacent change. "
         "Studio compares quality and local computation time. Monetary savings remain unknown. "
         "Withdraw your own contribution by its id if the use no longer applies. "
-        "Only Aster can allocate one earned queue preference by candidate id. Use replace to transfer an "
+        "Only the coordinator can allocate one earned queue preference by candidate id. Use replace to transfer an "
         "existing priority by priority id, or release one by id. Respect urgency, time and spending limits. "
         "Do not award for activity alone. Use empty strings and zeroes when taking no action.")
 

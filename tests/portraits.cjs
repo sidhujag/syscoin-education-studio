@@ -1,0 +1,212 @@
+// The shipped portal with synthetic local replies. Do not start a server.
+const {before,after,test}=require("node:test");
+const assert=require("node:assert/strict");
+const path=require("node:path");
+const {chromium}=require("playwright-core");
+const {headers}=require("../vercel.json");
+const site="https://portraits.example.invalid";
+let browser;
+before(async()=>{browser=await chromium.launch({executablePath:process.env.CHROME_PATH});});
+after(()=>browser?.close());
+
+async function fixture(t,{role="owner",width=390,height=740,setup=false}={}){
+  const p=await browser.newPage({viewport:{width,height},offline:true,serviceWorkers:"block",
+    isMobile:width<500,hasTouch:width<500});
+  const now=Math.floor(Date.now()/1000),errors=[],writes=[],state={};
+  await p.clock.install({time:new Date(now*1000)});
+  p.setDefaultTimeout(3500);
+  p.on("pageerror",e=>errors.push(e.message));
+  p.on("console",message=>{if(message.text().includes("Content Security Policy"))errors.push(message.text());});
+  t.after(async()=>{await p.close();assert.deepEqual(errors,[]);});
+  const user={role,email:role+"@example.invalid",expires_at:now+3600,fresh_until:now+300,
+    channels:role==="participant",conversations:true};
+  const owner={id:"owner",portrait:""};
+  const agent={id:"coordinator",portrait:"p01",name:"Aster Venn",role:"Coordinator",sector:"studio",independent:true};
+  const other={id:"lab",portrait:"p16",name:"River Jay",role:"Researcher",sector:"studio",manager_id:"coordinator"};
+  const guest={id:"human-"+"4".repeat(32),name:"Janet Li",portrait:""};
+  const room={id:8,title:"Design",latest:3,revision:7,updated_at:now};
+  const items=[owner,agent,guest].map(({id},i)=>({member_id:id,id:i+1,created_at:now+i,body:"Note "+i}));
+  const members=setup?[]:[agent,other];
+  const snapshot=()=>({now,members,owner_portrait:owner.portrait,founder_pending:setup,version:1,
+    usage:{calls:0,budget:1},enabled:false,projects:[],activity:[],cases:[]});
+  await p.route("**/*",async route=>{
+    try{
+      const request=route.request(),url=new URL(request.url());
+      assert.equal(url.origin,site);
+      if(url.pathname!=="/api/studio"){
+        assert.match(url.pathname,/^\/(?:[\w-]+\.(?:js|css|svg)|p01\.png|team\.png)?$/);
+        return await route.fulfill({path:path.join(__dirname,"../portal",url.pathname==="/"?"index.html":url.pathname),
+          headers:Object.fromEntries(headers.filter(r=>new RegExp("^"+r.source+"$").test(url.pathname))
+            .flatMap(r=>r.headers.map(h=>[h.key,h.value])))});
+      }
+      const op=url.searchParams.get("op");
+      if(request.method()==="POST"){
+        assert.equal(op,"portrait");
+        const body=request.postDataJSON();writes.push(body);
+        if(state.wait)await state.wait;
+        const target=(role==="participant"?[guest]:[owner,...members]).find(a=>a.id===body.member_id);
+        assert.ok(target);
+        if(state.failure==="conflict")target.portrait="p13";
+        if(target.portrait!==body.previous)return await route.fulfill({status:409,json:{error:"Refresh first."}});
+        if(state.failure!=="before")target.portrait=body.portrait;
+        if(state.failure)return await route.abort();
+        return await route.fulfill({json:{member_id:target.id,portrait:target.portrait}});
+      }
+      const data={
+        session:user,snapshot:snapshot(),settings:{independent:true,version:1,founder_pending:setup,budget:0,key:null},
+        messages:{member:"coordinator",items:items.slice(0,2)},conversations:{channels:[room]},
+        "channel-list":{...guest,members,channels:[room],owner_portrait:owner.portrait,tasks:[]},
+        "channel-read":{thread:"group:8",group:{...room,members:["coordinator"],people:[guest]},items}
+      };
+      assert.ok(Object.hasOwn(data,op),"Unexpected read "+op);
+      await route.fulfill({json:data[op]});
+    }catch(error){errors.push(error.message);await route.abort().catch(()=>{});}
+  });
+  await p.goto(site);
+  const shot=async name=>{
+    if(process.env.STUDIO_TEST_SHOTS)await p.screenshot({path:path.join(process.env.STUDIO_TEST_SHOTS,"portrait-"+name+"-"+width+".png")});
+  };
+  return {p,agent,guest,owner,room,state,writes,shot};
+}
+
+const openProfile=async p=>{
+  await p.locator("#root .avatar[data-portrait=p01]").click();
+  await p.fill("#draft","Keep my notes.");
+  await p.click("#profile-toggle");
+  await p.click(".portrait-profile button");
+};
+const radio=(p,id)=>p.locator('.portrait-picker input[value="'+id+'"]');
+const commit=p=>p.getByRole("button",{name:"Save portrait",exact:true});
+const fits=p=>p.evaluate(()=>[document.documentElement,...document.querySelectorAll(
+  ".portrait-picker,.portrait-options,.portrait-grid,#portraits,.portrait-profile,.ph-identity")].every(el=>el.scrollWidth<=el.clientWidth+1));
+
+for(const width of [320,390,1320])test("Portraits · choose an agent, keep draft and refresh every face at "+width,async t=>{
+  const {p,writes,shot}=await fixture(t,{width});
+  await p.waitForSelector("#people .avatar[data-portrait=p16]");
+  await shot("roster");
+  await openProfile(p);
+  assert.ok(await radio(p,"p01").evaluate(el=>el===document.activeElement));
+  assert.ok(await commit(p).isDisabled());
+  await p.keyboard.press("ArrowRight");
+  assert.ok(await radio(p,"p02").isChecked());
+  assert.ok(await fits(p));
+  await shot("editor");
+  await p.keyboard.press("Escape");
+  assert.deepEqual(writes,[]);
+  assert.ok(await p.locator(".portrait-profile button").evaluate(el=>el===document.activeElement));
+  await p.click(".portrait-profile button");
+  await radio(p,"p16").click();
+  assert.match(await p.innerText(".portrait-note"),/Also used by River Jay/);
+  await commit(p).click();
+  await p.waitForSelector('.portrait-profile [data-portrait=p16]');
+  await shot("profile");
+  for(const selector of ["#root .avatar","#messages [data-author=coordinator]","#chat-avatar"]){
+    assert.equal(await p.getAttribute(selector,"data-portrait"),"p16");
+  }
+  assert.equal(await p.inputValue("#draft"),"Keep my notes.");
+  assert.deepEqual(writes,[{member_id:"coordinator",portrait:"p16",previous:"p01"}]);
+});
+
+for(const failure of ["before","after","conflict"])test("Portraits · "+failure+" is read back without a repeat save",async t=>{
+  const {p,state,writes}=await fixture(t);
+  const held=Promise.withResolvers();
+  state.failure=failure;state.wait=held.promise;
+  await openProfile(p);await radio(p,"p06").click();
+  await commit(p).click();
+  await p.locator(".portrait-note").filter({hasText:"Saving"}).waitFor();
+  assert.ok(await commit(p).isDisabled());
+  await p.keyboard.press("Enter");
+  held.resolve();
+  if(failure==="after"){
+    await p.waitForSelector(".portrait-profile [data-portrait=p06]");
+  }else if(failure==="before"){
+    await p.locator(".portrait-note").filter({hasText:"unconfirmed"}).waitFor();
+    assert.ok(await radio(p,"p06").isChecked());assert.equal(writes.length,1);
+    state.failure=null;
+    await commit(p).click();
+    await p.waitForSelector(".portrait-profile [data-portrait=p06]");
+  }else{
+    await p.locator(".portrait-note").filter({hasText:"changed"}).waitFor();
+    assert.ok(await commit(p).isDisabled());
+    await p.keyboard.press("Escape");
+    await p.waitForSelector(".portrait-profile [data-portrait=p13]");
+  }
+  assert.equal(writes.length,failure==="before"?2:1);
+  assert.equal(await p.inputValue("#draft"),"Keep my notes.");
+});
+
+test("Portraits · owner setup is optional, then Settings restores initials",async t=>{
+  const {p,writes,shot}=await fixture(t,{width:320,setup:true});
+  await p.waitForSelector("#welcome .portrait-setup button");
+  await shot("setup");
+  await p.locator("#welcome .portrait-setup button").click();
+  assert.deepEqual(writes,[]);
+  await radio(p,"p05").tap();
+  await commit(p).tap();
+  await p.locator("#welcome .portrait-setup").waitFor({state:"hidden"});
+  await p.click("#prefs");await p.click("#portraits summary");
+  await p.waitForSelector("#portraits [data-portrait=p05]");
+  await p.locator("#portraits button").scrollIntoViewIfNeeded();
+  assert.ok(await fits(p));await shot("settings");
+  await p.click("#portraits button");
+  await radio(p,"").tap();await commit(p).tap();
+  await p.waitForSelector("#portraits [data-portrait]",{state:"detached"});
+  assert.deepEqual(writes,[{member_id:"owner",portrait:"p05",previous:""},{member_id:"owner",portrait:"",previous:"p05"}]);
+});
+
+for(const width of [320,1320])test("Portraits · guest edits only self and sees channel identities at "+width,async t=>{
+  const {p,writes,guest,shot}=await fixture(t,{role:"participant",width});
+  await p.waitForSelector('.ph-main [data-message="2"] [data-portrait=p01]');
+  await p.fill(".ph-main textarea","My open draft");
+  if(width<500)await p.click(".ph-main button.ph-mobile");
+  assert.equal(await p.locator(".portrait-self .ph-face").textContent(),"JL");
+  await p.click(".portrait-self");await radio(p,"p09").click();await commit(p).click();
+  await p.waitForSelector(".portrait-self .ph-face[data-portrait=p09]");
+  assert.ok(await p.locator(".portrait-self").evaluate(el=>el===document.activeElement));
+  assert.ok(await fits(p));await shot("guest");
+  if(width<500)await p.click(".ph-identity button.ph-mobile");
+  await p.waitForSelector('.ph-main [data-message="3"] [data-portrait=p09]');
+  assert.equal(await p.inputValue(".ph-main textarea"),"My open draft");
+  assert.deepEqual(writes,[{member_id:guest.id,previous:"",portrait:"p09"}]);
+  await p.click('.ph-main [data-message="2"] .ph-author');
+  await p.waitForSelector(".ph-side .ph-face[data-portrait=p01]");
+  assert.equal(await p.locator(".ph-side .portrait-self").count(),0);
+});
+
+test("Portraits · changing from Settings on a short phone targets the selected profile",async t=>{
+  const {p,writes,shot}=await fixture(t,{width:320,height:420});
+  await p.click("#prefs");await p.click("#portraits summary");
+  await p.selectOption("#portraits select","lab");
+  await p.click("#portraits button");
+  await radio(p,"p08").tap();
+  const bounds=await commit(p).boundingBox();
+  assert.ok(bounds.y>=0&&bounds.y+bounds.height<=420);
+  assert.ok(await fits(p));await shot("short");
+  await commit(p).tap();
+  await p.waitForSelector("#portraits [data-portrait=p08]");
+  assert.equal(await p.inputValue("#portraits select"),"lab");
+  assert.deepEqual(writes,[{member_id:"lab",portrait:"p08",previous:"p16"}]);
+});
+
+test("Portraits · a new snapshot while choosing a portrait keeps the draft and rejects a stale submission",async t=>{
+  const {p,writes,agent}=await fixture(t);
+  await openProfile(p);
+  await radio(p,"p03").click();
+  agent.portrait="p04";
+  await p.clock.fastForward(5100);
+  await p.waitForSelector("#chat-avatar[data-portrait=p04]",{state:"attached"});
+  await commit(p).click();
+  await p.locator(".portrait-note").filter({hasText:"changed"}).waitFor();
+  await p.keyboard.press("Escape");
+  assert.equal(await p.inputValue("#draft"),"Keep my notes.");
+  assert.deepEqual(writes,[]);
+});
+
+test("Portraits · a viewer can see the assigned agent without an edit action",async t=>{
+  const {p,writes}=await fixture(t,{role:"viewer"});
+  await p.click("#root button");
+  await p.waitForSelector(".portrait-profile [data-portrait=p01]");
+  assert.ok(await p.isHidden(".portrait-profile button"));
+  assert.ok(await p.isHidden("#portraits"));
+  assert.deepEqual(writes,[]);
+});

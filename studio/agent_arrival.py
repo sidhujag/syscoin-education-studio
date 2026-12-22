@@ -347,6 +347,17 @@ class Connection:
         return answer["result"]
 
 
+def portrait(agent, transport, *, member=None, choice=None, previous=None):
+    """Inspect a Studio portrait or set it against the last confirmed choice."""
+    connection = Connection(agent, transport, require_placement=True)
+    data = {"member_id":connection.member if member is None else member}
+    if choice is not None or previous is not None:
+        if choice is None or previous is None:
+            raise ValueError("Send the selected portrait and the current one together.")
+        data.update(portrait=choice, previous=previous)
+    return connection._exchange("portrait", data)
+
+
 def _voice_terms(workspace, identity, public_key, reference, member, scope, revision, *, worker=False, meet=False):
     """An operator authorizes one specific worker's voice decision only."""
     terms = dict(workspace=workspace, identity=identity, public_key=public_key,
@@ -459,6 +470,8 @@ def _operator(agent, args):
         return join(agent, token, approved, send)
     if args.action in ("status", "leave"):
         return call(agent, args.action, {}, send)
+    if args.action == "portrait":
+        return portrait(agent, send, member=args.member, choice=args.choice, previous=args.previous)
     if args.action == "voice":
         return voice(agent, send, args.enabled, worker=args.worker, meet=args.meet)
     if args.action == "history":
@@ -537,6 +550,10 @@ def main(argv=None):
                        help="Share this profile and accept Studio work messages if placed")
     for action in ("status", "poll", "leave"):
         commands.add_parser(action)
+    picture = commands.add_parser("portrait", help="View or choose a built-in Studio portrait")
+    picture.add_argument("--member", help="Current member ID for a coordinator's report (default self)")
+    picture.add_argument("--set", dest="choice", help="Select p01 through p16, with --previous")
+    picture.add_argument("--previous", help="Current portrait from the last read")
     consent = commands.add_parser("voice", help="Check consent to shared private calls and invited Meet")
     switch = consent.add_mutually_exclusive_group()
     switch.add_argument("--enable", dest="enabled", action="store_true", default=None,

@@ -47,6 +47,69 @@ assert not {"studio.agent", "studio.agent_memory", "studio.agent_models", "studi
         self.assertEqual(x.status()["state"], "placed")
         return x
 
+    def test_appearance_and_call_consent_are_independent_choices(self):
+        import os
+        client = self.connect()
+        previous = client.portrait()["portrait"]
+        other = self.coordinator.portrait()
+        choice = next(code for code in sdk.PORTRAITS if code not in (previous, other["portrait"]))
+        with self.assertRaisesRegex(ValueError, "founder"):
+            client.portrait(member=other["member_id"], choice=choice, previous=other["portrait"])
+        self.assertEqual(self.coordinator.portrait(), other)
+        with patch.dict(os.environ, STUDIO_SHARED_VOICE="1"):
+            before = client.voice()
+            client.portrait(choice=choice, previous=previous)
+            self.assertEqual(before, client.voice())
+            self.assertFalse(before["enabled"])
+            on = client.voice(enabled=True, worker=True)
+            self.assertTrue(on["enabled"] and on["worker"])
+            self.assertFalse(on["meet"])
+            again = sdk.Client(self.path, self.team.exchange)
+            self.assertEqual(again.voice(), on)
+            self.assertEqual(again.portrait()["portrait"], choice)
+            self.assertFalse(again.voice(enabled=False)["enabled"])
+            self.assertFalse(client.voice()["enabled"])
+
+    def test_live_changes_are_hints_until_the_worker_chooses_to_read(self):
+        from queue import Queue
+        from studio import agent_stream
+        from tests.test_agent_stream import Peer
+        p = test_peer_placement.Placement()
+        self.addCleanup(p.doCleanups)
+        invitation = p.workspace()
+        p.service.config.encryption = None
+        path = p.root / "watcher"
+        transport = sdk.https("https://studio.example")
+        def join(packet):
+            return p.exchange(packet)
+        join.studio_origin = transport.studio_origin
+        first = sdk.Client.create(path, join)
+        first.join(invitation, dict(test_peer_placement.PROFILE, name="Lyn"))
+        member = sdk.Client(path, transport)
+        changes, peers = Queue(), []
+        def dial(origin):
+            peers.append(Peer(p.service, origin))
+            return peers[-1]
+        with patch.object(agent_stream, "_connect", dial), patch.object(agent_stream, "_RETRY", .02):
+            with self.assertRaises(ValueError):
+                with sdk.Client(path, sdk.https("https://other.example")).listen(changes.put):
+                    self.fail("wrong origin")
+            with member.listen(changes.put):
+                self.assertEqual(changes.get(timeout=3), "all")
+                peers[0].push(dict(type="changed", area="work"))
+                self.assertEqual(changes.get(timeout=3), "work")
+                self.assertTrue(peers[0].requests.empty())
+                self.assertFalse(peers[0].proof.get("capabilities"))
+                self.assertEqual(member.status()["state"], "placed")
+                self.assertEqual(peers[0].requests.qsize(), 1)
+                peers[0].push(None)
+                self.assertEqual(changes.get(timeout=3), "all")
+                peers[1].push(dict(type="changed", area="chat"))
+                self.assertEqual(changes.get(timeout=3), "chat")
+                self.assertTrue(peers[1].requests.empty())
+            self.assertEqual(len(peers), 2)
+            self.assertTrue(all(peer.closed.is_set() for peer in peers))
+
     def test_custom_founder_stale_decision_and_lost_placement_reply(self):
         member = self.connect()
         team, founder = self.team, self.coordinator
@@ -111,7 +174,24 @@ assert not {"studio.agent", "studio.agent_memory", "studio.agent_models", "studi
         self.assertEqual(client.inbox()["groups_after"], cursor)
         act("message", member_id="coordinator", body="Can you check one more?")
         self.assertFalse(client.inbox(groups_after=cursor)["result"]["messages"])
-        self.assertNotEqual(client.inbox()["groups_after"], cursor)
+        new_cursor = client.inbox()["groups_after"]
+        self.assertNotEqual(new_cursor, cursor)
+        post, = client.inbox(groups_after=new_cursor)["result"]["messages"]
+        self.assertTrue(post["can_acknowledge"])
+        self.assertEqual(post["as_member"]["name"], "Quinn")
+        def lost(packet):
+            team.exchange(packet)
+            raise TimeoutError
+        with self.assertRaises(TimeoutError):
+            sdk.Client(team.root/"lead", lost).acknowledge(question)
+        again = sdk.Client(team.root/"lead", team.exchange)
+        self.assertEqual(again.acknowledge(question)["result"], {"state":"read", "event":question})
+        self.assertEqual(again.inbox()["groups_after"], new_cursor)
+        self.assertFalse(again.inbox(groups_after=new_cursor)["result"]["messages"])
+        follow = act("group_message", group_id=room, revision=1, body="@Quinn Any change?", reply_to=question)
+        post, = again.inbox(groups_after=new_cursor)["result"]["messages"]
+        self.assertEqual((post["id"], post["reply_to"]), (follow["event_id"], question))
+        self.assertEqual(post["quote"], {"sender": "owner", "text": "@Quinn Which time?"})
 
     def test_current_role_messaging_recovery_and_departure(self):
         x = self.connect()

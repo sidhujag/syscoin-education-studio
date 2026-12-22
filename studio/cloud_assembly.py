@@ -14,6 +14,7 @@ from .pg_store import controls
 MAX_CALLS = 3
 _WINDOW = 1800
 _CHANGED = "The roster, worker or approval changed. Refresh the team before trying again."
+# Persisted hold marker. Older hosts also use this value to prevent a second charge.
 _RECEIPT = "Aster's last request has no confirmed result. Check the original provider receipt."
 _TABLE = """CREATE TABLE IF NOT EXISTS org_assembly(
     batch TEXT PRIMARY KEY, state TEXT NOT NULL, created INTEGER NOT NULL, version INTEGER NOT NULL,
@@ -162,7 +163,10 @@ def _status(service,db,now,identity):
                 FROM org_arrivals a JOIN org_members m ON a.member=m.id
                 WHERE a.batch=? AND a.state='placed' AND m.active""",(batch,)).fetchone()
             return result
-        if state not in ("held","new") or row["issue"]==_RECEIPT:
+        if row["issue"]==_RECEIPT:
+            result["issue"]="Team setup has no confirmed result. Check the original provider receipt."
+            return result
+        if state not in ("held","new"):
             return result
     publish=bool(row and row["plan"] and row["roster"]==_roster(db)
                  and tuple(row[k] for k in ("build","model","revision"))==identity[:3])
@@ -311,7 +315,7 @@ def _plan(service,batch,lease,clock):
             _hold(db,batch,problem)
             return
         if row["attempts"]>=row["cap"]:
-            _hold(db,batch,"Aster could not complete a valid reporting chart within the allowance.")
+            _hold(db,batch,"The coordinator could not complete a valid reporting chart within the allowance.")
             return
         packet=org_formation.packet(db,batch,now)
         spec=org_formation.schema(db,batch,now)
@@ -393,7 +397,7 @@ def _plan(service,batch,lease,clock):
                     db.execute("""UPDATE org_assembly SET state='enrolling',lease='',deadline=0,answer=?
                         WHERE batch=?""",(str(exc)[:250],batch))
                 else:
-                    _hold(db,batch,"Aster could not finish a valid chart. "+str(exc)[:200])
+                    _hold(db,batch,"The coordinator could not finish a valid chart. "+str(exc)[:200])
             else:
                 db.execute("""UPDATE org_assembly SET state='review',plan=?,answer='',lease='',deadline=0
                     WHERE batch=?""",(store.compact(result),batch))
@@ -425,7 +429,7 @@ def _publish(service,batch,lease,clock):
                           answer='',considered=(SELECT coalesce(max(id),0) FROM org_arrivals)
                           WHERE batch=?""",(batch,))
             store.event(db,now,"coordinator","progress","Team formed",
-                        f"Aster placed {outcome['active']} members. Routine work is stopped.")
+                        f"The coordinator placed {outcome['active']} members. Routine work is stopped.")
             if (db.execute("PRAGMA foreign_key_check").fetchone() or store.settings(db)["enabled"]
                     or db.execute("PRAGMA integrity_check").fetchone()[0]!="ok"):
                 raise store.Conflict("The new team could not be verified.")

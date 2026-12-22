@@ -424,6 +424,8 @@ def retire(db, member_id, reason, now, *, replace=False):
         alias, personality, interests = _identity(db, member["sector"], "", member)
         destination = replacement
 
+    from . import org_portraits
+    org_portraits.preserve(db)
     db.execute("UPDATE org_members SET active=0,retired_at=?,reason=? WHERE id=?", (now, reason, member_id))
     if replacement:
         db.execute(_INSERT, (replacement, parent["id"], member["sector"], member["rank"], alias,

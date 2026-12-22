@@ -11,6 +11,7 @@ dependencies = []
 
 [project.optional-dependencies]
 sdk = ["cryptography==51.0.1"]
+stream = ["websockets==17.4"]
 tools = ["wasmtime==51.0.0"]
 managed = ["openai[realtime]==3.72.0"]
 bridge = ["asyncssh==2.24.2"]

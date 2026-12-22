@@ -1,7 +1,7 @@
 """Personal approval for the independent founder's signed chart decisions."""
 import json
 
-from . import agent_inference as ai, agent_local, agent_peer_work as work, agent_store
+from . import agent_inference as ai, agent_local, agent_memory, agent_peer_work as work, agent_store
 from . import client_expenses, client_roster
 from .agent_decisions import Choices
 from .agent_initiative import _replay
@@ -9,6 +9,8 @@ from .agent_store import digest, encode, identifier, text
 
 
 class _Chart(Choices):
+    opportunities = "applications"
+
     def grammar(self, prompt, schema):
         # Bind each slot to its applicant. Leave every valid placement
         # available, including a later applicant as a prospective manager.
@@ -221,6 +223,7 @@ def idle(agent, transport=None):
                                         (agent.actor, route["route"])).fetchone()[0]
                 key = "placement-" + digest([agent.identity, operation, row["spent"], preview["stamp"]])
                 run = dict(key=key, epoch=epoch, grant=cfg["grant"], stamp=preview["stamp"],
+                           memory=agent_memory.revision(db),
                            route=route["route"], effort=route["effort"], generation=generation)
                 if cfg.get("standing"):
                     run["notices"] = preview["notices"]
@@ -234,8 +237,9 @@ def idle(agent, transport=None):
             return receipt["state"]
         if receipt["state"] != "completed":
             return finish()
+    # A recovered receipt above survives withdrawal. An unsent plan does not.
     with agent.store() as db:
-        valid = current(db)
+        valid = current(db) and agent_memory.revision(db) == run.get("memory")
     if not valid:
         return finish()
     result = client.place(run, receipt["proposal"], operation=run["key"])

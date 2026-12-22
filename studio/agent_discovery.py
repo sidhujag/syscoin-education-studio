@@ -353,7 +353,7 @@ def bind_input(row, card, record, scope):
     if card.get("reader") and scope and (start := scope.get("start")):
         value = _input(row)
         source = row["brief"] if value is None else value
-        if agent_synthesis.cuts_key(source, start):
+        if agent_synthesis.cuts_key(source, start, card["reader"]):
             return
     area = projection(card, record, scoped=scope is not None)
     if area is not None:

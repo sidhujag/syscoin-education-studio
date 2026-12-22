@@ -10,6 +10,7 @@ from . import org_spoken, org_store as store
 from .client_live import RECEIPT_GRACE
 
 FRESH = 60
+HOST_FRESH = 15
 MAX_RECOVERIES = 2
 MAX_RETURNS = 5
 GUIDE = """
@@ -119,13 +120,54 @@ def _awaiting_instruction(db,row,now):
             _pending(db,row["actor"],row["leave_after"],now,through=row["after_event"]))
 
 
+def follow_host(db, ticket, scheduled, ceiling):
+    """Reserve the remote cleanup horizon. This does not extend admission."""
+    if ceiling <= scheduled:
+        return
+    db.execute("""CREATE TABLE IF NOT EXISTS org_meet_hosts(
+        ticket TEXT PRIMARY KEY, scheduled INTEGER NOT NULL, ceiling INTEGER NOT NULL,
+        observed INTEGER NOT NULL DEFAULT 0)""")
+    db.execute("INSERT INTO org_meet_hosts(ticket,scheduled,ceiling) VALUES(?,?,?)",
+               (ticket,scheduled,ceiling))
+    db.execute("UPDATE org_attendance SET cleanup_until=max(cleanup_until,?) WHERE ticket=?",
+               (ceiling+FRESH,ticket))
+
+
+def observe_host(db, ticket, now):
+    # Only the active connector can attest presence. No participant identifier
+    # or label goes to the workspace or survives the connection.
+    # After the scheduled end a gap ends the visit. A delayed fetch
+    # cannot restart an expired lease, even before the controller notices.
+    db.execute("""UPDATE org_meet_hosts SET observed=? WHERE ticket=? AND observed<?
+               AND (scheduled>? OR observed>=?)
+               AND EXISTS (SELECT 1 FROM org_attendance a JOIN org_calls c ON c.ticket=a.ticket
+                    WHERE a.ticket=? AND a.state='active' AND c.status='live' AND a.checked>?
+                    AND c.expires>=org_meet_hosts.ceiling AND a.expires>?
+                    AND a.expires>=org_meet_hosts.scheduled)""",
+               (now,ticket,now,now,now-HOST_FRESH,ticket,now-FRESH,now))
+
+
+def following(db, now):
+    """A short extension requires both a fresh roster and a fresh Calendar snapshot."""
+    if not db.execute("SELECT 1 FROM sqlite_master WHERE name='org_meet_hosts'").fetchone():
+        return {}
+    return {(r["actor"],r["room"]): r for r in db.execute("""SELECT a.actor,a.room,
+            a.binding,a.ticket,h.scheduled,h.ceiling,h.observed FROM org_attendance a
+            JOIN org_meet_hosts h ON h.ticket=a.ticket JOIN org_calls c ON c.ticket=a.ticket
+            WHERE a.state='active' AND c.status='live' AND a.expires>? AND a.checked>?
+            AND a.expires>=h.scheduled AND h.scheduled<? AND c.expires>=h.ceiling
+            AND h.observed BETWEEN ? AND ? AND h.ceiling>?""",
+            (now,now-FRESH,now+FRESH,now-HOST_FRESH,now,now))}
+
+
 def sync(db, events, now):
-    """Publish a verified poll. Never extend a cutoff or follow a substituted link."""
+    """Apply an authorized admission or host-confirmed continuation, never a substituted link."""
     if not events and not installed(db):
         return {}
     _install(db)
     for invite in events.values():
-        _register(db,invite,now)
+        if not invite.scheduled:
+            _register(db,invite,now)
     current={}
     for row in db.execute("SELECT * FROM org_attendance WHERE expires>? ORDER BY actor",(now,)).fetchall():
         actor=row["actor"]
@@ -139,7 +181,17 @@ def sync(db, events, now):
                 leaving(db,ticket,now,through=row["after_event"])
                 db.execute("UPDATE org_attendance SET checked=0 WHERE ticket=?",(ticket,))
             continue
-        invite=replace(invite,end=min(invite.end,row["expires"]),attempt=row["attempt"])
+        if invite.scheduled:
+            # A continuation can never register an applicant, attempt a
+            # rejoin or silently cross a Calendar edit or a withdrawal.
+            permit=following(db,now).get((actor,row["room"]))
+            if (not permit or permit["ticket"]!=ticket or permit["scheduled"]!=invite.scheduled
+                    or invite.end>min(permit["ceiling"],now+FRESH)):
+                leaving(db,ticket,now,through=row["after_event"])
+                continue
+            invite=replace(invite,attempt=row["attempt"])
+        else:
+            invite=replace(invite,end=min(invite.end,row["expires"]),attempt=row["attempt"])
         db.execute("UPDATE org_attendance SET checked=?,expires=? WHERE ticket=?",(now,invite.end,ticket))
         if invite.end<row["expires"]:
             # The watcher publishing a shorter invitation may not own the
@@ -170,7 +222,7 @@ def sync(db, events, now):
 def claim(db, invite, now):
     """Runs inside the call reservation. A second connector cannot take the same turn."""
     _install(db)
-    if not invite.start<=now<invite.end:
+    if invite.scheduled or not invite.start<=now<invite.end:
         raise store.Conflict("The invitation is not current.")
     _register(db,invite,now)
     row=_row(db,invite.ticket)
@@ -183,11 +235,25 @@ def claim(db, invite, now):
         raise store.Conflict("This Meet invitation changed.")
 
 
-def allowed(db, ticket, now):
-    if not installed(db):
-        return True
-    row=_row(db,ticket)
-    return not row or (row["state"]=="active" and row["expires"]>now and row["checked"]>now-FRESH)
+def window(db, ticket, now):
+    """Return permission and the end of the authorized recording window, if set."""
+    if not installed(db) or not (row:=_row(db,ticket)):
+        return True,None
+    until=min(row["expires"],row["checked"]+FRESH) if row["checked"] else row["expires"]
+    if db.execute("SELECT 1 FROM sqlite_master WHERE name='org_meet_hosts'").fetchone():
+        overrun=db.execute("""SELECT scheduled,observed FROM org_meet_hosts WHERE ticket=?
+                           AND scheduled<=?""",(ticket,now)).fetchone()
+        if overrun:
+            scheduled,observed=overrun
+            # Preserve words from the scheduled session, never a late fragment
+            # sent against the participant service's longer cleanup deadline.
+            last=observed+HOST_FRESH+1 if observed<=now else scheduled
+            until=min(until,max(scheduled,last))
+    return row["state"]=="active" and bool(row["checked"]) and until>now,until
+
+
+def allowed(db,ticket,now):
+    return window(db,ticket,now)[0]
 
 
 def check(db, ticket, now):

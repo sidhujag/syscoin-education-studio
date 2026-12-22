@@ -796,7 +796,7 @@ def history(db, now: int, ident: int) -> list[dict]:
 def _assign(db, actor, report, data):
     reviewers=_strings(data.get("reviewers",report["assigned_reviewers"]),100,"reviewers")
     if report["consequential"] and (actor!="coordinator" or len(reviewers)<2):
-        raise store.Conflict("Aster must assign two independent reviewers.")
+        raise store.Conflict("The coordinator must assign two independent reviewers.")
     involved={report["lead_id"],report["proposer_id"],report.get("guide_author"),
               report.get("deployment_author"),*report["collaborators"]}
     if report["metric"]==developers.METRIC:
@@ -818,7 +818,7 @@ def _start(db, now, actor, row, report, data, evidence):
     if any(item["status"]=="running" for item in conflicts):
         raise store.Conflict("The same subject and measure are in progress. Resolve the overlap first.")
     if conflicts and actor!="coordinator":
-        raise store.Conflict("Ask Aster to choose between overlapping proposals.")
+        raise store.Conflict("Ask the coordinator to choose between overlapping proposals.")
     if row["source"]=="community" and db.execute("""SELECT 1 FROM org_studies
             WHERE scope=? AND metric=? AND source='community' AND started IS NOT NULL""",
             (row["scope"],row["metric"])).fetchone():

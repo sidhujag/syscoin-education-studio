@@ -1,4 +1,5 @@
 """Two fixed Calendar reads for an authenticated worker. Only the API uses Google."""
+from dataclasses import replace
 import re
 import time
 
@@ -46,7 +47,11 @@ def handle(service, action, oidc):
         path = service.swarm.db_path
         calendar = cloud_calendar.Calendar(reader.owner, path, reader=reader, config=service.config, session=session)
         checked, replies = int(time.time()), []
-        events = calendar.poll(checked, replies=replies)
+        # The authenticated API and the connector share the receipt. Neither
+        # side accepts a request to extend a visit on the other's word alone.
+        with store.database(path) as db:
+            active = org_attendance.following(db, checked)
+        events = calendar.poll(checked, replies=replies, following=active)
 
     # The worker reopens the local contacts. No mailbox or other guests cross
     # the bridge. Keep just the current eligible admission and reply proofs.
@@ -56,6 +61,8 @@ def handle(service, action, oidc):
             for actor, i in cloud_calendar.approved(db, service, events, exporting=True).items():
                 visits[actor] = dict(room=i.room, link=i.link, start=i.start, end=i.end,
                                      organizer=cloud_captions._label(i.organizer), binding=i.binding)
+                if i.scheduled:
+                    visits[actor]["scheduled"] = i.scheduled
             boxes = org_invited.mailboxes(db) if replies else {}
             for row in replies:
                 actor = row["actor"]
@@ -75,7 +82,7 @@ class _Calendar:
     def __init__(self, reader, binding, valid):
         self.reader, self.binding, self.valid = reader, binding, valid
 
-    def poll(self, now, *, replies):
+    def poll(self, now, *, replies, following=None):
         replies.clear()
         self.valid()
         page = self.reader.request("meet")
@@ -96,8 +103,16 @@ class _Calendar:
                 if actor in contacts:
                     i = cloud_calendar.Invitation(actor, row["room"], row["link"], row["start"], row["end"],
                                                   contacts[actor], organizer=row["organizer"])
-                    if i.binding == row["binding"]:
-                        visits[actor] = i
+                    if i.binding != row["binding"]:
+                        continue
+                    if "scheduled" in row:
+                        permit = (following or {}).get((actor, i.room))
+                        if (not permit or permit["scheduled"] != row["scheduled"]
+                                or permit["binding"] != i.binding):
+                            continue
+                        i = replace(i, scheduled=permit["scheduled"],
+                            end=min(i.end, permit["ceiling"], now + org_attendance.FRESH))
+                    visits[actor] = i
             if page["replies"]:
                 boxes = org_invited.mailboxes(db)
                 for row in page["replies"]:

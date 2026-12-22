@@ -141,6 +141,18 @@ class Live(TestCase):
                 self.reserve(cfg=cfg)
         self.assertEqual(self.rows("agent_model_runs"), [])
 
+    def test_long_call_uses_the_same_signed_authority_and_one_real_duration(self):
+        call = self.reserve(expires=self.now+7200)
+        call.dispatch()
+        call.settle({"session_id": token_hex(20)}, final=False)
+        for step in (1799, 1, 1, 1799):
+            self.now += step
+            self.assertTrue(call.current())
+        call.settle({"seconds":3600},final=True)
+        self.assertFalse(call.current())
+        self.assertEqual([r["seconds"] for r in self.rows()],[3600])
+        self.assertEqual([r["dispatches"] for r in self.rows("agent_model_runs")],[1])
+
     def test_binding_and_deadline_required(self):
         record = self.record()
         for key, value in dict(workspace=token_hex(32), identity=token_hex(16), reference=token_hex(16),
@@ -148,7 +160,7 @@ class Live(TestCase):
                                expires=True, content="bad", nonce="", extra="unexpected").items():
             with self.subTest(key=key), self.assertRaises(ValueError):
                 live.reserve(self.f.fleet, self.cfg, dict(record, **{key:value}))
-        for expires in (self.now, self.now+1801):
+        for expires in (self.now, self.now+86401):
             with self.assertRaises(ValueError):
                 self.reserve(expires=expires)
         call = live.reserve(self.f.fleet, self.cfg, record)

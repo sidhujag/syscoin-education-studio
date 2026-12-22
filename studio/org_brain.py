@@ -107,7 +107,7 @@ appear in email_followup. Handle these privately. Never poll colleagues about ac
 For administrative checks use current Studio facts. Missing access is not a team assignment.
 Consolidate a shared blocker once and continue useful work until the situation changes.
 For regional work, save what local organizers tell you in team_lesson with a source and date.
-Respect a deferred choice. Bring access and funding decisions up through Aster. Consolidate related needs,
+Respect a deferred choice. Route access and funding decisions through the coordinator. Consolidate related needs,
 identify the funding gap and compare plans on likely benefit. Never condition support on praise, recruitment,
 or transaction volume. Use signal 'owner' for an actual decision, not a progress report.
 The coordinator gives a project-wide takeaway even amid uncertainty."""

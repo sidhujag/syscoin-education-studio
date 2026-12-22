@@ -17,6 +17,9 @@ from .agent_store import digest, encode, identifier, text
 DAY = 86400
 CAPACITY = 128
 LEVELS = ("low", "normal", "high")
+# Private, provisional conclusions. A fact supplied by someone else, a
+# source pointer and a pinned note are never eligible for replacement.
+ASPECTS = ("habit", "view", "question", "interest", "reservation", "identity")
 # Days of inactivity before rolling up the detail. Neither reading the
 # database nor an idle poll is use. Enduring lessons keep a short summary.
 INTERVALS = (7, 23, 99)
@@ -160,6 +163,12 @@ def settings(db):
     return _present(db) and db.execute("SELECT * FROM agent_mind WHERE enabled=1").fetchone()
 
 
+def revision(db):
+    """Local withdrawal counter. Retrying a draft must respect a changed profile."""
+    if _present(db):
+        return db.execute("SELECT revision FROM agent_mind").fetchone()[0]
+
+
 def _retire(db, keys):
     if not keys:
         return 0
@@ -203,6 +212,28 @@ def maintain(db, now):
         compact(db, now)
 
 
+def _evict(db, rows):
+    """Drop cached text, retaining the opaque links needed for later withdrawal."""
+    dropped = {r["id"]: json.loads(r["parents"]) for r in rows}
+    for key, raw in db.execute("SELECT id,parents FROM agent_insights WHERE parents!='[]'").fetchall():
+        parents = json.loads(raw)
+        if key in dropped or dropped.keys().isdisjoint(parents):
+            continue
+        # Walk through removed nodes. Keep their ids too, so forgetting an
+        # already evicted source still withdraws every surviving derivative.
+        seen = set(parents)
+        for parent in parents:
+            for ancestor in dropped.get(parent, ()):
+                if ancestor not in seen:
+                    parents.append(ancestor)
+                    seen.add(ancestor)
+        db.execute("UPDATE agent_insights SET parents=? WHERE id=?", (encode(parents),key))
+    if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='agent_perspectives'").fetchone():
+        db.execute("UPDATE agent_perspectives SET prior=NULL WHERE prior IN (SELECT value FROM json_each(?))",
+                   (encode(list(dropped)),))
+    db.executemany("DELETE FROM agent_insights WHERE id=?", ((k,) for k in dropped))
+
+
 def compact(db, now):
     """Actually replace the stored text. Do not keep a second archive of drafts."""
     if not _present(db):
@@ -226,11 +257,11 @@ def compact(db, now):
                     body = row["insight"]
             db.execute("""UPDATE agent_insights SET insight=?,summary='',stage=? WHERE id=?""",
                        (body, min(2, stage), key))
-    # Keep the most useful memories even if a worker generates many in one day.
+    if expired:
+        _retire(db, expired)
+        rows = list(db.execute("SELECT * FROM agent_insights ORDER BY rowid"))
     if len(rows) > CAPACITY:
-        excess = len(rows) - CAPACITY
-        expired.update(r["id"] for r in sorted(rows, key=lambda r: _strength(r, now))[:excess])
-    _retire(db, expired)
+        _evict(db, sorted(rows, key=lambda r: _strength(r, now))[:len(rows) - CAPACITY])
 
 
 def _terms(value):
@@ -300,10 +331,29 @@ def _valid(db, origins):
     for key, expected in origins.get("notes", {}).items():
         if digest(_seed(db, key)) != expected:
             return False
-    for goal in origins.get("work", []):
-        if not db.execute(f"SELECT 1 FROM ({agent_recall._local_goals(db)}) WHERE goal=?", (goal,)).fetchone():
-            return False
-    return True
+    work = origins.get("work")
+    return not work or not db.execute(f"""SELECT value FROM json_each(?)
+        EXCEPT SELECT goal FROM ({agent_recall._local_goals(db)}) LIMIT 1""", (encode(work),)).fetchone()
+
+
+def _perspectives(db, scope, keys=None):
+    """Optional annotations on the same bounded, source-linked memories."""
+    if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='agent_perspectives'").fetchone():
+        return {}
+    sql = """SELECT p.* FROM agent_perspectives p
+        JOIN agent_insights i ON p.id=i.id WHERE i.scope=?"""
+    params = (scope,)
+    if keys is not None:
+        sql += " AND p.id IN (SELECT value FROM json_each(?))"
+        params += (encode(list(keys)),)
+    return {r["id"]:r for r in db.execute(sql, params)}
+
+
+def perspectives_current(db, scope, keys):
+    if not keys:
+        return True
+    active = _perspectives(db, scope, keys)
+    return all(k in active and not active[k]["revised"] for k in keys)
 
 
 def _ranked(db, scope, query, now, *, explicit=False, subject=""):
@@ -312,12 +362,21 @@ def _ranked(db, scope, query, now, *, explicit=False, subject=""):
         terms.update(_labels(query))
     identifiers = _references(terms)
     focus = _terms(subject) if subject else set()
+    if focus:
+        focus.update(_labels(subject))
+        terms.update(focus)
     candidates = []
+    views = {} if explicit else _perspectives(db, scope)
     rows = [(r, json.loads(r["terms"])) for r in db.execute(
-        "SELECT * FROM agent_insights WHERE scope=? ORDER BY rowid DESC", (scope,))]
+        "SELECT * FROM agent_insights WHERE scope=? ORDER BY rowid DESC", (scope,))
+        if explicit or r["id"] not in views or not views[r["id"]]["revised"]]
     # At most 128 lessons, already loaded locally for ranking.
     frequency = Counter(t for _, tags in rows for t in tags if t.startswith("#")) if identifiers else {}
     for row, indexed in rows:
+        if (entry := views.get(row["id"])) and entry["aspect"] == "identity":
+            if _valid(db, json.loads(row["origins"])):
+                yield row
+            continue
         matches = terms.intersection(indexed)
         # A shared qualifier (version, quarter or time) must not link two
         # different tickets. A comparison can name both. Manual searches stay broad.
@@ -353,6 +412,7 @@ def review(db, query="", *, limit=10):
     rows = [r for scope in ("personal", owner(db)) if scope
             for r in _ranked(db, scope, query, now, explicit=True)]
     result = []
+    views = {k:v for scope in ("personal", owner(db)) if scope for k,v in _perspectives(db, scope).items()}
     for row in sorted(rows, key=lambda r: -r["last_used"])[:limit]:
         origins = json.loads(row["origins"])
         result.append(dict(id=row["id"], topic=row["topic"], insight=row["insight"],
@@ -360,7 +420,21 @@ def review(db, query="", *, limit=10):
                            created=row["created"], last_used=row["last_used"], stage=row["stage"],
                            parents=json.loads(row["parents"]), work=origins.get("work", []),
                            events=[int(k) for k in origins.get("events", {})]))
+        if entry := views.get(row["id"]):
+            result[-1].update(aspect=entry["aspect"], revised=bool(entry["revised"]), replaces=entry["prior"])
     return result
+
+
+def _origin(card):
+    """The direct observation, independent of its accumulated dependencies."""
+    sources = card["origins"]
+    if work := sources.get("work"):
+        return "work", work[0]  # personal() prepends this goal
+    if events := sources.get("events"):
+        # owner_plan() requires every parent to predate the message.
+        return "events", max(events, key=int)
+    if notes := sources.get("notes"):
+        return "notes", next(iter(notes))
 
 
 @dataclass(frozen=True)
@@ -378,11 +452,16 @@ class Context:
     local_progress: dict | None = None
     source_terms: tuple = ()
 
+    def perspectives(self):
+        return [c["key"] for c in self.cards if c.get("key") and c["view"].get("aspect") in ASPECTS]
+
     def current(self, db):
         cfg = settings(db)
         if not cfg or cfg["revision"] != self.revision:
             return False
         if self.event and owner(db) != self.scope:
+            return False
+        if not perspectives_current(db, self.scope, self.perspectives()):
             return False
         if self.local_progress is not None and self.local_progress != progress(db, self.scope):
             return False
@@ -395,7 +474,15 @@ class Context:
         items = [dict(number=i, **c["view"]) for i,c in enumerate(self.cards, 1)]
         context = dict(profile=self.profile, reminders=items)
         if self.recent:
-            context["recent_dialogue"] = list(self.recent)
+            # A suggestion can explain our position. It supplies no evidence
+            # about the actions of the other participants. Keep the two
+            # histories distinct, with original IDs for cross-references.
+            sent = [line for line in self.recent if line.get("speaker") == "you"]
+            received = [line for line in self.recent if line.get("speaker") != "you"]
+            if sent:
+                context["your_previous_replies"] = sent
+            if received:
+                context["recent_dialogue"] = received
         if self.local_progress:
             context["local_goal_progress"] = dict(self.local_progress, scope=(
                 "Only your tracked private goals in this seat. This is a temporary snapshot. "
@@ -428,6 +515,30 @@ class Context:
             topic, insight = string("topic", 140), string("insight", 640)
             summary = string("summary", 160)
             importance = LEVELS.index(draft.get("importance", "normal"))
+            aspect = draft.get("aspect", "lesson")
+            replaces = draft.get("replaces", 0)
+            if aspect not in ("lesson", *ASPECTS) or type(replaces) is not int or not 0 <= replaces <= len(self.cards):
+                return {}
+            if replaces:
+                prior = self.cards[replaces-1]
+                if aspect == "lesson" or prior["view"].get("aspect") not in ASPECTS or not prior.get("key"):
+                    return {}
+                if (aspect == "identity") != (prior["view"]["aspect"] == "identity"):
+                    return {}
+            if aspect == "identity":
+                # A change of identity needs fresh experiences, not two retellings,
+                # operator notes or the previous identity counted as evidence.
+                if importance != 2 or len(parents) < 2 or any(not c.get("key") for c in parents):
+                    return {}
+                if replaces and any(c["key"] == prior["key"] for c in parents):
+                    return {}
+                previous = prior["origins"] if replaces else {}
+                for card in parents:
+                    origin = _origin(card)
+                    if (not origin or origin[0] not in ("work", "events")
+                            or origin[1] in previous.get(origin[0], ())
+                            or card["view"].get("aspect") == "identity"):
+                        return {}
         except (TypeError, ValueError):
             return {}
         draft = dict(used=[c["key"] for c in used if c.get("key")])
@@ -449,9 +560,10 @@ class Context:
                             events[key] = expected
                 else:
                     origins.setdefault(category, {}).update(values)
-        # Keep a bounded lineage. A new summary must never be detached from a
-        # withdrawn source just because the source chain became long.
-        overflow = len(origins.get("events", {})) > 7 or len(origins.get("work", ())) > 16
+        # Retain the private source links even when the working text rolls
+        # out of the notebook. Withdrawing a source retires its dependents.
+        # Signed events also have to fit the next conversation's recall window.
+        overflow = len(origins.get("events", {})) > 7
         if self.source_terms or overflow:
             draft["terms"] = sorted(_terms(topic+" "+insight))[:36] + list(self.source_terms)
         if overflow:
@@ -461,12 +573,13 @@ class Context:
             lookup = ("Studio conversation" if source.get("events") else "Personal work")
             return dict(draft, topic=lookup, insight="", summary="", importance=1, parents=[], origins=source)
         if parents:
-            distinct = set()
-            for card in parents:
-                support = {(key, k) for key, refs in card["origins"].items() for k in refs}
-                if not support.difference(distinct):
-                    return draft
-                distinct.update(support)
+            # Two retellings of one report are not independent support.
+            roots = {_origin(c) for c in parents}
+            reports = {c.get("observation", _origin(c)) for c in parents}
+            if None in roots or min(len(roots), len(reports)) < len(parents):
+                return draft
+        if aspect in ASPECTS:
+            draft.update(aspect=aspect, replaces=prior["key"] if replaces else None)
         return dict(draft, topic=topic, insight=insight, summary=summary, importance=importance,
                     parents=[c["key"] for c in self.cards if c.get("key")], origins=origins,
                     synthesis=bool(parents))
@@ -477,9 +590,36 @@ def _base(db, cfg):
     return f"{name}. {cfg['profile']}".strip()
 
 
-def profile(db):
+def room_profile(db):
+    """Only the working style explicitly configured for public decisions."""
     cfg = settings(db)
-    return Context(cfg["revision"], "", _base(db, cfg)) if cfg else None
+    return cfg["profile"] if cfg else ""
+
+
+def room_stamp(db, message):
+    """Bind only the public style used for a group turn."""
+    if message["kind"] == "group" and (profile := room_profile(db)):
+        return digest(profile)
+
+
+def profile(db, now, opportunities):
+    """Only offer words already present in this decision. Retain origins locally."""
+    cfg = settings(db)
+    if not cfg:
+        return
+    cards = []
+    if opportunities:
+        words = {word for item in opportunities for value in item.values() if isinstance(value, str)
+                 for word in client_terms._words(value)}
+        public = {digest(word)[:16]:word for word in words if word not in client_terms._STOP}
+        for row in _ranked(db, "personal", " ".join(words), now):
+            entry = _card(db, row)
+            aspect = entry["view"].get("aspect")
+            related = sorted(public[t] for t in public.keys() & _terms(row["topic"]))
+            if related and aspect:
+                entry["view"] = dict(aspect=aspect, related=related)
+                cards.append(entry)
+    return Context(cfg["revision"], "personal", _base(db, cfg), tuple(cards))
 
 
 def _seeds(db, cfg, scope, query):
@@ -496,9 +636,11 @@ def _seeds(db, cfg, scope, query):
     return [c for _,c in sorted(notes, key=lambda p:-p[0]) if c["view"]["thought"]][:4]
 
 
-def _card(row):
+def _card(db, row):
     kind = "core" if row["importance"] == 2 else "reminder"
     view = dict(kind=kind, topic=row["topic"], thought=row["insight"], at=row["created"])
+    if entry := _perspectives(db, row["scope"], [row["id"]]).get(row["id"]):
+        view["aspect"] = entry["aspect"]
     if json.loads(row["parents"]):
         view["tentative"] = True
     return dict(view=view, key=row["id"], origins=json.loads(row["origins"]))
@@ -538,18 +680,21 @@ def personal(db, goal, now):
     terms = agent_recall._terms(query)
     subject = _subject(row["objective"])
     focus = agent_recall._terms(subject)
+    links = _labels(subject)
     for previous in _ranked(db, "personal", query, now, subject=subject):
         if len(cards) >= 7:
             break
-        card = _card(previous)
+        card = _card(db, previous)
         refs = card["origins"].get("work", [])
         if refs and (prior := _work(db, refs[0])):
             # A good abstract lesson can omit the fact being asked for. The
             # pointer reopens the old evidence, without storing another copy.
             original, brief, result = prior
+            card["observation"] = digest(prior)
             # Use the current subject for opening a source. A general
             # preference may help even when its original facts do not.
-            if focus.intersection(agent_recall._terms(original+" "+brief)):
+            record = original + " " + brief
+            if focus and (focus <= agent_recall._terms(record) or links.intersection(_labels(record))):
                 card["view"]["earlier_request"] = agent_recall._snippet(original, terms)
                 if brief and brief != result:
                     card["view"]["earlier_input"] = agent_recall._snippet(brief, terms)
@@ -560,7 +705,7 @@ def personal(db, goal, now):
 
 def _owner_card(db, row):
     """Recover per-event search scope from the retained lineage, including older lessons."""
-    card = _card(row)
+    card = _card(db, row)
     if row["parents"] == "[]":
         sources = [row]
     else:
@@ -657,6 +802,12 @@ def opened(plan, items, check):
             continue
         for key, document in documents.items():
             sources[key] = (visible[key] is live[key], view, document)
+        if origins:
+            item = visible[max(origins, key=int)]
+            # Compare original reports locally, excluding delivery IDs and
+            # incidental context. Keep the signed stamps for every dependency.
+            card = dict(card, observation=digest([item.get(k) for k in
+                        ("thread", "sender", "text", "media_check", "speech")]))
         fresh.append(dict(card, view=view))
     for _, view, document in sources.values():
         view.setdefault("sources", []).append(document)
@@ -673,6 +824,8 @@ def stage(db, request, frame, draft, *, app_lookup=False):
     candidate = frame.candidate(draft)
     context = dict(scope=frame.scope, revision=frame.revision, draft=candidate,
                    recall=frame.recall, check=frame.check)
+    if views := frame.perspectives():
+        context["perspectives"] = views
     if frame.event and app_lookup:
         # A tool pointer can be chosen only after the result. Keep the exact
         # source and locally matched fingerprints from this verified frame.
@@ -715,17 +868,36 @@ def _remember(db, key, scope, draft, now):
     terms = draft.get("terms") or sorted(_terms(topic + " " + body))[:36]
     work = draft["origins"].get("work", [])
     if scope == "personal" and work and (prior := _work(db, work[0])):
-        # Index the subject of the episode as well as the agent's interpretation.
-        # Repeated generic instructions or boilerplate input should not tie
-        # every result into one long chain. Single-word topics are already
-        # discoverable when explicitly named in the lesson.
+        # Keep local references to named topics even if the lesson is abstract.
+        # Only the current question can match pairs from an earlier input.
         subject = _terms(_subject(prior[0]))
         if len(subject) > 1:
             terms = sorted(set(terms) | subject)[:64]
-    db.execute("""INSERT OR IGNORE INTO agent_insights
+        links = _labels(prior[1][:1000]) - set(terms)
+        terms = (terms + sorted(links))[:64]
+    # A concurrent answer can already have changed this view. Keep the
+    # confirmed reply but do not fork an older interpretation.
+    previous = draft.get("replaces")
+    if draft.get("aspect") == "identity":
+        current = next((k for k, v in _perspectives(db, scope).items()
+                        if v["aspect"] == "identity" and not v["revised"]), None)
+        if current != previous:
+            return
+    if previous and (previous not in parents or not perspectives_current(db, scope, [previous])):
+        return
+    added = db.execute("""INSERT OR IGNORE INTO agent_insights
         VALUES(?,?,?,?,?,?,?,?,?,0,?,?,?)""",
         (key, scope, topic, body, draft["summary"], draft["importance"], now, now, 0,
          origins, encode(parents), encode(terms)))
+    if added.rowcount and draft.get("aspect") in ASPECTS:
+        db.execute("""CREATE TABLE IF NOT EXISTS agent_perspectives(
+            id TEXT PRIMARY KEY REFERENCES agent_insights(id) ON DELETE CASCADE,
+            aspect TEXT NOT NULL, prior TEXT REFERENCES agent_insights(id) ON DELETE CASCADE,
+            revised INTEGER NOT NULL DEFAULT 0)""")
+        db.execute("INSERT INTO agent_perspectives(id,aspect,prior) VALUES(?,?,?)",
+                   (key,draft["aspect"],previous))
+        if previous:
+            db.execute("UPDATE agent_perspectives SET revised=1 WHERE id=?", (previous,))
 
 
 def commit(db, request, now, *, accepted=True):
@@ -735,6 +907,7 @@ def commit(db, request, now, *, accepted=True):
     db.execute("DELETE FROM agent_pending_insights WHERE request=?", (request,))
     cfg = settings(db)
     if (accepted and cfg and cfg["revision"] == data["revision"]
-            and data["scope"] in ("personal", owner(db))):
+            and data["scope"] in ("personal", owner(db))
+            and perspectives_current(db, data["scope"], data.get("perspectives"))):
         _remember(db, digest(["reflection", request]), data["scope"], data["draft"], now)
         compact(db, now)

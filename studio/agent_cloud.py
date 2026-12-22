@@ -84,6 +84,8 @@ class Fleet:
                 if (mail or mail_tools) and result[name]=="idle":
                     from . import agent_arrival_mail
                     options = {"mail_policy": mail_policy} if mail_policy is not None else {}
+                    if decide:
+                        options["decide"] = True
                     if apps:
                         options["apps"] = True
                     if resources or owner_resources:

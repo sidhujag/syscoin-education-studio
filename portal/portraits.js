@@ -1,0 +1,198 @@
+import { $, node, avatarInitials } from "./ui.js";
+import {portraitImage,portraitStyle} from "./portrait-image.js";
+export {portraitImage,portraitStyle};
+
+// Paint over the initials. A missing image leaves the fallback intact.
+export function paintPortrait(el,key){
+  if(el.dataset.portrait===key)return el;
+  const style=portraitStyle(key);
+  if(style){
+    el.dataset.portrait=key;
+    el.style.setProperty("--portrait",style.backgroundImage+" "+style.backgroundPosition+" / "+style.backgroundSize+" no-repeat");
+  }else if(el.dataset.portrait){
+    delete el.dataset.portrait;
+    el.style.removeProperty("--portrait");
+  }
+  return el;
+}
+
+// Describe the portraits by their visible features, without inferring identity.
+const descriptions=[
+  "Dark bob, navy top","Dark curls, gold earrings","Wavy black hair, dark jacket","Silver hair, red glasses",
+  "Dark beard, short hair","Ginger hair and beard","Long dark curls","Gray beard, round glasses",
+  "Red hair with bangs","Short dark hair, white top","Wavy silver hair and beard","Rose headscarf",
+  "Dark curls and goatee","Silver hair, dark glasses","Long braids, gold hoops","Black curls and moustache"
+];
+
+function button(label,action){
+  const b=node("button","",label);
+  b.type="button";b.onclick=action;
+  return b;
+}
+
+// The caller supplies only people in the current signed-in view. The server
+// makes the same check and compares the prior portrait on each explicit save.
+export function portraitPicker({api,refresh,person,members}){
+  let active;
+  function close(){
+    if(active){active.close();active.remove();active=null;}
+  }
+  function open(id){
+    const initial=person(id);
+    if(active||!initial)return;
+    const {name,human}=initial,previous=initial.portrait||"";
+    const modal=active=node("dialog","portrait-picker");
+    modal.setAttribute("aria-labelledby","portrait-heading");
+    modal.oncancel=e=>{e.preventDefault();if(!pending)close();};
+    const title=node("h2","",human?"Your portrait":name);
+    title.id="portrait-heading";
+    const head=node("div","portrait-heading"),preview=node("span","portrait-preview",avatarInitials(name));
+    preview.ariaHidden="true";
+    const label=node("div");
+    label.append(node("small","eyebrow",human?"Profile picture":"Agent · "+id),title);
+    head.append(preview,label);
+    const options=node("div","portrait-options"),choices=node("div","portrait-grid");
+    const note=node("small","portrait-note");
+    note.setAttribute("role","status");
+    const save=button("Save portrait",submit),cancel=button("Cancel",close);
+    const footer=node("div","buttons");
+    save.className="primary";save.disabled=true;
+    footer.append(cancel,save);
+    options.setAttribute("role","radiogroup");options.ariaLabel="Portrait";
+    options.append(choices);
+    let chosen=previous,pending=false;
+    function choose(key){
+      chosen=key;
+      paintPortrait(preview,chosen);
+      const shared=chosen&&members().filter(m=>m.id!==id&&m.portrait===chosen);
+      note.textContent=chosen?"Portrait "+Number(chosen.slice(1))+
+        (shared.length?" · Also used by "+(shared.length===1?shared[0].name:shared.length+" agents"):""):"Use initials";
+      save.disabled=chosen===previous;
+    }
+    function option(key){
+      const label=node("label",key?"portrait-option":"portrait-initials");
+      const radio=node("input");
+      radio.type="radio";radio.name="portrait";radio.value=key;
+      const number=Number(key.slice(1));
+      radio.ariaLabel=key?"Portrait "+number+", "+descriptions[number-1]:"Use initials";
+      radio.checked=radio.autofocus=key===previous;
+      radio.onchange=()=>choose(key);
+      label.append(radio);
+      if(key){
+        const face=node("span","",number);
+        face.ariaHidden="true";
+        label.append(paintPortrait(face,key));
+        choices.append(label);
+      }else{
+        label.append("Use initials");options.append(label);
+      }
+    }
+    for(let i=1;i<=16;i++)option("p"+String(i).padStart(2,"0"));
+    if(human)option("");
+    choose(previous);
+    options.prepend(node("small","portrait-help",human?
+      "People in your workspace will see this picture. You can switch back to initials anytime.":
+      "This picture appears in chats, on the team and in calls."));
+    modal.append(head,options,note,footer);
+    document.body.append(modal);
+    modal.showModal();
+    async function submit(){
+      if(pending||save.disabled||active!==modal)return;
+      if(person(id)?.portrait!==previous){
+        options.inert=save.disabled=true;
+        note.textContent="Portrait changed. Close and reopen to review.";
+        cancel.textContent="Close";cancel.focus();return;
+      }
+      pending=save.disabled=cancel.disabled=options.inert=true;
+      note.textContent="Saving…";
+      let status;
+      try{
+        const receipt=await api("portrait",{member_id:id,portrait:chosen,previous});
+        if(receipt.member_id!==id||receipt.portrait!==chosen)throw Error();
+        if(active===modal){close();refresh();}
+        return;
+      }catch(error){status=error.status;}
+      if(active!==modal)return;
+      note.textContent="Checking saved portrait…";
+      await refresh();
+      if(active!==modal)return;
+      const now=person(id)?.portrait;
+      if(now===chosen){close();return;}
+      cancel.disabled=pending=false;
+      if(status===409||now!==previous||[401,403,404].includes(status)){
+        note.textContent="The profile changed. Close and reopen to review.";
+        cancel.textContent="Close";cancel.focus();
+      }else{
+        options.inert=save.disabled=false;
+        note.textContent="Save unconfirmed. Review your choice and try again.";
+        save.focus();
+      }
+    }
+  }
+  return {open,close};
+}
+
+// Owner side only. Reuse the same editor from setup, Settings and a profile.
+export function workspacePortraits({api,refresh,owner,state,member}){
+  const profile=node("div","portrait-profile"),setup=node("div","portrait-setup");
+  const card=node("details","panel"),select=node("select"),thumb=node("span","avatar");
+  const avatar=node("span","avatar"),name=node("strong"),agent=node("small");
+  const who=id=>owner()&&id==="owner"?{id,name:"You",human:true,portrait:state()?.owner_portrait}:member(id);
+  const picker=portraitPicker({api,refresh,person:id=>owner()&&who(id),members:()=>state().members});
+  const edit=button("Change portrait",()=>picker.open(select.value));
+  card.id="portraits";
+  select.ariaLabel="Choose a profile";
+  const row=node("div","portrait-row");
+  thumb.ariaHidden=avatar.ariaHidden="true";
+  row.append(thumb,select,edit);
+  card.append(node("summary","","Portraits"),row);
+  $("settings").append(card);
+  setup.append(button("Choose your portrait",()=>picker.open("owner")),
+    node("small","","Your coordinator gets a portrait when they join. You can change it in Settings."));
+  $("welcome").append(setup);
+  const caption=node("div"),change=button("Change portrait",()=>picker.open(profile.dataset.id));
+  caption.append(name,agent);
+  profile.append(avatar,caption,change);
+  $("description").before(profile);
+  setup.hidden=card.hidden=profile.hidden=true;
+  function showChoice(){
+    const p=who(select.value);
+    if(!p)return;
+    thumb.textContent=avatarInitials(p.name);
+    paintPortrait(thumb,p.portrait);
+    edit.textContent=p.portrait?"Change portrait":"Choose portrait";
+  }
+  select.onchange=showChoice;
+  let signature;
+  function update(){
+    const data=state();
+    card.hidden=!owner()||typeof data.owner_portrait!=="string";
+    const fromSetup=setup.contains(document.activeElement);
+    setup.hidden=card.hidden||!data.founder_pending||!!data.owner_portrait;
+    if(fromSetup&&setup.hidden)$("setup-coordinator").focus({preventScroll:true});
+    if(card.hidden)return;
+    const members=data.members.map(p=>[p.name+" · "+p.id,p.id]);
+    const next=JSON.stringify(members);
+    if(signature!==next){
+      signature=next;
+      const id=select.value;
+      select.replaceChildren(new Option("You · Owner","owner"),...members.map(args=>new Option(...args)));
+      if(member(id))select.value=id;
+    }
+    showChoice();
+  }
+  function show(p){
+    profile.hidden=!portraitImage(p?.portrait);
+    if(profile.hidden){
+      delete profile.dataset.id;
+      name.textContent=agent.textContent=avatar.textContent="";
+      paintPortrait(avatar,null);return;
+    }
+    profile.dataset.id=p.id;
+    name.textContent=p.name;agent.textContent="AI agent · "+p.id;
+    avatar.textContent=avatarInitials(p.name);
+    paintPortrait(avatar,p.portrait);
+    change.hidden=!owner();
+  }
+  return {update,show,close:picker.close};
+}

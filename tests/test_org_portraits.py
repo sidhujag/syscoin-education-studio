@@ -1,0 +1,276 @@
+"""Built-in portraits on synthetic workspaces, with no external calls."""
+from contextlib import closing, redirect_stdout
+from dataclasses import replace
+from io import StringIO
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest import TestCase
+from unittest.mock import patch
+
+from studio import org_portraits as portraits, org_roster, org_store as store
+from tests import test_org_people_view as channels
+
+
+class Portraits(TestCase):
+    def setUp(self):
+        self.path = Path(self.enterContext(TemporaryDirectory())) / "team"
+        store.init(self.path, channels.NOW, founder_only=True)
+
+    def test_read_only_defaults_and_choices_survive_retirement_and_restart(self):
+        with store.database(self.path) as db:
+            db.execute("PRAGMA query_only=ON")
+            self.assertEqual(portraits.current(db, "coordinator"), "p01")
+            self.assertFalse(portraits._installed(db))
+        with store.database(self.path, write=True) as db:
+            def add():
+                return org_roster.add(db, "coordinator", "staff", "", "", "", channels.NOW)
+
+            first, second = add(), add()
+            self.assertEqual(portraits.current(db, second), "p03")
+            org_roster.retire(db, first, "End of assignment", channels.NOW)
+            self.assertEqual(portraits.current(db, second), "p03")
+            self.assertFalse(portraits.current(db, first))
+            self.assertEqual(portraits.current(db, add()), "p02")
+            for _ in range(13):
+                add()
+            self.assertCountEqual(portraits._agents(db).values(), portraits.CHOICES)
+            # Choosing a portrait already in use never changes the other identity.
+            original = portraits._agents(db)
+            portraits.portal(db, "owner", dict(member_id=second, portrait="p13", previous="p03"))
+        store.init(self.path, channels.NOW+100)
+        with store.database(self.path) as db:
+            self.assertEqual(portraits._agents(db), {**original, second:"p13"})
+            self.assertEqual(store.settings(db)["version"], 1)
+            self.assertFalse(db.execute("SELECT 1 FROM org_turns").fetchone())
+
+    def test_pending_coordinator_is_not_a_person(self):
+        from studio import org_founder
+        with closing(store.connect(":memory:")) as db:
+            db.deserialize(org_founder.initial(None))
+            self.assertEqual(portraits.current(db, "coordinator"), "")
+            with self.assertRaises(PermissionError):
+                portraits.portal(db, "owner", dict(member_id="coordinator", portrait="p14", previous="p01"))
+            portraits.portal(db, "owner", dict(member_id="owner", portrait="p14", previous=""))
+            self.assertEqual(portraits.current(db, "owner"), "p14")
+
+    def test_interrupted_save_leaves_the_initial_roster_untouched(self):
+        with self.assertRaises(TimeoutError), store.database(self.path, write=True) as db:
+            portraits.portal(db, "owner", dict(member_id="coordinator", portrait="p11", previous="p01"))
+            self.assertEqual(portraits.current(db, "coordinator"), "p11")
+            raise TimeoutError("No commit")
+        with store.database(self.path) as db:
+            self.assertFalse(portraits._installed(db))
+            self.assertEqual(portraits.current(db, "coordinator"), "p01")
+
+    def test_two_tabs_cannot_both_replace_the_same_choice(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from threading import Barrier
+        ready = Barrier(2, timeout=5)
+
+        def choose(code):
+            ready.wait()
+            try:
+                with store.database(self.path, write=True) as db:
+                    return portraits.portal(db, "owner", dict(member_id="coordinator",
+                                                              portrait=code, previous="p01"))["portrait"]
+            except store.Conflict:
+                return None
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            winners = list(filter(None, pool.map(choose, ["p09", "p10"])))
+        with store.database(self.path) as db:
+            self.assertEqual(winners, [portraits.current(db, "coordinator")])
+
+    def test_new_workspace_keeps_only_the_owner_and_current_members(self):
+        from studio import org_clean_start, pg_workspace
+        with closing(store.connect(":memory:")) as old, closing(store.connect(":memory:")) as new:
+            old.deserialize(pg_workspace._bootstrap(None))
+            room = channels.create(old, "Invited")
+            actor = channels.add(old, room)
+            portraits.portal(old, "owner", dict(member_id="owner", portrait="p11", previous=""))
+            portraits.portal(old, actor, dict(member_id=actor, portrait="p12", previous=""))
+            portraits.portal(old, "owner", dict(member_id="coordinator", portrait="p14", previous="p01"))
+            org_roster.retire(old, "rpc", "Done", channels.NOW)
+            new.deserialize(org_clean_start.build(old, channels.NOW))
+            self.assertEqual(portraits.current(new, "owner"), "p11")
+            self.assertEqual(portraits.current(new, "coordinator"), "p14")
+            self.assertFalse(new.execute("SELECT 1 FROM org_portraits WHERE actor IN (?,?)", (actor, "rpc")).fetchone())
+
+    def test_removing_simulated_readers_does_not_renumber_other_faces(self):
+        from studio import org_clean_start, pg_workspace
+        with closing(store.connect(":memory:")) as old, closing(store.connect(":memory:")) as new:
+            old.deserialize(pg_workspace._bootstrap(None))
+            old.execute("INSERT INTO org_reading(member_id) VALUES('rpc')")
+            before = portraits._agents(old)
+            self.assertFalse(portraits._installed(old))
+            old.execute("PRAGMA query_only=ON")
+            new.deserialize(org_clean_start.build(old, channels.NOW))
+            del before["rpc"]
+            self.assertEqual(portraits._agents(new), before)
+
+
+class Portal(TestCase):
+    def setUp(self):
+        from tests import test_cloud_discussions
+        self.web = web = test_cloud_discussions.Discussion()
+        self.addCleanup(web.doCleanups)
+        web.setUp()
+        self.owner = web.user
+        with store.database(web.path, write=True) as db:
+            self.sam = channels.add(db, web.room)
+            self.ren = channels.add(db, web.room, "Ren Lane")
+            self.other = channels.create(db, "Second channel")
+            channels.add(db, self.other, "Ren Lane")
+
+    def read(self, op):
+        reply = self.web.client.get("/api/studio?op="+op, headers=self.web.headers)
+        self.assertEqual(reply.status_code, 200, reply.text)
+        return reply.json()
+
+    def save(self, member, code, previous="", status=200, **extra):
+        reply = self.web.client.post("/api/studio?op=portrait", headers=self.web.headers,
+            json=dict(member_id=member, portrait=code, previous=previous, **extra))
+        self.assertEqual(reply.status_code, status, reply.text)
+        if status == 200:
+            self.assertEqual(reply.json(), dict(member_id=member, portrait=code))
+
+    def test_owner_replay_and_newer_choice_without_change_of_authority(self):
+        initial = self.read("snapshot")
+        self.assertEqual(initial["owner_portrait"], "")
+        self.save("owner", "p10")
+        self.save("coordinator", "p16", "p01")
+        self.save("coordinator", "p16", "p01")
+        self.save("coordinator", "p03", "p01", 409)
+        self.save("coordinator", "", "p16", 400)
+        self.save(self.sam, "p08", status=403)
+        for bad in ("p17", "p00", "P01", "/image", "https://invalid.example/p01", 2, None):
+            self.save("owner", bad, "p10", 400)
+        self.save("owner", "p09", "p10", 400, action="invite")
+        after = self.read("snapshot")
+        self.assertEqual(after["owner_portrait"], "p10")
+        self.assertEqual(after["members"][0]["portrait"], "p16")
+        for field in ("version", "usage", "activity", "enabled"):
+            self.assertEqual(after[field], initial[field])
+        self.save("owner", "", "p10")
+        self.assertFalse(self.read("snapshot")["owner_portrait"])
+
+    def test_current_participant_only_and_channel_scoped_refresh(self):
+        web = self.web
+        self.save("owner", "p04")
+        web.user = replace(self.owner, email=self.sam, role="participant")
+        summary = self.read("channel-list")
+        self.assertEqual(summary["owner_portrait"], "p04")
+        self.assertEqual(summary["members"][0]["portrait"], "p01")
+        self.save("owner", "p02", "p04", 403)
+        self.save(self.ren, "p08", status=403)
+        self.save("engineering", "p05", "p02", 403)
+        self.save(self.sam, "p12")
+        self.assertEqual(self.read("channel-list")["portrait"], "p12")
+        web.user = replace(self.owner, email=self.ren, role="participant")
+        rooms = {r["id"]: r for r in self.read("channel-list")["channels"]}
+        self.assertIn("portrait_revision", rooms[web.room])
+        self.assertEqual(rooms[web.room]["revision"], summary["channels"][0]["revision"])
+        self.assertNotIn("portrait_revision", rooms[self.other])
+        folks = self.read("channel-read&member="+web.thread)["group"]["people"]
+        self.assertEqual([p.get("portrait") for p in folks if p["id"] == self.sam], ["p12"])
+        web.user = self.owner
+        self.assertEqual(web.read()["group"]["people"], folks)
+        with store.database(web.path, write=True) as db:
+            channels.remove(db, web.room, self.sam)
+            who = channels.add(db, web.room)
+        web.user = replace(self.owner, email=self.sam, role="participant")
+        self.save(self.sam, "p09", "p12", 403)
+        web.user = replace(self.owner, email=who, role="participant")
+        self.assertEqual(self.read("channel-list")["portrait"], "")
+        self.save(who, "p04")
+        self.save(who, "", "p04")
+        self.assertNotIn("portrait_revision", self.read("channel-list")["channels"][0])
+
+    def test_session_recheck_and_viewer_grant(self):
+        web = self.web
+        with patch.object(web.service.identity, "validate", side_effect=[self.owner, None]):
+            self.save("owner", "p08", status=401)
+        self.assertEqual(self.read("snapshot")["owner_portrait"], "")
+        web.user = replace(self.owner, email="guest@example.invalid", role="viewer")
+        web.service.identity.participant = None
+        self.save(self.sam, "p09", status=403)
+        web.service.identity.participant = lambda address:self.sam
+        self.save(self.sam, "p09")
+        self.save("owner", "p08", status=403)
+
+
+class Signed(TestCase):
+    def setUp(self):
+        from studio import agent_arrival
+        from tests import test_peer_placement
+        self.wire = agent_arrival
+        self.team = team = test_peer_placement.Placement()
+        self.addCleanup(team.doCleanups)
+        team.setUp()
+        self.staff = team.submit("Uma")
+        team.call(team.decision())
+        self.member = agent_arrival.call(self.staff, "status", {}, team.exchange)["member"]
+
+    def test_new_placement_signed_self_and_authorized_assignment(self):
+        team, picture = self.team, self.wire.portrait
+        self.assertEqual(picture(team.agent, team.exchange)["portrait"], "p01")
+        self.assertEqual(picture(self.staff, team.exchange)["portrait"], "p02")
+        picture(team.agent, team.exchange, member=self.member, choice="p04", previous="p02")
+        self.assertEqual(picture(self.staff, team.exchange)["portrait"], "p04")
+        with self.assertRaises(ValueError):
+            picture(self.staff, team.exchange, member="coordinator", choice="p10", previous="p01")
+        team.share(False)
+        with self.assertRaises(PermissionError):
+            picture(team.agent, team.exchange, member=self.member, choice="p11", previous="p04")
+        team.share(True)
+        with team.db() as db:
+            db.execute("UPDATE org_control SET staffing=0")
+        with self.assertRaises(PermissionError):
+            picture(team.agent, team.exchange, member=self.member, choice="p11", previous="p04")
+        picture(self.staff, team.exchange, choice="p05", previous="p04")
+        with team.db() as db:
+            self.assertEqual(portraits.current(db, self.member), "p05")
+            self.assertFalse(db.execute("SELECT 1 FROM org_turns").fetchone())
+
+    def test_signed_lost_response_reopen_and_retired_seat(self):
+        from studio.agent import Agent
+        team, picture = self.team, self.wire.portrait
+
+        def lost(message):
+            team.exchange(message)
+            raise TimeoutError()
+
+        with self.assertRaises(TimeoutError):
+            picture(self.staff, lost, choice="p07", previous="p02")
+        reopened = Agent(self.staff.path)
+        self.assertEqual(picture(reopened, team.exchange)["portrait"], "p07")
+        picture(reopened, team.exchange, choice="p07", previous="p02")
+        with self.assertRaises(store.Conflict):
+            picture(reopened, team.exchange, choice="p09", previous="p02")
+        with team.db() as db:
+            org_roster.retire(db, self.member, "Assignment ended", team.now)
+        with self.assertRaises(ValueError):
+            picture(reopened, team.exchange, choice="p10", previous="p07")
+
+    def test_unplaced_or_superseded_identity_cannot_change_a_portrait(self):
+        team = self.team
+        pending = team.submit("Lee")
+        with self.assertRaises(ValueError):
+            self.wire.call(pending, "portrait", dict(member_id=self.member, portrait="p11", previous="p02"),
+                           team.exchange)
+        with team.db() as db:
+            db.execute("UPDATE org_assembly SET batch='different'")
+        with self.assertRaises(PermissionError):
+            self.wire.portrait(self.staff, team.exchange, choice="p11", previous="p02")
+        with team.db() as db:
+            db.execute("UPDATE org_assembly SET batch=?", (team.batch,))
+        self.assertEqual(self.wire.portrait(self.staff, team.exchange)["portrait"], "p02")
+
+    def test_cli_checks_one_manual_choice(self):
+        output = StringIO()
+        with patch.object(self.wire, "https", return_value=self.team.exchange), redirect_stdout(output):
+            result = self.wire.main(["--db", str(self.staff.path), "--studio", "https://studio.example.invalid",
+                                     "portrait", "--set", "p12", "--previous", "p02"])
+        self.assertEqual(result, 0)
+        self.assertEqual(json.loads(output.getvalue()), dict(member_id=self.member, portrait="p12"))

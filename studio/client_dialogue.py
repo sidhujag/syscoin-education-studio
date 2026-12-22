@@ -5,6 +5,12 @@ import unicodedata
 from . import client_terms, text_rules
 
 
+JUDGMENT = """
+Speak in your own voice. Use your judgment. You can disagree, decline, ask,
+or offer a better idea. Explain what matters to you when it helps. Reconsider
+when the evidence changes. Respect the other person's decision and privacy."""
+
+
 class TextLengthError(ValueError):
     """Stable validation message with measurements only, never the rejected input."""
 

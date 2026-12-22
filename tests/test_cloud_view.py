@@ -54,7 +54,8 @@ class CloudView(TestCase):
         self.assertEqual((data["projects"], data["cases"], data["activity"]), ([], [], []))
         self.assertIsNone(data["members"][0]["manager_id"])
         for member in data["members"]:
-            self.assertEqual(set(member), {"id","name","role","sector","rank","manager_id","working","last_at"})
+            self.assertEqual(set(member), {"id","name","role","sector","rank","manager_id","working","last_at","portrait"})
+            self.assertRegex(member["portrait"], r"^p(0[1-9]|1[0-6])$")
             self.assertIs(member["working"], False)
             self.assertIsNone(member["last_at"])
         self.assertIn(("org_members","name"), reads)

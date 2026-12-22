@@ -67,7 +67,7 @@ def change(service,pg,data):
     now=int(time.time())
     enable=data.get("enabled")
     if type(enable) is not bool:
-        raise ValueError("Choose whether Aster may commission Studio fixes.")
+        raise ValueError("Choose whether the coordinator may commission Studio fixes.")
     with store.database(service.swarm.db_path,write=True) as db:
         if not org_coding.installed(db):
             raise ValueError("Engineering is unavailable.")

@@ -1,0 +1,66 @@
+# Optional overlay for the two independent, single-visit Attendee workers.
+# Each sees only its own renderer at Attendee's fixed Compose hostname.
+x-stage: &stage
+  image: studio-meet-participant:edcbb5e-1
+  platform: linux/amd64
+  pull_policy: never
+  user: app
+  entrypoint: [python3, -IB, /studio/renderer.py]
+  command: []
+  init: true
+  restart: unless-stopped
+  logging: {driver: none}
+  read_only: true
+  healthcheck:
+    test: [CMD, curl, -fsS, --max-time, '2', 'http://127.0.0.1:8000/ready']
+    interval: 10s
+    retries: 2
+    timeout: 3s
+    start_period: 20s
+  cap_drop: [ALL]
+  # This process uses the default Docker sandbox and has no browser or devices.
+  security_opt: ["no-new-privileges:true"]
+  mem_limit: 1024m
+  shm_size: 256m
+  cpus: 1
+  pids_limit: 256
+  environment: {HOME: /tmp, OPENBLAS_NUM_THREADS: '1'}
+  tmpfs: ["/tmp:rw,nosuid,nodev,size=128m"]
+  volumes:
+    - ./renderer.py:/studio/renderer.py:ro
+    - ./display.py:/studio/display.py:ro
+    - ./paint.py:/studio/paint.py:ro
+    - ./stage-assets/fonts:/usr/local/share/fonts:ro
+    - ./stage-assets:/studio/stage-assets:ro
+    - ./certs/leaf.pem:/studio/leaf.pem:ro
+
+services:
+  api:
+    environment:
+      ENABLE_VOICE_AGENTS: "true"
+      VOICE_AGENT_URL_PREFIX_ALLOWLIST: "https://studio-voice.internal:8443/studio-stage/"
+  audio:
+    networks:
+      stage_one:
+        aliases: [studio-voice.internal]
+      stage_two:
+        aliases: [studio-voice.internal]
+  first:
+    networks: [stage_one]
+  second:
+    networks: [stage_two]
+  renderer_one:
+    <<: *stage
+    networks:
+      stage_one:
+        aliases: [attendee-webpage-streamer-local]
+  renderer_two:
+    <<: *stage
+    networks:
+      stage_two:
+        aliases: [attendee-webpage-streamer-local]
+networks:
+  stage_one:
+    internal: true
+  stage_two:
+    internal: true

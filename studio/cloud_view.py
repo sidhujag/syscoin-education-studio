@@ -2,7 +2,7 @@
 
 import time
 
-from . import org_founder, org_store
+from . import org_founder, org_portraits, org_store
 
 
 # Reports can double as private chat replies. Use the same visibility rule
@@ -59,9 +59,11 @@ def snapshot(swarm, now=None, *, owner=False):
                            (now - org_store.DAY,)).fetchone()[0]
         pending = org_founder.pending(db)
         members = _members(db, now) if owner or not pending else []
+        org_portraits.members(db, members)
         from . import org_team_plan
         departments = org_team_plan.planned(db) if owner else []
         if owner:
+            owner_portrait = org_portraits.current(db, "owner")
             from . import cloud_presence, org_chat, org_arrival_mail, org_worklog, org_shared_work
             outside=org_arrival_mail.external(db)
             if outside:
@@ -109,7 +111,7 @@ def snapshot(swarm, now=None, *, owner=False):
             WHERE m.active=1 AND {_SHARED_EVENT}
             ORDER BY e.id DESC LIMIT 24""")]
     return dict(now=now, enabled=bool(control["enabled"]), version=control["version"],
-                **({"inbox":inbox} if owner else {}),
+                **({"inbox":inbox, "owner_portrait":owner_portrait} if owner else {}),
                 **({"app_revision":app_revision} if app_revision is not None else {}),
                 **({"shared_work":{"enabled":sharing}} if owner and outside else {}),
                 **({"departments":departments} if departments else {}),

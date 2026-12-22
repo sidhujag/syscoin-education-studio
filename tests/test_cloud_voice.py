@@ -841,6 +841,20 @@ class Live(TestCase):
             self.assertIn("error",json.loads(event["item"]["output"]))
         self.assertEqual(self.f.rows(self.f.owner,"SELECT count(*) FROM org_voice_tools"),[(0,)])
 
+    def test_quiet_private_call_stays_on_the_original_session_past_thirty_minutes(self):
+        self.start()
+        start,expires=self.f.rows(self.f.owner,"SELECT start,expires FROM org_calls")[0]
+        self.assertGreater(expires,start+3601)
+        for offset in (1799,1800,1801,3601):
+            with patch.object(cloud_voice.time,"time",return_value=start+offset):
+                self.assertEqual(self.commands(seconds=offset),{"events":[],"saved":0})
+        self.assertEqual(len(self.sent),1)
+        self.end()
+        self.assertEqual(self.f.rows(self.f.owner,"SELECT status,live_seconds FROM org_calls"),
+                         [("ended",3601)])
+        with self.assertRaises(store.Conflict):
+            self.commands(seconds=3602)
+
     def test_final_capture_can_arrive_at_expiry_without_new_conversation(self):
         self.start()
         self.dm("Keep this for our next meeting.")

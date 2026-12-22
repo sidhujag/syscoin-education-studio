@@ -111,7 +111,7 @@ function evidenceEditor(fields,item,amend,benchmarks,registry){
       "Only selected benchmarks count. The total can be higher.";
     for(const [,input] of minima)input.disabled=any.checked;
     count.options[0].disabled=kind==="equal_output";
-    const total=any.checked?0:minima.reduce((sum,[,input])=>sum+Number(input.value),0);
+    const total=any.checked?Number(count.value):minima.reduce((sum,[,input])=>sum+Number(input.value),0);
     if(automatic||count.selectedOptions[0]?.disabled)
       count.value=String(Math.min(8,Math.max(count.options[0].disabled?2:1,total)));
     options.classList.toggle("measured",measured);

@@ -47,6 +47,129 @@ class Context(TestCase):
         client = Client(self.p.agent,self.p.exchange)
         return client.publish(need(),grant=client.sync()["grant"],operation="release")["id"]
 
+    def test_reply_uses_only_the_linked_post_from_this_stay(self):
+        room = self.f.owner("create_group", title="Planning", members=["coordinator", self.f.member])["group_id"]
+
+        def post(body, **fields):
+            return self.f.owner("group_message", group_id=room, revision=1,
+                                body="@Leo Grey "+body, **fields)["event_id"]
+
+        first = post("Can you check the blue route?")
+        self.model.return_value = decision("read")
+        self.assertEqual(self.f.wake(decide=True), "completed")
+        post("We also have a green route.")
+        self.assertEqual(self.f.wake(decide=True), "completed")
+        original = post("Should we go with that?", reply_to=first)
+        self.f.a = Agent(self.f.fleet.slot("agent"))
+        msg, = mail.poll(self.f.a, self.p.exchange)["result"]["messages"]
+        self.assertEqual((msg["id"], msg.get("reply_to")), (original, first))
+        self.assertIn("blue", msg["quote"]["text"])
+        self.model.return_value = decision("answer", "I'd try it.")
+        self.assertEqual(self.f.wake(decide=True), "completed")
+        prompt = self.model.call_args.args[1]
+        self.assertIn("blue", prompt)
+        self.assertNotIn("green", prompt)
+        utterance = self.f.history(f"group:{room}")[-1]
+        self.assertEqual(utterance["reply_to"], original)
+        post("What could change your mind?", reply_to=utterance["id"])
+        self.model.return_value = decision("read")
+        self.assertEqual(self.f.wake(decide=True), "completed")
+        prompt = self.model.call_args.args[1]
+        self.assertIn("I'd try it.", prompt)
+        self.assertNotIn("blue", prompt)  # No transitive quotation.
+        self.assertEqual(self.f.wake(decide=True), "idle")
+
+    def test_group_quote_stays_with_its_audience(self):
+        colleague = self.p.submit("Ivy Moore")
+        self.p.call(self.p.decision("new-member"))
+        extra = agent_arrival.call(colleague, "status", {}, self.p.exchange)["member"]
+        room = self.f.owner("create_group", title="Planning", members=["coordinator", self.f.member])["group_id"]
+        key = self.f.owner("group_message", group_id=room, revision=1, body="@Leo Grey Blue route?")["event_id"]
+        self.model.return_value = decision("read")
+        self.assertEqual(self.f.wake(decide=True), "completed")
+        self.f.owner("group_message", group_id=room, revision=1, body="@Leo Grey What next?", reply_to=key)
+        before, = mail.poll(self.actor, self.p.exchange)["result"]["messages"]
+        self.assertIn("Blue", before["quote"]["text"])
+        self.f.owner("add_group", group_id=room, revision=1, members=[extra])
+        with self.assertRaises(ValueError):
+            mail.deliver(self.actor, before["id"], "My earlier draft.", self.p.exchange)
+        after, = mail.poll(self.actor, self.p.exchange)["result"]["messages"]
+        self.assertNotIn("quote", after)
+        self.assertNotIn("Blue", str(after))
+        self.assertEqual(self.f.wake(decide=True), "completed")
+        self.assertNotIn("Blue", self.model.call_args.args[1])
+
+    def test_public_turn_offers_listening_with_no_private_context(self):
+        self.actor.remember("Confidential lapis dossier.")
+        room = self.f.owner("create_group", title="Open discussion", members=["coordinator", self.f.member])["group_id"]
+        for action, body in (("read", ""), ("answer", "Here is another possibility.")):
+            event = self.f.owner("group_message", group_id=room, revision=1, body="@Leo Grey Heads up.")["event_id"]
+            self.model.return_value = decision(action, body)
+            self.assertEqual(self.f.wake(decide=True), "completed")
+            prompt = self.model.call_args.args[1]
+            self.assertIn("Leo Grey", prompt)
+            self.assertNotIn("lapis", str(self.model.call_args))
+            sent = self.requests("deliver")[-1]
+            self.assertEqual((sent["event"], sent["body"]), (event, body))
+            self.assertEqual(len(self.f.history(f"group:{room}")), 3 if body else 1)
+            self.assertEqual(self.f.wake(decide=True), "idle")
+        self.assertEqual(self.model.call_count, 2)
+        self.assertFalse(any(s.get("lookup") for s in self.requests("poll")))
+
+    def test_read_is_not_a_reply_or_an_owner_acknowledgement(self):
+        self.f.group_question()
+        self.model.return_value = decision("read", "accidental post")
+        self.assertEqual(self.f.wake(decide=True), "failed")
+        self.f.owner(body="What did you decide?")
+        self.model.return_value = decision("read")
+        self.assertEqual(self.wake(), "failed")
+        self.assertFalse(self.requests("deliver"))
+
+    def test_room_style_change_holds_a_draft_after_restart(self):
+        self.actor.memory(enabled=True, profile="I compare options.")
+        thread, event = self.f.group_question()
+
+        def drop(packet):
+            if packet["action"] == "deliver":
+                raise TimeoutError
+            return self.p.exchange(packet)
+
+        self.model.return_value = decision("answer", "I would choose the second one.")
+        self.assertEqual(self.f.wake(decide=True, send=drop), "check slot")
+        self.actor = self.f.a = Agent(self.f.fleet.slot("agent"))
+        self.actor.memory(profile="I explain a single small experiment.")
+        self.assertEqual(self.f.wake(decide=True), "held")
+        self.assertEqual(len(self.f.history(thread)), 1)
+        self.model.assert_called_once()
+        self.assertEqual(mail.deliver(self.actor, event, "", self.p.exchange)["result"]["state"], "read")
+
+    def test_unstarted_group_turn_can_take_its_first_style_after_permission(self):
+        self.actor.memory(enabled=True, profile="I compare options.")
+        thread, event = self.f.group_question()
+        with self.actor.store(write=True) as db:
+            ai.revoke(db, self.actor.actor, "llama:test")
+        self.assertEqual(self.f.wake(decide=True), "held")
+        self.model.assert_not_called()
+        self.actor.memory(profile="I explain one small experiment.")
+        self.f.private_model()
+        self.model.return_value = decision("read")
+        self.assertEqual(self.f.wake(decide=True), "completed")
+        self.assertNotIn("I compare options.", str(self.model.call_args))
+        self.assertIn("I explain one small experiment.", str(self.model.call_args))
+        self.assertEqual([r["id"] for r in self.f.history(thread)], [event])
+
+    def test_group_decision_uses_style_without_private_memories(self):
+        note = self.actor.remember("Retain private Westport plans.")
+        self.actor.memory(enabled=True, profile="I compare alternatives.", core=[note])
+        thread, event = self.f.group_question()
+        self.model.return_value = decision("read")
+        self.assertEqual(self.f.wake(decide=True), "completed")
+        self.assertIn("I compare alternatives.", str(self.model.call_args))
+        self.assertNotIn("Westport", str(self.model.call_args))
+        self.assertEqual(self.f.wake(decide=True), "idle")
+        self.model.assert_called_once()
+        self.assertEqual([r["id"] for r in self.f.history(thread)], [event])
+
     def start(self, **options):
         self.f.owner(body="What did you find?")
         self.model.return_value = decision("worklog")

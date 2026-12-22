@@ -1,3 +1,4 @@
+import { paintPortrait } from "./portraits.js";
 import { $, node, text, answerWithSources, memberRole, avatarInitials, avatarHue, showProgress, rememberPosition } from "./ui.js";
 import { mediaDraft, mediaViewer } from "./media.js";
 
@@ -75,6 +76,79 @@ export function memberPreferences(api,member){
   return {draw,reset,editing};
 }
 
+// This belongs to the appointment, including independent workers whose
+// private voice and memory settings are controlled by their own operator.
+export function roleGuidance(api,member){
+  const panel=$("member-guidance"),field=$("role-brief"),save=$("role-save");
+  const undo=$("role-reset"),keep=$("role-keep"),compare=$("role-conflict");
+  let saved=null,pending=null,uncertain=null,conflict=false;
+  const valid=row=>row&&row.member===member()&&row.member&&typeof row.assignment==="string"&&
+    !!row.assignment&&Number.isSafeInteger(row.revision)&&row.revision>=0&&typeof row.text==="string";
+  const editing=()=>!!saved&&!!(pending||uncertain||conflict||field.value.trim()!==saved.text);
+  function controls(note=""){
+    save.disabled=!!pending||conflict||!editing();
+    save.textContent=saved?.text&&!field.value.trim()?"Clear guidance":"Save guidance";
+    undo.hidden=!!pending||!editing();
+    compare.hidden=!conflict;
+    text("role-current",conflict?saved.text||"No saved guidance.":"");
+    text("role-note",pending?"Saving…":note);
+  }
+  function reset(){
+    saved=pending=uncertain=null;
+    conflict=false;field.value="";
+    panel.hidden=true;panel.open=false;
+    controls();
+  }
+  function draw(row){
+    if(!valid(row)){reset();return;}
+    if(saved&&row.revision<saved.revision)return;
+    const changed=saved&&row.assignment!==saved.assignment;
+    if(!saved||changed){
+      reset();panel.hidden=false;
+      saved=row;field.value=row.text;
+      controls(changed?"Assignment changed. Check the new role before editing.":"");
+      return;
+    }
+    if(row.revision===saved.revision)return;
+    const sent=pending||uncertain;
+    const confirmed=sent&&sent.text===row.text;
+    const dirty=editing()&&field.value.trim()!==row.text;
+    saved=row;pending=uncertain=null;
+    conflict=dirty&&!confirmed;
+    if(!dirty&&field.value!==row.text&&(!confirmed||document.activeElement!==field))field.value=row.text;
+    controls(conflict?"Changed elsewhere. Compare the two versions.":
+      confirmed?(dirty?"Earlier draft saved.":row.text?"Saved.":"Guidance cleared."):"Updated elsewhere.");
+  }
+  field.oninput=()=>controls(conflict?"Compare the two versions before saving.":"");
+  undo.onclick=()=>{
+    if(!saved||pending)return;
+    field.value=saved.text;uncertain=null;conflict=false;controls();
+  };
+  keep.onclick=()=>{if(conflict){conflict=false;controls("Draft kept. Save to replace the current guidance.");}};
+  save.onclick=async()=>{
+    if(!saved||saved.member!==member()||!panel.open||panel.hidden||save.disabled)return;
+    const request=pending={...saved,text:field.value.trim()};
+    uncertain=null;controls();
+    try{
+      const {role_brief:row}=await api("role-brief",request);
+      if(pending!==request||member()!==request.member)return;
+      if(!valid(row)||row.assignment!==saved.assignment||row.text!==request.text||
+        row.revision<=saved.revision)throw Error();
+      draw(row);
+    }catch(error){
+      if(pending!==request||member()!==request.member)return;
+      pending=null;
+      if(error.status===400){controls("Use plain work guidance without private details.");return;}
+      // A fresh conversation read can still confirm a lost response. Only
+      // another explicit save can write, always against the displayed revision.
+      uncertain=request;
+      controls(error.status===409?"Assignment or guidance changed. Check the next update.":
+        "Save unconfirmed. Your draft is here.");
+    }
+  };
+  return {draw,reset,editing};
+}
+
 function initials(name){
   return name.trim().split(/\s+/u).slice(0,2).map(word=>[...word][0]).join("");
 }
@@ -83,6 +157,7 @@ function sender(article,id,name){
   const face=node("span","post-face");
   face.ariaHidden="true";
   face.dataset.hue=avatarHue(id);
+  face.dataset.author=id;
   face.dataset.initials=avatarInitials(name||"?");
   article.classList.add("message-post");
   article.append(face);
@@ -144,7 +219,7 @@ export function messageSize(value){
   return {over:left<0,hint:left<0?"Shorten your message to "+limit.toLocaleString("en")+" characters.":
     left<100?left+(left===1?" character left":" characters left"):""};
 }
-export function chatPanel({api,name,steering,busy,refresh,ready,references,names:directory,model,meetReference,sharedVoice,removed,openDiscussion,openQuote,apps}){
+export function chatPanel({api,name,portrait,steering,busy,refresh,ready,references,names:directory,model,meetReference,sharedVoice,removed,openDiscussion,openQuote,apps}){
   const box=$("messages"),input=$("draft"),tray=$("emoji-tray");
   const hint=value=>text("receipt",value);
   // Independent prompts can clear themselves without clearing a delivery
@@ -159,7 +234,13 @@ export function chatPanel({api,name,steering,busy,refresh,ready,references,names
   const media=mediaDraft({api,hint,feedback:prompt(),remember:()=>rememberPosition(box),changed(){showQuestion();previewPost();},model,
     locked:()=>!active?.owner||input.readOnly||busy()||!!steering.selected()||$("send").hidden});
   const viewer=mediaViewer(api,hint,refresh,name,{removed});
-  let people=new Map();
+  let people=new Map(),humanPortraits=new Map();
+  function repaintFaces(){
+    for(const face of box.querySelectorAll("[data-author]")){
+      const id=face.dataset.author;
+      paintPortrait(face,portrait(id)||humanPortraits.get(id));
+    }
+  }
   const author=id=>id==="owner"?"You":people.get(id)||name(id);
   let target=null,signature="",active=null,speaking=null,draftVisit;
   const unsent=new Map();
@@ -346,6 +427,7 @@ export function chatPanel({api,name,steering,busy,refresh,ready,references,names
     media.setMode(independent?"none":channel?"channel":"hosted");
     $("attach").hidden=independent;
     text("person",title);text("sector",sub);
+    paintPortrait($("chat-avatar"),null);
     text("chat-avatar",group?"#":avatarInitials(title));
     $("detail").classList.toggle("channel-chat",group);
     $("detail").classList.toggle("view-only",!owner);
@@ -358,7 +440,7 @@ export function chatPanel({api,name,steering,busy,refresh,ready,references,names
   function reset(){
     sending=null;unsent.clear();cited.clear();
     offered=used=0;question.textContent="";question.hidden=true;
-    members=[];people.clear();dismiss();
+    members=[];people.clear();humanPortraits.clear();dismiss();
     active=speaking=target=null;signature="";draftVisit=undefined;
     viewer.reset();media.reset();emojis(false);
     $("typing").hidden=true;text("typing","");
@@ -517,7 +599,7 @@ export function chatPanel({api,name,steering,busy,refresh,ready,references,names
       faces.ariaHidden="true";
       for(const who of info.participants){
         const face=node("span","thread-face",initials(author(who)));
-        face.title=author(who);faces.append(face);
+        face.dataset.author=who;face.title=author(who);faces.append(face);
       }
       const when=date.toDateString()===new Date().toDateString()?
         date.toLocaleTimeString([],{hour:"numeric",minute:"2-digit"}):date.toLocaleDateString([],{month:"short",day:"numeric"});
@@ -532,6 +614,7 @@ export function chatPanel({api,name,steering,busy,refresh,ready,references,names
     const current=list.group?.people||[];
     if(list.group?.title)input.placeholder="Message #"+list.group.title;
     people=new Map([...Object.entries(list.names||{}),...current.map(p=>[p.id,p.name])]);
+    humanPortraits=new Map(current.map(p=>[p.id,p.portrait]));
     const next=[...(list.group?.members||[]),...current.map(p=>p.id)];
     if(!ready()||JSON.stringify(next)!==JSON.stringify(members)||!$("audience").hidden) dismiss();
     members=next;
@@ -550,7 +633,7 @@ export function chatPanel({api,name,steering,busy,refresh,ready,references,names
     const names=new Set([...next,...list.items.map(i=>i.member_id),...changes.flatMap(c=>[c.actor,...c.members])]);
     const shell=apps();
     const key=JSON.stringify([list.items,list.directions,allowReply,changes,list.names,Array.from(names,author),!!shell]);
-    if(key===signature)return;
+    if(key===signature)return repaintFaces();
     const restore=rememberPosition(box);
     // Fold only replies the server has associated with a real group root.
     // Keep the first row for an off-page root, so it stays easy to reach.
@@ -619,6 +702,7 @@ export function chatPanel({api,name,steering,busy,refresh,ready,references,names
     if(!entries.length)box.append(node("p","empty",active?.group?"No messages yet.":"Your private conversation will appear here."));
     // Task chips affect row height. Finish the row before restoring the
     // anchor or the latest lines can be pushed below the composer.
+    repaintFaces();
     decorate(box,list.items);
     restore();
     signature=key;
@@ -725,6 +809,8 @@ export function chatPanel({api,name,steering,busy,refresh,ready,references,names
       input.placeholder="Message "+p.name.split(" ")[0]+"…";
     }
     if(p)$("chat-avatar").dataset.hue=avatarHue(selected);
+    paintPortrait($("chat-avatar"),p?.portrait);
+    repaintFaces();
     if(p?.independent)text("sector",sharedVoice()?"Independent worker · Studio voice":
       media.available()?"Independent worker · Previews":
       sharedVoice()===false?"Independent worker · Text only":"Independent worker");

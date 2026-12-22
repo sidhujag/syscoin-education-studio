@@ -35,6 +35,8 @@ def prepare(agent, transport, msg, *, private_text=False, snapshot=None):
     from dataclasses import replace
     with agent.store() as db:
         plan = memory.owner_plan(db, msg, agent_local.now())
+        if plan:
+            member = wire._link(db)["member"]
     if not plan:
         return
     items, check = _read(agent, transport, msg, plan.recall, snapshot=snapshot)
@@ -60,7 +62,19 @@ def prepare(agent, transport, msg, *, private_text=False, snapshot=None):
                 if progress := memory.progress(db, frame.scope):
                     frame = replace(frame, local_progress=progress)
         if earlier := source.get("earlier"):
-            frame = replace(frame, recent=tuple(earlier))
+            # Give the model the point of view of the actual participant.
+            # Do this only on a projection. The exact signed events and
+            # their digests still govern revalidation before delivery.
+            def attributed(line):
+                sender = line.get("sender")
+                role = "you" if sender == member else "owner" if sender == "owner" else "other"
+                # Bind the perspective before its text, from the signed
+                # sender only. Even an accurate recollection of our own
+                # suggestion says nothing about who adopted it.
+                basis = "your past words only" if role == "you" else "participant statement"
+                return dict(speaker=role, basis=basis, id=line["id"], at=line["at"],
+                            sender=sender, text=line["text"])
+            frame = replace(frame, recent=tuple(map(attributed, earlier)))
         if speech := source.get("speech"):
             # The current question's stamp in frame.source already covers
             # every passage. No transcript goes into the worker's notebook.
@@ -102,10 +116,11 @@ def current(db, request, *, private_text=True):
             digest(memory.progress(db, saved["scope"])) != saved["progress_check"]):
         return False
     return bool(cfg and cfg["revision"] == saved["revision"] and memory.owner(db) == saved["scope"]
+                and memory.perspectives_current(db, saved["scope"], saved.get("perspectives"))
                 and memory._valid(db, draft.get("origins", {})))
 
 
-def recheck(agent, transport, msg, request, *, snapshot=None):
+def recheck(agent, transport, msg, request, *, snapshot=None, reply=None):
     """Recheck the inputs to a paid or interrupted choice before its next step."""
     with agent.store() as db:
         saved = memory.pending(db, request)
@@ -117,6 +132,15 @@ def recheck(agent, transport, msg, request, *, snapshot=None):
     items, check = _read(agent, transport, msg, ids, snapshot=snapshot)
     if check != saved["check"] or msg["id"] not in {item["id"] for item in items}:
         raise ValueError("A source changed. Review this reply.")
+    # Studio checks this again under the delivery lock. If a draft that
+    # used separate evidence already fails that check, leave this DM for
+    # review before signing anything. Retrying the same draft indefinitely
+    # would keep the next conversation from reaching the worker.
+    if reply is not None:
+        from .client_dialogue import safe_answer
+        if (any(i["id"] != msg["id"] or i.get("speech") for i in items)
+                and not safe_answer(msg, reply, history=True)):
+            raise ValueError("Review the private response before sending.")
     return dict(recall=ids, recall_check=check)
 
 

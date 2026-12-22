@@ -95,7 +95,7 @@ def configuration(argv):
     parser.add_argument("--steps", type=int, default=1, choices=range(1, 17), metavar="N",
                         help="Maximum steps on the first goal, from 1 to 16 (default 1)")
     parser.add_argument("--decide", action="store_true",
-                        help="Use each agent's selected private generator for a first-step decision")
+                        help="Use the selected private model for initial decisions and optional group replies")
     parser.add_argument("--mail", action="store_true",
                         help="On idle slots, answer one message from the linked Studio using the selected "
                              "personal model. This can spend an existing paid grant for private messages.")

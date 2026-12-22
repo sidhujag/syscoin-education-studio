@@ -192,6 +192,8 @@ def _roster(old, db, now):
                CASE WHEN NOT eligible THEN coalesce(retired_at,?) END,''
         FROM people""", (now,)))
     db.execute("INSERT INTO org_minds(id) SELECT id FROM org_members")
+    from . import org_portraits
+    org_portraits.preserve(db, original=old)
     # Formation revalidates the version and roster in this private image,
     # then advances the version before it can become visible to readers.
     ctl = dict(store.settings(old),now=now)

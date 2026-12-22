@@ -72,7 +72,7 @@ async def session(fleet,cfg,receive,send,*,binding=None):
     sent = False
     try:
         nonce = secrets.token_hex(32)
-        await send(dict(type="ready",nonce=nonce))
+        await send(dict(type="ready",nonce=nonce,displays=True))
         async with asyncio.timeout(12):
             packet = await receive()
         grant = await _admit(fleet,cfg,packet,nonce,binding)

@@ -128,6 +128,7 @@ async def _host(info):
                 grant=await _read(proc)
                 if grant=={"busy":True}:
                     raise _Unavailable("busy")
+                lobby.stage_ready=grant.pop("stage",None) is True
                 capacity=grant.get("capacity")
                 if set(grant)!={"capacity"} or type(capacity) is not int or not 1<=capacity<=42:
                     raise _Unavailable("transport")
@@ -148,7 +149,9 @@ async def _host(info):
                     connect_timeout=6,login_timeout=9,encoding=None,
                     keepalive_interval=5,keepalive_count_max=3))
                 proc=await enter(conn.create_process(_LEASE,request_pty=False,stderr=engine.DEVNULL))
-                token,path,capacity=_lease(await _read(proc),user)
+                grant=await _read(proc)
+                lobby.stage_ready=grant.pop("stage",None) is True
+                token,path,capacity=_lease(grant,user)
                 port=await listen()
                 await enter(conn.forward_remote_path_to_port(path,_LOCAL,port))
                 local=await enter(conn.forward_local_port(_LOCAL,0,_LOCAL,18765))

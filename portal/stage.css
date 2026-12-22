@@ -1,0 +1,36 @@
+.stage-toggle{min-height:44px;position:relative}
+.stage-toggle.ready::after{content:"";position:absolute;right:4px;top:4px;border-radius:50%;background:var(--mint);width:7px;height:7px}
+.stage-toggle[aria-pressed=true]{background:#254535;border-color:#679c80;color:var(--mint)}
+.studio-stage{overflow-wrap:anywhere;padding:8px;display:grid;gap:5px;container-type:inline-size}
+.studio-stage :is(video,canvas){display:block;width:100%;max-height:max(155px,36dvh);object-fit:contain;border-radius:10px;background:#091713}
+/* Leave room for the timeline and playback controls below the slide. */
+#call-presentation canvas{max-height:max(120px,var(--visual-limit) - 100px)}
+/* Reserve the transport row below a published clip in the call viewport. */
+#call-presentation video[src^="/clips/"]{max-height:clamp(120px,42dvh - 64px,336px)}
+@media(max-height:560px){
+ #call-presentation video[src^="/clips/"]{max-height:max(105px,38dvh - 64px)}
+}
+.studio-stage .stage-empty{margin:4px 0;color:var(--fg);font-size:14px}
+.stage-player,.stage-clip{display:grid;gap:4px}
+.stage-actions,.stage-timeline{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.stage-actions :is(button,a){min-height:44px;line-height:1.2;padding:8px 10px;font-size:14px}
+.stage-actions button{flex:1 1 auto}
+.stage-actions a{display:flex;align-items:center}
+.stage-actions button:focus-visible{outline-offset:0}
+.stage-timeline input[type=range]{accent-color:var(--mint);flex:1;cursor:pointer;min-height:36px;padding:0;margin:0}
+.stage-clock{color:var(--muted);font:12px var(--mono);font-variant-numeric:tabular-nums}
+.stage-notice{display:block;color:var(--mint)}
+.stage-notice:empty{display:none}
+.stage-text{padding:12px;border-radius:10px;line-height:1.35;background:linear-gradient(120deg,#142e27,#0b191b)}
+.stage-text small{display:block;color:var(--mint);font-size:12px;border-left:3px solid #ffce8e;padding-left:7px}
+.stage-text strong{display:block;margin:8px 0 4px;font-size:18px;line-height:1.2}
+.stage-text p{margin:0;color:#c5d8d0;font-size:14px}
+.stage-text ol{display:grid;gap:3px;margin:10px 0 0;padding:0;font-size:14px;list-style-position:inside}
+.stage-text li{padding:4px 8px;border-radius:5px;background:#233e36}
+.stage-text .code li{white-space:pre-wrap;font:13px/1.35 var(--mono)}
+.stage-text .flow li{border-left:3px solid #688779}
+.stage-text li.current{background:var(--mint);color:#0b241c}
+@container (max-width:340px){
+ .stage-actions{gap:4px}
+ .stage-actions :is(button,a){padding-inline:6px;font-size:13px}
+}

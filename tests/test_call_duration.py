@@ -1,0 +1,222 @@
+"""Clock, roster, and real local call lifecycles. No Google or model accounts."""
+import asyncio
+from dataclasses import replace
+from datetime import datetime, timezone
+import time
+from unittest import IsolatedAsyncioTestCase, TestCase
+
+from studio import cloud_calendar as calendar, cloud_meet as meet, cloud_voice
+from studio import org_attendance as attendance, org_store as store
+from studio.cloud_meet_presence import Attendance
+from tests import test_meet_receipts as fixtures
+from tests.test_meet_organizer import edge, NAME
+
+
+class Owner(TestCase):
+    def setUp(self):
+        self.events = {}
+        self.owner = Attendance()
+
+    def report(self, *rows, organizer=NAME):
+        for row in rows:
+            self.events[row["participant_uuid"], row["timestamp_ms"], row["event_type"]] = row
+        self.owner.update(self.events, organizer)
+        return self.owner.confirmed, self.owner.left
+
+    def test_name_alone_never_grants_overtime_and_someone_else_can_leave(self):
+        self.assertEqual(self.report(edge("other"), edge("chair", "Other",host=True)), (False, False))
+        self.assertEqual(self.report(edge("owner","Rene\u0301e Stone",at=1200,host=True)), (True, False))
+        self.assertEqual(self.report(edge("other",kind="leave",at=1400)), (True, False))
+        self.assertEqual(self.report(edge("owner",kind="leave",at=2100)), (False, True))
+        self.assertEqual(self.report(edge("owner",at=2400,host=True)), (False, True))
+
+    def test_a_late_organizer_resolves_the_provisional_chair_only_once(self):
+        self.assertEqual(self.report(edge("early","Chair",host=True),organizer=""), (True,False))
+        self.assertEqual(self.report(edge("owner",at=1120,host=True)), (True,False))
+        self.assertEqual(self.report(edge("early",kind="leave",at=1200)), (True,False))
+        self.assertEqual(self.report(edge("other","Chair",at=1300,host=True),
+                                     edge("owner",kind="leave",at=1320),organizer="Chair"), (False,True))
+
+    def test_same_person_changes_device_and_different_person_retains_name(self):
+        phone=dict(edge("p",host=True),participant_user_uuid="host")
+        self.assertEqual(self.report(phone), (True, False))
+        laptop=dict(edge("b","Different label",at=1120,host=True),participant_user_uuid="host")
+        self.assertEqual(self.report(edge("p",kind="leave",at=1100),laptop), (True, False))
+        self.assertEqual(self.report(edge("b",kind="leave",at=1400),
+                         dict(edge("c",at=1400,host=True),participant_user_uuid="other")), (False, True))
+
+    def test_multiple_devices_cannot_be_resolved_by_display_name(self):
+        self.assertEqual(self.report(edge("one",host=True),edge("two",host=True)),(False,False))
+        self.assertEqual(self.report(edge("two",kind="leave",at=1100)),(False,False))
+
+    def test_host_left_during_initial_roster_read(self):
+        self.assertEqual(self.report(edge("person",kind="leave"),edge("person",host=True)),(False,True))
+
+    def test_host_role_is_required_even_when_calendar_has_no_display_name(self):
+        self.assertEqual(self.report(edge("a"),organizer=""), (False,False))
+        self.assertEqual(self.report(edge("b",at=1100,host=True),organizer=""), (True,False))
+        self.assertEqual(self.report(edge("b",kind="update",at=1200),organizer=""), (False,False))
+        self.assertEqual(self.report(edge("b",kind="leave",at=1300),organizer=""), (False,True))
+
+
+def stamp(t):
+    return dict(dateTime=datetime.fromtimestamp(t,timezone.utc).isoformat())
+
+
+class QuietVisit(IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.f = f = fixtures.ReturnWatch()
+        f.enterContext = self.enterContext
+        await f.asyncSetUp()
+        self.path = f.path
+        self.owner = "owner@example.invalid"
+        self.contacts = {f.actor:f.invite.address}
+        self.event = dict(id="quiet", start=stamp(f.now-1810), end=stamp(f.now+25),
+            organizer=dict(email=self.owner,displayName=NAME), status="confirmed",
+            attendees=[dict(email=f.invite.address,responseStatus="accepted")], hangoutLink=f.invite.link)
+        self.invite = self.poll(f.now)[f.actor]
+        self.ticket = self.invite.ticket
+        f.calendar.poll=self.poll
+        f.invite=self.invite
+
+    def poll(self, now, *, replies=None, following=None):
+        return calendar.invitations([self.event],self.owner,self.contacts,now,
+                                    replies=replies,following=following)
+
+    def join(self):
+        f=self.f
+        cloud_voice.reserve(f.service,f.actor,self.ticket,room=self.invite.room,
+                            invitation=self.invite,expiry=self.invite.start+cloud_voice.LENGTH)
+        cloud_voice.mark_live(f.service,self.ticket,"one")
+
+    def observe(self, db, now):
+        attendance.observe_host(db,self.ticket,now)
+        return attendance.following(db,now)
+
+    def test_event_end_is_not_a_fresh_invitation(self):
+        f=self.f
+        self.join()
+        with store.database(self.path,write=True) as db:
+            for delta in (0,20,40,60,80,100):
+                now=f.now+delta
+                if delta:
+                    self.observe(db,now-10)
+                permits=self.observe(db,now)
+                invitations=self.poll(now,following=permits)
+                self.assertTrue(attendance.allowed(db,self.ticket,now))
+                if now>=self.invite.end:
+                    self.assertFalse(self.poll(now))
+                    self.assertNotIn(f.actor,self.poll(now,following={}))
+                active=attendance.sync(db,invitations,now)[f.actor]
+                self.assertEqual((active.scheduled,active.end),(self.invite.end,now+attendance.FRESH))
+                self.assertEqual(active.ticket,self.ticket)
+                with self.assertRaises(store.Conflict):
+                    attendance.claim(db,invitations[f.actor],now)
+            self.assertFalse(attendance.following(db,now+16))
+            self.assertFalse(attendance.allowed(db,self.ticket,now+16))
+            self.assertEqual(db.execute("SELECT count(*) FROM org_calls").fetchone()[0],1)
+
+    def test_a_late_roster_read_cannot_revive_a_call_or_extend_its_recording_window(self):
+        self.join()
+        with store.database(self.path,write=True) as db:
+            start=self.f.now
+            permits=self.observe(db,start)
+            attendance.sync(db,self.poll(start,following=permits),start)
+            end=self.invite.end
+            self.assertTrue(attendance.allowed(db,self.ticket,end-1))
+            self.assertEqual(attendance.window(db,self.ticket,end),(False,end))
+            self.assertFalse(self.observe(db,end+1))
+            self.assertFalse(attendance.allowed(db,self.ticket,end+1))
+
+    def test_separate_caption_and_participant_cursors(self):
+        from studio.cloud_captions import Captions
+        events=[edge("lead",host=True)]
+        requests=[]
+        def api(path,body=None,*,timeout=None):
+            requests.append(path)
+            if "/participant_events" in path:
+                return dict(results=list(events))
+            if len(requests)==3:
+                raise TimeoutError()
+            return []
+        api.supports_roster=True
+        captions=Captions(api,"bot_1",0)
+        chair=Attendance()
+        captions.ingest(*captions.fetch(30000))
+        chair.update(captions.events,NAME)
+        self.assertTrue(chair.confirmed)
+        events.append(edge("lead",kind="leave",at=31000))
+        captions.ingest(*captions.fetch(48000))
+        chair.update(captions.events,NAME)
+        self.assertTrue(chair.left)
+        self.assertEqual(captions.transcript_watermark,30000)
+        self.assertEqual(captions.watermark,48000)
+        captions.ingest(*captions.fetch(50000))
+        self.assertEqual(captions.transcript_watermark,50000)
+        self.assertEqual(requests[2],requests[4])
+        self.assertNotEqual(requests[3],requests[5])
+
+    def test_revocation_cannot_be_undone_by_a_stale_snapshot(self):
+        f=self.f
+        self.join()
+        with store.database(self.path,write=True) as db:
+            permits=self.observe(db,f.now)
+            original=self.poll(f.now,following=permits)
+            self.assertTrue(original)
+            self.event["attendees"][0]["responseStatus"]="declined"
+            self.assertFalse(attendance.sync(db,self.poll(f.now,following=permits),f.now))
+            self.assertFalse(self.observe(db,f.now+1))
+            self.assertFalse(attendance.sync(db,original,f.now+1))
+            self.assertFalse(attendance.allowed(db,self.ticket,f.now+1))
+
+    def test_shorter_meeting_and_different_link_cannot_be_extended(self):
+        f=self.f
+        self.join()
+        with store.database(self.path,write=True) as db:
+            permits=self.observe(db,f.now)
+            self.event["end"]=stamp(f.now+10)
+            shortened=attendance.sync(db,self.poll(f.now,following=permits),f.now)[f.actor]
+            self.assertEqual(shortened.end,f.now+10)
+            self.assertFalse(self.observe(db,f.now+1))
+            self.event["hangoutLink"]="https://meet.google.com/xyz-efgh-hij"
+            self.assertFalse(attendance.sync(db,self.poll(f.now+2,following=permits),f.now+2))
+            self.assertFalse(attendance.allowed(db,self.ticket,f.now+2))
+
+    async def test_live_quiet_meeting_stops_on_the_owner_departure(self):
+        f=self.f
+        events=[edge("guest"),edge("lead",host=True)]
+        def api(path,body=None,*,timeout=None):
+            if "/participant_events" in path:
+                return dict(results=list(events))
+            if "/transcript" in path:
+                raise TimeoutError("No captions available")
+            return f.api(path,body)
+        api.supports_roster=True
+        async def visit(*args):
+            await meet.visit(*args,connect=f.connect)
+        watching=asyncio.create_task(meet.watch(f.service,f.calendar,api,f,f.stop,interval=.1,attend=visit))
+        try:
+            async with asyncio.timeout(14):
+                await f.started.get()
+                events.append(edge("guest",kind="leave",at=1300))
+                while True:
+                    with store.database(self.path) as db:
+                        if attendance.following(db,int(time.time())):
+                            break
+                    await asyncio.sleep(.05)
+                self.assertEqual(f.leaves,[])
+                times=f.visits[0]["automatic_leave_settings"]
+                self.assertGreater(times["max_uptime_seconds"],1800)
+                self.assertEqual(times["silence_timeout_seconds"],times["max_uptime_seconds"])
+                events.append(edge("lead",kind="leave",at=1600))
+                while not f.leaves:
+                    await asyncio.sleep(.05)
+        finally:
+            f.stop.set()
+            await asyncio.wait_for(watching,4)
+        self.assertEqual(f.leaves,["/bot_1/leave"])
+        self.assertEqual(len(f.visits),1)
+        with store.database(self.path) as db:
+            self.assertEqual([tuple(r) for r in db.execute("SELECT status,usage_final,live_seconds FROM org_calls")],
+                             [("ended",1,7)])
+            self.assertFalse(attendance.allowed(db,self.ticket,int(time.time())))

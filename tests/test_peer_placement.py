@@ -223,6 +223,28 @@ class Placement(TestCase):
         self.assertEqual(self.call(invalid), dict(held=True))
         self.assertEqual(self.call(self.decision("ok"))["placed"], 1)
 
+    def test_private_experience_can_inform_a_chart_without_becoming_an_application(self):
+        self.agent.memory(enabled=True)
+        private = "The Bluebell dossier belongs to Lin."
+        goal = self.agent.goal("Build verification", text=private)
+        reflection = dict(topic="Build verification", insight=private, importance="high", aspect="view")
+        with patch.object(agent_models, "complete", return_value=(json.dumps(
+                dict(text="Reviewed.", reflection=reflection)), (25,8))):
+            self.assertEqual(self.agent.run(goal=goal, route="llama:test")["state"], "completed")
+        self.approve()
+        self.submit("Ada")
+        def decide(route, prompt, **kwargs):
+            packet = json.loads(prompt)
+            self.assertNotIn("Bluebell", str([packet, kwargs]))
+            self.assertIn("verification", str(packet["familiar_topics"]))
+            self.assertEqual(packet["familiar_topics"][0]["aspect"], "view")
+            return json.dumps(chart(packet)), (21,17)
+        with patch.object(agent_models, "complete", side_effect=decide) as model:
+            self.assertEqual(placement.idle(Agent(self.agent.path),self.exchange), "completed")
+            model.assert_called_once()
+        self.assertNotIn("familiar_topics", str(self.sent))
+        self.assertNotIn("Bluebell", str(self.sent))
+
     def test_opt_in_idle_then_structured_decision_once_after_lost_confirmation(self):
         self.agent.remember("Keep personal facts private.")
         self.assertEqual(placement.idle(self.agent), "idle")
@@ -319,7 +341,7 @@ class Placement(TestCase):
 
     def test_pause_or_grant_replacement_during_model_call_cannot_change_the_chart(self):
         self.submit("Ada")
-        for change in ("stop", "pause", "local", "remote", "staffing", "roster"):
+        for change in ("stop", "pause", "local", "remote", "profile", "staffing", "roster"):
             with self.subTest(change=change):
                 self.approve(change)
                 def choose(route, prompt, **kwargs):
@@ -334,6 +356,8 @@ class Placement(TestCase):
                     if change == "remote":
                         self.share(False)
                         self.share(True)
+                    if change == "profile":
+                        self.agent.memory(enabled=True, profile="I start with a short trial.")
                     if change == "staffing":
                         with self.db() as db:
                             db.execute("UPDATE org_control SET staffing=0")

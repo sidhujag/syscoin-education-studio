@@ -524,7 +524,7 @@ def apply(db, who, now, decision, context):
         case = receipt["case_id"]
         db.execute("UPDATE org_cases SET criteria=? WHERE id=?", (criteria,case))
         db.execute("""UPDATE org_case_history SET details=json_set(details,'$.criteria',?),
-                   note='Studio improvement assigned by Aster.' WHERE case_id=? AND revision=1""", (criteria,case))
+                   note='Studio improvement assigned by the coordinator.' WHERE case_id=? AND revision=1""", (criteria,case))
         db.execute("INSERT INTO org_improve_jobs VALUES(?,?,?,?,?,?)",
                    (receipt["job_id"],case,state["revision"],issue["id"],now,issue["signal"]))
         if issue["signal"].startswith("voice:"):

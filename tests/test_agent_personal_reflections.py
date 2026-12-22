@@ -47,10 +47,10 @@ class Reflections(TestCase):
         person.memory(enabled=True)
         return person
 
-    def turn(self, subject, draft=None, *, person=None, decision=False, minimal=False):
+    def turn(self, subject, draft=None, *, person=None, decision=False, minimal=False, brief="Inspect the logs."):
         """Reopen for every call. Exercise both the decision and ordinary answer paths."""
         fresh = Agent((person or self.worker).path)
-        goal = fresh.goal(subject, text="Inspect the logs.", context="minimal" if minimal else "private")
+        goal = fresh.goal(subject, text=brief, context="minimal" if minimal else "private")
         reply = dict(text=ANSWER, reflection=draft or lesson("", ""))
         if decision:
             model, route = self.remote, OPENAI
@@ -74,6 +74,140 @@ class Reflections(TestCase):
             prompt = packet["input"] if decision else packet["messages"][-1]["content"]
             self.projection = json.loads(prompt)["your_memory"]
         return goal
+
+    def test_identity_consolidates_across_topics_and_requires_new_support_for_a_revision(self):
+        self.worker.memory(profile=PROFILE)
+        def reflect(*parents, replaces=0, thought="I like testing assumptions together."):
+            return lesson("Style", thought, importance="high", aspect="identity",
+                          parents=list(parents), replaces=replaces)
+        self.turn("Survey", reflect())
+        self.assertEqual(self.worker.reflections(), [])
+        for topic in ("Orchard", "Harbour"):
+            self.turn(topic, lesson(topic, "Run the experiment with a partner.", importance="high"))
+        self.turn("Orchard Harbour", reflect(1, 2))
+        first, = [r for r in self.worker.reflections() if r.get("aspect")=="identity"]
+        self.turn("Unrelated", decision=True)
+        identity, = self.projection["reminders"]
+        self.assertEqual((identity["aspect"],identity["thought"]), ("identity",first["insight"]))
+        self.turn("Orchard Harbour", reflect(2, 3, replaces=1, thought="Reuse the same basis."))
+        self.turn("Other", lesson("Rush", "Change once.", aspect="habit", replaces=1))
+        self.assertEqual([a["insight"] for a in self.worker.reflections() if a.get("aspect")], [first["insight"]])
+        for topic in ("Carving", "Porcelain"):
+            self.turn(topic, lesson(topic, "Try independently and compare.", importance="high"))
+        revised = "I like to sketch a solution before we compare."
+        self.turn("Carving Porcelain", reflect(2, 3, replaces=1, thought=revised))
+        history = {e["insight"]:e for e in self.worker.reflections() if e.get("aspect")=="identity"}
+        self.assertTrue(history[first["insight"]]["revised"])
+        self.assertEqual(history[revised]["replaces"], first["id"])
+        self.turn("Travel")
+        self.assertEqual([c["thought"] for c in self.projection["reminders"]], [revised])
+        self.assertEqual(self.worker.memory()["profile"], PROFILE)
+        self.turn("Travel", person=self.slot("Lee"))
+        self.assertEqual(self.projection["reminders"], [])
+        self.worker.forget_reflection(history[revised]["id"])
+        self.turn("Travel")
+        self.assertEqual(self.projection["reminders"], [])
+
+    def test_identity_keeps_learning_with_a_revocable_history(self):
+        topics = iter("fir maple ash elder birch cedar hazel larch cherry neem alder juniper "
+                      "pine hazelnut bamboo tulip willow olive oak acacia".split())
+        previous = None
+        for step in range(10):
+            a, b = next(topics), next(topics)
+            for subject in (a, b):
+                self.turn(subject, lesson(subject, f"I learnt from {subject}.", importance="high"))
+            thought = f"My approach has changed after {a} and {b}."
+            self.turn(a+" "+b, lesson("Outlook", thought, importance="high", aspect="identity",
+                                     parents=[2,3] if previous else [1,2], replaces=int(bool(previous))))
+            rows = self.worker.reflections(limit=128)
+            active, = [v for v in rows if v.get("aspect") == "identity" and not v["revised"]]
+            self.assertEqual((active["insight"], active["replaces"]), (thought, previous), step)
+            self.assertEqual(len(active["work"]), 3*(step+1))
+            previous = active["id"]
+        ancestor, = [v["id"] for v in rows if v["topic"] == "hazel"]
+        self.assertGreater(self.worker.forget_reflection(ancestor), 1)
+        self.turn("Unrelated")
+        self.assertEqual(self.projection["reminders"], [])
+
+    def test_a_change_of_view_survives_a_restart_and_keeps_the_source(self):
+        self.turn("Juniper", lesson("Juniper", "I would ship today.", aspect="view"))
+        first, = self.worker.reflections()
+        self.turn("Juniper capacity", lesson("Juniper", "Wait until storage recovers.",
+                                            aspect="view", replaces=1, used=[1]), decision=True)
+        old, = self.projection["reminders"]
+        self.assertEqual(old["aspect"], "view")
+        self.assertEqual(old["thought"], first["insight"])
+        self.turn("Juniper release")
+        fresh, = self.projection["reminders"]
+        self.assertEqual(fresh["thought"], "Wait until storage recovers.")
+        history = {e["insight"]:e for e in Agent(self.worker.path).reflections()}
+        self.assertTrue(history[first["insight"]]["revised"])
+        revision = history[fresh["thought"]]
+        self.assertFalse(revision["revised"])
+        self.assertEqual(revision["replaces"], first["id"])
+        self.assertEqual(len(revision["work"]), 2)
+        self.turn("Juniper", person=self.slot("Kir"))
+        self.assertEqual(self.projection["reminders"], [])
+        self.worker.forget_reflection(revision["id"])
+        self.turn("Juniper")
+        self.assertEqual(self.projection["reminders"], [])
+        self.assertTrue(self.worker.reflections()[0]["revised"])
+
+    def test_an_open_question_can_turn_into_a_habit_without_rewriting_a_pinned_note(self):
+        pinned = self.worker.remember("For Cedars compare the two checks.")
+        self.worker.memory(core=[pinned])
+        self.turn("Cedars", lesson("Cedars", "Why are the clocks drifting?", aspect="question"))
+        for invalid in (1, True, -1, 3, "2"):
+            self.turn("Cedars", lesson("Cedars", "Discarded.", aspect="habit", replaces=invalid))
+            self.assertEqual(len(self.worker.reflections()), 1)
+        self.turn("Cedars", lesson("Cedars", "I check time sources first.", aspect="habit", replaces=2))
+        fields = json.loads(self.local.request.call_args.kwargs["body"])["response_format"]["schema"]
+        self.assertEqual(fields["properties"]["reflection"]["properties"]["replaces"]["enum"], [0,2])
+        self.turn("Cedars")
+        self.assertEqual([v.get("aspect") for v in self.projection["reminders"]], [None,"habit"])
+        self.worker.memory(core=[])
+        self.assertEqual(self.worker.reflections(), [])
+
+    def test_private_inclination_can_reverse_without_sharing_the_incident(self):
+        opportunity = [dict(title="Review documentation")]
+        def hints():
+            with self.worker.store() as db:
+                return agent_memory.profile(db, NOW, opportunity)
+
+        self.turn("Documentation", lesson("Documentation", "I liked discussing Indigo.",
+                                          aspect="interest"))
+        before = hints()
+        self.assertEqual([c["view"] for c in before.cards],
+                         [dict(aspect="interest", related=["documentation"])])
+        self.turn("Documentation", lesson("Documentation", "I need time for Indigo.",
+                                          aspect="reservation", replaces=1))
+        after = hints()
+        self.assertEqual([c["view"] for c in after.cards],
+                         [dict(aspect="reservation", related=["documentation"])])
+        with self.worker.store() as db:
+            self.assertFalse(before.current(db))
+            self.assertTrue(after.current(db))
+            self.assertFalse(agent_memory.profile(db, NOW, [dict(role="Designer")]).cards)
+        self.worker.forget_reflection(before.cards[0]["key"])
+        self.assertFalse(hints().cards)
+        with self.worker.store() as db:
+            self.assertFalse(after.current(db))
+
+    def test_a_changed_view_cannot_overwrite_another_view_from_a_stale_frame(self):
+        self.turn("Juniper", lesson("Juniper", "I would wait.", aspect="view"))
+        key = self.worker.reflections()[0]["id"]
+        goal = self.worker.goal("Juniper", text="Next move?", context="private")
+        with self.worker.store(write=True) as db:
+            frame = agent_memory.personal(db, goal, NOW)
+            self.assertTrue(frame.current(db))
+            for n in ("second", "third"):
+                agent_memory.stage(db, n, frame, lesson("Juniper", n, aspect="view", replaces=1))
+            agent_memory.commit(db, "third", NOW)
+            self.assertFalse(frame.current(db))
+            agent_memory.commit(db, "second", NOW)
+        self.assertEqual({r["insight"] for r in self.worker.reflections()}, {"I would wait.", "third"})
+        self.worker.forget_reflection(key)
+        self.assertEqual(self.worker.reflections(), [])
 
     def test_model_switch_memories_are_private_to_the_slot_and_scope(self):
         note = self.worker.remember("Keep the staging tag visible.")
@@ -106,6 +240,31 @@ class Reflections(TestCase):
         self.assertEqual(card["source"], ANSWER)
         self.assertIn("check delivery equipment", card["thought"])
         self.turn("What about Riverton?", minimal=True)
+
+    def test_private_question_can_reopen_a_topic_only_named_in_the_earlier_input(self):
+        # The worker retained an interpretation but left out the owner's actual constraint.
+        evidence = "For Hawthorne market we promised the youth stall a covered table."
+        old = self.turn("Any concerns?", lesson("Layout", "Check available floor space."), brief=evidence)
+        entry, = self.worker.reflections()
+        self.assertNotIn("Hawthorne", str(entry))
+        self.turn("What should I pack?", brief=evidence)
+        self.assertEqual(self.projection["reminders"], [])
+        # A related idea can travel to another event without its local facts.
+        self.turn("Any layout advice at Elm market?")
+        note, = self.projection["reminders"]
+        self.assertEqual(note["topic"], "Layout")
+        self.assertNotIn("earlier_input", note)
+        self.assertNotIn("Hawthorne", str(note))
+        self.turn("What does Hawthorne market need?", decision=True)
+        card, = self.projection["reminders"]
+        self.assertEqual((card["earlier_input"], card["source"]), (evidence, ANSWER))
+        self.assertEqual(entry["work"], [old])
+        self.turn("Hawthorne market", minimal=True)
+        self.turn("Hawthorne market", person=self.slot("Sky"))
+        self.assertEqual(self.projection["reminders"], [])
+        self.worker.forget_reflection(entry["id"])
+        self.turn("Hawthorne market")
+        self.assertEqual(self.projection["reminders"], [])
 
     def test_first_turn_cannot_invent_a_reference_in_the_decoding_schema(self):
         self.turn("First note",lesson("Dawn","Use daylight for the photograph."))
@@ -196,6 +355,25 @@ class Reflections(TestCase):
         # The ordinary fixture puts "Inspect the logs." only in the brief.
         self.turn("Review", decision=True)
         self.assertEqual([r["topic"] for r in self.projection["reminders"]], ["Logs"])
+
+    def test_capacity_rolls_forward_but_an_old_source_can_still_be_withdrawn(self):
+        # Each revision relies on the previous one. Filling the notebook is
+        # not an instruction to retract the original evidence.
+        with patch.object(agent_memory, "CAPACITY", 3):
+            keys = []
+            for step in range(6):
+                self.at(60 * step)
+                self.turn("Juniper", lesson("Juniper", f"Plan {step}", aspect="view",
+                                            replaces=1 if step else 0))
+                rows = Agent(self.worker.path).reflections(limit=3)
+                self.assertEqual(len(rows), min(3, step + 1))
+                latest, = [r for r in rows if not r["revised"]]
+                self.assertEqual(latest["insight"], f"Plan {step}")
+                keys.append(latest["id"])
+            self.assertFalse({r["id"] for r in rows} & set(keys[:3]))
+            self.assertEqual(self.worker.forget_reflection(keys[1]), 3)
+            self.assertEqual(Agent(self.worker.path).reflections(limit=3), [])
+            self.assertEqual(self.worker.forget_reflection(keys[0]), 0)
 
     def test_rolling_capacity_prefers_cores_to_routine_lessons(self):
         self.turn("Iris", lesson("Iris", "Use integrated verification.", importance="high"))

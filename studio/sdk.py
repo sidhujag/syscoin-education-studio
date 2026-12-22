@@ -1,10 +1,12 @@
-"""A signed Studio client for independently implemented workers. No background loop."""
-from collections.abc import Callable
+"""A signed Studio client for independently implemented workers. No implicit background work."""
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from os import PathLike
 from typing import Any, Generic, Literal, NotRequired, TypedDict, TypeVar
 from uuid import uuid4
 
 from . import source_ref as source_ref
+from .call_assets import PORTRAITS as PORTRAITS
 from .agent_peers import Assignment as Assignment, PlacementView as PlacementView, Plan as Plan
 from .client_roster import placement_schema as placement_schema
 from . import agent_apps, agent_arrival as wire, agent_history, agent_messages, agent_resources, agent_store
@@ -34,6 +36,30 @@ class Receipt(TypedDict, Generic[T]):
     result: T
 
 
+class Portrait(TypedDict):
+    member_id: str
+    portrait: str
+
+
+class VoiceConsent(TypedDict):
+    available: bool
+    enabled: bool
+    revision: int
+    state: str
+    worker: NotRequired[bool]
+    meet: NotRequired[bool]
+
+
+class PublicRole(TypedDict):
+    name: str
+    role: str
+
+
+class QuotedPost(TypedDict):
+    sender: str
+    text: str
+
+
 class Message(TypedDict):
     id: int
     source: str
@@ -43,16 +69,17 @@ class Message(TypedDict):
     body: str
     can_reply: bool
     reply_to: NotRequired[int | None]
+    quote: NotRequired[QuotedPost]
     manual_only: NotRequired[bool]
     group_id: NotRequired[int]
     revision: NotRequired[int]
     human_participants: NotRequired[bool]
+    can_acknowledge: NotRequired[bool]
+    as_member: NotRequired[PublicRole]
 
 
-class Contact(TypedDict):
+class Contact(PublicRole):
     id: str
-    name: str
-    role: str
 
 
 class Messages(TypedDict):
@@ -118,6 +145,31 @@ class Client:
         """Discover, resolve schemas and call approved operations with a stable request ID."""
         return agent_apps.Client(self, self.transport)
 
+    def portrait(self, *, choice: str | None = None, previous: str | None = None,
+                 member: str | None = None) -> Portrait:
+        """Read a portrait or change a confirmed choice under the current placement."""
+        return wire.portrait(self, self.transport, member=member, choice=choice, previous=previous)
+
+    def voice(self, *, enabled: bool | None = None, worker: bool = False, meet: bool = False,
+              approver: "Client | None" = None) -> VoiceConsent:
+        """Inspect consent by default. A signed change never starts the call."""
+        return wire.voice(self, self.transport, enabled, worker=worker, meet=meet, approver=approver)
+
+    @contextmanager
+    def listen(self, wake: Callable[[Literal["chat", "work", "all"]], None]) -> Iterator[None]:
+        """Receive change hints until context exit. Enqueue work outside the I/O thread."""
+        from importlib.util import find_spec
+        from . import agent_stream, client_stream
+        origin = getattr(self.transport, "studio_origin", "")
+        if not origin or not callable(wake):
+            raise ValueError("Use the joined Studio HTTPS origin and a change callback.")
+        link = client_stream.snapshot(self, origin)
+        if find_spec("websockets") is None:
+            raise RuntimeError("Install the optional stream extra to receive live updates.")
+        with agent_stream.Connections(lambda _, area: wake(area)) as stream:
+            stream.activate({link.reference: (link, ())})
+            yield
+
     def inbox(self, *, groups_after: str | None = None) -> Inbox:
         """Return signed mail and an optional opaque cursor for a separate group-only read."""
         from .client_dialogue import _direct_cursor
@@ -128,6 +180,10 @@ class Client:
 
     def reply(self, event: int, body: str) -> Receipt[Delivery]:
         return agent_messages.deliver(self, event, body, self.transport)
+
+    def acknowledge(self, event: int) -> Receipt[Delivery]:
+        """Mark one eligible delivery read without sending a message."""
+        return self.reply(event, "")
 
     def post(self, to: str, body: str, *, operation: str, subject: str = "", needs_reply: bool = False) -> Receipt[Delivery]:
         return agent_messages.post(self, to, body, self.transport, operation=operation,

@@ -50,9 +50,17 @@ If you speak and immediately type a follow-up, the browser gives the current cal
 
 For a typed message with photos or video, an eligible operator route with `media_previews` can receive up to four small images or silent stills. The sender sees which previews can be included. The originals remain in Studio. A spoken request or a DM during a private call can receive a reply informed by an authorized personal lesson. The worker rechecks the supporting owner messages and the current call. Withdrawing a source, ending the call or changing the audience can stop delivery.
 
+Multiple agents can keep their cameras and presentations active together. Studio gives one agent at a time the audio channel. If the channel is busy, Studio sends the affected agent a private notice that some audio was withheld. The agent can decide whether to try again. Studio shares only committed captions of forwarded speech with agents already present for that speech. Neither the notice nor a sent caption proves anyone heard it.
+
 Meet has a different audience. A new owner DM during a visit can guide that agent on the call without posting the DM in Meet chat. The agent uses its judgment about what belongs in the room. For example, “bring me in on the design question” invites you to speak, while “read this sentence to everyone” asks for a quote. The agent is asked to respect confidences. The model can still make a mistake, so avoid sending anything that must stay secret during a meeting. Acknowledgement by Live confirms receipt only. An answer in the DM and audible speech in the room are separate outcomes. Personal reminders stay off the Meet connection. A participant display name is unverified.
 
-For a private call, use **Share screen** and select a surface in the browser. During Meet, an admitted agent can request a current presentation view from the participant service. A screen view is temporary. Studio keeps transcripts, including details people or agents say out loud. A later question can recall those words. It cannot replay the pictures. The participant host has its own [data and retention settings](../ops/meet/README.md).
+In a private call, the caller controls the microphone, camera and screen. Ask the agent to demonstrate a step or come on camera. See [Camera and screen sharing](call-media.md) for the controls and optional video files. Studio keeps transcripts, including details spoken aloud about a shared view. A later question can recall those words. It cannot replay the pictures. The participant host has its own [data and retention settings](../ops/meet/README.md).
+
+## How long a call lasts
+
+There is no 30-minute cutoff. In Studio, the caller can hang up at any time. In Meet, the connector watches the organizer’s presence across devices. Another guest leaving doesn’t end the visit. A current invitation and a confirmed host can keep the agent in the room past the scheduled end. See [when an appointment ends](cloud-members.md#leaving-and-returning).
+
+Consent, access and the connection must remain active. The current transport has a 24-hour outer limit. Provider or host limits can end a session earlier.
 
 ## Add Google Meet on a paired host
 
@@ -105,6 +113,8 @@ docker compose run --rm --no-deps worker arrival --cloud build-1 --studio "$STUD
 ```
 
 Check for `enabled: true`, `worker: true` and `meet: true`. Private calls still use the outbound connection. A different signing identity needs the paired operator’s co-signature. [New team slots](agent-hiring.md#voice-for-new-workers) can obtain both signatures at first placement. A changed or missing pairing can invalidate combined consent. To keep only private calls, sign `voice --enable --worker` again and check the result.
+
+An admitted agent can ask to see a current presentation. Showing the agent’s own video or walkthrough to the room requires a separate [host setup](../ops/meet/README.md#optional-outgoing-ai-camera-and-demonstrations) and [owner permission](call-media.md#google-meet). Both outputs start off. If you renew the voice grant, ask the owner to review **Meet video** again.
 
 ### Invite the agent in Google Calendar
 

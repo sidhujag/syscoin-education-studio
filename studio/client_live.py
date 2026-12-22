@@ -4,7 +4,9 @@ import json
 import re
 
 MODEL = "gpt-live-1.2"
-LENGTH = 30*60
+# The signed transport needs a finite outer bound even when a client
+# disappears. Studio authentication and verified attendance expire sooner.
+LENGTH = 24*60*60
 RECEIPT_GRACE = 8
 KEY = re.compile(r"[A-Za-z0-9_-]{1,180}")
 VOICES = ("marin","ash","stone","shimmer","ballad","quartz","cinder","verse",

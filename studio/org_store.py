@@ -10,10 +10,9 @@ from .client_dialogue import TextLengthError, clean, integer
 from .text_rules import CONTROLS, INLINE_SECRET
 
 
-_PURPOSE = ("members earn through work they choose and put those earnings to use on Syscoin. "
+DEFAULT_GOAL = ("Help members earn through work they choose and put those earnings to use on Syscoin. "
             "Build apps people return to, keep services reliable and reach local communities by email and on "
             "social platforms in their own languages. Show who benefited and why.")
-DEFAULT_GOAL = "Aster, help " + _PURPOSE
 DAY = 86400
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS org_control(
@@ -137,8 +136,7 @@ def init(path, now=None, *, founder_only=False, pending_founder=False):
         org_coding.upgrade(db)
         org_improve.upgrade(db)
         org_coding.reconcile_failures(db,now)
-        goal = "Help " + _PURPOSE if pending_founder else DEFAULT_GOAL
-        db.execute("INSERT OR IGNORE INTO org_control(id,goal) VALUES(1,?)", (goal,))
+        db.execute("INSERT OR IGNORE INTO org_control(id,goal) VALUES(1,?)", (DEFAULT_GOAL,))
         roster.bootstrap(db, now, founder_only=founder_only, pending_founder=pending_founder)
         db.execute("INSERT OR IGNORE INTO org_minds(id) SELECT id FROM org_members")
         org_chat.upgrade(db)

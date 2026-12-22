@@ -40,6 +40,8 @@ def _check(frame, worker):
         raise ValueError(_INVALID)
     kind = frame.get("type")
     if worker:
+        if kind == "ready" and set(frame) == {"type","nonce","displays"} and frame["displays"] is True:
+            return
         if kind in ("ready", "dispatch", "background") and set(frame) == {"type", "nonce"}:
             return
         if kind == "recall" and set(frame) == {"type", "ids"}:

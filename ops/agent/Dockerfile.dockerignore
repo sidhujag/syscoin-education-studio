@@ -75,6 +75,7 @@
 !studio/agent_usage.py
 !studio/agent_wasm.py
 !studio/agent_worker.py
+!studio/call_assets.py
 !studio/client_agents.py
 !studio/client_anthropic.py
 !studio/client_botsinbox.py

@@ -56,8 +56,11 @@ def _field(text):
     return re.fullmatch(LABEL, syntax(text)) is not None
 
 
-def cuts_key(text, start):
-    return 0 < start < len(text) and re.search(_PART + r"{2}\Z", syntax(text[:start + 1])) is not None
+def cuts_key(text, start, reader=None):
+    """A prose delimiter needs a whole word. Field and row names need a whole identifier."""
+    prose = reader and reader.get("fields") == [] and not reader.get("field_slot")
+    part = r"\w" if prose else _PART
+    return 0 < start < len(text) and re.search(part + r"{2}\Z", syntax(text[:start + 1])) is not None
 
 
 def delimiter(text, i):
@@ -446,7 +449,7 @@ def positions(reader, text):
         hit = re.search(pattern, text)
         if not hit:
             return
-        if left and cuts_key(text, hit.start()):
+        if left and cuts_key(text, hit.start(), reader):
             return
         stop = text.find(right, hit.end()) if right else len(text)
         if stop <= hit.end():

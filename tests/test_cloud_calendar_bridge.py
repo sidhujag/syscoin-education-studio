@@ -158,6 +158,42 @@ class CalendarBridge(TestCase):
         self.assertEqual(self.actions, ["meet"]*3)
         self.assertIsNone(self.api.calendar_reader.session)
 
+    def test_existing_call_and_verified_host_follow_the_owner_across_the_calendar_bridge(self):
+        from studio import cloud_voice
+        self.watch()
+        now = int(time.time())
+        self.event.update(start=dict(dateTime=datetime.fromtimestamp(now-1900, timezone.utc).isoformat()),
+                          end=dict(dateTime=datetime.fromtimestamp(now+40, timezone.utc).isoformat()))
+        original = self.poll()["engineering"]
+        ticket = original.ticket
+        with patch.object(self.worker.vault,"metadata",return_value=dict(configured=True,revision=1)):
+            cloud_voice.reserve(self.worker, original.actor, ticket, room=original.room,
+                                invitation=original, expiry=original.start+cloud_voice.LENGTH)
+            cloud_voice.mark_live(self.worker, ticket, "ls_one")
+        for delta in (0, 20, 40, 60, 80):
+            stamp = now+delta
+            with patch.object(time,"time",return_value=stamp):
+                with store.database(self.path,write=True) as db:
+                    if delta:
+                        org_attendance.observe_host(db,ticket,stamp-10)
+                    org_attendance.observe_host(db,ticket,stamp)
+                current=cloud_meet._poll(self.worker,self.watch_calendar,None,stamp,{ticket:original})["engineering"]
+                self.assertEqual(current.ticket,ticket)
+                self.assertEqual(current.scheduled,original.end)
+                self.assertEqual(current.end,stamp+org_attendance.FRESH)
+                if stamp>=original.end:
+                    self.assertFalse(self.offers())
+                self.assertNotIn(ticket,self.wire)
+                self.assertNotIn("participant_user_uuid",self.wire)
+                with store.database(self.path) as db:
+                    self.assertTrue(org_attendance.allowed(db,ticket,stamp))
+        with patch.object(time,"time",return_value=now+81):
+            self.page["items"]=[dict(self.event,status="cancelled")]
+            self.assertFalse(cloud_meet._poll(self.worker,self.watch_calendar,None,now+81,{ticket:original}))
+            with store.database(self.path) as db:
+                self.assertFalse(org_attendance.allowed(db,ticket,now+81))
+                self.assertEqual(db.execute("SELECT count(*) FROM org_calls").fetchone()[0],1)
+
     def test_no_host_unknown_action_or_bad_subject(self):
         for action, token in (("meet",self.token), ("POST",self.token), ("invitations",None),
                               ("invitations",""), ("invitations","bad\nsubject")):

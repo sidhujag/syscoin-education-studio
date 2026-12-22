@@ -56,6 +56,35 @@ class Signalling(IsolatedAsyncioTestCase):
         self.assertEqual(observed[0]["packet"], OFFER)
         self.assertEqual(sum(v["type"] == "ring" for v in self.sent), 1)
 
+    async def test_optional_visuals_are_negotiated_before_one_signed_offer(self):
+        received = []
+        async def answer(read, write):
+            await write(READY if not received else dict(READY, displays=True))
+            received.append((await read())["packet"]["session"])
+            await write(dict(type="dispatch",nonce="c"*64))
+            await read()
+            await write(ANSWER)
+        server, _ = await self.pair(answer)
+        identity = SimpleNamespace(route=live.WORKER)
+        with patch.object(live, "_signed", return_value={"signed":True}):
+            for _ in range(2):
+                responses = dict(tools=[],instructions="normal")
+                profile = dict(instructions="normal",delegation=dict(responses=responses),
+                               _display=dict(camera=True))
+                result = await live._private(identity, profile, "v=0", channel=server.open())
+                self.assertEqual(result.session.id, "test")
+        self.assertEqual(len(received),2)
+        for session in received:
+            self.assertNotIn("_display",session)
+        self.assertEqual(received[0]["instructions"], "normal")
+        self.assertEqual(received[0]["delegation"]["responses"]["tools"], [])
+        self.assertEqual([t["name"] for t in received[1]["delegation"]["responses"]["tools"]],
+                         ["present_steps"])
+        self.assertIn("present_steps",received[1]["instructions"])
+        for bad in (False,1,{},None):
+            with self.assertRaises(ValueError):
+                ring._check(dict(READY,displays=bad), True)
+
     async def test_refusal_is_terminal_and_old_ids_never_dispatch_again(self):
         calls = []
         async def decline(read, write):

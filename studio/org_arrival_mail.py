@@ -140,6 +140,31 @@ def _receipt(db, now, applicant, data):
     return row[0] if row and _current(db, now, event, row[0]) else 0
 
 
+def _quote(db, now, applicant, group, event, participants):
+    """A single explicit reply link to an exchange already handled by this seat."""
+    parent = group["reply_to"]
+    if not _installed(db, "org_arrival_mail") or not db.execute("""SELECT 1 FROM org_arrival_mail
+            WHERE applicant=? AND (operation=? OR event=?)""",
+            (applicant["id"], "reply:"+str(parent), parent)).fetchone():
+        return
+    # A reply is visible to the entire room. A later join narrows the shared history.
+    after = db.execute("SELECT max(joined_after) FROM org_chat_members WHERE group_id=?",
+                       (group["id"],)).fetchone()[0]
+    if participants:
+        joined = db.execute("SELECT max(joined_after) FROM org_people_channels WHERE group_id=?",
+                            (group["id"],)).fetchone()[0]
+        after = max(after, joined or 0)
+    if after >= parent or not org_replies.visible_parent(db, now, group["id"], parent, after):
+        return
+    from . import org_agent_history
+    try:
+        for message in org_agent_history.anchors(db, now, applicant["member"], event, [parent]):
+            if message["thread"] == f"group:{group['id']}":
+                return dict(sender=message["sender"], text=_text(message["text"], 1200))
+    except (ValueError, store.Conflict):
+        return
+
+
 def _incoming(db, now, who, applicant, ctl, event=None, *, groups_after=None, media=None, candidates=None):
     actor = who["id"]
     # Explicit sharing follows the current seat, including changes to managers.
@@ -214,11 +239,17 @@ def _incoming(db, now, who, applicant, ctl, event=None, *, groups_after=None, me
             hidden = org_arrival_media._marked(db, [m["id"] for m in direct])
             direct = [m for m in direct if m["id"] not in hidden]
             private = any(m["sender"] == "owner" for m in direct)
+    # Only the placed recipient's private owner requests carry work guidance.
+    # Include it in the source check so a superseded reply cannot be delivered.
+    from . import org_role_briefs
+    brief = private and org_role_briefs.current(db, actor)
     for item in direct:
+        if brief and item["sender"] == "owner":
+            item["role_brief"] = brief
         item["source"] = digest([applicant["reference"], actor, epoch, item])
 
     # As on a hosted turn, give private owner questions their own response.
-    # A group assignment conveys only this post, never the preceding thread
+    # A direct reply can cite one shared post. Never forward the thread
     # or the private request that may have prompted a colleague to ask.
     if groups_after is not None:
         if not private or groups_after != _direct_cursor(direct):
@@ -247,6 +278,14 @@ def _incoming(db, now, who, applicant, ctl, event=None, *, groups_after=None, me
             continue
         item = dict(id=key, sender=route["sender"], kind="group", group_id=group["id"],
                     revision=group["revision"], subject=f"Group #{group['id']}", body=body, can_reply=True)
+        if group["reply_to"]:
+            item["reply_to"] = group["reply_to"]
+            if quoted := _quote(db, now, applicant, group, key, participants):
+                item["quote"] = quoted
+        # This is the seat's public identity, never a private appointment brief.
+        item["as_member"] = {k: who[k] for k in ("name", "role")}
+        if route["question"] is None and route["voice"] is None:
+            item["can_acknowledge"] = True
         if participants and db.execute("SELECT 1 FROM org_people_channels WHERE group_id=? LIMIT 1",
                                        (group["id"],)).fetchone():
             item["human_participants"] = True
@@ -279,25 +318,30 @@ def _handoff(db, now, actor, recipient, subject, body, reply=None):
 
 def _deliver(db, now, actor, msg, body):
     source = msg["id"]
-    if msg["can_reply"] != bool(body) and not msg.get("manual_only"):
-        raise ValueError("Reply to a request or acknowledge an answer with an empty body.")
-    if not body:
-        sent = source
-    elif msg["kind"] == "group":
-        data = dict(group_id=msg["group_id"], revision=msg["revision"], body=body, reply_to=source)
-        sent = org_chat.post(db, now, data, actor=actor, answer=True, subject="Group reply")["event_id"]
-        db.execute("INSERT INTO org_chat_answers VALUES(?,?)", (sent, source))
-        if not org_replies._answered(db, now, source, actor, sent):
+    if msg["can_reply"] != bool(body) and not (msg.get("manual_only") or msg.get("can_acknowledge")):
+        raise ValueError("This request needs a reply. Use an empty body only for a read receipt.")
+    sent = source
+    if msg["kind"] == "group":
+        if body:
+            data = dict(group_id=msg["group_id"], revision=msg["revision"], body=body, reply_to=source)
+            sent = org_chat.post(db, now, data, actor=actor, answer=True, subject="Group reply")["event_id"]
+            db.execute("INSERT INTO org_chat_answers VALUES(?,?)", (sent, source))
+            accepted = org_replies._answered(db, now, source, actor, sent)
+        else:
+            # A read closes just this invitation. No post, linked answer or parent report.
+            accepted = db.execute("""UPDATE org_chat_routes SET answer=event WHERE event=? AND member=?
+                AND answer IS NULL AND question IS NULL AND voice IS NULL""", (source, actor)).rowcount
+        if not accepted:
             raise store.Conflict("That group request already has a reply.")
         # Never walk the reader's cursor over a post this mailbox didn't show.
         db.execute("""UPDATE org_chat_members SET seen=? WHERE group_id=? AND member_id=? AND seen<?
             AND NOT EXISTS(SELECT 1 FROM org_chat_log WHERE thread='group:'||org_chat_members.group_id
                 AND event_id>org_chat_members.seen AND event_id<?)""",
             (source, msg["group_id"], actor, source, source))
-    elif msg["sender"] == "owner":
+    elif body and msg["sender"] == "owner":
         sent = store.event(db, now, actor, "progress", "Independent reply", body, reply_to=source)
         org_chat.answer(db, actor, sent, [msg])
-    else:
+    elif body:
         sent = _handoff(db, now, actor, msg["sender"], "Independent reply", body, source)
         org_replies._answered(db, now, source, actor, sent)
     if sent != source:

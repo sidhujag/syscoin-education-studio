@@ -1,6 +1,6 @@
 """The owner's standing brief. The editable priority stays in org_control."""
 
-from . import org_inboxes
+from . import org_inboxes, org_role_briefs
 
 PURPOSE = "Build public goods that help people and agents work together on Syscoin."
 
@@ -94,6 +94,8 @@ def attach(db, who, context):
     """Scope operating guidance to the role, including future hires and replacement leads."""
     manager = who["rank"] != "staff"
     context["work_scope"] = WORK_SCOPE
+    if brief := org_role_briefs.current(db, who["id"]):
+        context["role_brief"] = brief
     if who["rank"] == "coordinator":
         context["funding"] = FUNDING
     else:
@@ -110,6 +112,9 @@ def attach(db, who, context):
 
 
 def current(db, context):
-    """Recheck a lead's own follow-ups. Global coverage is a point-in-time count."""
+    """Recheck the appointment brief and the lead's own follow-ups."""
+    if ("work_scope" in context and
+            context.get("role_brief", "") != org_role_briefs.current(db, context["you"]["id"])):
+        return False
     return ("email_followup" not in context or
             org_inboxes.followup(db,context["you"]["id"])==context["email_followup"])

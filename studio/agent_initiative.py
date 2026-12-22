@@ -21,6 +21,8 @@ def _knowledge_key(entries):
 
 @dataclass(frozen=True)
 class _Offer(Choices):
+    opportunities = "records"
+    conversation = True
     restricted = False
     has_result: bool = False
     has_references: bool = False
@@ -110,6 +112,7 @@ or an empty string in title and your message in text."""
 
 
 class _Team(_Offer):
+    opportunities = ""
     restricted = True
 
 
@@ -449,7 +452,12 @@ def _snapshot(client, spec, previous, operation, *, recheck=None, reminder=None)
     def unseen(card):
         return {digest(["public",i]) for i in _notices(card,actor,reviewed) if i>seen} - reviewed
 
+    brief = None
     for page in client.pages(grant=spec["grant"]):
+        guidance_now = page.get("role_brief", "")
+        if brief is not None and guidance_now != brief:
+            raise ValueError("Check the current role guidance.")
+        brief = guidance_now
         if page["actor"]!=spec["member"] or page["goal"]!=spec["goal"]:
             raise ValueError("Check the current assignment.")
         people.update(page.get("people",{}))
@@ -502,6 +510,10 @@ def _snapshot(client, spec, previous, operation, *, recheck=None, reminder=None)
         stamps[str(row["id"])] = row["task"]["stamp"]
         prompt["team_only"] = True
     else:
+        # A brief can inform an already permitted turn. It is never a notice,
+        # a new reason to wake, public evidence or a reason to accept a task.
+        if brief:
+            prompt["role_brief"] = brief
         prompt["your_evidence"] = spec["focus"]
         if guidance:
             prompt["onboarding_context"] = guidance
@@ -602,7 +614,7 @@ def _copies_note(page, title, content):
     # Compare each complete note, even with a label or additional public text.
     # The same encoding covers nested service arguments and quoted strings.
     packet = encode([title,content])
-    return any(encode(note)[1:-1] in packet for key in ("onboarding_context","personal_reminder")
+    return any(encode(note)[1:-1] in packet for key in ("onboarding_context","personal_reminder","role_brief")
                if (note:=page.get(key,"").strip()))
 
 
@@ -825,7 +837,8 @@ def idle(agent, transport=None, *, participate=0, allow_paid_participation=False
             if not (route:=select(db,prompt)):
                 return "held"
             key = "initiative-"+digest([agent.identity,operation,row["spent"],changes])
-            run = dict(route,key=key,changes=changes,prompt=prompt,epoch=epoch)
+            run = dict(route,key=key,changes=changes,prompt=prompt,epoch=epoch,
+                       memory=agent_memory.revision(db))
             if fresh:
                 run.update(review=review)
             elif stamps:
@@ -846,11 +859,14 @@ def idle(agent, transport=None, *, participate=0, allow_paid_participation=False
     key = run["key"]
     with agent.store() as db:
         receipt = ai.receipt(db,agent.actor,key)
+    def ready(db):
+        return authorized(db) and agent_memory.revision(db)==run.get("memory")
+
     def unchanged(*,retry=False):
         # A saved receipt survives a pause. An unsubmitted proposal cannot.
         # Include own targets here even though they do not trigger new turns.
         with agent.store() as db:
-            if not authorized(db):
+            if not ready(db):
                 return False
         if "review" in run:
             return supervision.snapshot(client,cfg,operation)==(run["changes"],run["prompt"],run["review"])
@@ -901,7 +917,7 @@ def idle(agent, transport=None, *, participate=0, allow_paid_participation=False
     result_check = None
     if receipt and receipt["state"]=="completed" and "review" in run:
         decision = supervision.settle(client,cfg,run,receipt["proposal"],
-                                      recover=bool(row["run"]),authorized=authorized)
+                                      recover=bool(row["run"]),authorized=ready)
     elif receipt and receipt["state"]=="completed" and receipt["proposal"]["action"].startswith("use_"):
         if not resources or not public:
             return "held"
@@ -942,7 +958,7 @@ def idle(agent, transport=None, *, participate=0, allow_paid_participation=False
                 return "held"
             if not result and unchanged(retry=bool(pending)):
                 with agent.store() as db:
-                    if not current(db,run["route"]):
+                    if not ready(db):
                         return "held"
                 submission = dict(grant=cfg["grant"],operation=key)
                 if "reference_guides" in packet:

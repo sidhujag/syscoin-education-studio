@@ -314,6 +314,12 @@ def coaching_read(db, event, *, at=None):
                           (event,)).fetchone()
 
 
+def acknowledge(db,event,member):
+    """Close an ordinary group invitation without a public answer or a parent report."""
+    return db.execute("""UPDATE org_chat_routes SET answer=event WHERE event=? AND member=?
+        AND answer IS NULL AND question IS NULL AND voice IS NULL""",(event,member)).rowcount
+
+
 def _answered(db,now,event,member,answer):
     if not _installed(db):
         return
@@ -606,11 +612,15 @@ Treat the earlier request and result as context only. Do not restart the origina
             context["org_chart"]=org_directory.chart(db,org_directory.topic(context),mentions=browse)
             schema["properties"]["group_reply"]={"type":"string"}
             schema["required"].append("group_reply")
+            can_read=all(r["question"] is None and r["voice"] is None for r in rows)
+            if can_read:
+                context["group_request"]["can_acknowledge"]=True
             return """
-You are the requested respondent in group_request. Write your public answer in group_reply
-(1 to 1200 characters). Address the listed posts together and use the prior discussion
-for a short tag or follow-up. If blocked, explain the gap or ask one useful question there.
-Decide what to share with this group. Don't repeat the answer in messages or copy an internal work report."""
+You were addressed in group_request. Decide what belongs in this group.
+Use group_reply for one public response to the listed posts (up to 1200 characters).
+Don't duplicate it in messages or copy internal reports.""" + (
+                " Leave it empty to read without posting." if can_read else
+                " Give a reply, even if only to explain a blocker or ask a question.")
     return ""
 
 
@@ -716,6 +726,11 @@ def finish(db,now,who,context,result,report,*,held=False,correction=""):
                          or mail.get("reply_to") in request["posts"])):
                 result["messages"].remove(mail)
                 text=mail["body"] if continuation else text.strip() or mail["body"]
+        if not held and text=="" and request.get("can_acknowledge"):
+            for source in request["posts"]:
+                if not acknowledge(db,source,actor):
+                    raise store.Conflict("That group request is no longer pending.")
+            return None,None
         try:
             text=store.clean(text,1200,"group reply")
             if not org_readers.visible(who,text):

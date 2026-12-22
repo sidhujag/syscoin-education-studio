@@ -148,6 +148,32 @@ assert not {"studio.agent", "studio.agent_memory", "studio.agent_models", "studi
         with team.db() as db:
             self.assertEqual(db.execute("SELECT count(*) FROM org_placement_receipts WHERE operation=?", (key,)).fetchone()[0], 1)
 
+    def test_unfinished_reply_survives_a_retry_but_does_not_adopt_a_changed_context(self):
+        from studio import organization, org_role_briefs, org_store
+        client=self.connect()
+        person=client.status()["member"]
+        team=self.team
+        team.service.swarm.model_provider="local"
+        with team.db() as db:
+            version=org_store.settings(db)["version"]
+        team.now+=1
+        key=organization.act(team.service.swarm,dict(action="message",version=version,member_id=person,
+                    request_id=sdk.request_id(),body="Can you take this on?"),now=team.now)["event_id"]
+        first,=client.inbox()["result"]["messages"]
+        self.assertEqual(first["id"],key)
+        with team.db() as db:
+            org_role_briefs.save(db,dict(org_role_briefs.profile(db,person),text="Review the revised plan."))
+        current,=client.inbox()["result"]["messages"]
+        self.assertNotEqual(first["source"],current["source"])
+        reopened=sdk.Client(self.path,team.exchange)
+        for previous in (None,first["source"]):
+            with self.assertRaises(ValueError):
+                reopened.reply(key,"Old decision",source=previous)
+        self.assertEqual(reopened.inbox()["result"]["messages"],[current])
+        receipt=reopened.reply(key,"Reviewed the new plan",source=current["source"])
+        self.assertEqual(receipt["result"]["state"],"delivered")
+        self.assertEqual(reopened.reply(key,"Reviewed the new plan",source=current["source"])["result"],receipt["result"])
+
     def test_defer_private_request_with_an_opaque_group_cursor(self):
         from studio import organization, org_store
         member = self.connect()

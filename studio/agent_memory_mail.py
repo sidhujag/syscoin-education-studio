@@ -3,11 +3,15 @@
 Studio receives only message numbers and receipt hashes. A session never
 writes a lesson until its actual reply is confirmed by the same workspace.
 """
-from . import agent_arrival as wire, agent_local, agent_memory as memory, agent_store
+from . import agent_arrival as wire, agent_history, agent_local, agent_memory as memory, agent_store
 from .agent_store import digest, encode
 
 
 def _read(agent, transport, msg, ids, *, snapshot=None):
+    return agent_history.reopen(ids, lambda group: _page(agent, transport, msg, group, snapshot))
+
+
+def _page(agent, transport, msg, ids, snapshot):
     # The pushed page proves only this one event. A private pointer selecting
     # other events must reopen those exact sources under current permissions.
     if snapshot is not None and list(ids) == [msg["id"]]:
@@ -72,8 +76,9 @@ def prepare(agent, transport, msg, *, private_text=False, snapshot=None):
                 # sender only. Even an accurate recollection of our own
                 # suggestion says nothing about who adopted it.
                 basis = "your past words only" if role == "you" else "participant statement"
-                return dict(speaker=role, basis=basis, id=line["id"], at=line["at"],
-                            sender=sender, text=line["text"])
+                # Preserve what the participant actually replied to, including
+                # a newer replacement of the quote if that is all we can show.
+                return dict(speaker=role, basis=basis, **line)
             frame = replace(frame, recent=tuple(map(attributed, earlier)))
         if speech := source.get("speech"):
             # The current question's stamp in frame.source already covers

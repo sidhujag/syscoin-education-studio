@@ -1,6 +1,6 @@
 """A signed Studio client for independently implemented workers. No implicit background work."""
-from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from collections.abc import Awaitable, Callable, Iterator
+from contextlib import AbstractAsyncContextManager, contextmanager
 from os import PathLike
 from typing import Any, Generic, Literal, NotRequired, TypedDict, TypeVar
 from uuid import uuid4
@@ -155,6 +155,12 @@ class Client:
         """Inspect consent by default. A signed change never starts the call."""
         return wire.voice(self, self.transport, enabled, worker=worker, meet=meet, approver=approver)
 
+    def screen(self, scope: str, *, audience: Literal["private", "meeting"]
+               ) -> AbstractAsyncContextManager[Callable[[bytes], Awaitable[None]]]:
+        """Publish this worker's chosen screen. Acknowledgements confirm admission only."""
+        from . import agent_stream
+        return agent_stream.screen(self, scope, audience, getattr(self.transport, "studio_origin", ""))
+
     @contextmanager
     def listen(self, wake: Callable[[Literal["chat", "work", "all"]], None]) -> Iterator[None]:
         """Receive change hints until context exit. Enqueue work outside the I/O thread."""
@@ -178,12 +184,13 @@ class Client:
         cursor = _direct_cursor(messages) if any(m["kind"] == "message" for m in messages) else None
         return Inbox(**receipt, groups_after=cursor)
 
-    def reply(self, event: int, body: str) -> Receipt[Delivery]:
-        return agent_messages.deliver(self, event, body, self.transport)
+    def reply(self, event: int, body: str, *, source: str | None = None) -> Receipt[Delivery]:
+        """Keep the inbox item's source with the draft, including on retries."""
+        return agent_messages.deliver(self, event, body, self.transport, source=source)
 
-    def acknowledge(self, event: int) -> Receipt[Delivery]:
+    def acknowledge(self, event: int, *, source: str | None = None) -> Receipt[Delivery]:
         """Mark one eligible delivery read without sending a message."""
-        return self.reply(event, "")
+        return self.reply(event, "", source=source)
 
     def post(self, to: str, body: str, *, operation: str, subject: str = "", needs_reply: bool = False) -> Receipt[Delivery]:
         return agent_messages.post(self, to, body, self.transport, operation=operation,

@@ -1,8 +1,8 @@
-// Shared with the Meet video surface. The only asset a presentation can
-// select is a published Studio clip. A presentation never supplies a URL.
+// One screen per call. A display request never supplies a URL or opens a device.
 export const STEP_SECONDS=8, CLIP_SECONDS=80, CLIP_TIMEOUT=8000;
 
 export function parsePresentation(raw){
+  if(raw?.screen===true&&Object.keys(raw).length===1)return {screen:true};
   if(!raw||!Object.hasOwn(raw,"clip"))return parseDeck(raw);
   if(Array.isArray(raw)||Object.keys(raw).length!==1||typeof raw.clip!=="string"||
      !/^[a-z][a-z0-9-]{0,39}$/.test(raw.clip))return null;
@@ -110,337 +110,190 @@ export function drawStep(ctx,deck,index,progress){
   ctx.restore();
 }
 
-// A private call owns one instance, including any object URLs. The player
-// doesn't upload clips, attach tracks to the call or access the microphone.
-export function createStage(container,{controls,follow=false,returnFocus,onChange=()=>{},onStop=()=>{}}){
-  function make(tag,cls="",text=""){
-    const el=document.createElement(tag);
-    el.className=cls;el.textContent=text;
-    return el;
-  }
-  function button(text,click,cls=""){
-    const el=make("button",cls,text);
-    el.type="button";el.onclick=click;
-    return el;
-  }
-  const toggle=button("",()=>stage.active?stop():open(),"stage-toggle");
-  toggle.setAttribute("aria-pressed","false");
-  controls.append(toggle);
-  container.hidden=true;
-  container.classList.add("studio-stage");
-  const notice=make("small","stage-notice"),blank=make("p","stage-empty");
-  notice.setAttribute("role","status");
-  const player=make("div","stage-player"),canvas=make("canvas");
-  canvas.width=1280;canvas.height=720;
-  canvas.setAttribute("role","img");
-  const back=button("Previous",()=>jump(-1)),play=button("Play",resume,"primary"),
-    next=button("Next",()=>jump(1)),end=button("Stop",stop);
-  const position=make("input"),clock=make("span","stage-clock");
-  position.type="range";position.min=0;position.step=0.1;
-  position.setAttribute("aria-label","Walkthrough position");
-  const timeline=make("div","stage-timeline");
-  timeline.append(position,clock);
-  const transport=make("div","stage-actions");
-  transport.append(back,play,next,end);
-  const caption=make("article","stage-text");
-  const format=button("",()=>readable(caption.hidden));
-  function readable(on){
-    canvas.hidden=on;caption.hidden=!on;
-    format.textContent=on?"Show slide":"Read step";
-  }
-  player.append(canvas,caption,timeline,transport);
-  const clips=make("div","stage-clip"),picker=make("input");
-  picker.type="file";picker.accept="video/mp4,video/webm,video/quicktime";picker.hidden=true;
-  picker.setAttribute("aria-label","Local video file");
-  let use=button("",null);
-  const choose=button("Choose clip",()=>picker.click()),create=button("Create video",record),
-    download=make("a","stage-download","Download video");
-  const actions=make("div","stage-actions");
-  actions.append(use,format,choose,create,download,picker);
-  const privacy=make("small","stage-privacy");
-  container.replaceChildren(blank,player,clips,notice,actions,privacy);
-
-  let offered,deck,video,published,loading,recording,disposed=false;
-  let time=0,step=-1,frame=0,start=0,dismissed=false;
-  const stage={offer,stop,destroy,canvas,get active(){return !disposed&&!container.hidden;}};
-  const duration=()=>deck.steps.length*STEP_SECONDS;
-  const stamp=t=>Math.floor(t/60)+":"+String(Math.floor(t%60)).padStart(2,"0");
-  const message=text=>notice.textContent=text;
-  function controlsView(){
-    const ready=!!offered&&!stage.active;
-    toggle.classList.toggle("ready",ready);
-    toggle.textContent=stage.active?(deck?"Hide walkthrough":"Hide player"):ready?
-      (offered.clip?"View shared clip":"View walkthrough"):"View a clip";
-    toggle.setAttribute("aria-label",toggle.textContent);
-    toggle.setAttribute("aria-pressed",String(stage.active));
-    player.hidden=!deck;clips.hidden=!video;blank.hidden=!!(deck||video);
-    blank.textContent=offered?.clip?"Your agent offered a silent Studio clip.":
-      "Ask for a walkthrough in the call or choose a clip from this device.";
-    use.hidden=!offered||offered===deck||offered===published;
-    use.textContent=offered?.clip?"Play clip · "+offered.clip:deck?"Open new walkthrough":"Open walkthrough";
-    create.hidden=format.hidden=!deck;
-    create.textContent=recording?"Cancel video":"Create video";
-    download.hidden=!download.hasAttribute("href");
-    use.disabled=choose.disabled=position.disabled=play.disabled=!!recording;
-    back.disabled=!!recording||step<=0;
-    next.disabled=!!recording||!deck||step>=deck.steps.length-1;
-    play.textContent=frame?"Pause":deck&&time>=duration()?"Replay":"Play";
-    privacy.textContent=deck?"Video saves slides only. No audio or camera.":
-      "Clips are visible on shared screens.";
-  }
-  function offer(raw){
-    if(disposed)return false;
-    if(raw===null){
-      offered=null;
-      if(deck||published)stop(false);
-      controlsView();
-      return true;
-    }
-    const parsed=parsePresentation(raw);
-    if(!parsed)return false;
-    if(JSON.stringify(parsed)===JSON.stringify(offered))return true;
-    offered=parsed;
-    // A press begun on one offer must never load a replacement clip.
-    const select=button("",()=>{
-      if(offered!==parsed)return;
-      if(parsed.clip)showClip(parsed);
-      else showDeck();
-    });
-    use.replaceWith(select);
-    use=select;
-    // Follow the speaker once. Never steal focus, replace the user's own
-    // playback or undo an explicit dismissal when another update arrives.
-    if(follow&&!stage.active&&!dismissed){
-      open();
-      if(offered.clip)showClip(offered);
-    }else if(stage.active&&!deck&&!video&&!offered.clip)showDeck();
-    else controlsView();
-    return true;
-  }
-  function open(){
-    if(disposed)return;
-    container.hidden=false;
-    if(offered&&!offered.clip)showDeck();
-    else controlsView();
-    onChange(stage);
-  }
-  function pause(){
-    cancelAnimationFrame(frame);frame=0;
-    video?.pause();
-  }
-  function clear(){
-    pause();
-    if(recording)cancel();
-    if(video){
-      clearTimeout(loading);
-      video.onloadeddata=video.onerror=video.onvolumechange=null;
-      video.ondurationchange=video.ontimeupdate=null;
-      if(!published)URL.revokeObjectURL(video.src);
-      video.removeAttribute("src");video.load();
-      clips.replaceChildren();video=published=null;
-    }
-    if(download.hasAttribute("href")){
-      URL.revokeObjectURL(download.href);download.removeAttribute("href");
-    }
-    canvas.getContext("2d").clearRect(0,0,1280,720);
-    canvas.removeAttribute("aria-label");
-    position.removeAttribute("aria-valuetext");
-    deck=null;step=-1;time=0;
-    caption.replaceChildren();
-    picker.value="";message("");
-  }
-  function stop(explicit=true){
-    if(!stage.active)return;
-    if(explicit)dismissed=true;
-    const inside=container.contains(document.activeElement);
-    container.hidden=true;clear();controlsView();
-    if(inside)(returnFocus||toggle).focus({preventScroll:true});
-    onChange(stage);onStop();
-  }
-  function destroy(){
-    if(disposed)return;
-    disposed=true;offered=null;
-    document.removeEventListener("visibilitychange",hide);
-    window.removeEventListener("pagehide",hide);
-    clear();container.hidden=true;
-    container.replaceChildren();toggle.remove();
-  }
-  function hide(){
-    if(!stage.active)return;
-    pause();
-    if(recording)cancel("Video cancelled when you left the page. Start it again here.");
-    controlsView();
-  }
-  document.addEventListener("visibilitychange",hide);
-  window.addEventListener("pagehide",hide);
-
-  function showDeck(){
-    if(!stage.active||!offered||recording)return;
-    const explicit=document.activeElement===use;
-    clear();deck=offered;
-    // At phone sizes a scaled 720p frame is too small to read. Keep the
-    // same timing and highlight in a reflowable view, with the frame on demand.
-    readable(container.clientWidth<540);
-    position.max=duration();paint(0);controlsView();
-    if(explicit)play.focus();
-  }
-  function paint(value){
-    time=Math.max(0,Math.min(value,duration()));
-    const i=Math.min(Math.floor(time/STEP_SECONDS),deck.steps.length-1);
-    if(i!==step){
-      step=i;
-      const item=deck.steps[i];
-      canvas.setAttribute("aria-label",deck.title+" · "+(i+1)+". "+item.title+". "+item.text+" "+item.items.join(". "));
-      caption.replaceChildren(make("small","",String(i+1)+" / "+deck.steps.length+" · "+deck.title),
-        make("strong","",item.title),make("p","",item.text));
-      if(item.items.length){
-        const list=make("ol",item.visual);
-        for(const line of item.items)list.append(make("li","",line));
-        caption.append(list);
-      }
-      controlsView();
-    }
-    const progress=time/STEP_SECONDS-i;
-    const lines=caption.querySelectorAll("li");
-    const active=Math.min(lines.length-1,Math.floor(progress*lines.length));
-    lines.forEach((line,n)=>line.classList.toggle("current",n===active));
-    drawStep(canvas.getContext("2d"),deck,i,progress);
-    position.value=time;
-    clock.textContent=stamp(time)+" / "+stamp(duration());
-    position.setAttribute("aria-valuetext","Step "+(i+1)+" of "+deck.steps.length+", "+stamp(time));
-  }
-  function tick(now){
-    if(!deck||!frame)return;
-    const elapsed=(now-start)/1000;
-    if(elapsed-time>=1/15||elapsed>=duration())paint(elapsed);
-    if(time<duration())frame=requestAnimationFrame(tick);
-    else{
-      frame=0;
-      if(recording&&recording.recorder.state!=="inactive")recording.recorder.stop();
-      controlsView();
-    }
-  }
-  function resume(){
-    if(frame)pause();
-    else{
-      if(time>=duration())paint(0);
-      start=performance.now()-time*1000;frame=requestAnimationFrame(tick);
-    }
-    controlsView();
-  }
-  function seek(value){
-    if(!deck||recording)return;
-    paint(value);start=performance.now()-time*1000;
-    if(time===duration())pause();
-    controlsView();
-  }
-  function jump(delta){
-    const el=document.activeElement;
-    seek((step+delta)*STEP_SECONDS);
-    if((el===back||el===next)&&el.disabled)play.focus();
-  }
-  position.oninput=()=>seek(Number(position.value));
-
-  picker.onchange=()=>{
-    const file=picker.files[0];
-    picker.value="";
-    if(!file||!stage.active||recording)return;
-    if(!file.size||!picker.accept.split(",").includes(file.type)){
-      message("Choose an MP4, WebM or MOV video.");return;
-    }
-    showClip(null,file);
+// The receiver can inspect a shared picture without sending input to its author.
+function view(picture,name){
+  const port=document.createElement("div"),zoom=document.createElement("button");
+  port.className="stage-viewport";
+  zoom.type="button";
+  zoom.ariaPressed="false";
+  zoom.ariaLabel=zoom.title="Enlarge "+name+"’s screen on this device";
+  zoom.append(picture);
+  port.append(zoom);
+  zoom.onclick=e=>{
+    const fit=zoom.ariaPressed==="true";
+    const r=picture.getBoundingClientRect();
+    const scale=Math.min(r.width/16,r.height/9);
+    const x=e.detail?(e.clientX-r.left-r.width/2)/(16*scale):0;
+    const y=e.detail?(e.clientY-r.top-r.height/2)/(9*scale):0;
+    zoom.ariaPressed=String(!fit);
+    port.scrollLeft=fit?0:(.5+x)*zoom.offsetWidth-port.clientWidth/2;
+    port.scrollTop=fit?0:(.5+y)*zoom.offsetHeight-port.clientHeight/2;
   };
+  return port;
+}
 
-  // Only a followed live share or explicit playback can load a published clip. A new offer
-  // leaves the current player alone until the caller makes a choice.
-  function showClip(source,file){
-    if(!stage.active||recording)return;
-    const focused=document.activeElement===use;
-    clear();
-    published=source;
-    const clip=video=make("video");
-    clip.playsInline=clip.controls=clip.muted=true;
-    clip.disableRemotePlayback=clip.disablePictureInPicture=true;
-    clip.setAttribute("aria-label",source?"Studio clip · "+source.clip:"Local video");
-    function failed(text){
-      if(clip!==video)return;
-      const inside=clips.contains(document.activeElement);
-      clear();controlsView();
-      message(text);
-      if(inside)(use.hidden?choose:use).focus();
-    }
-    clip.onerror=()=>failed(source?"This Studio clip is unavailable. Try again or choose a local clip.":
-      "This clip could not play. Try another MP4 or WebM.");
-    if(source){
-      clip.defaultMuted=true;
-      clip.onvolumechange=()=>{if(!clip.muted)clip.muted=true;};
-      loading=setTimeout(clip.onerror,CLIP_TIMEOUT);
-      clip.onloadeddata=()=>clearTimeout(loading);
-      clip.ondurationchange=clip.ontimeupdate=()=>{
-        // Some WebM recordings only report duration at the end of the file.
-        if((Number.isFinite(clip.duration)&&clip.duration>CLIP_SECONDS)||clip.currentTime>CLIP_SECONDS)
-          failed("This Studio clip exceeds "+CLIP_SECONDS+" seconds.");
-      };
-    }
-    clip.src=source?source.src:URL.createObjectURL(file);
-    const skips=make("div","stage-actions");
-    for(const delta of [-10,10]){
-      const skip=button(delta<0?"Back 10 s":"Forward 10 s",()=>{
-        if(clip===video)clip.currentTime=Math.max(0,clip.currentTime+delta);
-      });
-      skips.append(skip);
-    }
-    skips.append(button("Stop",stop));
-    clips.append(clip,skips);controlsView();
-    message(source?"Studio clip · "+source.clip:"On this device · "+file.name);
-    if(source){
-      if(focused)clip.focus();
-      clip.play().catch(error=>{
-        if(clip===video&&error.name!=="AbortError")clip.onerror();
-      });
-    }
+// One remote screen. Display changes never request access to local devices.
+function live(container,name,read){
+  const session=new AbortController();
+  const notice=document.createElement("span");
+  notice.className="stage-notice";
+  notice.setAttribute("role","status");
+  const canvas=document.createElement("canvas");
+  canvas.width=1280;canvas.height=720;
+  const viewport=view(canvas,name);
+  let timer,expiry;
+  function clear(text){
+    if(session.signal.aborted)return;
+    clearTimeout(expiry);
+    if(container.firstChild!==notice)container.replaceChildren(notice);
+    if(notice.textContent!==text)notice.textContent=text;
   }
-
-  // Only canvas pixels enter the recorder. Never request camera, microphone
-  // or display. Detach all pending chunks on cancellation or call teardown.
-  function cancel(reason="Video cancelled."){
-    const job=recording;
-    recording=null;
-    pause();
-    if(job?.recorder&&job.recorder.state!=="inactive")job.recorder.stop();
-    for(const track of job?.stream?.getTracks()||[])track.stop();
-    controlsView();message(reason);
-  }
-  function record(){
-    if(recording)return cancel();
-    if(!deck||!stage.active)return;
-    pause();
-    const job=recording={};
-    const failed=()=>{if(job===recording)cancel("This browser couldn’t create the video. You can still play the steps.");};
+  async function refresh(){
+    const start=performance.now();
     try{
-      const chunks=[];
-      const mimeType=["video/webm;codecs=vp8","video/webm","video/mp4"].find(type=>MediaRecorder.isTypeSupported(type));
-      if(!mimeType)return failed();
-      paint(0);
-      job.stream=canvas.captureStream(15);
-      const recorder=job.recorder=new MediaRecorder(job.stream,{mimeType,videoBitsPerSecond:2000000});
-      recorder.ondataavailable=event=>{
-        if(job===recording&&event.data.size)chunks.push(event.data);
-      };
-      recorder.onerror=failed;
-      recorder.onstop=()=>{
-        if(job!==recording)return;
-        if(!chunks.length||time!==duration())return failed();
-        if(download.hasAttribute("href"))URL.revokeObjectURL(download.href);
-        download.href=URL.createObjectURL(new Blob(chunks,{type:recorder.mimeType}));
-        download.download="studio-walkthrough."+(mimeType.startsWith("video/mp4")?"mp4":"webm");
-        cancel("Your silent walkthrough is ready to download.");
-        if(document.activeElement===create)download.focus();
-      };
-      recorder.start();resume();
-      message("Creating a silent video. Keep this page visible for "+duration()+" seconds.");
-    }catch{failed();}
+      const {frame}=await read(session.signal);
+      if(session.signal.aborted)return;
+      if(performance.now()-start>=2000)clear("Screen paused.");
+      else if(!frame)clear("Waiting for "+name+"’s screen…");
+      else{
+        const bytes=Uint8Array.from(atob(frame),x=>x.charCodeAt(0));
+        const picture=await createImageBitmap(new Blob([bytes],{type:"image/jpeg"}));
+        try{
+          if(session.signal.aborted)return;
+          if(performance.now()-start<2000&&picture.width===1280&&picture.height===720){
+            canvas.getContext("2d").drawImage(picture,0,0);
+            if(container.firstChild!==viewport)container.replaceChildren(viewport);
+            clearTimeout(expiry);
+            expiry=setTimeout(()=>clear("Screen paused."),2000);
+          }
+        }finally{picture.close();}
+      }
+    }catch(error){
+      if(session.signal.aborted)return;
+      clear("Screen unavailable.");
+      if(error.status>=400&&error.status<500)return;
+    }
+    timer=setTimeout(refresh,Math.max(0,200-(performance.now()-start)));
   }
-  controlsView();
-  return stage;
+  clear("Waiting for "+name+"’s screen…");
+  refresh();
+  return ()=>{session.abort();clearTimeout(timer);clearTimeout(expiry);canvas.width=0;};
+}
+
+export function createStage(container,{controls,name,onChange,readScreen}){
+  function element(tag,cls="",text=""){
+    const el=document.createElement(tag);
+    el.className=cls;
+    el.textContent=text;
+    return el;
+  }
+  const toggle=element("button","stage-toggle");
+  toggle.type="button";
+  toggle.hidden=container.hidden=true;
+  controls.append(toggle);
+  container.classList.add("studio-stage");
+  let current,disposed=false,hidden=false,release;
+  function render(){
+    release?.();
+    release=null;
+    container.replaceChildren();
+    const restore=!current&&document.activeElement===toggle;
+    toggle.hidden=!current;
+    container.hidden=!current||hidden;
+    toggle.textContent=(hidden?"Show ":"Hide ")+name+"’s screen";
+    toggle.setAttribute("aria-pressed",String(!container.hidden));
+    onChange(restore);
+    if(container.hidden)return;
+    container.scrollTop=0;
+    const source=current;
+    if(source.screen){
+      release=live(container,name,signal=>readScreen(source.id,signal));
+      return;
+    }
+    if(source.clip){
+      const video=element("video");
+      video.defaultMuted=video.muted=video.playsInline=true;
+      video.disableRemotePlayback=video.disablePictureInPicture=true;
+      video.setAttribute("aria-label",name+"’s screen");
+      video.onvolumechange=()=>{if(!video.muted)video.muted=true;};
+      function close(){
+        clearTimeout(timer);
+        video.onloadeddata=video.onerror=video.ontimeupdate=video.ondurationchange=null;
+        video.pause();
+        video.removeAttribute("src");
+        video.load();
+      }
+      function failed(){
+        if(release!==close)return;
+        close();
+        release=null;
+        container.replaceChildren(element("span","stage-notice",name+"’s screen is unavailable."));
+      }
+      const timer=setTimeout(failed,CLIP_TIMEOUT);
+      release=close;
+      video.onerror=failed;
+      video.onloadeddata=()=>clearTimeout(timer);
+      video.ondurationchange=video.ontimeupdate=()=>{
+        if(video.currentTime>CLIP_SECONDS||Number.isFinite(video.duration)&&video.duration>CLIP_SECONDS)failed();
+      };
+      container.append(view(video,name));
+      video.src=source.src;
+      video.play().catch(failed);
+      return;
+    }
+    const player=element("div","stage-player"),caption=element("article","stage-text");
+    const canvas=element("canvas");
+    canvas.width=1280;canvas.height=720;
+    canvas.setAttribute("role","img");
+    player.append(canvas,caption);
+    container.append(player);
+    const ctx=canvas.getContext("2d"),start=performance.now();
+    let index=-1;
+    function draw(){
+      const time=(performance.now()-start)/1000/STEP_SECONDS;
+      const i=Math.min(Math.floor(time),source.steps.length-1);
+      const step=source.steps[i],progress=Math.min(1,time-i);
+      if(i!==index){
+        index=i;
+        container.scrollTop=0;
+        canvas.setAttribute("aria-label",[source.title,step.title,step.text,...step.items].join(". "));
+        caption.replaceChildren(element("small","",source.title),element("strong","",step.title),
+          element("p","",step.text));
+        if(step.items.length){
+          const list=element("ol",step.visual);
+          for(const text of step.items)list.append(element("li","",text));
+          caption.append(list);
+        }
+      }
+      const focus=Math.min(step.items.length-1,Math.floor(progress*step.items.length));
+      caption.querySelectorAll("li").forEach((el,n)=>el.classList.toggle("current",n===focus));
+      drawStep(ctx,source,i,progress);
+      if(time>=source.steps.length)clearInterval(timer);
+    }
+    const timer=setInterval(draw,100);
+    release=()=>clearInterval(timer);
+    draw();
+  }
+  toggle.onclick=()=>{hidden=!hidden;render();};
+  return {
+    offer(raw,id){
+      if(disposed)return false;
+      const parsed=raw===null?null:parsePresentation(raw);
+      if(!parsed&&raw!==null)return false;
+      if(parsed?.screen){
+        if(!readScreen||!id)return false;
+        parsed.id=id;
+      }
+      current=parsed;
+      render();
+      return true;
+    },
+    destroy(){
+      disposed=true;
+      release?.();
+      toggle.remove();
+      container.replaceChildren();
+      container.hidden=true;
+    }
+  };
 }

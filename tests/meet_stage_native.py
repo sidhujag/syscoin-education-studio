@@ -1,5 +1,6 @@
 """Run in the pinned Meet image with scripts/test_meet_stage.sh and no network."""
 import asyncio
+from base64 import b64encode
 from dataclasses import replace
 from itertools import chain
 from types import SimpleNamespace
@@ -15,6 +16,7 @@ import unittest
 from aiortc import AudioStreamTrack, RTCPeerConnection, RTCConfiguration, RTCSessionDescription
 import aioice.ice
 import av
+import cv2
 import numpy as np
 
 sys.path.insert(0, "/studio")
@@ -96,6 +98,13 @@ def state(**changes):
     return dict(raw, **changes)
 
 
+def jpeg(gray):
+    pixels = np.full((720,1280,3), gray, np.uint8)
+    ok, raw = cv2.imencode(".jpg", pixels)
+    assert ok
+    return b64encode(raw).decode("ascii")
+
+
 def deck(title="Check the draft"):
     return {"title":title,"steps":[{"title":title, "text":"Review both lines.", "items":["A","B"]},
                      {"title":"Second step", "text":"Compare your notes."}]}
@@ -157,6 +166,20 @@ class Frames(unittest.TestCase):
             display.Packet.accept(state(),replace(empty,deadline=time.monotonic()-1))
         with self.assertRaises(ValueError):
             self.output.render(replace(empty,data=state(expires=1)))
+
+    def test_screen_replaces_pixels_in_place_and_forgets_the_last_frame(self):
+        p = None
+        for gray in (None, 210, 32, None):
+            frame = jpeg(gray) if gray is not None else None
+            p = display.Packet.accept(state(deck={"screen":True}, frame=frame), p)
+            image = self.output.render(p)
+            if frame is None:
+                self.assertIsNone(self.output.slide)
+            else:
+                self.assertEqual(self.output.slide[0],frame)
+                self.assertAlmostEqual(float(image[360,640,:3].mean()),gray,delta=3)
+        with self.assertRaises(ValueError):
+            display.Packet.accept(state(deck=deck(),frame=jpeg(40)))
 
     def test_slide_progress_stop_and_camera_only(self):
         p = display.Packet.accept(state(deck=deck(),motion="articulation",portrait="p01"))
@@ -307,7 +330,8 @@ async def exercise():
                     tag='black' if p.max()<26 else 'content'
                     seen[tag]+=1
                     video.append((now(),tag,round(float(p[20:620:16,20:950:16].std()),1),
-                           round(float(p[222:376:3,982:1254:3].std()),2),round(float(p[222:376:4,982:1254:4].mean()),1)))
+                           round(float(p[222:376:3,982:1254:3].std()),2),round(float(p[222:376:4,982:1254:4].mean()),1),
+                           round(float(p[280:400:4,560:720:4].mean()),1)))
         except MediaStreamError:pass
     consumers=[]
     @peer.on('track')
@@ -343,11 +367,11 @@ async def exercise():
             return dict(name="Juniper",camera_order=order,sequence=seq,portrait="p01" if cam else "",motion="articulation" if cam else False,deck=deck,speaking=cam,expires=ms()+ttl,
                     levels=[[ms()+i*50,i%4] for i in range(8)] if cam else [])
         title=dict(title="Two easy folds",steps=[dict(title="Start at the center",text="Line up both edges, then check the fold.",items=["Left edge","Right edge"],visual="flow")])
-        async def hold(tag,secs,*args):
+        async def hold(tag,secs,*args,**extras):
             begin=now()
             acks=[]
             while now()-begin<secs:
-                status=await feed.publish(make(*args))
+                status=await feed.publish(dict(make(*args),**extras))
                 acks.append(status)
                 await asyncio.sleep(.08)
             print(tag,len(acks),acks[-1],len(video),video[-1][1:] if video else None,flush=True)
@@ -360,10 +384,16 @@ async def exercise():
         await hold('Clip',1.6,2,2,{'clip':'paper'},False)
         await hold('Clip ended',1.5,2,2,{'clip':'paper'},False)
         assert video[-1][2]<2
-        await hold('Second',1,3,2,title,False)
+        stopped = video[-1][5]
+        for gray in (210,118):
+            await hold('Worker screen',1,3,2,{'screen':True},False,frame=jpeg(gray))
+            assert abs(video[-1][5] - (16+gray*219/255)) < 8,video[-1]
+        await hold('Screen stopped',.7,3,2,{'screen':True},False,frame=None)
+        assert abs(video[-1][5] - stopped) < 8,video[-1]
+        await hold('Second',1,4,2,title,False)
         assert video[-1][2]>8
         stamp=now()
-        assert await feed.publish(make(3,2,title,False,500))=='rendered'
+        assert await feed.publish(make(4,2,title,False,500))=='rendered'
         await asyncio.sleep(1.35)
         print('Expiry', [r[1] for r in video[-6:]],len(audio),flush=True)
         assert video[-1][0] > stamp+.8 and all(x[1]=='black' for x in video[-3:])
@@ -373,7 +403,7 @@ async def exercise():
         assert len(set(x[4] for x in video))>=4,video[-3:]
         assert app.visit.video.failed
         before=len(video)
-        await feed.packets.put(json.dumps(make(4,3,title,True)))
+        await feed.packets.put(json.dumps(make(5,3,title,True)))
         await asyncio.sleep(.6)
         assert feed.closed and len(video)>before and video[-1][1]=='black'
         summary("Muted sender, audio uninterrupted")

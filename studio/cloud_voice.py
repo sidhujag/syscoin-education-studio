@@ -488,16 +488,17 @@ def start(service,data,*,session_end=None):
     creating=False
     try:
         if data.get("demos"):
-            from . import org_portraits
+            from . import org_arrival_mail, org_portraits
             with store.database(service.swarm.db_path) as db:
                 motion=call_media.motion(org_portraits.current(db,data["member"]))
+                worker=data["member"] in org_arrival_mail.external(db)
         key=credential(service,ticket)
         operator=operator_binding(key)
         if data.get("demos"):
             if operator:
                 config["_display"]=dict(camera=bool(motion))
             else:
-                call_media.offer(config,camera=bool(motion))
+                call_media.offer(config,camera=bool(motion),worker=worker)
         with nullcontext() if operator else sdk(key) as client:
             if operator:
                 from . import cloud_operator_live
@@ -996,6 +997,9 @@ def process(service,ticket,payload,*,meeting=False,terminal=False,stage_ready=Fa
 
 
 def route(service,data,*,session_end=None,authorize=None):
+    if data.get("action")=="screen" and set(data)=={"action","ticket","request"}:
+        from . import cloud_screen
+        return {"frame":cloud_screen.read(service,data["ticket"],data["request"])}
     if data.get("action")=="visuals":
         return call_media.settings(service,data,authorize=authorize)
     if data.get("action")=="meet" and set(data)=={"action","member","reference","intent"}:

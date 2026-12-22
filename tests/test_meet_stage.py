@@ -447,18 +447,37 @@ class Visit(IsolatedAsyncioTestCase):
             self.assertIn("error", await self.demonstrate(q, "withdrawn", clip))
 
     async def test_revocation_and_restore_before_next_poll_cannot_replay(self):
+        # Revoking the only output closes the renderer even if re-enabled immediately.
+        self.change(camera=False)
         async with self.connected() as (q, audio):
             await self.feed.updates.get()
             await self.demonstrate(q,"demo_first",self.deck)
             while not (await self.feed.updates.get())["deck"]:
                 pass
-            self.change(present=False)
-            self.change()
+            self.change(camera=False,present=False)
+            self.change(camera=False)
             self.assertIn("error",await self.demonstrate(q,"demo_after_restore",self.deck))
             await self.feed.done.wait()
             self.assertTrue(self.feed.updates.empty())
             await q.put(SimpleNamespace(type="session.output_audio.delta",delta=receipts.FRAME))
             await audio.wait_frames()
+
+    async def test_each_output_requires_its_own_continuous_permission(self):
+        async with self.connected() as (q, audio):
+            first = await self.feed.updates.get()
+            self.assertFalse(first["portrait"] or first["deck"])
+            await self.demonstrate(q, "camera", {"camera":True})
+            await self.demonstrate(q, "share", self.deck)
+            while not (await self.feed.updates.get())["deck"]:
+                pass
+            self.change(present=False)
+            self.change()
+            self.assertIn("error", await self.demonstrate(q, "replay", self.deck))
+            latest = await self.feed.updates.get()
+            self.assertIsNone(latest["deck"])
+            self.assertEqual(latest["portrait"], self.opts["portrait"])
+            self.assertIn("visual_order", await self.demonstrate(q, "stop", {"camera":False}))
+            self.assertFalse((await self.feed.updates.get())["portrait"])
 
     async def test_no_visual_receipt_until_renderer_acknowledges_playout(self):
         self.feed.response = "waiting"

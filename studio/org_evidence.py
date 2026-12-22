@@ -221,6 +221,10 @@ _COMPARATORS={"lt":operator.lt,"lte":operator.le,"eq":operator.eq,"gte":operator
 class TrialRuleError(store.Conflict):
     """A fixable measurement choice, distinct from a stale assignment version."""
 
+    def __init__(self, message, *, field=None):
+        super().__init__(message)
+        self.field=field
+
 
 MAX_RUNS=8
 
@@ -230,12 +234,12 @@ class RunMinimumError(TrialRuleError):
 
     def __init__(self, required):
         if required>MAX_RUNS:
-            self.field="benchmark_minimums"
             super().__init__(f"The selected minimums add up to {required} runs. "
-                             f"Reduce them to {MAX_RUNS} or fewer, or split the assignment.")
+                             f"Reduce them to {MAX_RUNS} or fewer, or split the assignment.",
+                             field="benchmark_minimums")
         else:
-            self.field="minimum_executions"
-            super().__init__(f"Choose at least {required} distinct runs to meet this assignment.")
+            super().__init__(f"Choose at least {required} distinct runs to meet this assignment.",
+                             field="minimum_executions")
 
 
 def allocation_schema():

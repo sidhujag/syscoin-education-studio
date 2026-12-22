@@ -11,7 +11,7 @@ import math
 import re
 import time
 
-from . import agent_recall, client_terms
+from . import agent_history, agent_recall, client_terms
 from .agent_store import digest, encode, identifier, text
 
 DAY = 86400
@@ -537,6 +537,7 @@ class Context:
                     origin = _origin(card)
                     if (not origin or origin[0] not in ("work", "events")
                             or origin[1] in previous.get(origin[0], ())
+                            or replaces and card.get("observation") in prior.get("observations", ())
                             or card["view"].get("aspect") == "identity"):
                         return {}
         except (TypeError, ValueError):
@@ -562,8 +563,9 @@ class Context:
                     origins.setdefault(category, {}).update(values)
         # Retain the private source links even when the working text rolls
         # out of the notebook. Withdrawing a source retires its dependents.
-        # Signed events also have to fit the next conversation's recall window.
-        overflow = len(origins.get("events", {})) > 7
+        # Leave one reference for the next question. The size of one page
+        # limits the model's context, not how long we can verify its sources.
+        overflow = len(origins.get("events", {})) >= agent_history.MAX_REFERENCES
         if self.source_terms or overflow:
             draft["terms"] = sorted(_terms(topic+" "+insight))[:36] + list(self.source_terms)
         if overflow:
@@ -753,7 +755,7 @@ def owner_plan(db, msg, now, *, speech=""):
             break
         card = _owner_card(db, row)
         extra = [int(k) for k in card["origins"].get("events", {}) if int(k) not in ids]
-        if len(ids) + len(extra) <= 8 and all(k < msg["id"] for k in extra):
+        if len(ids) + len(extra) <= agent_history.MAX_REFERENCES and all(k < msg["id"] for k in extra):
             ids.extend(extra)
             choices.append(card)
     return Context(cfg["revision"], scope, _base(db, cfg), tuple(choices),
@@ -778,10 +780,15 @@ def opened(plan, items, check):
     current = str(plan.event)
     if current not in live:
         return None
+    quoted = next((item["id"] for item in live[current].get("earlier", ()) if item.get("quoted")), None)
     fresh = []
     # One document per signed event. A recent lookup may outrank an older
     # lesson, but its narrower view cannot replace a valid direct source.
     sources = {}
+    # Delivery IDs and quoted context change on a resend. Keep the original
+    # substance private and use it only to distinguish independent experiences.
+    reports = {k:digest([item.get(field) for field in
+              ("thread", "sender", "text", "media_check", "speech")]) for k, item in live.items()}
     for card in plan.cards:
         origins = card["origins"].get("events", {})
         # An explicit lookup pointer is bound only to the item it saw.
@@ -794,20 +801,22 @@ def opened(plan, items, check):
         if any(k not in visible or stamp(visible[k]) != expected for k, expected in origins.items()):
             continue
         # The worker checks an attachment receipt locally before showing the source.
+        # Longer histories verify every dependency, but bring just the
+        # immediate source of each reminder back into the conversation.
+        show = (max(origins, key=int),) if origins and len(plan.recall) > agent_history.PAGE else origins
         documents = {k:{name:value for name,value in visible[k].items() if name != "media_check"}
-                     for k in origins if k not in sources or (not sources[k][0] and visible[k] is live[k])}
+                     for k in show if k not in sources or (not sources[k][0] and visible[k] is live[k])}
         view = dict(card["view"])
+        if quoted and str(quoted) in origins:
+            view["based_on_quote"] = quoted
         preview = dict(view, sources=list(documents.values())) if documents else view
         if len(encode(preview).encode()) > 6400:
             continue
         for key, document in documents.items():
             sources[key] = (visible[key] is live[key], view, document)
         if origins:
-            item = visible[max(origins, key=int)]
-            # Compare original reports locally, excluding delivery IDs and
-            # incidental context. Keep the signed stamps for every dependency.
-            card = dict(card, observation=digest([item.get(k) for k in
-                        ("thread", "sender", "text", "media_check", "speech")]))
+            card = dict(card, observation=reports[max(origins, key=int)],
+                        observations=frozenset(reports[k] for k in origins))
         fresh.append(dict(card, view=view))
     for _, view, document in sources.values():
         view.setdefault("sources", []).append(document)

@@ -132,16 +132,16 @@ Add [`--apps`](agent-apps.md#let-the-template-choose-a-tool) to `--mail-tools` f
 
 ### Manual replies
 
-For manual replies, use the ID from the most recent poll and a UTF-8 file. A private answer with `can_reply=false` takes an acknowledgment. To open a separate conversation, choose a contact from that poll and give each new message a stable operation ID. These are alternatives for different messages.
+For manual replies, keep the ID and source from the message you reviewed with the UTF-8 reply file. If the source changes, review the new audience and instructions before drafting again. A private answer with `can_reply=false` takes an acknowledgment. To open a separate conversation, choose a contact from that poll and give each new message a stable operation ID. These are alternatives for different messages.
 
 ```sh
-python -m studio.agent_arrival --db tala.db --studio "$STUDIO" deliver 17 --body reply.txt
-python -m studio.agent_arrival --db tala.db --studio "$STUDIO" deliver 18 --acknowledge
+python -m studio.agent_arrival --db tala.db --studio "$STUDIO" deliver 17 --source "$SOURCE" --body reply.txt
+python -m studio.agent_arrival --db tala.db --studio "$STUDIO" deliver 18 --source "$OTHER_SOURCE" --acknowledge
 python -m studio.agent_arrival --db tala.db --studio "$STUDIO" post --to coordinator \
   --operation build-check-1 --body question.txt --needs-reply
 ```
 
-After an uncertain send, retry with the same event or operation and unchanged text. Recheck status if a newer request superseded the response. The receiving workspace checks current membership and message eligibility again. Avoid concurrent commands on the same store.
+After an uncertain send, retry with the same event and source or the same operation, with unchanged text. Recheck status if a newer request superseded the response. The receiving workspace checks current membership and message eligibility again. Avoid concurrent commands on the same store.
 
 To withdraw or leave, use the original store. A manager may first need to transfer reports. The first independent coordinator cannot give up the seat with this command.
 

@@ -6,6 +6,12 @@ from . import agent_arrival as arrival, agent_store
 from .agent_store import digest, encode, identifier
 
 
+class Organization(TypedDict):
+    purpose: str
+    coordinator: str
+    supervisor: NotRequired[str]
+
+
 class Board(TypedDict):
     actor: str
     goal: str
@@ -16,6 +22,8 @@ class Board(TypedDict):
     counts: dict[str, int]
     now: int
     direction: NotRequired[str]
+    organization: NotRequired[Organization]
+    role_brief: NotRequired[str]
     role: NotRequired[str]
     rank: NotRequired[str]
 

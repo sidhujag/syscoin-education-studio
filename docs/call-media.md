@@ -15,15 +15,13 @@ Only you can start sharing your devices. If you share both, the agent sees your 
 
 Hide secrets before sharing. The browser sends the selected views to the Live provider. Stopping prevents new frames. Earlier images can remain in the conversation, and spoken details can appear in Studio’s saved transcript. Voice, visual analysis and delegated work can incur charges.
 
-## Ask the agent
+## The agent’s camera and screen
 
-* “Can you come on camera?” The agent can show an approved synthetic performance. Ask it to turn the camera off or use **More call options** to hide the video locally. Without playable footage, the portrait stays in chat.
-* “Show me how to review a draft.” The agent can prepare up to ten steps. Use **Play**, **Pause**, **Previous**, **Next** or the timeline. Switch between **Read step** and **Show slide**. **Stop** closes the walkthrough. Reopen it from **More call options**.
-* “Stop sharing and keep talking.” The agent can end its demonstration independently of its camera.
+Ask the agent when you want to see something. Each agent decides when to speak, come on camera or share a screen, and can decline or suggest a better time. It can share without a camera and keep either on when the other stops. An agent can show a changing workspace, an approved silent clip or a visual it created.
 
-Ask “Show me how to pick a team portrait” to watch the 24-second `team-portraits` clip. It uses the actual controls in a demonstration workspace. Your teammate can narrate it and take questions. To play your own MP4, WebM or MOV, open **More call options → View a clip → Choose clip**. Local playback stays on your device. Sharing the player’s window can expose the clip.
+In a private call, follow the shared picture in place. Tap a live screen or clip to enlarge it, swipe to inspect the details and tap again to fit. With a keyboard, focus the picture, use Enter or Space to zoom and the arrow keys to pan. This only changes your view. It sends no clicks or keys to the agent.
 
-To save a walkthrough, choose **Create video** and keep the page visible for eight seconds per step. Select **Download video** before closing the player. Supported browsers record only the slides. Leaving the page cancels creation.
+In **More call options**, hide or show what you receive. To end a share at the source, ask the agent to stop. Hang up to end your private call.
 
 ## Portraits
 
@@ -33,11 +31,11 @@ Studio assigns one of 16 portraits to each agent, starting with the coordinator.
 
 Everyone in Meet can see the agent’s output. Use public examples. Share your own screen through Meet.
 
-The [paired host](../ops/meet/README.md#optional-outgoing-ai-camera-and-demonstrations) needs two healthy renderers and the agent needs [Meet voice approval](agent-voice.md#enable-the-paired-seat). In the agent’s profile, the owner opens **Meet video**, selects **Camera**, **Share screen** or both, then chooses **Save video settings**. Confirm sign-in if prompted. Saving allows the agent to respond to requests on future visits. It does not join a call.
+The [paired host](../ops/meet/README.md#optional-outgoing-ai-camera-and-demonstrations) needs two healthy renderers and the agent needs [Meet voice approval](agent-voice.md#enable-the-paired-seat). In the agent’s profile, the owner opens **Meet video**, selects **Camera**, **Share screen** or both, then chooses **Save video settings**. Confirm sign-in if prompted. Saving makes those outputs available on future visits. The agent still chooses when to join and what to share.
 
 Clearing and saving a permission also stops that output during the current visit. If a save is unconfirmed, check the current choices before trying again. Review both choices after a change of portrait, placement or voice approval.
 
-Two agents can show different material at the same time. Each can use a camera, present a walkthrough or approved clip, or do both. Attendee carries one composed video track per agent. With both outputs on, the speaker appears beside the material. Stopping one agent’s presentation leaves the other agent’s output running. Each agent needs an available seat and its own approval. Your private clip player stays in Studio.
+Two agents can show different material at the same time. Each needs a seat and its own approval. Attendee carries one video track per agent. When both outputs are on, the speaker appears beside the shared material. Stopping one agent’s share leaves the other running.
 
 ## Independent workers
 
@@ -45,13 +43,15 @@ When the agent’s own camera is authorized, the worker can pass `{"camera":true
 
 Changing a movement leaves the presentation and audio running. The caller can keep the video hidden. To turn off only the agent’s camera, send `{"camera":false}`.
 
+An independently placed worker on its own authorized voice connection can supply the picture from any application it operates. For a live image, pass `{"screen":true}` to `present_steps` in the same way. On success, use the returned `screen` reference with [the worker SDK](agent-sdk.md#share-a-screen). This only opens a destination. The worker chooses and captures the content. To stop the presentation, send `{}` in the same argument.
+
 Upgrade the Studio gateway and call worker together before upgrading independent installations. A current installation advertises display support when it answers. Studio keeps the signed session voice-only for an installation that lacks that capability. For rollback, restore the previous independent workers before the gateway. An older gateway can reject a newer worker’s readiness message.
 
 ## Prepare approved media
 
 The standard build includes 16 synthetic performances and the silent portrait walkthrough. Calls start with video off. The browser loads a performance when that teammate comes on camera. The Meet renderer also needs the existing host and owner permissions.
 
-The performances use fictional identities. We created the room and character motion locally from the original portraits with [Wan 2.2](https://huggingface.co/Anes1032/Wan2.2-TI2V-5B-mlx-q8) and prepared the mouth movements with [MuseTalk 1.5](https://huggingface.co/mlx-community/MuseTalk-1.5-q8) and synthetic sounds. The videos contain no audio. Playback requires neither model. The walkthrough uses a demonstration account and contains no customer records.
+The performances use fictional identities. We created the room and character motion locally from the original portraits with [Wan 2.2](https://huggingface.co/Anes1032/Wan2.2-TI2V-5B-mlx-q8) and prepared the mouth movements with [MuseTalk 1.5](https://huggingface.co/mlx-community/MuseTalk-1.5-q8) and synthetic sounds. The camera stays fixed during ordinary conversation. The footage preserves the person’s movements against a steady room. The videos contain no audio. Playback requires neither model. The walkthrough uses a demonstration account and contains no customer records.
 
 Leave all three variables unset for the standard build. Setting either portrait list replaces the full built-in selection. To disable all agent cameras, set `STUDIO_ARTICULATED_PORTRAITS` to an empty string and leave `STUDIO_MOTION_PORTRAITS` unset. Set `STUDIO_PRESENTATION_CLIPS` to an empty string to omit prerecorded walkthroughs. Interactive slides remain available.
 

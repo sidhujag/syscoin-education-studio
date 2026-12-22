@@ -84,7 +84,7 @@ async def meet_attendance(ctx: ToolContext[Access], action: Literal["join","leav
 
 @function_tool(failure_error_function=None)
 async def present_steps(ctx: ToolContext[Access], deck: str):
-    """Use your own camera or share a requested walkthrough. Pass a JSON string with title (80 chars), steps (1-10), each with title (64), text (240), optional visual (steps, flow, code) and items (0-4 strings of 36 chars). Plain text only. To stop screen sharing, send {}. For your own camera use {"camera":true} or {"camera":false} independently."""
+    """Control your camera or screen independently. To draw a view, pass a JSON string with title (80 chars), steps (1-10), each with title (64), text (240), optional visual (steps, flow, code) and items (0-4 strings of 36 chars). Plain text only. To stop screen sharing, send {}. For your own camera use {"camera":true} or {"camera":false} independently."""
     return ctx.context.present(deck)
 
 

@@ -19,7 +19,7 @@ async def connect(url):
     from websockets.asyncio.client import connect as open_socket
     tls = ssl.create_default_context(cafile="/studio/leaf.pem")
     return await open_socket(url.replace("https:", "wss:", 1), ssl=tls, open_timeout=5,
-                             close_timeout=1, max_size=65536, max_queue=2)
+                             close_timeout=1, max_size=262144, max_queue=2)
 
 
 def video_track(display, root):

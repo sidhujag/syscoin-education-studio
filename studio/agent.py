@@ -64,6 +64,11 @@ class Agent:
                 raise ValueError("The file belongs to a different agent.")
             yield db
 
+    def screen(self, scope, *, audience):
+        """Publish frames to this worker's chosen private call or meeting."""
+        from . import agent_stream
+        return agent_stream.screen(self, scope, audience)
+
     def export(self, archive, *, include_outgoing=False):
         with self.store() as db:
             return agent_store.export(db, archive, include_outgoing=include_outgoing)

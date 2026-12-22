@@ -215,6 +215,36 @@ class Output(IsolatedAsyncioTestCase):
                     expected=["First","Next?"] if first_wins else ["Next?","Second"]
                     self.assertEqual(await self.transcript(events),(5,expected))
 
+    async def test_withheld_burst_uses_its_first_caption_even_after_thinking_time(self):
+        for next_start,expected in ((1160,(0,["Ready?"])),(1630,(1,["Ready?","New turn."]))):
+            clock=0
+            async def events(floor):
+                nonlocal clock
+                yield words("Ready?",0,200,"input")
+                clock=.95
+                self.assertTrue(floor.claim("b",FRAME))
+                clock=.98
+                yield Item(type="session.output_audio.delta",delta=b64encode(b"\1\2"*4320).decode())
+                yield words("Don't",980,1160)
+                clock=1.63
+                yield Item(type="session.output_audio.delta",delta=FRAME)
+                yield words("New turn." if next_start==1630 else " go.",next_start,next_start+20)
+            with self.subTest(start=next_start),patch.object(meet,"time",Item(monotonic=lambda:clock)):
+                self.assertEqual(await self.transcript(events),expected)
+
+    async def test_caption_without_pcm_cannot_borrow_the_next_untimed_burst(self):
+        clock=0
+        async def events(_):
+            nonlocal clock
+            yield Item(type="session.output_audio.delta",delta=FRAME)
+            yield words("One.",0,20)
+            yield words("Unplayed.",20,40)
+            clock=1.
+            yield Item(type="session.output_audio.delta",delta=FRAME)
+            yield words("Two.",1000,1020)
+        with patch.object(meet,"time",Item(monotonic=lambda:clock)):
+            self.assertEqual(await self.transcript(events),(2,["One.","Two."]))
+
     async def test_unplayed_suffix_does_not_survive_into_the_next_turn(self):
         async def events(floor):
             yield words("Start",20,730,"input")

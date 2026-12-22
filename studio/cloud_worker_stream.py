@@ -257,6 +257,9 @@ async def serve(socket, get_service):
         await _send(socket, challenge)
         proof = await asyncio.wait_for(_receive(socket), 10)
         link = await run_in_threadpool(_authenticate, service, challenge, proof)
+        if link.get("capabilities") == ["screen"]:
+            from . import cloud_screen
+            return await cloud_screen.publish(socket, service, link)
         async with cloud_updates.listen(service, link["member"]) as updates:
             await _run(socket, service, link, updates)
     except WebSocketDisconnect:

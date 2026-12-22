@@ -280,7 +280,8 @@ class Records(TestCase):
         examples = [dict(input="A active part[one]!", output="one"), dict(input="B:active part[two]?", output="two")]
         self.agent.synthesize("Active", examples, objective="Choose")
         quote = "active part[yellow]"
-        for prefix, ok in (("in", False), ("non-", False), ("off‑", False), ("“in", False), ("own:", True), ("", True)):
+        for prefix, ok in (("in", False), ("non-", False), ("off‑", False), ("“in", False),
+                           ("O‘", False), ("d’", False), ("own:", True), ("", True)):
             source = prefix + quote
             key = self.agent.goal("Choose", tool="Active", args=source, exact=True,
                                   selection=source_ref.locate(source, quote))

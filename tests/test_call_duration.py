@@ -194,14 +194,19 @@ class QuietVisit(IsolatedAsyncioTestCase):
         api.supports_roster=True
         async def visit(*args):
             await meet.visit(*args,connect=f.connect)
-        watching=asyncio.create_task(meet.watch(f.service,f.calendar,api,f,f.stop,interval=.1,attend=visit))
+        watching=asyncio.create_task(meet.watch(f.service,f.calendar,api,f,f.stop,attend=visit))
         try:
             async with asyncio.timeout(14):
                 await f.started.get()
                 events.append(edge("guest",kind="leave",at=1300))
                 while True:
                     with store.database(self.path) as db:
-                        if attendance.following(db,int(time.time())):
+                        # No fast timer. The roster must wake Calendar and
+                        # actually commit a renewed lease before the usual poll.
+                        expiry = db.execute("SELECT expires FROM org_attendance WHERE ticket=?",
+                                            (self.ticket,)).fetchone()[0]
+                        if expiry > self.invite.end:
+                            self.assertTrue(attendance.following(db,int(time.time())))
                             break
                     await asyncio.sleep(.05)
                 self.assertEqual(f.leaves,[])

@@ -18,7 +18,8 @@ def _match(db, actor, row, examples, objective, request, now, preferred):
     # Try at most three local candidates. A name alone is insufficient.
     # The candidate has to agree on every demonstration.
     options = [item for item in agent_tools.discover(db, actor, row["objective"], now=now)
-               if item["author"] == actor and item["contract"] == dict(input="string", output="string")]
+               if item["author"] == actor and not item.get("manual_only")
+               and item["contract"] == dict(input="string", output="string")]
     if preferred:
         options.sort(key=lambda item: item["id"] != preferred)
     checked = []

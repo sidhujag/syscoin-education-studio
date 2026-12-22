@@ -134,7 +134,8 @@ class _RoomUpdates:
 
 class Floor:
     """Shared room state. Track each attendee's window and give one member the floor."""
-    def __init__(self):
+    def __init__(self, recheck=None):
+        self.recheck=recheck
         self.speaker=None
         self.until=0
         self.limits={}
@@ -195,6 +196,7 @@ class _ForwardedAudio:
         self.muted=False
         self.queued_until=self.started
         self.unaligned=False
+        self.suppressed=None
 
     async def events(self,live):
         """A packet stall cannot turn the end of a suppressed reply into a new one."""
@@ -217,17 +219,24 @@ class _ForwardedAudio:
                             pending.append(event)
                             continue
                         pending.clear()
-                elif event.type=="session.output_transcript.delta" and pending:
-                    if event.start_ms>=self.cursor+self.PAUSE_MS:
+                elif event.type=="session.output_transcript.delta":
+                    # The first caption locates even withheld PCM. A thinking
+                    # pause before that audio is not a pause inside it.
+                    if self.suppressed is not None and event.start_ms>=self.suppressed:
+                        self.cursor+=event.start_ms-self.suppressed
+                        self.suppressed=None
+                    if pending and event.start_ms>=self.cursor+self.PAUSE_MS:
                         self.cursor=event.start_ms
                         self.muted=False
                         for frame in pending:
                             yield frame
-                    if event.end_ms>self.cursor or not self.muted:
                         pending.clear()
+                    elif event.end_ms>self.cursor:
+                        pending.clear()
+                        self.cursor=event.end_ms
             yield event
 
-    def play(self,floor,actor,frame,arrived):
+    def play(self,floor,actor,frame):
         if not frame or not any(frame):
             return False
         if not self.muted and floor.claim_frame(actor,frame):
@@ -235,8 +244,8 @@ class _ForwardedAudio:
         if not self.muted:
             floor.listeners[actor].append(
                 "The meeting audio channel was busy. Some of your speech was not sent.")
+            self.suppressed=max(self.input_end,self.cursor)
         self.muted=True
-        self.queued_until=max(arrived,self.queued_until)+len(frame)/48000
         return False
 
     def heard(self,event):
@@ -244,9 +253,13 @@ class _ForwardedAudio:
         if self.input_end>self.cursor:
             self.unaligned=False
 
-    def record(self,event,size,sent):
+    def record(self,event,size,sent,arrived):
         start,end=getattr(event,"start_ms",None),getattr(event,"end_ms",None)
         timed=start is not None and end is not None
+        restart=not timed and arrived>=self.queued_until+self.PAUSE_MS/1000
+        self.queued_until=max(arrived,self.queued_until)+size/48000
+        if timed or not self.muted:
+            self.suppressed=None
         # PCM is 24 kHz mono, two bytes per sample. A timestamp can
         # locate the packet, never extend it past the samples we sent.
         if timed:
@@ -258,11 +271,12 @@ class _ForwardedAudio:
         if timed or not sent:
             self.unaligned=False
         if sent:
-            if self.windows and self.windows[-1][1]==start:
+            if not restart and self.windows and self.windows[-1][1]==start:
                 self.windows[-1][1]=end
             else:
                 self.windows.append([start,end])
                 self.unaligned=not timed
+        return restart
 
     def includes(self,event):
         if event.end_ms<=event.start_ms:
@@ -327,9 +341,17 @@ async def relay(socket,live,bot,actor,floor,record,*,confirmed=None,name=None,ca
     quiet_ms=0
 
     async def may_send():
-        if not draining and permitted and not await asyncio.to_thread(permitted):
+        if not draining and not leaving.is_set() and permitted and not await asyncio.to_thread(permitted):
             leaving.set()
         return not draining and not leaving.is_set()
+
+    async def forward(event):
+        # An idle listener can receive new information before its next
+        # heartbeat. Check that listener at the last handoff, for every source.
+        if not await may_send():
+            return False
+        await live.send(event)
+        return True
 
     async def input_audio():
         nonlocal quiet_ms
@@ -348,9 +370,8 @@ async def relay(socket,live,bot,actor,floor,record,*,confirmed=None,name=None,ca
                     floor.opened=True
                 else:
                     quiet_ms+=len(samples)/24
-            if not await may_send():
+            if not await forward({"type":"session.input_audio.append","audio":chunk}):
                 return
-            await live.send({"type":"session.input_audio.append","audio":chunk})
 
     def playback(batch):
         # Freeze eligibility before storage can yield to a room change. An
@@ -389,7 +410,7 @@ async def relay(socket,live,bot,actor,floor,record,*,confirmed=None,name=None,ca
         for content in ((update,) if isinstance(update,str) else _caption_messages(update)):
             if draining:
                 return
-            await live.send(dict(type="session.thinking.append",delegation_id=None,content=content))
+            await forward(dict(type="session.thinking.append",delegation_id=None,content=content))
 
     async def room_updates():
         while True:
@@ -413,7 +434,7 @@ async def relay(socket,live,bot,actor,floor,record,*,confirmed=None,name=None,ca
             await asyncio.sleep(2)
             if not draining:
                 if opener:=floor.opening(actor,quiet_ms):
-                    await live.send(opener)
+                    await forward(opener)
             if time.monotonic()>=pulse:
                 pulse=time.monotonic()+12
                 submit(responses=[])
@@ -461,7 +482,7 @@ async def relay(socket,live,bot,actor,floor,record,*,confirmed=None,name=None,ca
             if event.type=="session.output_audio.delta":
                 arrived=time.monotonic()
                 frame=b64decode(event.delta,validate=True)
-                sent=await may_send() and forwarded.play(floor,actor,frame,arrived)
+                sent=await may_send() and forwarded.play(floor,actor,frame)
                 if sent:
                     until=floor.until
                     await socket.send(json.dumps(dict(bot_id=bot,trigger="realtime_audio.bot_output",
@@ -472,7 +493,10 @@ async def relay(socket,live,bot,actor,floor,record,*,confirmed=None,name=None,ca
                     if not announced and not queue.full():
                         queue.put_nowait((dict(lines=[],tools=[],speaking=True),()))
                         announced=True
-                forwarded.record(event,len(frame),sent)
+                if forwarded.record(event,len(frame),sent,arrived):
+                    # Do not borrow a later burst to complete orphan captions.
+                    while waiting and waiting[0][0]+forwarded.PAUSE_MS/1000<=arrived:
+                        waiting.popleft()
                 if sent:
                     if not audiences or any(t>audiences[-1][1] for t in floor.admitted.values()):
                         start=getattr(event,"start_ms",None)
@@ -483,7 +507,7 @@ async def relay(socket,live,bot,actor,floor,record,*,confirmed=None,name=None,ca
                         audiences.append((max(start,played_end),arrived))
                     played_end=max(played_end,forwarded.cursor)
                     while waiting:
-                        caption=waiting[0]
+                        _,caption=waiting[0]
                         if forwarded.includes(caption):
                             played_end=max(played_end,caption.end_ms)
                             append(caption,"assistant")
@@ -506,7 +530,7 @@ async def relay(socket,live,bot,actor,floor,record,*,confirmed=None,name=None,ca
                         stage.listening()
                 elif not forwarded.includes(event) or (draining and event.end_ms>played_end):
                     if not draining and not forwarded.muted and event.end_ms>forwarded.cursor:
-                        waiting.append(event)
+                        waiting.append((time.monotonic(),event))
                         if _SENTENCE_END.search(event.delta):
                             sentence.set()
                     continue
@@ -581,13 +605,13 @@ async def relay(socket,live,bot,actor,floor,record,*,confirmed=None,name=None,ca
                 for event in result["events"]:
                     if draining:
                         break
-                    await live.send(event)
+                    await forward(event)
                 if view and not draining:
                     # The picture goes straight to the already-open Responses delegation.
                     # Neither pixels nor their data URLs enter the workspace or retries.
                     answer=await screens.answer(view)
                     if not draining and not screens.ended:
-                        await live.send(answer)
+                        await forward(answer)
                     del answer
                     # Leave can arrive while refreshing the roster or sending the tool item.
                     # Drain the original receipt without starting a fresh delegated response.
@@ -596,11 +620,11 @@ async def relay(socket,live,bot,actor,floor,record,*,confirmed=None,name=None,ca
                         leaving.set()
                         continue
                     if not draining:
-                        await live.send(dict(type="response.create"))
+                        await forward(dict(type="response.create"))
                 for key,content in result.get("progress",{}).items():
                     if not draining and progress.get(key)!=content:
                         progress[key]=content
-                        await live.send(dict(type="session.thinking.append",delegation_id=None,content=content))
+                        await forward(dict(type="session.thinking.append",delegation_id=None,content=content))
             finally:
                 queue.task_done()
 
@@ -928,10 +952,15 @@ async def visit(service, api, lobby, invite, floor, *, connect=sdk, authorize=No
                             # A recent, unambiguous host is needed to run over.
                             # No writes during the rest of an ordinary meeting.
                             clock=time.time()
-                            if (owner.confirmed and maximum>invite.end and clock>=invite.end-2*org_attendance.FRESH
+                            if (owner.confirmed and maximum>invite.end and int(clock)+org_attendance.FRESH>invite.end
                                     and 0<=clock*1000-speakers.watermark<5000
                                     and (owner.checked is None or clock-owner.checked>=7)):
                                 await asyncio.to_thread(_observed_host,service,invite.ticket,int(clock))
+                                # The first eligible observation may come after
+                                # the last scheduled poll. Only the watcher can
+                                # revalidate the invitation and renew admission.
+                                if owner.checked is None and floor.recheck is not None:
+                                    floor.recheck.set()
                                 owner.checked=clock
                             if presentation:
                                 presentation.roster(speakers.events.values())
@@ -1116,11 +1145,13 @@ def _poll(service,calendar,api,now,running):
         org_invited.sync(db,getattr(getattr(service,"config",None),"owner",None),
                          generation,now,stamp,() if error else replies)
         # Never schedule an active ticket belonging to a different watcher.
-        selected={a:i for a,i in choices.items() if i.ticket in running or not db.execute(
-            "SELECT 1 FROM org_calls WHERE ticket=?",(i.ticket,)).fetchone()}
+        for actor,invite in list(choices.items()):
+            if invite.ticket not in running and db.execute(
+                    "SELECT 1 FROM org_calls WHERE ticket=?",(invite.ticket,)).fetchone():
+                del choices[actor]
     if error is not None:
         raise error
-    return selected
+    return choices
 
 
 def _host_departed(service,ticket):
@@ -1148,6 +1179,7 @@ async def watch(service,calendar,api,lobby,stop,*,interval=20,attend=visit,
                 capacity=None,observe=_observed,openings=None):
     running={}
     observation=None
+    recheck=asyncio.Event()
     floors={}
     finished={}
     shortened={}
@@ -1156,6 +1188,7 @@ async def watch(service,calendar,api,lobby,stop,*,interval=20,attend=visit,
             task.cancel(reason)
     try:
         while not stop.is_set():
+            recheck.clear()
             now=int(time.time())
             verified=True
             try:
@@ -1210,16 +1243,21 @@ async def watch(service,calendar,api,lobby,stop,*,interval=20,attend=visit,
                     ended,_=running.pop(actor)
                     floors[ended.physical].appointments.pop(actor,None)
             waiting=[(a,i) for a,i in events.items() if a not in running and i.ticket not in finished]
-            if capacity is not None:
-                waiting=waiting[:max(0,capacity-len(running))]
-            if waiting and openings and not stop.is_set():
-                # Remote departure can outlast the local visit. Check once per
-                # poll and keep overflow unclaimed until the next fresh read.
-                waiting=waiting[:await openings(tuple(i.ticket for i,_ in running.values()))]
+            if waiting:
+                # Count the old ticket until its requested return is eligible.
+                # A remote departure between polls must not free that seat twice.
+                seats={i.ticket for i,_ in running.values()}
+                if isinstance(events, org_attendance.Admissions):
+                    seats.update(events.returning)
+                available=len(waiting) if capacity is None else max(0,capacity-len(seats))
+                if openings and not stop.is_set():
+                    available=min(available,await openings(tuple(sorted(seats))))
+                waiting.sort(key=lambda pair: not pair[1].attempt)
+                waiting=waiting[:available]
             for actor,invite in waiting:
                 if stop.is_set():
                     break
-                floor=floors.setdefault(invite.physical,Floor())
+                floor=floors.setdefault(invite.physical,Floor(recheck))
                 floor.appointments[actor]=invite.room
                 running[actor]=(invite,asyncio.create_task(attend(service,api,lobby,invite,floor)))
             finished={k:v for k,v in finished.items() if v>now}
@@ -1231,15 +1269,15 @@ async def watch(service,calendar,api,lobby,stop,*,interval=20,attend=visit,
                 # Keep at most one health write outstanding. The next Calendar
                 # poll must still be able to withdraw a guest while it waits.
                 observation=asyncio.create_task(asyncio.to_thread(observe,service,verified))
-            halted=asyncio.create_task(stop.wait())
+            wake=[asyncio.create_task(e.wait()) for e in (stop,recheck)]
             try:
-                # A finished connection can have a pending transfer. Refresh
-                # Calendar on departure instead of sleeping a full poll cycle.
-                await asyncio.wait([halted,*(t for _,t in running.values())],
+                # Renewals and transfers both need a fresh Calendar decision.
+                await asyncio.wait([*wake,*(t for _,t in running.values())],
                                    timeout=interval,return_when=asyncio.FIRST_COMPLETED)
             finally:
-                halted.cancel()
-                await asyncio.gather(halted,return_exceptions=True)
+                for task in wake:
+                    task.cancel()
+                await asyncio.gather(*wake,return_exceptions=True)
     finally:
         if observation and not observation.done():
             observation.cancel()

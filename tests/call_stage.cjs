@@ -49,7 +49,8 @@ async function mount(t,width=390){
     window.parseDeck=parseDeck;window.drawStep=drawStep;
     window.changes=[];
     window.player=createStage(document.querySelector("#stage"),{
-      controls:document.querySelector("#controls"),onChange:s=>changes.push(s.active)
+      controls:document.querySelector("#controls"),name:"Mika",onChange:()=>changes.push(!document.querySelector("#stage").hidden),
+      readScreen:(id,signal)=>window.read(id,signal)
     });
   });
   return p;
@@ -69,7 +70,7 @@ test("Shared renderer accepts bounded steps and sends no data, markup or actions
     drawStep(ctx,safe,0,0);
     const first=c.toDataURL();
     drawStep(ctx,safe,0,0.9);
-    player.offer(safe);document.querySelector(".stage-toggle").click();
+    player.offer(safe);
     return {rejected:invalid.every(obj=>!parseDeck(obj)),keys:Object.keys(safe.steps[0]),
       animated:c.toDataURL()!==first,caption:document.querySelector("article strong").textContent,
       executable:document.querySelectorAll("img,iframe,script").length};
@@ -79,148 +80,116 @@ test("Shared renderer accepts bounded steps and sends no data, markup or actions
 });
 
 for(const width of [320,390,1040]){
-  test("Walkthrough "+width+" · consent, stepping, seeking, new offer, stop and teardown",async t=>{
+  test("Screen "+width+" · no picker or timeline, hide survives replacements, same draft",async t=>{
     const p=await mount(t,width);
+    await p.clock.install();
     await p.locator("textarea").fill("Keep typing");
+    assert.equal(await p.getByRole("button").count(),0);
     await p.evaluate(d=>player.offer(d),deck);
-    assert.equal(await p.locator("#stage").isVisible(),false);
     assert.equal(await p.evaluate(()=>document.activeElement.tagName),"TEXTAREA");
-    await button(p,"View walkthrough").click();
-    assert.equal(await p.locator("input[type=range]").inputValue(),"0");
-    assert.equal(await p.locator("article").isVisible(),width<540);
-    await shot(p,"flow-"+width);
-    if(width<540)await button(p,"Show slide").click();
-    assert.equal(await p.locator("canvas").isVisible(),true);
-    await shot(p,"slide-"+width);
-    await button(p,"Next").click();
-    assert.equal(await p.locator("input[type=range]").inputValue(),"8");
-    await button(p,"Read step").click();
-    assert.deepEqual(await p.locator("article .code li").allTextContents(),deck.steps[1].items);
-    await shot(p,"code-"+width);
-    await button(p,"Play").click();
-    await p.waitForFunction(()=>Number(document.querySelector("input[type=range]").value)>8);
-    await button(p,"Pause").click();
-    await p.locator("input[type=range]").press("End");
-    assert.equal(await p.locator("input[type=range]").inputValue(),"24");
-    await button(p,"Previous").click();
-    await p.evaluate(d=>player.offer(d),deck);
-    assert.equal(await p.locator("input[type=range]").inputValue(),"8");
-    await p.locator("textarea").focus();
-    await p.evaluate(d=>player.offer({...d,title:"Another",steps:[d.steps[2]]}),deck);
-    assert.equal(await p.evaluate(()=>document.activeElement.tagName),"TEXTAREA");
+    assert.equal(await p.getByRole("button").count(),1);
+    assert.equal(await p.locator("input,select,a").count(),0);
+    assert.equal(await p.isVisible("article"),width<540);
+    assert.equal(await p.isVisible("canvas"),width>=540);
+    assert.equal(await p.locator("article strong").textContent(),deck.steps[0].title);
+    await shot(p,"shared-"+width);
+    await p.clock.fastForward(8300);
     assert.equal(await p.locator("article strong").textContent(),deck.steps[1].title);
-    await button(p,"Open new walkthrough").click();
+    assert.match(await p.locator("canvas").getAttribute("aria-label"),/Try the change/);
+    await p.clock.fastForward(18000);
     assert.equal(await p.locator("article strong").textContent(),deck.steps[2].title);
-    assert.equal(await p.evaluate(()=>document.documentElement.scrollWidth),width);
-    await button(p,"Stop").click();
+    await button(p,"Hide Mika’s screen").click();
+    await p.evaluate(d=>player.offer({...d,title:"Changed"}),deck);
     assert.equal(await p.locator("#stage").isVisible(),false);
-    assert.equal(await p.evaluate(()=>document.activeElement.textContent),"View walkthrough");
-    assert.deepEqual(await p.evaluate(()=>changes),[true,false]);
-    assert.deepEqual(await p.evaluate(d=>{player.destroy();return [player.offer(d),player.active];},deck),[false,false]);
+    assert.equal(await p.locator("canvas,video").count(),0);
+    await button(p,"Show Mika’s screen").click();
+    assert.equal(await p.locator("small").textContent(),"Changed");
+    assert.equal(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
+    assert.equal(await p.evaluate(()=>player.offer(null)),true);
+    await p.clock.fastForward(9000);
+    assert.equal(await p.getByRole("button").count(),0);
+    assert.equal(await p.evaluate(d=>{player.destroy();return player.offer(d);},deck),false);
+    assert.equal(await p.locator("#stage *").count(),0);
     assert.equal(await p.locator("textarea").inputValue(),"Keep typing");
-    assert.equal(await p.locator("#controls > *, #stage > *").count(),0);
   });
 }
 
-test("Idle withdrawal removes the offer and missing capture leaves the walkthrough playable",async t=>{
-  const p=await mount(t);
-  await p.evaluate(d=>{
-    player.offer(d);
-    player.offer(null);
-    player.canvas.captureStream=undefined;
-  },deck);
-  await button(p,"View a clip").click();
-  assert.equal(await p.locator(".stage-empty").isVisible(),true);
-  assert.equal(await p.locator("article").isVisible(),false);
-  await p.evaluate(d=>player.offer(d),deck);
-  await button(p,"Create video").click();
-  assert.match(await p.getByRole("status").textContent(),/couldn’t create/);
-  await button(p,"Play").click();
-  await p.waitForFunction(()=>Number(document.querySelector("input[type=range]").value)>0);
-  await button(p,"Stop").click();
-  assert.equal(await p.locator("a[href]").count(),0);
-});
-
-test("Withdrawal, hidden tab, unsupported recorder and interrupted export leave the call usable",async t=>{
-  const p=await mount(t);
-  await p.evaluate(d=>{
-    window.tracks=[];
-    const capture=HTMLCanvasElement.prototype.captureStream;
-    HTMLCanvasElement.prototype.captureStream=function(fps){
-      const stream=capture.call(this,fps);tracks.push(...stream.getTracks());return stream;
+test("One agent screen can show a changing browser and stop without touching caller devices",async t=>{
+  const p=await mount(t,1040),source=await browser.newPage({viewport:{width:1280,height:720},offline:true});
+  t.after(()=>source.close());
+  await source.setContent('<body style="background:#a52222"><button onclick="document.body.style.background=\'#207a44\'">Change</button>');
+  const picture=async()=> (await source.screenshot({type:"jpeg",quality:78})).toString("base64");
+  await p.evaluate(frame=>{
+    window.frame=frame;
+    window.observations=[];
+    window.requests=[];
+    window.read=(id,signal)=>{
+      observations.push(id);
+      return new Promise(resolve=>requests.push({resolve,signal}));
     };
-    player.offer(d);
-  },deck);
-  await button(p,"View walkthrough").click();
-  await button(p,"Create video").click();
-  await button(p,"Cancel video").click();
-  await button(p,"Create video").click();
-  await p.evaluate(()=>document.dispatchEvent(new Event("visibilitychange")));
-  assert.match(await p.getByRole("status").textContent(),/cancelled/);
-  await button(p,"Create video").click();
-  await p.evaluate(()=>player.offer(null));
-  assert.equal(await p.locator("canvas").isVisible(),false);
-  assert.equal(await p.locator("#stage").isVisible(),false);
-  assert.equal(await p.locator("article").textContent(),"");
-  await p.evaluate(d=>{player.offer(d);window.savedRecorder=MediaRecorder;window.MediaRecorder=undefined;},deck);
-  await button(p,"View walkthrough").click();
-  await button(p,"Create video").click();
-  assert.match(await p.getByRole("status").textContent(),/couldn’t create/);
-  await p.evaluate(()=>window.MediaRecorder=savedRecorder);
-  await button(p,"Create video").click();
-  await p.evaluate(()=>player.destroy());
-  assert.deepEqual(await p.evaluate(()=>tracks.map(track=>[track.kind,track.readyState])),
-    Array(4).fill(["video","ended"]));
-  assert.equal(await p.locator("a[href]").count(),0);
+  },await picture());
+  assert.equal(await p.evaluate(()=>player.offer({screen:true})),false);
+  assert.equal(await p.evaluate(()=>player.offer({screen:true},"a")),true);
+  assert.match(await p.getByRole("status").textContent(),/Waiting for Mika/);
+  await p.evaluate(()=>requests.shift().resolve({frame}));
+  const rgb=()=>p.locator("canvas").evaluate(c=>Array.from(c.getContext("2d").getImageData(400,400,1,1).data));
+  const first=await rgb();
+  assert.ok(first[0]>140&&first[1]<50);
+  const zoom=button(p,"Enlarge Mika’s screen on this device");
+  await zoom.press("Enter");
+  const pan=()=>zoom.evaluate(b=>[b.ariaPressed,b.parentNode.scrollLeft]);
+  const [mode,center]=await pan();
+  assert.equal(mode,"true");
+  assert.ok(center>10);
+  await p.keyboard.press("ArrowLeft");
+  await p.waitForFunction(x=>document.querySelector(".stage-viewport").scrollLeft<x,center);
+  assert.equal(await source.locator("body").evaluate(b=>b.style.background),"rgb(165, 34, 34)");
+  await source.getByRole("button",{name:"Change"}).click();
+  await p.waitForFunction(()=>requests.length);
+  await p.evaluate(next=>requests.shift().resolve({frame:next}),await picture());
+  await p.waitForFunction(()=>document.querySelector("canvas").getContext("2d").getImageData(400,400,1,1).data[1]>100);
+  await p.waitForFunction(()=>requests.length);
+  assert.equal((await pan())[0],"true");
+  await zoom.press("Space");
+  assert.deepEqual(await pan(),["false",0]);
+  await button(p,"Hide Mika’s screen").click();
+  assert.equal(await p.evaluate(()=>requests[0].signal.aborted),true);
+  await p.evaluate(()=>{player.offer({screen:true},"b");requests.shift().resolve({frame});});
+  assert.deepEqual(await p.evaluate(()=>observations),["a","a","a"]);
+  assert.equal(await p.locator("canvas").count(),0);
+  await button(p,"Show Mika’s screen").click();
+  assert.equal(await p.evaluate(()=>observations.at(-1)),"b");
+  await p.evaluate(()=>{player.offer(null);requests.shift().resolve({frame});});
+  assert.equal(await p.locator("#stage *").count(),0);
+  assert.equal(await p.getByRole("button").count(),0);
 });
 
-test("A generated tutorial is a playable, silent 720p video and stays local on clip selection",async t=>{
+test("Live pictures expire on connection loss. A refused request ends polling",async t=>{
   const p=await mount(t);
-  await button(p,"View a clip").click();
-  await p.locator("input[type=file]").setInputFiles({name:"bad.webm",mimeType:"video/webm",buffer:Buffer.from("invalid")});
-  await p.getByText(/could not play/).waitFor();
-  await p.evaluate(d=>player.offer({...d,steps:[d.steps[0]]}),deck);
-  await button(p,"Create video").click();
-  assert.equal(await button(p,"Pause").isEnabled(),false);
-  assert.equal(await button(p,"Choose clip").isEnabled(),false);
-  const link=p.getByRole("link",{name:"Download video"});
-  await link.waitFor({timeout:15000});
-  await shot(p,"download");
-  const [event]=await Promise.all([p.waitForEvent("download"),link.click()]);
-  assert.match(event.suggestedFilename(),/^studio-walkthrough\.(webm|mp4)$/);
-  const dest=await event.path();
-  if(shots)await event.saveAs(path.join(shots,event.suggestedFilename()));
-  const buffer=readFileSync(dest);
-  assert.ok(buffer.length>1024);
-  await p.locator("input[type=file]").setInputFiles({name:event.suggestedFilename(),
-    mimeType:event.suggestedFilename().endsWith("webm")?"video/webm":"video/mp4",buffer});
-  const video=p.locator("video");
-  await p.waitForFunction(()=>document.querySelector("video")?.readyState>=2);
-  assert.deepEqual(await video.evaluate(v=>[v.videoWidth,v.videoHeight,v.paused,v.muted,
-    v.src.startsWith("blob:"),v.disableRemotePlayback]),[1280,720,true,true,true,true]);
-  await video.evaluate(v=>v.play());
-  await p.waitForFunction(()=>document.querySelector("video").currentTime>0.15);
-  assert.deepEqual(await video.evaluate(v=>{
-    const stream=v.captureStream();
-    const kinds=stream.getTracks().map(track=>track.kind);
-    for(const track of stream.getTracks())track.stop();
-    return kinds;
-  }),["video"]);
-  await shot(p,"playback");
-  await button(p,"Back 10 s").click();
-  await p.evaluate(()=>{window.oldClip=document.querySelector("video");player.offer(null);});
-  assert.equal(await video.isVisible(),true);
-  await p.evaluate(d=>player.offer(d),deck);
-  assert.equal(await video.isVisible(),true);
-  await button(p,"Open walkthrough").click();
-  assert.deepEqual(await p.evaluate(()=>[oldClip.paused,oldClip.hasAttribute("src"),oldClip.isConnected]),
-    [true,false,false]);
-  assert.equal(await p.locator("article strong").textContent(),deck.steps[0].title);
-  await button(p,"Stop").click();
-  assert.equal(await p.locator("video,a[href]").count(),0);
+  await p.clock.install();
+  await p.evaluate(()=>{
+    const c=document.createElement("canvas");c.width=1280;c.height=720;
+    window.frame=c.toDataURL("image/jpeg").split(",")[1];
+    window.count=0;
+    window.read=()=>{
+      if(++count===1)return {frame};
+      if(count===2)return new Promise(resolve=>window.release=resolve);
+      throw Object.assign(Error(),{status:403});
+    };
+    player.offer({screen:true},"a");
+  });
+  await p.locator("#stage canvas").waitFor();
+  await p.clock.runFor(2300);
+  assert.match(await p.getByRole("status").textContent(),/paused/);
+  await p.evaluate(()=>window.release({frame}));
+  await p.clock.fastForward(500);
+  assert.match(await p.getByRole("status").textContent(),/unavailable/);
+  await p.clock.fastForward(30000);
+  assert.equal(await p.evaluate(()=>count),3);
+  assert.equal(await p.locator("#stage canvas").count(),0);
 });
 
-test("Studio clip · opening Present is not permission to fetch, play or replace the current item",async t=>{
+test("Only approved clip identifiers resolve. The agent's clip is muted and released on withdrawal",async t=>{
   const p=await mount(t,320);
   const body=await require("./stage_clip.js")(browser,"private-paper");
   const reads=[];
@@ -230,60 +199,31 @@ test("Studio clip · opening Present is not permission to fetch, play or replace
   });
   assert.equal(await p.evaluate(d=>{
     const invalid=[{clip:1},{clip:["paper"]},{clip:"paper",src:"paper"},{...d,clip:"paper"},
-      ...["","../paper","1paper","paper.webm","paper?x","UP","a".repeat(41)].map(clip=>({clip}))];
-    return invalid.every(raw=>!player.offer(raw))&&player.offer({clip:"paper"});
+      {screen:true,clip:"paper"},{screen:true,src:"/never"},...["","../paper","1paper","paper.webm","paper?x","UP","a".repeat(41)].map(clip=>({clip}))];
+    return invalid.every(obj=>!player.offer(obj));
   },deck),true);
-  await button(p,"View shared clip").tap();
-  assert.equal(await p.locator("video").count(),0);
-  await shot(p,"studio-offer");
-  const target=await button(p,"Play clip · paper").boundingBox();
-  await p.mouse.move(target.x+10,target.y+10);
-  await p.mouse.down();
-  await p.evaluate(()=>player.offer({clip:"other"}));
-  await p.mouse.up();
-  assert.equal(await p.locator("video").count(),0);
-  await p.evaluate(()=>player.offer({clip:"paper"}));
   assert.deepEqual(reads,[]);
-  await button(p,"Play clip · paper").press("Enter");
-  await p.waitForFunction(()=>document.querySelector("video")?.currentTime>0.1);
-  const video=p.locator("video");
-  assert.deepEqual(await video.evaluate(v=>{
-    window.current=v;
-    const stream=v.captureStream(),kinds=stream.getTracks().map(t=>t.kind);
-    for(const t of stream.getTracks())t.stop();
-    return [v.videoWidth,v.videoHeight,v.controls,v.muted,v.disableRemotePlayback,v===document.activeElement,kinds];
-  }),[1280,720,true,true,true,true,["video"]]);
-  await shot(p,"studio-playback");
-  await button(p,"Back 10 s").tap();
-  await p.locator("textarea").fill("Keep this draft");
-  await p.evaluate(d=>{player.offer({clip:"paper"});player.offer(d);},deck);
-  assert.equal(await video.evaluate(v=>v===current),true);
-  assert.equal(await p.evaluate(()=>document.activeElement.tagName),"TEXTAREA");
-  await button(p,"Open walkthrough").tap();
-  assert.deepEqual(await p.evaluate(()=>[current.paused,current.hasAttribute("src"),current.isConnected]),[true,false,false]);
   await p.evaluate(()=>player.offer({clip:"paper"}));
-  assert.deepEqual(reads,["GET"]);
-  await button(p,"Play clip · paper").tap();
-  await p.waitForFunction(()=>document.querySelector("video")?.readyState>=2);
-  await p.evaluate(()=>{window.current=document.querySelector("video");player.offer(null);});
-  assert.deepEqual(await p.evaluate(()=>[current.paused,current.hasAttribute("src"),player.active]),[true,false,false]);
-  assert.equal(await p.locator("textarea").inputValue(),"Keep this draft");
+  await p.waitForFunction(()=>document.querySelector("video")?.currentTime>0);
+  assert.ok(reads.length>0&&reads.every(m=>m==="GET"));
+  assert.equal(await p.locator("video").evaluate(v=>v.muted&&v.playsInline),true);
+  await p.evaluate(()=>{window.video=document.querySelector("video");video.muted=false;});
+  await p.waitForFunction(()=>video.muted);
+  await p.evaluate(()=>player.offer(null));
+  assert.deepEqual(await p.evaluate(()=>[video.paused,video.hasAttribute("src"),video.isConnected]),[true,false,false]);
 });
 
-test("Published clips · load timeout and duration limit leave an explicit choice",async t=>{
+test("A stalled or overlong clip cannot persist or overwrite a newer screen",async t=>{
   const p=await mount(t);
   let release;
   const held=new Promise(resolve=>{release=resolve;});
-  await p.route(site+"/clips/paper.webm",async route=>{await held;await route.abort();});
+  await p.route(site+"/clips/paper.webm",async route=>{await held;await route.abort().catch(()=>{});});
   await p.clock.install();
   await p.evaluate(()=>player.offer({clip:"paper"}));
-  await button(p,"View shared clip").click();
-  const play=button(p,"Play clip · paper");
-  await play.click();
   await p.clock.fastForward(8001);
   assert.equal(await p.locator("video").count(),0);
   assert.match(await p.locator(".stage-notice").textContent(),/unavailable/);
-  await play.click();
+  await p.evaluate(()=>player.offer({clip:"paper"}));
   const result=await p.locator("video").evaluate(v=>{
     for(const value of [80,81]){
       Object.defineProperty(v,"duration",{configurable:true,value});
@@ -293,37 +233,9 @@ test("Published clips · load timeout and duration limit leave an explicit choic
     return [v.isConnected,v.hasAttribute("src")];
   });
   assert.deepEqual(result,[false,false]);
-  assert.match(await p.locator(".stage-notice").textContent(),/exceeds 80 seconds/);
+  await p.evaluate(()=>player.offer({clip:"paper"}));
+  await p.evaluate(d=>player.offer(d),deck);
   release();
-});
-
-test("Studio clip · load failure allows manual retry, withdrawal cancels the pending load",async t=>{
-  const p=await mount(t);
-  let reads=0;
-  await p.route(site+"/clips/demo.webm",route=>{
-    if(++reads===1)return route.fulfill({status:404,body:""});
-    return route.fulfill({contentType:"video/webm",body:"not a movie"});
-  });
-  await button(p,"View a clip").click();
-  await p.evaluate(()=>player.offer({clip:"demo"}));
-  const play=button(p,"Play clip · demo");
-  await play.click();
-  await p.getByText(/Studio clip is unavailable/).waitFor();
-  assert.equal(reads,1);
-  assert.equal(await p.locator("video").count(),0);
-  await play.click();
-  await p.getByText(/Studio clip is unavailable/).waitFor();
-  assert.equal(reads,2);
-  let release;
-  const held=new Promise(resolve=>{release=resolve;});
-  await p.route(site+"/clips/held.webm",async route=>{await held;await route.abort();});
-  const received=p.waitForRequest(site+"/clips/held.webm");
-  await p.evaluate(()=>player.offer({clip:"held"}));
-  await button(p,"Play clip · held").click();
-  await received;
-  await p.evaluate(()=>player.offer(null));
-  release();
-  assert.equal(await p.locator("video").count(),0);
-  await button(p,"View a clip").click();
-  assert.equal(await p.locator(".stage-notice").textContent(),"");
+  await p.clock.fastForward(9000);
+  assert.equal(await p.locator("article strong").textContent(),deck.steps[1].title);
 });

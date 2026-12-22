@@ -223,9 +223,16 @@ class Board:
         if not scope.owner:
             data["grant"] = scope.grant
             if scope.direction:
-                data["direction"] = scope.direction
-                data["role"] = scope._members[scope.actor]["role"]
-                data["rank"] = scope.seat(scope.actor).rank
+                # Placement already binds the active chain. Names are context,
+                # never addresses, task recipients or new contact permissions.
+                from . import org_direction
+                seat = scope.seat(scope.actor)
+                chart = dict(purpose=org_direction.PURPOSE,
+                             coordinator=scope._members["coordinator"]["name"])
+                if seat.parent and (lead := scope.seat(seat.parent)):
+                    chart["supervisor"] = lead.name
+                data.update(direction=scope.direction, role=scope._members[scope.actor]["role"],
+                            rank=seat.rank, organization=chart)
             # Saving this appointment's brief is a distinct owner decision.
             # It never opts a worker into a shared goal or a check-in.
             from . import org_role_briefs

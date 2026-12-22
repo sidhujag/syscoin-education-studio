@@ -2,7 +2,7 @@
 from functools import lru_cache
 from itertools import islice
 
-from . import org_chat, org_chat_cleanup, org_continuity, org_dialogue, org_group_sources
+from . import agent_history, org_chat, org_chat_cleanup, org_continuity, org_dialogue, org_group_sources
 from . import org_peer_access, org_peer_dialogue as dialogue, org_people, org_primary, org_review_links
 from . import org_store as store, org_task_threads
 from .agent_store import digest, encode
@@ -417,9 +417,15 @@ def _earlier(db, now, params, names, owner_dm, question):
     return lines
 
 
+def sources(db, now, actor, event, ids):
+    """Recheck a signed set of references in this same read transaction."""
+    for group in agent_history.pages(ids):
+        yield from anchors(db, now, actor, event, group)
+
+
 def anchors(db, now, actor, event, ids):
     """Return only current participant history, in the requested source order."""
-    if (not isinstance(ids, list) or not 1 <= len(ids) <= 8
+    if (not isinstance(ids, list) or not 1 <= len(ids) <= agent_history.PAGE
             or any(type(key) is not int or not 1 <= key <= event for key in ids)
             or len(set(ids)) != len(ids)):
         raise ValueError("Choose up to eight distinct messages through the current question.")

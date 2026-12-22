@@ -1,5 +1,6 @@
 """One outbound Studio link per placed worker. Requests keep their original signatures."""
 import asyncio
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from functools import partial
 import logging
@@ -60,6 +61,36 @@ def request(origin, message):
             session.busy -= 1
     raise OSError(wire._BAD)
 
+
+@asynccontextmanager
+async def screen(worker, scope, audience, origin=""):
+    """Send only the frames chosen for the active call. The stream cannot open any apps."""
+    from base64 import b64encode
+    from . import client_media
+    if not wire._hex(scope, 48) or audience not in ("private", "meeting"):
+        raise ValueError("Use the active screen reference and its audience.")
+    link = protocol.snapshot(worker, origin)
+    async with _connect(link.origin) as ws:
+        async def receive():
+            return protocol.decode(await asyncio.wait_for(ws.recv(), 10))
+
+        proof = protocol.proof_from_snapshot(link, await receive(), capabilities=["screen"])
+        await ws.send(protocol.encode(proof))
+        if await receive() != {"type": "screen", "audience": audience, "scope": scope}:
+            raise ValueError("The active screen or audience changed.")
+
+        async def send(frame: bytes) -> None:
+            if (not isinstance(frame, bytes) or len(frame) > protocol.SCREEN_BYTES
+                    or not client_media._jpeg(b64encode(frame).decode("ascii"))):
+                raise ValueError("Send a 1280 by 720 baseline JPEG within the screen limit.")
+            current = protocol.snapshot(worker, link.origin)
+            if current.epoch != link.epoch or current.fields() != link.fields():
+                raise ValueError("This worker connection changed.")
+            await ws.send(frame)
+            if await receive() != {"type": "accepted"}:
+                raise ValueError("The screen is no longer active.")
+
+        yield send
 
 def _connect(origin):
     # Load the optional dependency only on a configured worker. Disable proxy

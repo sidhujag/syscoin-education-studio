@@ -113,9 +113,8 @@ def receipt(db, applicant, ticket):
 
 def _witness(db, now, actor, ids):
     """Attest only to current, exact owner sources for the member on this call."""
-    from . import agent_memory, org_agent_history, org_spoken
-    if (not isinstance(ids, list) or not 1 <= len(ids) <= 7 or
-            not all(type(k) is int and 0 < k < 2**63 for k in ids) or len(set(ids)) != len(ids)
+    from . import agent_history, agent_memory, org_agent_history, org_spoken
+    if (not isinstance(ids, list) or len(ids) >= agent_history.MAX_REFERENCES
             or db.execute("""SELECT 1 FROM org_turns WHERE member_id=? AND deadline>?
                AND status IN ('preparing','working')""", (actor,now)).fetchone()):
         raise ValueError(_UNAVAILABLE)
@@ -129,7 +128,7 @@ def _witness(db, now, actor, ids):
     typed = [(msg["id"],body) for msg,body in originals if msg["member_id"]=="owner"]
     if not typed or typed[-1][0] != event:
         raise ValueError(_UNAVAILABLE)
-    items = org_agent_history.anchors(db,now,actor,event,ids)
+    items = org_agent_history.sources(db,now,actor,event,ids)
     checks = {str(item["id"]):agent_memory.stamp(item) for item in items
               if item["thread"]=="dm:"+actor and item["sender"]=="owner"}
     return dict(ids=ids,topic=digest(typed[-1][1]),events=checks)
@@ -291,7 +290,7 @@ async def _private(identity,profile,sdp,*,channel=None):
                     profile = deepcopy(profile)
                     display = profile.pop("_display")
                     if stream.displays:
-                        call_media.offer(profile, camera=display["camera"])
+                        call_media.offer(profile, camera=display["camera"], worker=True)
                 packet = dict(type="private",session=profile,sdp=sdp)
                 await stream.send(packet)
                 result = await stream.read()

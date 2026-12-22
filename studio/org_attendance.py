@@ -160,6 +160,13 @@ def following(db, now):
             (now,now-FRESH,now+FRESH,now-HOST_FRESH,now,now))}
 
 
+class Admissions(dict):
+    """Eligible visits and seats reserved through a requested reconnect."""
+    def __init__(self):
+        super().__init__()
+        self.returning = set()
+
+
 def sync(db, events, now):
     """Apply an authorized admission or host-confirmed continuation, never a substituted link."""
     if not events and not installed(db):
@@ -168,7 +175,7 @@ def sync(db, events, now):
     for invite in events.values():
         if not invite.scheduled:
             _register(db,invite,now)
-    current={}
+    current=Admissions()
     for row in db.execute("SELECT * FROM org_attendance WHERE expires>? ORDER BY actor",(now,)).fetchall():
         actor=row["actor"]
         invite=events.get(actor)
@@ -200,6 +207,9 @@ def sync(db, events, now):
                        AND channel='Meet' AND status IN ('opening','live')""",(invite.end,ticket))
         if row["state"]=="active":
             current[actor]=invite
+            continue
+        if row["state"]=="return" and row["bot"]:
+            current.returning.add(ticket)
             continue
         if row["state"]=="waiting" and _pending(db,actor,row["after_event"],now):
             continue

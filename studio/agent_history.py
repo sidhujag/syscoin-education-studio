@@ -7,6 +7,30 @@ DIRECTIONS = ("both", "sent", "received")
 _FIELDS = {"query", "person", "group", "limit", "before", "direction"}
 
 
+PAGE = 8
+MAX_REFERENCES = 128
+
+
+def pages(ids):
+    """Opening several pages must not bypass the limit on distinct references."""
+    if (not isinstance(ids, (list, tuple)) or not 1 <= len(ids) <= MAX_REFERENCES
+            or any(type(k) is not int or not 0 < k < 2**63 for k in ids)
+            or len(set(ids)) != len(ids)):
+        raise ValueError("Choose distinct message references.")
+    for start in range(0, len(ids), PAGE):
+        yield list(ids[start:start + PAGE])
+
+
+def reopen(ids, read):
+    """Bind the ordered pages together, preserving existing single-page receipts."""
+    items, checks = [], []
+    for group in pages(ids):
+        rows, check = read(group)
+        items.extend(rows)
+        checks.append(check)
+    return items, checks[0] if len(checks) == 1 else agent_store.digest(checks)
+
+
 def selector(query="", *, person="", group="", direction="both", limit=10, before=0):
     """No model, message content, agent ID, access token or private result in a selector."""
     if (direction not in DIRECTIONS or type(limit) is not int or not 1 <= limit <= 20

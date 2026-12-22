@@ -13,8 +13,8 @@ function videoSection(sdp,answer=false){
   return attributes.some(a=>payloads.includes(a.match(/^a=rtpmap:(\d+)\s+H264\/90000$/i)?.[1]));
 }
 
-// WebRTC carries the sound and, on request, one video track. Only completed text and local tool calls
-// cross the Studio API. A pending microphone permission may outlive this dialog.
+// WebRTC carries the caller’s sound and optional camera/screen. A worker can return a
+// separate view over the authorized call. A device request may outlive this dialog.
 export function voicePanel(api,speaker=()=>{},sessionEnd=()=>Infinity,messageSaved=()=>{},portrait=()=>null) {
   let member, active, inMeet=false,latest=0;
   const finishing=new Map();
@@ -23,7 +23,8 @@ export function voicePanel(api,speaker=()=>{},sessionEnd=()=>Infinity,messageSav
   // until both belong to this open call.
   function media(c){
     if(!c?.ready||!c.negotiated||active!==c)return;
-    c.media??=callMedia(c);
+    c.media??=callMedia(c,(request,signal)=>
+      api("voice",{action:"screen",ticket:c.ticket,request},"",false,signal));
     c.media.connected(c.peer.connectionState!=="disconnected");
   }
   const deliveryWarning="Still connected. A message hasn’t reached this call. It’s saved in chat.";

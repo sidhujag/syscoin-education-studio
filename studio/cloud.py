@@ -256,7 +256,7 @@ class Service:
                 return response(organization.act(self.swarm,dict(data,action="research_scope")))
             except org_evidence.TrialRuleError as exc:
                 problem={"code":"trial_rule","error":str(exc)}
-                if isinstance(exc,org_evidence.RunMinimumError):
+                if exc.field:
                     problem["field"]=exc.field
                 return response(problem,400)
         if op=="decision":

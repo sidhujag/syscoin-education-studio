@@ -616,19 +616,17 @@
 <small id="member-meet" hidden></small>
 <details id="meet-video" hidden>
 <summary>Meet video</summary>
-<small>Visible to everyone in Meet. Requires separate voice approval and a paired video host.</small>
+<small id="meet-output-hint">The agent decides when to share with everyone in the meeting. Both start off.</small>
 <div id="meet-video-options" hidden>
 <label>
-<input id="meet-camera" type="checkbox" aria-labelledby="meet-camera-label" aria-describedby="meet-camera-hint">
-<span><strong id="meet-camera-label">Camera</strong>
-<small id="meet-camera-hint">Show the agent when video is available.</small></span>
+<input id="meet-camera" type="checkbox" aria-labelledby="meet-camera-label" aria-describedby="meet-output-hint">
+<strong id="meet-camera-label">Camera</strong>
 </label>
 <label>
-<input id="meet-present" type="checkbox" aria-labelledby="meet-present-label" aria-describedby="meet-present-hint">
-<span><strong id="meet-present-label">Share screen</strong>
-<small id="meet-present-hint">Show walkthroughs and approved clips on request.</small></span>
+<input id="meet-present" type="checkbox" aria-labelledby="meet-present-label" aria-describedby="meet-output-hint">
+<strong id="meet-present-label">Share screen</strong>
 </label>
-<small>Enable for future meetings. Turning off stops sharing in the current meeting too.</small>
+<small>Turning permission off stops that feed. Requires voice approval and a video host.</small>
 </div>
 <div class="row">
 <small id="meet-video-status" role="status"></small>

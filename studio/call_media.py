@@ -2,6 +2,7 @@
 from hashlib import sha256
 import json
 import re
+from secrets import token_hex
 
 from . import org_peer_access, org_portraits, org_store as store, org_voice_access
 from .call_assets import clips, motion_keys
@@ -47,7 +48,9 @@ def media_options(db, actor):
         saved = db.execute("SELECT * FROM org_meet_visuals WHERE actor=?", (actor,)).fetchone()
     current = bool(saved and saved["binding"] == binding)
     revision = saved["revision"] if saved else 0
-    return dict(camera=current and bool(saved["camera"]), present=current and bool(saved["present"]),
+    grants = {name: saved[name+"_grant"] if saved and name+"_grant" in saved.keys() else 0
+              for name in ("camera", "present")}
+    return dict(camera=current and bool(saved["camera"]), present=current and bool(saved["present"]), grants=grants,
                 portrait=portrait, motion=motion(portrait), revision=revision, binding=binding)
 
 
@@ -75,36 +78,49 @@ def settings(service, data, *, authorize):
             db.execute("""CREATE TABLE IF NOT EXISTS org_meet_visuals(
                actor TEXT PRIMARY KEY, binding TEXT NOT NULL, revision INTEGER NOT NULL,
                camera INTEGER NOT NULL, present INTEGER NOT NULL) WITHOUT ROWID""")
-            db.execute("""INSERT INTO org_meet_visuals VALUES(?,?,?,?,?)
-                ON CONFLICT(actor) DO UPDATE SET binding=excluded.binding,revision=excluded.revision,
-                camera=excluded.camera,present=excluded.present""",
-                (actor,current["binding"],current["revision"]+1,int(data["camera"]),int(data["present"])))
+            # Each output has its own uninterrupted permission. Editing one
+            # must neither stop nor re-enable the other, even between polls.
+            columns = {r[1] for r in db.execute("PRAGMA table_info(org_meet_visuals)")}
+            revision = current["revision"] + 1
+            grants = current["grants"]
+            for name in grants:
+                if name+"_grant" not in columns:
+                    db.execute(f"ALTER TABLE org_meet_visuals ADD COLUMN {name}_grant INTEGER NOT NULL DEFAULT 0")
+                if data[name] and not current[name]:
+                    grants[name] = revision
+            db.execute("""INSERT INTO org_meet_visuals(actor,binding,revision,camera,present,camera_grant,present_grant)
+                VALUES(?,?,?,?,?,?,?) ON CONFLICT(actor) DO UPDATE SET binding=excluded.binding,
+                revision=excluded.revision,camera=excluded.camera,present=excluded.present,
+                camera_grant=excluded.camera_grant,present_grant=excluded.present_grant""",
+                (actor,current["binding"],revision,int(data["camera"]),int(data["present"]),
+                 grants["camera"],grants["present"]))
             current = media_options(db, actor)
         return {key:current[key] for key in ("revision","binding","camera","present","portrait")}
 
 
-def offer(profile, *, camera=False, share=True):
+def offer(profile, *, camera=False, share=True, worker=False):
     from . import cloud_toolkit
     backend = profile["delegation"]["responses"]
     backend["tools"].append(cloud_toolkit.schema(cloud_toolkit.present_steps))
-    guide = ("\nWhen asked to show or demonstrate something, use present_steps for a short walkthrough. "
-             "Only present information appropriate for everyone in this call. Use public examples in Meet. "
-             "Never show private history, credentials, messages, or text taken from another person's screen. "
-             "Use an empty object to stop your demonstration on request. A prepared view does not prove "
-             "that it was seen. Give the caller time to try the step and adapt to their questions.")
+    guide = ("\nYou decide whether and when to share. Use your judgment, preferences and commitments. "
+             "You can initiate, stay on voice, decline or suggest another time. "
+             "Respect requests to stop immediately. Use present_steps for your own outputs only. "
+             "Share only what everyone here may see. Keep private content, credentials and other "
+             "people’s screens out. A request is not proof of display.")
     if camera:
-        guide += (' When asked to come on camera, you may show your own video using '
-                  'present_steps with {"camera":true}. Turn it off with {"camera":false}. '
-                  'These actions do not turn on anyone else’s devices or stop screen sharing. '
-                  'With camera on, the optional "gesture" field selects one movement at the next '
-                  'natural transition. Choices are ' + ', '.join(GESTURES) + '.')
+        guide += (' Your camera starts off. Use {"camera":true} or {"camera":false} independently.'
+                  ' Optional gesture on activation or while visible: ' + ', '.join(GESTURES) + '.')
     else:
         guide += ' Your camera is unavailable in this call.'
-    if not share:
-        guide += ' Screen sharing is unavailable. Use only the camera option.'
-    elif (available := clips()):
-        guide += (' To offer an approved silent clip by its exact name, use a deck like '
-                  '{"clip":"name"}. Available clips: ' + ", ".join(available) + ".")
+    if share:
+        guide += ' Your screen starts off. Use {} to stop your share.'
+        if worker:
+            guide += (' Use {"screen":true} for a live view you publish from your worker.'
+                      ' This opens a destination without capturing anything.')
+        if available := clips():
+            guide += ' Approved silent clips via {"clip":"name"}: ' + ", ".join(available) + "."
+    else:
+        guide += ' Screen sharing is unavailable.'
     profile["instructions"] += guide
     backend["instructions"] += guide
     return profile
@@ -129,17 +145,20 @@ def presentation(db, call, request, raw, receipt, *, ready):
     try:
         deck = json.loads(raw,object_pairs_hook=_unique)
         clip = isinstance(deck, dict) and set(deck)=={"clip"} and deck["clip"] in clips()
+        live = isinstance(deck,dict) and set(deck)=={"screen"} and deck["screen"] is True
         camera = isinstance(deck,dict) and type(deck.get("camera")) is bool
         if camera and set(deck) != {"camera"}:
             if set(deck) != {"camera","gesture"} or not deck["camera"] or deck["gesture"] not in GESTURES:
                 return {"error":"Choose one available gesture with camera on, or omit the gesture."}
-        valid = camera or clip or deck == {} or (isinstance(deck,dict) and set(deck)=={"title","steps"}
+        valid = camera or live or clip or deck == {} or (isinstance(deck,dict) and set(deck)=={"title","steps"}
             and _text(deck["title"],80) and isinstance(deck["steps"],list)
             and 1<=len(deck["steps"])<=10 and all(_valid(step) for step in deck["steps"]))
     except (RecursionError, ValueError):
         valid = False
     if not valid:
         return {"error":"Use a short, plain text walkthrough with one to ten steps."}
+    if live and not org_voice_access.pinned(db, call):
+        return {"error":"A live view requires a connected worker."}
     if call["room"]:
         options = media_options(db,call["actor"])
         allowed = options["camera"] if camera else options["present"]
@@ -174,6 +193,11 @@ def presentation(db, call, request, raw, receipt, *, ready):
         if camera:
             status = "Requested camera on." if deck["camera"] else "Requested camera off."
         result = dict(visual=channel, visual_order=last+1, status=status)
+        if live:
+            # The worker must bind its frames to this exact offer, even on a later connection.
+            result["screen"] = token_hex(24)
+            if call["room"]:
+                result.update(grant=options["grants"]["present"], binding=options["binding"])
         db.execute("INSERT INTO org_voice_tools(call,request,digest,result) VALUES(?,?,?,?)",
                    (call["id"],request,digest,store.compact(result)))
     if camera:
@@ -182,4 +206,4 @@ def presentation(db, call, request, raw, receipt, *, ready):
             receipt["agent_gesture"] = 1 + GESTURES.index(deck["gesture"])
     else:
         receipt.update(presentation=deck or None, presentation_id=request)
-    return result
+    return {k:v for k,v in result.items() if k not in ("binding","grant")}

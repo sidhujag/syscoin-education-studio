@@ -15,7 +15,7 @@ from tests.pg_fixture import pg_pool
 import psycopg
 
 from studio.agent import Agent
-from studio import agent_cloud as cloud, agent_models
+from studio import agent_cloud as cloud, agent_models, source_ref
 
 ROOT = Path(__file__).resolve().parents[1]
 ROUTE = "openai:gpt-6.3-astra"
@@ -57,9 +57,11 @@ class Worker(TestCase):
 import os
 from studio.agent import Agent
 from studio.agent_cloud import deployment
+from studio import source_ref
 with deployment() as f:
     a = Agent(f.slot("one"))
-    goal = a.goal("Which package failed?", text="Failed package crate[stdio].", examples=[
+    record = "Failed package crate[stdio]."
+    goal = a.goal("Which package failed?", text=record, selection=source_ref.records(record, by_format=True), examples=[
         dict(input="a crate[zip] @1", output="zip"), dict(input="b crate[second]!2", output="second")])
     assert a.run(goal=goal)["method"]["decision"] == "author"
     os._exit(76)
@@ -69,7 +71,7 @@ with deployment() as f:
         state = self.cli("inspect")
         self.assertEqual(state["person"]["identity"], identity)
         self.assertEqual(state["memories"][0]["text"], "Build tests first.")
-        self.assertEqual([c["phase"] for c in state["checkpoints"]], ["learn", "plan", "tool", "summarize"])
+        self.assertEqual([c["phase"] for c in state["checkpoints"]], ["input", "learn", "plan", "tool", "summarize"])
         self.assertEqual(self.cli("run")["state"], "idle")
         self.assertFalse(state["connected"])
         self.assertIn("verified", self.cli("inspect", env={"AGENT_KEY": base64.b64encode(os.urandom(32)).decode()},
@@ -178,7 +180,8 @@ with deployment() as fleet:
             adapter = Studio(app, "protocol")
             person.connect(adapter, reconcile=False)
             op = person.message("auxpow", "Independent pending question.")
-            task = person.goal(OBJECTIVE, text=example("proof", "z")["input"],
+            record = example("proof", "z")["input"]
+            task = person.goal(OBJECTIVE, text=record, selection=source_ref.records(record, by_format=True),
                                tool="auto", shared=True, exact=True)
             def wake():
                 return cloud.Fleet(self.pool, self.key).tick(

@@ -6,7 +6,7 @@ module is part of the learner.
 """
 from hashlib import sha256
 from os.path import commonprefix
-from unicodedata import category, name, normalize
+from unicodedata import category, lookup, name, normalize
 import re
 
 from . import agent_wasm as wasm
@@ -63,13 +63,19 @@ def cuts_key(text, start, reader=None):
     """A prose delimiter needs a whole word. Field and row names need a whole identifier."""
     prose = reader and reader.get("fields") == [] and not reader.get("field_slot")
     part = r"\w" if prose else _PART
-    return 0 < start < len(text) and re.fullmatch(part + r"{2}", syntax(text[:start+2])[start-1:start+1]) is not None
+    return 0 < start < len(text) and re.fullmatch(part + r"{2}", syntax(text)[start-1:start+1]) is not None
 
 
 def _infix(text, i, c):
     """A quote between word characters joins a token in every view of the source."""
-    if len(c) != 1 or c not in ("'", '"') and category(c) != "Pf":
+    if len(c) != 1 or c not in ("'", '"') and category(c) not in ("Pi", "Pf"):
         return False
+    # A directional opener with an actual counterpart can delimit a value
+    # directly after its key. A lone mark inside a name cannot split it.
+    if category(c) == "Pi":
+        mate = name(c).replace("LEFT", "RIGHT")
+        if mate != name(c) and text.find(lookup(mate), i+1) != -1:
+            return False
     return 0 < i < len(text)-1 and all(
         ch.isalnum() or category(ch) in ("Pc", "Cf") or category(ch).startswith("M")
         for ch in (text[i-1], text[i+1]))

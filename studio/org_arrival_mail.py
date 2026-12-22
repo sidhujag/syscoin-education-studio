@@ -328,9 +328,7 @@ def _deliver(db, now, actor, msg, body):
             db.execute("INSERT INTO org_chat_answers VALUES(?,?)", (sent, source))
             accepted = org_replies._answered(db, now, source, actor, sent)
         else:
-            # A read closes just this invitation. No post, linked answer or parent report.
-            accepted = db.execute("""UPDATE org_chat_routes SET answer=event WHERE event=? AND member=?
-                AND answer IS NULL AND question IS NULL AND voice IS NULL""", (source, actor)).rowcount
+            accepted = org_replies.acknowledge(db, source, actor)
         if not accepted:
             raise store.Conflict("That group request already has a reply.")
         # Never walk the reader's cursor over a post this mailbox didn't show.

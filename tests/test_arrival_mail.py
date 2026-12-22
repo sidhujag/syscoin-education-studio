@@ -335,7 +335,8 @@ class Mail(TestCase):
             self.assertEqual(mail.run_one(self.agent, self.exchange)["state"], "held")
             send.assert_called_once()
         self.assertNotIn("deliver", [r["action"] for r in self.requests])
-        mail.deliver(self.agent, event, "Checked again after restart.", self.exchange)
+        request, = self.messages()
+        mail.deliver(self.agent, event, "Checked again after restart.", self.exchange, source=request["source"])
         self.assertEqual(self.history()[-1]["body"], "Checked again after restart.")
 
     def test_reply_link_does_not_share_unaddressed_posts_or_restore_held_text(self):
@@ -458,7 +459,9 @@ class Mail(TestCase):
         self.assertEqual(request["revision"], 2)
         with store.database(self.path) as db:
             self.assertEqual(len(org_chat.history(db, self.now, f"group:{room}")["items"]), 1)
-        mail.deliver(self.agent, event, "For the new audience.", self.exchange)
+        with self.assertRaisesRegex(ValueError, "source"):
+            mail.deliver(self.agent, event, "For the old audience.", self.exchange)
+        mail.deliver(self.agent, event, "For the new audience.", self.exchange, source=request["source"])
         self.assertEqual(self.messages(), [])
 
     def test_group_stop_holds_and_membership_gap(self):

@@ -520,7 +520,7 @@ def _operator(agent, args):
     if args.action == "poll":
         return mail.poll(agent, send)
     if args.action == "deliver":
-        return mail.deliver(agent, args.event, _read(args.body) if args.body else "", send)
+        return mail.deliver(agent, args.event, _read(args.body) if args.body else "", send, source=args.source)
     if args.action == "post":
         return mail.post(agent, args.to, _read(args.body), send, operation=args.operation,
                          subject=args.subject, needs_reply=args.needs_reply)
@@ -574,6 +574,7 @@ def main(argv=None):
     history.add_argument("--direction", choices=("sent","received","both"), default="both")
     deliver = commands.add_parser("deliver", help="Answer or acknowledge one event from the last poll")
     deliver.add_argument("event", type=int)
+    deliver.add_argument("--source", help="Source from the message as reviewed, also on retries")
     content = deliver.add_mutually_exclusive_group(required=True)
     content.add_argument("--body", type=Path)
     content.add_argument("--acknowledge", action="store_true")

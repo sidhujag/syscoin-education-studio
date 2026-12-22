@@ -142,7 +142,8 @@ function evidenceEditor(fields,item,amend,benchmarks,registry){
   function explain(message,field){
     warning.textContent=message;warning.hidden=false;
     const minimum=!count.disabled&&field==="minimum_executions";
-    const control=field==="benchmark_minimums"&&minima.length?minima[0][1]:minimum?count:check;
+    const control=field==="criterion"&&amend?fields.elements.namedItem(field):
+      field==="benchmark_minimums"&&minima.length?minima[0][1]:minimum?count:check;
     control.after(warning);
     control.focus();
     control.parentElement.scrollIntoView({block:"nearest"});
@@ -174,7 +175,7 @@ function evidenceEditor(fields,item,amend,benchmarks,registry){
         (changed&&previous.trial_check!=="observe");
       if(relaxing&&(!amend||body.criterion===item.criterion))
         return explain(amend?"Update the success criterion to change the approved check.":
-          "Use Amend scope to change the approved check.");
+          "Use Amend scope to change the approved check.",amend?"criterion":"trial_check");
     }
     body.trial_rule=rule;
     return true;

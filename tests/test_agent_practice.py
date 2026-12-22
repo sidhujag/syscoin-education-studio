@@ -43,6 +43,23 @@ class Practice(TestCase):
         self.assertEqual(self.agent.run(goal=other, steps=3)["text"], "other")
         self.assertEqual(len(self.agent.inspect()["tools"]), 1)
 
+    def test_passing_the_examples_is_insufficient_for_an_unverified_method(self):
+        from studio import agent_synthesis, agent_tools
+        # The old reader can replay both examples but implements only a suffix.
+        legacy = agent_synthesis.proposal("Parcel", self.first, purpose=self.objective)
+        legacy["source"] = agent_synthesis._compile([("rate[", "]")])
+        with patch.object(agent_synthesis, "proposal", return_value=legacy):
+            old = self.agent.synthesize("Parcel", self.first, objective=self.objective)
+        self.assertTrue(old["ok"])
+        with self.agent.store() as db:
+            card, = agent_tools.discover(db, self.agent.actor, self.objective)
+        self.assertTrue(card["manual_only"])
+        goal = self.task()
+        current = self.agent.run(goal=goal)["method"]
+        self.assertEqual(current["decision"], "author")
+        self.assertNotEqual(current["id"], old["id"])
+        self.assertEqual(Agent(self.agent.path).run(goal=goal, steps=3)["text"], "stdio")
+
     def test_disagreement_causes_revision_and_superseded_trial_cannot_silently_run_it(self):
         prior = self.task()
         a = self.agent

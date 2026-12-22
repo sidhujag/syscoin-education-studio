@@ -22,21 +22,34 @@ def _remember(db, reference, messages):
     db.execute("""CREATE TABLE IF NOT EXISTS arrival_incoming(
         reference TEXT, event INTEGER, source TEXT NOT NULL, started TEXT,
         PRIMARY KEY(reference,event))""")
-    db.executemany("""INSERT INTO arrival_incoming(reference,event,source) VALUES(?,?,?)
-        ON CONFLICT(reference,event) DO UPDATE SET source=excluded.source""",
+    # A draft addressed by event alone is ambiguous after any source change.
+    # Older inboxes did not keep that history. Require a reviewed version there too.
+    if not any(c[1] == "revised" for c in db.execute("PRAGMA table_info(arrival_incoming)")):
+        db.execute("ALTER TABLE arrival_incoming ADD COLUMN revised INTEGER NOT NULL DEFAULT 1")
+    db.executemany("""INSERT INTO arrival_incoming(reference,event,source,revised) VALUES(?,?,?,0)
+        ON CONFLICT(reference,event) DO UPDATE SET source=excluded.source,revised=1
+        WHERE source!=excluded.source""",
         ((reference, item["id"], item["source"]) for item in messages))
 
 
-def deliver(agent, event, body, transport):
+def deliver(agent, event, body, transport, *, source=None):
     """Reply to one event or acknowledge an eligible delivery without posting."""
     with agent.store() as db:
         row = None
         if db.execute("SELECT 1 FROM sqlite_master WHERE name='arrival_incoming'").fetchone():
-            row = db.execute("""SELECT source,workspace,reference FROM arrival_incoming
+            row = db.execute("""SELECT arrival_incoming.*,workspace FROM arrival_incoming
                 JOIN arrival_link USING(reference) WHERE event=?""", (event,)).fetchone()
         if not row:
             raise ValueError("Check current messages before replying.")
-    data = dict(event=event, body=body, source=row["source"])
+        if source is None:
+            if ("revised" not in row.keys() or row["revised"] or db.execute(
+                    "SELECT 1 FROM arrival_incoming WHERE event=? AND reference<>?",
+                    (event, row["reference"])).fetchone()):
+                raise ValueError("Review this message again and include its source when replying.")
+            source = row["source"]
+        if source != row["source"]:
+            raise ValueError("The message changed. Review the current message before replying.")
+    data = dict(event=event, body=body, source=source)
     return agent_arrival.call(agent, "deliver", data, agent_arrival._bound(transport, row))
 
 

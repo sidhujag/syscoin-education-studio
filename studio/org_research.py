@@ -223,7 +223,8 @@ def _revision_rule(row,reviewer,data,brief,criterion):
     if saved and criterion==row["criterion"]:
         previous=org_evidence.rule_fields(saved)
         if not rule or not _preserves(previous,rule):
-            raise org_evidence.TrialRuleError("Amend the success criterion to replace the existing measurement.")
+            raise org_evidence.TrialRuleError("Amend the success criterion to replace the existing measurement.",
+                                              field="criterion")
     return rule,reviewer=="owner" and bool(rule)
 
 

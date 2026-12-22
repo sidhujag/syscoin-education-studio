@@ -85,7 +85,7 @@ def current_visit(db, service, invite, bot, revision):
 
 
 class Stage:
-    """Never transport captured sound, transcripts, messages, or user uploads.
+    """An output-only screen and camera. No sound, transcripts or owner capture.
 
     The page keeps its own approved assets. Send the speaking state of frames
     actually forwarded to Attendee and the latest committed demonstration.
@@ -94,7 +94,7 @@ class Stage:
         self.invite = invite
         self.url = url
         self.connected = connected
-        self.camera = self.present = False
+        self.camera = self.present = self.worker = False
         self.articulated = False
         self.levels = deque()
         self.ack_until = self.play_until = self.attending_until = 0
@@ -105,16 +105,18 @@ class Stage:
         self.camera_request = self.gesture = None
 
     def permission(self, db):
+        from . import org_arrival_mail
         options = call_media.media_options(db, self.invite.actor)
+        self.worker = self.invite.actor in org_arrival_mail.external(db)
         self.camera = bool(options["camera"] and options["motion"])
         self.present = options["present"]
         self.portrait, self.binding = options["portrait"], options["binding"]
-        self.revision = options["revision"]
+        self.grants = options["grants"]
 
 
     def offer(self, profile):
         if self.present or self.camera:
-            call_media.offer(profile, camera=self.camera, share=self.present)
+            call_media.offer(profile, camera=self.camera, share=self.present, worker=self.worker)
 
     def start(self, service, bot, name, authorize):
         self.task = asyncio.create_task(self._stream(service, bot, name, authorize))
@@ -132,10 +134,13 @@ class Stage:
         return self.ack_until > time.monotonic()
 
     def permitted(self, options, *, camera=False, stop=False):
-        # Checked under the tool receipt's transaction, even between polls.
-        allowed = self.camera and options["camera"] if camera else self.present and options["present"]
-        return ((stop or self.ready) and allowed and options["binding"] == self.binding
-                and options["revision"] == self.revision)
+        # Check the particular output, including revocations between polls.
+        output = "camera" if camera else "present"
+        return (self._permitted(options, output) and (stop or self.ready))
+
+    def _permitted(self, options, output):
+        return (options["binding"] == self.binding and getattr(self, output) and options[output]
+                and self.grants[output] == options["grants"][output])
 
     def listening(self):
         """A turn edge for this visible performance, with no speaker data."""
@@ -220,17 +225,12 @@ class Stage:
                 self.changed.clear()
                 # Snapshot the deck *before* checking permission. A replacement
                 # that arrives during a read always needs its own check.
-                deck, number = self.deck, self.sequence
+                deck, number, request = self.deck, self.sequence, self.request
                 camera_order = self.camera_order
                 start = time.time()
                 opts, end = await asyncio.to_thread(self._current, service, bot, authorize)
-                # Do not inherit a new identity or an off/on cycle between
-                # polls. A single change to one output leaves the other live.
-                if opts["binding"] != self.binding or opts["revision"]-self.revision not in (0,1):
-                    return
-                self.revision = opts["revision"]
-                self.camera &= opts["camera"]
-                self.present &= opts["present"]
+                self.camera = self._permitted(opts, "camera")
+                self.present = self._permitted(opts, "present")
                 if not self.present:
                     deck = self.deck = None
                 expires = min(end, start + 3)
@@ -247,6 +247,18 @@ class Stage:
                 packet = dict(name=name, portrait=self.portrait if motion else "", camera_order=self.camera_order,
                               motion="articulation" if self.articulated else bool(motion),
                               sequence=number, deck=deck, expires=int(expires * 1000))
+                sharing = deck == {"screen": True}
+                if sharing:
+                    from . import cloud_screen
+                    try:
+                        packet["frame"] = await asyncio.to_thread(
+                            cloud_screen.read, service, self.invite.ticket, request, meeting=True)
+                    except ValueError:
+                        # A stop or replacement can overtake this frame's read.
+                        # Drop the picture and recheck both grants on the next poll.
+                        packet["frame"] = None
+                    if self.changed.is_set():
+                        continue
                 if self.articulated and self.gesture:
                     packet["gesture"] = self.gesture
                 # Use the same authorized snapshot between polls, with its
@@ -264,9 +276,11 @@ class Stage:
                     self.ack_until = time.monotonic() + min(2, expires - time.time()) if status == "rendered" else 0
                     delay = self.play_until-time.monotonic() if packet["speaking"] else 1
                     rapid = self.articulated and packet["speaking"]
+                    if sharing:
+                        delay = min(.2,delay)
                     with contextlib.suppress(TimeoutError):
                         await asyncio.wait_for(self.changed.wait(), .05 if rapid else min(1, max(.05, delay)))
-                    if not rapid or self.changed.is_set() or time.time() >= min(start+1, expires):
+                    if not rapid or self.changed.is_set() or time.time() >= min(start+(.2 if sharing else 1), expires):
                         break
         except Exception:
             # No provider or browser error bodies, URLs or credentials in logs.

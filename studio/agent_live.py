@@ -12,7 +12,7 @@ import secrets
 import time
 
 from . import agent_arrival as wire, agent_hiring as hiring, agent_inference as ai
-from . import agent_memory, agent_model_pool as pools, client_live, client_stream
+from . import agent_history, agent_memory, agent_model_pool as pools, client_live, client_stream
 from .agent import Agent
 from .agent_store import digest, encode, text
 
@@ -118,7 +118,7 @@ def _plan(db, record, packet, now):
                 or origins.get("notes") and cfg["owner"] != scope):
             continue
         more = [int(k) for k in origins["events"] if int(k) not in ids]
-        if len(ids) + len(more) <= 7:
+        if len(ids) + len(more) < agent_history.MAX_REFERENCES:
             cards.append(card)
             ids.extend(more)
         if len(cards) == 3:

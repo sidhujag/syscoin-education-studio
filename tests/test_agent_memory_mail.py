@@ -34,6 +34,67 @@ class OwnerMemory(TestCase):
     def packet(self):
         return json.loads(self.model.call_args.args[1])
 
+    def grow(self, editions):
+        """The worker chooses only reminder IDs supplied on this turn."""
+        with self.c.actor.store(write=True) as db:
+            agent_inference.grant(db,self.c.actor.actor,route="llama:test",private=True,calls=20)
+        progress = []
+        for revision, reports in enumerate(editions):
+            lessons = []
+            for description in reports:
+                self.ask(description)
+                lessons.append(f"Access report {revision}, observation {len(lessons)}.")
+                self.model.return_value = offer(topic="Access", lesson=lessons[-1], importance="high")
+                self.wake()
+            self.ask("What's your approach to access now?")
+            def proposal(route, prompt, **options):
+                cards = json.loads(prompt)["your_memory"]["reminders"]
+                numbers = {r["thought"]:r["number"] for r in cards}
+                prior = [r["number"] for r in cards if r.get("aspect")=="identity"]
+                fields = options["schema"]["properties"]["reflection"]["properties"]
+                self.assertIn("identity", fields["aspect"]["enum"])
+                draft = dict(topic="Access", insight=f"My approach after visit {revision}.", summary="",
+                             importance="high", aspect="identity", replaces=prior[0] if prior else 0,
+                             used=[], parents=[numbers[x] for x in lessons])
+                return json.dumps(dict(action="answer", text="I can review access.",
+                                       reflection={k:draft[k] for k in fields})), (21,13)
+            self.model.side_effect = proposal
+            self.wake()
+            self.model.side_effect = None
+            active, = [r for r in self.c.actor.reflections(limit=50)
+                       if r.get("aspect")=="identity" and not r["revised"]]
+            progress.append(active)
+        return progress
+
+    def test_reissued_reports_do_not_change_a_disposition_twice(self):
+        reports = ["The west ramp is open.", "The north door still sticks."]
+        first, replay = self.grow([reports, reports[::-1]])
+        self.assertEqual(first["id"], replay["id"])
+
+    def test_signed_experiences_span_more_than_one_page_and_remain_revocable(self):
+        places = ["annex", "library", "garage", "archive"]
+        versions = self.grow([(f"The ramp to the {place} has been inspected.",
+                               f"A new key was issued for the {place}.") for place in places])
+        self.assertEqual([v["insight"] for v in versions], [f"My approach after visit {n}." for n in range(4)])
+        self.assertEqual(len(versions[-1]["events"]), 12)
+        first = versions[0]["events"][0]
+        self.f.owner(body="The access inspection was withdrawn.",reply_to=first)
+        self.model.return_value = offer()
+        self.wake()
+        # A reply may dispute an earlier source, or may reinforce it.
+        # Preserve its identity and show which inferences depend on it.
+        context = self.packet()["your_memory"]
+        cited, = [line for line in context["recent_dialogue"] if line.get("quoted")]
+        self.assertEqual((cited["id"], cited["text"]), (first, "The ramp to the annex has been inspected."))
+        identity, = [r for r in context["reminders"] if r.get("aspect")=="identity"]
+        self.assertEqual(identity["based_on_quote"], first)
+        # A real withdrawal removes the dependent inference on the next wake.
+        source, = [r for r in self.c.actor.reflections(limit=50) if r["events"]==[first]]
+        self.assertGreater(self.c.actor.forget_reflection(source["id"]), 1)
+        self.ask("How do you plan to handle access?")
+        self.wake()
+        self.assertNotIn(versions[-1]["insight"], str(self.packet()))
+
     def teach(self):
         event = self.ask()
         self.model.return_value = offer(lesson="Ask about Olivine when comparing compiler traces.")

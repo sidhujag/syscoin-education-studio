@@ -1,4 +1,5 @@
 """Render approved media on one visit's playback clock. No capture devices."""
+from base64 import b64decode
 from dataclasses import dataclass
 from pathlib import Path
 import math
@@ -123,7 +124,12 @@ class Packet:
         remaining = data["expires"] / 1000 - time.time()
         if not 0 < remaining <= 6:
             raise ValueError()
-        if deck is not None:
+        if "frame" in data:
+            frame = data["frame"]
+            if (deck != {"screen": True} or deck["screen"] is not True
+                    or frame is not None and (not isinstance(frame, str) or len(frame) > 245760)):
+                raise ValueError()
+        elif deck is not None:
             if isinstance(deck,dict) and set(deck)=={"clip"}:
                 if not re.fullmatch(CLIP,deck["clip"]):
                     raise ValueError()
@@ -306,6 +312,21 @@ class Display:
             self.order = packet.order[1]
             if deck and "clip" in deck:
                 self.clip = Clip(self.root / "clips" / (deck["clip"]+".webm"))
+        if "frame" in packet.data:
+            frame = packet.data["frame"]
+            if frame is None:
+                self.slide = None
+                return
+            if not self.slide or self.slide[0] != frame:
+                # A single baseline JPEG, already checked by the publisher.
+                # Decode in memory, never open a URL or a file on the worker's behalf.
+                data = np.frombuffer(b64decode(frame, validate=True), np.uint8)
+                pixels = cv2.imdecode(data, cv2.IMREAD_COLOR) if data.size else None
+                if pixels is None or pixels.shape != (720, 1280, 3):
+                    self.slide = None
+                    return
+                self.slide = frame, cv2.cvtColor(pixels, cv2.COLOR_BGR2BGRA)
+            return self.slide[1]
         seconds = max(0,now-packet.deck_start)
         if not deck or seconds >= 80:
             return

@@ -60,7 +60,10 @@ class LiveScreen(IsolatedAsyncioTestCase):
     async def test_stopped_owner_can_send_an_ordinary_private_dm_while_audio_continues(self):
         await self.run_visit(owner=True)
 
-    async def run_visit(self,owner=False):
+    async def test_caption_longer_than_delivered_audio_is_not_a_saved_answer(self):
+        await self.run_visit(audio_ms=20)
+
+    async def run_visit(self,owner=False,audio_ms=550):
         # Keep timestamps deterministic without changing asyncio's timeout clock.
         self.enterContext(patch("time.time",return_value=NOW))
         self.enterContext(patch.object(cloud_presentation,"time",
@@ -109,7 +112,7 @@ class LiveScreen(IsolatedAsyncioTestCase):
                     self.assertTrue(url.startswith(lobby.origin+"/"))
                 async with connect(audio,proxy=None) as participant:
                     live=await sessions.get()
-                    await self.exchange(live,participant,video,service.swarm if owner else None)
+                    await self.exchange(live,participant,video,service.swarm if owner else None,audio_ms)
                     await visit
         self.assertTrue(sessions.empty())
         self.assertFalse(lobby.slots)
@@ -121,7 +124,8 @@ class LiveScreen(IsolatedAsyncioTestCase):
             self.assertEqual(tuple(call),("ended",1,4))
             history=org_spoken.history(db,invite.actor,NOW+5)
             self.assertEqual([(r["role"],r["text"]) for r in history if r["source"]=="Meet"],
-                             [("user","Can you see the slide?"),("assistant","I see a grey slide.")])
+                             [("user","Can you see the slide?")] +
+                             ([("assistant","I see a grey slide.")] if audio_ms >= 550 else []))
             self.assertEqual([(r["source"],r["text"]) for r in history if r["source"]!="Meet"],
                              [("Studio",MESSAGE)] if owner else [])
             self.assertFalse(org_spoken.history(db,"engineering",NOW+5))
@@ -177,7 +181,7 @@ class LiveScreen(IsolatedAsyncioTestCase):
                                          (saved["event_id"],)).fetchone())
             self.assertFalse(org_meet_chat.pending(db,db.execute("SELECT ticket FROM org_calls").fetchone()[0],NOW))
 
-    async def exchange(self,live,audio,video,owner):
+    async def exchange(self,live,audio,video,owner,audio_ms):
         self.assertEqual(live.request.path,"/v1/live/sessions")
         start=json.loads(await live.recv())
         self.assertEqual(start["type"],"session.start")
@@ -245,7 +249,8 @@ class LiveScreen(IsolatedAsyncioTestCase):
             self.assertEqual(await read(),{"type":"response.create"})
         # A video disconnect cannot close audio or replay the tool.
         await speak(b"\x1a\x07")
-        answer=b64encode(b"\x19\x04"*480).decode()
+        # The reply covers [850,1400) ms at 24 kHz mono, 16-bit PCM.
+        answer=b64encode(b"\x19\x04"*(24*audio_ms)).decode()
         await live.send(json.dumps(dict(type="session.output_audio.delta",delta=answer)))
         heard=json.loads(await audio.recv())
         self.assertEqual(heard["trigger"],"realtime_audio.bot_output")

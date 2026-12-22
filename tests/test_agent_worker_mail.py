@@ -236,8 +236,13 @@ class IndependentMail(TestCase):
                           if r["action"] == "deliver"], [(fresh, "Canary is ready.")])
         self.assertEqual(len(self.history("group:"+str(first))), 1)
         self.assertEqual(self.history("group:"+str(second))[-1]["reply_to"], fresh)
-        self.assertEqual([m["id"] for m in mail.poll(self.a,self.p.exchange)["result"]["messages"]], [private])
-        self.assertEqual(mail.deliver(self.a, old, "Please revisit.", self.p.exchange)["result"]["state"], "delivered")
+        from studio.client_dialogue import _direct_cursor
+        messages = mail.poll(self.a,self.p.exchange)["result"]["messages"]
+        self.assertEqual([m["id"] for m in messages], [private])
+        updated, = mail.poll(self.a,self.p.exchange,groups_after=_direct_cursor(messages))["result"]["messages"]
+        self.assertEqual(updated["id"], old)
+        reply = mail.deliver(self.a, old, "Please revisit.", self.p.exchange, source=updated["source"])
+        self.assertEqual(reply["result"]["state"], "delivered")
         self.assertEqual(self.history("group:"+str(first))[-1]["body"], "Please revisit.")
         self.assertEqual(self.cold_wake(), "held")
         self.assertEqual(len(self.runs()), 3)
@@ -476,7 +481,8 @@ class IndependentMail(TestCase):
             model.assert_called_once()
         self.assertEqual(len(self.history()),1)
         first = self.history()[0]["id"]
-        mail.deliver(self.a,first,"I will revisit this.",self.p.exchange)
+        updated, = mail.poll(self.a,self.p.exchange)["result"]["messages"]
+        mail.deliver(self.a,first,"I will revisit this.",self.p.exchange,source=updated["source"])
         group = self.owner("create_group",title="Release",members=["coordinator",self.member])["group_id"]
         self.owner("group_message",group_id=group,revision=1,body="@Leo Grey "+QUESTION)
         with patch.object(agent_models,"complete",side_effect=switch) as model:

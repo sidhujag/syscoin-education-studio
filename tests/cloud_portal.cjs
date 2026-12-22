@@ -3239,7 +3239,7 @@ test("Private screen · stays off with "+mode,async t=>{
   assert.ok(await share.isHidden()&&await p.isHidden("#share-camera"));
   assert.deepEqual(await p.evaluate(()=>[probe.offers.length,probe.requests.length,probe.picks.length,probe.audio().readyState]),
     [mode==="VP8 offer"?2:1,1,0,failed?"ended":"live"]);
-  if(!failed)assert.deepEqual(await checkCallBar(p),["Mute","More call options","End call"]);
+  if(!failed)assert.deepEqual(await checkCallBar(p),["Mute","End call"]);
   if(["VP8 answer","inactive","rejected"].includes(mode))
     assert.match(await p.innerText("#screen-status"),/unavailable.*audio only/);
   assert.equal(posts.filter(item=>item.body.action==="start").length,1);
@@ -9313,6 +9313,7 @@ test("Research proposal · strengthen observations, then explicitly reset only w
   await mode.selectOption("none");await form.getByLabel("Reason").fill("Reading only.");
   const save=form.getByRole("button",{name:"Save new version"});
   await save.click();await form.getByText(/Update the success criterion/).waitFor();
+  assert.equal(await form.getByLabel("Success criterion").evaluate(el=>el===document.activeElement),true);
   assert.equal(posts.length,1);
   await form.getByLabel("Success criterion").fill("Cite the published figures.");
   await save.click();await board.getByText(/No compute runs required/).waitFor();
@@ -15045,7 +15046,7 @@ for(const width of [320,1180])test("Private video · human camera and screen sha
   await p.click("#mute");
   assert.deepEqual(await p.evaluate(()=>[probe.audio().enabled,probe.video().enabled]),[false,true]);
   await callShot(p,"sharing-"+width);
-  assert.deepEqual(await checkCallBar(p),["Unmute","Stop camera","Stop sharing","More call options","End call"]);
+  assert.deepEqual(await checkCallBar(p),["Unmute","Stop camera","Stop sharing","End call"]);
   await p.evaluate(()=>{probe.oldMix=probe.video();});
   await camera.click();
   await p.waitForFunction(()=>probe.video()===probe.tracks[0]&&probe.cameras[0].readyState==="ended"&&probe.oldMix.readyState==="ended");
@@ -15106,17 +15107,8 @@ for(const width of [320,1180])test("Private video · follow once, stop and reope
   const {p,handlers,posts}=await screenCall(t,{width,mode:"camera"});
   const more=p.locator("#call-more"),stage=p.locator(".stage-toggle");
   const activate=button=>width===320?button.tap():button.press("Enter");
-  const names=["Mute","Share camera","Share screen","More call options","End call"];
-  assert.deepEqual(await checkCallBar(p),names);
-  assert.ok(await p.isHidden("#call-presentation"));
-  await activate(more);
-  assert.equal(await more.getAttribute("aria-expanded"),"true");
-  assert.ok(await p.isHidden("#agent-camera")&&await p.isHidden(".call-room"));
-  assert.deepEqual(await p.locator("#call-controls button:visible").allTextContents(),["View a clip"]);
-  assert.ok(await stage.evaluate(e=>e===document.activeElement));
-  await p.keyboard.press("Escape");
-  assert.equal(await more.getAttribute("aria-expanded"),"false");
-  assert.equal(await p.evaluate(()=>document.activeElement.id),"call-more");
+  assert.deepEqual(await checkCallBar(p),["Mute","Share camera","Share screen","End call"]);
+  assert.ok(await more.isHidden()&&await p.isHidden("#call-presentation"));
   assert.deepEqual(await p.evaluate(()=>[probe.video(),probe.requests.length,probe.picks.length]),[null,1,0]);
   const deck={title:"Planting herbs",steps:[{title:"Prepare the pot",text:"Leave space for drainage.",items:["Soil","Basil"]},
     {title:"Water",text:"Water the soil lightly."}]};
@@ -15129,33 +15121,28 @@ for(const width of [320,1180])test("Private video · follow once, stop and reope
   assert.deepEqual(await p.evaluate(()=>[document.activeElement.id,document.activeElement.selectionStart]),["draft",13]);
   await p.keyboard.type(" here");
   await callShot(p,"stage-"+width);
-  assert.deepEqual(await checkCallBar(p),names);
-  const transport=p.locator(".stage-player .stage-actions button");
-  assert.equal(await transport.count(),4);
-  assert.ok(await transport.evaluateAll(buttons=>{
-    const box=document.querySelector("#call-visual").getBoundingClientRect();
-    return buttons.every(button=>{
-      const r=button.getBoundingClientRect();
-      return r.top>=box.top&&r.bottom<=box.bottom&&r.height>=44;
-    });
-  }),"First step and playback controls should fit together");
+  assert.deepEqual(await checkCallBar(p),["Mute","Share camera","Share screen","More call options","End call"]);
+  assert.equal(await p.locator("#call-presentation button, #call-tools input[type=file]").count(),0);
   assert.match(await p.getAttribute(".stage-player canvas","aria-label"),/Prepare the pot/);
-  if(width===320)assert.match(await p.innerText(".stage-text"),/Leave space for drainage/);
-  await activate(p.getByRole("button",{name:"Next",exact:true}));
-  await callUpdate(p);
-  assert.match(await p.getAttribute(".stage-player canvas","aria-label"),/Water the soil/);
-  await activate(p.getByRole("button",{name:"Stop",exact:true}));
+  await activate(more);
+  assert.equal(await more.getAttribute("aria-expanded"),"true");
+  assert.ok(await p.isHidden("#agent-camera")&&await p.isHidden(".call-room"));
+  assert.ok(await stage.evaluate(e=>e===document.activeElement));
+  await p.keyboard.press("Escape");
+  assert.equal(await more.getAttribute("aria-expanded"),"false");
+  assert.equal(await p.evaluate(()=>document.activeElement.id),"call-more");
+  await activate(more);
+  await activate(p.getByRole("button",{name:/Hide Aster.s screen/}));
   assert.ok(await p.isHidden("#call-presentation"));
   assert.equal(await p.evaluate(()=>document.activeElement.id),"call-more");
-  assert.equal(await p.getAttribute(".stage-player canvas","aria-label"),null);
-  await callUpdate(p);
+  await callUpdate(p,"repeat");
   assert.ok(await p.isHidden("#call-presentation"));
   offer={presentation:{...deck,title:"More herbs"},presentation_id:"deck-2"};
-  await callUpdate(p);
+  await callUpdate(p,"replacement");
   assert.ok(await p.isHidden("#call-presentation"));
   await activate(more);
   await callShot(p,"reopen-"+width);
-  await activate(p.getByRole("button",{name:"View walkthrough"}));
+  await activate(p.getByRole("button",{name:/Show Aster.s screen/}));
   assert.ok(await p.isVisible(".stage-player")&&await p.isHidden("#call-controls"));
   assert.match(await p.getAttribute(".stage-player canvas","aria-label"),/More herbs/);
   assert.equal(await p.inputValue("#draft"),"Still writing here.");
@@ -15164,6 +15151,69 @@ for(const width of [320,1180])test("Private video · follow once, stop and reope
   assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
   await p.click("#hangup");
   assert.equal(await p.locator("#call-media").count(),0);
+});
+
+for(const [width,height] of [[320,568],[390,844],[568,320],[740,360],[844,390],[1180,740]])
+test("Private video · a changing screen fits without taking the draft or hiding a camera at "+width,async t=>{
+  const motion={portrait:"p01",articulation:"/motion/p01-articulation.webm"};
+  const {p,handlers}=await screenCall(t,{width,mode:"camera",motion});
+  await p.route(origin+motion.articulation,route=>
+    route.fulfill({contentType:"video/webm",path:path.join(__dirname,"../portal",motion.articulation)}));
+  await p.setViewportSize({width,height});
+  const show=async(target,label)=>{
+    const state=await p.locator(target).evaluate(el=>{
+      const {x,y,width,height}=el.getBoundingClientRect();
+      // The local preview's own “You” caption overlays the video in the bottom corner.
+      const owner=el.closest(".call-preview")||el;
+      const visible=[.08,.5,.92].every(f=>owner.contains(document.elementFromPoint(x+width/2,y+height*f)));
+      return {x,y,width,height,visible};
+    });
+    assert.ok(state.height>=20&&state.visible,label+" "+target+" "+JSON.stringify(state));
+  };
+  let offer,version=0;
+  handlers.voice=body=>body.action==="update"?{events:[],...offer}:{};
+  const update=async data=>{
+    offer=data;
+    await callUpdate(p,"v"+(++version));
+  };
+  await update({agent_camera_id:"camera1",agent_camera:true});
+  await p.locator(".call-room canvas").waitFor();
+  await p.locator("#share-camera").click();
+  await p.waitForFunction(()=>probe.video()===probe.cameras[0]&&document.querySelector(".call-preview video")?.videoWidth);
+  await p.locator("#call-more").click();
+  await callShot(p,"room-both-"+width);
+  for(const item of [".call-room canvas",".call-preview video","#hangup"])await show(item,"options");
+  await p.keyboard.press("Escape");
+  await p.fill("#draft","Still typing");
+  const revise=async amount=>update({presentation_id:"sheet"+amount,presentation:{
+    title:"Two years of growth",steps:[
+    {title:"After one year",text:"Add 10% to the starting balance.",items:["$"+amount+" × 1.10 = $"+amount*11/10,"The interest also earns interest."]},
+    {title:"After year two",text:"Apply the same rate to the updated balance.",items:["$"+amount*11/10+" × 1.10 = $"+amount*121/100]}]}});
+  await revise(100);
+  await p.locator(".stage-player canvas").waitFor({state:"attached"});
+  await p.locator("#call-presentation").evaluate(el=>el.scrollTop=el.scrollHeight);
+  await revise(200);
+  const read=async (n,tag)=>{
+    await callShot(p,"sheet-"+width+"-"+tag);
+    assert.equal(await p.evaluate(()=>document.activeElement.id),"draft");
+    const painted=await p.isVisible(".stage-player canvas");
+    const el=painted?".stage-player canvas":".stage-text li:first-child";
+    assert.match(painted?await p.getAttribute(el,"aria-label"):await p.innerText(el),new RegExp(n));
+    await show(el,tag);
+    await show("#hangup",tag);
+    for(const item of [".call-room canvas",".call-preview video"])await show(item,tag);
+  };
+  await read(220,"revised");
+  // Let the decoder run alongside the presentation clock. A simulated
+  // eight-second jump also simulates a camera with no incoming frames.
+  await p.waitForFunction(()=>document.querySelector(".stage-player canvas")
+    ?.getAttribute("aria-label").includes("242"),null,{timeout:12000});
+  await read(242,"later");
+  assert.equal(await p.inputValue("#draft"),"Still typing");
+  await update({presentation_id:"stop",presentation:null});
+  assert.ok(await p.isHidden("#call-presentation"));
+  assert.deepEqual(await p.evaluate(()=>[probe.video()?.readyState,probe.requests.length,probe.picks.length]),["live",2,0]);
+  await p.click("#hangup");
 });
 
 test("Private video · a rejected second source leaves the original display live",async t=>{
@@ -15324,9 +15374,8 @@ test("Private video · a motion source is not an invitation to show it or captur
   await p.locator("#call-more").press("Enter");
   assert.equal(await p.evaluate(()=>document.activeElement.id),"agent-camera");
   await camera("off1",false);
-  assert.ok(await p.locator(".stage-toggle").evaluate(b=>document.activeElement===b));
-  await p.keyboard.press("Escape");
-  assert.equal(await p.evaluate(()=>document.activeElement.id),"call-more");
+  assert.ok(await p.isHidden("#call-more")&&await p.isHidden("#call-controls"));
+  assert.equal(await p.evaluate(()=>document.activeElement.id),"mute");
   assert.equal(await p.evaluate(()=>probe.audio().readyState),"live");
   await camera("cam1",true);
   assert.equal(await view.count(),0);
@@ -15410,11 +15459,12 @@ test("Private video · presentation receipts do not replay a stopped demonstrati
   await receipt("deck-1",deck);
   await receipt("stop-1",null);
   assert.ok(await p.isVisible(".stage-player"));
-  assert.ok(await p.isHidden(".stage-actions button:has-text('Open new walkthrough')"));
+  assert.equal(await p.locator("#call-presentation button").count(),0);
   await p.setViewportSize({width:320,height:432});
   await callShot(p,"stage-short");
   await checkCallBar(p);
-  await p.getByRole("button",{name:"Stop",exact:true}).click();
+  await p.tap("#call-more");
+  await p.getByRole("button",{name:/Hide Aster.s screen/}).tap();
   assert.equal(await p.evaluate(()=>document.activeElement.id),"call-more");
   assert.equal(await p.evaluate(()=>probe.video()),null);
   assert.ok(posts.slice(1).every(({op,body})=>op==="voice"&&body.action==="update"&&!JSON.parse(body.payload).tools.length));

@@ -42,7 +42,7 @@ def describe(kind, methods, fields, actions):
                       tests=dict(type="array", items=case))
     fields["text"] = dict(anyOf=[string, program])
     return (f" For an unmet local calculation on {kind} input choose author to create a private tool."
-            " Only author or revise uses an object for text. Include a short name, purpose, source"
+            " For author or revise, text is an object with a short name, purpose, source"
             " and 2 to 6 distinct typed tests. Write a self-contained WebAssembly text module"
             " with no imports. Export memory (1 page, max 1) and run(i32 byte_length)->i32."
             " Read at byte 0. Write at byte 32768, return byte count. Raw UTF-8 for strings,"

@@ -6,7 +6,7 @@ module is part of the learner.
 """
 from hashlib import sha256
 from os.path import commonprefix
-from unicodedata import category, normalize
+from unicodedata import category, name, normalize
 import re
 
 from . import agent_wasm as wasm
@@ -27,41 +27,51 @@ def _close(left):
         return PAIRS.get(left.rstrip()[-1])
 
 
-ENCLOSURES = {**PAIRS, "Ps": "Pe", "Pi": "Pf"}
-_QUOTES = {"'", '"', "Pf"}
-
-
 def delimiter(text, i):
-    """Classify structure on the original text. Keep word punctuation literal."""
-    c = text[i]
-    if not c.isascii():
-        form = normalize("NFKC", c)
-        c = form if form in PAIRS or form in PAIRS.values() else category(c)
-    if c in _QUOTES and i and re.fullmatch(r"\w.\w", text[i-1:i+2]):
-        return None
+    """Keep original offsets and distinguish punctuation from word characters."""
+    c = normalize("NFKC", text[i])
+    if len(c) != 1:
+        return
+    if (c in ("'", '"') or category(c) == "Pf") and i and re.fullmatch(r"\w.\w", text[i-1:i+2]):
+        return
     return c
 
 
-def closing_offset(text, start, close):
+def enclosure(c):
+    return c in PAIRS or c and category(c) in ("Pi", "Ps")
+
+
+def closing(c):
+    return c in PAIRS.values() or c and category(c) in ("Pf", "Pe")
+
+
+def _matches(left, right):
+    if left in PAIRS:
+        return PAIRS[left] == right
+    # Unicode categories tell us the direction but not which pair this is.
+    return closing(right) and name(left).replace("LEFT", "RIGHT") == name(right)
+
+
+def closing_offset(text, start, opening):
     """Find the matching end of a delimited field, including nested metadata."""
-    stack = [close]
+    stack = [opening]
     escaped = False
     for i in range(start, len(text)):
-        c, expected = delimiter(text, i), stack[-1]
+        c, left = delimiter(text, i), stack[-1]
+        quoted = left in ("'", '"') or category(left) == "Pi"
         if escaped:
             escaped = False
-        elif c == "\\" and expected in _QUOTES:
+        elif c == "\\" and quoted:
             escaped = True
-        elif c == expected:
-            if expected in _QUOTES and i+1 < len(text) and re.match(r"\w", text[i+1]):
-                return -1  # A quotation cannot end in the middle of a token.
+        elif _matches(left, c):
+            if quoted and i+1 < len(text) and re.match(r"\w", text[i+1]):
+                return -1
             stack.pop()
             if not stack:
                 return i
-        elif expected not in _QUOTES or expected == "Pf" and c == "Pi":
-            child = ENCLOSURES.get(c)
-            if child and not (c in ("'", '"') and i and re.match(r"\w", text[i-1])):
-                stack.append(child)
+        elif enclosure(c) and (not quoted or category(left) == category(c) == "Pi"):
+            if not (c in ("'", '"') and i and re.match(r"\w", text[i-1])):
+                stack.append(c)
     return -1
 
 
@@ -347,6 +357,13 @@ def reader(manifest, *, synthesized=False):
             forms.append([left, right])
         else:
             opaque.append([[len(s), sha256(s.encode()).hexdigest()] for s in (left, right)])
+    # An unnamed delimiter can itself be the demonstrated field slot,
+    # even when the key varies. Do not expose the keys or training text.
+    if synthesized and len(program) == 1 and not fields:
+        left, right = slices[0]
+        if PAIRS.get(left) == right and all(
+                re.search(KEY + r"\s*\Z", case["input"].partition(left)[0]) for case in tests):
+            names["field_slot"] = True
     if forms:
         names["forms"] = forms
     if opaque:
@@ -380,9 +397,6 @@ def positions(reader, text):
         if not hit:
             return
         if hit.start() and re.match(r"\w", left) and re.match(r"[\w.-]", text[hit.start()-1]):
-            return
-        # A free literal has no field key to disambiguate a repeated match.
-        if re.search(r"\w", left) and not re.search(LABEL + r"\Z", left) and text.find(left, hit.start()+1) >= 0:
             return
         stop = text.find(right, hit.end()) if right else len(text)
         if stop <= hit.end():

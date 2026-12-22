@@ -66,6 +66,11 @@ def initial_plan(db, row):
         WHERE goal=? AND step=? AND phase IN ('input','replan')""", (row["id"], row["step"]-1)).fetchone())
 
 
+def decision_usage(receipt):
+    return {k: receipt[k] for k in ("route", "effort", "usage_ref", "tokens", "cost_micros",
+            "estimate_micros", "elapsed_ms", "factors") if k in receipt}
+
+
 def latest_decision(db, goal):
     return db.execute("""SELECT step,value,receipt FROM checkpoints WHERE goal=? AND phase='decision'
                          ORDER BY step DESC LIMIT 1""", (goal,)).fetchone()
@@ -210,7 +215,7 @@ def _planned_input(db, row, step, agent):
     scope = agent_discovery.selection(db, row)
     tool = plan["tool"]
     connection, card = _check_tool(db, row, agent, tool)
-    binding = agent_discovery.bind_input(card, value, scoped=scope is not None)
+    binding = agent_discovery.bind_input(row, card, value, scope)
     if plan.get("select_record") or binding is None or binding.get("input_ref") != plan.get("input_ref"):
         raise _Wait("help", agent_discovery.RECORD_HELP)
     if argument is None and scope and card.get("reader") and receipt.get("route") in agent_models.LOCAL:
@@ -418,8 +423,8 @@ class Personal:
             row = self._current(db, step)
             if following == "tool":
                 argument = agent_discovery.argument(db, row)
-                binding = agent_discovery.bind_input(value["tool"], value["plan"] if argument is None else argument,
-                                                      scoped=agent_discovery.selection(db, row) is not None)
+                binding = agent_discovery.bind_input(row, value["tool"], value["plan"] if argument is None else argument,
+                                                      agent_discovery.selection(db, row))
                 if binding is None:
                     raise _Wait("help", agent_discovery.RECORD_HELP)
                 value.update(binding)
@@ -511,7 +516,8 @@ def run(agent, *, goal, route, effort, steps, selection=None):
             # A completed model turn can still fail validation before a
             # checkpoint exists. Only new input or a replan can replace it.
             if prior and prior["state"] == "completed" and row["state"] == "help":
-                return dict(state="help", goal=row["id"], request_id=key, reason=row["reason"])
+                return dict(state="help", goal=row["id"], request_id=key, reason=row["reason"],
+                            receipt=decision_usage(prior))
             # A failed decision is not approval to run a tool on the original input.
             if (prior and prior["state"] == "failed" and row["phase"] != "answer"
                     and not agent_inference.receipt(db, agent.actor, _step(agent.identity, row).key)):

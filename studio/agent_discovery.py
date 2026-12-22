@@ -154,7 +154,8 @@ _BRACKET = agent_synthesis.BRACKET
 _TOKEN = rf"""(?:["']|{_BRACKET}|[^\x00-\x7f\w\s])"""
 _FIELDS = re.compile(rf"""{_KEY}\s*(?:[=:]\s*{_TOKEN}?|{_BRACKET})\s*""")
 # Unlabelled groups and quotations can enclose sample fields too.
-_SURFACE = re.compile(_FIELDS.pattern + "|" + _TOKEN)
+_ENDS = re.escape("".join(agent_synthesis.PAIRS.values()))
+_SURFACE = re.compile(rf"{_FIELDS.pattern}|{_TOKEN}|[{_ENDS}]")
 RECORD_HELP = "Choose the source passage for this reading, or clarify which record and value to use."
 
 
@@ -181,32 +182,39 @@ def _bind(reader, text, scoped):
     """Resolve fields on the record surface, preserving their original offsets."""
     keys = set(_reader_keys(reader))
     positions = agent_synthesis.positions(reader, text) or ()
-    hidden = False
+    covered = bytearray(len(text))
     fields = {}
     scan = end = 0
     while label := _SURFACE.search(text, scan):
         key = label[label.lastindex] if label.lastindex else None
         opener = label.start() + len(label[0].rstrip()) - 1
-        close = agent_synthesis.ENCLOSURES.get(agent_synthesis.delimiter(text, opener))
-        if key is None and not close:
+        opening = agent_synthesis.delimiter(text, opener)
+        enclosed = agent_synthesis.enclosure(opening)
+        if not enclosed and agent_synthesis.closing(opening):
+            return
+        if key is None and not enclosed:
             scan = label.end()
             continue
         if not scoped:
-            if keys and (not close or re.search(r"\w", text[end:label.start()])):
+            if keys and (not enclosed or re.search(r"\w", text[end:label.start()])):
                 return
-            if not close and not any(a <= label.end(label.lastindex) < b for a,b,_,_ in positions):
+            if not enclosed and not any(a <= label.end(label.lastindex) < b for a,b,_,_ in positions):
                 return
         # A quoted name is metadata, even if it looks like an entire reading.
         if key:
-            hidden |= any(label.start() <= b < label.end(label.lastindex) for _,b,_,_ in positions)
+            if any(label.start() <= b < label.end(label.lastindex) for _,b,_,_ in positions):
+                positions = ()
         start = end = label.end()
-        if close:
-            stop = agent_synthesis.closing_offset(text, start, close)
+        if enclosed:
+            stop = agent_synthesis.closing_offset(text, start, opening)
             if stop < 0:
                 return
-            # A marker may use an adjacent delimiter. Neither seek can land
-            # inside the contents of a group, including a nested example.
-            hidden |= any(start <= a < stop or start < b <= stop for a,_,_,b in positions)
+            # A field owns the punctuation after its key. An anonymous group
+            # owns only its content. A following marker may start on the close.
+            inside = label.end(label.lastindex) if key else start
+            if key and reader.get("field_slot") and not text[inside:opener].strip():
+                inside = start
+            covered[inside:stop] = b"\1" * (stop-inside)
             end = stop + 1
         scan = end
         if key not in keys:
@@ -214,9 +222,9 @@ def _bind(reader, text, scoped):
         if key in fields:
             return
         fields[key] = label.start(label.lastindex), end
-        if close:
+        if enclosed:
             value = text[start:stop]
-            opening = text[opener]
+            opening, close = text[opener], text[stop]
             # A literal reader cannot borrow a neighbour's closing delimiter.
             if (not value.strip() or opening in value or close in value
                     or any(agent_synthesis._close(m[0]) for m in re.finditer(_LABEL, value + close))
@@ -226,7 +234,7 @@ def _bind(reader, text, scoped):
         return
     # The record surface and the program must agree on every read.
     # Only an independent field can be retried on a narrower input.
-    if positions and not hidden and _agrees(text, positions, fields, 0):
+    if positions and _agrees(text, positions, fields, 0, covered):
         return slice(None)
     if (len(fields) == 1 and reader["bounded"] and len(reader.get("forms", ())) == 1
             and not reader.get("opaque") and not reader.get("partial")):
@@ -236,9 +244,11 @@ def _bind(reader, text, scoped):
             return area
 
 
-def _agrees(text, positions, fields, offset):
+def _agrees(text, positions, fields, offset, covered=None):
     seen = set()
     for first, start, stop, finish in positions:
+        if covered and (covered[first] or covered[finish-1]):
+            return False
         marker = text[first:start]
         if not text[start:stop].strip() or (not agent_synthesis._close(marker) and _FIELDS.search(text, start, stop)):
             return False
@@ -249,6 +259,20 @@ def _agrees(text, positions, fields, offset):
             if agent_synthesis._close(marker) and fields[key][1] != offset + finish:
                 return False
             seen.add(key)
+        elif marker:
+            # The program takes the first literal. Only another exposed
+            # occurrence competes with that choice.
+            right = text[stop:finish]
+            end = stop
+            for token in re.compile(re.escape(marker)).finditer(text, first + 1):
+                if covered[token.start()]:
+                    continue
+                if end < token.end():
+                    end = text.find(right, token.end())
+                    if end < 0:
+                        break
+                if end > token.end() and not covered[end + len(right) - 1]:
+                    return False
     return fields.keys() == seen
 
 
@@ -270,10 +294,15 @@ def ambiguous(card, record, *, scoped=False):
     return projection(card, record, scoped=scoped) is None
 
 
-def bind_input(card, record, *, scoped):
-    """A narrower input is a local reference within the chosen record."""
+def bind_input(row, card, record, scope):
+    """A passage can select a field but cannot manufacture a key by cutting it."""
     from . import source_ref
-    area = projection(card, record, scoped=scoped)
+    if card.get("reader") and scope and (start := scope.get("start")) and _FIELDS.match(record):
+        value = _input(row)
+        source = row["brief"] if value is None else value
+        if not _FIELDS.match(source, start):
+            return
+    area = projection(card, record, scoped=scope is not None)
     if area is not None:
         return {} if area.start is None else dict(input_ref=source_ref.span(record, area.start, area.stop))
 
@@ -388,11 +417,14 @@ def selection(db, row, *, include_decision=True):
                     return choice["selection"]
 
 
+def _input(row):
+    value = json.loads(row["arguments"])
+    return value["input"] if row["phase"] == "learn" else value
+
+
 def argument(db, row):
     """A replan can cite a passage without replacing or duplicating the private source."""
-    value = json.loads(row["arguments"])
-    if row["phase"] == "learn":
-        value = value["input"]
+    value = _input(row)
     if (span := selection(db, row)) is not None:
         from . import source_ref
         return source_ref.resolve(row["brief"], value, span)

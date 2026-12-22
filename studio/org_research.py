@@ -84,6 +84,11 @@ def _waiting(db,now,actor):
     return ""
 
 
+def _recorded_rule(rule, decision):
+    """Only an affirmative decision can turn an empty test into explicit reading-only terms."""
+    return store.compact(rule if decision in ("propose", "decline") else rule or None)
+
+
 def _save(db,now,scope,version,decision,reviewer,reason,title,brief,criterion,required,rule,approved):
     title=store.clean(title,100,"title")
     brief=store.clean(brief,2000,"public brief")
@@ -93,7 +98,7 @@ def _save(db,now,scope,version,decision,reviewer,reason,title,brief,criterion,re
     db.execute("""INSERT INTO org_research_versions(scope,revision,decision,reviewer,decided,reason,
                title,brief,criterion,subjects,trial_rule,trial_approved) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)""",
                (scope,version,decision,reviewer,now,reason,title,brief,criterion,store.compact(subjects(required)),
-                store.compact(rule if rule or decision=="propose" else None),int(approved)))
+                _recorded_rule(rule,decision),int(approved)))
     return dict(scope_id=scope,scope_revision=version,decision=decision)
 
 
@@ -192,7 +197,15 @@ def _view(row):
 def _preserves(previous,rule):
     if not previous:
         return True
-    if rule["minimum_executions"]<previous["minimum_executions"]:
+    required=previous.get("benchmark_minimums",{})
+    counts=rule.get("benchmark_minimums",{})
+    def guaranteed(subjects):
+        # Extra runs can all land outside this set if any other subject is eligible.
+        if not subjects or counts and counts.keys() <= subjects:
+            return rule["minimum_executions"]
+        return sum(counts.get(name,0) for name in subjects)
+    if (guaranteed(required.keys())<previous["minimum_executions"]
+            or any(guaranteed({k})<v for k,v in required.items())):
         return False
     return previous["trial_check"]=="observe" or all(
         rule.get(k)==v for k,v in previous.items() if k not in ("minimum_executions","benchmark_minimums"))
@@ -204,15 +217,13 @@ def _revision_rule(row,reviewer,data,brief,criterion):
     if data["decision"]=="decline":
         return saved,approved
     if "trial_rule" not in data:
-        return _requirement(row["title"],brief,criterion,saved if saved != {} else _UNSET),approved
+        keep=saved if row["decision"]!="propose" and saved!={} else _UNSET
+        return _requirement(row["title"],brief,criterion,keep),approved
     rule=_requirement(row["title"],brief,criterion,data["trial_rule"])
     if saved and criterion==row["criterion"]:
         previous=org_evidence.rule_fields(saved)
         if not rule or not _preserves(previous,rule):
             raise org_evidence.TrialRuleError("Amend the success criterion to replace the existing measurement.")
-        counts=rule.get("benchmark_minimums",{})
-        if any(counts.get(k,0)<v for k,v in saved.get("benchmark_minimums",{}).items()):
-            raise org_evidence.TrialRuleError("Amend the success criterion to remove a required benchmark or run.")
     return rule,reviewer=="owner" and bool(rule)
 
 
@@ -539,7 +550,7 @@ def _check_evidence(db,now,data):
     accepted=org_evidence.proves(rule,runs) and (not old or
               org_evidence.proves(dict(old,benchmark_minimums=counts or {}),runs))
     if not db.execute("""UPDATE org_evidence_checks SET checked=?,reason=?,trial_rule=?,accepted=?
-            WHERE job=? AND accepted IS NULL""",(now,reason,store.compact(rule),int(accepted),job)).rowcount:
+            WHERE job=? AND accepted IS NULL""",(now,reason,_recorded_rule(rule,data["decision"]),int(accepted),job)).rowcount:
         raise store.Conflict("The evidence was already reviewed.")
     return dict(scope_id=row["scope_id"],scope_revision=row["scope_revision"],decision="verify",
                 job=job,accepted=accepted)

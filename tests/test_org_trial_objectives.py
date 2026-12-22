@@ -113,7 +113,7 @@ class Objectives(TestCase):
 
     def test_observing_a_threshold_does_not_require_meeting_it(self):
         with self.lab.write() as db:
-            task=self.f.task(db,trials.OBSERVE,brief="Use at least two distinct executions.",
+            task=self.f.task(db,dict(trials.OBSERVE,benchmark_minimums={}),brief="Use at least two distinct executions.",
                              criterion="Report whether each output was above 0.5.")
             context=self.lab.runs(db)
             job=self.lab.trial_task(db,context,[1,3],**task)
@@ -137,7 +137,7 @@ class Objectives(TestCase):
 
     def test_pending_vote_cannot_ignore_the_numeric_bound_after_restart(self):
         with self.lab.write() as db:
-            task=self.f.task(db,LIMIT,brief=REPEAT,criterion=BOUND)
+            task=self.f.task(db,dict(LIMIT,benchmark_minimums={}),brief=REPEAT,criterion=BOUND)
             job=self.lab.trial_task(db,self.lab.runs(db),[1,3],**task)
             vote=self.f.finish(db,job)
         store.init(self.lab.db,q.NOW+15)

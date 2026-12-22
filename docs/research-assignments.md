@@ -59,11 +59,11 @@ The owner sends `POST /api/studio?op=research-scope` using the normal authentica
 | Decision | Additional fields beyond `decision`, `version`, `request_id`, `member_id` |
 | --- | --- |
 | `assign` | `title`, `brief`, `criterion`, `subjects` as a list of names, `trial_rule` |
-| `confirm` | `scope_id`, `scope_revision`, `reason`, `subjects` |
+| `confirm` | `scope_id`, `scope_revision`, `reason`, `subjects`, `trial_rule` |
 | `amend` | `scope_id`, `scope_revision`, `reason`, `subjects`, `brief`, `criterion` |
 | `decline` | `scope_id`, `scope_revision`, `reason` |
 
-Supply `trial_rule: null` for reading only. For compute, send the check, total and `benchmark_minimums` in one object. An empty map allows any eligible benchmark. Weaker measurements require an amendment with a revised success criterion. Omit the rule on an edit to keep the current terms. New approvals must state the evidence choice, even for work without a named benchmark. If a request omits the choice, Studio asks for it before saving. A confirmed reading-only choice survives edits, including edits that mention a benchmark.
+Supply `trial_rule: null` for reading only. For compute, send the check, total and `benchmark_minimums` in one object. An empty map allows any eligible benchmark. When adding benchmarks, keep both the original minimum on each benchmark and the total across the original set. To relax either requirement, revise the success criterion. On an edit to an approved assignment, omit the rule to keep the current terms. New approvals must state the evidence choice, even for work without a named benchmark. If a request omits the choice, Studio asks for it before saving. A confirmed reading-only choice survives edits, including edits that mention a benchmark.
 
 A numeric target for two lookup runs uses the following fields.
 

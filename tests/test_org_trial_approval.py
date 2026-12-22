@@ -34,8 +34,8 @@ class Approved(TestCase):
         f.setUp()
         self.lab=f.lab
 
-    def task(self,db,rule=TARGET,**changes):
-        grant=decide(db,trial_rule=None if rule is None else {"benchmark_minimums":{},**rule},**changes)
+    def task(self,db,rule,**changes):
+        grant=decide(db,trial_rule=rule,**changes)
         return dict(kind="research",scope_id=grant["scope_id"],scope_revision=grant["scope_revision"],
                     brief=changes.get("brief",BRIEF),verify=changes.get("criterion",CRITERION),
                     targets=[dict(subject="Replication",test="Did the samples satisfy the test?",accept="either")])
@@ -72,7 +72,7 @@ class Approved(TestCase):
 
     def test_an_approved_count_needs_distinct_work_without_an_available_pool(self):
         with self.lab.write() as db:
-            task=self.task(db,trials.OBSERVE)
+            task=self.task(db,dict(trials.OBSERVE,benchmark_minimums={}))
             self.assertEqual(org_research.board(db)[0]["trial_rule"],trials.OBSERVE)
             context=self.lab.fixture.offer(db,q.AUTHOR)[0]
             with self.assertRaises(store.Conflict):
@@ -88,7 +88,7 @@ class Approved(TestCase):
 
     def test_explicit_target_binds_launch_review_credit_and_withdrawal(self):
         with self.lab.write() as db:
-            task=self.task(db)
+            task=self.task(db,dict(TARGET,benchmark_minimums={}))
         store.init(self.lab.db,q.NOW+1)
         with self.lab.write() as db:
             context=self.lab.runs(db,repeat="0.5")
@@ -127,7 +127,7 @@ class Approved(TestCase):
 
     def test_owner_choice_survives_old_clients_and_requires_a_deliberate_replacement(self):
         with self.lab.write() as db:
-            self.task(db)
+            self.task(db,dict(TARGET,benchmark_minimums={}))
             context=self.lab.runs(db)
             for rule in (None,trials.OBSERVE,dict(TARGET,target=0),dict(TARGET,minimum_executions=1)):
                 with self.subTest(rule=rule),self.assertRaises(org_evidence.TrialRuleError):
@@ -166,7 +166,7 @@ class Approved(TestCase):
     def test_unclear_legacy_assignment_waits_for_owner_amendment(self):
         with self.lab.write() as db:
             brief="Use two independent runs. Results must agree within tolerance."
-            task=self.task(db,trials.OBSERVE,brief=brief)
+            task=self.task(db,dict(trials.OBSERVE,benchmark_minimums={}),brief=brief)
             db.execute("UPDATE org_research_versions SET trial_rule=?",(json.dumps(trials.OBSERVE),))
             self.assertIn("trial_rule_error",org_research.board(db)[0])
             context=self.lab.runs(db)
@@ -179,7 +179,7 @@ class Approved(TestCase):
 
     def test_failed_comparison_cannot_be_overturned_by_a_positive_vote(self):
         with self.lab.write() as db:
-            task=self.task(db,dict(TARGET,comparator="gt"))
+            task=self.task(db,dict(TARGET,comparator="gt",benchmark_minimums={}))
             context=self.lab.runs(db,repeat="0.5")
             job=self.lab.trial_task(db,context,[1,3],**task,trial_check="target")
             vote=self.finish(db,job)
@@ -189,7 +189,7 @@ class Approved(TestCase):
     def test_intentional_negative_keeps_credit_after_reopen(self):
         with self.lab.write() as db:
             task=self.task(
-                db,trials.OBSERVE,brief="Use two distinct executions. Do not require matching outputs.")
+                db,dict(trials.OBSERVE,benchmark_minimums={}),brief="Use two distinct executions. Do not require matching outputs.")
             context=self.lab.runs(db,repeat="0.5")
             job=self.lab.trial_task(db,context,[1,3],**task)
             self.assertEqual(self.lab.fixture.review(db,self.finish(db,job,"no")),"met")
@@ -199,7 +199,7 @@ class Approved(TestCase):
 
     def test_target_retry_keeps_original_comparator_and_approvals(self):
         with self.lab.write() as db:
-            task=self.task(db)
+            task=self.task(db,dict(TARGET,benchmark_minimums={}))
             context=self.lab.runs(db)
             job=self.lab.trial_task(db,context,[1,3],**task)
             self.finish(db,job)
@@ -258,7 +258,7 @@ class Approved(TestCase):
 
     def test_pending_vote_cannot_replace_the_approved_comparison(self):
         with self.lab.write() as db,patch.object(org_evidence,"_rule",return_value=trials.OBSERVE):
-            task=self.task(db,trials.EQUAL,brief="Use two distinct executions.",criterion=trials.GENERIC)
+            task=self.task(db,dict(trials.EQUAL,benchmark_minimums={}),brief="Use two distinct executions.",criterion=trials.GENERIC)
             context=self.lab.runs(db)
             job=self.lab.trial_task(db,context,[1,3],**task)
             vote=self.finish(db,job)

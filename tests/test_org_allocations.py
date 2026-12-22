@@ -68,6 +68,11 @@ class Allocation(TestCase):
                 with store.database(case.path) as db:
                     self.assertEqual(bool(scope.count(db)),rule is None)
                     self.assertEqual(org_research.board(db),[])
+                    receipt = org_research.owner_check(db, job)
+                    self.assertEqual(receipt["trial_rule"], trials.FOUR if rule else None)
+                    self.assertEqual(receipt.get("benchmark_minimums"), {} if rule else None)
+                    self.assertEqual(receipt["reason"], body["reason"])
+                    self.assertNotIn("trial_rule", org_research.binding(db, job))
 
     def test_measure_actual_distinct_executions_and_reopen(self):
         case = trials.Counts()
@@ -88,6 +93,21 @@ class Allocation(TestCase):
             self.assertEqual(org_research.board(db)[0]["benchmark_minimums"], trials.COUNTS)
             amend(db, 2, criterion="Use existing evidence only.", trial_rule=None)
             self.assertIsNone(org_research.board(db)[0]["trial_rule"])
+
+    def test_an_amendment_cannot_move_required_runs_to_new_subjects(self):
+        case = trials.Counts()
+        self.addCleanup(case.doCleanups)
+        case.setUp()
+        first, second = trials.COUNTS
+        with case.lab.write() as db:
+            decide(db, trial_rule=dict(trials.FOUR, benchmark_minimums={first:4}))
+            amend(db, 1, trial_rule=dict(trials.FOUR, benchmark_minimums={first:1}))
+            for count in (1, 2, 3):
+                with self.assertRaises(org_evidence.TrialRuleError):
+                    amend(db, 2, trial_rule=dict(trials.FOUR, benchmark_minimums={first:count, second:1}))
+            amend(db, 2, trial_rule=dict(trials.FOUR, minimum_executions=5,
+                                        benchmark_minimums={first:4, second:1}))
+            self.assertEqual(org_research.board(db)[0]["benchmark_minimums"], {first:4, second:1})
 
     def test_partial_historical_approval_uses_original_receipts_and_one_owner_decision(self):
         for counts, accepted in ((trials.COUNTS, True), (dict(zip(trials.COUNTS, (1, 3))), False)):

@@ -26,7 +26,8 @@ function measurement(names,registry){
 export function researchEvidence(parent,{trial_rule:rule,trial_rule_error:error,trial_approved,benchmark_minimums},registry){
   if(error)parent.append(node("small","research-hold","Evidence on hold · "+error));
   if(!rule){
-    if(!error)parent.append(node("small","","No compute runs required by this scope."));
+    if(!error)parent.append(node("small","",rule===null?"No compute runs required by this scope.":
+      "Evidence requirements haven’t been confirmed."));
     return;
   }
   const condition={equal_output:"All outputs must match.",meet_target:"Every run must meet its benchmark target.",
@@ -62,7 +63,7 @@ function evidenceEditor(fields,item,amend,benchmarks,registry){
     wrap.append(label,el);parent.append(wrap);
     return el;
   }
-  const preserve=amend&&!item.trial_rule_error&&(previous===null||!!item.benchmark_minimums);
+  const preserve=amend&&item.decision!=="propose"&&!item.trial_rule_error&&(previous===null||!!item.benchmark_minimums);
   const prompt=reviewing?"Choose the original check":preserve?"Keep existing terms":"Choose evidence…";
   const check=field("Compute evidence","trial_check",{"":prompt,...(reviewing&&item.trial_rule?{}:{none:"Reading only"}),...checks});
   check.required=!preserve;
@@ -138,8 +139,10 @@ function evidenceEditor(fields,item,amend,benchmarks,registry){
   function explain(message,field){
     warning.textContent=message;warning.hidden=false;
     const minimum=!count.disabled&&field==="minimum_executions";
-    group.scrollIntoView({block:"nearest"});
-    (field==="benchmark_minimums"&&minima.length?minima[0][1]:minimum?count:check).focus();
+    const control=field==="benchmark_minimums"&&minima.length?minima[0][1]:minimum?count:check;
+    control.after(warning);
+    control.focus();
+    control.parentElement.scrollIntoView({block:"nearest"});
     return false;
   }
   return {group,explain,apply(body){

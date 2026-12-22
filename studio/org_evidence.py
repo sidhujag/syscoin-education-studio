@@ -444,6 +444,7 @@ def _objective(*fields,research=True):
 def _blocks(fields,research,sources=None):
     """Unwrap prose without collapsing lists, labels or independent requirements."""
     def instruction(clause,standalone=False):
+        polite=clause.startswith("please ")
         clause=clause.removeprefix("please ")
         action=_REQUEST.match(clause)
         if not action and (modal:=_OBLIGATION.search(clause)):
@@ -453,8 +454,9 @@ def _blocks(fields,research,sources=None):
         rest=clause[action.end():].lstrip()
         # The action itself cannot be its own object. A word like
         # "repeat" can modify a noun in the speaker's caption.
-        return (standalone or not rest or _REQUIRES.match(rest) or _TIMES.match(rest)
-                or _FIXTURE.match(rest) or re.match(r"(?:this|that|these|those|the following)\b",rest))
+        return (standalone or polite or not rest or _REQUIRES.match(rest) or _TIMES.match(rest)
+                or _FIXTURE.match(rest) or re.match(r"(?:this|that|these|those|the following)\b",rest)
+                or (rest.startswith("the ") and _MEASUREMENTS.match(rest[4:])))
 
     def separate_quotes(field):
         """Keep a speaker's introduction and its quoted measurements together."""
@@ -465,10 +467,15 @@ def _blocks(fields,research,sources=None):
         # line break separates names inside the list.
         def subjects(match):
             if match[1]:
-                names=re.split(r"[,;&|/]\s*(?:and\s+)?|\band\b|\n+",match[2].strip(),flags=re.I)
-                names=[key(name) for name in names]
-                if all(_FIXTURE.fullmatch(name) for name in names):
-                    return " and ".join(names)
+                # A sentence can end inside the closing quotation mark.
+                # Preserve its boundary, separate from the last subject.
+                raw=match[2].strip()
+                body=raw.rstrip(".!?")
+                names=re.split(r"[,;&|/]\s*(?:and\s+)?|\band\b|\n+",body,flags=re.I)
+                # Punctuation and line wraps can coincide in a copied list.
+                names=[key(name) for name in names if name.strip()]
+                if names and all(_FIXTURE.fullmatch(name) for name in names):
+                    return " and ".join(names)+raw[len(body):]
             return match[0]
 
         field=_SOURCE_SPANS.sub(subjects,field.translate(_QUOTES))
@@ -495,8 +502,15 @@ def _blocks(fields,research,sources=None):
             # An introductory adjunct ("to check the study, ...") ends
             # before the first action. There is no reporting verb whose
             # quoted counts could take precedence over that instruction.
-            if any(instruction(part.strip(),standalone=i==0 and not clauses[0].strip())
-                   for i,part in enumerate(clauses[2::2])):
+            # "To verify the paper run ..." and "For this study we
+            # need to ..." address the worker. The named work is the object
+            # of a purpose phrase, not a speaker introducing local evidence.
+            prefix=key(before[:speaker.start()])
+            purpose=re.search(r"(?:^|[.!?;] )(?:please )?(?:(?:in order |so as )?to \w+|"
+                              r"for|when \w+|after \w+)(?: (?:this|that|the|our|their|a|published|public))*$",prefix)
+            if (((purpose or clauses[0].startswith("please ")) and instruction(clauses[0],standalone=True))
+                    or any(instruction(part.strip(),standalone=purpose or i==0 and not clauses[0].strip())
+                           for i,part in enumerate(clauses[2::2]))):
                 continue
             # The caption can name the subjects even if the quote only
             # refers to "each". Its names stay with the cited work.

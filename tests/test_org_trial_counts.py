@@ -510,6 +510,37 @@ class Counts(TestCase):
                     self.assertEqual(org_research._requirement(**row), FOUR)
                     self.assertEqual(org_evidence.benchmark_minimums(row, 4), COUNTS)
 
+    def test_a_wrapped_quote_is_one_object_of_a_coordinated_instruction(self):
+        table = "lookup-v1: 2 trials\nzksys-rpc-v1: 2 trials"
+        for intro in ("To check the paper, ", "To verify the study ", "To check the report ",
+                      "For this paper we need to "):
+            for instruction in ("please schedule and perform the trials listed below",
+                                "please repeat the trials listed here",
+                                "please complete these measurements", "run and log the trials below"):
+                row = dict(title="Compare", brief=f"{intro}{instruction}: “{table}”.", criterion=TARGETS)
+                with self.subTest(row=row):
+                    self.assertEqual(org_research._requirement(**row), FOUR)
+                    self.assertEqual(org_evidence.benchmark_minimums(row,4), COUNTS)
+        for joiner in (";\n", ",\n", " and\n", "\n and ", ", and\n", "\n\n"):
+            brief = f"To check the study, run two trials each of “zksys-rpc-v1{joiner}lookup-v1”."
+            row = dict(title="Compare", brief=brief, criterion=TARGETS)
+            with self.subTest(brief=brief):
+                self.assertEqual(org_research._requirement(**row), FOUR)
+                self.assertEqual(org_evidence.benchmark_minimums(row,4), COUNTS)
+
+        for caption in ("distributions and repeat trials", "the runs and repeat measurements"):
+            brief = f"The authors describe {caption}: “lookup-v1: 1 run\nzksys-rpc-v1: 3 trials.”"
+            row = dict(title="Compare", brief=brief, criterion="Cite this report.")
+            with self.subTest(brief=brief):
+                self.assertFalse(org_research._requirement(**row))
+
+        for ending in (".”", "!”", "?”", ".” Then report both results."):
+            brief = f"Please run two trials each of “lookup-v1; zksys-rpc-v1{ending}"
+            row = dict(title="Compare", brief=brief, criterion=TARGETS)
+            with self.subTest(brief=brief):
+                self.assertEqual(org_research._requirement(**row), FOUR)
+                self.assertEqual(org_evidence.benchmark_minimums(row,4), COUNTS)
+
     def test_a_quotation_has_one_speaker_across_sentence_and_action_boundaries(self):
         for quote in ("lookup-v1: 1 trial\nzksys-rpc-v1: 3 trials.",
                       "\nlookup-v1: 1 trial\nzksys-rpc-v1: 3 trials\n",

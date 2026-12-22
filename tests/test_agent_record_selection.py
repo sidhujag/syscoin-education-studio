@@ -317,6 +317,24 @@ class Records(TestCase):
                 with self.subTest(inputs=inputs), patch.object(agent_tools, "execute", side_effect=AssertionError):
                     self.assertEqual(self.agent.run(goal=key, steps=3)["state"], "help")
 
+    def test_a_quote_in_another_token_cannot_change_the_chosen_key(self):
+        part = "target[old]"
+        for left, right in ("‘’", "“”", "«»"):
+            for other in (f" A{right}B[id]", f" meta={left}old{right}", f" meta{left}old{right}"):
+                body = f"A{left}{part}{other} target[new]"
+                with self.subTest(body=body):
+                    self.assertTrue(agent_synthesis.cuts_key(body, 2))
+                    key = self.agent.goal("target", tool="auto", exact=True, **source_ref.record(body))
+                    self.assertEqual(self.agent.run(goal=key, steps=3).get("text"), "new")
+                    key = self.agent.goal("target", tool="auto", exact=True, args=body,
+                                          selection=source_ref.locate(body, part))
+                    with patch.object(agent_tools, "execute", side_effect=AssertionError):
+                        self.assertEqual(self.agent.run(goal=key, steps=3)["state"], "help")
+            body = f"note{left}{part}{right} target[new]"
+            with self.subTest(body=body):
+                key = self.agent.goal("target", tool="auto", exact=True, **source_ref.record(body))
+                self.assertEqual(self.agent.run(goal=key, steps=3).get("text"), "new")
+
     def test_quoted_data_cannot_hide_a_second_value_or_create_a_surface_field(self):
         for body in ("owner[O'Neil] target[A] supplier[D'Arcy] target[B]",
                      'memo="other="inside" target[A]"', '"target[A]"', "(target[A])", '“target[A]”',

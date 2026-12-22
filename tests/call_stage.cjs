@@ -79,6 +79,28 @@ test("Shared renderer accepts bounded steps and sends no data, markup or actions
     animated:true,caption:"<img src='/never'>",executable:0});
 });
 
+test("The active line stays visible when a draft takes space",async t=>{
+  const p=await mount(t,320);
+  await p.clock.install();
+  await p.locator("textarea").fill("Halfway through a question");
+  await p.evaluate(d=>{
+    player.offer(d);
+    Object.assign(document.querySelector("#stage").style,{height:"72px",overflow:"auto"});
+  },deck);
+  async function visible(){
+    await p.waitForFunction(()=>{
+      const pane=document.querySelector("#stage").getBoundingClientRect();
+      const active=document.querySelector("li.current").getBoundingClientRect();
+      return active.top>=pane.top-1&&active.bottom<=pane.bottom+1;
+    });
+    assert.equal(await p.evaluate(()=>document.activeElement.tagName),"TEXTAREA");
+  }
+  await visible();
+  await p.clock.fastForward(6300);
+  await visible();
+  assert.equal(await p.locator("li.current").textContent(),deck.steps[0].items[2]);
+});
+
 for(const width of [320,390,1040]){
   test("Screen "+width+" · no picker or timeline, hide survives replacements, same draft",async t=>{
     const p=await mount(t,width);
@@ -96,7 +118,12 @@ for(const width of [320,390,1040]){
     await p.clock.fastForward(8300);
     assert.equal(await p.locator("article strong").textContent(),deck.steps[1].title);
     assert.match(await p.locator("canvas").getAttribute("aria-label"),/Try the change/);
+    await button(p,"Hide Mika’s screen").click();
+    await button(p,"Show Mika’s screen").click();
+    assert.equal(await p.locator("article strong").textContent(),deck.steps[1].title);
+    await button(p,"Hide Mika’s screen").click();
     await p.clock.fastForward(18000);
+    await button(p,"Show Mika’s screen").click();
     assert.equal(await p.locator("article strong").textContent(),deck.steps[2].title);
     await button(p,"Hide Mika’s screen").click();
     await p.evaluate(d=>player.offer({...d,title:"Changed"}),deck);
@@ -104,6 +131,7 @@ for(const width of [320,390,1040]){
     assert.equal(await p.locator("canvas,video").count(),0);
     await button(p,"Show Mika’s screen").click();
     assert.equal(await p.locator("small").textContent(),"Changed");
+    assert.equal(await p.locator("article strong").textContent(),deck.steps[0].title);
     assert.equal(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
     assert.equal(await p.evaluate(()=>player.offer(null)),true);
     await p.clock.fastForward(9000);
@@ -207,6 +235,13 @@ test("Only approved clip identifiers resolve. The agent's clip is muted and rele
   await p.waitForFunction(()=>document.querySelector("video")?.currentTime>0);
   assert.ok(reads.length>0&&reads.every(m=>m==="GET"));
   assert.equal(await p.locator("video").evaluate(v=>v.muted&&v.playsInline),true);
+  await p.waitForFunction(()=>document.querySelector("video").currentTime>.35);
+  const position=await p.locator("video").evaluate(v=>{window.playing=v;return v.currentTime;});
+  await button(p,"Hide Mika’s screen").click();
+  assert.equal(await p.locator("video").isVisible(),false);
+  await p.waitForFunction(t=>playing.currentTime>t+.1,position);
+  await button(p,"Show Mika’s screen").click();
+  assert.ok(await p.locator("video").evaluate((v,t)=>v===playing&&v.currentTime>t,position));
   await p.evaluate(()=>{window.video=document.querySelector("video");video.muted=false;});
   await p.waitForFunction(()=>video.muted);
   await p.evaluate(()=>player.offer(null));

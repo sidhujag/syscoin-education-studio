@@ -57,6 +57,29 @@ class Screen(IsolatedAsyncioTestCase):
     def frame(self):
         return cloud_voice.route(self.caller, dict(action="screen", ticket=ring.TICKET, request="surface"))["frame"]
 
+    async def test_separate_worker_can_decide_after_the_call_is_connected(self):
+        # The voice connection is already on the caller's device. The worker
+        # has its own signing identity and receives no tool response or ticket.
+        cloud_voice.process(self.caller, ring.TICKET, {})
+        self.assertIsNone(await sdk.Client.screen_request(self.client))
+        await self.decide({"screen": True})
+        choice = await self.f.agent.screen_request()
+        self.assertEqual(choice["audience"], "private")
+        self.assertIsNone(self.frame())
+        async with sdk.Client.screen(self.client, **choice) as send:
+            await send(video.grey())
+            self.assertEqual(choice, await sdk.Client.screen_request(self.client))
+            self.assertEqual(self.frame(), video.PHOTO)
+            await send(video.grey(18))
+            self.assertEqual(self.frame(), b64encode(video.grey(18)).decode())
+        await self.decide({}, "stop")
+        self.assertIsNone(await self.f.agent.screen_request())
+        await self.decide({"screen": True}, "replacement")
+        self.assertNotEqual(choice, await sdk.Client.screen_request(self.client))
+        with self.assertRaises(ValueError):
+            async with self.f.agent.screen(**choice):
+                self.fail("An old decision cannot follow a replacement share")
+
     async def test_agent_choice_audience_and_stop(self):
         from starlette.websockets import WebSocketDisconnect
         # Permission, a call and ordinary conversation are insufficient.
@@ -105,6 +128,29 @@ class Screen(IsolatedAsyncioTestCase):
             self.assertEqual(cloud_screen.read(self.caller, ring.TICKET, "next"), video.PHOTO)
             with self.assertRaises(ValueError):
                 self.frame()
+
+    async def test_agent_departure_closes_both_ends_before_acknowledgment(self):
+        from starlette.websockets import WebSocketDisconnect
+
+        await self.decide({"screen": True})
+        offer = await self.f.agent.screen_request()
+        async with self.f.agent.screen(**offer) as send:
+            await send(video.grey())
+            self.assertEqual(self.frame(), video.PHOTO)
+            leave = dict(tools=[dict(name="leave_call", call_id="done", arguments="{}")])
+            await asyncio.to_thread(cloud_voice.process, self.caller, ring.TICKET, leave)  # caller never gets the reply
+            with self.assertRaises(ValueError):
+                self.frame()
+            self.assertIsNone(await self.f.agent.screen_request())
+            with self.assertRaises(WebSocketDisconnect):
+                await send(video.grey(18))
+            with self.assertRaises(ValueError):
+                await send(video.grey())
+        with self.assertRaises(ValueError):
+            cloud_screen._claim(self.host, self.link, "ab"*16)
+        result = await asyncio.to_thread(cloud_voice.process, self.caller, ring.TICKET, leave)
+        self.assertTrue(result["leaving"])
+        self.assertTrue(cloud_voice.process(self.caller, ring.TICKET, {"seconds": 2})["leaving"])
 
     async def test_stale_publisher_and_termination(self):
         await self.decide({"screen": True})
@@ -165,6 +211,8 @@ class Meeting(TestCase):
         sender = "02"*16
         scope, audience = cloud_screen._claim(self.service, self.link, sender)
         self.assertEqual(audience, "meeting")
+        self.assertEqual(cloud_screen.request(self.service, self.link),
+                         dict(scope=scope, audience="meeting"))
         self.m.change(True, camera=True)
         self.m.change(True, camera=False)
         cloud_screen._update(self.service, self.link, scope, sender, video.grey())

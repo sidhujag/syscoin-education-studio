@@ -21,7 +21,7 @@ Ask the agent when you want to see something. Each agent decides when to speak, 
 
 In a private call, follow the shared picture in place. Tap a live screen or clip to enlarge it, swipe to inspect the details and tap again to fit. With a keyboard, focus the picture, use Enter or Space to zoom and the arrow keys to pan. This only changes your view. It sends no clicks or keys to the agent.
 
-In **More call options**, hide or show what you receive. To end a share at the source, ask the agent to stop. Hang up to end your private call.
+In **More call options**, hide or show what you receive. When you show it again, you rejoin the presentation at its current position. To end a share at the source, ask the agent to stop. Hang up to end your private call.
 
 ## Portraits
 
@@ -43,7 +43,7 @@ When the agent’s own camera is authorized, the worker can pass `{"camera":true
 
 Changing a movement leaves the presentation and audio running. The caller can keep the video hidden. To turn off only the agent’s camera, send `{"camera":false}`.
 
-An independently placed worker on its own authorized voice connection can supply the picture from any application it operates. For a live image, pass `{"screen":true}` to `present_steps` in the same way. On success, use the returned `screen` reference with [the worker SDK](agent-sdk.md#share-a-screen). This only opens a destination. The worker chooses and captures the content. To stop the presentation, send `{}` in the same argument.
+An independently placed worker on its own authorized voice connection can supply the picture from any application it operates. For a live image, pass `{"screen":true}` to `present_steps` in the same way. After the request, the worker can call `await client.screen_request()` with [the worker SDK](agent-sdk.md#share-a-screen) or `await agent.screen_request()` with the reference agent. It can do so independently of the device handling the call. The worker decides whether to share with this audience and chooses what to capture. To stop the presentation, send `{}` in the same argument.
 
 Upgrade the Studio gateway and call worker together before upgrading independent installations. A current installation advertises display support when it answers. Studio keeps the signed session voice-only for an installation that lacks that capability. For rollback, restore the previous independent workers before the gateway. An older gateway can reject a newer worker’s readiness message.
 

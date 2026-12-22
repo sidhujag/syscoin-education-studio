@@ -6,7 +6,7 @@ module is part of the learner.
 """
 from hashlib import sha256
 from os.path import commonprefix
-from unicodedata import category, lookup, name, normalize
+from unicodedata import category, name, normalize
 import re
 
 from . import agent_wasm as wasm
@@ -31,10 +31,21 @@ def syntax(text):
     """One code point per input character. Only use this view to locate tokens."""
     if text.isascii() and "'" not in text and '"' not in text:
         return text
-    tokens = []
+    tokens, quotes = [], []
+    escaped = False
     for i, c in enumerate(text):
         normal = normalize("NFKC", c)
-        if _infix(text, i, normal):
+        joined = _infix(text, i, normal)
+        # A mark within a word joins it unless it opens a complete quoted
+        # value. Pair once in source order. A mark in a different name
+        # or a nested quotation cannot serve as the closing delimiter.
+        if not escaped and category(c) == "Pi":
+            quotes.append((i, c))
+        elif (not escaped and quotes and category(c) == "Pf" and not joined
+              and _matches(quotes[-1][1], c) and not re.match(r"\w", text[i+1:i+2])):
+            tokens[quotes.pop()[0]] = '"'
+        escaped = not escaped and normal == "\\"
+        if joined:
             c = "_"
         elif not c.isascii():
             kind = category(c)
@@ -70,21 +81,15 @@ def _infix(text, i, c):
     """A quote between word characters joins a token in every view of the source."""
     if len(c) != 1 or c not in ("'", '"') and category(c) not in ("Pi", "Pf"):
         return False
-    # A directional opener with an actual counterpart can delimit a value
-    # directly after its key. A lone mark inside a name cannot split it.
-    if category(c) == "Pi":
-        mate = name(c).replace("LEFT", "RIGHT")
-        if mate != name(c) and text.find(lookup(mate), i+1) != -1:
-            return False
     return 0 < i < len(text)-1 and all(
         ch.isalnum() or category(ch) in ("Pc", "Cf") or category(ch).startswith("M")
         for ch in (text[i-1], text[i+1]))
 
 
-def delimiter(text, i):
+def delimiter(text, i, tokens=None):
     """Keep original offsets and distinguish punctuation from word characters."""
     c = normalize("NFKC", text[i])
-    if len(c) == 1 and not _infix(text, i, c):
+    if len(c) == 1 and (not 0 < i < len(text)-1 or (tokens or syntax(text))[i] != "_"):
         return c
 
 
@@ -107,13 +112,15 @@ def _matches(left, right):
     return closing(right) and name(left).replace("LEFT", "RIGHT") == name(right)
 
 
-def closing_offset(text, start, opening):
+def closing_offset(text, start, opening, tokens=None):
     """Find the matching end of a delimited field, including nested metadata."""
+    tokens = tokens if tokens is not None else syntax(text)
     stack = [opening]
     escaped = False
     for i in range(start, len(text)):
-        c, left = delimiter(text, i), stack[-1]
+        left = stack[-1]
         in_quote = quoted(left)
+        c = delimiter(text, i, tokens)
         if escaped:
             escaped = False
         elif c == "\\" and in_quote:
@@ -382,15 +389,41 @@ def _fork_program(source):
     return program
 
 
+def _example_program(tests):
+    return _induce([t["input"] for t in tests], [t["output"] for t in tests])[0]
+
+
+def demonstrated(tests):
+    """The input contract of the reader these examples would teach from scratch."""
+    try:
+        program = _example_program(tests)
+    except ValueError:
+        return None
+    return _selector(program, tests, bounded=True)
+
+
 def reader(manifest, *, synthesized=False):
     """Describe selectors from the verified program, without publishing examples."""
     if manifest["contract"] != {"input": "string", "output": "string"}:
         return
     if synthesized:
-        tests = manifest["tests"]
-        program, _, _ = _induce([t["input"] for t in tests], [t["output"] for t in tests])
+        program = _example_program(manifest["tests"])
     else:
         program = _fork_program(manifest["source"])
+    if not program:
+        return
+    # Only a verified executable may claim the contract. A fresh
+    # demonstration alone can be used for comparison, never for dispatch.
+    source = manifest["source"]
+    bounded = source == _compile(program, field=True)
+    if not bounded and source != _compile(program):
+        if synthesized or any(_padded(*s) for s in program if isinstance(s, tuple)):
+            raise ValueError("Recheck the learned field boundaries before automatic selection.")
+        return
+    return _selector(program, manifest.get("tests", ()), bounded=bounded)
+
+
+def _selector(program, tests, *, bounded):
     # Captions and separators do not turn a record reader into a document
     # tool. Check every slice, not just the first varying part of the output.
     slices = [step for step in program if isinstance(step, tuple)]
@@ -398,12 +431,6 @@ def reader(manifest, *, synthesized=False):
         return  # Whole-input transforms do not select a record.
     matches = [label(left) for left, _ in slices]
     fields = list(dict.fromkeys(m[1] for m in matches if m))
-    # Never infer the behavior of arbitrary code from a title or examples.
-    bounded = manifest["source"] == _compile(program, field=True)
-    if not bounded and manifest["source"] != _compile(program):
-        if synthesized or any(_padded(*s) for s in slices):
-            raise ValueError("Recheck the learned field boundaries before automatic selection.")
-        return
     # An imported executable may still seek beyond a field's closing
     # delimiter. It needs fresh examples before automatic selection.
     if any(_end(left, right) != right for left, right in slices):
@@ -429,7 +456,7 @@ def reader(manifest, *, synthesized=False):
         left, right = slices[0]
         if len(left) == 1 and paired(left, right):
             labels = [label(case["input"].partition(left)[0], KEY + r"\s*")
-                      for case in manifest.get("tests", ())]
+                      for case in tests]
             if all(labels) and len({label[1] for label in labels}) > 1:
                 names["field_slot"] = True
     if forms:

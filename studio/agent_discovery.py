@@ -186,14 +186,14 @@ def _surface(text):
         name = slice(*hit.span(1)) if hit[1] else None
         while True:
             opener = hit.start() + len(hit[0].rstrip()) - 1
-            opening = agent_synthesis.delimiter(text, opener)
+            opening = agent_synthesis.delimiter(text, opener, tokens)
             scan = hit.end()
             if not agent_synthesis.enclosure(opening):
                 if agent_synthesis.closing(opening):
                     return
                 stop = None
                 break
-            stop = agent_synthesis.closing_offset(text, scan, opening)
+            stop = agent_synthesis.closing_offset(text, scan, opening, tokens)
             if stop < 0:
                 return
             scan = stop + 1

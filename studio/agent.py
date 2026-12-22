@@ -64,6 +64,11 @@ class Agent:
                 raise ValueError("The file belongs to a different agent.")
             yield db
 
+    async def screen_request(self):
+        """The current request and its audience, if this agent asked to share."""
+        from . import agent_stream
+        return await agent_stream.screen_request(self)
+
     def screen(self, scope, *, audience):
         """Publish frames to this worker's chosen private call or meeting."""
         from . import agent_stream

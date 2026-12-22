@@ -192,17 +192,22 @@ export function createStage(container,{controls,name,onChange,readScreen}){
   toggle.hidden=container.hidden=true;
   controls.append(toggle);
   container.classList.add("studio-stage");
-  let current,disposed=false,hidden=false,release;
-  function render(){
-    release?.();
-    release=null;
-    container.replaceChildren();
+  let current,started,disposed=false,hidden=false,release;
+  // Presenter time continues while the viewer hides the screen.
+  const elapsed=()=>(performance.now()-started)/1000;
+  function visibility(){
     const restore=!current&&document.activeElement===toggle;
     toggle.hidden=!current;
     container.hidden=!current||hidden;
     toggle.textContent=(hidden?"Show ":"Hide ")+name+"’s screen";
     toggle.setAttribute("aria-pressed",String(!container.hidden));
     onChange(restore);
+  }
+  function render(){
+    release?.();
+    release=null;
+    container.replaceChildren();
+    visibility();
     if(container.hidden)return;
     container.scrollTop=0;
     const source=current;
@@ -218,7 +223,7 @@ export function createStage(container,{controls,name,onChange,readScreen}){
       video.onvolumechange=()=>{if(!video.muted)video.muted=true;};
       function close(){
         clearTimeout(timer);
-        video.onloadeddata=video.onerror=video.ontimeupdate=video.ondurationchange=null;
+        video.onloadedmetadata=video.onloadeddata=video.onerror=video.ontimeupdate=video.ondurationchange=null;
         video.pause();
         video.removeAttribute("src");
         video.load();
@@ -232,6 +237,9 @@ export function createStage(container,{controls,name,onChange,readScreen}){
       const timer=setTimeout(failed,CLIP_TIMEOUT);
       release=close;
       video.onerror=failed;
+      video.onloadedmetadata=()=>{
+        video.currentTime=Math.min(elapsed(),CLIP_SECONDS);
+      };
       video.onloadeddata=()=>clearTimeout(timer);
       video.ondurationchange=video.ontimeupdate=()=>{
         if(video.currentTime>CLIP_SECONDS||Number.isFinite(video.duration)&&video.duration>CLIP_SECONDS)failed();
@@ -247,10 +255,19 @@ export function createStage(container,{controls,name,onChange,readScreen}){
     canvas.setAttribute("role","img");
     player.append(canvas,caption);
     container.append(player);
-    const ctx=canvas.getContext("2d"),start=performance.now();
-    let index=-1;
+    const ctx=canvas.getContext("2d");
+    // Keep the active line readable when the keyboard shortens the view.
+    // Move only this pane, without changing focus or following every redraw.
+    let index=-1,line;
+    function reveal(){
+      if(!line?.offsetHeight)return;
+      const pane=container.getBoundingClientRect(),row=line.getBoundingClientRect();
+      container.scrollTop+=Math.min(row.top-pane.top,Math.max(0,row.bottom-pane.bottom));
+    }
+    const size=new ResizeObserver(reveal);
+    size.observe(container);
     function draw(){
-      const time=(performance.now()-start)/1000/STEP_SECONDS;
+      const time=elapsed()/STEP_SECONDS;
       const i=Math.min(Math.floor(time),source.steps.length-1);
       const step=source.steps[i],progress=Math.min(1,time-i);
       if(i!==index){
@@ -266,15 +283,27 @@ export function createStage(container,{controls,name,onChange,readScreen}){
         }
       }
       const focus=Math.min(step.items.length-1,Math.floor(progress*step.items.length));
-      caption.querySelectorAll("li").forEach((el,n)=>el.classList.toggle("current",n===focus));
+      const active=caption.querySelectorAll("li")[focus]||caption.querySelector("p");
+      if(active!==line){
+        line?.classList.remove("current");
+        line=active;
+        line.classList.add("current");
+        reveal();
+      }
       drawStep(ctx,source,i,progress);
       if(time>=source.steps.length)clearInterval(timer);
     }
     const timer=setInterval(draw,100);
-    release=()=>clearInterval(timer);
+    release=()=>{size.disconnect();clearInterval(timer);};
     draw();
   }
-  toggle.onclick=()=>{hidden=!hidden;render();};
+  toggle.onclick=()=>{
+    hidden=!hidden;
+    // A muted clip can keep its playhead even on a non-seekable stream.
+    // Hiding a live screen stops its frame requests.
+    if(current?.clip&&release)visibility();
+    else render();
+  };
   return {
     offer(raw,id){
       if(disposed)return false;
@@ -285,6 +314,7 @@ export function createStage(container,{controls,name,onChange,readScreen}){
         parsed.id=id;
       }
       current=parsed;
+      started=performance.now();
       render();
       return true;
     },

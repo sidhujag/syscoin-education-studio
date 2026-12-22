@@ -9,6 +9,7 @@ from .agent_store import digest
 
 MAX_FRAME = wire._RESPONSE + 1024
 SCREEN_BYTES = 180 * 1024
+_SCREEN = ("screen", "screen-request")
 REQUEST_FRAME = wire._REQUEST + 1024
 CHALLENGE = b"stream-challenge"
 PROOF = b"stream-proof"
@@ -88,8 +89,8 @@ def snapshot(agent, origin=""):
 
 def capabilities(values):
     if (not isinstance(values, (list, tuple, set, frozenset))
-            or any(type(v) is not str or v not in ("inbox", "context", "voice", "screen") for v in values)
-            or "screen" in values and len(values) != 1
+            or any(type(v) is not str or v not in ("inbox", "context", "voice", *_SCREEN) for v in values)
+            or len(values) != 1 and any(v in values for v in _SCREEN)
             or len(values) != len(set(values)) or "context" in values and "inbox" not in values):
         raise ValueError(_INVALID)
     return sorted(values)

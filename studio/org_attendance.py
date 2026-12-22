@@ -134,6 +134,11 @@ def follow_host(db, ticket, scheduled, ceiling):
 
 
 def observe_host(db, ticket, now):
+    if now is None:
+        # The roster no longer establishes the owner. Preserve the invitation
+        # and its scheduled end, but withdraw the basis for extra time.
+        db.execute("UPDATE org_meet_hosts SET observed=0 WHERE ticket=?", (ticket,))
+        return
     # Only the active connector can attest presence. No participant identifier
     # or label goes to the workspace or survives the connection.
     # After the scheduled end a gap ends the visit. A delayed fetch

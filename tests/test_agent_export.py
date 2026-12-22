@@ -93,6 +93,16 @@ class Export(TestCase):
         self.assertEqual((answer["state"], answer["text"], answer["receipt"]["cost_micros"]),
                          ("completed", "Linking failed.", 0))
 
+    def test_local_memory_and_goals_without_extras(self):
+        agent = (sys.executable, "-SB", "-m", "studio.agent", "--db", str(self.home / "personal.db"))
+        self.command(*agent, "init", "Oren")
+        self.command(*agent, "memory", "--enable")
+        self.assertEqual(json.loads(self.command(*agent, "reflections"))["reflections"], [])
+        self.command(*agent, "goal", "What passed?", "--text", "Linking passed. Packaging failed.")
+        self.assertEqual(json.loads(self.command(*agent, "run"))["text"], "Linking passed.")
+        self.command(*agent, "memory", "--disable")
+        self.command(*agent, "reflections")
+
     def test_import_all_and_poll_in_isolation(self):
         # Preserve installed extras such as cryptography while keeping this checkout off sys.path.
         deps = [p for p in sys.path if p and not (Path(p) / "studio").exists()]

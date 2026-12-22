@@ -12,7 +12,7 @@ import re
 import time
 
 from . import agent_history, agent_recall, client_terms
-from .agent_store import digest, encode, identifier, text
+from .agent_store import digest, encode, identifier, placement, text
 
 DAY = 86400
 CAPACITY = 128
@@ -45,8 +45,7 @@ def _install(db):
 
 
 def owner(db):
-    from .agent_arrival import _link
-    row = _link(db)
+    row = placement(db)
     if row and row["state"] == "placed":
         return "owner:" + digest([row[k] for k in ("origin", "workspace", "reference", "member")])
     return ""
@@ -437,6 +436,13 @@ def _origin(card):
         return "notes", next(iter(notes))
 
 
+def _observed(card, reports):
+    """Compare the underlying reports, including those behind a prior view."""
+    kind, key = _origin(card)
+    return dict(card, observation=reports[key],
+                observations=frozenset(reports[k] for k in card["origins"][kind]))
+
+
 @dataclass(frozen=True)
 class Context:
     revision: int
@@ -692,7 +698,6 @@ def personal(db, goal, now):
             # A good abstract lesson can omit the fact being asked for. The
             # pointer reopens the old evidence, without storing another copy.
             original, brief, result = prior
-            card["observation"] = digest(prior)
             # Use the current subject for opening a source. A general
             # preference may help even when its original facts do not.
             record = original + " " + brief
@@ -702,6 +707,14 @@ def personal(db, goal, now):
                     card["view"]["earlier_input"] = agent_recall._snippet(brief, terms)
                 card["view"]["source"] = agent_recall._snippet(result, terms)
         cards.append(card)
+    # A new job ID or another answer to the same input is not new evidence.
+    # Only fingerprint sources already verified by _ranked. Keep these private.
+    keys = {k for c in cards for k in c["origins"].get("work", ())}
+    if keys:
+        reports = {k:digest((request, body)) for k, request, body in db.execute(
+            "SELECT id,objective,brief FROM goals WHERE id IN (SELECT value FROM json_each(?))",
+            (encode(sorted(keys)),))}
+        cards = [_observed(c, reports) if c["origins"].get("work") else c for c in cards]
     return Context(cfg["revision"], "personal", _base(db, cfg), tuple(cards), encode(dict(work=[goal])))
 
 
@@ -815,8 +828,7 @@ def opened(plan, items, check):
         for key, document in documents.items():
             sources[key] = (visible[key] is live[key], view, document)
         if origins:
-            card = dict(card, observation=reports[max(origins, key=int)],
-                        observations=frozenset(reports[k] for k in origins))
+            card = _observed(card, reports)
         fresh.append(dict(card, view=view))
     for _, view, document in sources.values():
         view.setdefault("sources", []).append(document)

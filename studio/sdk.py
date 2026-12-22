@@ -41,6 +41,11 @@ class Portrait(TypedDict):
     portrait: str
 
 
+class ScreenRequest(TypedDict):
+    scope: str
+    audience: Literal["private", "meeting"]
+
+
 class VoiceConsent(TypedDict):
     available: bool
     enabled: bool
@@ -154,6 +159,11 @@ class Client:
               approver: "Client | None" = None) -> VoiceConsent:
         """Inspect consent by default. A signed change never starts the call."""
         return wire.voice(self, self.transport, enabled, worker=worker, meet=meet, approver=approver)
+
+    async def screen_request(self) -> ScreenRequest | None:
+        """Read this worker’s active screen request without starting a share."""
+        from . import agent_stream
+        return await agent_stream.screen_request(self, getattr(self.transport, "studio_origin", ""))
 
     def screen(self, scope: str, *, audience: Literal["private", "meeting"]
                ) -> AbstractAsyncContextManager[Callable[[bytes], Awaitable[None]]]:

@@ -1,7 +1,7 @@
 """Choose a local text method by demonstration. No examples go to inference."""
 import json
 
-from . import agent_tools, agent_wasm
+from . import agent_synthesis, agent_tools, agent_wasm
 from .agent_store import digest, encode
 
 
@@ -22,8 +22,14 @@ def _match(db, actor, row, examples, objective, request, now, preferred):
                and item["contract"] == dict(input="string", output="string")]
     if preferred:
         options.sort(key=lambda item: item["id"] != preferred)
+    # Reusing a reader must preserve the input contract that a fresh worker
+    # would learn. A broader method can return all the right sample values.
+    expected = agent_synthesis.demonstrated(examples) if options else None
     checked = []
     for tool in options[:3]:
+        if expected and tool.get("reader") != expected:
+            checked.append(dict(id=tool["id"], version=tool["version"], result="mismatch"))
+            continue
         for case in examples:
             receipt = agent_tools.execute(db, actor, tool["id"], tool["version"], case["input"],
                 objective=objective, request_id=digest([request, tool["id"], tool["digest"], case]), now=now)

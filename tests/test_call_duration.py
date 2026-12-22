@@ -128,6 +128,23 @@ class QuietVisit(IsolatedAsyncioTestCase):
             self.assertFalse(self.observe(db,end+1))
             self.assertFalse(attendance.allowed(db,self.ticket,end+1))
 
+    def test_losing_the_roster_match_withdraws_only_extra_time(self):
+        self.join()
+        f=self.f
+        with store.database(self.path,write=True) as db:
+            now=f.now+19
+            permits=self.observe(db,now)
+            self.assertTrue(permits)
+            attendance.sync(db,self.poll(now,following=permits),now)
+            end=self.invite.end
+            self.assertTrue(attendance.allowed(db,self.ticket,end))
+            attendance.observe_host(db,self.ticket,None)
+            self.assertTrue(attendance.allowed(db,self.ticket,end-1))
+            self.assertEqual(attendance.window(db,self.ticket,end),(False,end))
+            self.assertFalse(attendance.following(db,now))
+            self.assertTrue(self.observe(db,end-1))
+            self.assertTrue(attendance.allowed(db,self.ticket,end))
+
     def test_separate_caption_and_participant_cursors(self):
         from studio.cloud_captions import Captions
         events=[edge("lead",host=True)]

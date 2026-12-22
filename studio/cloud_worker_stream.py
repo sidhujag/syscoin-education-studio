@@ -257,6 +257,10 @@ async def serve(socket, get_service):
         await _send(socket, challenge)
         proof = await asyncio.wait_for(_receive(socket), 10)
         link = await run_in_threadpool(_authenticate, service, challenge, proof)
+        if link.get("capabilities") == ["screen-request"]:
+            from . import cloud_screen
+            await _send(socket, await run_in_threadpool(cloud_screen.request, service, link))
+            return await socket.close()
         if link.get("capabilities") == ["screen"]:
             from . import cloud_screen
             return await cloud_screen.publish(socket, service, link)

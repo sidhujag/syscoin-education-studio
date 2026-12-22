@@ -658,6 +658,11 @@ def _attend(db,call,call_id,now,action,reference):
     return result
 
 
+def departed(db,call):
+    """The worker's decision ends live access even if the caller misses the reply."""
+    return db.execute("SELECT 1 FROM org_voice_tools WHERE call=? AND digest='leave'",(call["id"],)).fetchone() is not None
+
+
 def _leave(db,call,call_id,now,*,decided=False):
     if db.execute("SELECT 1 FROM org_voice_tools WHERE call=? AND request=?",
                   (call["id"],call_id)).fetchone():
@@ -829,7 +834,7 @@ def _prepare_search(service,ticket,meeting,index,task):
             call,_=current(db,service,ticket,now,revision=revision)
             if bool(call["room"])!=meeting or meeting and not org_attendance.allowed(db,ticket,now):
                 return None
-            if db.execute("SELECT 1 FROM org_voice_tools WHERE call=? AND digest='leave'",(call["id"],)).fetchone():
+            if departed(db,call):
                 return None
     except (ValueError,KeyError,TypeError,RecursionError):
         # Let the normal update handle rejected inputs and terminal receipts.
@@ -881,7 +886,8 @@ def process(service,ticket,payload,*,meeting=False,terminal=False,stage_ready=Fa
                          responses=payload.get("responses",[]))
         # A closing WebRTC update can still carry cumulative usage for this
         # exact ticket and unchanged API key. Never extend its voice access.
-        org_spoken.usage(db,call,call["last_ping"] if revoked or lost_grant else now,payload)
+        left=departed(db,call)
+        org_spoken.usage(db,call,call["last_ping"] if revoked or lost_grant or left else now,payload)
         if meeting and terminal:
             # Only a final cumulative duration can confirm the amount. A
             # transport failure can still be followed by a valid receipt.
@@ -920,7 +926,7 @@ def process(service,ticket,payload,*,meeting=False,terminal=False,stage_ready=Fa
             return receipt
         # A member can leave only this connection. Keep the terminal transcript
         # and duration path live, including after a lost browser acknowledgment.
-        if db.execute("SELECT 1 FROM org_voice_tools WHERE call=? AND digest='leave'",(call["id"],)).fetchone():
+        if left:
             return dict(receipt,leaving=True)
         if "speaking" in payload:
             from . import cloud_presence
@@ -975,7 +981,7 @@ def process(service,ticket,payload,*,meeting=False,terminal=False,stage_ready=Fa
             result["message_id"]=message_id
         if through is not None:
             result["through"]=through
-    if statuses:
+    if statuses and not leaving:
         receipt={}
         if refresh:
             from . import cloud_servers

@@ -43,6 +43,20 @@ class Practice(TestCase):
         self.assertEqual(self.agent.run(goal=other, steps=3)["text"], "other")
         self.assertEqual(len(self.agent.inspect()["tools"]), 1)
 
+    def test_a_method_that_passes_the_examples_must_keep_the_demonstrated_selector(self):
+        # A variable label and a fixed label happen to agree on both inputs.
+        prior = self.agent.synthesize("Slices", self.changed, objective=self.objective, purpose=self.objective)
+        self.assertTrue(prior["ok"])
+        goal = self.task(text="item[other]")
+        learned = self.agent.run(goal=goal)["method"]
+        self.assertNotEqual(learned["id"], prior["id"])
+        self.assertEqual(Agent(self.agent.path).run(goal=goal, steps=3)["state"], "help")
+        for text in ("crate[current] item[other]", "item[other] crate[current]"):
+            next_goal = self.task(text=text)
+            actual = Agent(self.agent.path)
+            self.assertEqual(actual.run(goal=next_goal)["method"]["decision"], "reuse")
+            self.assertEqual(actual.run(goal=next_goal, steps=3)["text"], "current")
+
     def test_passing_the_examples_is_insufficient_for_an_unverified_method(self):
         from studio import agent_synthesis, agent_tools
         # The old reader can replay both examples but implements only a suffix.

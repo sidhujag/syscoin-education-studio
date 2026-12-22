@@ -108,6 +108,19 @@ class Reflections(TestCase):
         self.turn("Travel")
         self.assertEqual(self.projection["reminders"], [])
 
+    def test_replaying_prior_experience_cannot_change_identity(self):
+        self.worker.memory(profile=PROFILE)
+        for topic in ("Reed", "Rush"):
+            self.turn(topic, lesson(topic, "I checked the samples.", importance="high"))
+        first = "I like to look at a sample first."
+        self.turn("Reed Rush", lesson("Style", first, importance="high", aspect="identity", parents=[1,2]))
+        self.turn("Bark", lesson("Bark", "I checked the records.", importance="high"))
+        self.turn("Reed", lesson("Reed", "I prefer a summary.", importance="high"))
+        self.turn("Reed Bark", lesson("Style", "I like to read the notes first.",
+                                      importance="high", aspect="identity", replaces=1, parents=[2,3]))
+        views = [r["insight"] for r in self.worker.reflections() if r.get("aspect") == "identity"]
+        self.assertEqual(views, [first])
+
     def test_identity_keeps_learning_with_a_revocable_history(self):
         topics = iter("fir maple ash elder birch cedar hazel larch cherry neem alder juniper "
                       "pine hazelnut bamboo tulip willow olive oak acacia".split())

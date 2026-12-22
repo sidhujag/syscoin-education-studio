@@ -48,6 +48,9 @@
 #call-presentation{
   min-height:0;max-height:100%;overflow-y:auto;overscroll-behavior:contain;scrollbar-width:thin
 }
+/* A definite height lets the Fit view contain the entire picture even
+   when the call bar is shorter than the source aspect ratio. */
+#call-presentation:has(.stage-viewport){height:100%}
 #detail .call-feedback{display:flex;align-items:center;justify-content:center;gap:8px;color:#ffda9c;font-size:13px}
 #detail .call-feedback button{font-size:13px;min-height:44px;flex:none}
 @container chat (max-width:540px){
@@ -73,6 +76,21 @@
 }
 @container chat (max-height:560px){
   #detail #call-bar.live{max-height:62%}
+}
+@container chat (max-width:540px) and (max-height:540px){
+  /* Let the draft keep its lines. A short viewport needs the participants
+     beside the shared work, so neither camera pushes the work off screen. */
+  #detail.keyboard #call-bar.live:has(#call-presentation:not([hidden])){
+    max-height:min(75%,100cqh - 118px);gap:3px;padding-block:4px
+  }
+  #detail.keyboard #call-visual:has(#call-presentation:not([hidden])):has(:is(.call-room,.call-preview):not([hidden])){
+    grid-template-columns:minmax(0,1fr) 21%;grid-template-rows:repeat(2,minmax(0,1fr));gap:3px
+  }
+  #detail.keyboard #call-visual:has(#call-presentation:not([hidden])) :is(.call-room,.call-preview){
+    grid-area:auto/2;max-height:100%
+  }
+  #detail.keyboard #call-presentation{grid-area:1/1/-1/2;padding:0}
+  #detail.keyboard .call-preview::after{bottom:1px;left:1px;padding:1px 3px}
 }
 @container chat (min-width:541px) and (max-height:520px){
   /* In landscape keep the main view beside the controls, even with More open. */

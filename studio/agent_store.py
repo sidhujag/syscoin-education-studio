@@ -72,6 +72,12 @@ def identifier(value):
     return text(value, 100)
 
 
+def placement(db):
+    """Read the local seat identity without loading a signer or a transport."""
+    if db.execute("SELECT 1 FROM sqlite_master WHERE name='arrival_link'").fetchone():
+        return db.execute("SELECT origin,workspace,reference,member,state FROM arrival_link WHERE singleton=1").fetchone()
+
+
 def reserve_goal(db, goal):
     """Keep coordinator-owned work out of ordinary polling at every checkpoint."""
     db.execute("""CREATE TABLE IF NOT EXISTS reserved_goals(

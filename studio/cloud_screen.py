@@ -9,15 +9,21 @@ from . import (call_media, client_media, client_stream, cloud_ring, cloud_voice,
                org_attendance, org_store as store, org_voice_access)
 
 
+class _NoScreen(ValueError):
+    """This worker has no current screen request."""
+
+
 def _scope(db, call, request=None):
+    if cloud_voice.departed(db, call):
+        raise _NoScreen
     row = db.execute("""SELECT request,result FROM org_voice_tools
         WHERE call=? AND json_extract(result,'$.visual')='presentation'
         ORDER BY json_extract(result,'$.visual_order') DESC LIMIT 1""", (call["id"],)).fetchone()
     if not row or request is not None and row[0] != request:
-        raise ValueError
+        raise _NoScreen
     record = json.loads(row[1])
     if not isinstance(record.get("screen"), str):
-        raise ValueError
+        raise _NoScreen
     if call["room"]:
         org_attendance.check(db, call["ticket"], int(time.time()))
         options = call_media.media_options(db, call["actor"])
@@ -35,12 +41,21 @@ def _active(service, link):
         row = db.execute("SELECT ticket FROM org_calls WHERE actor=? AND status='live'",
                          (link["member"],)).fetchone()
         if not row:
-            raise ValueError
+            raise _NoScreen
         call, _ = cloud_voice.current(db, service, row[0], int(time.time()), revision=revision)
         pin = org_voice_access.pinned(db, call)
         if not pin or pin[0] != link["id"]:
             raise ValueError
         return _scope(db, call), "meeting" if call["room"] else "private"
+
+
+def request(service, link):
+    """Inspect this worker's own offer without reserving or disturbing a stream."""
+    try:
+        scope, audience = _active(service, link)
+    except _NoScreen:
+        return {}
+    return dict(scope=scope, audience=audience)
 
 
 def _claim(service, link, sender):

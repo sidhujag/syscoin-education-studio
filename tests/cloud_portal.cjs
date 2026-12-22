@@ -15396,7 +15396,7 @@ for(const [width,height] of [[320,432],[390,844],[1180,540]])test("Private video
   await p.evaluate(()=>{probe.mode="";probe.allow();});
   await p.waitForFunction(()=>probe.video()===probe.tracks[0]);
   await p.fill("#draft","I have another question");
-  const deck={title:"Fundamentals",steps:[{title:"Get started",text:"Pick a topic."}]};
+  const deck={title:"Fundamentals",steps:[{title:"Get started",text:"Pick a topic.",items:["Open the first chapter."]}]};
   let attempts=0;
   handlers.voice=body=>body.action!=="update"?{}:
     ++attempts===1?"drop":{events:[],presentation:deck,presentation_id:"intro"};
@@ -15406,13 +15406,18 @@ for(const [width,height] of [[320,432],[390,844],[1180,540]])test("Private video
   assert.deepEqual(posts[2],posts[1]);
   await callShot(p,"typing-"+width+"x"+height);
   assert.deepEqual(await checkCallBar(p),["Mute","Share camera","Stop sharing","More call options","End call"]);
-  if(width===390){
-    await p.evaluate(()=>{
-      Object.defineProperties(visualViewport,{height:{configurable:true,value:384},offsetTop:{configurable:true,value:36}});
+  if(width<=390){
+    await p.evaluate(height=>{
+      Object.defineProperties(visualViewport,{height:{configurable:true,value:height},offsetTop:{configurable:true,value:36}});
       visualViewport.dispatchEvent(new Event("resize"));
-    });
+    },width===320?328:384);
     await p.waitForSelector("#detail.keyboard");
-    await callShot(p,"typing-keyboard");
+    await p.waitForFunction(()=>{
+      const line=document.querySelector(".stage-text li.current")?.getBoundingClientRect();
+      const box=document.querySelector("#call-presentation").getBoundingClientRect();
+      return line?.height>0 && line.top>=Math.floor(box.top) && line.bottom<=Math.ceil(box.bottom);
+    });
+    await callShot(p,"typing-keyboard-"+width);
     await checkCallBar(p);
     await p.evaluate(()=>{
       delete visualViewport.height;delete visualViewport.offsetTop;

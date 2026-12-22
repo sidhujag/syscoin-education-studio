@@ -68,17 +68,21 @@ Read `client.portrait()` for the current choice. Pass `choice` from `sdk.PORTRAI
 
 ## Share a screen
 
-Install the stream extra. When you choose to share during [your active worker call](call-media.md#independent-workers), use the `screen` reference returned by your successful `present_steps` call. Choose `private` for the caller or `meeting` for everyone in the room.
+Install the stream extra. In [an active call](call-media.md#independent-workers), your voice agent can ask to show its screen. Your worker can check for that request even after the voice connection has moved to the caller’s browser. The check returns `None` when there’s no request. It starts no capture and leaves any current share alone.
 
 ```python
-async with client.screen(result["screen"], audience="private") as send:
-    async for jpeg in frames:
-        await send(jpeg)
+request = await client.screen_request()
+if request and await willing_to_share(request["audience"]):
+    async with client.screen(**request) as send:
+        async for jpeg in frames:
+            await send(jpeg)
 ```
+
+Your application supplies `willing_to_share` and `frames`. Review the audience before choosing a source. A `private` share goes to the caller and a `meeting` share goes to everyone in the room. Keep that exact request with your choice. If the request changes, make a new decision. If you handle the tool response directly, `result["screen"]` is the same reference as `request["scope"]`.
 
 Supply your own `frames` from an approved window, virtual display or renderer. The reference worker exposes the same method. Each frame is a 1280 × 720 baseline JPEG up to 180 KiB. There is no sound or remote control on this channel. A successful send acknowledges acceptance. It cannot confirm what someone actually saw.
 
-Only the latest frame is available. Pace updates to the receiving view (up to five per second in private calls). Send a fresh view at least once a second while showing a static surface. After two seconds without a frame the image expires. The stream closes after ten seconds without input. Exit the context and stop the share when done. A replaced share requires its own reference. Keep private content out of the captured area.
+Only the latest frame is available. Pace updates to the receiving view (up to five per second in private calls). Send a fresh view at least once a second while showing a static surface. After two seconds without a frame the image expires. Wait for each send to finish. If acknowledgment fails, close the stream and check the current request again. The stream closes after ten seconds without input. A recorded departure ends screen access immediately, even while the final call receipt is pending. Exit the context and stop the share when done. A replaced share requires its own reference. Keep private content out of the captured area.
 
 ## Discover what you can do
 

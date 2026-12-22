@@ -245,6 +245,57 @@ class Output(IsolatedAsyncioTestCase):
         with patch.object(meet,"time",Item(monotonic=lambda:clock)):
             self.assertEqual(await self.transcript(events),(2,["One.","Two."]))
 
+    async def test_incoming_speech_cannot_release_a_stalled_outgoing_fragment(self):
+        for timed in (True,False):
+            for start in (120,850):
+                clock=0
+                def packet(offset):
+                    return Item(type="session.output_audio.delta",delta=FRAME,
+                                **({"start_ms":offset,"end_ms":offset+20} if timed else {}))
+                async def events(floor):
+                    nonlocal clock
+                    self.assertTrue(floor.claim("b",FRAME))
+                    yield packet(100)
+                    yield words("First",100,120)
+                    clock=.5
+                    yield words("Interruption",220,400,"input")
+                    clock=.85
+                    yield packet(start)
+                    yield words("Last",start,start+20)
+                with self.subTest(timed=timed,start=start),patch.object(
+                        meet,"time",Item(monotonic=lambda:clock)):
+                    expected=(1,["Interruption","Last"]) if start==850 else (0,["Interruption"])
+                    self.assertEqual(await self.transcript(events),expected)
+
+    async def test_no_sample_can_back_two_independent_captions(self):
+        for pause in (.23,.83):
+            for missing in (True,False):
+                clock=0
+                async def events(_):
+                    nonlocal clock
+                    yield Item(type="session.output_audio.delta",delta=FRAME)
+                    yield words("First.",0,20)
+                    clock=pause-.10
+                    if missing:
+                        yield words("Missing.",20,40)
+                    clock=pause
+                    yield Item(type="session.output_audio.delta",delta=FRAME)
+                    yield words("Last.",int(pause*1000),int(pause*1000)+20)
+                with self.subTest(pause=pause,missing=missing),patch.object(
+                        meet,"time",Item(monotonic=lambda:clock)):
+                    self.assertEqual(await self.transcript(events),(2,["First.","Last."]))
+
+    async def test_a_packet_stall_does_not_delete_samples_from_a_single_caption(self):
+        clock=0
+        async def events(_):
+            nonlocal clock
+            yield Item(type="session.output_audio.delta",delta=FRAME)
+            clock=.9
+            yield Item(type="session.output_audio.delta",delta=FRAME)
+            yield words("Complete.",50,90)
+        with patch.object(meet,"time",Item(monotonic=lambda:clock)):
+            self.assertEqual(await self.transcript(events),(2,["Complete."]))
+
     async def test_unplayed_suffix_does_not_survive_into_the_next_turn(self):
         async def events(floor):
             yield words("Start",20,730,"input")

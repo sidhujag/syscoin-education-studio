@@ -128,6 +128,35 @@ class Records(TestCase):
                     run.assert_called_once()
                     self.assertEqual(run.call_args.args[4], target)
 
+    def test_quoted_punctuation_cannot_release_an_example_into_the_record(self):
+        for name in ("Carriers’", "Engineers’", "Gärtner’"):
+            note = f"remark=“{name} old target[R7]”"
+            for text in (note, note + " target[G3]", "target[G3] " + note):
+                key = self.agent.goal("target", tool="auto", exact=True, **source_ref.record(text))
+                with self.subTest(text=text):
+                    result = self.agent.run(goal=key, steps=3)
+                    if text == note:
+                        self.assertEqual(result["state"], "help")
+                        self.agent.replan(key, tool="Target", selection=source_ref.locate(text, "target[R7]"))
+                        self.assertEqual(self.agent.run(goal=key, steps=3)["text"], "R7")
+                    else:
+                        self.assertEqual(result["text"], "G3")
+
+    def test_anonymous_and_named_delimiters_have_different_owners(self):
+        for left, right in ("<>", "[]", "{}"):
+            def token(value):
+                return left + value + right
+
+            examples = [dict(input=prefix + token(v) + suffix, output=v)
+                        for prefix, v, suffix in (("#", "red", "!"), ("&", "blue", "?"))]
+            reader = agent_synthesis.reader(agent_synthesis.proposal("Marker", examples))
+            free, other = token("green"), token("grey")
+            for sep in ("", " = ", ":"):
+                named = "alias" + sep + other
+                for text in (named, named + " " + free, other + " " + free):
+                    self.assertTrue(agent_discovery.ambiguous_input(reader, text, scoped=True), text)
+                self.assertFalse(agent_discovery.ambiguous_input(reader, free + " " + named, scoped=True))
+
     def test_opaque_marker_cannot_read_inside_a_group_or_quoted_name(self):
         examples = [dict(input="#<East>!", output="East"), dict(input="&<West>?", output="West")]
         reader = agent_synthesis.reader(agent_synthesis.proposal("Direction", examples))

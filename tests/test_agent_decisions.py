@@ -111,6 +111,21 @@ class Decisions(TestCase):
                           if c["phase"] == "tool"], ["two"])
 
     @ENGINE
+    def test_a_quote_cannot_create_a_new_field_by_trimming_its_key(self):
+        self.a.synthesize("Read", CASES, objective=OBJECTIVE)
+        for prefix in ("old_", "journal.", "prior-", "前"):
+            source = prefix + "crate[old] crate[new]"
+            goal = self.a.goal(OBJECTIVE, tool="auto", text=source, exact=True)
+            self.reply("select:1", body="crate[old]")
+            with self.subTest(prefix=prefix):
+                self.assertEqual(self.decide(goal)["state"], "help")
+                self.assertEqual(Agent(self.a.path).run(goal=goal, steps=3)["state"], "help")
+                self.a.replan(goal, tool="auto")
+                self.reply("select:1", body="crate[new]")
+                self.decide(goal)
+                self.assertEqual(Agent(self.a.path).run(goal=goal, steps=2)["text"], "new")
+
+    @ENGINE
     def test_selection_requires_original_evidence_and_is_never_offered_for_private_arguments(self):
         self.a.synthesize("Decode artifact", CASES, objective=OBJECTIVE)
         for brief, quote in (("crate[a] crate[a]", "crate[a]"), ("crate[a]", "crate[b]")):
@@ -170,7 +185,7 @@ class Decisions(TestCase):
                 self.assertEqual(first["state"], "help", first)
                 self.a = Agent(self.a.path)
                 for deciding in (False, True, False):
-                    self.assertEqual(self.a.run(goal=goal, steps=3, decide=deciding)["state"], "help")
+                    self.assertEqual(self.a.run(goal=goal, steps=3, decide=deciding), first)
                 self.a.replan(goal, tool="Read", selection=source_ref.line(brief, 2))
                 self.assertEqual(self.a.run(goal=goal, steps=3)["text"], "right")
         self.assertEqual(self.llama.request.call_count, 3)

@@ -450,6 +450,23 @@ class Counts(TestCase):
                         self.assertEqual(org_research._requirement(**row), FOUR)
                         self.assertEqual(org_evidence.benchmark_minimums(row, 4), COUNTS)
 
+    def test_a_caption_describes_the_quoted_measurements(self):
+        quote = "We ran one trial of lookup-v1. We also ran three trials of zksys-rpc-v1."
+        request = "For each benchmark, schedule and run two fresh trials"
+        for intro in ("The authors reported their run counts", "The paper gives the record of both runs",
+                      "The study lists the run-by-run results", "Published results"):
+            source = f"{intro}: “{quote}”"
+            with self.subTest(intro=intro):
+                self.assertEqual(org_research._requirement("Compare", source, "Cite the results."), {})
+                for brief, criterion, minima in (
+                        (source, "Reproduce those counts locally. "+TARGETS, {"lookup-v1":1, rpc.NAME:3}),
+                        (source, request+". "+TARGETS, COUNTS),
+                        (source+"\n"+request, TARGETS, COUNTS),
+                        (request+"\n"+source, TARGETS, COUNTS)):
+                    row = dict(title="Compare", brief=brief, criterion=criterion)
+                    self.assertEqual(org_research._requirement(**row), FOUR)
+                    self.assertEqual(org_evidence.benchmark_minimums(row, 4), minima)
+
     def test_a_quotation_has_one_speaker_across_sentence_and_action_boundaries(self):
         for quote in ("lookup-v1: 1 trial\nzksys-rpc-v1: 3 trials.",
                       "\nlookup-v1: 1 trial\nzksys-rpc-v1: 3 trials\n",

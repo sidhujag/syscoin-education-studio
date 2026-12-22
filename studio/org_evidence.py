@@ -261,6 +261,7 @@ _LOCAL=re.compile(rf"\b(?:compute pool|{_FIXTURE_NAMES}|(?:execution|run) (?:ids
 _NOUN=re.compile(r"\b(?:executions?|ejecuci[oó]n(?:es)?)\b")
 _PUBLIC_SOURCE=r"(?:the |a |its |their )?(?:(?:published |public )?(?:paper|study|authors?)|(?:published |public )report|literature)\b"
 _ATTRIBUTION=re.compile(rf"\b(?:{_PUBLIC_SOURCE}|the report|published results?)\b")
+_QUOTED_SPEAKER=re.compile(_ATTRIBUTION.pattern.replace(" ",r"\s+"),re.I)
 _REPORT_VERB=r"(?:(?:describ|not)(?:e|es|ed)|(?:report|document|list|record)(?:s|ed)?)"
 _REPORTED_BEFORE=re.compile(rf"\b(?:paper|study|report|authors?|published account)(?:'s? | of | {_REPORT_VERB} (?:the )?)$")
 _REPORTING=re.compile(rf" (?:{_REPORT_VERB}|\w+ed|ran|found|wrote)\b")
@@ -442,29 +443,37 @@ def _objective(*fields,research=True):
 
 def _blocks(fields,research,sources=None):
     """Unwrap prose without collapsing lists, labels or independent requirements."""
-    def quoted(m):
-        # Quoted observations stay with the speaker for the entire span.
-        # Keep them available for explicit reuse, without turning any of
-        # their individual sentences into instructions for this assignment.
-        if not m[1]:
-            return m[0]
-        # Only the closest attribution governs a quotation. An owner
-        # instruction may mention a different source before this one, or
-        # share a line with it. Instructions following the source still bind.
-        before=m.string[:m.start()].rstrip()
-        lead=_SENTENCE.split(key(re.split(r"\n\s*\n",before)[-1]))[-1]
-        speakers=list(_ATTRIBUTION.finditer(lead))
-        if not speakers:
-            return m[0]
-        tail=lead[speakers[-1].end():] or lead
-        if _REQUEST.search(tail) or _OBLIGATION.search(tail):
-            return m[0]
-        # Use the same row boundaries and wrapped quantities as a table
-        # written directly in the brief. This entire block has one speaker.
-        sources.append(_blocks((m[2],),research))
-        # A line wrap can be folded back into the previous sentence.
-        # Keep a hard boundary so a following instruction belongs to us.
-        return ". "
+    def separate_quotes(field):
+        """Keep a speaker's introduction and its quoted measurements together."""
+        # Only offsets in the supplied text can delimit the quotation.
+        # A prior owner instruction can share a line with the speaker.
+        field=field.translate(_QUOTES)
+        pieces=[]
+        start=0
+        for match in _SOURCE_SPANS.finditer(field):
+            if not match[1]:
+                continue
+            before=field[start:match.start()]
+            speakers=list(_QUOTED_SPEAKER.finditer(before))
+            if not speakers:
+                continue
+            speaker=speakers[-1]
+            tail=before[speaker.end():]
+            if re.search(r"\n\s*\n",tail.rstrip()) or _SENTENCE.search(key(tail)):
+                continue
+            # An instruction following the source still belongs to us.
+            # A noun in the introduction ("their run counts") issues none.
+            lead=key(tail) or key(before)
+            first,*rest=_CLAUSE.split(lead,1)
+            if (_REQUEST.match(first) or _OBLIGATION.search(lead)
+                    or rest and _REQUEST.search(rest[-1])):
+                continue
+            sources.append(_blocks((match[2],),research))
+            # Preserve explicitly measured subjects outside the quote.
+            pieces.append(before if _FIXTURE.search(lead) else before[:speaker.start()])
+            pieces.append(". ")
+            start=match.end()
+        return "".join((*pieces,field[start:]))
 
     def introduces_list(text):
         return text.endswith(":") or (_ATTRIBUTION.search(text)
@@ -476,7 +485,7 @@ def _blocks(fields,research,sources=None):
         start=True
         listing=False
         if sources is not None and research:
-            field=_SOURCE_SPANS.sub(quoted,field.translate(_QUOTES))
+            field=separate_quotes(field)
         field=_presentation(field)
         if research:
             field=_TABLE_ENTRY.sub(lambda m:" ".join(m[0].split()),field)

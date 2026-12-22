@@ -27,9 +27,16 @@ class Peer:
     def __init__(self):
         self.frames=[]
         self.done=asyncio.Event()
+        self.received=asyncio.Event()
 
     async def send(self,data):
         self.frames.append(json.loads(data)["data"]["chunk"])
+        self.received.set()
+
+    async def wait_frames(self, count=1):
+        while len(self.frames)<count:
+            self.received.clear()
+            await self.received.wait()
 
     async def __aiter__(self):
         await self.done.wait()
@@ -207,6 +214,40 @@ class Output(IsolatedAsyncioTestCase):
                         meet,"time",Item(monotonic=lambda:clock)):
                     expected=["First","Next?"] if first_wins else ["Next?","Second"]
                     self.assertEqual(await self.transcript(events),(5,expected))
+
+    async def test_unplayed_suffix_does_not_survive_into_the_next_turn(self):
+        async def events(floor):
+            yield words("Start",20,730,"input")
+            yield Item(type="session.output_audio.delta",delta=FRAME)
+            yield words("Unplayed",850,1400)
+            yield words("Again?",1450,1800,"input")
+            for _ in range(28):
+                yield Item(type="session.output_audio.delta",delta=FRAME)
+            yield words("Now",1900,2450)
+        self.assertEqual(await self.transcript(events),(29,["Start","Again?","Now"]))
+
+    async def test_pending_first_caption_needs_its_own_duration(self):
+        for frames in (1,2):
+            async def events(_):
+                yield words("Hello.",850,890)
+                for _ in range(frames):
+                    yield Item(type="session.output_audio.delta",delta=FRAME)
+            with self.subTest(frames=frames):
+                self.assertEqual(await self.transcript(events),(frames,["Hello."] if frames==2 else []))
+
+    async def test_an_interruption_cannot_give_old_pcm_a_new_caption(self):
+        async def events(_):
+            yield Item(type="session.output_audio.delta",delta=FRAME)
+            yield words("Wait.",110,290,"input")
+            yield words("Proceed.",370,390)
+        self.assertEqual(await self.transcript(events),(1,["Wait."]))
+
+    async def test_audio_metadata_cannot_extend_the_recorded_duration(self):
+        async def events(_):
+            yield Item(type="session.output_audio.delta",delta=FRAME,start_ms=300,end_ms=600)
+            yield words("Hold.",300,320)
+            yield words("Proceed.",320,600)
+        self.assertEqual(await self.transcript(events),(1,["Hold."]))
 
     async def test_no_audio_is_not_a_spoken_answer(self):
         async def events(floor):

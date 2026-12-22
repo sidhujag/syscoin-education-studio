@@ -834,7 +834,7 @@ Use reject with 0 for unreliable evidence. Explain the check. A negative result 
                                      (actor,)).fetchone():
             info.update(can_propose=True,cohorts=cohorts,offered_at=now,teammates=_teammates(db,who))
             if any(c["kind"]==developers.KIND for c in cohorts):
-                guide+="\nUse developer_retention_7d only for zksys-build. The cohort fixes eligibility, signed coverage, sample and completion floor. Aster assigns two independent reviewers. Cite the matching accepted brief, or use activity for the cohort alone."
+                guide+="\nUse developer_retention_7d only for zksys-build. The cohort fixes eligibility, signed coverage, sample and completion floor. The coordinator assigns two independent reviewers. Cite the matching accepted brief, or use activity for the cohort alone."
             if not context.get("meet") and not context.get("group_request") and (versions:=pins.deployments(db,now,actor)):
                 info["deployments"]=versions
                 guide+="\nOptionally use a listed deployment artifact observed by the start of your comparison."

@@ -41,12 +41,11 @@ function speechPose(samples,rate){
 // No clone, recorder, local input, connection to a speaker or retained samples.
 function playoutMeter(audio,onLevel,onFailure){
   const context=new AudioContext();
-  let input,analyser,track,releaseAt=0;
+  let input,analyser,track;
   const samples=new Float32Array(1024);
   function detach(){
     input?.disconnect();
     input=analyser=track=null;
-    releaseAt=0;
   }
   function sample(){
     try{
@@ -59,6 +58,7 @@ function playoutMeter(audio,onLevel,onFailure){
         return onLevel(null);
       }
       if(track!==current){
+        if(track)onLevel(null);
         detach();
         track=current;
         input=context.createMediaStreamSource(stream);
@@ -69,11 +69,7 @@ function playoutMeter(audio,onLevel,onFailure){
       analyser.getFloatTimeDomainData(samples);
       const pose=speechPose(samples,context.sampleRate);
       samples.fill(0);
-      // Relax through a small opening for one last syllable frame.
-      // A mute, pause, or change of speaker cancels it immediately.
-      const now=performance.now();
-      if(pose)releaseAt=now+36;
-      onLevel(pose||(now<releaseAt?1:0));
+      onLevel(pose);
     }catch{onFailure();}
   }
   const timer=setInterval(sample,20);
@@ -162,18 +158,34 @@ function nextTake(clip,acting,mediaTime,now){
   clip.currentTime=part*performanceFrames/performanceRate+.001;
 }
 
-function drawTake(ctx,clip,pose,mouthOnly){
-  // Keep the eyes, body and background on exactly the same decoded frame
-  // as the speech. Only one of the four 160×136 mouth crops is visible.
+function drawTake(ctx,clip,acting,level,mouthOnly){
   if(mouthOnly)ctx.drawImage(clip,244,122,160,136,488,244,320,272);
   else ctx.drawImage(clip,0,0,640,360,0,0,1280,720);
-  if(!pose)return;
-  const x=(pose-1)*160;
-  for(const [pad,alpha] of [[3,.3],[6,.6],[9,1]]){
-    const w=160-pad*2,h=136-pad*2;
-    ctx.globalAlpha=alpha;
-    ctx.drawImage(clip,x+pad,368+pad,w,h,2*(244+pad),2*(122+pad),w*2,h*2);
+  const now=performance.now();
+  if(!level&&(!acting.jaw||now-acting.spoke>150)){
+    acting.jaw=null;
+    return;
   }
+  // Match the Meet renderer. Smooth motion between articulations without
+  // ever combining different frames of the face, including across a seek.
+  if(!acting.jaw){
+    acting.jaw=[1,0,0,0,0];
+    acting.tick=now-1000/performanceRate;
+  }
+  const keep=Math.exp(-Math.min(50,Math.max(0,now-acting.tick))/55);
+  acting.tick=now;
+  const pose=level||(now-acting.spoke<50?4:0);
+  let total=0;
+  for(let i=0;i<acting.jaw.length;i++){
+    const weight=acting.jaw[i]=keep*acting.jaw[i]+(i===pose?1-keep:0);
+    if(i&&weight<1/255)continue;
+    total+=weight;
+    if(i){
+      ctx.globalAlpha=weight/total;
+      ctx.drawImage(clip,(i-1)*160+6,374,148,124,500,256,296,248);
+    }
+  }
+  ctx.globalAlpha=1;
 }
 
 // source is supplied by the approved registry, never inferred from messages.
@@ -194,7 +206,7 @@ export function createPresence({portrait,image,source,audio,onChange=()=>{}}){
   let position=0,stopMeter,playing=false;
   const download=new AbortController();
   let asset,frame;
-  const acting={part:0,prior:-1,pending:0,heard:-Infinity,spoke:-Infinity,softUntil:-Infinity};
+  const acting={part:0,prior:-1,pending:0,heard:-Infinity,spoke:-Infinity,jaw:null};
   const ownsVideo=track?.kind==="video"&&typeof MediaStreamTrack!=="undefined"&&track instanceof MediaStreamTrack;
   function setState(next){
     if(state==="stopped"||state===next)return;
@@ -263,11 +275,7 @@ export function createPresence({portrait,image,source,audio,onChange=()=>{}}){
   }
   function paintPosition(clip,mouthOnly=false){
     if(repertoire(clip)){
-      const pose=position>0&&performance.now()<acting.softUntil?4:position;
-      if(frame){
-        drawTake(ctx,frame.canvas,pose,mouthOnly);
-        acting.pose=pose;
-      }
+      if(frame)drawTake(ctx,frame.canvas,acting,position,mouthOnly);
       return;
     }
     const w=clip.videoWidth/2,h=clip.videoHeight/2;
@@ -276,18 +284,15 @@ export function createPresence({portrait,image,source,audio,onChange=()=>{}}){
     const left=position%2*w,top=Math.floor(position/2)*h;
     draw(clip,w-2*w/h,h-2,left+w/h,top+1);
   }
-  function setLevel(value){
+  function setLevel(value,muted=false){
     if(!articulated||state==="stopped"||state==="error"||
         !Number.isInteger(value)||value<0||value>3)return;
-    if(value){
-      const now=performance.now();
-      if(now-acting.spoke>170)acting.softUntil=now+28;
-      acting.spoke=now;
-    }
-    if(position===value&&!(acting.pose===4&&performance.now()>=acting.softUntil))return;
+    if(value)acting.spoke=performance.now();
+    if(position===value&&!(muted&&acting.jaw))return;
     position=value;
-    // A speech cue can fall between video frames. Use the new
-    // position at exactly the same point in the performance, without seeking.
+    if(muted)acting.jaw=null;
+    // A cue can fall between video frames. Muting also clears any
+    // remaining articulation right away, without seeking or pausing.
     if(state==="ready"&&(frame||clips[0].readyState>=2)){
       try{paintPosition(clips[0],true);}catch{failed();}
     }
@@ -340,7 +345,7 @@ export function createPresence({portrait,image,source,audio,onChange=()=>{}}){
           }else if(!stopMeter||playing)paintPosition(clip);
           if(audio&&!stopMeter)stopMeter=playoutMeter(audio,value=>{
             playing=value!==null;
-            setLevel(value??0);
+            setLevel(value??0,!playing);
           },failed);
         }else paintLoop(now);
       }catch{return failed();}

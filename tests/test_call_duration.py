@@ -30,6 +30,13 @@ class Owner(TestCase):
         self.assertEqual(self.report(edge("owner",kind="leave",at=2100)), (False, True))
         self.assertEqual(self.report(edge("owner",at=2400,host=True)), (False, True))
 
+    def test_a_late_organizer_resolves_the_provisional_chair_only_once(self):
+        self.assertEqual(self.report(edge("early","Chair",host=True),organizer=""), (True,False))
+        self.assertEqual(self.report(edge("owner",at=1120,host=True)), (True,False))
+        self.assertEqual(self.report(edge("early",kind="leave",at=1200)), (True,False))
+        self.assertEqual(self.report(edge("other","Chair",at=1300,host=True),
+                                     edge("owner",kind="leave",at=1320),organizer="Chair"), (False,True))
+
     def test_same_person_changes_device_and_different_person_retains_name(self):
         phone=dict(edge("p",host=True),participant_user_uuid="host")
         self.assertEqual(self.report(phone), (True, False))

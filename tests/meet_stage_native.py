@@ -2,6 +2,7 @@
 import asyncio
 from dataclasses import replace
 from itertools import chain
+from types import SimpleNamespace
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import json
@@ -182,6 +183,33 @@ class Frames(unittest.TestCase):
                 self.assertAlmostEqual(int(tone(i)),v,delta=8)
             self.assertAlmostEqual(int(tone(3,False)),26,delta=8)
             self.assertAlmostEqual(int(tone(3,True,101)),26,delta=8)
+
+    def test_speech_transition_keeps_the_current_frame_and_clears_on_silence(self):
+        # Distinct jaw luminance and a moving background, on one decoder clock.
+        pixels = np.full((512,640,4), 30, np.uint8)
+        pixels[368:,320:480] = 230
+        clip = SimpleNamespace(video=SimpleNamespace(duration=round(8*display.TAKE*av.time_base)),
+                               at=lambda _: av.VideoFrame.from_ndarray(pixels, format="bgra"))
+        actor = display.Performance(clip, 0)
+        start = int(time.time()*1000)
+
+        def draw(i, level, speaking=True):
+            pixels[0,0] = i
+            with patch.object(display.time, "time", return_value=start/1000):
+                p = display.Packet.accept(state(motion="articulation", portrait="p01",
+                                                speaking=speaking, levels=[[start,level]]))
+                image = actor.at(p, i/24)
+            self.assertEqual(int(image[0,0,0]), i)
+            return int(image[180,320,0])
+
+        self.assertEqual(draw(0,0), 30)
+        start_lip = draw(1,3)
+        self.assertTrue(30 < start_lip < 190)
+        self.assertTrue(start_lip < draw(2,3) < 230)
+        self.assertGreater(draw(3,0), 30)
+        self.assertEqual(draw(4,3,False), 30)
+        draw(5,3)
+        self.assertEqual(draw(10,0), 30)
 
     def test_independent_listening_and_talking_files(self):
         for speaking,tone in ((False,35),(True,190),(False,35)):

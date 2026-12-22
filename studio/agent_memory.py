@@ -163,6 +163,12 @@ def settings(db):
     return _present(db) and db.execute("SELECT * FROM agent_mind WHERE enabled=1").fetchone()
 
 
+def revision(db):
+    """Local withdrawal counter. Retrying a draft must respect a changed profile."""
+    if _present(db):
+        return db.execute("SELECT revision FROM agent_mind").fetchone()[0]
+
+
 def _retire(db, keys):
     if not keys:
         return 0
@@ -356,6 +362,9 @@ def _ranked(db, scope, query, now, *, explicit=False, subject=""):
         terms.update(_labels(query))
     identifiers = _references(terms)
     focus = _terms(subject) if subject else set()
+    if focus:
+        focus.update(_labels(subject))
+        terms.update(focus)
     candidates = []
     views = {} if explicit else _perspectives(db, scope)
     rows = [(r, json.loads(r["terms"])) for r in db.execute(
@@ -414,6 +423,18 @@ def review(db, query="", *, limit=10):
         if entry := views.get(row["id"]):
             result[-1].update(aspect=entry["aspect"], revised=bool(entry["revised"]), replaces=entry["prior"])
     return result
+
+
+def _origin(card):
+    """The direct observation, independent of its accumulated dependencies."""
+    sources = card["origins"]
+    if work := sources.get("work"):
+        return "work", work[0]  # personal() prepends this goal
+    if events := sources.get("events"):
+        # owner_plan() requires every parent to predate the message.
+        return "events", max(events, key=int)
+    if notes := sources.get("notes"):
+        return "notes", next(iter(notes))
 
 
 @dataclass(frozen=True)
@@ -512,11 +533,12 @@ class Context:
                 if replaces and any(c["key"] == prior["key"] for c in parents):
                     return {}
                 previous = prior["origins"] if replaces else {}
-                roots = {next(iter((category, k) for category in ("work", "events")
-                                   for k in c["origins"].get(category, ())), None) for c in parents}
-                if None in roots or len(roots) != len(parents) or any(
-                        k in previous.get(category, ()) for category, k in roots):
-                    return {}
+                for card in parents:
+                    origin = _origin(card)
+                    if (not origin or origin[0] not in ("work", "events")
+                            or origin[1] in previous.get(origin[0], ())
+                            or card["view"].get("aspect") == "identity"):
+                        return {}
         except (TypeError, ValueError):
             return {}
         draft = dict(used=[c["key"] for c in used if c.get("key")])
@@ -551,12 +573,11 @@ class Context:
             lookup = ("Studio conversation" if source.get("events") else "Personal work")
             return dict(draft, topic=lookup, insight="", summary="", importance=1, parents=[], origins=source)
         if parents:
-            distinct = set()
-            for card in parents:
-                support = {(key, k) for key, refs in card["origins"].items() for k in refs}
-                if not support.difference(distinct):
-                    return draft
-                distinct.update(support)
+            # Two retellings of one report are not independent support.
+            roots = {_origin(c) for c in parents}
+            reports = {c.get("observation", _origin(c)) for c in parents}
+            if None in roots or min(len(roots), len(reports)) < len(parents):
+                return draft
         if aspect in ASPECTS:
             draft.update(aspect=aspect, replaces=prior["key"] if replaces else None)
         return dict(draft, topic=topic, insight=insight, summary=summary, importance=importance,
@@ -567,6 +588,18 @@ class Context:
 def _base(db, cfg):
     name = db.execute("SELECT name FROM person").fetchone()[0]
     return f"{name}. {cfg['profile']}".strip()
+
+
+def room_profile(db):
+    """Only the working style explicitly configured for public decisions."""
+    cfg = settings(db)
+    return cfg["profile"] if cfg else ""
+
+
+def room_stamp(db, message):
+    """Bind only the public style used for a group turn."""
+    if message["kind"] == "group" and (profile := room_profile(db)):
+        return digest(profile)
 
 
 def profile(db, now, opportunities):
@@ -647,6 +680,7 @@ def personal(db, goal, now):
     terms = agent_recall._terms(query)
     subject = _subject(row["objective"])
     focus = agent_recall._terms(subject)
+    links = _labels(subject)
     for previous in _ranked(db, "personal", query, now, subject=subject):
         if len(cards) >= 7:
             break
@@ -656,9 +690,11 @@ def personal(db, goal, now):
             # A good abstract lesson can omit the fact being asked for. The
             # pointer reopens the old evidence, without storing another copy.
             original, brief, result = prior
+            card["observation"] = digest(prior)
             # Use the current subject for opening a source. A general
             # preference may help even when its original facts do not.
-            if focus.intersection(agent_recall._terms(original+" "+brief)):
+            record = original + " " + brief
+            if focus and (focus <= agent_recall._terms(record) or links.intersection(_labels(record))):
                 card["view"]["earlier_request"] = agent_recall._snippet(original, terms)
                 if brief and brief != result:
                     card["view"]["earlier_input"] = agent_recall._snippet(brief, terms)
@@ -766,6 +802,12 @@ def opened(plan, items, check):
             continue
         for key, document in documents.items():
             sources[key] = (visible[key] is live[key], view, document)
+        if origins:
+            item = visible[max(origins, key=int)]
+            # Compare original reports locally, excluding delivery IDs and
+            # incidental context. Keep the signed stamps for every dependency.
+            card = dict(card, observation=digest([item.get(k) for k in
+                        ("thread", "sender", "text", "media_check", "speech")]))
         fresh.append(dict(card, view=view))
     for _, view, document in sources.values():
         view.setdefault("sources", []).append(document)
@@ -826,13 +868,13 @@ def _remember(db, key, scope, draft, now):
     terms = draft.get("terms") or sorted(_terms(topic + " " + body))[:36]
     work = draft["origins"].get("work", [])
     if scope == "personal" and work and (prior := _work(db, work[0])):
-        # Index the subject of the episode as well as the agent's interpretation.
-        # Repeated generic instructions or boilerplate input should not tie
-        # every result into one long chain. Single-word topics are already
-        # discoverable when explicitly named in the lesson.
+        # Keep local references to named topics even if the lesson is abstract.
+        # Only the current question can match pairs from an earlier input.
         subject = _terms(_subject(prior[0]))
         if len(subject) > 1:
             terms = sorted(set(terms) | subject)[:64]
+        links = _labels(prior[1][:1000]) - set(terms)
+        terms = (terms + sorted(links))[:64]
     # A concurrent answer can already have changed this view. Keep the
     # confirmed reply but do not fork an older interpretation.
     previous = draft.get("replaces")

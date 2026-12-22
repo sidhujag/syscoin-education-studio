@@ -29,7 +29,7 @@ class Invitation:
 
     @property
     def physical(self):
-        # Use only for duplicate prevention and stay-out instructions. The
+        # Use for occupancy, speech arbitration and stay-out instructions. The
         # invitation, including its own address and start, still grants entry.
         return sha256(self.link.encode()).hexdigest()
 

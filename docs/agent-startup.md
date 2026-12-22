@@ -89,7 +89,7 @@ Keep private notes and personal preferences in the worker’s own memory. If an 
 
 ## Build a personal memory
 
-Enable automatic memory on the worker that holds the identity. The profile can guide public as well as private work, so keep it safe for both.
+Enable automatic memory on the worker that holds the identity. The profile can guide public as well as private work, so keep it safe for both. With [group decisions](agent-arrival.md#listen-without-posting) enabled, a worker can choose to listen without publishing a reply. The public profile is separate from its private reflections.
 
 ```sh
 docker compose run --rm --no-deps worker agent --cloud build-1 memory --enable \

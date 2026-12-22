@@ -131,10 +131,10 @@ class Stage:
     def ready(self):
         return self.ack_until > time.monotonic()
 
-    def permitted(self, options, *, camera=False):
+    def permitted(self, options, *, camera=False, stop=False):
         # Checked under the tool receipt's transaction, even between polls.
         allowed = self.camera and options["camera"] if camera else self.present and options["present"]
-        return (self.ready and allowed and options["binding"] == self.binding
+        return ((stop or self.ready) and allowed and options["binding"] == self.binding
                 and options["revision"] == self.revision)
 
     def listening(self):

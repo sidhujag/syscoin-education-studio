@@ -338,7 +338,7 @@ class Placement(TestCase):
 
     def test_pause_or_grant_replacement_during_model_call_cannot_change_the_chart(self):
         self.submit("Ada")
-        for change in ("stop", "pause", "local", "remote", "staffing", "roster"):
+        for change in ("stop", "pause", "local", "remote", "profile", "staffing", "roster"):
             with self.subTest(change=change):
                 self.approve(change)
                 def choose(route, prompt, **kwargs):
@@ -353,6 +353,8 @@ class Placement(TestCase):
                     if change == "remote":
                         self.share(False)
                         self.share(True)
+                    if change == "profile":
+                        self.agent.memory(enabled=True, profile="I start with a short trial.")
                     if change == "staffing":
                         with self.db() as db:
                             db.execute("UPDATE org_control SET staffing=0")

@@ -291,6 +291,31 @@ test("Meet · select synchronized poses locally without audio or a second playba
   assert.deepEqual(requests,["/motion/p01-articulation.webm"]);
 });
 
+test("Shipped camera · speech moves through intermediate poses on the current frame",async t=>{
+  const p=await mount(t);
+  await p.route(origin+"/motion/p01-articulation.webm",route=>route.fulfill({contentType:"video/webm",
+    path:path.join(__dirname,"../portal/motion/p01-articulation.webm")}));
+  // Give the resting face and open vowel known pixel values on every decoded frame.
+  assert.equal(await p.evaluate(async()=>{
+    const ctx=CanvasRenderingContext2D.prototype,draw=ctx.drawImage;
+    ctx.drawImage=function(image,...args){
+      draw.call(this,image,...args);
+      if(image.videoHeight!==512)return;
+      this.fillStyle="#111";this.fillRect(0,0,640,512);
+      this.fillStyle="#eee";this.fillRect(320,368,160,136);
+    };
+    return start({portrait:"p01",articulation:"/motion/p01-articulation.webm"},{portrait:"p01"});
+  }),"ready");
+  assert.equal(await p.evaluate(()=>pixel()[0]),17);
+  const onset=await p.evaluate(()=>{view.level(3);return pixel()[0];});
+  assert.ok(onset>17&&onset<190);
+  await p.waitForFunction(()=>pixel()[0]>215);
+  assert.equal(await p.evaluate(()=>pixel(20)[0]),17);
+  await p.evaluate(()=>view.level(0));
+  await p.waitForFunction(()=>pixel()[0]===17);
+  await p.evaluate(()=>view.stop());
+});
+
 test("Shipped camera · expression changes during a quiet call without HTTP range support",async t=>{
   const p=await mount(t);
   const requests=[];

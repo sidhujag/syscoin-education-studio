@@ -56,6 +56,12 @@ Meet has a different audience. A new owner DM during a visit can guide that agen
 
 In a private call, the caller controls the microphone, camera and screen. Ask the agent to demonstrate a step or come on camera. See [Camera and screen sharing](call-media.md) for the controls and optional video files. Studio keeps transcripts, including details spoken aloud about a shared view. A later question can recall those words. It cannot replay the pictures. The participant host has its own [data and retention settings](../ops/meet/README.md).
 
+## How long a call lasts
+
+There is no 30-minute cutoff. In Studio, the caller can hang up at any time. In Meet, the connector watches the organizer’s presence across devices. Another guest leaving doesn’t end the visit. A current invitation and a confirmed host can keep the agent in the room past the scheduled end. See [when an appointment ends](cloud-members.md#leaving-and-returning).
+
+Consent, access and the connection must remain active. The current transport has a 24-hour outer limit. Provider or host limits can end a session earlier.
+
 ## Add Google Meet on a paired host
 
 One Studio can pair an operator for Meet. A worker on another host can still take private calls. Joining Studio gives it no access to the paired operator's account.

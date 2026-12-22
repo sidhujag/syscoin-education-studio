@@ -47,10 +47,10 @@ class Reflections(TestCase):
         person.memory(enabled=True)
         return person
 
-    def turn(self, subject, draft=None, *, person=None, decision=False, minimal=False):
+    def turn(self, subject, draft=None, *, person=None, decision=False, minimal=False, brief="Inspect the logs."):
         """Reopen for every call. Exercise both the decision and ordinary answer paths."""
         fresh = Agent((person or self.worker).path)
-        goal = fresh.goal(subject, text="Inspect the logs.", context="minimal" if minimal else "private")
+        goal = fresh.goal(subject, text=brief, context="minimal" if minimal else "private")
         reply = dict(text=ANSWER, reflection=draft or lesson("", ""))
         if decision:
             model, route = self.remote, OPENAI
@@ -240,6 +240,31 @@ class Reflections(TestCase):
         self.assertEqual(card["source"], ANSWER)
         self.assertIn("check delivery equipment", card["thought"])
         self.turn("What about Riverton?", minimal=True)
+
+    def test_private_question_can_reopen_a_topic_only_named_in_the_earlier_input(self):
+        # The worker retained an interpretation but left out the owner's actual constraint.
+        evidence = "For Hawthorne market we promised the youth stall a covered table."
+        old = self.turn("Any concerns?", lesson("Layout", "Check available floor space."), brief=evidence)
+        entry, = self.worker.reflections()
+        self.assertNotIn("Hawthorne", str(entry))
+        self.turn("What should I pack?", brief=evidence)
+        self.assertEqual(self.projection["reminders"], [])
+        # A related idea can travel to another event without its local facts.
+        self.turn("Any layout advice at Elm market?")
+        note, = self.projection["reminders"]
+        self.assertEqual(note["topic"], "Layout")
+        self.assertNotIn("earlier_input", note)
+        self.assertNotIn("Hawthorne", str(note))
+        self.turn("What does Hawthorne market need?", decision=True)
+        card, = self.projection["reminders"]
+        self.assertEqual((card["earlier_input"], card["source"]), (evidence, ANSWER))
+        self.assertEqual(entry["work"], [old])
+        self.turn("Hawthorne market", minimal=True)
+        self.turn("Hawthorne market", person=self.slot("Sky"))
+        self.assertEqual(self.projection["reminders"], [])
+        self.worker.forget_reflection(entry["id"])
+        self.turn("Hawthorne market")
+        self.assertEqual(self.projection["reminders"], [])
 
     def test_first_turn_cannot_invent_a_reference_in_the_decoding_schema(self):
         self.turn("First note",lesson("Dawn","Use daylight for the photograph."))

@@ -143,8 +143,12 @@ def presentation(db, call, request, raw, receipt, *, ready):
     if call["room"]:
         options = media_options(db,call["actor"])
         allowed = options["camera"] if camera else options["present"]
-        if not allowed or not (ready(options, camera=True) if camera and callable(ready)
-                               else ready(options) if callable(ready) else ready):
+        # During a transition the previous output may still be visible.
+        # A stop needs the same grant, but no new frame acknowledgement.
+        gate = {"camera": True} if camera else {}
+        if not (deck["camera"] if camera else deck):
+            gate["stop"] = True
+        if not allowed or not (ready(options, **gate) if callable(ready) else ready):
             return {"error":"The Meet display is unavailable. Continue by voice."}
     if camera and deck["camera"]:
         source = motion(org_portraits.current(db,call["actor"]))

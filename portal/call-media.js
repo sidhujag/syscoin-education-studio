@@ -359,7 +359,11 @@ export function callMedia(call){
   visual.append(room,preview,stageHost);
   panel.append(visual);
   const bar=$("call-bar"),tools=$("call-tools");
-  tools.before(panel,controls);
+  const feedback=node("div","call-feedback"),notice=node("span"),retry=button("retry-video","Retry video");
+  notice.setAttribute("role","status");
+  feedback.hidden=true;
+  feedback.append(notice,retry);
+  tools.before(feedback,panel,controls);
   const more=button("call-more","");
   callButton(more,"More call options","more");
   more.setAttribute("aria-controls",controls.id);
@@ -370,7 +374,7 @@ export function callMedia(call){
   controls.append(camera);
   const seen=new Set();
   const stage=createStage(stageHost,{controls,follow:true,returnFocus:more,onChange(){
-    visual.scrollTop=0;
+    stageHost.scrollTop=0;
   }});
   function options(open){
     controls.hidden=!open;
@@ -393,26 +397,36 @@ export function callMedia(call){
     camera.hidden=!visible;
     if(restore)options(true);
   }
+  function unavailable(canRetry){
+    room.hidden=true;
+    room.replaceChildren();
+    videoOption(false);
+    current=null;
+    retry.hidden=!canRetry;
+    feedback.hidden=false;
+    notice.textContent=member.name+"’s video is unavailable.";
+  }
   function video(enabled){
+    if(document.activeElement===retry)more.focus({preventScroll:true});
+    feedback.hidden=true;
+    notice.textContent="";
     current?.stop();current=null;
     room.replaceChildren();room.hidden=true;
     camera.textContent=(enabled?"Hide ":"Show ")+member.name+"’s video";
     if(!enabled){videoOption(false);return;}
-    if(!image||motion?.portrait!==portrait)return;
+    if(!image||motion?.portrait!==portrait)return unavailable(false);
     current=createPresence({portrait,image,source:motion,audio:call.audio,onChange(state){
       if(state==="stopped")return;
+      if(state!=="ready")return unavailable(state==="error");
       // A photo already appears in chat. Only expand for decoded moving frames.
-      room.hidden=state!=="ready";
-      videoOption(!room.hidden);
-      if(room.hidden){
-        room.replaceChildren();
-        current=null;
-      }
+      room.hidden=false;
+      videoOption(true);
     }});
     current.speaking(talking);
     current.canvas.setAttribute("aria-label",member.name+"’s video");
     room.append(current.canvas);
   }
+  retry.onclick=()=>{if(!feedback.hidden)video(true);};
   camera.onclick=()=>{
     room.hidden=!room.hidden;
     camera.textContent=(room.hidden?"Show ":"Hide ")+member.name+"’s video";
@@ -421,7 +435,7 @@ export function callMedia(call){
     camera(id,value,gesture){
       if(typeof id!=="string"||seen.has(id)||typeof value!=="boolean")return;
       seen.add(id);
-      if(value!==!!current)video(value);
+      if(value!==!!current||!feedback.hidden)video(value);
       current?.gesture(gesture);
     },
     connected:capture.connected,
@@ -439,7 +453,7 @@ export function callMedia(call){
       bar.removeEventListener("keydown",escape,true);
       current?.stop();
       stage.destroy();
-      panel.remove();more.remove();controls.remove();
+      feedback.remove();panel.remove();more.remove();controls.remove();
     }
   };
 }

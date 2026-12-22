@@ -241,7 +241,8 @@ class Stream(IsolatedAsyncioTestCase):
         loop=asyncio.get_running_loop()
         staged=asyncio.Queue()
         input_frame=base64.b64encode(b"\x0b\x07"*480).decode()
-        answer_frame=base64.b64encode(b"\x19\x04"*480).decode()
+        # The full 850–1400 ms caption must have corresponding audio.
+        answer_frame=base64.b64encode(b"\x19\x04"*(24*550)).decode()
         profile=[]
         control=[]
         tools=[]

@@ -185,8 +185,8 @@ export function createStage(container,{controls,follow=false,returnFocus,onChang
     back.disabled=!!recording||step<=0;
     next.disabled=!!recording||!deck||step>=deck.steps.length-1;
     play.textContent=frame?"Pause":deck&&time>=duration()?"Replay":"Play";
-    privacy.textContent=deck?"Video saves only these steps, without call audio or camera.":
-      "Choose a clip you can show. If you share this screen, others may see it.";
+    privacy.textContent=deck?"Video saves slides only. No audio or camera.":
+      "Clips are visible on shared screens.";
   }
   function offer(raw){
     if(disposed)return false;

@@ -39,17 +39,56 @@
 .call-room:not([hidden])+.call-preview{flex:0 0 24%}
 #call-visual:has(#call-presentation:not([hidden])) :is(.call-room,.call-preview){flex:0 0 22%;max-width:185px}
 #detail:has(#call-bar.live) #call-sources{max-height:8dvh}
-@media(max-width:540px){
+/* Give playback its own scroll area. Following a long lesson or a clip
+   should not move a participant's camera off the screen. */
+#call-visual:has(#call-presentation:not([hidden])){
+  overflow:clip
+}
+#call-presentation{
+  min-height:0;max-height:100%;overflow-y:auto;overscroll-behavior:contain;scrollbar-width:thin
+}
+#detail .call-feedback{display:flex;align-items:center;justify-content:center;gap:8px;color:#ffda9c;font-size:13px}
+#detail .call-feedback button{font-size:13px;min-height:44px;flex:none}
+@container chat (max-width:540px){
   #detail #call-bar.live{padding:7px 8px;gap:6px}
-  #call-tools{gap:clamp(6px,2.6vw,12px)}
+  #call-tools{gap:clamp(6px,2.6cqw,12px)}
   #detail #call-tools button{width:44px;height:44px}
   #detail #call-tools #hangup{width:62px}
-  #call-visual:has(#call-presentation:not([hidden])){flex-wrap:wrap;align-content:flex-start}
-  #call-presentation{flex:1 0 100%;order:-1}
-  #call-visual:has(#call-presentation:not([hidden])) :is(.call-room,.call-preview){flex:auto}
+  #call-visual:has(#call-presentation:not([hidden])):has(:is(.call-room,.call-preview):not([hidden])){
+    --visual-limit:min(57cqh,470px);
+    display:grid;grid-template-columns:minmax(0,4fr) minmax(0,3fr);grid-template-rows:min-content minmax(0,1fr);
+    justify-items:center
+  }
+  #call-visual:has(#call-presentation:not([hidden])) :is(.call-room,.call-preview){
+    width:fit-content;max-width:100%;grid-row:1
+  }
+  #call-visual:has(#call-presentation:not([hidden])) :is(.call-room canvas,.call-preview video){
+    height:min(13cqh,106px);width:auto;max-width:100%;margin:auto
+  }
+  #call-visual:not(:has(.call-room:not([hidden])+.call-preview:not([hidden]))) :is(.call-room,.call-preview){
+    grid-column:1/-1
+  }
+  #call-presentation{grid-column:1/-1;grid-row:2;width:100%;padding:3px 1px}
 }
 @container chat (max-height:560px){
   #detail #call-bar.live{max-height:62%}
+}
+@container chat (min-width:541px) and (max-height:520px){
+  /* In landscape the controls share a column with the cameras. */
+  #detail #call-bar.live:has(#call-presentation:not([hidden])){
+    position:relative;height:calc(100cqh - 116px);max-height:none;
+    padding:6px calc(50% + 6px) 6px 6px;gap:4px;justify-content:center
+  }
+  #call-presentation{position:absolute;inset:0 0 0 50%;padding:4px 6px}
+  #call-presentation .stage-text{padding:6px}
+  #call-presentation .stage-text li{padding-block:2px}
+  #call-presentation .stage-text :is(strong,ol){margin-top:4px}
+  #call-visual:has(#call-presentation:not([hidden])) :is(.call-room,.call-preview){
+    flex:auto;max-height:100%;max-width:none
+  }
+  #call-visual:has(#call-presentation:not([hidden])) :is(.call-room canvas,.call-preview video){
+    max-height:min(26cqh,128px)
+  }
 }
 
 #meet-video{margin-top:6px;font-size:14px}

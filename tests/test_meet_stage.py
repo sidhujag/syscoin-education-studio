@@ -153,8 +153,7 @@ class Visit(IsolatedAsyncioTestCase):
             self.change(camera=False,present=False)
             await self.feed.done.wait()
             await q.put(SimpleNamespace(type="session.output_audio.delta",delta=receipts.FRAME))
-            while len(audio.frames)<2:
-                await asyncio.sleep(.01)
+            await audio.wait_frames(2)
             self.assertEqual(audio.frames,[receipts.FRAME]*2)
 
     def test_playout_uses_the_current_sound_at_different_volumes(self):
@@ -263,6 +262,9 @@ class Visit(IsolatedAsyncioTestCase):
                 later = await self.feed.updates.get()
                 self.assertEqual(later["expires"],packet["expires"])
                 self.assertLessEqual(len(later["levels"]),13)
+                # Camera ticks and audio deliveries have independent clocks.
+                await audio.wait_frames(7)
+                self.assertLess(time.time()*1000, packet["expires"])
                 self.assertEqual(audio.frames,[chunk]*7)
                 self.change(camera=False)
                 while (off := await self.feed.updates.get())["portrait"]:
@@ -456,8 +458,7 @@ class Visit(IsolatedAsyncioTestCase):
             await self.feed.done.wait()
             self.assertTrue(self.feed.updates.empty())
             await q.put(SimpleNamespace(type="session.output_audio.delta",delta=receipts.FRAME))
-            while not audio.frames:
-                await asyncio.sleep(.01)
+            await audio.wait_frames()
 
     async def test_no_visual_receipt_until_renderer_acknowledges_playout(self):
         self.feed.response = "waiting"
@@ -473,8 +474,7 @@ class Visit(IsolatedAsyncioTestCase):
         async with self.connected() as (q, audio):
             await self.feed.done.wait()
             await q.put(SimpleNamespace(type="session.output_audio.delta",delta=receipts.FRAME))
-            while not audio.frames:
-                await asyncio.sleep(.01)
+            await audio.wait_frames()
 
     async def test_early_withdrawal_reveals_nothing(self):
         self.f.withdraw_start = True

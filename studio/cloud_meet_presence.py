@@ -14,20 +14,28 @@ def _account(event):
 
 
 class Attendance:
-    """Pin once on roster evidence. A later change of chair cannot transfer this visit."""
+    """Use the unique host provisionally until Calendar identifies the organizer."""
     def __init__(self):
         self.device = self.account = None
         self.left = self.confirmed = self.ambiguous = False
         self.checked = None
+        self.label = ""
 
     def update(self, events, organizer):
-        if self.left or self.ambiguous:
+        if self.left:
+            return
+        # Resolve once against the full roster when Calendar first supplies
+        # a label. Subsequent chair changes cannot transfer the visit.
+        if not self.label and (label := _name(organizer)):
+            self.label = label
+            self.device = self.account = None
+            self.ambiguous = False
+        if self.ambiguous:
             return
         # Captions retains the complete deduplicated history per connection.
         # Finish each snapshot before deciding, including a device handoff.
         self.confirmed = False
         active, hosts = {}, {}
-        label = _name(organizer)
         ordered = sorted((key for key in events if key[2] in ("join", "update", "leave")),
                          key=lambda key: (key[1], key[2] == "leave"))
         for key in ordered:
@@ -38,7 +46,7 @@ class Attendance:
             elif kind == "join" or device in active:
                 active[device] = row
                 if (self.device is None and row.get("participant_is_host") is True
-                        and (not label or _name(row.get("participant_name")) == label)):
+                        and (not self.label or _name(row.get("participant_name")) == self.label)):
                     hosts[device] = row
         if self.device is None:
             if not hosts:

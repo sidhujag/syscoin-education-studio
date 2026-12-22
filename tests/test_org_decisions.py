@@ -51,6 +51,20 @@ class Decisions(TestCase):
         self.assertEqual(f.sent[-1]["decision_request"]["event_id"],event)
         return next(i for i in self.work() if i["id"]==event)
 
+    def test_decisions_follow_the_current_coordinator(self):
+        f = self.f
+        former = f.one("SELECT name FROM org_members WHERE id='coordinator'")[0].split()[0]
+        f.update("UPDATE org_members SET name=? WHERE id='coordinator'", "Ty Neri")
+        with store.database(f.path) as db:
+            manager = store.member(db, "engineering")
+            schema = {"properties":{"signal":{"enum":[]}}}
+            guide = org_decisions.attach(db, manager, {}, schema, f.now)
+        self.assertNotIn(former, guide)
+        self.assertNotIn(former, store.DEFAULT_GOAL)
+        self.assertIn("coordinator", guide)
+        self.escalate()
+        self.assertEqual(f.sent[-1]["you"]["name"], "Ty Neri")
+
     def payload(self,item):
         return dict(action="decision",request_id="owner."+str(item["id"]),event_id=item["id"],
             member_id=item["lead_id"],work_id=item["work_id"],work_version=item["work_version"],

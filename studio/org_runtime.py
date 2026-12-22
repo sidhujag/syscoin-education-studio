@@ -758,7 +758,7 @@ def _decision(db, now, who, proposal, context):
         if (key!="coordinator" or not context.get("team_review") or
                 not org_assembly_review.request(db,now)):
             raise ValueError("The current team is not available for review.")
-        return "Aster requested a new review of the team and its reporting lines."
+        return "The coordinator requested a new review of the team and its reporting lines."
     if proposal.get("candidate") or action in ("refer","decline"):
         from . import org_candidates
         if action!="hire":
@@ -1406,7 +1406,7 @@ def _finish(db, key, now, context, result, usage, observation, spec, trace=(), i
     if not held and actor=="coordinator":
         outcome = org_decisions.answer(db,now,context,result,review_job=review_job)
         if signal=="owner" and outcome=="escalate":
-            signal = "blocked"  # The original question already carries Aster's escalation.
+            signal = "blocked"  # The original question already carries the coordinator's escalation.
     elif held and context.get("decision_request"):
         db.execute("UPDATE org_decision_queue SET retry_at=? WHERE attempt_id=?",(max(now+300,next_at),key))
     # Give this exact packet one early correction. A repeated hold goes to

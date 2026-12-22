@@ -1,6 +1,7 @@
 """Render approved media on one visit's playback clock. No capture devices."""
 from dataclasses import dataclass
 from pathlib import Path
+import math
 import random
 import re
 import time
@@ -202,13 +203,12 @@ class Performance:
         self.part, self.prior = 0, -1
         self.played = None
         self.start, self.rate = now, 1.
-        self.spoke = self.soft = float("-inf")
+        self.spoke = float("-inf")
+        self.jaw = None
 
     def at(self, packet, now):
         level = packet.level()
         if level:
-            if now - self.spoke > .17:
-                self.soft = now + .028
             self.spoke = now
         elapsed = (now - self.start) * self.rate
         if elapsed >= TAKE:
@@ -222,12 +222,30 @@ class Performance:
             self.start, elapsed = now, 0
         frame = self.clip.at(elapsed).to_ndarray(format="bgra")
         image = frame[:360]
-        if level:
-            left = (3 if now < self.soft else level-1)*160
-            for pad, alpha in ((3, .3), (6, .6), (9, 1.)):
-                target = image[122+pad:258-pad,244+pad:404-pad]
-                lips = frame[368+pad:504-pad,left+pad:left+160-pad]
-                cv2.addWeighted(lips, alpha, target, 1-alpha, 0, dst=target)
+        if not packet.data["speaking"] or now - self.spoke > .15:
+            self.jaw = None
+            return image
+        # Smooth the articulation weights, never the picture. All positions
+        # come from this frame, even across head motion and changes of take.
+        if self.jaw is None:
+            self.jaw = [1., 0., 0., 0., 0.]
+            self.tick = now - 1/24
+        keep = math.exp(-min(.05, max(0., now - self.tick)) / .055)
+        self.tick = now
+        pose = level or (4 if now - self.spoke < .05 else 0)
+        for i in range(5):
+            self.jaw[i] = keep * self.jaw[i] + (1-keep) * (i == pose)
+        # The outer gutter is the same skin in each aligned crop.
+        target = image[128:252,250:398]
+        total = self.jaw[0]
+        for index, weight in enumerate(self.jaw[1:]):
+            if weight < 1/255:
+                continue
+            total += weight
+            left = index*160 + 6
+            lips = frame[374:498,left:left+148]
+            alpha = weight / total
+            cv2.addWeighted(lips, alpha, target, 1-alpha, 0, dst=target)
         return image
 
 

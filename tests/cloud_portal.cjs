@@ -14918,6 +14918,46 @@ test("Private video · a rejected second source leaves the original display live
   assert.equal(posts.filter(item=>item.body.action==="start").length,1);
 });
 
+for(const [width,height] of [[320,760],[390,844],[844,390],[1180,760]]){
+  test("Private video · retry the teacher view alongside a lesson at "+width,async t=>{
+    const motion={portrait:"p01",articulation:"/motion/p01-articulation.webm"};
+    const {p,handlers,posts}=await screenCall(t,{width,mode:"camera",motion});
+    await p.setViewportSize({width,height});
+    let reads=0;
+    await p.route(origin+motion.articulation,route=>++reads===1?
+      route.fulfill({status:404,body:"Unavailable"}):
+      route.fulfill({contentType:"video/webm",path:path.join(__dirname,"../portal",motion.articulation)}));
+    const deck={title:"Studio",steps:[{title:"Camera",text:"Look at the preview."}]};
+    const signal={agent_camera_id:"start",agent_camera:true,presentation_id:"lesson",presentation:deck};
+    handlers.voice=body=>body.action==="update"?{events:[],...signal}:{};
+    await p.fill("#draft","Keep this question");
+    await callUpdate(p,"first");
+    await p.waitForSelector("#retry-video");
+    assert.equal(await p.evaluate(()=>document.activeElement.id),"draft");
+    assert.match(await p.innerText(".call-feedback"),/video is unavailable/);
+    await callUpdate(p,"same");
+    assert.equal(reads,1);
+    await p.click("#retry-video");
+    await p.waitForSelector(".call-room canvas");
+    assert.equal(reads,2);
+    assert.ok(await p.isHidden(".call-feedback"));
+    assert.deepEqual(await p.evaluate(()=>[probe.video(),probe.requests.length,probe.audio().readyState]),[null,1,"live"]);
+    await p.click("#share-camera");
+    await p.waitForFunction(()=>document.querySelector(".call-preview video")?.videoWidth);
+    for(const item of [".call-room canvas",".call-preview video",".stage-player .stage-text,.stage-player canvas","#hangup"]){
+      const visible=await p.locator(item).evaluateAll(nodes=>nodes.some(node=>{
+        const r=node.getBoundingClientRect();
+        return r.height>0&&node.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));
+      }));
+      assert.ok(visible,item);
+    }
+    assert.equal(await p.inputValue("#draft"),"Keep this question");
+    assert.equal(posts.filter(r=>r.body.action==="start").length,1);
+    await p.click("#hangup");
+    assert.equal(await p.locator("#retry-video").count(),0);
+  });
+}
+
 test("Private video · a worker movement cannot undo a local hide or restart an ended camera",async t=>{
   const motion={portrait:"p01",articulation:"/motion/p01-articulation.webm"};
   const {p,handlers,posts}=await screenCall(t,{width:390,mode:"camera",motion});

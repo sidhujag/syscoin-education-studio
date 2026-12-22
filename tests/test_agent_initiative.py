@@ -136,6 +136,16 @@ class Initiative(TestCase):
         self.assertNotIn("familiar_topics", str(visible))
         self.assertNotIn("Jasper", str(visible))
 
+    def test_changing_profile_before_publication_retires_the_draft(self):
+        self.grant()
+        self.w.reopen(0).memory(enabled=True, profile="I share preliminary findings.")
+        self.approve()
+        self.answer(NEED, during=lambda: self.w.reopen(0).memory(profile="I confirm results first."))
+        self.wake()
+        self.assertEqual(self.a.sync()["records"], [])
+        self.assertEqual(self.status()["calls"], 1)
+        self.assertEqual(self.local.request.call_count, 1)
+
     def test_private_notes_credentials_and_team_messages_never_enter_a_decision(self):
         private = "Documentation target belongs to Lab Amethyst."
         agent = self.w.reopen(0)

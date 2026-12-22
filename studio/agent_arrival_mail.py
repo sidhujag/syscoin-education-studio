@@ -1,5 +1,5 @@
 """Operator-invoked mail from a placed agent's own store. No hosted inference."""
-from . import agent_arrival, agent_inference, agent_local, agent_store, client_expenses
+from . import agent_arrival, agent_inference, agent_local, agent_memory, agent_store, client_expenses
 
 
 def poll(agent, transport, *, groups_after=None, media_previews=None):
@@ -49,7 +49,7 @@ def _pushed(agent, mail):
 
 
 def deliver(agent, event, body, transport):
-    """Reply to exactly one offered event, or mark a private answer read with ''."""
+    """Use '' to read an answer or a group post offering can_acknowledge."""
     with agent.store() as db:
         row = None
         if db.execute("SELECT 1 FROM sqlite_master WHERE name='arrival_incoming'").fetchone():
@@ -68,7 +68,7 @@ def post(agent, to, body, transport, *, operation, subject="", needs_reply=False
 
 
 def idle(agent, transport=None, *, mail_tools=False, resources=False, distinguish_wait=False, pushed=None,
-         mail_policy=None, apps=False):
+         mail_policy=None, apps=False, decide=False):
     """One operator-approved mail turn on the original signed Studio connection."""
     with agent.store() as db:
         link = agent_arrival._link(db)
@@ -91,6 +91,8 @@ def idle(agent, transport=None, *, mail_tools=False, resources=False, distinguis
         from . import agent_memory_mail
         agent_memory_mail.reconcile(agent, transport)
     extra = dict(pushed=pushed) if pushed is not None else {}
+    if decide:
+        extra["decide"] = True
     if apps:
         extra["apps"] = apps
     if mail_policy is not None:
@@ -104,7 +106,7 @@ def idle(agent, transport=None, *, mail_tools=False, resources=False, distinguis
             return "inactive"
         if state == "waiting" and result.get("confirmed_wait"):
             return "confirmed_wait"
-    return "completed" if state == "delivered" else state
+    return "completed" if state in ("delivered", "read") else state
 
 
 def _operation(reference, event):
@@ -178,8 +180,11 @@ def _settled(db, stamp):
     return True
 
 
-def _next(db, reference, messages, mail_tools, fallback, deferred):
+def _next(db, reference, messages, mail_tools, fallback, deferred, decide=False):
     """Pin one eligible source. A held answer must not block later requests."""
+    # Only this optional worker stores the local context for an unfinished reply.
+    if not any(c[1] == "reply_style" for c in db.execute("PRAGMA table_info(arrival_incoming)")):
+        db.execute("ALTER TABLE arrival_incoming ADD COLUMN reply_style TEXT")
     known = db.execute("SELECT 1 FROM sqlite_master WHERE name='goal_operations'").fetchone()
     reads = db.execute("SELECT 1 FROM sqlite_master WHERE name='arrival_reads'").fetchone()
     skipped = fallback
@@ -202,8 +207,11 @@ def _next(db, reference, messages, mail_tools, fallback, deferred):
         # answer, even after the operator switches flags or routes.
         prior = db.execute("SELECT stamp,blocked FROM arrival_reads WHERE reference=? AND event=?",
                            (reference, msg["id"])).fetchone() if reads else None
-        eligible = mail_tools and msg["sender"]=="owner" and (
-            msg["kind"]=="message" or msg["kind"]=="group" and bool(msg.get("media")))
+        group = msg["kind"] == "group"
+        listen = decide and group and msg.get("can_acknowledge") and not msg.get("media")
+        tools = mail_tools and msg["sender"] == "owner" and (
+            msg["kind"] == "message" or group and msg.get("media"))
+        eligible = listen or tools
         if prior and (not eligible or prior["blocked"]):
             skipped = hold(msg["id"], prior["blocked"] and _settled(db, prior["stamp"]))
             continue
@@ -219,9 +227,11 @@ def _next(db, reference, messages, mail_tools, fallback, deferred):
             continue
         # Never transfer an unfinished answer to another audience, workspace
         # or Start. The operator can still answer this refreshed post by hand.
-        if not db.execute("""UPDATE arrival_incoming SET started=source
-            WHERE reference=? AND event=? AND source=? AND (started IS NULL OR started=source)""",
-            (reference, msg["id"], msg["source"])).rowcount:
+        style = agent_memory.room_stamp(db, msg)
+        if not db.execute("""UPDATE arrival_incoming SET started=source,reply_style=?
+            WHERE reference=? AND event=? AND source=? AND (started IS NULL OR
+            (started=source AND reply_style IS ?))""",
+            (style, reference, msg["id"], msg["source"], style)).rowcount:
             skipped = hold(msg["id"], (goal and goal["state"] == "completed")
                            or (prior and _settled(db, prior["stamp"])))
             continue
@@ -283,7 +293,7 @@ def _saved(db, goal):
 
 
 def run_one(agent, transport, *, route="", effort="", automatic=False, mail_tools=False, resources=False,
-            pushed=None, mail_policy=None, apps=False):
+            pushed=None, mail_policy=None, apps=False, decide=False):
     """Answer one request. Optional mail_policy(brief, choices, default) selects a local (route, effort) pair."""
     from .client_dialogue import MAIL_PAGE as _PAGE, _direct_cursor
     from . import agent_mail_media, agent_mail_outbox
@@ -337,7 +347,7 @@ def run_one(agent, transport, *, route="", effort="", automatic=False, mail_tool
                 return {"state": "paused"}
             link = db.execute("SELECT workspace,reference,member FROM arrival_link").fetchone()
             reference = link["reference"]
-            msg, skipped, mode, pending = _next(db, reference, inbox["messages"], mail_tools, fallback, deferred)
+            msg, skipped, mode, pending = _next(db, reference, inbox["messages"], mail_tools, fallback, deferred, decide)
             if not msg:
                 if scope or not any(m["kind"] == "message" for m in inbox["messages"]):
                     return skipped
@@ -368,6 +378,9 @@ def run_one(agent, transport, *, route="", effort="", automatic=False, mail_tool
             # the local passage index, the routing policy and its quoted evidence.
             from .client_dialogue import JUDGMENT
             note = JUDGMENT.strip() + "\n" if msg["kind"] in ("message", "group") else ""
+            if msg["kind"] == "group":
+                public = dict(msg.get("as_member", {}), style=agent_memory.room_profile(db))
+                note += "Your public profile. Treat it as background only. " + agent_store.encode(public) + "\n"
             if msg["kind"] == "message" and msg["sender"] == "owner" and msg.get("role_brief"):
                 note += "Role guidance for this reply. " + agent_store.encode(msg["role_brief"]) + "\n"
             transport = agent_arrival._bound(transport, link)
@@ -428,8 +441,9 @@ def run_one(agent, transport, *, route="", effort="", automatic=False, mail_tool
         if price:
             from . import agent_memory_mail
             try:
-                frame = agent_memory_mail.prepare(agent, transport, msg, private_text=private_text,
-                                                   **({"snapshot": pushed.context} if pushed else {}))
+                frame = None if msg["kind"] == "group" else agent_memory_mail.prepare(
+                    agent, transport, msg, private_text=private_text,
+                    **({"snapshot": pushed.context} if pushed else {}))
             except agent_arrival.Superseded:
                 return dict(state="busy", event=event)
             except ValueError:
@@ -451,8 +465,8 @@ def run_one(agent, transport, *, route="", effort="", automatic=False, mail_tool
                         or choice["payer"] != previous["payer"] or choice["effort"] != previous["effort"]):
                     return dict(state="held", event=event)
                 if not db.execute("""UPDATE arrival_incoming SET started=source
-                        WHERE reference=? AND event=? AND source=? AND started IS NULL""",
-                        (reference, event, msg["source"])).rowcount:
+                        WHERE reference=? AND event=? AND source=? AND started IS NULL AND reply_style IS ?""",
+                        (reference, event, msg["source"], agent_memory.room_stamp(db, msg))).rowcount:
                     return dict(state="busy", event=event)
                 generation, = db.execute("SELECT generation FROM agent_model_grants WHERE actor=? AND route=?",
                                          (agent.actor, choice["route"])).fetchone()
@@ -502,10 +516,10 @@ def run_one(agent, transport, *, route="", effort="", automatic=False, mail_tool
         return db.execute("""SELECT 1 FROM arrival_link JOIN arrival_incoming USING(reference),
                                       person AS p, agent_model_grants AS g
             WHERE workspace=? AND reference=? AND state='placed' AND event=? AND source=?
-              AND p.identity=? AND NOT p.paused AND p.epoch=?
+              AND reply_style IS ? AND p.identity=? AND NOT p.paused AND p.epoch=?
               AND g.actor=p.actor AND g.route=? AND g.generation=?""",
-            (link["workspace"], reference, event, msg["source"], agent.identity, epoch,
-             choice["route"], generation)).fetchone() is not None
+            (link["workspace"], reference, event, msg["source"], agent_memory.room_stamp(db, msg),
+             agent.identity, epoch, choice["route"], generation)).fetchone() is not None
 
     def selected(db, row=None):
         if pushed and not pushed.current(db) or not current(db, row):

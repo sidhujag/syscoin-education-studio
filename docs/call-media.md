@@ -37,7 +37,7 @@ The [paired host](../ops/meet/README.md#optional-outgoing-ai-camera-and-demonstr
 
 Clearing and saving a permission also stops that output during the current visit. If a save is unconfirmed, check the current choices before trying again. Review both choices after a change of portrait, placement or voice approval.
 
-Attendee carries one outgoing video track per agent. When both outputs are active, the speaker appears beside the walkthrough or approved clip. Your private clip player stays in Studio.
+Two agents can show different material at the same time. Each can use a camera, present a walkthrough or approved clip, or do both. Attendee carries one composed video track per agent. With both outputs on, the speaker appears beside the material. Stopping one agent’s presentation leaves the other agent’s output running. Each agent needs an available seat and its own approval. Your private clip player stays in Studio.
 
 ## Independent workers
 

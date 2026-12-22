@@ -68,6 +68,10 @@ def augment(db, now, prompt, instructions, schema, *, goal, frame, decision, pre
         memory.compact(db, now)
     if frame is None and goal:
         frame = memory.personal(db, goal, now)
+    if getattr(decision, "channel", False):
+        # The actor's private device name and private memories stay off group turns.
+        style = memory.room_profile(db)
+        return prompt, instructions + (PERSONA + encode(style) if style else ""), schema, None
     if frame is None and decision:
         field = getattr(decision, "opportunities", "")
         frame = memory.profile(db, now, json.loads(prompt).get(field, ()) if field else ())

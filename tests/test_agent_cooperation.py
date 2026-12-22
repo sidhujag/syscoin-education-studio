@@ -46,11 +46,16 @@ def charter(root, *, create=False, workspace=None, slots=None, grants=None,
     for member in PEOPLE:
         agents[member].connect(Studio(workspace, member), reconcile=False)
     examples = {"initial": [example("first", "a"), example("second", "b")]}
-    problems = {"initial": Problem(example("trial", "c")["input"], "trial",
+    from studio import source_ref
+    def trial(label, index, holdouts):
+        brief = example(label, index)["input"]
+        return Problem(brief, label, holdouts, selection=source_ref.records(brief))
+
+    problems = {"initial": trial("trial", "c",
                     [example("new-api", "d"), example("another", "e")])}
     if include_update:
         examples["update"] = [example("test", "f", "debug"), example("extra", "g", "special")]
-        problems["update"] = Problem(example("build-header", "h")["input"], "build-header",
+        problems["update"] = trial("build-header", "h",
                                      [example("west", "i", "debug"), example("east", "j", "custom")])
     return Challenge(agents["coordinator"], "joint", objective=OBJECTIVE, problems=problems,
                      volunteers=[Volunteer(agents["auxpow"], caps[0], examples),
@@ -173,7 +178,8 @@ class Cooperation(TestCase):
         person.agent.synthesize(OBJECTIVE, author.examples["initial"], objective=OBJECTIVE,
                                 purpose="Parse synthetic log.")
         first = person.volunteer(objective=OBJECTIVE, case="initial", need="initial:protocol",
-                          jobs=[], teachers={"auxpow"}, brief=c.problems["initial"].brief)
+                          jobs=[], teachers={"auxpow"}, brief=c.problems["initial"].brief,
+                          selection=c.problems["initial"].selection)
         self.assertTrue(first.method.startswith("apply:"))
         study = advance(lambda: charter(self.home, include_update=False))
         task, = (j for j in study["jobs"] if j["member"] == "protocol")

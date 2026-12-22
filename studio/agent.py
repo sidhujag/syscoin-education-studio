@@ -8,6 +8,12 @@ from . import agent_inference, agent_local, agent_store, agent_tools, client_exp
 from .agent_store import digest, encode, identifier, text as plain
 
 
+def _input(db, goal, selection):
+    db.execute("""INSERT INTO checkpoints SELECT id,step,'input','null',?,? FROM goals WHERE id=?""",
+               (encode(dict(selection=selection)), agent_local.now(), goal))
+    db.execute("UPDATE goals SET step=step+1 WHERE id=?", (goal,))
+
+
 class Agent:
     """Open an existing personal store. Construction never creates or sends work."""
 
@@ -173,6 +179,11 @@ class Agent:
             raise ValueError("Choose whether a peer reply may reopen this plan once.")
         if type(require_route) is not bool or (require_route and not operation):
             raise ValueError("A reserved route requires a durable assignment ID.")
+        if selection is not None:
+            from . import source_ref
+            if not tool and examples is None and args is None:
+                raise ValueError("Choose a tool, auto or examples to select an input passage.")
+            source_ref.resolve(text, args, selection)
         if examples is not None:
             from .agent_practice import assignment
             if tool:
@@ -180,11 +191,6 @@ class Agent:
             args = assignment(examples, args)
             phase = "learn"
         agent_store._check(args)
-        if selection is not None:
-            from . import source_ref
-            if phase != "plan":
-                raise ValueError("Choose a tool or auto to select an input passage.")
-            source_ref.read(text if args is None else args, selection)
         selected = list(dict.fromkeys(memories))
         if context not in ("private", "minimal") or selected and context != "private":
             raise ValueError("Personal memories require a private context.")
@@ -217,11 +223,10 @@ class Agent:
             db.execute("""INSERT INTO goals(id,objective,brief,memories,context,tool,arguments,step,phase,state,reason,result,created)
                 VALUES(?,?,?,?,?,?,?,?,?,'ready','','',?)""",
                 (key, plain(objective, 4000), plain(text, 59000, empty=True), encode(selected), context,
-                 plain(tool, 300, empty=True), plain(encode(args), 65536), int(selection is not None),
+                 plain(tool, 300, empty=True), plain(encode(args), 65536), 0,
                  phase, agent_local.now()))
             if selection is not None:
-                db.execute("INSERT INTO checkpoints VALUES(?,?,?,?,?,?)",
-                           (key, 0, "input", "null", encode(dict(selection=selection)), agent_local.now()))
+                _input(db, key, selection)
             # Restores can continue a prior step locally. Only newly created
             # goals can acquire a new billable request on another device.
             db.execute("INSERT INTO originated VALUES(?)", (key,))
@@ -257,13 +262,22 @@ class Agent:
         with self.store(write=True) as db:
             return agent_relay.reply_policy(db, self, identifier(goal), recover=recover)
 
-    def replan(self, goal, *, tool, args=None, selection=None, shared=False, contacts=None):
-        """Retire a held tool choice without reusing its operation ID."""
+    def replan(self, goal, *, tool, args=None, selection=None, shared=False, contacts=None, observed=None):
+        """Revise held work or reconsider one specific observation before answering."""
         with self.store(write=True) as db:
-            row = db.execute("""SELECT * FROM goals WHERE id=? AND state IN ('help','failed','unknown')
-                AND lease='' AND phase IN ('learn','tool','plan','summarize')""", (goal,)).fetchone()
-            if not row:
-                raise ValueError("Choose a held local tool assignment.")
+            row = db.execute("""SELECT * FROM goals WHERE id=? AND lease=''
+                AND phase IN ('learn','tool','plan','summarize')""", (goal,)).fetchone()
+            if observed is None:
+                if not row or row["state"] not in ("help", "failed", "unknown"):
+                    raise ValueError("Choose a held local tool assignment.")
+            else:
+                last = row and db.execute("""SELECT receipt FROM checkpoints
+                    WHERE goal=? AND step=? AND phase='tool'""", (goal, row["step"] - 1)).fetchone()
+                if (not last or not observed or row["state"] != "ready" or row["phase"] != "summarize"
+                        or json.loads(last[0]).get("usage_ref") != observed
+                        or agent_store._reservations(db) and db.execute(
+                            "SELECT 1 FROM reserved_goals WHERE goal=?", (goal,)).fetchone()):
+                    raise ValueError("Choose the pending observation on an unreserved local goal.")
             # Older stores could report help after a tool rollback while a
             # model request at the same step was still awaiting a receipt.
             keys = [agent_local._step(self.identity, row).key]
@@ -271,28 +285,26 @@ class Agent:
                 keys.append(agent_local.decision_key(self.identity, goal, row["step"]))
             for key in keys:
                 receipt = agent_inference.receipt(db, self.actor, key)
-                if receipt and receipt["state"] == "unknown":
+                if receipt and (observed is not None or receipt["state"] == "unknown"):
                     raise ValueError("Reconcile the outstanding request before replanning.")
             if row["state"] == "unknown":
                 raise ValueError("Run this goal to recover the receipt before replanning.")
             arguments = (encode(json.loads(row["arguments"])["input"])
                          if row["phase"] == "learn" else row["arguments"])
             from . import agent_discovery
-            evidence = {}
-            if selection is None and args is None:
-                selection = agent_discovery.selection(db, row)
-            if selection is not None:
-                from . import source_ref
-                if args is not None:
-                    raise ValueError("Select the original input or supply a replacement, not both.")
-                source = json.loads(arguments)
-                source_ref.read(row["brief"] if source is None else source, selection)
-                evidence["selection"] = selection
-            db.execute("INSERT INTO checkpoints VALUES(?,?,?,?,?,?)",
-                (goal, row["step"], "replan", encode(row["reason"]), encode(evidence), agent_local.now()))
+            evidence = {} if observed is None else {"observed": observed}
             if args is not None:
                 agent_store._check(args)
                 arguments = plain(encode(args), 64000)
+            elif selection is None:
+                # Reconsider a worker's choice within the caller's original scope.
+                selection = agent_discovery.selection(db, row, include_decision=observed is None)
+            if selection is not None:
+                from . import source_ref
+                source_ref.resolve(row["brief"], json.loads(arguments), selection)
+                evidence["selection"] = selection
+            db.execute("INSERT INTO checkpoints VALUES(?,?,?,?,?,?)",
+                (goal, row["step"], "replan", encode(row["reason"]), encode(evidence), agent_local.now()))
             db.execute("""UPDATE goals SET tool=?,arguments=?,step=step+1,state='ready',phase='plan',
                           reason='' WHERE id=?""", (plain(tool, 300), arguments, goal))
             agent_discovery.reselect(db, self, goal, shared=shared, contacts=contacts)
@@ -336,7 +348,7 @@ class Agent:
             return agent_tools.rollback(db, self.actor, tool_id, version,
                                         now=agent_local.now(), reason=reason)
 
-    def provide(self, goal, text):
+    def provide(self, goal, text, *, selection=None):
         """Supply missing evidence for an unanswered local question."""
         with self.store(write=True) as db:
             if not db.execute("""UPDATE goals SET brief=?,state='ready',reason=''
@@ -346,6 +358,12 @@ class Agent:
                               OR (phase='learn' AND json_extract(arguments,'$.input') IS NULL))))""",
                     (plain(text, 59000), goal)).rowcount:
                 raise ValueError("Choose a question that needs evidence.")
+            if selection is not None:
+                from . import source_ref
+                if db.execute("SELECT phase='answer' FROM goals WHERE id=?", (goal,)).fetchone()[0]:
+                    raise ValueError("Choose a tool or examples to select an input passage.")
+                source_ref.resolve(text, None, selection)
+                _input(db, goal, selection)
             from . import agent_relay
             agent_relay.clear_policy(db, goal)
 

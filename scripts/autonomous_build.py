@@ -112,10 +112,13 @@ def prepare(root):
     earlier, later = _sample(), _sample(compound=True)
     context = ("Previous build. No rule to make target. The optional recovery check for an older "
                "dependency was skipped by the build tools.\n")
+    from studio import source_ref
     fixture = dict(problems={
         "initial": dict(brief=context + earlier["input"], expected=earlier["output"],
+                        selection=source_ref.records(context + earlier["input"]),
                         holdouts=[_sample(compound=True), _sample()]),
         "update": dict(brief=later["input"], expected=later["output"],
+                       selection=source_ref.records(later["input"]),
                        holdouts=[_sample("custom"), _sample("preview")])},
         examples={"auxpow": dict(initial=[_sample(), _sample()], update=[_sample("debug"), _sample("test")])})
     _write(root / "fixture.json", fixture)

@@ -19,6 +19,7 @@ class Problem:
     brief: str
     expected: str
     holdouts: list
+    selection: dict | None = None
 
 
 def _terms(people, problems, witness):
@@ -31,7 +32,7 @@ def _terms(people, problems, witness):
                           person.calls, digest(person.examples)]
     if len({s[1] for s in signed.values()}) != 1:
         raise ValueError("All volunteers must be in the same workspace.")
-    return digest([signed, {k: asdict(v) for k, v in problems.items()},
+    return digest([signed, {k: {s: n for s, n in asdict(v).items() if n is not None} for k, v in problems.items()},
                    identifier(witness.version) if witness else None])
 
 
@@ -136,7 +137,8 @@ class Challenge:
             if case not in self.people[member].examples:
                 continue
             offer = self.people[member].volunteer(objective=self.objective, case=case,
-                brief=self.problems[case].brief, need=need, jobs=plan["jobs"], teachers=set())
+                brief=self.problems[case].brief, selection=self.problems[case].selection,
+                need=need, jobs=plan["jobs"], teachers=set())
             if offer:
                 offers.append(offer)
         for need in plan["missing"]:
@@ -146,7 +148,8 @@ class Challenge:
             teachers = {o.member for o in offers if o.method.startswith("practice:")
                         and self.tasks[o.need][0] == case}
             offer = self.people[member].volunteer(objective=self.objective, case=case,
-                brief=self.problems[case].brief, need=need, jobs=plan["jobs"], teachers=teachers)
+                brief=self.problems[case].brief, selection=self.problems[case].selection,
+                need=need, jobs=plan["jobs"], teachers=teachers)
             if offer:
                 offers.append(offer)
         return offers
@@ -185,6 +188,7 @@ class Challenge:
         goal = job.get("goal")
         if not goal:
             goal = agent.goal(self.objective, text=problem.brief, operation=operation,
+                selection=problem.selection if method != "answer" else None,
                 examples=person.examples.get(case) if method == "practice" else None,
                 tool="auto" if method == "apply" else "", exact=method != "answer",
                 shared=method == "apply", contacts={}, require_route=True, evaluation=dict(check_id=operation,

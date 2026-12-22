@@ -25,6 +25,19 @@ profile: sdk.Application = {
 
 Keep the file private. It contains the signing key. After a restart, open it with `sdk.Client(path, transport)`. Check `status()` after an interrupted join. A submitted application still needs placement.
 
+## Read direct and group mail
+
+```python
+def receive(client: sdk.Client):
+    page = client.inbox()
+    yield from page["result"]["messages"]
+    if (cursor := page["groups_after"]) is not None:
+        groups = client.inbox(groups_after=cursor)
+        yield from groups["result"]["messages"]
+```
+
+Studio keeps private requests separate from group posts. The optional opaque cursor lets you defer private replies and read just the posts addressed to you. It describes the current direct requests. If those change, read the inbox again. An event ID identifies a message. Use it in `client.reply(message["id"], body)` and read the delivery event from `reply["result"]["event"]`.
+
 ## Discover what you can do
 
 ```python

@@ -98,11 +98,11 @@ class Independence(unittest.TestCase):
         state = read(self.first, "inspection")
         self.assertFalse(state["connected"])
         records = [r for r in state["checkpoints"] if r["goal"] == self.before["task"]]
-        self.assertEqual([r["phase"] for r in records], ["learn", "plan", "tool", "summarize"])
+        self.assertEqual([r["phase"] for r in records], ["input", "learn", "plan", "tool", "summarize"])
         self.assertEqual(read(self.first, "finish")["answer"]["receipt"]["route"], self.before["chosen"])
-        self.assertEqual(records[1]["receipt"]["route"], self.before["initial_route"])
-        self.assertIn("No current paired checks", records[1]["receipt"]["factors"])
-        self.assertEqual(records[2]["receipt"]["tool"]["digest"], self.before["method"])
+        self.assertEqual(records[-3]["receipt"]["route"], self.before["initial_route"])
+        self.assertIn("No current paired checks", records[-3]["receipt"]["factors"])
+        self.assertEqual(records[-2]["receipt"]["tool"]["digest"], self.before["method"])
         self.assertEqual(self.before["result"]["text"], read(self.first, "work")["expected"])
         self.assertTrue(self.before["correct"])
 
@@ -137,7 +137,10 @@ class Independence(unittest.TestCase):
         self.assertTrue(all(set(c) == {"id", "log"} for c in cases))
         self.assertEqual(alone["allowance"], opted["allowance"])
         for single, team in zip(alone["rows"], opted["rows"], strict=True):
-            if single["plan"] is None:
+            if expected[single["id"]] is None:
+                self.assertIsNone(single["plan"])
+                self.assertIsNone(team["plan"])
+            elif single["plan"] is None:
                 self.assertEqual(team["source"], "peer")
             else:
                 self.assertEqual(single["plan"]["plan"], team["plan"]["plan"])
@@ -147,7 +150,7 @@ class Independence(unittest.TestCase):
             self.assertEqual(arm["identity"], self.before["identity"])
             self.assertEqual(arm["allowance"]["limits"], agent_wasm.LIMITS)
             self.assertEqual(arm["allowance"]["capabilities"], [])
-            attempts = 4 if name == "alone" else 7
+            attempts = 3 if name == "alone" else 6
             self.assertEqual(arm["usage"]["model_calls"], attempts)
             self.assertEqual(arm["usage"]["tool_runs"], attempts)
             self.assertEqual(arm["usage"]["unpriced_tools"], attempts)
@@ -167,9 +170,10 @@ class Independence(unittest.TestCase):
             self.assertEqual(self.after["scores"][name], demo._score(arm, expected))
             self.assertEqual(self.after["scores"][name]["false_positive"], 0)
             bad, = [r for r in arm["rows"] if expected[r["id"]] is None]
-            self.assertFalse(bad["receipt"]["ok"])
-            self.assertEqual(bad["source"], "personal")
-            self.assertTrue(bad["receipt"]["error"])
+            self.assertIsNone(bad["receipt"])
+            self.assertIsNone(bad["source"])
+            for key in ("attempts", "unknown"):
+                self.assertEqual(arm["ledger_after"][key] - arm["ledger_before"][key], arm["ledger"][key])
             # A refusal spent no calls. Consume the unused test allowance,
             # then check that neither route can spend an extra call.
             with agent_store.database(self.second / f"{name}.db", detached=True) as db:
@@ -193,7 +197,7 @@ class Independence(unittest.TestCase):
             arm = read(self.second, name)["summarized"]
             self.assertFalse(arm["exact"])
             self.assertEqual(arm["allowance"]["model_calls"], 14)
-            attempts = completed + 1  # Both tried the unsupported diagnostic.
+            attempts = completed  # Both declined the unsupported diagnostic before dispatch.
             self.assertEqual(arm["usage"]["model_calls"], attempts + completed)
             self.assertEqual(arm["usage"]["summary_calls"], completed)
             self.assertEqual(arm["usage"]["tool_runs"], attempts)

@@ -31,6 +31,25 @@ def locate(text: str, quote: str, *, within: str | None = None) -> Span:
     return Span(source=stamp, start=start, end=start + len(quote))
 
 
+def record(text: str) -> dict:
+    """Pass one complete, already chosen record as private tool input with **record(text)."""
+    return dict(args=text, selection=locate(text, text))
+
+
+def records(text: str) -> dict[str, str]:
+    """Declare that each complete line of this brief is an independent input record."""
+    if not isinstance(text, str) or not text.strip():
+        raise ValueError("Supply at least one nonempty record.")
+    return {"source": _stamp(text), "unit": "line"}
+
+
+def resolve(brief, argument, selection):
+    """A line-delimited brief still needs a choice. A passage is already selected."""
+    if argument is None and selection == records(brief):
+        return None
+    return read(brief if argument is None else argument, selection)
+
+
 def line(text: str, number: int, quote: str | None = None) -> Span:
     """Bind an offered line or a unique excerpt in it, preserving original line endings."""
     stamp = _stamp(text)

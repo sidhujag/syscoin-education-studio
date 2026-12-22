@@ -210,7 +210,10 @@ def _save(db, agent, row, choices, receipt, key, objective):
             if method and method["ok"]:
                 step += 1
                 row = db.execute("SELECT * FROM goals WHERE id=?", (row["id"],)).fetchone()
-                pin = agent_local._candidate(db, row, agent.actor)
+                span = source_ref.line(row["brief"], line) if choices.lines else None
+                pin = agent_local._candidate(db, row, agent.actor, scope=span)
+                if pin and span:
+                    outcome["selection"] = span
                 outcome.update(method=method["decision"], passed=method["passed"])
             else:
                 # Keep the failed measurements. Do not promote a rejected method or its policy.
@@ -234,7 +237,7 @@ def _save(db, agent, row, choices, receipt, key, objective):
                 pin = agent_discovery.pin(card)
         # The normal tool and summary steps already fence version changes and rollbacks.
         if pin:
-            saved = "selection" in outcome or choices.local_input and not choices.practice
+            saved = "selection" in outcome or choices.local_input
             args = row["arguments"] if saved else encode(value)
             db.execute("UPDATE goals SET tool=?,arguments=? WHERE id=?", (pin["id"], args, row["id"]))
             outcome.update(state="ready", tool=pin, text="Tested method selected. Execution is pending.")
@@ -322,8 +325,7 @@ def _decide(agent, goal, route, effort, contacts, allow_preference, *, scheduled
             raise ValueError("No such personal objective.")
         retry = agent_local.decision_retry(db, row)
         first = agent_local.initial_plan(db, row) or bool(retry)
-        saved = db.execute("""SELECT step,value,receipt FROM checkpoints WHERE goal=? AND phase='decision'
-                              ORDER BY step DESC LIMIT 1""", (goal,)).fetchone()
+        saved = agent_local.latest_decision(db, goal)
         if saved and not scheduled and not first:
             return dict(json.loads(saved["value"]), receipt=json.loads(saved["receipt"]))
         key = agent_local.decision_key(agent.identity, goal, row["step"])
@@ -353,14 +355,12 @@ def _decide(agent, goal, route, effort, contacts, allow_preference, *, scheduled
         if scheduled:
             if automatic and row["state"] == "deciding" and not prior:
                 return unavailable("No decision receipt was saved. Review the route and name this goal to continue.")
-            if saved and saved["step"] + 1 == row["step"] and row["state"] in ("completed", "help"):
-                decision = json.loads(saved["value"])
-                # Providing evidence can replace a clarification with new
-                # help at the same step, even before any method has run.
-                if (decision["state"] == row["state"]
-                        and (row["state"] != "help" or decision["text"] == row["reason"])):
-                    return dict(decision, receipt=json.loads(saved["receipt"]))
-            if row["state"] in ("help", "failed", "unknown", "interrupted") and (not first or not prior):
+            if decision := agent_local.settled_decision(row, saved):
+                return decision
+            # An explicit request can make the first choice after a local lookup
+            # found no match. Polling alone never turns a question into a call.
+            choose = not automatic and row["state"] == "help" and first and row["phase"] == "plan"
+            if not choose and row["state"] in ("help", "failed", "unknown", "interrupted") and (not first or not prior):
                 return dict(goal=goal, state=row["state"], reason=row["reason"])
             if not first:
                 return _Ordinary(goal) if saved else _Ordinary(goal, route, effort)

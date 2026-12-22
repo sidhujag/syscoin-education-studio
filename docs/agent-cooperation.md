@@ -33,6 +33,8 @@ This test measures a bounded skill on generated build failures. It uses two loca
 
 ## Use the runtime with persistent workers
 
+When each line of a build log is an independent record, construct `Problem(log, expected, holdouts, selection=source_ref.records(log))`. The host commits the input format with the challenge. The worker chooses a method and a line without seeing the expected result. An individual passage from `source_ref.locate` works for an already scoped task.
+
 The host may give each `Agent` its own encrypted [PostgreSQL slot](agent-postgres.md) or a private SQLite file. The Studio workspace can live in a different database. A trusted evaluator constructs `Challenge` with a durable coordinator, stable key, objective, `Problem` objects, `Volunteer` objects and the shared limit. A problem holds the brief, expected answer and independent holdouts. Supply a versioned, idempotent `witness.verify(case, answer, operation=...)` for an additional real-world check. Keep this evaluator and its fixtures outside model and tool access. Only the public work and chosen demonstration inputs belong in volunteer prompts or shared artifacts.
 
 1. Connect each volunteer to the same authorized workspace with `reconcile=False`. A reviewed exchange uses scoped `read`, `use`, `relay` and `tool` access, reciprocal contacts and a separate `review` permission for the designated evaluator. Each resource still checks identity, operation and current permission. No permission is created by an offer.

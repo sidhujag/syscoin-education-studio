@@ -204,11 +204,29 @@ def ambiguous_input(reader, text, *, scoped=False):
     return not scoped and bool(unbound)
 
 
+def _record(reader, text):
+    """Only a complete set of delimited fields can stand in for a record choice."""
+    if not _reader_keys(reader) or reader.get("partial"):
+        return False
+    end = 0
+    for label in re.finditer(_LABEL, text):
+        if label.start() < end:
+            continue
+        if re.search(r"\w", text[end:label.start()]) or not (close := agent_synthesis._close(label[0])):
+            return False
+        end = text.find(close, label.end()) + 1
+        if not end:
+            return False
+    return end > 0 and not re.search(r"\w", text[end:])
+
+
 def ambiguous(card, record, *, scoped=False):
     """Validate literal access, including old readers without bounded searches."""
     reader = card.get("reader")
     if not reader or not isinstance(record, str):
         return False
+    if not scoped and not _record(reader, record):
+        return True
     if ambiguous_input(reader, record, scoped=scoped):
         return True
     if reader["bounded"]:
@@ -217,7 +235,7 @@ def ambiguous(card, record, *, scoped=False):
                for m in re.findall(re.escape(key) + _OPENER, record))
 
 
-def ranked(db, actor, row, value, agent=None, *, choosing=False):
+def ranked(db, actor, row, value, agent=None, *, choosing=False, scope=None):
     """Show compatible contracts from personal and explicitly selected shared collections."""
     learning = row["phase"] == "learn"
     local = agent_tools.discover(db, actor, row["objective"] if learning else "")
@@ -227,10 +245,10 @@ def ranked(db, actor, row, value, agent=None, *, choosing=False):
     except WorkspaceOffline:
         # A usable personal method needs no Studio. An unavailable catalogue
         # cannot establish that there is no method for an assignment.
-        if local := rank(cards, row, value, db=db, choosing=choosing):
+        if local := rank(cards, row, value, db=db, choosing=choosing, scope=scope):
             return local
         raise
-    return rank(cards + shared, row, value, db=db, choosing=choosing)
+    return rank(cards + shared, row, value, db=db, choosing=choosing, scope=scope)
 
 
 def _compatible(cards, row, value):
@@ -246,21 +264,37 @@ def _compatible(cards, row, value):
         yield card
 
 
-def _literal(card, goal):
+def _accepts(card, brief, value, scoped):
+    """Check each declared record independently. The plan rechecks the chosen one."""
+    if scoped and value is None:
+        return any(not ambiguous(card, line, scoped=True) for line in brief.splitlines() if line.strip())
+    return not ambiguous(card, brief if value is None else value, scoped=scoped)
+
+
+def _literal(card, goal, source):
     """Free-form requests go to the agent. A complete method or field name needs no model."""
     if not goal:
         return False
-    if goal in (card["name"].strip().casefold(), card["purpose"].strip().casefold()):
-        return True
+    named = goal in (card["name"].strip(), card["purpose"].strip())
     reader = card.get("reader")
-    return bool(reader and not reader.get("partial") and _reader_keys(reader) == [goal])
+    if not reader:
+        return named
+    keys = _reader_keys(reader)
+    if not reader.get("partial") and keys == [goal]:
+        return True
+    # A method title cannot override a conflicting key in the input.
+    return named and not any(m[1] not in keys and m[1].casefold() == goal.casefold()
+                             for m in re.finditer(_LABEL, source))
 
 
-def rank(cards, row, value=None, *, db=None, choosing=False):
+def rank(cards, row, value=None, *, db=None, choosing=False, scope=None):
     """Search every compatible contract. Only a literal match can run without a decision."""
-    goal = row["objective"].strip().casefold()
+    goal = row["objective"].strip()
     words = _terms(goal)
-    scoped = db is not None and selection(db, row) is not None
+    if scope is not None:
+        from . import source_ref
+        value = source_ref.resolve(row["brief"], value, scope)
+    scoped = scope is not None or db is not None and selection(db, row) is not None
     learning = row["phase"] == "learn"
     source = row["brief"] if value is None else value
     automatic = row["tool"] in ("", "auto")
@@ -268,7 +302,7 @@ def rank(cards, row, value=None, *, db=None, choosing=False):
     for card in _compatible(cards, row, value):
         if automatic and card.get("manual_only"):
             continue
-        title = card["name"].strip().casefold()
+        title = card["name"].strip()
         terms = _terms(title + " " + card["purpose"])
         if choosing and (reader := card.get("reader")):
             # A compiled field can improve retrieval. Do not publish private examples.
@@ -278,11 +312,13 @@ def rank(cards, row, value=None, *, db=None, choosing=False):
         if not choosing and learning and automatic and not overlap:
             continue
         if not choosing and not learning:
-            if (automatic and not _literal(card, goal)) or ambiguous(card, source, scoped=scoped):
+            if automatic and not _literal(card, goal, source):
+                continue
+            if not _accepts(card, row["brief"], value, scoped):
                 continue
         # A title and word overlap are search signals. Never use them to
         # break a tie between two possible interpretations of a field.
-        score = (title == goal if choosing or learning else False,
+        score = (title.casefold() == goal.casefold() if choosing or learning else False,
                  overlap if choosing or learning else 0, "operation" not in card)
         matches.append((score, card))
     return sorted(matches, key=lambda item: item[0], reverse=True)
@@ -296,26 +332,27 @@ def pin(card):
     return {key: card[key] for key in fields}
 
 
-def selection(db, row):
+def selection(db, row, *, include_decision=True):
     """Recover the current reference. A replacement input retires older selections."""
     if row["step"]:
         for phase, value, receipt in db.execute("""SELECT phase,value,receipt FROM checkpoints
                 WHERE goal=? AND phase IN ('input','replan','decision') ORDER BY step DESC""", (row["id"],)):
             if phase != "decision":
                 return json.loads(receipt).get("selection")
-            choice = json.loads(value)
-            if choice.get("state") == "ready" and "selection" in choice:
-                return choice["selection"]
+            if include_decision:
+                choice = json.loads(value)
+                if choice.get("state") == "ready" and "selection" in choice:
+                    return choice["selection"]
 
 
 def argument(db, row):
     """A replan can cite a passage without replacing or duplicating the private source."""
     value = json.loads(row["arguments"])
     if row["phase"] == "learn":
-        return value["input"]
+        value = value["input"]
     if (span := selection(db, row)) is not None:
         from . import source_ref
-        return source_ref.read(row["brief"] if value is None else value, span)
+        return source_ref.resolve(row["brief"], value, span)
     return value
 
 
@@ -325,6 +362,5 @@ def current(db, agent, row, selected):
     methods, connection = _shared(db, agent, row, value, pinned=True)
     for card in methods:
         if pin(card) == selected:
-            source = row["brief"] if value is None else value
-            if not ambiguous(card, source, scoped=selection(db, row) is not None):
+            if _accepts(card, row["brief"], value, selection(db, row) is not None):
                 return connection

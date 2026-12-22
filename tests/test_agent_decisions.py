@@ -8,6 +8,7 @@ from unittest import TestCase, skipUnless
 from unittest.mock import patch
 
 from studio import agent_decisions as decisions, agent_inference as ai, agent_models, agent_relay, client_provider
+from studio import source_ref
 from studio.agent import Agent
 from studio.agent_connector import Studio
 from tests import test_cloud_provider as http
@@ -105,6 +106,37 @@ class Decisions(TestCase):
         wire = str(self.llama.request.call_args)
         self.assertNotIn("secret crate", wire)
         self.assertNotIn("select:1", wire)
+
+    @ENGINE
+    def test_ask_the_agent_after_a_local_miss_without_replacing_the_source(self):
+        self.a.synthesize("Decode artifact", CASES, objective=OBJECTIVE)
+        source = "crate[first]. Updated crate[second]."
+        goal = self.a.goal("Which label applies now?", text=source, tool="auto", exact=True)
+        self.assertEqual(self.a.run(goal=goal, steps=3)["state"], "help")
+        self.reply("select:1", body="crate[second]")
+        self.a = Agent(self.a.path)
+        self.assertEqual(self.a.run(decide=True, route=LLAMA)["state"], "idle")
+        self.llama.request.assert_not_called()
+        for agent in (self.a, Agent(self.a.path)):
+            answer = agent.run(goal=goal, decide=True, route=LLAMA, steps=3)
+            self.assertEqual(answer.get("text"), "second", answer)
+        self.llama.request.assert_called_once()
+
+    @ENGINE
+    def test_plain_resume_cannot_replace_a_clarification_with_an_unselected_answer(self):
+        self.a.synthesize("Decode artifact", CASES, objective=OBJECTIVE)
+        source = "crate[first]. Updated CRATE[second]."
+        for choice, text in (("select:1", "CRATE[second]"), ("clarify", "Which record?")):
+            goal = self.a.goal(OBJECTIVE, text=source, tool="auto", exact=True)
+            self.reply(choice, body=text)
+            prior = self.decide(goal)
+            self.assertEqual((prior["action"], prior["state"]), ("clarify", "help"))
+            self.a = Agent(self.a.path)
+            self.assertEqual(self.a.run(goal=goal, steps=3), prior)
+            self.assertEqual(self.a.run(goal=goal, steps=3, decide=True), prior)
+            with self.a.store() as db:
+                self.assertIsNone(db.execute("SELECT 1 FROM checkpoints WHERE goal=? AND phase='tool'", (goal,)).fetchone())
+        self.assertEqual(self.llama.request.call_count, 2)
 
     @ENGINE
     def test_reconsider_unchanged_evidence_only_after_an_explicit_replan(self):
@@ -215,6 +247,40 @@ class Decisions(TestCase):
         self.assertEqual(Agent(self.a.path).run(goal=goal, steps=2).get("text"), "two")
 
     @ENGINE
+    def test_reconsider_an_observation_before_delivery_without_rewriting_the_source(self):
+        from studio import source_ref
+        self.a.synthesize("Read", CASES, objective=OBJECTIVE)
+        source = "Lot 5 crate[old].\nLot 5 crate[new]."
+        goal = self.a.goal(OBJECTIVE, tool="auto", text=source, exact=True)
+        self.reply("select:1", body="crate[old]", line=1)
+        first = self.a.run(goal=goal, decide=True, steps=2, route=LLAMA)
+        self.assertEqual(first["state"], "ready")
+        worker = Agent(self.a.path)
+        old = worker.inspect()["checkpoints"][-1]
+        self.assertEqual((old["phase"], old["value"]), ("tool", "old"))
+        ref = old["receipt"]["usage_ref"]
+        for wrong in (None, "not-the-current-observation"):
+            with self.assertRaises(ValueError):
+                worker.replan(goal, observed=wrong, tool="auto")
+        with self.assertRaises(ValueError):
+            worker.replan(goal, observed=ref, tool="Read", args="changed",
+                          selection=source_ref.locate(source, "crate[new]"))
+        worker.replan(goal, observed=ref, tool="auto")
+        self.reply("select:1", body="crate[new]", line=2)
+        self.assertEqual(worker.run(goal=goal, decide=True, route=LLAMA, steps=2)["state"], "ready")
+        self.assertIn("crate[old]", str(self.llama.request.call_args))
+        with self.assertRaises(ValueError):
+            worker.replan(goal, observed=ref, tool="auto")
+        self.assertEqual(Agent(worker.path).run(goal=goal)["text"], "new")
+        self.assertEqual(worker.run(goal=goal)["text"], "new")
+        history = worker.inspect()["checkpoints"]
+        self.assertEqual([r["value"] for r in history if r["phase"] == "tool"], ["old", "new"])
+        self.assertEqual([r["receipt"]["observed"] for r in history if r["phase"] == "replan"], [ref])
+        self.assertEqual(self.llama.request.call_count, 2)
+        with self.assertRaises(ValueError):
+            worker.replan(goal, observed=history[-2]["receipt"]["usage_ref"], tool="auto")
+
+    @ENGINE
     def test_reconsider_a_model_passage_from_the_original_after_an_unusable_result(self):
         from studio import source_ref
         from studio.agent_wasm import LIMITS
@@ -319,7 +385,7 @@ class Decisions(TestCase):
             self.assertEqual(final["text"], "stdio", final)
             self.assertEqual(final["receipt"]["route"], "bm25:passages")
         self.reply("use:1")
-        another = self.a.goal(OBJECTIVE, text="Read the supplied log.", args="test crate[encoding]!")
+        another = self.a.goal(OBJECTIVE, text="Read the supplied log.", **source_ref.record("test crate[encoding]!"))
         selected = self.decide(another)
         self.assertEqual(selected["tool"], first["tool"])
         self.assertEqual(self.a.run(goal=another, steps=2)["text"], "encoding")

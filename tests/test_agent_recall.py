@@ -6,7 +6,7 @@ from tempfile import TemporaryDirectory
 from unittest import TestCase, skipUnless
 from unittest.mock import patch
 
-from studio import agent_arrival_mail, agent_local, agent_recall, agent_store, agent_tools
+from studio import agent_arrival_mail, agent_local, agent_recall, agent_store, agent_tools, source_ref
 from studio.agent import Agent
 from tests import test_agent_connector, test_agent_decisions, test_agent_migration, test_arrival_mail
 
@@ -222,7 +222,8 @@ class Recall(TestCase):
 
     @skipUnless(find_spec("wasmtime"), "Install the standalone tools extra")
     def test_actual_practice_and_exact_work_until_tool_withdrawal(self):
-        self.complete("Failed package crate[stdio].", examples=EXAMPLES, exact=True)
+        record = "Failed package crate[stdio]."
+        self.complete(record, selection=source_ref.records(record), examples=EXAMPLES, exact=True)
         entries = self.lookup("package")["items"]
         self.assertEqual({i["source"] for i in entries}, {"practice", "work"})
         self.assertNotIn("crate[zip]", str(entries))
@@ -233,7 +234,8 @@ class Recall(TestCase):
 
     @skipUnless(find_spec("wasmtime"), "Install the standalone tools extra")
     def test_reserved_practice_cannot_copy_an_assigned_objective(self):
-        self.complete("Failed package crate[stdio].", examples=EXAMPLES, exact=True,
+        record = "Failed package crate[stdio]."
+        self.complete(record, selection=source_ref.records(record), examples=EXAMPLES, exact=True,
                       operation="coordinator-task", require_route=True)
         self.assertTrue(self.agent.recall("package"))
         self.assertFalse(self.lookup("package")["items"])

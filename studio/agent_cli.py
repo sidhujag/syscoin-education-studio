@@ -119,17 +119,19 @@ def _parser():
     provide = commands.add_parser("provide", help="Supply evidence for an unanswered local question")
     provide.add_argument("goal")
     provide.add_argument("text")
+    provide.add_argument("--selection", type=json.loads, help="A reference to records or a passage in this text")
     retry = commands.add_parser("retry", help="Requeue a confirmed failed inference")
     retry.add_argument("goal")
     retry.add_argument("--local-only", action="store_true", help="Keep this and future steps on built-in models")
     policy = commands.add_parser("reply-policy", help="Choose what happens after a verified peer reply")
     policy.add_argument("goal")
     policy.add_argument("policy", choices=("manual", "once"))
-    replan = commands.add_parser("replan", help="Choose a new tool for a held request")
+    replan = commands.add_parser("replan", help="Revise held work or a pending observation")
     replan.add_argument("goal")
     replan.add_argument("--tool", required=True)
     replan.add_argument("--args", type=json.loads, help="Replace the tool input with this JSON value")
-    replan.add_argument("--selection", type=json.loads, help="Select a passage from the original source")
+    replan.add_argument("--selection", type=json.loads, help="Select a passage from the original or replacement input")
+    replan.add_argument("--observed", help="Tool usage reference to reconsider before answering")
     commands.add_parser("resume").add_argument("--recover", action="store_true",
         help="Take over an abandoned lease without erasing its receipt")
     for key in ("pause", "inspect"):
@@ -237,9 +239,9 @@ def _dispatch(factory, a):
         return {"id": a.id, "active_version": agent.rollback_tool(a.id, a.version, reason=a.reason)}
     if command in ("replan", "provide", "retry"):
         if command == "replan":
-            agent.replan(a.goal, tool=a.tool, args=a.args, selection=a.selection)
+            agent.replan(a.goal, tool=a.tool, args=a.args, selection=a.selection, observed=a.observed)
         elif command == "provide":
-            agent.provide(a.goal, a.text)
+            agent.provide(a.goal, a.text, selection=a.selection)
         else:
             return agent.retry(a.goal, local_only=a.local_only)
         return {"goal": a.goal, "state": "ready"}

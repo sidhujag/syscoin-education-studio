@@ -5,6 +5,7 @@ from unittest import TestCase
 from unittest.mock import patch
 
 from studio import agent_decisions, agent_inference as ai, agent_local, agent_models, model, org_expenses
+from studio import source_ref
 from studio.agent import Agent
 from studio.agent_cloud import Fleet
 from tests import test_agent_decisions as decisions, test_agent_inference as cpu
@@ -360,7 +361,7 @@ class Worker(TestCase):
             goal = self.a.goal(question, text=brief, evaluation=dict(CHECK, expected=cpu.FULL))
             self.a.run(goal=goal, route=route)
         self.a.prefer(cpu.FIRST, policy="measured")
-        goal = self.a.goal(question, tool="crate", args=LOG, exact=True)
+        goal = self.a.goal(question, tool="crate", **source_ref.record(LOG), exact=True)
         self.assertEqual(self.tick(steps=3, decide=True), "completed")
         self.assertEqual(self.delivery(goal)["route"], cpu.FIRST)
 
@@ -426,8 +427,8 @@ class Worker(TestCase):
     @decisions.ENGINE
     def test_exact_tool_result_earns_one_delivery_and_rollback_retires_it(self):
         tool = self.a.synthesize("crate", decisions.CASES, objective=OBJECTIVE)
-        goal = self.a.goal(OBJECTIVE, tool="crate", args=LOG, exact=True, evaluation=CHECK)
-        self.assertRaises(ValueError, self.a.goal, OBJECTIVE, tool="crate", args=LOG, evaluation=CHECK)
+        goal = self.a.goal(OBJECTIVE, tool="crate", **source_ref.record(LOG), exact=True, evaluation=CHECK)
+        self.assertRaises(ValueError, self.a.goal, OBJECTIVE, tool="crate", **source_ref.record(LOG), evaluation=CHECK)
         self.assertEqual(self.tick(steps=3), "completed")
         row = self.delivery(goal)
         self.assertEqual((row["passed"], row["charges"], row["missing_prices"]), (True, 2, 1))
@@ -438,7 +439,7 @@ class Worker(TestCase):
 
     @decisions.ENGINE
     def test_preparation_costs_follow_the_next_model_step_only_once(self):
-        goal = self.a.goal(OBJECTIVE, args=LOG, examples=decisions.CASES, exact=True, evaluation=CHECK)
+        goal = self.a.goal(OBJECTIVE, **source_ref.record(LOG), examples=decisions.CASES, exact=True, evaluation=CHECK)
         self.assertEqual(self.tick(), "ready")
         practice = self.delivery(goal)
         self.assertEqual((practice["task"], practice["charges"], practice["checked"]), ("learn", 1, False))
@@ -453,7 +454,7 @@ class Worker(TestCase):
         self.a.synthesize("crate", decisions.CASES, objective=OBJECTIVE)
         self.grant(CHEAP, 1, budget_micros=10000)
         self.a.prefer(CHEAP)
-        goal = self.a.goal(OBJECTIVE, tool="crate", args=LOG, evaluation=CHECK)
+        goal = self.a.goal(OBJECTIVE, tool="crate", **source_ref.record(LOG), evaluation=CHECK)
         replies = [("Read package", (7, 2)), model.StepError("failed", usage=(5, 2))]
         with patch.object(agent_models, "complete", side_effect=replies) as send:
             self.assertEqual(self.tick(steps=2), "ready")

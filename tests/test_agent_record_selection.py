@@ -26,6 +26,61 @@ class Records(TestCase):
         self.assertTrue(self.agent.synthesize("Target", examples, objective="Target",
                                               purpose="Read hardware identifier")["ok"])
 
+    def test_only_a_deliberate_record_choice_can_discard_unlabelled_context(self):
+        field = "target[A1]"
+        comment = "A second look gives B2."
+        for edge in (" ", "\n"):
+            for parts in ((field, comment), (comment, field), (field, comment, "other[X]")):
+                packet = edge.join(parts)
+                for place in ("text", "args"):
+                    with self.subTest(place=place, packet=packet):
+                        goal = self.agent.goal("Target", tool="auto", exact=True, **{place:packet})
+                        with patch.object(agent_tools, "execute", side_effect=AssertionError("Unscoped read")):
+                            self.assertEqual(self.agent.run(goal=goal, steps=3)["state"], "help")
+                            self.assertEqual(Agent(self.agent.path).run(goal=goal, steps=3)["state"], "help")
+        for record in (field, "other[X] " + field, field + " other[X]"):
+            goal = self.agent.goal("Target", tool="auto", args=record, exact=True)
+            self.assertEqual(self.agent.run(goal=goal, steps=3)["text"], "A1")
+
+    def test_record_declaration_runs_only_the_chosen_line_and_stays_bound(self):
+        record = "Target failure target[C2]"
+        log = "Unrelated target[A1]\r\n" + record
+        with self.assertRaises(ValueError):
+            source_ref.records(" \r\n")
+        options = dict(tool="Target", exact=True, selection=source_ref.records(log))
+        with self.assertRaises(ValueError):
+            self.agent.goal("Target", text=log + "!", **options)
+        with self.assertRaises(ValueError):
+            self.agent.goal("Target", args=log, **options)
+        goal = self.agent.goal("Target failure", text=log, **options)
+        with patch.object(agent_tools, "execute", wraps=agent_tools.execute) as run:
+            self.assertEqual(self.agent.run(goal=goal)["next"], "tool")
+            agent = Agent(self.agent.path)
+            self.assertEqual(agent.run(goal=goal, steps=2)["text"], "C2")
+            self.assertEqual(Agent(self.agent.path).run(goal=goal)["text"], "C2")
+            run.assert_called_once()
+            self.assertEqual(run.call_args.args[4], record)
+
+    def test_preserve_distinct_keys_in_either_order_even_on_reopen(self):
+        examples = [dict(input=f"{i} TARGET[{v}]", output=v) for i, v in enumerate(("X", "Z"))]
+        self.assertTrue(self.agent.synthesize("Second", examples, objective="Second")["ok"])
+        for packet in ("TARGET[X] target[Y]", "target[Y] TARGET[X]"):
+            for name, expected in (("target","Y"), ("TARGET","X")):
+                goal = self.agent.goal(name, tool="auto", args=packet, exact=True)
+                self.assertEqual(self.agent.run(goal=goal, steps=3)["text"], expected)
+                self.assertEqual(Agent(self.agent.path).run(goal=goal)["text"], expected)
+
+    def test_source_is_part_of_the_original_independent_evaluation(self):
+        text = "target[one]\ntarget[two]"
+        def task(n):
+            return self.agent.goal("Target", text=text, tool="Target", exact=True,
+                                   selection=source_ref.line(text, n),
+                                   evaluation=dict(reviewer="auditor", check_id="start", expected="one"))
+        original = task(1)
+        with self.assertRaises(ValueError):
+            task(2)
+        self.assertEqual(self.agent.run(goal=original, steps=3)["text"], "one")
+
     def test_both_orders_and_deliveries_pin_only_the_selected_record_after_reopen(self):
         for exact in (True, False):
             for separator in (" ", "\n"):
@@ -223,7 +278,7 @@ class Providers(TestCase):
         self.assertEqual(t.agent.run(goal=goal, steps=3)["state"], "help")
 
     def goal(self):
-        return self.t.goal(args=self.packet, contacts={})
+        return self.t.goal(**source_ref.record(self.packet), contacts={})
 
     def test_matching_descriptions_show_only_public_distinguishers_and_keep_their_provider(self):
         t = self.t

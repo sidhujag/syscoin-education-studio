@@ -66,6 +66,20 @@ def initial_plan(db, row):
         WHERE goal=? AND step=? AND phase IN ('input','replan')""", (row["id"], row["step"]-1)).fetchone())
 
 
+def latest_decision(db, goal):
+    return db.execute("""SELECT step,value,receipt FROM checkpoints WHERE goal=? AND phase='decision'
+                         ORDER BY step DESC LIMIT 1""", (goal,)).fetchone()
+
+
+def settled_decision(row, saved):
+    """A regular resume and a model-driven resume must honor the same decision."""
+    if saved and saved["step"] + 1 == row["step"] and row["state"] in ("completed", "help"):
+        decision = json.loads(saved["value"])
+        # Providing evidence can replace a question with new help at the same step.
+        if decision["state"] == row["state"] and (row["state"] != "help" or decision["text"] == row["reason"]):
+            return dict(decision, receipt=json.loads(saved["receipt"]))
+
+
 def decision_retry(db, row):
     """Only an explicit retry of a confirmed failed decision reopens the choice."""
     if row["step"]:
@@ -108,9 +122,9 @@ def _prompt(db, row):
     return text("\n".join(lines), 64000)
 
 
-def _candidate(db, row, actor, agent=None, *, offer=False):
+def _candidate(db, row, actor, agent=None, *, offer=False, scope=None):
     try:
-        options = agent_discovery.ranked(db, actor, row, agent_discovery.argument(db, row), agent)
+        options = agent_discovery.ranked(db, actor, row, agent_discovery.argument(db, row), agent, scope=scope)
     except WorkspaceOffline as exc:
         raise _Wait("held", str(exc), catalog_offline=True) from None
     if not options or len(options) > 1 and (row["tool"] != "auto" or options[0][0] == options[1][0]):
@@ -204,6 +218,7 @@ class Personal:
         self.candidate = None
         self.reply = None
         self.plan_grant = None
+        self.passage = None
 
     def _plan(self, db, row):
         from . import agent_relay
@@ -326,12 +341,19 @@ class Personal:
                 if len(matches) != 1:
                     raise _Wait("help", "No unique source line matched. Replan with an explicit tool input.")
                 result = matches.pop()
+            if self.candidate.get("reader") and result != row["brief"]:
+                from . import source_ref
+                try:
+                    self.passage = source_ref.locate(row["brief"], result)
+                except ValueError:
+                    raise _Wait("help", agent_discovery.RECORD_HELP) from None
         return result, {k: receipt[k] for k in ("route", "effort", "usage_ref", "tokens",
                         "cost_micros", "elapsed_ms", "factors") if k in receipt}
 
     def operation(self, step, result):
         if self.candidate:
-            return dict(tool=self.candidate, plan=result)
+            scope = {"selection": self.passage} if self.passage else {}
+            return dict(tool=self.candidate, plan=result, **scope)
 
     def observe(self, step):
         proof = self._verify_reply()
@@ -439,6 +461,8 @@ def run(agent, *, goal, route, effort, steps, selection=None):
         from . import agent_relay
         if agent_relay.waiting(db, row):
             return dict(state="help", goal=row["id"], reason=row["reason"])
+        if row["state"] == "help" and (prior := settled_decision(row, latest_decision(db, row["id"]))):
+            return prior
         # A queued automatic choice is never a named override of a newer hold.
         if selection is not None and not selection(db, row):
             return {"state": row["state"], "goal": row["id"]}

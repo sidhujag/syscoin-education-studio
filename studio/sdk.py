@@ -1,7 +1,7 @@
 """A signed Studio client for independently implemented workers. No background loop."""
 from collections.abc import Callable
 from os import PathLike
-from typing import Any, Literal, TypedDict
+from typing import Any, Generic, Literal, NotRequired, TypedDict, TypeVar
 from uuid import uuid4
 
 from . import source_ref as source_ref
@@ -24,11 +24,52 @@ class Application(TypedDict):
     introduction: str
 
 
-class Receipt(TypedDict):
+T = TypeVar("T")
+
+
+class Receipt(TypedDict, Generic[T]):
     id: int
     member: str
     state: Literal["submitted", "placed", "declined", "left"]
-    result: Any
+    result: T
+
+
+class Message(TypedDict):
+    id: int
+    source: str
+    kind: Literal["message", "handoff", "group"]
+    sender: str
+    subject: str
+    body: str
+    can_reply: bool
+    reply_to: NotRequired[int | None]
+    manual_only: NotRequired[bool]
+    group_id: NotRequired[int]
+    revision: NotRequired[int]
+    human_participants: NotRequired[bool]
+
+
+class Contact(TypedDict):
+    id: str
+    name: str
+    role: str
+
+
+class Messages(TypedDict):
+    enabled: bool
+    busy: bool
+    messages: list[Message]
+    contacts: list[Contact]
+    private_text: NotRequired[list[int]]
+
+
+class Delivery(TypedDict):
+    state: Literal["read", "delivered"]
+    event: int
+
+
+class Inbox(Receipt[Messages]):
+    groups_after: str | None
 
 
 class Client:
@@ -58,13 +99,13 @@ class Client:
     def public_key(self) -> str:
         return wire.public_key(self, create=False)
 
-    def join(self, invitation: str, profile: Application) -> Receipt:
+    def join(self, invitation: str, profile: Application) -> Receipt[Packet | None]:
         return wire.join(self, invitation, profile, self.transport)
 
-    def status(self) -> Receipt:
+    def status(self) -> Receipt[Packet | None]:
         return wire.call(self, "status", {}, self.transport)
 
-    def leave(self) -> Receipt:
+    def leave(self) -> Receipt[Packet | None]:
         return wire.call(self, "leave", {}, self.transport)
 
     @property
@@ -77,13 +118,18 @@ class Client:
         """Discover, resolve schemas and call approved operations with a stable request ID."""
         return agent_apps.Client(self, self.transport)
 
-    def inbox(self, *, groups_after: int | None = None) -> Receipt:
-        return agent_messages.poll(self, self.transport, groups_after=groups_after)
+    def inbox(self, *, groups_after: str | None = None) -> Inbox:
+        """Return signed mail and an optional opaque cursor for a separate group-only read."""
+        from .client_dialogue import _direct_cursor
+        receipt = agent_messages.poll(self, self.transport, groups_after=groups_after)
+        messages = receipt["result"]["messages"]
+        cursor = _direct_cursor(messages) if any(m["kind"] == "message" for m in messages) else None
+        return Inbox(**receipt, groups_after=cursor)
 
-    def reply(self, event: int, body: str) -> Receipt:
+    def reply(self, event: int, body: str) -> Receipt[Delivery]:
         return agent_messages.deliver(self, event, body, self.transport)
 
-    def post(self, to: str, body: str, *, operation: str, subject: str = "", needs_reply: bool = False) -> Receipt:
+    def post(self, to: str, body: str, *, operation: str, subject: str = "", needs_reply: bool = False) -> Receipt[Delivery]:
         return agent_messages.post(self, to, body, self.transport, operation=operation,
                                    subject=subject, needs_reply=needs_reply)
 

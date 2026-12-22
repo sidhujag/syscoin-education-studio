@@ -10,7 +10,7 @@ import time
 from uuid import uuid4
 
 from .client_connector import Unavailable, WorkspaceOffline
-from .agent_store import digest, encode, identifier, text
+from .agent_store import digest, encode, fresh, identifier, text
 
 
 _ROOT = ("message", "question", "task")
@@ -457,7 +457,7 @@ def reply_policy(db, agent, goal, *, recover):
             raise ValueError("This reply was already used. Review the goal and replan.")
     else:
         if row["phase"] != "plan" or not (
-                row["state"] == "ready" and not row["step"] or
+                row["state"] == "ready" and fresh(db, row) or
                 row["state"] == "help" and policy and policy["operation"]):
             raise ValueError("Choose a new plan or a plan waiting for its original peer reply.")
         _policies(db)

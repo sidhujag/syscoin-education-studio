@@ -51,7 +51,7 @@ class Volunteer:
             routes.append((score, route == first["route"], route, first["effort"], passed, checked))
         return sorted(routes, reverse=True)
 
-    def volunteer(self, *, objective, case, need, jobs, teachers, brief=""):
+    def volunteer(self, *, objective, case, need, jobs, teachers, brief="", selection=None):
         member = self.member
         mine = [r for r in jobs if r["member"] == member]
         attempts = [r for r in mine if r["need"] == need]
@@ -73,7 +73,7 @@ class Volunteer:
             shared = []
         words = set(objective.casefold().split())
         matches = agent_discovery.rank(local + shared, dict(phase="plan", tool="auto",
-                                                           objective=objective, brief=brief))
+                                                           objective=objective, brief=brief), scope=selection)
         found = matches and (len(matches) == 1 or matches[0][0] != matches[1][0])
         tried = {row["method"] for row in attempts}
         # Check this volunteer's own demonstrations first. Practice itself

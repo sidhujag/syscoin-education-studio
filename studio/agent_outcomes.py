@@ -87,14 +87,20 @@ def evaluate(db, actor, *, goal, reviewer, check_id, expected):
         if tuple(trial) != claim:
             raise ValueError("The goal's original evaluation cannot be changed or reactivated.")
         return check_id
-    if (row["step"] or row["state"] != "ready" or row["lease"]
+    from .agent_store import fresh
+    if (not fresh(db, row) or row["state"] != "ready" or row["lease"]
             or not db.execute("SELECT 1 FROM originated WHERE goal=?", (goal,)).fetchone()
             or db.execute("""SELECT 1 FROM agent_model_runs WHERE actor=? AND request_id IN (?,?)""",
-                          (actor, _step(person["identity"], row).key, decision_key(person["identity"], goal))).fetchone()):
+                          (actor, _step(person["identity"], row).key,
+                           decision_key(person["identity"], goal, row["step"]))).fetchone()):
         raise ValueError("Pin an independent answer before starting a fresh personal goal.")
     objective = client_expenses.objective_id(row["objective"])
     material = _material(db, row)
-    question = digest(["worker", material, row["phase"], row["arguments"], row["tool"]])
+    fields = ["worker", material, row["phase"], row["arguments"], row["tool"]]
+    if row["step"]:
+        from .agent_discovery import selection
+        fields.append(selection(db, row))
+    question = digest(fields)
     values = (objective, reviewer, question, digest(expected.strip()))
     old = db.execute("""SELECT objective,reviewer,question,expected,withdrawn FROM agent_model_checks
                         WHERE actor=? AND check_id=?""", (actor, identifier(check_id))).fetchone()

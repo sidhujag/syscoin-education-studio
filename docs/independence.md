@@ -56,11 +56,11 @@ Observed on one run, with fresh values generated each time
 | Exact package names | 3/6 | 6/6 |
 | No matching reader on labelled inputs | 3 | 0 |
 | False positives on the missing diagnostic | 0/1 | 0/1 |
-| Model calls and tool runs | 4 each | 7 each |
-| Input and output tokens | 92 and 16 | 161 and 28 |
-| WebAssembly fuel consumed | 3,077 | 5,606 |
+| Model calls and tool runs | 3 each | 6 each |
+| Input and output tokens | 69 and 12 | 138 and 24 |
+| WebAssembly fuel consumed | 2,637 | 5,244 |
 
-Both workers encountered a trap on the missing diagnostic. It counts separately. A second comparison restores fresh copies and leaves summarization enabled under the same 14-call ceiling per copy. The isolated worker attempted four tools and made three summary calls for a total of seven model calls. The connected worker made six for a total of 13. The exact scores stayed at 3/6 and 6/6 respectively.
+Both workers asked for help on the missing diagnostic before running a tool. A second comparison restores fresh copies and leaves summarization enabled under the same 14-call ceiling per copy. The isolated worker ran three tools and made three summary calls for a total of six model calls. The connected worker ran six tools and made six summary calls for a total of twelve model calls. The exact scores stayed at 3/6 and 6/6 respectively.
 
 Local inference reports zero provider charges. WebAssembly runs are unpriced. The matched comparison counts work after setup, excluding training, review and the reciprocal checks. The extra exact answers here used more fuel. Six synthetic labels do not establish general quality, production reliability, savings or a latency improvement.
 

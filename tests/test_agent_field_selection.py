@@ -35,7 +35,7 @@ class RequestedField(TestCase):
     def decide(self, question, packet, method, *, exact=True, tool="auto"):
         """Supply a decision at the model boundary. Do not assume it can infer a synonym."""
         goal = self.agent.goal(question, tool=tool, args=packet, exact=exact,
-                               selection=source_ref.locate(packet, packet) if tool else None)
+                               selection=source_ref.locate(packet, packet))
         with self.agent.store() as db:
             row = db.execute("SELECT * FROM goals WHERE id=?", (goal,)).fetchone()
             options = agent_decisions._methods(db, self.agent.actor, row, packet)
@@ -92,8 +92,9 @@ class RequestedField(TestCase):
             goal = self.agent.goal("For fresh report the lot and destination.", tool="Oak", exact=exact,
                                    text=source, selection=source_ref.locate(source, source.splitlines()[1]))
             self.assertEqual(Agent(self.agent.path).run(goal=goal, steps=3)["text"], "vwx | Lima")
+        packet = "id=vwx; left=Lima; right=go;"
         result = self.run_goal("Combine reconciled destination with disposition for match.",
-                               "id=vwx; left=Lima; right=go;", tool="Pine")
+                               packet, tool="Pine", selection=source_ref.locate(packet, packet))
         self.assertEqual(result["text"], "Lima :: go @ vwx")
         self.assertEqual(self.run_goal("Which destination?", "x~vwx; y%Lima;")["state"], "help")
 
@@ -106,7 +107,7 @@ class RequestedField(TestCase):
                 issue = self.run_goal("Which architecture failed?", packet, exact=exact)
                 self.assertEqual(issue["state"], "help")
         self.assertEqual(self.agent.inspect()["checkpoints"], [])
-        self.agent.replan(issue["goal"], tool=code["id"])
+        self.agent.replan(issue["goal"], tool=code["id"], selection=source_ref.locate(packet, packet))
         self.assertEqual(self.agent.run(goal=issue["goal"], steps=3)["text"], "Z89")
 
     def test_private_examples_distinguish_generic_tools_before_the_six_choice_limit(self):
@@ -143,7 +144,8 @@ class RequestedField(TestCase):
             for question in ("Which depot?", "Which field?", "Read the pickup and dropoff"):
                 with self.subTest(packet=packet, question=question):
                     self.assertEqual(self.run_goal(question, packet)["state"], "help")
-        self.assertEqual(self.run_goal("Which depot?", packet, tool="Loading dock")["text"], "AL")
+        self.assertEqual(self.run_goal("Which depot?", packet, tool="Loading dock",
+                                       selection=source_ref.locate(packet, packet))["text"], "AL")
 
     def test_conflicting_labelled_examples_are_not_hidden_by_a_claim_in_the_title(self):
         self.parser("Destination", "origin", "Read the destination")

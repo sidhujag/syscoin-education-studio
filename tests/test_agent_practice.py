@@ -8,6 +8,7 @@ from tempfile import TemporaryDirectory
 from unittest import TestCase, skipUnless
 from unittest.mock import patch
 
+from studio import source_ref
 from studio.agent import Agent, main
 
 
@@ -23,7 +24,7 @@ class Practice(TestCase):
         self.enterContext(patch("socket.socket.connect", side_effect=AssertionError("no network")))
 
     def task(self, examples=None, text="Failed package crate[stdio]."):
-        return self.agent.goal(self.objective, text=text, examples=examples or self.first)
+        return self.agent.goal(self.objective, text=text, selection=source_ref.records(text), examples=examples or self.first)
 
     def test_learns_reuses_and_preserves_exact_method_after_restart_and_restore(self):
         goal = self.task()
@@ -35,8 +36,8 @@ class Practice(TestCase):
             self.assertEqual(a.run(goal=goal, steps=3)["text"], "stdio")
             self.assertEqual(len(a.recall("package")), 1)
             snapshots = a.inspect()["checkpoints"]
-            self.assertEqual([c["phase"] for c in snapshots], ["learn", "plan", "tool", "summarize"])
-            self.assertEqual(snapshots[2]["receipt"]["tool"]["digest"], trial["digest"])
+            self.assertEqual([c["phase"] for c in snapshots], ["input", "learn", "plan", "tool", "summarize"])
+            self.assertEqual(snapshots[3]["receipt"]["tool"]["digest"], trial["digest"])
         other = self.task(text="Failed package crate[other].")
         self.assertEqual(self.agent.run(goal=other)["method"]["decision"], "reuse")
         self.assertEqual(self.agent.run(goal=other, steps=3)["text"], "other")
@@ -80,7 +81,8 @@ class Practice(TestCase):
         file = self.root / "labels.json"
         file.write_text(json.dumps(self.first))
         args = ["--db", str(self.agent.path), "goal", self.objective, "--examples", str(file),
-                "--args", json.dumps("Failed package crate[core].")]
+                "--args", json.dumps("Failed package crate[core]."),
+                "--selection", json.dumps(source_ref.record("Failed package crate[core].")["selection"])]
         with redirect_stdout(StringIO()):
             self.assertEqual(main(args), 0)
         self.agent.pause()

@@ -101,6 +101,12 @@ def local_goals(db):
     return []
 
 
+def fresh(db, row):
+    """An initial source reference is input, not a worker turn."""
+    return not row["step"] or bool(row["step"] == 1 and db.execute(
+        "SELECT 1 FROM checkpoints WHERE goal=? AND step=0 AND phase='input'", (row["id"],)).fetchone())
+
+
 def next_goal(db, now, *, decide=False):
     """Choose unrelated runnable work even if a reserved goal was queued earlier."""
     states = ["ready", "routing"]

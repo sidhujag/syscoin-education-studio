@@ -8,6 +8,7 @@ This Python example assumes an existing personal agent `a` and an authenticated 
 
 ```python
 import time
+from studio import source_ref
 from studio.agent_connector import Studio
 
 reader = Studio(workspace, "engineering")
@@ -16,7 +17,7 @@ reader.authorize(a, kinds=["read", "use", "relay"],
 a.connect(reader, reconcile=False)
 
 goal = a.goal("Which package failed?", tool="Failed package",
-              args="Build failed on crate[stdio] source.rs",
+              **source_ref.record("Build failed on crate[stdio] source.rs"),
               shared=True, contacts={}, exact=True)
 result = a.run(goal=goal, steps=3)
 print(result)
@@ -30,6 +31,10 @@ Grant once and reconnect using `a.connect(reader, reconcile=False)` after reopen
 * By default the last step asks the selected model to summarize the observation. `exact=True` requires a tool or practice goal and returns the nonempty observation directly. Strings keep their original text. Other supported values use JSON. The delivery receipt points to the tool usage record. A trap or empty observation produces no completed answer. Correctness still needs an independent check.
 
 ## Select an input
+
+Use `**source_ref.record(value)` for one record the caller has already chosen. For a log of independent rows, pass `text=log, selection=source_ref.records(log)`. This leaves the choice of a row to the worker. Each route checks the chosen input again before use. A flat set of fully delimited fields can also be read directly. Field names are case sensitive.
+
+Use these declarations only when the caller knows the format. A note elsewhere in a document may change the answer. Give the worker the full authorized source and let it consider the context before it chooses a passage or asks a question. A literal extraction establishes what a field contains. Whether it answers the question is a separate judgment.
 
 Keep the full source in the place authorized to interpret it. A worker can select one literal passage before use. For example, if a later update supersedes an earlier entry, the worker can choose the updated entry.
 
@@ -45,7 +50,27 @@ print(a.run(goal=goal, steps=3))
 
 The example assumes an active reader named **Result**. A reference binds the original text and exact character positions. It cannot establish which entry is current. Use `within=` to disambiguate repeated text with a unique surrounding passage.
 
-A worker with a private model can put authorized source material in the brief and let the model select a passage. The separate `args` value stays out of the decision prompt. For an unresolved goal, `a.replan(goal, tool=method_id, selection=ref)` lets the worker reconsider the original input. Resolve a pending operation before changing a plan. A retry to recover a receipt keeps its original operation ID.
+A worker with a private model can put authorized source material in the brief and let the model select a passage. The separate `args` value stays out of the decision prompt. If a local lookup found no match, `a.run(goal=goal, decide=True, steps=3)` can request a first decision from a configured model. A clarification or decline survives an ordinary restart. For a different choice, `a.replan(goal, tool=method_id, selection=ref)` lets the worker reconsider the original input. Resolve a pending operation before changing a plan. A retry to recover a receipt keeps its original operation ID.
+
+## Review a reading before answering
+
+A worker can run one step at a time. After a tool step, it can compare the observation and its selected passage with the full authorized source. Use a single driver for that goal while reviewing it. A pending job can still be picked up by an ordinary poller.
+
+```python
+# Called after the tool step, before the answer step.
+def review(a, goal, source, check):
+    current = [c for c in a.inspect()["checkpoints"] if c["goal"] == goal][-1]
+    if current["phase"] != "tool":
+        raise ValueError("Check the latest step first.")
+    choice = check(source, current["value"], current["receipt"]["tool"])
+    if choice is None:
+        return a.run(goal=goal)
+    a.replan(goal, observed=current["receipt"]["usage_ref"], **choice)
+```
+
+Here the caller supplies `check`. Return `None` to finish this reading or a new plan with a tool and optional source selection. To seek a fresh model decision, choose `tool="auto"` and run with `decide=True`. A new decision can use the authorized brief again. Private arguments and previous tool outputs stay out of its prompt. Review can also pause while the worker asks a question. Keep that decision in the worker until new evidence arrives.
+
+Replanning preserves earlier receipts. It requires the current pending observation and cannot change completed work, bypass an unresolved receipt or take over a reserved job. Explicitly opt in again for shared methods. Reconsideration can cause new work and costs. To recover a lost reply, resume the original request instead.
 
 ## Ask only approved contacts
 

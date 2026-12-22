@@ -6,7 +6,7 @@ import os
 from unittest import TestCase
 from unittest.mock import patch
 
-from studio import agent_decisions, agent_inference as ai, agent_local
+from studio import agent_decisions, agent_inference as ai, agent_local, source_ref
 from studio.agent import Agent, main
 from studio.agent_cloud import Fleet
 from tests import test_agent_decisions as fixture, test_cloud_provider as http
@@ -349,7 +349,7 @@ class Headless(TestCase):
     def test_unspent_local_selection_survives_learning_and_tool_checkpoints(self):
         self.paid()
         self.a.prefer(PAID)
-        goal = self.a.goal(Q, text=LOG, examples=CASES)
+        goal = self.a.goal(Q, text=LOG, selection=source_ref.records(LOG), examples=CASES)
         local = "bm25:passages"
         with patch.object(ai, "infer", side_effect=OSError("before planning")):
             self.assertRaises(OSError, self.a.run, goal=goal, steps=2, route=local)
@@ -371,12 +371,12 @@ class Headless(TestCase):
         self.assertEqual(self.fleet.tick(["builder"], decide=True), {"builder": "idle"})
         self.assertEqual(self.agent().run(goal=goal, route=local)["text"], "stdio")
         self.assertEqual([r["phase"] for r in self.agent().inspect()["checkpoints"]],
-                         ["learn", "plan", "tool", "summarize"])
+                         ["input", "learn", "plan", "tool", "summarize"])
         self.h.remote.request.assert_not_called()
 
     @fixture.ENGINE
     def test_one_step_selections_do_not_pin_a_later_summary(self):
-        goal = self.a.goal(Q, text=LOG, examples=CASES)
+        goal = self.a.goal(Q, text=LOG, selection=source_ref.records(LOG), examples=CASES)
         for expected in ("model", "tool", "model"):
             result = self.agent().run(goal=goal, steps=1, route="bm25:passages")
             self.assertEqual(result["next"], expected)
@@ -417,7 +417,7 @@ class Headless(TestCase):
         self.h.reply("clarify", "Which log?")
         goal = self.a.goal(Q, examples=CASES)
         self.assertEqual(self.run_cli("--route", MODEL, status=1)["state"], "help")
-        self.agent().provide(goal, LOG)
+        self.agent().provide(goal, LOG, selection=source_ref.records(LOG))
         self.assertEqual(self.run_cli("--steps", "4")["text"], "stdio")
         self.h.llama.request.assert_called_once()
 
@@ -493,7 +493,7 @@ class Headless(TestCase):
     @fixture.ENGINE
     def test_unknown_plan_persists_after_candidate_disappears(self):
         method = self.a.synthesize("parser", CASES, objective=Q)
-        goal = self.a.goal(Q, text=LOG, tool="parser")
+        goal = self.a.goal(Q, text=LOG, selection=source_ref.records(LOG), tool="parser")
         self.h.llama.getresponse.side_effect = TimeoutError()
         first = self.a.run(goal=goal, route=MODEL)
         self.agent().rollback_tool(method["id"], method["version"], reason="Retire candidate.")

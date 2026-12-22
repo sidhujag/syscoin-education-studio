@@ -85,6 +85,34 @@ assert not {"studio.agent", "studio.agent_memory", "studio.agent_models", "studi
         with team.db() as db:
             self.assertEqual(db.execute("SELECT count(*) FROM org_placement_receipts WHERE operation=?", (key,)).fetchone()[0], 1)
 
+    def test_defer_private_request_with_an_opaque_group_cursor(self):
+        from studio import organization, org_store
+        member = self.connect()
+        team = self.team
+        team.service.swarm.model_provider = "local"
+        def act(action, **fields):
+            team.now += 1
+            with team.db() as db:
+                version = org_store.settings(db)["version"]
+            return organization.act(team.service.swarm, dict(action=action, version=version,
+                                    request_id=sdk.request_id(), **fields), now=team.now)
+
+        room = act("create_group", title="Workshop", members=["coordinator", member.status()["member"]])["group_id"]
+        question = act("group_message", group_id=room, revision=1, body="@Quinn Which time?")["event_id"]
+        private = act("message", member_id="coordinator", body="Can you check the draft?")["event_id"]
+        page = self.coordinator.inbox()
+        self.assertEqual([m["id"] for m in page["result"]["messages"]], [private])
+        cursor = page["groups_after"]
+        self.assertIsInstance(cursor, str)
+        client = sdk.Client(team.root/"lead", team.exchange)
+        group = client.inbox(groups_after=cursor)
+        self.assertIsNone(group["groups_after"])
+        self.assertEqual([(m["id"], m["kind"]) for m in group["result"]["messages"]], [(question, "group")])
+        self.assertEqual(client.inbox()["groups_after"], cursor)
+        act("message", member_id="coordinator", body="Can you check one more?")
+        self.assertFalse(client.inbox(groups_after=cursor)["result"]["messages"])
+        self.assertNotEqual(client.inbox()["groups_after"], cursor)
+
     def test_current_role_messaging_recovery_and_departure(self):
         x = self.connect()
         work = x.work

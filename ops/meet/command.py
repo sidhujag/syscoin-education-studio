@@ -43,7 +43,15 @@ def _admission(plan):
     settings = plan["websocket_settings"]
     audio = settings["audio"]["url"]
     video = settings["per_participant_video"]["url"]
-    seconds = plan["automatic_leave_settings"]["max_uptime_seconds"]
+    settings_leave = plan["automatic_leave_settings"]
+    seconds = settings_leave["max_uptime_seconds"]
+    # Keep accepting the smaller pre-upgrade admission during a rolling
+    # upgrade. New connectors bind their silence window to the same horizon.
+    silence = {}
+    if "silence_timeout_seconds" in settings_leave:
+        if type(settings_leave["silence_timeout_seconds"]) is not int:
+            return False
+        silence = dict(silence_timeout_seconds=seconds)
     return (isinstance(name, str) and 0 < len(name) <= 128 and name.isprintable()
             and re.fullmatch(r"https://meet\.google\.com/[a-z]{3}-[a-z]{4}-[a-z]{3}", plan["meeting_url"])
             and re.fullmatch(r"studio-[a-f0-9]{64}", plan["deduplication_key"])
@@ -53,8 +61,8 @@ def _admission(plan):
                                                              screenshare_resolution="720p"))
             and plan["recording_settings"] == dict(format="none",
                 record_participant_speech_start_stop_events=True)
-            and type(seconds) is int and 1 <= seconds <= 1800
-            and plan["automatic_leave_settings"] == dict(max_uptime_seconds=seconds,
+            and type(seconds) is int and 1 <= seconds <= (24 * 60 * 60 if silence else 1800)
+            and settings_leave == dict(max_uptime_seconds=seconds, **silence,
                 waiting_room_timeout_seconds=min(300, seconds),
                 only_participant_in_meeting_timeout_seconds=120))
 

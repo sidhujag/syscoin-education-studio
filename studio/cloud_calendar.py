@@ -1,5 +1,5 @@
 """Read the owner's invitations without modifying Calendar or accepting on anyone's behalf."""
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from hashlib import sha256
 import re
@@ -18,6 +18,8 @@ class Invitation:
     address: str = field(repr=False)
     attempt: int = 0
     organizer: str = field(default="",repr=False,compare=False)
+    # Set only by an authoritative Calendar poll for an already active visit.
+    scheduled: int = field(default=0,compare=False)
 
     @property
     def ticket(self):
@@ -33,7 +35,7 @@ class Invitation:
 
     @property
     def binding(self):
-        # Never persist the Meet URL. Duration edits can only shorten a visit.
+        # Never persist the Meet URL. Calendar edits alone cannot prolong a visit.
         return sha256(f"{self.start}\n{self.address}\n{self.link}".encode()).hexdigest()
 
 
@@ -69,12 +71,14 @@ def guests(attendees, resolve):
     return listed
 
 
-def invitations(events, owner, accounts, now, *, replies=None):
+def invitations(events, owner, accounts, now, *, replies=None, following=None):
     """Admit confirmed occurrences only. Two simultaneous invitations require a choice."""
     if not accounts:
         return {}
     resolve=getattr(accounts,"match",str.casefold)
+    from . import org_attendance
     found={}
+    ongoing={}
     eligible=[]
     for event in occurrences(events):
         ident=event["id"]
@@ -88,10 +92,10 @@ def invitations(events, owner, accounts, now, *, replies=None):
             continue
         try:
             start=_time(event["start"]["dateTime"])
-            end=min(start+1800,_time(event["end"]["dateTime"]))
+            end=min(start+org_store.DAY,_time(event["end"]["dateTime"]))
         except (TypeError,ValueError,KeyError):
             continue
-        if end<=max(start,now) or (start>now and (replies is None or start>=now+org_store.DAY)):
+        if end<=start or (end<=now and not following) or (start>now and (replies is None or start>=now+org_store.DAY)):
             continue
         attendees=event.get("attendees",[])
         if not isinstance(attendees,(list,tuple)):
@@ -105,12 +109,25 @@ def invitations(events, owner, accounts, now, *, replies=None):
                 label=organizer.get("displayName")
                 invite=Invitation(actor,room,link,start,end,email.casefold(),
                                   organizer=label if isinstance(label,str) else "")
+                lease=(following or {}).get((actor,room))
+                if (lease and invite.binding==lease["binding"] and end>=lease["scheduled"]
+                        and start<=now<lease["ceiling"]):
+                    # Never use a changed end date to admit a fresh visit.
+                    ongoing[actor]=replace(invite, scheduled=lease["scheduled"],
+                                            end=min(lease["ceiling"],now+org_attendance.FRESH))
+                if end<=now:
+                    continue
                 if start<=now:
                     found.setdefault(invite.actor,set()).add(invite)
                 # A signed guest proof is a Calendar identity, never a mailbox.
                 if replies is not None and guest and "@" in email and guest["email"].isascii():
                     eligible.append((invite,event))
     current={a:next(iter(rows)) for a,rows in found.items() if len(rows)==1}
+    for actor,invite in ongoing.items():
+        # Do not use the continuation path to bypass a collision during the
+        # original appointment. A running overrun, however, keeps its seat.
+        if actor not in found or actor in current or now>=invite.scheduled:
+            current[actor]=invite
     if replies is not None:
         from . import org_invited
         for invite,event in eligible:
@@ -187,7 +204,7 @@ class Calendar:
             self.session=AuthorizedSession(Credentials.from_service_account_file(keyfile,scopes=[scope]))
         self.owner,self.workspace=owner,workspace
 
-    def poll(self, now, *, replies=None):
+    def poll(self, now, *, replies=None, following=None):
         def stamp(t):
             return datetime.fromtimestamp(t,timezone.utc).isoformat()
         url="https://www.googleapis.com/calendar/v3/calendars/"+quote(self.owner,safe="")+"/events"
@@ -196,7 +213,8 @@ class Calendar:
         organizer="email,displayName,self" if aliases else "email,displayName"
         if aliases:
             detail+=tags.FIELDS
-        params=dict(singleEvents="true",timeMin=stamp(now-1800),timeMax=stamp(now+1),
+        earliest=min([now-1800]+[r["scheduled"]-1 for r in (following or {}).values()])
+        params=dict(singleEvents="true",timeMin=stamp(earliest),timeMax=stamp(now+1),
                     maxResults=100,fields=f"nextPageToken,items({detail}id,status,organizer({organizer}),start/dateTime,"
                     "end/dateTime,hangoutLink,attendeesOmitted,attendees(email,responseStatus))")
         if self._hosted:
@@ -222,7 +240,7 @@ class Calendar:
                 replies=None
         with org_store.database(self.workspace) as db:
             accounts=contacts(db,config=getattr(self,"config",None))
-        return invitations(items,self.owner,accounts,now,replies=replies)
+        return invitations(items,self.owner,accounts,now,replies=replies,following=following)
 
 
 def _later(event, now):

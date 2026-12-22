@@ -336,7 +336,7 @@ export function voicePanel(api,speaker=()=>{},sessionEnd=()=>Infinity,messageSav
     clearSources();
     const c=active={member,ticket:crypto.randomUUID(),audio:new Audio(),words:[],receipts:[],sources:new Set(),
                     seen:new Set(),progress:new Map(),queue:Promise.resolve()};
-    const limit=remaining<1830?" · About "+Math.floor((remaining-30)/60)+" min before sign-in expires":"";
+    const limit=remaining<3630?" · About "+Math.floor((remaining-30)/60)+" min before sign-in expires":"";
     view(c);status("Waiting for microphone access…"+limit);
     try{
       const mic=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true,noiseSuppression:true}});
@@ -356,9 +356,13 @@ export function voicePanel(api,speaker=()=>{},sessionEnd=()=>Infinity,messageSav
       };
       const lost=()=>{if(c.ending)finish(c);else if(c===active)close("Voice disconnected. You can call again.");};
       peer.onconnectionstatechange=()=>{
-        clearTimeout(c.disconnect);
-        if(peer.connectionState==="disconnected"){
-          c.disconnect=setTimeout(lost,3500);
+        // ICE can be briefly disconnected during a network handoff. Keep
+        // this one session and its receipts. Explicit hang-up stays immediate.
+        if(peer.connectionState==="connected"){
+          clearTimeout(c.disconnect);
+          c.disconnect=null;
+        }else if(peer.connectionState==="disconnected"&&!c.disconnect){
+          c.disconnect=setTimeout(lost,8000);
         }
         if(c===active)media(c);
         if(["closed","failed"].includes(peer.connectionState))lost();
@@ -384,11 +388,15 @@ export function voicePanel(api,speaker=()=>{},sessionEnd=()=>Infinity,messageSav
       c.motion=res.motion;
       c.negotiated=true;
       media(c);
-      c.deadline=setTimeout(()=>{
-        if(c===active)close("Time’s up. The call has ended.");
-      },Math.max(0,res.expires*1000-Date.now()));
+      const expired=()=>{
+        if(c!==active)return;
+        const signin=(sessionEnd()??Infinity)-Date.now()/1000<90;
+        $("call-renew").hidden=!signin;
+        close(signin?"Your Studio session is ending. Sign in again to call.":"The voice session ended.");
+      };
+      c.deadline=setTimeout(expired,Math.max(0,res.expires*1000-Date.now()));
       c.watch=setInterval(()=>{
-        if(Date.now()>=res.expires*1000)close("Time’s up. The call has ended.");
+        if(Date.now()>=res.expires*1000)expired();
         else flush(c,[],true);
       },12000);
     }catch(e){

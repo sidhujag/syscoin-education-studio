@@ -199,7 +199,9 @@ class Stage:
             call = current_visit(db, service, invite, bot, revision)
             if call is None:
                 raise org_store.Conflict("The Meet visit changed.")
-            return call_media.media_options(db, invite.actor), min(invite.end, call["expires"])
+            attendance = db.execute("SELECT expires FROM org_attendance WHERE ticket=?",
+                                    (invite.ticket,)).fetchone()
+            return call_media.media_options(db, invite.actor), min(attendance[0], call["expires"])
 
     async def _stream(self, service, bot, name, authorize):
         try:

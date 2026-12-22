@@ -228,8 +228,9 @@ def setup(db, who, now, model, *, shared=False, swarm=None, screen=False):
         # utterance, play a clip over them or schedule periodic nudges.
         items.append(_opening(db,actor,now,history))
     tools=[dict(type="web_search"),cloud_toolkit.schema()]
-    guide+=("\nYou decide when your part in this call is over. You can wrap up and use leave_call. "
-            "A natural pause or waiting for someone else is fine. No need to fill it or hang up.")
+    guide+=("\nStay for the conversation. A pause, a completed task, a new speaker or the scheduled "
+            "end is not a request to hang up. Silence is fine. Use leave_call when asked to leave "
+            "or for privacy. The connection handles the caller or meeting owner's departure.")
     status=cloud_toolkit.schema(cloud_toolkit.studio_status)
     if independent:
         boundary=("\nYou are using Studio's shared voice service. Your independent worker, private memory "
@@ -332,6 +333,7 @@ def reserve(service, actor, ticket, *, room="", expiry=None, invitation=None, sc
             raise store.Conflict("A call is already in progress or has ended.")
         if invitation:
             org_attendance.claim(db,invitation,now)
+            org_attendance.follow_host(db,ticket,invitation.end,ends)
         if not room:
             from . import org_dialogue_index
             org_dialogue_index.prepare(db,actor)
@@ -874,7 +876,8 @@ def process(service,ticket,payload,*,meeting=False,terminal=False,stage_ready=Fa
         # During departure an already queued media/tool batch may arrive
         # before the final receipt. Ignore its actions without killing the
         # recorder that still owns the terminal usage and earlier speech.
-        withdrawn=meeting and not org_attendance.allowed(db,ticket,now)
+        attending,until=org_attendance.window(db,ticket,now) if meeting else (True,None)
+        withdrawn=not attending
         closing=withdrawn or (not tasks and bool(payload.get("lines") or payload.get("responses")
                                    or payload.get("seconds") is not None))
         call,who=current(db,service,ticket,now,revision=None if meeting else revision,closing=closing,settling=True)
@@ -908,7 +911,7 @@ def process(service,ticket,payload,*,meeting=False,terminal=False,stage_ready=Fa
         draining=closing and now>=call["expires"]
         # A last fragment can straddle the cutoff. It cannot cancel a valid
         # usage receipt or another speaker's earlier words in the same batch.
-        cutoff=(call["expires"]-call["start"])*1000
+        cutoff=(min(call["expires"],until or call["expires"])-call["start"])*1000
         lines=payload.get("lines",[])
         if not isinstance(lines,list) or len(lines)>24:
             raise ValueError("Invalid spoken history.")

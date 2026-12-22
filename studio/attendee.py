@@ -3,7 +3,7 @@ import json
 import re
 import secrets
 from abc import ABC, abstractmethod
-from http.client import HTTPConnection
+from http.client import HTTPConnection, HTTPException
 from urllib.parse import parse_qs, urlencode, urlsplit
 
 
@@ -82,6 +82,10 @@ class ParticipantProvider(ABC):
         """Optional caption and participant events, normalized for the existing relay."""
         raise NotImplementedError
 
+    def updates(self, bot, since, transcript_since):
+        """Providers that read both feeds together use their common cursor."""
+        return self.observations(bot, since)
+
 
 def participants(api):
     """Both the paired server and the operator command speak Attendee."""
@@ -124,6 +128,9 @@ class AttendeeProvider(ParticipantProvider):
                       "waiting_room_timeout_seconds":min(300,remaining),
                       "only_participant_in_meeting_timeout_seconds":120})
         if self.supports_roster:
+            # A quiet audience or a long screenshare is not a departure.
+            # Do not let the adapter's default silence policy end the visit.
+            plan["automatic_leave_settings"]["silence_timeout_seconds"]=remaining
             plan["recording_settings"]["record_participant_speech_start_stop_events"]=True
         if presentation:
             plan["websocket_settings"]["per_participant_video"]=cloud_presentation.settings(presentation)
@@ -150,12 +157,20 @@ class AttendeeProvider(ParticipantProvider):
         return self._state(result.get("state"))
 
     def observations(self, bot, since):
-        # Rebuild the route on the original participant even when paged.
+        return self.updates(bot, since, since)
+
+    def updates(self, bot, since, transcript_since):
+        # A caption interruption must not hide a host exit. Keep that cursor
+        # behind so a later fetch can still reconcile the missing words.
         path="/"+bot
-        query="?"+urlencode({"updated_after":since}) if since else ""
-        rows=self.api(path+"/transcript"+query,timeout=.7)
-        if not isinstance(rows,list):
-            raise ValueError("Missing transcript.")
+        query="?"+urlencode({"updated_after":transcript_since}) if transcript_since else ""
+        try:
+            rows=self.api(path+"/transcript"+query,timeout=.7)
+            if not isinstance(rows,list) or any(not isinstance(row,dict) for row in rows):
+                rows=None
+        except (OSError, HTTPException, ValueError, RuntimeError):
+            rows=None
+        # Rebuild the route on the original participant even when paged.
         events=[]
         params={"after":since} if since else {}
         for _ in range(12):

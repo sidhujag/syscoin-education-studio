@@ -679,13 +679,18 @@ async def visit(service, api, lobby, invite, floor, *, connect=sdk, authorize=No
     normal=False
     opened=False
     confirmed=asyncio.Event()
+    organizer_left=asyncio.Event()
+    # The connector must have a finite cleanup horizon if the watcher dies.
+    # An active visit still needs the checked, shorter attendance lease each second.
+    maximum=invite.start+cloud_voice.LENGTH if api.supports_roster else invite.end
+    maximum=max(invite.end,maximum)
     departure=None
     def leave(disruption):
         nonlocal departure
         if bot and not departure:
             departure=asyncio.create_task(asyncio.to_thread(_leave,api,bot,disruption))
     claim=asyncio.create_task(asyncio.to_thread(cloud_voice.reserve,service,invite.actor,invite.ticket,
-                                              room=invite.room,expiry=invite.end,invitation=invite))
+                                              room=invite.room,expiry=maximum,invitation=invite))
     try:
         await asyncio.shield(claim)
     except asyncio.CancelledError as exc:
@@ -705,8 +710,8 @@ async def visit(service, api, lobby, invite, floor, *, connect=sdk, authorize=No
         slot=lobby.slot() if video else contextlib.nullcontext()
         async with (lobby.slot() as (address,connected),slot as incoming,
                     cloud_meet_stage.open_stage(api,lobby,invite) as stage):
-            remaining=floor.limits.get(invite.ticket,invite.end)-int(time.time())
-            if remaining<=0:
+            remaining=floor.limits.get(invite.ticket,maximum)-int(time.time())
+            if remaining<=0 or time.time()>=invite.end:
                 return
             def create_bot():
                 if authorize:
@@ -801,6 +806,8 @@ async def visit(service, api, lobby, invite, floor, *, connect=sdk, authorize=No
                         floor.opened=True
                     if track:
                         from .cloud_captions import Captions
+                        from .cloud_meet_presence import Attendance
+                        owner=Attendance()
                         speakers=Captions(api,bot,int(time.time()*1000))
                         guidance.organizer=lambda:(speakers.present(floor.organizer(invite))
                             if speakers.watermark and 0<=time.time()*1000-speakers.watermark<5000 else "")
@@ -811,6 +818,23 @@ async def visit(service, api, lobby, invite, floor, *, connect=sdk, authorize=No
                         async with poll:
                             evidence=await asyncio.to_thread(speakers.fetch,int(time.time()*1000))
                             speakers.ingest(*evidence)
+                            owner.update(speakers.events,floor.organizer(invite))
+                            if owner.left:
+                                # Close the authority for tools and speech while
+                                # the relay is still able to drain final usage.
+                                try:
+                                    await asyncio.to_thread(_host_departed,service,invite.ticket)
+                                finally:
+                                    organizer_left.set()
+                                return
+                            # A recent, unambiguous host is needed to run over.
+                            # No writes during the rest of an ordinary meeting.
+                            clock=time.time()
+                            if (owner.confirmed and maximum>invite.end and clock>=invite.end-2*org_attendance.FRESH
+                                    and 0<=clock*1000-speakers.watermark<5000
+                                    and (owner.checked is None or clock-owner.checked>=7)):
+                                await asyncio.to_thread(_observed_host,service,invite.ticket,int(clock))
+                                owner.checked=clock
                             if presentation:
                                 presentation.roster(speakers.events.values())
                     async def identify():
@@ -845,10 +869,11 @@ async def visit(service, api, lobby, invite, floor, *, connect=sdk, authorize=No
                             stream.cancel()
                             presentation.clear()
                             await asyncio.gather(stream,return_exceptions=True)
-            deadline=asyncio.timeout(max(.01,invite.end-time.time()))
+            deadline=asyncio.timeout(max(.01,maximum-time.time()))
             try:
                 async with deadline:
-                    await _first(_status(api,bot,joined),media(),_control(service,invite.ticket,guidance.ready))
+                    await _first(_status(api,bot,joined),media(),_control(service,invite.ticket,guidance.ready),
+                                 organizer_left.wait())
             except TimeoutError:
                 if not deadline.expired():
                     raise
@@ -963,11 +988,12 @@ def _poll(service,calendar,api,now,running):
                     id INTEGER PRIMARY KEY CHECK(id=1), generation INTEGER NOT NULL)""")
         generation=db.execute("""INSERT INTO org_calendar_poll VALUES(1,1)
                     ON CONFLICT(id) DO UPDATE SET generation=generation+1 RETURNING generation""").fetchone()[0]
+        following=org_attendance.following(db,now)
     _reconcile(service,api,now,running)
     error=None
     replies=[]
     try:
-        events=calendar.poll(now,replies=replies)
+        events=calendar.poll(now,replies=replies,**({"following":following} if following else {}))
         if time.time()-now>=org_attendance.FRESH:
             raise store.Conflict("The calendar check took too long.")
     except Exception as exc:
@@ -997,6 +1023,17 @@ def _poll(service,calendar,api,now,running):
     if error is not None:
         raise error
     return selected
+
+
+def _host_departed(service,ticket):
+    with store.database(service.swarm.db_path,write=True) as db:
+        if org_attendance.allowed(db,ticket,int(time.time())):
+            org_attendance.leaving(db,ticket,int(time.time()))
+
+
+def _observed_host(service,ticket,now):
+    with store.database(service.swarm.db_path,write=True) as db:
+        org_attendance.observe_host(db,ticket,now)
 
 
 def _observed(service,ok):
@@ -1033,14 +1070,18 @@ async def watch(service,calendar,api,lobby,stop,*,interval=20,attend=visit,
             departing=[]
             for actor,(invite,task) in tuple(running.items()):
                 current=events.get(actor)
-                # A duration edit alone can shorten the current authorization.
-                # Never extend the original window or wait for the next poll to leave.
+                # A change to a shorter event or cancellation still takes
+                # effect immediately. Only a live, rechecked host can extend it.
                 same=current and replace(current,end=invite.end)==invite
                 if same:
                     # Labels are ephemeral and may change without a new ticket.
                     # A superseded poll carries no fresh identity information.
                     floors[invite.room].organizers[invite.ticket]=(
                         "" if isinstance(events,_Retained) else current.organizer)
+                if (same and current.scheduled and current.end>invite.end
+                        and current.scheduled==(invite.scheduled or invite.end) and not task.done()):
+                    invite=current
+                    running[actor]=(invite,task)
                 if same and current.end<invite.end and not task.done():
                     invite=current
                     running[actor]=(invite,task)

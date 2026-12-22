@@ -2939,7 +2939,7 @@ test("Closing the member before microphone consent cannot make a paid call",asyn
 // local Live channel let the test time permissions, sessions and disconnects.
 let cameraBrowser;
 after(()=>cameraBrowser?.close());
-async function screenCall(t,{width=390,mode="",motion}={}){
+async function screenCall(t,{width=390,mode="",motion,duration=1800}={}){
   if(mode.startsWith("camera"))cameraBrowser??=await chromium.launch({executablePath:process.env.CHROME_PATH,
     args:["--use-fake-device-for-media-stream","--use-fake-ui-for-media-stream"]});
   const fixture=await portal(t,{width,engine:mode.startsWith("camera")?cameraBrowser:browser});
@@ -3070,7 +3070,7 @@ async function screenCall(t,{width=390,mode="",motion}={}){
     probe.audio=()=>probe.mic.getAudioTracks()[0];
   },mode);
   handlers.voice=async body=>body.action==="start"?
-    mode==="lost answer"?"drop":{sdp:await p.evaluate(sdp=>probe.answer(sdp),body.sdp),expires:now+1800,motion}:
+    mode==="lost answer"?"drop":{sdp:await p.evaluate(sdp=>probe.answer(sdp),body.sdp),expires:now+duration,motion}:
     body.action==="end"?{ended:true}:{events:[]};
   await open();
   await p.click('[data-member="coordinator"]');
@@ -3106,6 +3106,41 @@ async function screenCall(t,{width=390,mode="",motion}={}){
   }
   return {...fixture,share,failed};
 }
+
+for(const width of [320,1180])test("Private call · keeps the same caller past half an hour at "+width,async t=>{
+  const {p,posts}=await screenCall(t,{width,duration:3540});
+  const calls=action=>posts.filter(r=>r.op==="voice"&&r.body.action===action);
+  const until=async seconds=>{
+    const ms=(now+seconds)*1000-await p.evaluate(()=>Date.now());
+    assert.ok(ms>0);
+    await p.clock.fastForward(ms);
+  };
+  await until(1799);
+  await p.evaluate(()=>probe.connection("disconnected"));
+  await p.clock.fastForward(6700);
+  await p.evaluate(()=>probe.connection("connected"));
+  await until(3000);
+  assert.equal(await p.evaluate(()=>probe.audio().readyState),"live");
+  assert.equal(await p.isVisible("#hangup"),true);
+  assert.deepEqual([calls("start").length,calls("end").length],[1,0]);
+  const ended=p.waitForResponse(r=>r.url().includes("op=voice")&&r.request().postDataJSON().action==="end");
+  await p.click("#hangup");
+  assert.equal(await p.evaluate(()=>probe.audio().readyState),"ended");
+  await p.clock.fastForward(2000);
+  await ended;
+  await p.clock.fastForward(8000);
+  assert.equal(calls("end").length,1);
+  assert.equal(calls("end")[0].body.ticket,calls("start")[0].body.ticket);
+  assert.equal(calls("start").length,1);
+});
+
+test("Private call · a short authorized expiry still ends a longer conversation",async t=>{
+  const {p,posts}=await screenCall(t,{duration:90});
+  await p.clock.fastForward(92000);
+  await p.waitForSelector("#call-status:has-text('session ended')");
+  assert.equal(await p.evaluate(()=>probe.audio().readyState),"ended");
+  assert.equal(posts.filter(r=>r.op==="voice"&&r.body.action==="start").length,1);
+});
 
 test("Private screen · absent in Meet and in a group conversation",async t=>{
   const {p,open,user,handlers,posts}=await portal(t,{width:320});
@@ -14985,7 +15020,7 @@ for(const [width,height] of [[320,432],[390,844],[1180,540]])test("Private video
   assert.equal(await p.evaluate(()=>document.activeElement.id),"call-more");
   await p.evaluate(()=>probe.connection("disconnected"));
   assert.equal(await p.evaluate(()=>probe.tracks[0].readyState),"ended");
-  await p.clock.fastForward(3600);
+  await p.clock.fastForward(8100);
   await p.waitForSelector("#call-status:has-text('disconnected')");
   assert.ok(await p.isHidden("#call-tools")&&await p.isHidden("#call-presentation"));
   assert.equal(await p.inputValue("#draft"),"I have another question?");

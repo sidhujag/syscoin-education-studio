@@ -79,6 +79,15 @@ class Counts(TestCase):
     def test_explicit_total_cannot_replace_a_missing_sample(self):
         self.exercise(FOUR)
 
+    def test_an_insufficient_selection_reports_the_required_number_of_runs(self):
+        for n in (2, 3, 4):
+            brief = f"Run {n} trials each of lookup-v1 and zksys-rpc-v1."
+            with self.subTest(count=n), self.assertRaisesRegex(org_evidence.TrialRuleError,
+                                                              f"at least {2*n} distinct runs"):
+                org_research._requirement("Compare", brief, TARGETS, dict(FOUR, minimum_executions=2*n-1))
+        with self.assertRaisesRegex(org_evidence.TrialRuleError, "at least 10 distinct runs.*up to 8"):
+            org_research._requirement("Compare", "Run ten trials of lookup-v1.", TARGETS)
+
     def test_named_counts_and_equal_splits_round_trip(self):
         # Includes the exact breakdown copied from the task receipt.
         for brief in ("Run four trials: lookup-v1 twice and zksys-rpc-v1 twice.",
@@ -456,6 +465,9 @@ class Counts(TestCase):
         for intro in ("The authors reported their run counts", "The paper gives the record of both runs",
                       "The study lists the run-by-run results", "Published results",
                       "The authors provide their run totals", "The paper lists timings and run counts",
+                      "The authors list times and repeat counts", "The study provides run and repeat totals",
+                      "The authors record repeat counts", "The authors compare required run totals",
+                      "The study lists methods and required repeat totals",
                       "The paper records the run counts for lookup-v1 and zksys-rpc-v1"):
             source = f"{intro}: “{quote}”"
             with self.subTest(intro=intro):
@@ -473,6 +485,15 @@ class Counts(TestCase):
         for lead in ("To verify the study, ", "Check the published report and "):
             for instruction in ("please run", "run", "schedule and run"):
                 brief = f'{lead}{instruction} "lookup-v1" and "zksys-rpc-v1" twice each.'
+                row = dict(title="Compare", brief=brief, criterion=TARGETS)
+                with self.subTest(brief=brief):
+                    self.assertEqual(org_research._requirement(**row), FOUR)
+                    self.assertEqual(org_evidence.benchmark_minimums(row, 4), COUNTS)
+
+    def test_a_quoted_list_of_names_is_one_object_of_the_request(self):
+        for intro in ("To verify the study, ", "To verify the study ", "Check the paper and "):
+            for names in ("lookup-v1 and zksys-rpc-v1", "lookup-v1, zksys-rpc-v1"):
+                brief = f"{intro}please run two trials each of “{names}”."
                 row = dict(title="Compare", brief=brief, criterion=TARGETS)
                 with self.subTest(brief=brief):
                     self.assertEqual(org_research._requirement(**row), FOUR)

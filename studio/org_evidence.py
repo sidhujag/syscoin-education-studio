@@ -444,11 +444,16 @@ def _objective(*fields,research=True):
 def _blocks(fields,research,sources=None):
     """Unwrap prose without collapsing lists, labels or independent requirements."""
     def instruction(clause):
+        clause=clause.removeprefix("please ")
         action=_REQUEST.match(clause)
+        if not action and (modal:=_OBLIGATION.search(clause)):
+            action=_REQUEST.search(clause,modal.end())
         if not action:
             return False
         rest=clause[action.end():].lstrip()
-        return not rest or _REQUIRES.match(rest) or _TIMES.search(rest) or _REPRODUCE.match(clause)
+        # The action itself cannot be its own object. A word like
+        # "repeat" can modify a noun in the speaker's caption.
+        return not rest or _REQUIRES.match(rest) or _TIMES.match(rest) or _FIXTURE.match(rest)
 
     def separate_quotes(field):
         """Keep a speaker's introduction and its quoted measurements together."""
@@ -458,8 +463,10 @@ def _blocks(fields,research,sources=None):
         pieces=[]
         start=0
         for match in _SOURCE_SPANS.finditer(field):
-            # A quoted subject can be the object of a local instruction.
-            if not match[1] or _FIXTURE.fullmatch(key(match[2])):
+            # Quotation marks around names alone do not introduce
+            # measurements or end the instruction that names them.
+            if not match[1] or all(_FIXTURE.fullmatch(name.strip()) for name in
+                                   re.split(r",\s*(?:and\s+)?|[;&]|\band\b",key(match[2]))):
                 continue
             before=field[start:match.start()]
             speakers=list(_QUOTED_SPEAKER.finditer(before))
@@ -473,7 +480,10 @@ def _blocks(fields,research,sources=None):
             # noun phrases. A local action needs an object or measurement
             # of its own, or can take the quotation itself as its object.
             lead=key(tail)
-            if _OBLIGATION.search(lead) or any(instruction(clause.strip()) for clause in _CLAUSE.split(lead)):
+            # Verbs governed by the named speaker describe the source.
+            # Only a separate direction can make the quote our task.
+            clauses=_CLAUSE.split(lead)
+            if any(instruction(part.strip()) for part in clauses[2::2]):
                 continue
             # The caption can name the subjects even if the quote only
             # refers to "each". Its names stay with the cited work.
@@ -1112,8 +1122,10 @@ def _rule(choice,linked,approved=None,*,prior=False):
     # Different benchmarks require different executions. A higher overall
     # minimum still applies, even when both individual counts are met.
     minimum=max(minimum,sum(fixtures.values()),2 if rule=="equal_output" else 1,*_counts(text))
-    if minimum>8 or (selected and selected<minimum and not prior):
-        raise TrialRuleError("Keep the required number of distinct runs, up to eight.")
+    if minimum>8:
+        raise TrialRuleError(f"This assignment needs at least {minimum} distinct runs. Split it into assignments of up to 8 runs each.")
+    if selected and selected<minimum and not prior:
+        raise TrialRuleError(f"Choose at least {minimum} distinct runs to meet this assignment.")
     result=dict(minimum_executions=minimum,trial_check=rule or "observe")
     if rule=="target":
         result.update(comparator=approved["comparator"],target=approved["target"])

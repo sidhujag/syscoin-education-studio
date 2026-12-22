@@ -4,7 +4,7 @@ import sqlite3
 import time
 from uuid import uuid4
 
-from . import agent_discovery, agent_inference, agent_models, agent_tools, client_expenses
+from . import agent_discovery, agent_inference, agent_models, agent_tools, client_expenses, source_ref
 from .client_connector import WorkspaceOffline
 from .agent_core import Step, Turn
 from .agent_store import database, digest, encode, local_only, next_goal, text
@@ -194,17 +194,6 @@ class _Wait(Exception):
         self.details = details
 
 
-def _record_line(row, scope, tool):
-    """Resolve only the declared structure. Incidental mentions are not labels."""
-    lines = row["brief"].splitlines()
-    if scope.get("match") != "format":
-        return agent_discovery.labeled_record(lines, row["objective"].strip())
-    matches = [s for s in lines if s.strip() and not agent_discovery.ambiguous(tool, s, scoped=True)]
-    if len(matches) != 1:
-        raise _Wait("help", agent_discovery.RECORD_HELP)
-    return matches[0]
-
-
 def _planned_input(db, row, step, agent):
     """Check saved lines and argument plans before execution and before delivery."""
     saved = db.execute("SELECT value,receipt FROM checkpoints WHERE goal=? AND step=?", (row["id"], step)).fetchone()
@@ -214,7 +203,6 @@ def _planned_input(db, row, step, agent):
     argument = agent_discovery.argument(db, row)
     value = plan["plan"] if argument is None else argument
     if "selection" in plan:
-        from . import source_ref
         if source_ref.read(row["brief"], plan["selection"]) != value:
             raise _Wait("help", "The selected passage changed. Review the original brief.")
     # Earlier versions stored a guessed boundary. An old plan must not
@@ -225,10 +213,10 @@ def _planned_input(db, row, step, agent):
     binding = agent_discovery.bind_input(card, value, scoped=scope is not None)
     if plan.get("select_record") or binding is None or binding.get("input_ref") != plan.get("input_ref"):
         raise _Wait("help", agent_discovery.RECORD_HELP)
-    if (argument is None and scope and card.get("reader") and receipt.get("route") in agent_models.LOCAL
-            and _record_line(row, scope, card) != value):
-        raise _Wait("help", agent_discovery.RECORD_HELP)
-    from . import source_ref
+    if argument is None and scope and card.get("reader") and receipt.get("route") in agent_models.LOCAL:
+        chosen = agent_discovery.record_line(row, scope, card)
+        if not chosen or chosen[1] != value:
+            raise _Wait("help", agent_discovery.RECORD_HELP)
     ref = plan.get("input_ref")
     return tool, source_ref.read(value, ref) if ref else value, ref, connection
 
@@ -331,11 +319,16 @@ class Personal:
             argument = agent_discovery.argument(db, row)
             select_line = pin is not None and argument is None
             if select_line:
+                number = None
                 objective, _, source = prompt.partition("\n")
                 scope = agent_discovery.selection(db, row)
                 if scope and self.candidate.get("reader"):
-                    source = _record_line(row, scope, self.candidate) or source
-                    prompt = objective + "\n" + source
+                    chosen = agent_discovery.record_line(row, scope, self.candidate)
+                    if chosen:
+                        number, source = chosen
+                        prompt = objective + "\n" + source
+                    elif scope.get("match") == "format":
+                        raise _Wait("help", agent_discovery.RECORD_HELP)
                 if not source.strip():
                     raise _Wait("help", "Use provide GOAL TEXT to supply evidence for the local tool.")
             external = bool(db.execute("SELECT 1 FROM originated WHERE goal=?", (self.goal,)).fetchone())
@@ -370,9 +363,9 @@ class Personal:
                     raise _Wait("help", "No unique source line matched. Replan with an explicit tool input.")
                 result = matches.pop()
             if self.candidate.get("reader") and result != row["brief"]:
-                from . import source_ref
                 try:
-                    self.passage = source_ref.locate(row["brief"], result)
+                    self.passage = (source_ref.line(row["brief"], number) if number
+                                    else source_ref.locate(row["brief"], result))
                 except ValueError:
                     raise _Wait("help", agent_discovery.RECORD_HELP) from None
         return result, {k: receipt[k] for k in ("route", "effort", "usage_ref", "tokens",

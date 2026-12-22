@@ -103,6 +103,50 @@ class Records(TestCase):
                         else:
                             self.assertEqual(Agent(self.agent.path).run(goal=key, decide=True), result)
 
+    def test_a_copy_within_another_value_is_not_an_extra_row(self):
+        target = "Tag 8 target[Zulu]"
+        other = "Tag 15 note[" + target + "]"
+        for rows in ((target, other), (other, target), (target, target)):
+            for by_format in (False, True):
+                brief = "\r\n".join(rows)
+                goal = self.agent.goal("Tag 8", tool="Target", text=brief, exact=True,
+                                       selection=source_ref.records(brief, by_format=by_format))
+                with self.subTest(rows=rows, by_format=by_format), patch.object(
+                        agent_tools, "execute", wraps=agent_tools.execute) as run:
+                    result = self.agent.run(goal=goal, steps=1)
+                    if rows[0] == rows[1]:
+                        self.assertEqual(result["state"], "help")
+                        run.assert_not_called()
+                        continue
+                    self.assertEqual(result["state"], "ready")
+                    with self.agent.store() as db:
+                        plan = agent_local.checkpoint(db, goal, 1)  # Declaring rows records the input first.
+                    self.assertEqual(plan["selection"], source_ref.line(brief, rows.index(target) + 1))
+                    result = Agent(self.agent.path).run(goal=goal, steps=2)
+                    self.assertEqual(result["text"], "Zulu")
+                    self.assertEqual(Agent(self.agent.path).run(goal=goal, steps=3), result)
+                    run.assert_called_once()
+                    self.assertEqual(run.call_args.args[4], target)
+
+    def test_opaque_marker_cannot_read_inside_a_group_or_quoted_name(self):
+        examples = [dict(input="#<East>!", output="East"), dict(input="&<West>?", output="West")]
+        reader = agent_synthesis.reader(agent_synthesis.proposal("Direction", examples))
+        self.assertFalse(reader["fields"])
+        for sample in ('"<North>"', '“<North>”', '(nested <North>)', 'doc[<North>]', '<other <North>>'):
+            for suffix in ("", " <South>"):
+                self.assertTrue(agent_discovery.ambiguous_input(reader, sample + suffix, scoped=True))
+            self.assertFalse(agent_discovery.ambiguous_input(reader, "<South> " + sample, scoped=True))
+
+    def test_delimiter_can_border_a_value_but_cannot_read_from_it(self):
+        for tail in ("", "@x"):
+            def sample(color, country):
+                return dict(input=f"code[{color}{tail}] place[{country}]", output=country)
+            examples = [sample("red", "Kenya"), sample("blue", "Italy")]
+            reader = agent_synthesis.reader(agent_synthesis.proposal("Location", examples))
+            record = sample("yellow", "Norway")["input"]
+            self.assertEqual(agent_discovery.ambiguous_input(reader, record, scoped=True), bool(tail))
+            self.assertTrue(agent_discovery.ambiguous_input(reader, "log(" + record + ")", scoped=True))
+
     def test_literal_reader_requires_its_own_opening_and_a_unique_complete_value(self):
         for body in ("target(x)", "target[]", "target[x] target[y]", "outer(inner(x) target[y])",
                      'target["x" note[y]', "target['x'"):
@@ -113,12 +157,13 @@ class Records(TestCase):
 
     def test_quoted_data_cannot_hide_a_second_value_or_create_a_surface_field(self):
         for body in ("owner[O'Neil] target[A] supplier[D'Arcy] target[B]",
-                     'memo="other="inside" target[A]"', '"target[A]"', "(target[A])"):
+                     'memo="other="inside" target[A]"', '"target[A]"', "(target[A])", '“target[A]”',
+                     "memo=‘target[A]’", "〈target[A]〉", "（target[A]）"):
             for inputs in (dict(args=body), source_ref.record(body)):
                 key = self.agent.goal("target", tool="auto", exact=True, **inputs)
                 with self.subTest(body=body, inputs=inputs), patch.object(agent_tools, "execute", side_effect=AssertionError):
                     self.assertEqual(self.agent.run(goal=key, steps=3)["state"], "help")
-        for data in ("owner[O'Neil]", "height[6' 2\"]", r'memo="earlier \"target[B]\""'):
+        for data in ("owner[O'Neil]", "owner=“D’Arcy”", "height[6' 2\"]", r'memo="earlier \"target[B]\""'):
             key = self.agent.goal("target", tool="auto", args=data+" target[A]", exact=True)
             with self.subTest(data=data):
                 self.assertEqual(self.agent.run(goal=key, steps=3)["text"], "A")

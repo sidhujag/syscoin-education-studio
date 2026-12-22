@@ -151,18 +151,26 @@ _LABEL = agent_synthesis.LABEL
 # is content, even when a learned extractor searches for the quote.
 _KEY = rf"""(?:"([^"\r\n]+)"|'([^'\r\n]+)'|{agent_synthesis.KEY})"""
 _BRACKET = agent_synthesis.BRACKET
-_FIELDS = re.compile(rf"""{_KEY}\s*(?:[=:]\s*(?:["']|{_BRACKET})?|{_BRACKET})\s*""")
+_TOKEN = rf"""(?:["']|{_BRACKET}|[^\x00-\x7f\w\s])"""
+_FIELDS = re.compile(rf"""{_KEY}\s*(?:[=:]\s*{_TOKEN}?|{_BRACKET})\s*""")
 # Unlabelled groups and quotations can enclose sample fields too.
-_SURFACE = re.compile(_FIELDS.pattern + rf"""|{_BRACKET}|(?<!\w)["']""")
+_SURFACE = re.compile(_FIELDS.pattern + "|" + _TOKEN)
 RECORD_HELP = "Choose the source passage for this reading, or clarify which record and value to use."
 
 
-def labeled_record(lines, key):
-    """Resolve a unique row prefix, never a substring or a mention inside a value."""
+def record_line(row, scope, card):
+    """Keep the original row number. Copies in other values do not create rows."""
+    lines = enumerate(row["brief"].splitlines(), 1)
+    if scope.get("match") == "format":
+        found = [(n, line) for n, line in lines if line.strip() and not ambiguous(card, line, scoped=True)]
+        return found[0] if len(found) == 1 else None
+    key = row["objective"].strip()
     label = re.compile(r"\s*" + re.escape(key) + r"(?![\w.-])")
-    rows = [line for line in lines if label.match(line)]
-    if len(rows) == 1 and (first := _FIELDS.search(rows[0])) and rows[0][:first.start()].strip() == key:
-        return rows[0]
+    found = [(n, line) for n, line in lines if label.match(line)]
+    if len(found) == 1:
+        number, line = found[0]
+        if (first := _FIELDS.search(line)) and line[:first.start()].strip() == key:
+            return number, line
 
 
 def _reader_keys(reader):
@@ -174,30 +182,41 @@ def _bind(reader, text, scoped):
     keys = set(_reader_keys(reader))
     positions = agent_synthesis.positions(reader, text) or ()
     hidden = False
-    fields, end = {}, 0
-    tokens = _SURFACE if keys else _FIELDS
-    while label := tokens.search(text, end):
+    fields = {}
+    scan = end = 0
+    while label := _SURFACE.search(text, scan):
         key = label[label.lastindex] if label.lastindex else None
-        close = agent_synthesis.PAIRS.get(label[0].rstrip()[-1])
+        opener = label.start() + len(label[0].rstrip()) - 1
+        close = agent_synthesis.ENCLOSURES.get(agent_synthesis.delimiter(text, opener))
+        if key is None and not close:
+            scan = label.end()
+            continue
         if not scoped:
             if keys and (not close or re.search(r"\w", text[end:label.start()])):
                 return
             if not close and not any(a <= label.end(label.lastindex) < b for a,b,_,_ in positions):
                 return
+        # A quoted name is metadata, even if it looks like an entire reading.
+        if key:
+            hidden |= any(label.start() <= b < label.end(label.lastindex) for _,b,_,_ in positions)
         start = end = label.end()
         if close:
-            end = agent_synthesis.closing_offset(text, start, close) + 1
-            if not end:
+            stop = agent_synthesis.closing_offset(text, start, close)
+            if stop < 0:
                 return
-            hidden |= any(start <= a < end for a,_,_,_ in positions)
+            # A marker may use an adjacent delimiter. Neither seek can land
+            # inside the contents of a group, including a nested example.
+            hidden |= any(start <= a < stop or start < b <= stop for a,_,_,b in positions)
+            end = stop + 1
+        scan = end
         if key not in keys:
             continue
         if key in fields:
             return
         fields[key] = label.start(label.lastindex), end
         if close:
-            value = text[start:end-1]
-            opening = label[0].rstrip()[-1]
+            value = text[start:stop]
+            opening = text[opener]
             # A literal reader cannot borrow a neighbour's closing delimiter.
             if (not value.strip() or opening in value or close in value
                     or any(agent_synthesis._close(m[0]) for m in re.finditer(_LABEL, value + close))

@@ -1,5 +1,5 @@
 """An agent's private search. Only explicit Studio selectors cross the wire."""
-from . import agent_arrival as wire, agent_store
+from . import agent_store
 
 
 PURPOSE = "Find shared references and tool descriptions."
@@ -84,6 +84,7 @@ def _intent(fields, data):
 
 
 def sign_intent(key, fields):
+    from . import agent_arrival as wire
     data = fields["data"]
     discover = fields["action"] == "apps" and data.get("action") == "discover"
     if discover or fields["action"] in ("history", "poll") and topic(fields["action"], data):
@@ -94,6 +95,7 @@ def sign_intent(key, fields):
 
 def verify_intent(signed):
     """Call only after verifying the outer packet and its placement."""
+    from . import agent_arrival as wire
     fields = {k:v for k,v in signed.items() if k != "signature"}
     data = dict(fields["data"])
     intent = data.pop("intent", None)
@@ -117,6 +119,7 @@ def search(agent, query="", *, transport=None, **options):
     request = selector(query, **options)
     result = {}
     if transport is not None:
+        from . import agent_arrival as wire
         client = wire.Connection(agent, transport)
         result["studio"] = shared(client, request)
     if not focused(request):

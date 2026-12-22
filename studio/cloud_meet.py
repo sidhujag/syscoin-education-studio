@@ -1250,7 +1250,7 @@ async def watch(service,calendar,api,lobby,stop,*,interval=20,attend=visit,
                 if isinstance(events, org_attendance.Admissions):
                     seats.update(events.returning)
                 available=len(waiting) if capacity is None else max(0,capacity-len(seats))
-                if openings and not stop.is_set():
+                if available and openings and not stop.is_set():
                     available=min(available,await openings(tuple(sorted(seats))))
                 waiting.sort(key=lambda pair: not pair[1].attempt)
                 waiting=waiting[:available]

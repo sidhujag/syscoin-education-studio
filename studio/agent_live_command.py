@@ -111,8 +111,8 @@ async def _command():
     try:
         cfg = agent_hiring.config("/run/operator/team.json")
         with agent_cloud.deployment() as fleet:
-            async with asyncio.timeout(1850):
-                await session(fleet,cfg,receive,send)
+            # The same session checks the grant and hangup on both transports.
+            await session(fleet,cfg,receive,send)
     finally:
         transport.close()
 

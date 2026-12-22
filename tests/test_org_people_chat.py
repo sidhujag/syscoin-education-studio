@@ -153,9 +153,16 @@ class HumanChat(TestCase):
         self.assertEqual((after["id"], after["revision"]), (event, 3))
         self.assertNotEqual(before["source"], after["source"])
         self.assertEqual(len(self.t.history(self.thread)), 1)
+        with self.assertRaises(ValueError):
+            mail.deliver(self.t.a, event, "Follow-up by hand", self.p.exchange)
+        with self.assertRaises(ValueError):
+            mail.deliver(self.t.a, event, "Follow-up by hand", self.p.exchange,
+                         source=before["source"])
+        self.assertEqual(len(self.t.history(self.thread)), 1)
         # Even a separately authorized reply to this old question stays
         # outside the new participant's view of the group and its threads.
-        mail.deliver(self.t.a, event, "Follow-up by hand", self.p.exchange)
+        mail.deliver(self.t.a, event, "Follow-up by hand", self.p.exchange,
+                     source=after["source"])
         with self.p.db() as db:
             page = org_people_view.conversation(db, self.p.now, self.newcomer, self.room)
             self.assertEqual(page["items"], [])

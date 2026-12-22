@@ -232,27 +232,40 @@ def _new_record(current, previous, header, clock):
     return True
 
 
-def _refers_back(current, body, ambiguous):
-    """An adjacent amendment or a later reference can invalidate the cut."""
-    # A reference may give just the ID, or refer to "this" record.
-    # Require a cue for bare numbers and words that might just be prose.
+def _refers_back(current, body, implicit):
+    """A sibling changes the implied subject, never the meaning of a named reference."""
     subject, identifier = (part.casefold() for part in current.groups())
     cues = {*_PREPOSITIONS, subject, "to", "number", "no", "id"}
+    # Neither the hour nor the minutes in "moved to 2:30" name a record.
+    # Preserve compact IDs such as 3PM and the break after a timestamp.
+    if not _CLOCK.fullmatch(identifier):
+        body = _CLOCK.sub(" ; ", body)
+    article = identifier in ("a", "an", "the")
+    ordinary = article and not (_CHANGE.search(body) or re.search(_LABEL, body))
     prior, offset = "", 0
     for match in re.finditer(r"#?" + _ID_CHAR + "+", body):
         raw = match[0].rstrip(".")
         word = raw.lstrip("#").casefold()
-        if ambiguous and _CHANGE.fullmatch(word) and body[match.end():match.end()+1] not in ("[", "]"):
+        if implicit and _CHANGE.fullmatch(word) and body[match.end():match.end()+1] not in ("[", "]"):
             return True
-        if ambiguous and word == subject and prior in ("this", "that", "same"):
+        if implicit and word == subject and prior in ("this", "that", "same"):
             return True
-        # The hour in "moved to 2:30" is not a reference to record 2.
-        if word == identifier and not (word.isdecimal() and _CLOCK.match(body, match.start())):
-            first = not prior or body[offset:match.start()].strip().endswith((":", ";"))
-            distinct = raw.isupper() or not (word.isalpha() or word.isdecimal())
-            if prior in cues or raw.startswith("#") or (ambiguous and (distinct or first and raw == current[2])):
+        if word == identifier:
+            gap = body[offset:match.start()].strip()
+            after = body[match.end():match.end()+2].casefold()
+            if raw.startswith("#") or after in ("'s", "’s") or (prior in cues and not gap):
                 return True
-        prior, offset = word, match.end()
+            # A literal value such as status[IN] is distinct from the ID
+            # in the prose "IN now has status[ready]".
+            value = gap.endswith("[") and after.lstrip().startswith("]")
+            first = not prior or gap.endswith((":", ";", ",", ".", "!", "?"))
+            distinct = raw.isupper() or not (word.isalpha() or word.isdecimal())
+            # A capitalized article introducing prose or a change heading
+            # ("A correction for task X") is not a bare record name.
+            if not value and not ordinary and (distinct or first and raw == current[2]):
+                if not article or not _CHANGE.match(body, match.end() + 1):
+                    return True
+        prior, offset = word, match.start() + len(raw)
     return False
 
 

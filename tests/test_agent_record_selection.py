@@ -236,6 +236,31 @@ class Records(TestCase):
             later = f" task Y8: target[other]. Desk #3: Use target[two] for #{code}."
             self.assertIsNone(agent_discovery.record_input(goal, selected + later))
 
+    def test_a_reference_can_skip_several_records_of_the_same_kind(self):
+        for code in ("B19", "N", "7", "IN", "east", "P-7"):
+            goal = f"Read the target for job {code}."
+            selected = f"job {code}: target[first]."
+            other = " job V8: target[second]. job N2: target[third]."
+            for prefix in ("", "Logged 9:15 AM. ", "At 8:30, "):
+                source = selected + other + " Entry #5: " + prefix
+                for who in (code, code + "'s", code + "’s", "#" + code, "For " + code + ":"):
+                    with self.subTest(code=code, prefix=prefix, who=who):
+                        note = f"{who} now has target[new]."
+                        self.assertIsNone(agent_discovery.record_input(goal, source + note))
+                        for sibling in ("V8", "N2", code + "X"):
+                            text = source + note.replace(code, sibling)
+                            self.assertEqual(agent_discovery.record_input(goal, text), selected)
+            for tail in (f" bill #{code}: target[other].", f" Note #4: status[{code}]."):
+                self.assertEqual(agent_discovery.record_input(goal, selected + other + tail), selected)
+
+    def test_clock_and_articles_in_later_notes_are_not_bare_references(self):
+        for code in ("A", "2", "30"):
+            selected = f"task {code}: target[first]."
+            goal = f"Read the target for task {code}."
+            note = " task Z8: target[other]. Log #4: Moved to 2:30 PM. A delivery is queued."
+            self.assertEqual(agent_discovery.record_input(goal, selected + note), selected)
+            self.assertIsNone(agent_discovery.record_input(goal, selected + note + f" {code}’s target[new]."))
+
     def test_a_clock_can_end_a_sentence_before_a_new_record(self):
         for clock in ("5 PM", "2:30 PM", "9 a.m"):
             chosen = f"build 8: target[arm64]. Reviewed at {clock}."

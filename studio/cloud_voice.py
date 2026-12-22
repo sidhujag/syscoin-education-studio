@@ -967,6 +967,7 @@ def process(service,ticket,payload,*,meeting=False,terminal=False,stage_ready=Fa
             result.pop("presentation_id",None)
             result.pop("agent_camera",None)
             result.pop("agent_camera_id",None)
+            result.pop("agent_gesture",None)
         if not independent and (progress:=_progress(db,call,who,now)):
             result["progress"]=progress
         if message_id:

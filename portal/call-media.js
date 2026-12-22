@@ -418,10 +418,11 @@ export function callMedia(call){
     camera.textContent=(room.hidden?"Show ":"Hide ")+member.name+"’s video";
   };
   return {
-    camera(id,value){
+    camera(id,value,gesture){
       if(typeof id!=="string"||seen.has(id)||typeof value!=="boolean")return;
       seen.add(id);
       if(value!==!!current)video(value);
+      current?.gesture(gesture);
     },
     connected:capture.connected,
     resume:capture.resume,

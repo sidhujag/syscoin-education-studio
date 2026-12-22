@@ -51,6 +51,18 @@ def check_staged_media(root):
                             result = clip.at(t/24+.002)
                             if result is None or abs(result.time-(when+t/24)) > .002:
                                 raise ValueError(f"Wrong playback time in {path.name}")
+                    # Use real complete takes. A cue belongs to one camera request
+                    # even when the same packet keeps the display alive.
+                    actor = display.Performance(clip, 0)
+                    packet = display.Packet.accept(state(portrait=path.stem.split("-")[0],
+                        motion="articulation",gesture=4))
+                    actor.at(packet,4)
+                    if actor.part != 4:
+                        raise ValueError("The requested movement did not play")
+                    for t in (8,12):
+                        actor.at(packet,t)
+                        if actor.part == 4:
+                            raise ValueError("A refresh repeated the movement")
                 print("Verified silent video", path.name, total, flush=True)
                 count += 1
             finally:
@@ -92,6 +104,16 @@ class Frames(unittest.TestCase):
     def setUp(self):
         self.output = display.Display(ROOT)
         self.addCleanup(self.output.close)
+
+    def test_a_movement_is_bound_to_its_current_visible_camera(self):
+        initial = state(motion="articulation",portrait="p01",gesture=3)
+        packet = display.Packet.accept(initial)
+        display.Packet.accept(dict(initial,sequence=2),packet)
+        display.Packet.accept(dict(initial,gesture=2,camera_order=3),packet)
+        for invalid in (dict(initial,gesture=5),state(gesture=1),dict(initial,gesture=True),
+                        dict(initial,gesture=0),dict(initial,gesture=8)):
+            with self.assertRaises(ValueError):
+                display.Packet.accept(invalid,packet)
 
     def test_untrusted_or_unavailable_media_never_select_another_file(self):
         for value in ("bad/clip", "paper.mp4", "Paper", "x"*41, "/paper", "paper?query", "", "a_0"):

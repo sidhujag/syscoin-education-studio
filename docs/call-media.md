@@ -41,6 +41,10 @@ Attendee carries one outgoing video track per agent. When both outputs are activ
 
 ## Independent workers
 
+When the agent’s own camera is authorized, the worker can pass `{"camera":true,"gesture":"glance"}` as the JSON string in the `deck` argument to `present_steps`. The standard performances offer `quiet`, `glance`, `curious`, `acknowledge`, `emphasis`, `focus` and `relax`. The most recent request guides the next transition, usually within three seconds. It plays once. The player avoids repeating the current movement. Leave out `gesture` for automatic motion or a camera without gestures.
+
+Changing a movement leaves the presentation and audio running. The caller can keep the video hidden. To turn off only the agent’s camera, send `{"camera":false}`.
+
 Upgrade the Studio gateway and call worker together before upgrading independent installations. A current installation advertises display support when it answers. Studio keeps the signed session voice-only for an installation that lacks that capability. For rollback, restore the previous independent workers before the gateway. An older gateway can reject a newer worker’s readiness message.
 
 ## Prepare approved media

@@ -102,7 +102,7 @@ class Stage:
         self.task = self.deck = self.request = None
         self.sequence = self.camera_order = 0
         self.visible = False
-        self.camera_request = None
+        self.camera_request = self.gesture = None
 
     def permission(self, db):
         options = call_media.media_options(db, self.invite.actor)
@@ -181,14 +181,16 @@ class Stage:
         return [[round((clock + at) * 1000), level] for at, level in self.levels
                 if at < now + .5 and clock + at < expires]
 
-    def show_camera(self, visible, request):
+    def show_camera(self, visible, request, gesture=None):
         if request != self.camera_request and (not visible or self.camera and self.ready):
             self.camera_request = request
+            self.gesture = gesture if visible else None
             self.camera_order += 1
-            self.visible = visible
-            self.attending_until = 0
-            self.levels.clear()
-            self.articulated = False
+            if self.visible != visible:
+                self.visible = visible
+                self.attending_until = 0
+                self.levels.clear()
+                self.articulated = False
             self.changed.set()
 
     def show(self, deck, request):
@@ -245,6 +247,8 @@ class Stage:
                 packet = dict(name=name, portrait=self.portrait if motion else "", camera_order=self.camera_order,
                               motion="articulation" if self.articulated else bool(motion),
                               sequence=number, deck=deck, expires=int(expires * 1000))
+                if self.articulated and self.gesture:
+                    packet["gesture"] = self.gesture
                 # Use the same authorized snapshot between polls, with its
                 # original deadline. A changed deck must pass a new check.
                 while True:

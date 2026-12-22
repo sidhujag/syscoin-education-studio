@@ -14918,6 +14918,59 @@ test("Private video · a rejected second source leaves the original display live
   assert.equal(posts.filter(item=>item.body.action==="start").length,1);
 });
 
+test("Private video · a worker movement cannot undo a local hide or restart an ended camera",async t=>{
+  const motion={portrait:"p01",articulation:"/motion/p01-articulation.webm"};
+  const {p,handlers,posts}=await screenCall(t,{width:390,mode:"camera",motion});
+  const view=p.locator(".call-room canvas");
+  const reads=[];
+  await p.route(origin+motion.articulation,route=>{
+    reads.push(route.request().url());
+    return route.fulfill({contentType:"video/webm",path:require("path").join(__dirname,"../portal",motion.articulation)});
+  });
+  let signal;
+  handlers.voice=body=>body.action==="update"?{events:[],...signal}:{};
+  async function send(id,on,gesture){
+    signal={agent_camera_id:id,agent_camera:on,agent_gesture:gesture};
+    await callUpdate(p,"turn-"+posts.length);
+  }
+  await p.evaluate(()=>{
+    const ctx=CanvasRenderingContext2D.prototype,draw=ctx.drawImage;
+    window.moves=[];
+    ctx.drawImage=function(image,...args){
+      draw.call(this,image,...args);
+      if(image.videoHeight===512){
+        const take=Math.floor(Math.round(image.currentTime*24)/64);
+        if(take!==moves.at(-1))moves.push(take);
+      }
+    };
+  });
+  const devices=()=>p.evaluate(()=>[probe.requests.length,probe.picks.length,probe.video(),probe.sent.length]);
+  const before=await devices();
+  await send("orphan",undefined,5);
+  assert.equal(await view.count(),0);
+  await send("on",true,6);
+  await view.waitFor();
+  await p.waitForFunction(()=>moves.length>=2,null,{timeout:7000});
+  assert.deepEqual(await p.evaluate(()=>moves.slice(0,2)),[0,6]);
+  await p.tap("#call-more");
+  await p.getByRole("button",{name:/Hide .* video/}).tap();
+  assert.ok(await view.isHidden());
+  await send("next",true,2);
+  await send("on",true,6);
+  assert.ok(await view.isHidden());
+  await p.tap("#call-more");
+  await p.getByRole("button",{name:/Show .* video/}).tap();
+  await p.waitForFunction(()=>moves.length>=3,null,{timeout:7000});
+  assert.deepEqual(await p.evaluate(()=>moves.slice(0,3)),[0,6,2]);
+  await p.waitForFunction(()=>moves.length>=4,null,{timeout:7000});
+  assert.notEqual(await p.evaluate(()=>moves[3]),2);
+  await send("off",false);
+  await send("next",true,2);
+  assert.equal(await view.count(),0);
+  assert.equal(reads.length,1);
+  assert.deepEqual(await devices(),before);
+});
+
 test("Private video · a motion source is not an invitation to show it or capture the caller",async t=>{
   const motion={portrait:"p01",listening:"/motion/p01-listening.webm",speaking:"/motion/p01-speaking.webm"};
   const {p,handlers,posts}=await screenCall(t,{width:390,mode:"camera",motion});

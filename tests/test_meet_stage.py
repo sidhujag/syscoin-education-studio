@@ -208,6 +208,10 @@ class Visit(IsolatedAsyncioTestCase):
             left.listening()
             self.assertTrue(left.changed.is_set())
             right.listening()
+            until = left.attending_until
+            left.show_camera(True,"gesture",2)
+            self.assertEqual(left.attending_until,until)
+            self.assertTrue(left.articulated)
             left.show_camera(False,"only-left")
             self.assertEqual(left.attending_until,0)
             self.assertGreater(right.attending_until,12)
@@ -222,8 +226,11 @@ class Visit(IsolatedAsyncioTestCase):
         with patch.object(meet.cloud_meet_stage,"time",clock):
             stage.played(10.48,frame)
             self.assertFalse(stage.levels)
-            stage.articulated = True
+            stage.camera = stage.articulated = stage.visible = True
+            stage.ack_until = 20
             stage.played(10.48,frame)
+            stage.show_camera(True,"cue",3)
+            self.assertEqual(stage.gesture,3)
             stage.played(10.78,frame)
             levels = stage._upcoming(103)
             self.assertEqual(levels[:7],[[100000+i*50,n] for i,n in enumerate([0,1,1,2,2,3,0])])
@@ -285,6 +292,14 @@ class Visit(IsolatedAsyncioTestCase):
                 self.assertNotIn(self.deck["title"],entries[0][1])
 
     async def test_two_agents_in_one_room_keep_independent_cameras_and_material(self):
+        await self._two_agents()
+
+    async def test_gestures_follow_separate_cameras_during_concurrent_presentations(self):
+        with patch.dict(os.environ,STUDIO_ARTICULATED_PORTRAITS="p01,p02,p03,p04"):
+            self.change()
+            await self._two_agents(("glance","focus"))
+
+    async def _two_agents(self, gestures=()):
         from dataclasses import replace
         f = self.f
         second = replace(f.invite, actor="coordinator", address="second@example.invalid")
@@ -341,15 +356,21 @@ class Visit(IsolatedAsyncioTestCase):
                 brief = {"title":"Compare the lines","steps":[{"title":"Look closer","text":"Read the blue line."}]}
                 # The same model-side call IDs are local to each visit.
                 for i,show in enumerate((self.deck,brief)):
-                    for ref,payload in (("start_camera",{"camera":True}),("show_steps",show)):
+                    camera = {"camera": True}
+                    if gestures:
+                        camera["gesture"] = gestures[i]
+                    for ref,payload in (("start_camera",camera),("show_steps",show)):
                         reply = await self.demonstrate(sessions[i],ref,payload)
                         self.assertEqual(reply["visual_order"],1)
                 one,two = await asyncio.gather(expect(0,left,self.deck),expect(1,right,brief))
                 self.assertNotEqual(one["name"],two["name"])
+                self.assertEqual((one.get("gesture"),two.get("gesture")), (2,6) if gestures else (None,None))
                 self.assertNotIn("blue line",str(one))
                 self.assertNotIn("axes",str(two))
                 self.change(camera=False)
-                await asyncio.gather(expect(0,"",self.deck),expect(1,right,brief))
+                hidden, active = await asyncio.gather(expect(0,"",self.deck),expect(1,right,brief))
+                self.assertNotIn("gesture",hidden)
+                self.assertEqual(active.get("gesture"),6 if gestures else None)
                 tasks[0].cancel(meet._DEPART)
                 with self.assertRaises(asyncio.CancelledError):
                     await tasks[0]

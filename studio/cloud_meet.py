@@ -479,7 +479,7 @@ async def relay(socket,live,bot,actor,floor,record,*,confirmed=None,name=None,ca
                     leaving.set()
                     continue
                 if stage and not draining and "agent_camera" in result:
-                    stage.show_camera(result["agent_camera"],result["agent_camera_id"])
+                    stage.show_camera(result["agent_camera"],result["agent_camera_id"],result.get("agent_gesture"))
                 if stage and not draining and "presentation" in result:
                     stage.show(result["presentation"], result["presentation_id"])
                 for event in result["events"]:

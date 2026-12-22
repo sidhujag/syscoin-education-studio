@@ -200,7 +200,7 @@ export function voicePanel(api,speaker=()=>{},sessionEnd=()=>Infinity,messageSav
       if(data.message_id&&member?.id===c.member.id)messageSaved();
       if(c!==active)return;
       if(data.leaving){close(c.member.name+" ended the call.");return;}
-      if(data.agent_camera_id)c.media?.camera(data.agent_camera_id,data.agent_camera);
+      if(data.agent_camera_id)c.media?.camera(data.agent_camera_id,data.agent_camera,data.agent_gesture);
       if(data.presentation_id)c.media?.offer(data.presentation_id,data.presentation);
       const inbound=data.events.filter(e=>e.type==="session.thinking.append");
       if(!c.mail&&through===c.through){

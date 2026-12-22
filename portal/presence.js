@@ -152,7 +152,9 @@ function inTake(clip,acting,mediaTime,now){
 function nextTake(clip,acting,mediaTime,now){
   const frame=Math.round(mediaTime*performanceRate)-acting.part*performanceFrames;
   if(frame>=0&&frame<performanceFrames-1)return;
-  const part=direction({...acting,now},Math.random());
+  const cue=acting.gesture;
+  acting.gesture=0;
+  const part=cue&&cue!==acting.part?cue:direction({...acting,now},Math.random());
   acting.prior=acting.part;
   acting.part=part;
   acting.pending=now;
@@ -408,6 +410,7 @@ export function createPresence({portrait,image,source,audio,onChange=()=>{}}){
     catch{failed();}
   });
   return {canvas,ready,stop,speaking(value){talking=!!value;},
+    gesture(value){acting.gesture=Number.isInteger(value)&&value>=1&&value<8?value:0;},
     level(value){if(!audio)setLevel(value);},
     listening(){if(state==="ready"&&articulated)acting.heard=performance.now();},
     get state(){return state;},get hasPortrait(){return hasPortrait;}};

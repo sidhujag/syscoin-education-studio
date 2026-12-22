@@ -7,6 +7,10 @@ from . import org_peer_access, org_portraits, org_store as store, org_voice_acce
 from .call_assets import clips, motion_keys
 
 
+# Indices match the seven return-to-rest takes after the opening shot.
+GESTURES = ("quiet", "glance", "curious", "acknowledge", "emphasis", "focus", "relax")
+
+
 def _identity(db, actor):
     person = store.member(db, actor)
     # A move, new operator, voice re-grant or different portrait needs a new choice.
@@ -91,7 +95,9 @@ def offer(profile, *, camera=False, share=True):
     if camera:
         guide += (' When asked to come on camera, you may show your own video using '
                   'present_steps with {"camera":true}. Turn it off with {"camera":false}. '
-                  'These actions do not turn on anyone else’s devices or stop screen sharing.')
+                  'These actions do not turn on anyone else’s devices or stop screen sharing. '
+                  'With camera on, the optional "gesture" field selects one movement at the next '
+                  'natural transition. Choices are ' + ', '.join(GESTURES) + '.')
     else:
         guide += ' Your camera is unavailable in this call.'
     if not share:
@@ -123,7 +129,10 @@ def presentation(db, call, request, raw, receipt, *, ready):
     try:
         deck = json.loads(raw,object_pairs_hook=_unique)
         clip = isinstance(deck, dict) and set(deck)=={"clip"} and deck["clip"] in clips()
-        camera = isinstance(deck,dict) and set(deck)=={"camera"} and type(deck["camera"]) is bool
+        camera = isinstance(deck,dict) and type(deck.get("camera")) is bool
+        if camera and set(deck) != {"camera"}:
+            if set(deck) != {"camera","gesture"} or not deck["camera"] or deck["gesture"] not in GESTURES:
+                return {"error":"Choose one available gesture with camera on, or omit the gesture."}
         valid = camera or clip or deck == {} or (isinstance(deck,dict) and set(deck)=={"title","steps"}
             and _text(deck["title"],80) and isinstance(deck["steps"],list)
             and 1<=len(deck["steps"])<=10 and all(_valid(step) for step in deck["steps"]))
@@ -137,8 +146,12 @@ def presentation(db, call, request, raw, receipt, *, ready):
         if not allowed or not (ready(options, camera=True) if camera and callable(ready)
                                else ready(options) if callable(ready) else ready):
             return {"error":"The Meet display is unavailable. Continue by voice."}
-    if camera and deck["camera"] and not motion(org_portraits.current(db,call["actor"])):
-        return {"error":"Your camera is unavailable. Continue by voice."}
+    if camera and deck["camera"]:
+        source = motion(org_portraits.current(db,call["actor"]))
+        if not source:
+            return {"error":"Your camera is unavailable. Continue by voice."}
+        if "gesture" in deck and "articulation" not in source:
+            return {"error":"This camera has no gestures. Omit the gesture."}
     channel = "camera" if camera else "presentation"
     digest = sha256(store.compact([channel,deck]).encode()).hexdigest()
     old = db.execute("SELECT digest,result FROM org_voice_tools WHERE call=? AND request=?",
@@ -161,6 +174,8 @@ def presentation(db, call, request, raw, receipt, *, ready):
                    (call["id"],request,digest,store.compact(result)))
     if camera:
         receipt.update(agent_camera=deck["camera"], agent_camera_id=request)
+        if "gesture" in deck:
+            receipt["agent_gesture"] = 1 + GESTURES.index(deck["gesture"])
     else:
         receipt.update(presentation=deck or None, presentation_id=request)
     return result

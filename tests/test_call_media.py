@@ -130,6 +130,25 @@ class Visuals(TestCase):
             self.assertEqual(self.start()["motion"],dict(portrait="p01",
                 listening="/motion/p01-listening.webm",speaking="/motion/p01-speaking.webm"))
 
+    def test_gesture_follows_the_camera_request_and_never_enables_it_alone(self):
+        self.enterContext(patch.dict(os.environ,STUDIO_ARTICULATED_PORTRAITS="p01"))
+        self.start()
+        for i, payload in enumerate([{"gesture":"glance"},{"gesture":"glance","camera":False},
+                                     {"gesture":"", "camera":True},{"gesture":2, "camera":True}]):
+            reply = self.step(request(payload, f"bad_{i}"))
+            self.assertIn("error",output(reply))
+            self.assertNotIn("agent_camera",reply)
+            self.assertNotIn("agent_gesture",reply)
+        on = request({"camera":True,"gesture":"glance"},"turn")
+        first = self.step(on)
+        self.assertTrue(first["agent_camera"])
+        self.assertEqual(first["agent_gesture"],2)
+        self.assertEqual(self.step(on),first)
+        with self.assertRaises(store.Conflict):
+            self.step(request({"camera":True,"gesture":"focus"},"turn"))
+        self.assertFalse(self.step(request({"camera":False},"stop"))["agent_camera"])
+        self.assertNotIn("agent_gesture",self.step(on))
+
     def test_camera_and_deck_keep_independent_receipts_on_late_retries(self):
         self.enterContext(patch.dict(os.environ,STUDIO_ARTICULATED_PORTRAITS="p01"))
         self.assertEqual(self.start()["motion"]["articulation"],"/motion/p01-articulation.webm")

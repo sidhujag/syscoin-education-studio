@@ -110,6 +110,9 @@ class Packet:
         order = (data["camera_order"], data["sequence"])
         motion, portrait, deck = data["motion"], data["portrait"], data["deck"]
         heard = data.get("heard_at", 0)
+        if "gesture" in data and (motion != "articulation" or type(data["gesture"]) is not int
+                                  or not 1 <= data["gesture"] < 8):
+            raise ValueError()
         if (not _number(data["expires"]) or not _number(heard) or heard >= data["expires"]
                 or not all(map(_number, order))
                 or not paint._text(data["name"],128) or type(data["speaking"]) is not bool
@@ -140,7 +143,8 @@ class Packet:
                     raise ValueError()
                 deck_start = prior.deck_start
             if order[0]==prior.order[0]:
-                if motion and (portrait,motion) != (prior.data["portrait"],prior.data["motion"]):
+                if motion and (portrait,motion,data.get("gesture")) != (
+                        prior.data["portrait"],prior.data["motion"],prior.data.get("gesture")):
                     raise ValueError()
                 camera_start = prior.camera_start
         return cls(data, now + remaining, order, camera_start, deck_start)
@@ -196,6 +200,7 @@ class Performance:
             raise ValueError("Invalid performance duration")
         self.clip = clip
         self.part, self.prior = 0, -1
+        self.played = None
         self.start, self.rate = now, 1.
         self.spoke = self.soft = float("-inf")
 
@@ -207,7 +212,10 @@ class Performance:
             self.spoke = now
         elapsed = (now - self.start) * self.rate
         if elapsed >= TAKE:
-            part = _choice(self.part, self.prior, now, packet.heard_at(), self.spoke, random.random())
+            cue = packet.data.get("gesture") if self.played != packet.order[0] else None
+            self.played = packet.order[0]
+            part = cue if cue and cue != self.part else _choice(
+                self.part, self.prior, now, packet.heard_at(), self.spoke, random.random())
             self.prior, self.part = self.part, part
             self.clip.begin_take(part * TAKE)
             self.rate = .93 + .14 * random.random()
@@ -243,7 +251,8 @@ class Display:
 
     def _camera(self, packet, now):
         data = packet.data
-        key = (data["portrait"], data["motion"], data["camera_order"])
+        # A new cue on the same camera must not interrupt the current take.
+        key = (data["portrait"], data["motion"], None if data["motion"] == "articulation" else data["camera_order"])
         if key != self.face:
             for video in self.cameras:
                 video.close()

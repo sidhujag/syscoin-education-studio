@@ -206,6 +206,28 @@ def maintain(db, now):
         compact(db, now)
 
 
+def _evict(db, rows):
+    """Drop cached text, retaining the opaque links needed for later withdrawal."""
+    dropped = {r["id"]: json.loads(r["parents"]) for r in rows}
+    for key, raw in db.execute("SELECT id,parents FROM agent_insights WHERE parents!='[]'").fetchall():
+        parents = json.loads(raw)
+        if key in dropped or dropped.keys().isdisjoint(parents):
+            continue
+        # Walk through removed nodes. Keep their ids too, so forgetting an
+        # already evicted source still withdraws every surviving derivative.
+        seen = set(parents)
+        for parent in parents:
+            for ancestor in dropped.get(parent, ()):
+                if ancestor not in seen:
+                    parents.append(ancestor)
+                    seen.add(ancestor)
+        db.execute("UPDATE agent_insights SET parents=? WHERE id=?", (encode(parents),key))
+    if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='agent_perspectives'").fetchone():
+        db.execute("UPDATE agent_perspectives SET prior=NULL WHERE prior IN (SELECT value FROM json_each(?))",
+                   (encode(list(dropped)),))
+    db.executemany("DELETE FROM agent_insights WHERE id=?", ((k,) for k in dropped))
+
+
 def compact(db, now):
     """Actually replace the stored text. Do not keep a second archive of drafts."""
     if not _present(db):
@@ -229,11 +251,11 @@ def compact(db, now):
                     body = row["insight"]
             db.execute("""UPDATE agent_insights SET insight=?,summary='',stage=? WHERE id=?""",
                        (body, min(2, stage), key))
-    # Keep the most useful memories even if a worker generates many in one day.
+    if expired:
+        _retire(db, expired)
+        rows = list(db.execute("SELECT * FROM agent_insights ORDER BY rowid"))
     if len(rows) > CAPACITY:
-        excess = len(rows) - CAPACITY
-        expired.update(r["id"] for r in sorted(rows, key=lambda r: _strength(r, now))[:excess])
-    _retire(db, expired)
+        _evict(db, sorted(rows, key=lambda r: _strength(r, now))[:len(rows) - CAPACITY])
 
 
 def _terms(value):
@@ -516,8 +538,8 @@ class Context:
                             events[key] = expected
                 else:
                     origins.setdefault(category, {}).update(values)
-        # Private work is already bounded by the notebook. Every parent must
-        # still exist, and withdrawing any source retires its dependents.
+        # Retain the private source links even when the working text rolls
+        # out of the notebook. Withdrawing a source retires its dependents.
         # Signed events also have to fit the next conversation's recall window.
         overflow = len(origins.get("events", {})) > 7
         if self.source_terms or overflow:

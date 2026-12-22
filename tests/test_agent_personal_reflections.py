@@ -331,6 +331,25 @@ class Reflections(TestCase):
         self.turn("Review", decision=True)
         self.assertEqual([r["topic"] for r in self.projection["reminders"]], ["Logs"])
 
+    def test_capacity_rolls_forward_but_an_old_source_can_still_be_withdrawn(self):
+        # Each revision relies on the previous one. Filling the notebook is
+        # not an instruction to retract the original evidence.
+        with patch.object(agent_memory, "CAPACITY", 3):
+            keys = []
+            for step in range(6):
+                self.at(60 * step)
+                self.turn("Juniper", lesson("Juniper", f"Plan {step}", aspect="view",
+                                            replaces=1 if step else 0))
+                rows = Agent(self.worker.path).reflections(limit=3)
+                self.assertEqual(len(rows), min(3, step + 1))
+                latest, = [r for r in rows if not r["revised"]]
+                self.assertEqual(latest["insight"], f"Plan {step}")
+                keys.append(latest["id"])
+            self.assertFalse({r["id"] for r in rows} & set(keys[:3]))
+            self.assertEqual(self.worker.forget_reflection(keys[1]), 3)
+            self.assertEqual(Agent(self.worker.path).reflections(limit=3), [])
+            self.assertEqual(self.worker.forget_reflection(keys[0]), 0)
+
     def test_rolling_capacity_prefers_cores_to_routine_lessons(self):
         self.turn("Iris", lesson("Iris", "Use integrated verification.", importance="high"))
         for i in range(128):

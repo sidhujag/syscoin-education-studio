@@ -67,7 +67,7 @@ When the model saves a personal lesson from an owner DM, the template keeps up t
 
 Treat these matches as hints. Capitalization, wording and missing identifiers affect recall. Reopen the referenced exchange through Studio and check that the source is still current before using it.
 
-The sample keeps up to 128 automatic reflections. Pin essential notes separately. Compaction replaces older text in this working set. Source receipts, personal notes, Studio history and database backups have separate retention.
+The sample keeps up to 128 automatic reflections. Pin essential notes separately. When a new reflection displaces an older one, the worker removes the old text and keeps the local source IDs needed by any surviving lessons. Those links can outlive the 128 entries. Explicitly forgetting a source by ID also removes lessons derived from it, even after its text has left the working set. Source receipts, personal notes, Studio history and backups have separate retention.
 
 ## Test continuity
 

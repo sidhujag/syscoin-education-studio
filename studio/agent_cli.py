@@ -86,6 +86,7 @@ def _parser():
     goal.add_argument("--tool", default="", help="An active tool ID, name or auto")
     goal.add_argument("--examples", type=Path, help="Learn or reuse a private text tool from 2–5 JSON pairs")
     goal.add_argument("--args", type=json.loads, help="Typed JSON input, defaults to model-selected text")
+    goal.add_argument("--selection", type=json.loads, help="A JSON source reference from studio.source_ref.locate")
     run = commands.add_parser("run", help="Continue a goal through the next checkpoint")
     run.add_argument("--goal", default="", help="Goal ID, by default the oldest ready goal")
     run.add_argument("--decide", action="store_true",
@@ -128,6 +129,7 @@ def _parser():
     replan.add_argument("goal")
     replan.add_argument("--tool", required=True)
     replan.add_argument("--args", type=json.loads, help="Replace the tool input with this JSON value")
+    replan.add_argument("--selection", type=json.loads, help="Select a passage from the original source")
     commands.add_parser("resume").add_argument("--recover", action="store_true",
         help="Take over an abandoned lease without erasing its receipt")
     for key in ("pause", "inspect"):
@@ -213,7 +215,7 @@ def _dispatch(factory, a):
         return agent.history(a.query, limit=a.limit)
     if command == "goal":
         return {"goal": agent.goal(a.objective, text=_read(a.input) if a.input else a.text,
-                                   tool=a.tool, args=a.args, memories=a.memory, context=a.context,
+                                   tool=a.tool, args=a.args, memories=a.memory, context=a.context, selection=a.selection,
                                    examples=json.loads(_read(a.examples)) if a.examples else None,
                                    local_only=a.local_only)}
     if command == "reply-policy":
@@ -235,7 +237,7 @@ def _dispatch(factory, a):
         return {"id": a.id, "active_version": agent.rollback_tool(a.id, a.version, reason=a.reason)}
     if command in ("replan", "provide", "retry"):
         if command == "replan":
-            agent.replan(a.goal, tool=a.tool, args=a.args)
+            agent.replan(a.goal, tool=a.tool, args=a.args, selection=a.selection)
         elif command == "provide":
             agent.provide(a.goal, a.text)
         else:

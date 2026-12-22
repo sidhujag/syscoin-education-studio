@@ -1,9 +1,23 @@
 """Opt-in Studio Apps for a placed personal agent. No polling, inference or MCP client."""
 import re
+from typing import Any, NotRequired, TypedDict
 from uuid import uuid4
 
 from . import agent_arrival
 from .agent_store import digest, encode
+
+
+class Tool(TypedDict):
+    name: str
+    version: str
+    inputSchema: dict[str, Any]
+    description: NotRequired[str]
+    effect: NotRequired[str]
+
+
+class Results(TypedDict):
+    items: list[dict[str, Any]]
+    next: int | None
 
 
 class RestartSearch(ValueError):
@@ -84,16 +98,16 @@ class Client:
             raise RestartSearch(RestartSearch.message)
         return result
 
-    def catalog(self, query="", *, filter="all", cursor=0):
+    def catalog(self, query: str = "", *, filter: str = "all", cursor: int = 0) -> Results:
         """One authorized page, including pins. Reading it does not enable anything."""
         return self._send("catalog", query=query, filter=filter, cursor=cursor)
 
-    def discover(self, query, *, kinds=None, cursor=0):
+    def discover(self, query: str, *, kinds=None, cursor: int = 0) -> Results:
         """Find eligible Studio references and capabilities without running a tool."""
         filters = {} if kinds is None else dict(kinds=list(kinds))
         return self._send("discover", query=query, cursor=cursor, **filters)
 
-    def resolve(self, hit):
+    def resolve(self, hit: dict) -> tuple[dict, Tool]:
         """Open one chosen operation from discover(). Fetch its schema without calling it."""
         if hit.get("kind") != "operation" or not hit.get("enabled"):
             raise ValueError("Choose an enabled operation from Studio search.")
@@ -143,7 +157,7 @@ class Client:
     def describe(self, app, tool):
         return self._send("describe", **_app(app), **_tool(tool))["item"]
 
-    def call(self, app, tool, arguments, *, request_id):
+    def call(self, app: dict, tool: Tool, arguments: dict, *, request_id: str) -> dict:
         """Make one explicit invocation. Recover a missing reply with receipt()."""
         extra = {}
         if self._question:
@@ -157,7 +171,7 @@ class Client:
         return self._send("call", **_app(app), **_tool(tool), arguments=arguments,
                           request_id=request_id, **extra)["item"]
 
-    def receipt(self, app, request_id):
+    def receipt(self, app: dict, request_id: str) -> dict:
         return self._send("receipt", **_app(app), request_id=request_id)["item"]
 
     def check_answer(self, evidence):

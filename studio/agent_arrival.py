@@ -217,13 +217,8 @@ def _send(agent, action, data, transport, invitation="", *, observe=False, intro
         else:
             db.execute("UPDATE arrival_link SET id=?,state=?,member=? WHERE singleton=1",
                        (reply["id"],reply["state"],reply["member"]))
-            if action in ("deliver", "poll") and reply["state"] == "placed" and (
-                    action == "deliver" or "checksum" in data):
-                from . import agent_mail_outbox
-                agent_mail_outbox.confirm(db,message["reference"],action,message["data"],reply["result"])
-            if action == "status" or reply["state"] in ("left","declined"):
-                from . import agent_memory
-                agent_memory.orientation(db, reply)
+            if acknowledged := getattr(agent, "_acknowledged", None):
+                acknowledged(db, message, reply)
     return reply
 
 

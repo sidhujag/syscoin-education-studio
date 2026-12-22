@@ -39,6 +39,7 @@
 !studio/agent_managed.py
 !studio/agent_memory.py
 !studio/agent_memory_mail.py
+!studio/agent_messages.py
 !studio/agent_model_pool.py
 !studio/agent_models.py
 !studio/agent_onboarding.py
@@ -99,4 +100,7 @@
 !studio/pg_store.py
 !studio/pg_tls.py
 !studio/project_channels.py
+!studio/py.typed
+!studio/sdk.py
+!studio/source_ref.py
 !studio/text_rules.py

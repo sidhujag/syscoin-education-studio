@@ -1,4 +1,6 @@
 """A signed resource request from a personal worker, using its existing Studio link."""
+from typing import TypedDict
+
 from . import agent_arrival as wire, agent_peers
 from .agent_store import digest, encode, identifier, _check
 
@@ -31,6 +33,13 @@ def verify(record, *, workspace, event):
         raise ValueError("The receipt does not match this workspace and use.") from None
 
 
+class Grants(TypedDict):
+    grant: str
+    goal: str
+    direction: str
+    resources: dict[str, str]
+
+
 class Client(agent_peers.Client):
     """Reads never submit a service plan. Supply a stable operation for each chosen write."""
 
@@ -48,7 +57,7 @@ class Client(agent_peers.Client):
             verify(result, workspace=self.workspace, event=request["id"])
         return result
 
-    def catalog(self):
+    def catalog(self) -> Grants:
         return self.resource(dict(action="catalog"))
 
     def guides(self, query, *, grant, purpose, operation):
@@ -69,7 +78,7 @@ class Client(agent_peers.Client):
         return self.publish(dict(kind="lesson",title=title,body=body),grant=grant,
                             operation=operation,reference=reference,knowledge=key)
 
-    def knowledge(self, *, grant, purpose, query="", ids=()):
+    def knowledge(self, *, grant: str, purpose: str, query: str = "", ids=()) -> dict:
         return self.resource(dict(action="knowledge", grant=grant, purpose=purpose, query=query, ids=list(ids)))
 
     def conversations(self, *, thread="", query="", before=0):

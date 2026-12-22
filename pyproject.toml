@@ -10,6 +10,7 @@ requires-python = ">=3.11"
 dependencies = []
 
 [project.optional-dependencies]
+sdk = ["cryptography==51.0.1"]
 tools = ["wasmtime==51.0.0"]
 managed = ["openai[realtime]==3.72.0"]
 bridge = ["asyncssh==2.24.2"]
@@ -22,3 +23,6 @@ studio-agent-worker = "studio.agent_worker:main"
 [tool.setuptools]
 packages = ["studio"]
 include-package-data = false
+
+[tool.setuptools.package-data]
+studio = ["py.typed"]

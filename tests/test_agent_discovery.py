@@ -229,6 +229,9 @@ class Methods(Connected):
         with patch.object(self.reader, "use_shared", wraps=self.reader.use_shared) as invoke:
             goal = self.agent.goal(NAME + " confidential brief", args=VALUE, tool="auto",
                                    shared=True, exact=True, memories=[note])
+            self.assertEqual(self.agent.run(goal=goal, steps=3)["state"], "help")
+            invoke.assert_not_called()
+            self.agent.replan(goal, tool=NAME, shared=True)
             self.assertEqual(self.agent.run(goal=goal, steps=3)["text"], "driver")
             self.assertEqual(invoke.call_args.args[2], VALUE)
             self.assertNotIn("never", str(invoke.call_args))
@@ -407,7 +410,11 @@ class Methods(Connected):
         self.native()
         self.agent.synthesize("diagnostics", fixture.CASES, objective=NAME)
         with patch.object(agent_wasm, "run", wraps=agent_wasm.run) as invoke:
-            failed = self.agent.run(goal=self.goal(args="missing"), steps=3)
+            held = self.agent.run(goal=self.goal(args="missing"), steps=3)
+            self.assertEqual(held["state"], "help")
+            invoke.assert_not_called()
+            value = "crate[" + "x" * (agent_wasm.LIMITS["output_bytes"] + 1) + "] @3"
+            failed = self.agent.run(goal=self.goal(args=value), steps=3)
         self.assertEqual(failed["state"], "failed")
         self.assertTrue(failed["tool_receipt"]["tool"]["shared"])
         self.assertIn("coordinator", failed["contacts"])

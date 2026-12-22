@@ -1,8 +1,51 @@
 """Signed, opt-in exchange. A board read is data, never a job or a tool call."""
 import json
+from typing import Any, Literal, NotRequired, TypedDict
 
 from . import agent_arrival as arrival, agent_store
 from .agent_store import digest, encode, identifier
+
+
+class Board(TypedDict):
+    actor: str
+    goal: str
+    enabled: bool
+    grant: str
+    records: list[dict[str, Any]]
+    before: int
+    counts: dict[str, int]
+    now: int
+    direction: NotRequired[str]
+    role: NotRequired[str]
+    rank: NotRequired[str]
+
+
+class PlacementView(TypedDict):
+    goal: str
+    grant: str
+    stamp: str
+    packet: dict[str, Any]
+    notices: NotRequired[list[list[int | str]]]
+
+
+class Assignment(TypedDict):
+    application: str
+    rank: Literal["manager", "staff", "defer"]
+    role: str
+    sector: str
+    manager: str
+
+
+class Plan(TypedDict):
+    placements: list[Assignment]
+
+
+def _placement(view, plan, operation):
+    request = dict(action="apply", operation=identifier(operation), stamp=view["stamp"],
+                   grant=view["grant"], plan=plan)
+    if "notices" in view:
+        request["standing"] = True
+    return request
 
 
 def _outbox(db):
@@ -28,7 +71,38 @@ class Client(arrival.Connection):
         payload = dict(request, operator=self._tag) if channel == "board" else request
         return self._exchange(channel, payload, settle=settle)
 
-    def sync(self, *, before=0):
+    def placements(self, *, standing: bool = False) -> PlacementView:
+        """Founder only. Read the current chart and, optionally, all review notices."""
+        request = dict(action="preview")
+        if standing:
+            request["standing"] = True
+        view = self._send(request, channel="placement")
+        page = view
+        while "more" in page:
+            start = len(view["notices"])
+            if page.pop("more") != start or not page["notices"]:
+                raise ValueError("Check the placement review page.")
+            request = dict(action="notices", stamp=view["stamp"], start=start)
+            page = self._send(request, channel="placement")
+            view["notices"].extend(page["notices"])
+        return view
+
+    def applicant(self, view: PlacementView, application: str) -> dict:
+        """Read an unabridged application only while the review is current."""
+        request = dict(action="profile", application=application, stamp=view["stamp"], standing="notices" in view)
+        return self._send(request, channel="placement")
+
+    def place(self, view: PlacementView, plan: Plan, *, operation: str) -> dict:
+        """Apply one chart to the reviewed snapshot. A held result requires a fresh review."""
+        return self._send(_placement(view, plan, operation), channel="placement")
+
+    def placement_receipt(self, view: PlacementView, plan: Plan, *, operation: str) -> dict | None:
+        """Recover counts without applying or refreshing the chart."""
+        request = dict(action="receipt", operation=operation, checksum=digest(_placement(view, plan, operation)))
+        saved = self._send(request, channel="placement")
+        return saved["result"] if saved["committed"] else None
+
+    def sync(self, *, before: int = 0) -> Board:
         """One page, newest first. A grant belongs to the returned goal and assignment."""
         return self._send(dict(action="sync",before=before))
 
@@ -84,7 +158,7 @@ class Client(arrival.Connection):
         if check["committed"]:
             return self._finish(operation,check["result"])
 
-    def resume(self, operation):
+    def resume(self, operation: str) -> dict | None:
         """Resume only an explicitly selected, locally recorded board action."""
         result = self.reconcile(operation)
         if result is not None:
@@ -121,7 +195,7 @@ class Client(arrival.Connection):
             return self.resume(operation)
         return self._finish(operation,self._send(request))
 
-    def publish(self, item, *, grant, operation, reference=None, knowledge=None):
+    def publish(self, item: dict, *, grant: str, operation: str, reference=None, knowledge=None) -> dict:
         return self.write(dict(action="publish",grant=grant,operation=operation,item=item,
                                **({"knowledge":knowledge} if knowledge is not None else {}),
                                **({"reference":reference} if reference is not None else {})))

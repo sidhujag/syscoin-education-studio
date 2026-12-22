@@ -60,6 +60,12 @@ def decision_key(identity, goal, step=0):
     return digest(values + [step] if step else values)
 
 
+def initial_plan(db, row):
+    """Only an original goal or a deliberate replan can request a fresh choice."""
+    return not row["step"] or bool(db.execute("""SELECT 1 FROM checkpoints
+        WHERE goal=? AND step=? AND phase IN ('input','replan')""", (row["id"], row["step"]-1)).fetchone())
+
+
 def decision_retry(db, row):
     """Only an explicit retry of a confirmed failed decision reopens the choice."""
     if row["step"]:
@@ -104,7 +110,7 @@ def _prompt(db, row):
 
 def _candidate(db, row, actor, agent=None, *, offer=False):
     try:
-        options = agent_discovery.ranked(db, actor, row, json.loads(row["arguments"]), agent)
+        options = agent_discovery.ranked(db, actor, row, agent_discovery.argument(db, row), agent)
     except WorkspaceOffline as exc:
         raise _Wait("held", str(exc), catalog_offline=True) from None
     if not options or len(options) > 1 and (row["tool"] != "auto" or options[0][0] == options[1][0]):
@@ -148,7 +154,7 @@ def _check_tool(db, row, agent, pin):
     card = pin and _candidate(db, row, agent.actor, offer=True)
     if not card or agent_discovery.pin(card) != pin:
         raise _Wait("help", "The source tool changed. Replan using the current version.")
-    return None, card.get("select_record", False)
+    return None
 
 
 def _observation(db, row, agent):
@@ -159,8 +165,8 @@ def _observation(db, row, agent):
     if last is None:
         raise _Wait("help", "No tool observation is available. Inspect the history and replan.")
     pin = json.loads(last["receipt"]).get("tool")
-    _, select_record = _check_tool(db, row, agent, pin)
-    _planned_input(row, checkpoint(db, row["id"], last["step"] - 1), select_record)
+    _check_tool(db, row, agent, pin)
+    _planned_input(db, row, checkpoint(db, row["id"], last["step"] - 1))
     value = json.loads(last["value"])
     if value is None or isinstance(value, str) and not value.strip() or value in ([], {}):
         raise _Wait("help", "The tool found no usable evidence. Replan with a different input or tool.")
@@ -173,26 +179,18 @@ class _Wait(Exception):
         self.details = details
 
 
-def _record(question, source, *, legacy=False):
-    selected = agent_discovery.record_input(question, source, legacy=legacy)
-    if selected is None:
-        raise _Wait("help", agent_discovery.RECORD_HELP)
-    return selected
-
-
-def _planned_input(row, plan, select_record):
+def _planned_input(db, row, plan):
     """Check saved lines and argument plans before execution and before delivery."""
-    argument = json.loads(row["arguments"])
+    argument = agent_discovery.argument(db, row)
     value = plan["plan"] if argument is None else argument
-    saved = plan.get("select_record")
-    if argument is not None and saved:
-        # A boolean marks plans saved before every heading ended a record.
-        value = _record(row["objective"], argument, legacy=saved is True)
-    elif saved or select_record:
-        source = row["brief"] if argument is None else argument
-        if _record(row["objective"], source) != value:
-            raise _Wait("help", "The selected record changed. Review the input and replan.")
-    if agent_discovery.ambiguous_input(plan["tool"].get("reader"), value, row["objective"]):
+    if "selection" in plan:
+        from . import source_ref
+        if source_ref.read(row["brief"], plan["selection"]) != value:
+            raise _Wait("help", "The selected passage changed. Review the original brief.")
+    # Earlier versions stored a guessed boundary. An old plan must not
+    # dispatch the whole document when the original slice is no longer known.
+    scoped = agent_discovery.selection(db, row) is not None
+    if plan.get("select_record") or agent_discovery.ambiguous(plan["tool"], value, scoped=scoped):
         raise _Wait("help", agent_discovery.RECORD_HELP)
     return value
 
@@ -204,7 +202,6 @@ class Personal:
         self.route, self.effort = route, effort
         self.selection = selection
         self.candidate = None
-        self.select_record = False
         self.reply = None
         self.plan_grant = None
 
@@ -220,13 +217,12 @@ class Personal:
                 if self.plan_grant[:2] != (self.route, self.effort):
                     raise _Wait("held", "Use the original route and effort to recheck this plan.")
                 self.candidate = json.loads(saved["tool"])
-                _, self.select_record = _check_tool(db, row, self.agent, self.candidate)
+                _check_tool(db, row, self.agent, self.candidate)
                 return
         card = _candidate(db, row, self.agent.actor, self.agent, offer=True)
         if card is None:
-            raise _Wait("help", "No single matching tool. Author one or choose its exact name.")
+            raise _Wait("help", "No matching method and source record. Choose a passage or ask the agent to decide.")
         self.candidate = agent_discovery.pin(card)
-        self.select_record = card.get("select_record", False)
         if self.route and self.candidate.get("shared") and _reserved_exact(db, self.goal):
             grant = db.execute("SELECT generation FROM agent_model_grants WHERE actor=? AND route=?",
                                (self.agent.actor, self.route)).fetchone()
@@ -293,17 +289,12 @@ class Personal:
                 self._plan(db, row)
             prompt = _prompt(db, row)
             pin = digest(self.candidate) if self.candidate else None
-            argument = json.loads(row["arguments"])
+            argument = agent_discovery.argument(db, row)
             select_line = pin is not None and argument is None
             if select_line:
-                question, _, source = prompt.partition("\n")
+                source = prompt.partition("\n")[2]
                 if not source.strip():
                     raise _Wait("help", "Use provide GOAL TEXT to supply evidence for the local tool.")
-                if self.select_record:
-                    prompt = question + "\n" + _record(question, source)
-            elif pin and self.select_record:
-                # Check before inference without adding private arguments to the prompt.
-                _record(row["objective"], argument)
             external = bool(db.execute("SELECT 1 FROM originated WHERE goal=?", (self.goal,)).fetchone())
             if not receipt and row["phase"] == "answer" and not row["brief"].strip() and row["memories"] == "[]":
                 route = agent_inference.choose(db, self.agent.actor, objective=self.objective,
@@ -340,10 +331,7 @@ class Personal:
 
     def operation(self, step, result):
         if self.candidate:
-            plan = dict(tool=self.candidate, plan=result)
-            if self.select_record:
-                plan["select_record"] = "heading"
-            return plan
+            return dict(tool=self.candidate, plan=result)
 
     def observe(self, step):
         proof = self._verify_reply()
@@ -351,8 +339,8 @@ class Personal:
             row = self._current(db, step)
             plan = checkpoint(db, self.goal, row["step"] - 1)
             tool = plan["tool"]
-            connection, select_record = _check_tool(db, row, self.agent, tool)
-            value = _planned_input(row, plan, select_record)
+            connection = _check_tool(db, row, self.agent, tool)
+            value = _planned_input(db, row, plan)
             if self.selection and not self.selection(db, row):
                 raise _Wait("held", "The original assignment is no longer active.")
             if not connection:
@@ -455,7 +443,7 @@ def run(agent, *, goal, route, effort, steps, selection=None):
         if selection is not None and not selection(db, row):
             return {"state": row["state"], "goal": row["id"]}
         retry = decision_retry(db, row)
-        if not row["step"] or retry:
+        if initial_plan(db, row) or retry:
             # A named regular run must not make a second request under the
             # ordinary step ID while a decision awaits recovery. Older
             # workers could mark the goal as needing help after a switch.

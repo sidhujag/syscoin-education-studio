@@ -8,7 +8,7 @@ import re
 import sqlite3
 from uuid import uuid4
 
-from . import agent_inference, agent_tools, client_expenses, text_rules
+from . import text_rules
 
 # No raw database backups or SQL dumps. Keep the transfer list independent of
 # the tables installed by deployments and optional adapters.
@@ -176,6 +176,7 @@ def _create_store(path):
 
 @contextmanager
 def _new(path):
+    from . import agent_inference, agent_tools, client_expenses
     with _create_store(path) as db:
         for sql in _SCHEMA:
             db.execute(sql)
@@ -208,6 +209,7 @@ def _expenses(db, actor):
 
 
 def export(db, path, *, include_outgoing=False):
+    from . import agent_inference, agent_tools
     """Read all modules under one snapshot. Never overwrite an older checkpoint."""
     data = {table: [list(r) for r in db.execute(f"SELECT {fields} FROM {table} ORDER BY rowid")]
             for table, fields in _COLUMNS.items()}
@@ -242,6 +244,7 @@ def export(db, path, *, include_outgoing=False):
 
 
 def restore(path, archive):
+    from . import agent_inference, agent_tools, client_expenses
     with open(archive, "rb") as handle:
         raw = handle.read(_MAX_TRANSFER + 1)
     if len(raw) > _MAX_TRANSFER:

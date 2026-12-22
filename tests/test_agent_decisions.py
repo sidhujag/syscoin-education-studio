@@ -47,6 +47,191 @@ class Decisions(TestCase):
     def decide(self, goal, **kw):
         return decisions.decide(self.a, goal, route=LLAMA, **kw)
 
+    @ENGINE
+    def test_choose_verbatim_input_and_restore_without_a_second_decision(self):
+        from studio import source_ref
+        self.a.synthesize("Decode artifact", CASES, objective=OBJECTIVE)
+        brief = "Au début crate[wrong].\nΩ — maintenant crate[revised]."
+        goal = self.a.goal("Quelle version ?", text=brief, tool="auto", exact=True)
+        self.reply("select:1", body="crate[revised]", line=2)
+        decision = self.decide(goal)
+        self.assertEqual(decision["state"], "ready", decision)
+        self.assertEqual(source_ref.read(brief, decision["selection"]), "crate[revised]")
+        self.assertEqual(self.decide(goal), decision)
+        with self.a.store() as db:
+            row = db.execute("SELECT * FROM goals WHERE id=?", (goal,)).fetchone()
+            self.assertEqual((row["brief"], row["arguments"]), (brief, "null"))
+            self.assertEqual(decisions.agent_discovery.argument(db, row), "crate[revised]")
+        reopened = Agent(self.a.path)
+        result = reopened.run(goal=goal, steps=2)
+        self.assertEqual(result.get("text"), "revised", result)
+        self.assertEqual(self.llama.request.call_count, 1)
+
+    @ENGINE
+    def test_the_same_line_twice_has_two_distinct_references_after_reopening(self):
+        from studio import source_ref
+        self.a.synthesize("Artifact", CASES, objective=OBJECTIVE)
+        for action in ("use:1", "select:1"):
+            row = "Ω crate[second]"
+            doc = "one\r\n" + row + "\u2028" + row + "\n"
+            goal = self.a.goal(OBJECTIVE, text=doc, tool="auto", exact=True)
+            self.reply(action, body="crate[second]", line=3)
+            decision = self.decide(goal)
+            ref = decision["selection"]
+            expected = row if action=="use:1" else "crate[second]"
+            self.assertEqual(source_ref.read(doc, ref), expected)
+            self.assertEqual(ref["start"], doc.rindex(expected))
+            with self.a.store() as db:
+                saved = db.execute("SELECT brief,arguments FROM goals WHERE id=?", (goal,)).fetchone()
+                self.assertEqual(tuple(saved), (doc, "null"))
+            reopened = Agent(self.a.path)
+            self.assertEqual(reopened.run(goal=goal, steps=2)["text"], "second")
+            self.assertEqual(reopened.run(goal=goal, steps=2)["text"], "second")
+        self.assertEqual(self.llama.request.call_count, 2)
+
+    @ENGINE
+    def test_selection_requires_original_evidence_and_is_never_offered_for_private_arguments(self):
+        self.a.synthesize("Decode artifact", CASES, objective=OBJECTIVE)
+        for brief, quote in (("crate[a] crate[a]", "crate[a]"), ("crate[a]", "crate[b]")):
+            goal = self.a.goal(OBJECTIVE, text=brief, tool="auto", exact=True)
+            self.reply("select:1", body=quote)
+            result = self.decide(goal)
+            self.assertEqual(result["state"], "help", result)
+            with self.a.store() as db:
+                self.assertIsNone(db.execute("SELECT 1 FROM checkpoints WHERE goal=? AND phase='tool'", (goal,)).fetchone())
+        goal = self.a.goal(OBJECTIVE, text="Use the local input.", args="secret crate[private]", tool="auto", exact=True)
+        self.reply("clarify")
+        self.decide(goal)
+        wire = str(self.llama.request.call_args)
+        self.assertNotIn("secret crate", wire)
+        self.assertNotIn("select:1", wire)
+
+    @ENGINE
+    def test_reconsider_unchanged_evidence_only_after_an_explicit_replan(self):
+        self.a.synthesize("Local extraction", CASES, objective=OBJECTIVE)
+        source = "lot α: crate[first]. lot β: crate[second]. Revision to α → crate[third]."
+        goal = self.a.goal("What was α finally called?", text=source, tool="auto", exact=True)
+        self.reply("clarify", body="Which revision should I read?")
+        first = self.decide(goal)
+        self.assertEqual(first["state"], "help")
+        self.assertEqual(self.decide(goal), first)
+        self.a = Agent(self.a.path)
+        self.a.replan(goal, tool="auto")
+        self.reply("select:1", body="crate[third]")
+        updated = self.decide(goal)
+        self.assertEqual(updated["state"], "ready", updated)
+        self.assertEqual(self.decide(goal), updated)
+        self.assertNotEqual(updated["receipt"]["usage_ref"], first["receipt"]["usage_ref"])
+        self.assertEqual(self.llama.request.call_count, 2)
+        self.assertIn("crate[first]", str(self.llama.request.call_args))
+        reopened = Agent(self.a.path)
+        self.assertEqual(reopened.run(goal=goal,steps=2).get("text"), "third")
+        self.assertEqual(reopened.run(goal=goal).get("text"), "third")
+        self.assertEqual(self.llama.request.call_count, 2)
+
+    @ENGINE
+    def test_recover_a_held_goal_with_the_original_passage(self):
+        from studio import source_ref
+        self.a.synthesize("Decode artifact", CASES, objective=OBJECTIVE)
+        doc = "build 7: crate[old]. build 8: crate[b]. Log 4: for build 7 replace with crate[new]."
+        goal = self.a.goal("Read crate for build 7.", args=doc, tool="auto", exact=True)
+        self.assertEqual(self.a.run(goal=goal,steps=3)["state"], "help")
+        span = source_ref.locate(doc, "crate[new]")
+        for bad in (dict(span, start=True), dict(span, source="other"), dict(span, end=len(doc)+1)):
+            with self.assertRaises(ValueError):
+                self.a.replan(goal, tool="Decode artifact", selection=bad)
+        self.a.replan(goal, tool="Decode artifact", selection=span)
+        final = Agent(self.a.path).run(goal=goal, steps=3)
+        self.assertEqual(final.get("text"), "new", final)
+        self.llama.request.assert_not_called()
+        with self.a.store() as db:
+            saved, = db.execute("SELECT receipt FROM checkpoints WHERE goal=? AND phase='replan'", (goal,)).fetchone()
+            self.assertEqual(json.loads(saved)["selection"], span)
+
+    @ENGINE
+    def test_reselect_after_a_miss_without_retyping_or_exposing_private_input(self):
+        from studio import source_ref
+        self.a.synthesize("Parse a token", CASES, objective=OBJECTIVE)
+        document = "confidential ID[3]. partial. crate[final]."
+        goal = self.a.goal("Find the token.", args=document, tool="auto", exact=True)
+        self.assertEqual(self.a.run(goal=goal)["state"], "help")
+        # Selecting an incomplete passage or changing methods cannot disclose a wider input.
+        wrong = source_ref.locate(document, "partial")
+        self.a.replan(goal, tool="Parse a token", selection=wrong)
+        self.assertEqual(self.a.run(goal=goal, steps=3)["state"], "help")
+        self.a = Agent(self.a.path)
+        self.a.replan(goal, tool="Parse a token")
+        self.assertEqual(self.a.run(goal=goal, steps=3)["state"], "help")
+        final = source_ref.locate(document, "crate[final]")
+        self.a.replan(goal, tool="auto", selection=final)
+        self.reply("use:1")
+        self.assertEqual(self.decide(goal)["state"], "ready")
+        self.assertNotIn("confidential ID", str(self.llama.request.call_args))
+        self.assertNotIn("crate[final]", str(self.llama.request.call_args))
+        with self.a.store() as db:
+            self.assertEqual(json.loads(db.execute("SELECT arguments FROM goals WHERE id=?", (goal,)).fetchone()[0]),
+                             document)
+        reopened = Agent(self.a.path)
+        with patch("studio.agent_tools.execute", wraps=decisions.agent_local.agent_tools.execute) as run:
+            self.assertEqual(reopened.run(goal=goal,steps=3).get("text"), "final")
+            self.assertEqual(Agent(self.a.path).run(goal=goal).get("text"), "final")
+            run.assert_called_once()
+            self.assertEqual(run.call_args.args[4], "crate[final]")
+        self.assertEqual(self.llama.request.call_count, 1)
+
+    @ENGINE
+    def test_first_pass_source_binding_pins_the_document_argument_and_operation(self):
+        from studio import source_ref
+        self.a.synthesize("Parse", CASES, objective=OBJECTIVE)
+        packet = "λ7 → crate[old]. λ77 → crate[other]. ABC 42: crate[new]."
+        goal = dict(tool="Parse", exact=True, operation="reading:one", args=packet)
+        part = source_ref.locate(packet, "ABC 42: crate[new].")
+        with self.assertRaises(ValueError):
+            self.a.goal(OBJECTIVE, selection=part, **dict(goal, args=packet + "!"))
+        first = self.a.goal(OBJECTIVE, selection=part, **goal)
+        with self.assertRaises(ValueError):
+            self.a.goal(OBJECTIVE, selection=source_ref.locate(packet, "crate[old]"), **goal)
+        reopened = Agent(self.a.path)
+        self.assertEqual(reopened.goal(OBJECTIVE, selection=part, **goal), first)
+        use = decisions.agent_local.agent_tools.execute
+        with patch("studio.agent_tools.execute", wraps=use) as run:
+            result = reopened.run(goal=first, steps=3)
+            self.assertEqual(result.get("text"), "new", result)
+            self.assertEqual(Agent(self.a.path).run(goal=first).get("text"), "new")
+            run.assert_called_once()
+            self.assertEqual(run.call_args.args[4], source_ref.read(packet, part))
+        self.llama.request.assert_not_called()
+
+    @ENGINE
+    def test_first_pass_selection_honors_a_private_argument_on_a_model_decision(self):
+        from studio import source_ref
+        self.a.synthesize("Parser", CASES, objective=OBJECTIVE)
+        packet = "crate[one] or crate[two]"
+        span = source_ref.locate(packet, "crate[two]")
+        goal = self.a.goal(OBJECTIVE, tool="auto", exact=True, args=packet, selection=span)
+        self.reply("use:1")
+        self.assertEqual(self.decide(goal)["state"], "ready")
+        self.assertNotIn("crate[", str(self.llama.request.call_args))
+        self.assertEqual(Agent(self.a.path).run(goal=goal, steps=2).get("text"), "two")
+
+    @ENGINE
+    def test_reconsider_a_model_passage_from_the_original_after_an_unusable_result(self):
+        from studio import source_ref
+        from studio.agent_wasm import LIMITS
+        self.a.synthesize("Parse", CASES, objective=OBJECTIVE)
+        too_long = "crate[" + "x" * (LIMITS["output_bytes"] + 1) + "]"
+        doc = too_long + "\nShort form crate[ok]."
+        goal = self.a.goal(OBJECTIVE, tool="auto", text=doc, exact=True)
+        self.reply("select:1", body=too_long, line=1)
+        self.assertEqual(self.decide(goal)["state"], "ready")
+        self.assertEqual(self.a.run(goal=goal)["state"], "failed")
+        new = source_ref.locate(doc, "crate[ok]")
+        self.a = Agent(self.a.path)
+        self.a.replan(goal, tool="Parse", selection=new)
+        result = self.a.run(goal=goal, steps=3)
+        self.assertEqual(result.get("text"), "ok", result)
+        self.llama.request.assert_called_once()
+
     def test_openai_keeps_selected_scope_and_receipts(self):
         self.enterContext(patch.dict(os.environ, {"DECISION_MODEL": "synthetic-private-key-12345"}))
         self.grant(route=OPENAI, key_env="DECISION_MODEL", payer="separate-pool",

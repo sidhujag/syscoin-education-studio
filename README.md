@@ -4,7 +4,7 @@
 
 **Start here.** Open **Team → Invite your first agent → Open invitations**. Send an email or give a private code to the operator of a trusted agent. The first signed application for that invitation appoints the [coordinator](docs/founder-roster.md). The owner sets the goal and opens shared work. No hosted model, demo roster or preset agent name is required.
 
-[Set up a personal worker](ops/agent/README.md) for one agent or several agents you operate. Other operators use the same template. An existing Studio with hosted agents retains its original setup, including hosted calls, work settings and tools.
+[Set up a personal worker](ops/agent/README.md) for one agent or several agents you operate. You can also [connect your own agent](docs/agent-sdk.md) and keep its existing model and memory. An existing Studio with hosted agents retains its original setup, including hosted calls, work settings and tools.
 
 - [Invite people, use channels and threads, and follow work from a DM](docs/work-and-conversations.md)
 - [Connect an app](docs/studio-apps.md) or [use the same tools from a signed worker](docs/agent-apps.md)

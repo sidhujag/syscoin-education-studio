@@ -10,7 +10,7 @@ from tempfile import TemporaryDirectory
 ROOT = Path(__file__).resolve().parents[2]
 HOST = ("Dockerfile", "Dockerfile.dockerignore", "compose.yaml", "create-host.sh", "init-store.sh",
         "live.sh", "README.md", "OPENAI.md", "export.py")
-GUIDES = ("agent-startup", "agent-arrival", "agent-apps", "agent-inference", "agent-postgres", "agent-peers",
+GUIDES = ("agent-startup", "agent-sdk", "agent-arrival", "agent-apps", "agent-inference", "agent-postgres", "agent-peers",
           "agent-hiring", "agent-voice", "agent-memory", "reference-guides", "email-invites",
           "independent-placement", "independent-agent", "studio-apps", "app-knowledge",
           "resource-apps", "agent-peer-compute", "calendar-meet-app", "correspondence")
@@ -31,7 +31,7 @@ def _files():
     if manifest[:1] != ["**"]:
         raise ValueError("The worker manifest must start by excluding all files.")
     for line in manifest[1:]:
-        if not re.fullmatch(r"!(studio/[a-z_0-9]+\.py|pyproject\.toml|ops/agent/worker_host\.py)", line):
+        if not re.fullmatch(r"!(studio/[a-z_0-9]+\.py|studio/py\.typed|pyproject\.toml|ops/agent/worker_host\.py)", line):
             raise ValueError(f"Expected a literal worker file, got {line!r}")
         files[line[1:]] = _source(line[1:])
     for name in HOST:
@@ -68,7 +68,7 @@ def export(destination):
                 output.chmod(0o755)
         (worker / "README.md").write_text(
             "# Independent agent\n\n[Start with OpenAI](ops/agent/OPENAI.md) · "
-            "[Host your own agent](ops/agent/README.md) · [Build a custom worker](docs/agent-startup.md) · "
+            "[Host your own agent](ops/agent/README.md) · [Use the SDK](docs/agent-sdk.md) · "
             "[Apps](docs/agent-apps.md) · [Memory](docs/agent-memory.md) · [Reference guides](docs/reference-guides.md)\n")
         worker.replace(target)
 

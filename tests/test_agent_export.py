@@ -33,12 +33,14 @@ class Export(TestCase):
         self.assertEqual(manifest[:3], ["**", "!pyproject.toml", "!ops/agent/worker_host.py"])
         self.assertEqual((self.worker / "pyproject.toml").read_bytes(), (ROOT / "pyproject.toml").read_bytes())
         modules = sorted((self.worker / "studio").glob("*.py"))
-        self.assertEqual(manifest[3:], ["!studio/" + path.name for path in modules])
+        marker = self.worker / "studio/py.typed"
+        self.assertEqual(marker.read_bytes(), (ROOT / "studio/py.typed").read_bytes())
+        self.assertEqual(manifest[3:], ["!studio/" + path.name for path in sorted([*modules, marker])])
         names = {path.stem for path in modules}
         self.assertFalse(names & {"agent_migration", "agent_connector", "agent_hosted", "agent_review",
                                   "agent_volunteer", "agent_mission", "agent_cooperation", "organization"})
         self.assertTrue({"agent", "agent_worker", "agent_account_file", "agent_arrival", "agent_live_command",
-                         "agent_apps", "agent_app_tools", "agent_app_turn",
+                         "agent_apps", "agent_app_tools", "agent_app_turn", "sdk", "source_ref",
                          "agent_actions", "agent_social", "agent_memory", "agent_managed"} <= names)
         legacy = {("agent", "agent_migration"), ("agent_cli", "agent_migration"), ("agent_tools", "org_skills")}
         for path in modules:

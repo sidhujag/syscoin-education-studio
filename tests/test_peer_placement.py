@@ -24,7 +24,7 @@ def chart(packet):
 
 
 class Placement(TestCase):
-    def setUp(self):
+    def workspace(self):
         for method in ("socket.socket.connect", "socket.getaddrinfo"):
             self.enterContext(patch(method, side_effect=AssertionError("Offline only")))
         self.root = Path(self.enterContext(TemporaryDirectory()))
@@ -38,7 +38,10 @@ class Placement(TestCase):
             self.batch, revision = db.execute("SELECT batch,revision FROM org_founder").fetchone()
             team = dict(batch=self.batch, invite=True)
             request = dict(action="invite", batch=self.batch, founder=True, founder_revision=revision)
-            token = org_founder.change(None, db, NOW, team, request)["invitation"]
+            return org_founder.change(None, db, NOW, team, request)["invitation"]
+
+    def setUp(self):
+        token = self.workspace()
         self.agent = Agent.create(self.root/"founder", "Aster Venn")
         reply = agent_arrival.join(self.agent, token, dict(PROFILE,name="Aster Venn"), self.exchange)
         self.assertEqual(reply["member"], "coordinator")

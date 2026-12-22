@@ -1,0 +1,56 @@
+"""Local references to literal text. These prove provenance, not interpretation."""
+from hashlib import sha256
+from typing import TypedDict
+
+
+class Span(TypedDict):
+    source: str
+    start: int
+    end: int
+
+
+def _stamp(text: str) -> str:
+    if not isinstance(text, str):
+        raise ValueError("Choose a text source.")
+    return sha256(text.encode()).hexdigest()
+
+
+def _unique(text: str, part: str) -> int:
+    if isinstance(part, str) and part.strip():
+        start = text.find(part)
+        if start >= 0 and text.find(part, start + 1) < 0:
+            return start
+    raise ValueError("Quote a unique passage from the source. Include more surrounding text if needed.")
+
+
+def locate(text: str, quote: str, *, within: str | None = None) -> Span:
+    """Find an exact, unambiguous excerpt. Offsets count Unicode code points."""
+    stamp = _stamp(text)
+    start = (_unique(text, quote) if within is None else
+             _unique(text, within) + _unique(within, quote))
+    return Span(source=stamp, start=start, end=start + len(quote))
+
+
+def line(text: str, number: int, quote: str | None = None) -> Span:
+    """Bind an offered line or a unique excerpt in it, preserving original line endings."""
+    stamp = _stamp(text)
+    lines = text.splitlines()
+    if type(number) is not int or not 1 <= number <= len(lines):
+        raise ValueError("Choose an existing input line.")
+    value = lines[number - 1]
+    start = sum(map(len, text.splitlines(keepends=True)[:number - 1]))
+    if quote is not None:
+        start += _unique(value, quote)
+        value = quote
+    if not value.strip():
+        raise ValueError("Choose a nonempty line.")
+    return Span(source=stamp, start=start, end=start + len(value))
+
+
+def read(text: str, span: Span) -> str:
+    if (type(span) is not dict or set(span) != {"source", "start", "end"}
+            or span["source"] != _stamp(text)
+            or type(span["start"]) is not int or type(span["end"]) is not int
+            or not 0 <= span["start"] < span["end"] <= len(text)):
+        raise ValueError("The source or selection changed. Check the original text again.")
+    return text[span["start"]:span["end"]]

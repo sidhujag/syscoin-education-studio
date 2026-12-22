@@ -3,7 +3,7 @@ import json
 from unittest import TestCase
 from unittest.mock import patch
 
-from studio import agent_arrival, agent_inference, agent_initiative, agent_placement
+from studio import agent_arrival, agent_inference, agent_initiative, agent_peers, agent_placement
 from studio.agent_store import encode
 from tests import test_agent_initiative as actions, test_agent_initiative_revisit as follow
 from tests import test_agent_participation as participation, test_peer_standing_roles as reviews
@@ -148,15 +148,14 @@ class Ongoing(TestCase):
     def test_renewal_during_preview_cancels_the_old_decision_without_a_charge(self):
         w = self.worker(reviews.StandingRoles)
         w.p.approve(calls=2, review=True)
-        send = agent_placement._send
-        def renew(client, action, **kwargs):
-            result = send(client, action, **kwargs)
-            if action == "preview":
-                # Interleave after the signed response passed serial verification.
-                with patch.object(agent_placement, "_send", send):
-                    w.p.approve(calls=None, review=True)
+        read = agent_peers.Client.placements
+        def renew(client, **kwargs):
+            result = read(client, **kwargs)
+            # Interleave after the signed response passed serial verification.
+            with patch.object(agent_peers.Client, "placements", read):
+                w.p.approve(calls=None, review=True)
             return result
-        with patch.object(agent_placement, "_send", renew):
+        with patch.object(agent_peers.Client, "placements", renew):
             self.assertEqual(w.wake(), "held")
         w.model.assert_not_called()
         self.assertEqual([w.wake(), w.wake()], ["ready", "idle"])

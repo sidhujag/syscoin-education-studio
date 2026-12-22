@@ -79,6 +79,14 @@ def verify_intent(signed):
     return data, intent
 
 
+def shared(client, request):
+    page = client._exchange("history", request)
+    agent_store._check(page)
+    if not isinstance(page.get("items"), list) or type(page.get("before")) is not int:
+        raise ValueError("Check the signed history page.")
+    return presentation(page)
+
+
 def search(agent, query="", *, transport=None, **options):
     """Combine private results on this worker. A personal-only search needs no Studio."""
     from . import agent_recall
@@ -86,11 +94,7 @@ def search(agent, query="", *, transport=None, **options):
     result = {}
     if transport is not None:
         client = wire.Connection(agent, transport)
-        page = client._exchange("history", request)
-        agent_store._check(page)
-        if not isinstance(page.get("items"), list) or type(page.get("before")) is not int:
-            raise ValueError("Check the signed history page.")
-        result["studio"] = presentation(page)
+        result["studio"] = shared(client, request)
     if not focused(request):
         with agent.store() as db:
             if transport is not None:

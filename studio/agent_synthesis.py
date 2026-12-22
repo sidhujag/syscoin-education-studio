@@ -59,6 +59,15 @@ def _slice(sources, values, fields=()):
         match = re.search(LABEL + "$", left)
         left = match[0] if match and len(match[0]) > 32 else left[-32:]
     right = _end(left, commonprefix(tails))
+    # A common substring is not necessarily a common token. Do not
+    # teach partial words from the varying context as delimiters.
+    if left and any(re.search(r"\w\Z", a[:-len(left)]) for a, _ in pairs):
+        left = re.sub(r"^\w+", "", left)
+    if right and any(re.match(r"\w", b[len(right):]) for _, b in pairs):
+        right = re.sub(r"\w+$", "", right)
+    # An excerpt can begin or end at its delimiter. Its exterior layout
+    # is not part of that token. Keep whitespace-only delimiters intact.
+    left, right = left.lstrip() or left, right.rstrip() or right
     if (not left and any(a for a, _ in pairs)) or (not right and any(b for _, b in pairs)):
         return None
     if any((left and left in a[:-len(left)]) or (right and right in v)

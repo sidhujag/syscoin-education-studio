@@ -4,7 +4,7 @@ import json
 from uuid import uuid4
 
 from . import agent_discovery, agent_inference as ai, agent_local, agent_practice, agent_relay, agent_wasm
-from . import agent_authoring, client_expenses
+from . import agent_authoring, client_expenses, source_ref
 from .client_connector import WorkspaceOffline
 from .agent_store import database, digest, encode, identifier, local_only, next_goal, text
 
@@ -42,8 +42,13 @@ class Choices:
             if self.practice:
                 guide += (" A use option starts practice with that method first. If it fails an example,"
                           " practice can test another method or build one.")
+            elif self.lines:
+                actions.extend("select:" + k.split(":")[1] for k in self.methods)
+                guide += (" Check the whole brief for revisions. Give method N only what it needs. "
+                          "select:N passes the unique verbatim excerpt you put in text. "
+                          "use:N passes the entire line and ignores text. Clarify unresolved conflicts.")
             else:
-                guide += " Choose an exact use option to apply an existing tested method."
+                guide += " use:N passes the supplied local input to method N."
         if self.peers:
             guide += " An ask option queues the owner's approved question locally for that contact."
         fields = dict(action={"type": "string", "enum": actions}, text={"type": "string"})
@@ -70,13 +75,8 @@ class Choices:
         return text(body, 64000), proposal
 
 
-def _input(row):
-    args = json.loads(row["arguments"])
-    return args["input"] if row["phase"] == "learn" else args
-
-
 def _methods(db, actor, row, value, agent=None):
-    ranked = agent_discovery.ranked(db, actor, row, value, agent)
+    ranked = agent_discovery.ranked(db, actor, row, value, agent, choosing=True)
     return {f"use:{n}": card for n, (_, card) in enumerate(ranked[:6], 1)}
 
 
@@ -111,7 +111,7 @@ def _offer(db, agent, row, route, contacts, allow_preference):
                 for effort in choice["efforts"]:
                     prefs[f"{choice['route']}/{effort}"] = (choice["route"], effort)
     peers, stamp = _contacts(agent, db, contacts, row["id"]) if current["delegate"] else ({}, ())
-    value = _input(row)
+    value = agent_discovery.argument(db, row)
     lines = len(row["brief"].splitlines()) if value is None else 0
     methods = _methods(db, agent.actor, row, value, agent) if lines or value is not None else {}
     practice = (len(json.loads(row["arguments"])["examples"]) if row["phase"] == "learn"
@@ -124,7 +124,10 @@ def _offer(db, agent, row, route, contacts, allow_preference):
     previous = [n for n, in db.execute("""SELECT max(id) FROM agent_model_preferences
         WHERE actor=? AND objective IN ('',?) AND undone=0 GROUP BY objective ORDER BY objective""",
         (agent.actor, objective))]
-    pin = digest([revisions, previous, methods, stamp, contacts or {}, row["arguments"], row["tool"]])
+    material = [revisions, previous, methods, stamp, contacts or {}, row["arguments"], row["tool"]]
+    if (span := agent_discovery.selection(db, row)) is not None:
+        material.append(span)
+    pin = digest(material)
     return Choices(methods, peers, prefs, practice, lines, pin, agent_authoring.input_type(row, value),
                    exact=agent_discovery.exact(db, row["id"]), local_input=value is not None)
 
@@ -146,7 +149,7 @@ def _prompt(row, choices):
             body["methods"][name] = method
     if choices.peers:
         body["contacts"] = {peer: role for peer, _, role in choices.peers.values()}
-    if _input(row) is not None:
+    if choices.local_input:
         body["input_supplied_locally"] = True
     if choices.lines > 1 and (choices.practice or choices.methods or choices.authoring):
         body["brief"] = {str(n): line for n, line in enumerate(row["brief"].splitlines(), 1)}
@@ -162,7 +165,9 @@ def _save(db, agent, row, choices, receipt, key, objective):
     now = agent_local.now()
     proposal = receipt["proposal"]
     selected = proposal["action"]
-    action = selected.partition(":")[0]
+    action, _, index = selected.partition(":")
+    if action == "select":
+        selected = "use:" + index
     outcome = dict(goal=row["id"], action=action, state="help", text=receipt["text"])
     phase, step = row["phase"], row["step"]
     if selected == "answer":
@@ -177,7 +182,7 @@ def _save(db, agent, row, choices, receipt, key, objective):
         outcome.update(operation=operation, peer=peer, state="queued",
                        text="Question queued locally. Delivery requires an explicit Studio sync.")
     elif selected == "practice" or selected in choices.methods or action in ("author", "revise"):
-        value = _input(row)
+        value = agent_discovery.argument(db, row)
         if value is None:
             line = proposal.get("line", 1)
             if not 1 <= line <= choices.lines:
@@ -213,20 +218,25 @@ def _save(db, agent, row, choices, receipt, key, objective):
                 outcome.update(text="No method passed. Supply more distinctive examples or replan.")
         else:
             card = choices.methods[selected]
-            source = row["brief"] if choices.lines else value
-            record = agent_discovery.record_input(row["objective"], source) if card.get("select_record") else source
-            if record is None or (choices.lines and record != source and record not in value):
-                # The model's line choice cannot override the requested record.
+            if choices.lines:
+                quote = receipt["text"] if action == "select" else None
+                span = source_ref.line(row["brief"], line, quote)
+                outcome["selection"] = span
+                value = source_ref.read(row["brief"], span)
+            elif action == "select":
+                raise ValueError("Select a passage from the supplied brief.")
+            scoped = "selection" in outcome or agent_discovery.selection(db, row)
+            if agent_discovery.ambiguous(card, value, scoped=bool(scoped)):
                 pin = None
                 outcome.update(action="clarify", text=agent_discovery.RECORD_HELP)
             else:
-                if record != source:
-                    value = record
                 agent_wasm.encode(value, card["contract"]["input"])
                 pin = agent_discovery.pin(card)
         # The normal tool and summary steps already fence version changes and rollbacks.
         if pin:
-            db.execute("UPDATE goals SET tool=?,arguments=? WHERE id=?", (pin["id"], encode(value), row["id"]))
+            saved = "selection" in outcome or choices.local_input and not choices.practice
+            args = row["arguments"] if saved else encode(value)
+            db.execute("UPDATE goals SET tool=?,arguments=? WHERE id=?", (pin["id"], args, row["id"]))
             outcome.update(state="ready", tool=pin, text="Tested method selected. Execution is pending.")
             phase = "tool"
     failed_method = outcome["action"] in ("practice", "author", "revise") and phase != "tool"
@@ -247,7 +257,7 @@ def _save(db, agent, row, choices, receipt, key, objective):
 
 
 def decide(agent, goal, *, route="", effort="", contacts=None, allow_preference=True):
-    """Ask once about a fresh personal goal. Repeating returns the original decision.
+    """Ask once per plan. Repeating returns the original decision until an explicit replan.
 
     Contacts map existing peer IDs to exact, owner-selected questions. This call
     cannot deliver, publish, grant access, invoke a helper or start another goal.
@@ -307,15 +317,15 @@ def _decide(agent, goal, route, effort, contacts, allow_preference, *, scheduled
             if not pending:
                 return dict(state="idle", reason="Add a goal or inspect held work.")
             goal = pending["id"]
-        saved = db.execute("SELECT step,value,receipt FROM checkpoints WHERE goal=? AND phase='decision'",
-                           (goal,)).fetchone()
-        if saved and not scheduled:
-            return dict(json.loads(saved["value"]), receipt=json.loads(saved["receipt"]))
         row = db.execute("SELECT * FROM goals WHERE id=?", (goal,)).fetchone()
         if not row:
             raise ValueError("No such personal objective.")
         retry = agent_local.decision_retry(db, row)
-        first = not row["step"] or bool(retry)
+        first = agent_local.initial_plan(db, row) or bool(retry)
+        saved = db.execute("""SELECT step,value,receipt FROM checkpoints WHERE goal=? AND phase='decision'
+                              ORDER BY step DESC LIMIT 1""", (goal,)).fetchone()
+        if saved and not scheduled and not first:
+            return dict(json.loads(saved["value"]), receipt=json.loads(saved["receipt"]))
         key = agent_local.decision_key(agent.identity, goal, row["step"])
         if paused:
             return hold("Resume the agent first.", "paused")

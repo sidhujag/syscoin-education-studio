@@ -154,14 +154,15 @@ class _Session:
         self.question = self.approval = None
 
     def attach(self, db, now, hub):
-        if not self.service.apps.native:
-            return hub.principal(db, now, self.actor)[0]
         row = placement(db, self.actor) if self.fields else None
         ctx = app_native.Context(db, now, self.actor, self.service, row,
                                  getattr(self.service.config, "deployment", ""))
         if self.fields and (not ctx.placed or row["reference"] != self.fields["reference"]):
             return None
-        return hub.attach(ctx, self.service.apps.native)
+        # Directory search uses the authenticated context even on installations
+        # with only external providers. Keep their existing service grant.
+        local = hub.attach(ctx, self.service.apps.native)
+        return local if hub.native else hub.principal(db, now, self.actor)[0]
 
     def menu(self, db, now, hub, page):
         """Narrow only a DM worker's page. No remote catalog calls or extra schemas."""

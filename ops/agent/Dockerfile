@@ -4,7 +4,7 @@ COPY pyproject.toml ./
 RUN python -c 'import tomllib; p=tomllib.load(open("pyproject.toml","rb"))["project"]["optional-dependencies"]; print(*p["cloud"],*p["tools"],*p["bridge"],*p["managed"],sep="\n")' > /tmp/agent-requirements.txt \
     && python -m pip install --disable-pip-version-check --no-cache-dir --only-binary=:all: -r /tmp/agent-requirements.txt \
     && python -m pip check
-COPY studio/*.py ./studio/
+COPY studio/*.py studio/py.typed ./studio/
 COPY ops/agent/worker_host.py ./
 ENV HOME=/tmp PYTHONUNBUFFERED=1
 USER 65534:65534

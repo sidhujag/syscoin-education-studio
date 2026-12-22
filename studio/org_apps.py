@@ -372,10 +372,10 @@ class Directory:
         page = app_discovery.search(self.listings(db, now, actor, data), data.get("query", ""),
                                     data.get("cursor", 0), semantic=semantic)
         # The full list remains searchable and paginated via filter=pinned.
-        _, prefs = self.principal(db, now, actor)
+        identity, prefs = self.principal(db, now, actor)
         pins = [v for app, row in prefs.items() if row["pinned"]
                 and (v := self.viewer(db, now, actor, app)) and v["pinned"]]
-        if self.local(actor):
+        if self.local(actor) and (self.native or (identity and self.visible.get(identity[0]))):
             page["discover"] = True
             if any(self.following(db, now, actor)):
                 page["following"] = True

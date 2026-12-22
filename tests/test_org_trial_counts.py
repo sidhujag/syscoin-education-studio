@@ -492,8 +492,19 @@ class Counts(TestCase):
 
     def test_a_quoted_list_of_names_is_one_object_of_the_request(self):
         for intro in ("To verify the study, ", "To verify the study ", "Check the paper and "):
-            for names in ("lookup-v1 and zksys-rpc-v1", "lookup-v1, zksys-rpc-v1"):
+            for names in ("lookup-v1 and zksys-rpc-v1", "lookup-v1, zksys-rpc-v1",
+                          "lookup-v1; zksys-rpc-v1", "lookup-v1\nzksys-rpc-v1"):
                 brief = f"{intro}please run two trials each of “{names}”."
+                row = dict(title="Compare", brief=brief, criterion=TARGETS)
+                with self.subTest(brief=brief):
+                    self.assertEqual(org_research._requirement(**row), FOUR)
+                    self.assertEqual(org_evidence.benchmark_minimums(row, 4), COUNTS)
+
+    def test_a_quoted_table_can_be_the_object_of_an_instruction(self):
+        table = "lookup-v1: 2 trials\nzksys-rpc-v1: 2 trials"
+        for lead in ("To check the study, ", "To verify the paper, ", ""):
+            for request in ("repeat these measurements", "perform the trials", "perform the following trials locally"):
+                brief = f"{lead}{request}: “{table}”."
                 row = dict(title="Compare", brief=brief, criterion=TARGETS)
                 with self.subTest(brief=brief):
                     self.assertEqual(org_research._requirement(**row), FOUR)

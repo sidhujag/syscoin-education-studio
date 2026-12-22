@@ -443,7 +443,7 @@ def _objective(*fields,research=True):
 
 def _blocks(fields,research,sources=None):
     """Unwrap prose without collapsing lists, labels or independent requirements."""
-    def instruction(clause):
+    def instruction(clause,standalone=False):
         clause=clause.removeprefix("please ")
         action=_REQUEST.match(clause)
         if not action and (modal:=_OBLIGATION.search(clause)):
@@ -453,20 +453,29 @@ def _blocks(fields,research,sources=None):
         rest=clause[action.end():].lstrip()
         # The action itself cannot be its own object. A word like
         # "repeat" can modify a noun in the speaker's caption.
-        return not rest or _REQUIRES.match(rest) or _TIMES.match(rest) or _FIXTURE.match(rest)
+        return (standalone or not rest or _REQUIRES.match(rest) or _TIMES.match(rest)
+                or _FIXTURE.match(rest) or re.match(r"(?:this|that|these|those|the following)\b",rest))
 
     def separate_quotes(field):
         """Keep a speaker's introduction and its quoted measurements together."""
         # Only offsets in the supplied text can delimit the quotation.
         # A prior owner instruction can share a line with the speaker.
-        field=field.translate(_QUOTES)
+        # A quotation containing only names is a single subject list.
+        # Join it before sentence splitting, even when a semicolon or
+        # line break separates names inside the list.
+        def subjects(match):
+            if match[1]:
+                names=re.split(r"[,;&|/]\s*(?:and\s+)?|\band\b|\n+",match[2].strip(),flags=re.I)
+                names=[key(name) for name in names]
+                if all(_FIXTURE.fullmatch(name) for name in names):
+                    return " and ".join(names)
+            return match[0]
+
+        field=_SOURCE_SPANS.sub(subjects,field.translate(_QUOTES))
         pieces=[]
         start=0
         for match in _SOURCE_SPANS.finditer(field):
-            # Quotation marks around names alone do not introduce
-            # measurements or end the instruction that names them.
-            if not match[1] or all(_FIXTURE.fullmatch(name.strip()) for name in
-                                   re.split(r",\s*(?:and\s+)?|[;&]|\band\b",key(match[2]))):
+            if not match[1]:
                 continue
             before=field[start:match.start()]
             speakers=list(_QUOTED_SPEAKER.finditer(before))
@@ -483,7 +492,11 @@ def _blocks(fields,research,sources=None):
             # Verbs governed by the named speaker describe the source.
             # Only a separate direction can make the quote our task.
             clauses=_CLAUSE.split(lead)
-            if any(instruction(part.strip()) for part in clauses[2::2]):
+            # An introductory adjunct ("to check the study, ...") ends
+            # before the first action. There is no reporting verb whose
+            # quoted counts could take precedence over that instruction.
+            if any(instruction(part.strip(),standalone=i==0 and not clauses[0].strip())
+                   for i,part in enumerate(clauses[2::2])):
                 continue
             # The caption can name the subjects even if the quote only
             # refers to "each". Its names stay with the cited work.

@@ -212,6 +212,32 @@ class Checkpoint(IsolatedAsyncioTestCase):
         await self.run_relay(stream)
         self.assertEqual(self.saved, [["A new component"]])
 
+    async def test_caption_joins_the_played_packet_at_the_next_checkpoint(self):
+        async def stream():
+            yield SimpleNamespace(type="session.output_audio.delta",delta=test_meet_receipts.FRAME)
+            yield test_meet_receipts.words("First.",0,20)
+            yield test_meet_receipts.words("Next.",20,40)
+            tick=await self.ticks[.2].get()
+            yield SimpleNamespace(type="session.output_audio.delta",delta=test_meet_receipts.FRAME)
+            tick.set()
+            await self.committed.wait()
+            self.assertEqual(self.saved,[["First.","Next."]])
+
+        await self.run_relay(stream)
+        self.assertEqual(self.meters,[None])
+
+    async def test_opening_caption_can_arrive_before_its_packets(self):
+        async def stream():
+            yield test_meet_receipts.words("Welcome!", 100, 180)
+            for _ in range(4):
+                yield SimpleNamespace(type="session.output_audio.delta", delta=test_meet_receipts.FRAME)
+            self.elapsed=2
+            (await self.ticks[2].get()).set()
+            await self.committed.wait()
+            self.assertEqual(self.saved,[["Welcome!"]])
+
+        await self.run_relay(stream)
+
     async def test_checkpoint_waits_for_actual_playback(self):
         async def stream():
             # Untimed PCM keeps an open audio window. Only the first 20 ms

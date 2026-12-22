@@ -8,12 +8,12 @@ from unittest import IsolatedAsyncioTestCase, TestCase, skipUnless
 from unittest.mock import patch
 
 from studio import (agent_arrival, agent_stream, cloud_assembly, cloud_screen, cloud_voice, cloud_worker_stream,
-                    org_arrivals, org_store, sdk)
+                    org_arrivals, org_spoken, org_store, sdk)
 from tests import test_cloud_ring as ring, test_call_media as media, test_cloud_presentation as video
 
 
 @skipUnless(os.getenv("STUDIO_TEST_PG_URL"), "Needs the disposable PostgreSQL fixture.")
-class Screen(IsolatedAsyncioTestCase):
+class _Placement(IsolatedAsyncioTestCase):
     def setUp(self):
         from starlette.applications import Starlette
         from starlette.routing import WebSocketRoute
@@ -21,7 +21,7 @@ class Screen(IsolatedAsyncioTestCase):
         from tests.pg_fixture import pg_pool
 
         pool = self.enterContext(pg_pool())
-        self.f = ring.setup(self, pool, pool)
+        self.f = ring.placed(self, pool, pool)
         self.link["capabilities"] = ["screen"]
         with self.f.db() as db:
             if not cloud_assembly.current(db):
@@ -29,7 +29,6 @@ class Screen(IsolatedAsyncioTestCase):
                 db.execute("""INSERT INTO org_assembly(batch,state,created,version,roster,build,model,revision,cap)
                            VALUES('batch','active',1,1,'roster','build','model',1,2)""")
         self.host.config.origin = self.f.send.studio_origin
-        cloud_voice.mark_live(self.caller, ring.TICKET, "sample-remote")
 
         async def api(socket):
             await cloud_worker_stream.serve(socket, lambda: self.host)
@@ -49,6 +48,22 @@ class Screen(IsolatedAsyncioTestCase):
 
         self.enterContext(patch.object(agent_stream, "_connect", connect))
         self.client = SimpleNamespace(store=self.f.agent.store, transport=self.f.send)
+
+
+class BeforeCall(_Placement):
+    async def test_no_request_before_first_call_is_read_only(self):
+        self.assertIsNone(await sdk.Client.screen_request(self.client))
+        self.assertIsNone(await self.f.agent.screen_request())
+        with self.f.db() as db:
+            self.assertFalse(org_spoken.installed(db))
+
+
+class Screen(_Placement):
+    def setUp(self):
+        super().setUp()
+        cloud_voice.reserve(self.caller, "coordinator", ring.TICKET)
+        self.assertEqual(cloud_voice.preflight(self.caller, ring.TICKET, admitted=True).route, "worker-stream")
+        cloud_voice.mark_live(self.caller, ring.TICKET, "sample-remote")
 
     async def decide(self, content, request="surface"):
         return await asyncio.to_thread(cloud_voice.process, self.caller, ring.TICKET,

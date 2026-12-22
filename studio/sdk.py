@@ -81,6 +81,7 @@ class Message(TypedDict):
     human_participants: NotRequired[bool]
     can_acknowledge: NotRequired[bool]
     as_member: NotRequired[PublicRole]
+    role_brief: NotRequired[str]
 
 
 class Contact(PublicRole):

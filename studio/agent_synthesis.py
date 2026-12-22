@@ -27,23 +27,25 @@ PAIRS = {"[": "]", "(": ")", "{": "}", "<": ">", '"': '"', "'": "'"}
 _PUNCTUATION = {"Pc": "_", "Pd": "-", "Pi": '"', "Pf": '"', "Ps": "[", "Pe": "]"}
 
 
-def syntax(text):
+def syntax(text, *, identifiers=False):
     """One code point per input character. Only use this view to locate tokens."""
     if text.isascii() and "'" not in text and '"' not in text:
         return text
-    tokens, quotes = [], []
+    tokens, stack = [], []
     escaped = False
     for i, c in enumerate(text):
         normal = normalize("NFKC", c)
         joined = _infix(text, i, normal)
-        # A mark within a word joins it unless it opens a complete quoted
-        # value. Pair once in source order. A mark in a different name
-        # or a nested quotation cannot serve as the closing delimiter.
-        if not escaped and category(c) == "Pi":
-            quotes.append((i, c))
-        elif (not escaped and quotes and category(c) == "Pf" and not joined
-              and _matches(quotes[-1][1], c) and not re.match(r"\w", text[i+1:i+2])):
-            tokens[quotes.pop()[0]] = '"'
+        # An identifier cut depends only on its neighbours. When reading
+        # fields, a paired quote can also open an attached value, but its
+        # mate must belong to the same enclosing group.
+        if not identifiers and not escaped and len(normal) == 1:
+            if stack and not joined and _matches(stack[-1][1], normal):
+                start, left = stack.pop()
+                if category(left) == "Pi" and not re.match(r"\w", text[i+1:i+2]):
+                    tokens[start] = '"'
+            elif enclosure(normal) and (not joined or category(normal) == "Pi"):
+                stack.append((i, normal))
         escaped = not escaped and normal == "\\"
         if joined:
             c = "_"
@@ -74,7 +76,7 @@ def cuts_key(text, start, reader=None):
     """A prose delimiter needs a whole word. Field and row names need a whole identifier."""
     prose = reader and reader.get("fields") == [] and not reader.get("field_slot")
     part = r"\w" if prose else _PART
-    return 0 < start < len(text) and re.fullmatch(part + r"{2}", syntax(text)[start-1:start+1]) is not None
+    return 0 < start < len(text) and re.fullmatch(part + r"{2}", syntax(text, identifiers=True)[start-1:start+1]) is not None
 
 
 def _infix(text, i, c):

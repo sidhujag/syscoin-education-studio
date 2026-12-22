@@ -156,6 +156,31 @@ class Records(TestCase):
                 goal = self.agent.goal("Target", tool="Target", exact=True, **source_ref.record(paired))
                 self.assertEqual(self.agent.run(goal=goal, steps=3).get("text"), "gold")
 
+    def test_a_later_delimiter_cannot_grant_a_partial_key(self):
+        for left, right in ("‘’", "“”", "«»"):
+            name = f"rack{left}target"
+            prefix = name + "[violet]"
+            for extension in (f" note[teams{right} priority]", f' note="teams{right} priority"',
+                              f"\r\nteams{right} priority", f" teams{right} priority"):
+                text = prefix + extension
+                with self.subTest(text=text):
+                    cut = text.index("target")
+                    self.assertTrue(agent_synthesis.cuts_key(text, cut))
+                    self.assertTrue(agent_synthesis.cuts_key(text, cut-1))
+                    task = self.agent.goal("Target", tool="Target", exact=True, args=text,
+                                           selection=source_ref.locate(text, "target[violet]"))
+                    self.assertEqual(self.agent.run(goal=task, steps=3)["state"], "help")
+            # A choice of the entire delimited value is explicit, even when
+            # the opener touches its key. A shorter choice above is not.
+            text = prefix + right + " target[gold]"
+            task = self.agent.goal("Target", tool="Target", exact=True, args=text,
+                                   selection=source_ref.locate(text, "target[violet]"))
+            self.assertEqual(self.agent.run(goal=task, steps=3).get("text"), "violet")
+            paired = prefix + " target[gold]" + f" note[teams{right} priority]"
+            self.assertEqual(agent_synthesis.label(name+"["), (0, name))
+            task = self.agent.goal("Target", tool="Target", exact=True, **source_ref.record(paired))
+            self.assertEqual(self.agent.run(goal=task, steps=3).get("text"), "gold")
+
     def test_row_names_use_the_same_boundary_as_field_names(self):
         label = "Row E"
         for suffix in ("\u0301", "‿8", "–8", "\u200d7", "7", "'K", "’K", ""):

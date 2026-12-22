@@ -62,7 +62,7 @@ Choose one format per portrait from `p01` through `p16`. Check that the performa
 | Selection | Files under `portal/` |
 | --- | --- |
 | `STUDIO_MOTION_PORTRAITS` | Both `motion/pNN-listening.webm` and `motion/pNN-speaking.webm`. Speech switches between loops. |
-| `STUDIO_ARTICULATED_PORTRAITS` | `motion/pNN-articulation.webm`. Four synchronized 16:9 views in a two-by-two grid. In reading order the mouth is at rest, slightly open, spread or wide open. Studio estimates the closest shape from short samples of the agent’s outgoing speech. |
+| `STUDIO_ARTICULATED_PORTRAITS` | `motion/pNN-articulation.webm`. Use a [camera performance](#make-a-camera-performance) or the older grid format. |
 | `STUDIO_PRESENTATION_CLIPS` | `clips/<name>.webm`. Up to 12 names matching `[a-z][a-z0-9-]{0,39}`. Each clip may run up to 80 seconds. |
 
 Check silence, duration and playback in the target browser. Use unique comma-separated keys without spaces. Set the same values for the portal build, Studio API, Meet build and worker. Run the Meet build only for a paired video host. This example selects two of the bundled performances and the walkthrough.
@@ -80,3 +80,13 @@ sh scripts/test_meet_stage.sh
 The optional Meet renderer draws slides in the existing participant image. Its offline check decodes all staged videos and verifies that each has a single video stream with no audio. [Set up its fonts and run the offline video test](../ops/meet/README.md#optional-outgoing-ai-camera-and-demonstrations) before enabling it. The portal has no Meet font dependency.
 
 Both builds check WebM headers, regular files, complete selections and size limits of 8 MiB per file and 64 MiB total. Symlinks are rejected. Replace the complete output from a clean build when changing or removing media. The portal uses `public/` and the Meet renderer uses `ops/meet/stage-assets/`. Neither build grants call access.
+
+### Make a camera performance
+
+The bundled format uses one silent 640 × 512 WebM per portrait. Keep the room still while the person moves. Use 24 frames per second, eight takes of 64 frames each and a keyframe at the start of every take. The camera opens on the first take. The remaining takes support `quiet`, `glance`, `curious`, `acknowledge`, `emphasis`, `focus` and `relax`, in that order. A gesture queues movement for a take boundary. A worker can leave that choice to the player. Return to the same resting composition between takes.
+
+Each frame carries the full 640 × 360 camera image at the top. Place four matching 160 × 136 mouth views side by side starting at row 368. Use the same pose and lighting as the upper image. Each view corresponds to the rectangle starting at (244, 122) in the camera image. The player uses the central 148 × 124 pixels, inset by 6 on each edge. The first three views represent increasing speech levels. The fourth eases the mouth closed. The full image supplies the resting mouth.
+
+The players also accept the older two-by-two grid of complete synchronized 16:9 views. In reading order they show the mouth at rest, slightly open, spread and wide open. The grid follows speech level and has no separate gesture takes.
+
+Review the actual decoded frames at normal speed on both clients. Watch the background during long listening turns and the transitions between takes. Compare the same frames with and without speech. Check both eyes after a blink and skin, facial hair and room details throughout. Also check what the receiver sees after the other person interrupts, the worker turns its camera off or a share continues alone.

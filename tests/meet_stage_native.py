@@ -306,6 +306,58 @@ class Channel:
         return await asyncio.wait_for(self.acks.get(),2)
 
 
+class Playout(unittest.IsolatedAsyncioTestCase):
+    async def test_control_can_overtake_a_slow_picture(self):
+        from threading import Event
+        loop = asyncio.get_running_loop()
+        for action in ("withdraw", "refresh", "stop"):
+            with self.subTest(action=action):
+                video = server.video_track(display, ROOT)
+                self.addCleanup(video.stop)
+                data = state(deck={"screen":True}, frame=jpeg(113))
+                video.packet = display.Packet.accept(data)
+                started, release = asyncio.Event(), Event()
+
+                def compose(packet):
+                    loop.call_soon_threadsafe(started.set)
+                    if not release.wait(2):
+                        raise AssertionError("Drawing blocked call control")
+                    return np.full((720,1280,4), 113, np.uint8)
+
+                with patch.object(video.display, "render", compose):
+                    task = asyncio.create_task(video.recv())
+                    try:
+                        await asyncio.wait_for(started.wait(), 2)
+                        self.assertFalse(task.done())
+                        if action=="stop":
+                            video.stop()
+                        else:
+                            if action=="withdraw":
+                                data = dict(data, frame=None)
+                            video.packet = display.Packet.accept(dict(data),video.packet)
+                    finally:
+                        release.set()
+                    frame = await task
+                    self.assertFalse(video.failed)
+                    self.assertEqual(video.painted is not None, action=="refresh")
+                    pixels = frame.to_ndarray(format="yuv420p")[:720]
+                    self.assertEqual(bool(pixels.max()>16), action=="refresh")
+
+    async def test_renewal_cannot_resurrect_a_closed_peer(self):
+        app = server.Renderer(display,ROOT)
+        self.addAsyncCleanup(app.clear)
+        feed = Channel()
+        visit = app.visit = server.Visit(display,ROOT)
+        with patch.object(server, "connect", AsyncMock(return_value=feed)):
+            await visit.start({"url":"local"})
+        await asyncio.sleep(0)
+        await visit.pc.close()
+        before = visit.until
+        await app.request("/keepalive",{})
+        self.assertLessEqual(visit.until, before)
+        self.assertIsNone(app.visit)
+        self.assertTrue(feed.closed)
+
 async def exercise():
     server.preflight(display,ROOT)
     summary('Ready')

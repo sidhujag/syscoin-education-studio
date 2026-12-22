@@ -109,13 +109,19 @@ class Reflections(TestCase):
         self.assertEqual(self.projection["reminders"], [])
 
     def test_replaying_prior_experience_cannot_change_identity(self):
+        self._assert_replayed_experience_ignored("Inspect the logs.")
+
+    def test_padding_cannot_make_a_previous_report_new_to_an_identity(self):
+        self._assert_replayed_experience_ignored("  Inspect the logs.\r\n")
+
+    def _assert_replayed_experience_ignored(self, brief):
         self.worker.memory(profile=PROFILE)
         for topic in ("Reed", "Rush"):
             self.turn(topic, lesson(topic, "I checked the samples.", importance="high"))
         first = "I like to look at a sample first."
         self.turn("Reed Rush", lesson("Style", first, importance="high", aspect="identity", parents=[1,2]))
         self.turn("Bark", lesson("Bark", "I checked the records.", importance="high"))
-        self.turn("Reed", lesson("Reed", "I prefer a summary.", importance="high"))
+        self.turn("Reed", lesson("Reed", "I prefer a summary.", importance="high"), brief=brief)
         self.turn("Reed Bark", lesson("Style", "I like to read the notes first.",
                                       importance="high", aspect="identity", replaces=1, parents=[2,3]))
         views = [r["insight"] for r in self.worker.reflections() if r.get("aspect") == "identity"]
@@ -420,6 +426,33 @@ class Reflections(TestCase):
                     self.assertEqual(dump.count(summary), int(stage<2 or level=="high"))
                     if stage==2 and level!="high":
                         self.assertEqual(self.projection["reminders"][0]["source"], ANSWER)
+
+    def test_optional_digest_cannot_erase_a_supported_observation_or_be_cut_short(self):
+        for i,summary in enumerate(("é"*80, "é"*80+"!", "A long alternate summary. "*12)):
+            with self.subTest(length=len(summary.encode())):
+                person = self.slot("Source"+str(i))
+                body = "The room moved to level three after maintenance. "*5
+                original = self.turn("Venue", lesson("Venue", body, summary=summary),
+                                     brief="Use the third floor.", person=person)
+                row, = Agent(person.path).reflections()
+                self.assertEqual((row["work"], row["insight"]), ([original], body.strip()))
+                self.at(DAY*(agent_memory.INTERVALS[1]+1)*(i+1))
+                self.turn("Venue", person=person)
+                reminder, = self.projection["reminders"]
+                self.assertEqual(reminder["earlier_input"], "Use the third floor.")
+                row, = Agent(person.path).reflections()
+                self.assertEqual(row["insight"], summary if i==0 else "")
+                self.assertEqual(person.forget_reflection(row["id"]), 1)
+                self.turn("Venue", person=person)
+                self.assertEqual(self.projection["reminders"], [])
+
+    def test_omitting_a_long_summary_cannot_bypass_other_checks(self):
+        for entry in (lesson("Plan","Private draft",summary="Later. "*30+"join1_example"),
+                      lesson("Plan","Long observation. "*65,summary="Later. "*30),
+                      lesson("Plan","Private draft",summary="Later. "*30,parents=[1]),
+                      lesson("Plan","Private draft",summary="Later. "*30,aspect="identity")):
+            self.turn("Plan", entry)
+            self.assertEqual(self.worker.reflections(), [])
 
     def test_cold_worker_can_skip_straight_to_the_high_summary(self):
         original = self.turn("Azalea", lesson("Azalea", "Check the production branch. "*8,

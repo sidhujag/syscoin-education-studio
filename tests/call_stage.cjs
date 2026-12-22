@@ -33,7 +33,7 @@ async function mount(t,width=390){
   });
   await p.route("**/*",route=>{
     const req=route.request(),u=new URL(req.url());
-    if(req.method()!=="GET"||u.origin!==site||!["/","/stage.js","/stage.css","/style.css"].includes(u.pathname)){
+    if(req.method()!=="GET"||u.origin!==site||!["/","/stage.js","/presence.js","/stage.css","/style.css"].includes(u.pathname)){
       requests.push(req.url());return route.abort();
     }
     const policy=Object.fromEntries(headers.filter(r=>new RegExp("^"+r.source+"$").test(u.pathname))
@@ -246,6 +246,33 @@ test("Only approved clip identifiers resolve. The agent's clip is muted and rele
   await p.waitForFunction(()=>video.muted);
   await p.evaluate(()=>player.offer(null));
   assert.deepEqual(await p.evaluate(()=>[video.paused,video.hasAttribute("src"),video.isConnected]),[true,false,false]);
+});
+
+test("Showing a replacement joins its timeline even on a full-file response",async t=>{
+  const p=await mount(t);
+  const file="/clips/team-portraits.webm",body=readFileSync(path.join(__dirname,"../portal",file));
+  let reads=0;
+  await p.route(site+file,route=>{
+    reads++;
+    return route.fulfill({status:200,contentType:"video/webm",body});
+  });
+  await p.clock.install();
+  await p.evaluate(d=>player.offer(d),deck);
+  await button(p,"Hide Mika’s screen").click();
+  await p.evaluate(()=>player.offer({clip:"team-portraits"}));
+  await p.clock.fastForward(2000);
+  assert.equal(reads,0);
+  await button(p,"Show Mika’s screen").click();
+  await p.waitForFunction(()=>document.querySelector("video")?.readyState>=2);
+  assert.ok(await p.locator("video").evaluate(v=>v.muted&&v.currentTime>=1.95));
+  assert.equal(reads,1);
+  await button(p,"Hide Mika’s screen").click();
+  await p.evaluate(()=>player.offer({clip:"team-portraits"}));
+  await p.clock.fastForward(81000);
+  await button(p,"Show Mika’s screen").click();
+  await p.waitForFunction(()=>document.querySelector("video")?.readyState>=2);
+  assert.ok(await p.locator("video").evaluate(v=>v.paused&&v.currentTime>=v.duration-.05));
+  assert.equal(reads,2);
 });
 
 test("A stalled or overlong clip cannot persist or overwrite a newer screen",async t=>{

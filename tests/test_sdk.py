@@ -165,6 +165,9 @@ assert not {"studio.agent", "studio.agent_memory", "studio.agent_models", "studi
             org_role_briefs.save(db,dict(org_role_briefs.profile(db,person),text="Review the revised plan."))
         current,=client.inbox()["result"]["messages"]
         self.assertNotEqual(first["source"],current["source"])
+        self.assertNotIn("role_brief", first)
+        self.assertEqual(current["role_brief"], "Review the revised plan.")
+        self.assertLessEqual(current.keys(), sdk.Message.__annotations__.keys())
         reopened=sdk.Client(self.path,team.exchange)
         for previous in (None,first["source"]):
             with self.assertRaises(ValueError):

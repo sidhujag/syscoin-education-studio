@@ -107,7 +107,7 @@ function direction({part,prior,now,heard,spoke},chance){
 // A static host can serve a complete WebM with no HTTP range support.
 // Make the approved local asset seekable on every browser. Keep one copy
 // for this call only. A failed or cancelled download leaves audio alone.
-async function performanceSource(url,signal){
+export async function callVideo(url,signal){
   const limit=8*1024*1024;
   const response=await fetch(url,{signal,credentials:"omit",mode:"same-origin",redirect:"error"});
   if(response.status!==200||!response.body||Number(response.headers.get("content-length"))>limit)
@@ -379,7 +379,7 @@ export function createPresence({portrait,image,source,audio,onChange=()=>{}}){
       if(articulated){
         if(track||!/^p(?:0[1-9]|1[0-6])$/.test(portrait)||
             source.articulation!=="/motion/"+portrait+"-articulation.webm")throw Error();
-        const data=await performanceSource(source.articulation,download.signal);
+        const data=await callVideo(source.articulation,download.signal);
         if(download.signal.aborted)return;
         asset=URL.createObjectURL(data);
         urls=[asset];

@@ -27,7 +27,7 @@ def _match(db, actor, row, examples, objective, request, now, preferred):
     expected = agent_synthesis.demonstrated(examples) if options else None
     checked = []
     for tool in options[:3]:
-        if expected and tool.get("reader") != expected:
+        if tool.get("reader") != expected:
             checked.append(dict(id=tool["id"], version=tool["version"], result="mismatch"))
             continue
         for case in examples:

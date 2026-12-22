@@ -16,6 +16,7 @@ from .agent_store import digest, encode, identifier, placement, text
 
 DAY = 86400
 CAPACITY = 128
+SUMMARY_BYTES = 160
 LEVELS = ("low", "normal", "high")
 # Private, provisional conclusions. A fact supplied by someone else, a
 # source pointer and a pinned note are never eligible for replacement.
@@ -252,7 +253,7 @@ def compact(db, now):
             body = ""
             if stage == 1 or row["importance"] == 2:
                 body = row["summary"]
-                if row["stage"] or len(row["insight"].encode()) <= 160:
+                if row["stage"] or len(row["insight"].encode()) <= SUMMARY_BYTES:
                     body = row["insight"]
             db.execute("""UPDATE agent_insights SET insight=?,summary='',stage=? WHERE id=?""",
                        (body, min(2, stage), key))
@@ -436,6 +437,12 @@ def _origin(card):
         return "notes", next(iter(notes))
 
 
+def _experience(*items):
+    # Compare presentation-independent text only here. Keep original sources,
+    # signatures and request identities byte for byte.
+    return digest([x.strip() if isinstance(x, str) else x for x in items])
+
+
 def _observed(card, reports):
     """Compare the underlying reports, including those behind a prior view."""
     kind, key = _origin(card)
@@ -519,7 +526,11 @@ class Context:
             if parents and (len(parents) < 2 or any(c["view"]["kind"] != "core" for c in parents)):
                 return {}
             topic, insight = string("topic", 140), string("insight", 640)
-            summary = string("summary", 160)
+            # A summary is an optional shorter form used only when aging a
+            # note. Discard it whole if it would need truncation.
+            summary = string("summary", 64000)
+            if len(summary.encode()) > SUMMARY_BYTES:
+                summary = ""
             importance = LEVELS.index(draft.get("importance", "normal"))
             aspect = draft.get("aspect", "lesson")
             replaces = draft.get("replaces", 0)
@@ -711,7 +722,7 @@ def personal(db, goal, now):
     # Only fingerprint sources already verified by _ranked. Keep these private.
     keys = {k for c in cards for k in c["origins"].get("work", ())}
     if keys:
-        reports = {k:digest((request, body)) for k, request, body in db.execute(
+        reports = {k:_experience(request, body) for k, request, body in db.execute(
             "SELECT id,objective,brief FROM goals WHERE id IN (SELECT value FROM json_each(?))",
             (encode(sorted(keys)),))}
         cards = [_observed(c, reports) if c["origins"].get("work") else c for c in cards]
@@ -800,8 +811,8 @@ def opened(plan, items, check):
     sources = {}
     # Delivery IDs and quoted context change on a resend. Keep the original
     # substance private and use it only to distinguish independent experiences.
-    reports = {k:digest([item.get(field) for field in
-              ("thread", "sender", "text", "media_check", "speech")]) for k, item in live.items()}
+    reports = {k:_experience(item.get("thread"), item.get("sender"), item.get("text"),
+                              item.get("media_check"), item.get("speech")) for k, item in live.items()}
     for card in plan.cards:
         origins = card["origins"].get("events", {})
         # An explicit lookup pointer is bound only to the item it saw.

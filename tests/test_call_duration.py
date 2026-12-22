@@ -186,6 +186,26 @@ class QuietVisit(IsolatedAsyncioTestCase):
             self.assertFalse(attendance.sync(db,original,f.now+1))
             self.assertFalse(attendance.allowed(db,self.ticket,f.now+1))
 
+    def test_lost_overrun_can_be_reverified_only_while_still_admitted(self):
+        f=self.f
+        self.join()
+        with store.database(self.path,write=True) as db:
+            end=self.invite.end
+            def renew(now):
+                return attendance.sync(db,self.poll(now,following=self.observe(db,now)),now)[f.actor]
+            self.assertGreater(renew(f.now).end,end)
+            attendance.observe_host(db,self.ticket,None)
+            current=attendance.sync(db,self.poll(end-10),end-10)[f.actor]
+            self.assertEqual(current.end,end)
+            self.assertEqual(attendance.window(db,self.ticket,end-10),(True,end))
+            extension=renew(end-5)
+            self.assertEqual(extension.ticket,self.ticket)
+            self.assertGreater(extension.end,end)
+            self.assertTrue(attendance.allowed(db,self.ticket,end))
+            attendance.observe_host(db,self.ticket,None)
+            self.assertFalse(self.observe(db,end+1))
+            self.assertFalse(attendance.allowed(db,self.ticket,end+1))
+
     def test_shorter_meeting_and_different_link_cannot_be_extended(self):
         f=self.f
         self.join()

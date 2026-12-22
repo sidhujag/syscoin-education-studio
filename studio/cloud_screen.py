@@ -6,7 +6,7 @@ from secrets import token_hex
 import time
 
 from . import (call_media, client_media, client_stream, cloud_ring, cloud_voice, cloud_worker_stream,
-               org_attendance, org_store as store, org_voice_access)
+               org_attendance, org_spoken, org_store as store, org_voice_access)
 
 
 class _NoScreen(ValueError):
@@ -38,6 +38,8 @@ def _active(service, link):
     revision = service.vault.metadata()["revision"]
     with store.database(service.swarm.db_path) as db:
         cloud_worker_stream._seat(db, link)
+        if not org_spoken.installed(db):
+            raise _NoScreen
         row = db.execute("SELECT ticket FROM org_calls WHERE actor=? AND status='live'",
                          (link["member"],)).fetchone()
         if not row:

@@ -28,7 +28,7 @@ def result():
                 owner_sources=SOURCES)
 
 
-def setup(test, one, two):
+def placed(test, one, two):
     from tests import test_agent_hiring
     f = test_agent_hiring.Hiring()
     test.addCleanup(f.doCleanups)
@@ -44,12 +44,17 @@ def setup(test, one, two):
                     config=Item(encryption=key,deployment="test-build",model=""),
                     vault=Item(metadata=lambda:dict(configured=False,revision=0)))
     test.caller, test.host = service(one), service(two)
-    test.profile,_ = cloud_voice.reserve(test.caller,"coordinator",TICKET)
-    test.identity = cloud_voice.preflight(test.caller,TICKET,admitted=True)
     with f.db() as db:
         row = db.execute("""SELECT id,reference,identity,member,public_key FROM org_arrivals
                         WHERE state='placed'""").fetchone()
         test.link = dict(row,workspace=wire._public(org_arrivals._signer(db)),capabilities=["voice"])
+    return f
+
+
+def setup(test, one, two):
+    f = placed(test, one, two)
+    test.profile,_ = cloud_voice.reserve(test.caller,"coordinator",TICKET)
+    test.identity = cloud_voice.preflight(test.caller,TICKET,admitted=True)
     test.assertEqual(test.identity.route,"worker-stream")
     return f
 

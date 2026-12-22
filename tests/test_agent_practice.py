@@ -57,6 +57,21 @@ class Practice(TestCase):
             self.assertEqual(actual.run(goal=next_goal)["method"]["decision"], "reuse")
             self.assertEqual(actual.run(goal=next_goal, steps=3)["text"], "current")
 
+    def test_an_inconclusive_lesson_cannot_borrow_a_broader_reader(self):
+        old = self.agent.synthesize("Slots", self.changed, objective=self.objective, purpose=self.objective)
+        self.assertTrue(old["ok"])
+        uncertain = [dict(self.first[0], input=self.first[0]["input"]+" zip"), self.first[1]]
+        goals = [self.task(uncertain, text) for text in ("item[other]", "item[other] crate[right]")]
+        for task in goals:
+            self.assertEqual(self.agent.run(goal=task, steps=4)["state"], "help")
+        narrow = self.agent.synthesize("Named", self.first, objective=self.objective, purpose=self.objective)
+        self.assertTrue(narrow["ok"])
+        for task, expected in zip(goals, (None, "right")):
+            self.agent.replan(task, tool=narrow["id"])
+            result = Agent(self.agent.path).run(goal=task, steps=4)
+            self.assertEqual(result.get("text"), expected)
+            self.assertEqual(result["state"], "help" if expected is None else "completed")
+
     def test_passing_the_examples_is_insufficient_for_an_unverified_method(self):
         from studio import agent_synthesis, agent_tools
         # The old reader can replay both examples but implements only a suffix.

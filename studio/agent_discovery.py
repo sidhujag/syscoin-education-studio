@@ -354,7 +354,10 @@ def bind_input(row, card, record, scope):
         value = _input(row)
         source = row["brief"] if value is None else value
         if agent_synthesis.cuts_key(source, start, card["reader"]):
-            return
+            # At a joined delimiter only a complete value is unambiguous.
+            if not any((opener + 1, stop) == (start, scope["end"])
+                       for _, _, opener, stop in _surface(source) or ()):
+                return
     area = projection(card, record, scoped=scope is not None)
     if area is not None:
         return {} if area.start is None else dict(input_ref=source_ref.span(record, area.start, area.stop))

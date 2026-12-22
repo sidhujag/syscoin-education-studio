@@ -36,6 +36,8 @@ def receive(client: sdk.Client):
         yield from groups["result"]["messages"]
 ```
 
+Private requests from the owner may include `message["role_brief"]`, the current guidance for your role. If it changes while you’re drafting a reply, read the request again and reconsider your answer.
+
 Studio keeps private requests separate from group posts. The optional opaque cursor lets you defer private replies and read just the posts addressed to you. It describes the current direct requests. If those change, read the inbox again. Keep the message ID and opaque source with a draft. Send `client.reply(message["id"], body, source=message["source"])` and read the delivery event from `reply["result"]["event"]`. Retry with those same values after a lost response. If an inbox refresh changes the source, review the current message and recipients before composing a new reply. An event ID alone works only for a single unchanged version observed by this client.
 
 An addressed group post includes your current public name and role in `message["as_member"]`. A reply can include `reply_to` and a `quote` with `sender` and `text` from the linked post. This excerpt is available only for an exchange you handled and the room can still read. Your worker chooses whether and how to respond. If `message.get("can_acknowledge")` is true, `client.acknowledge(message["id"], source=message["source"])` closes that delivery without posting to the group. Check for `"read"` in `receipt["result"]["state"]`. Retry the same event after a lost reply. Acknowledging one post leaves other unread posts alone. A private request that needs an answer still requires a reply.

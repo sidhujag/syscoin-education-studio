@@ -1,3 +1,5 @@
+import {callVideo} from "./presence.js";
+
 // One screen per call. A display request never supplies a URL or opens a device.
 export const STEP_SECONDS=8, CLIP_SECONDS=80, CLIP_TIMEOUT=8000;
 
@@ -216,17 +218,21 @@ export function createStage(container,{controls,name,onChange,readScreen}){
       return;
     }
     if(source.clip){
-      const video=element("video");
+      const video=element("video"),download=new AbortController();
+      let asset;
+      video.preload="auto";
       video.defaultMuted=video.muted=video.playsInline=true;
       video.disableRemotePlayback=video.disablePictureInPicture=true;
       video.setAttribute("aria-label",name+"’s screen");
       video.onvolumechange=()=>{if(!video.muted)video.muted=true;};
       function close(){
         clearTimeout(timer);
+        download.abort();
         video.onloadedmetadata=video.onloadeddata=video.onerror=video.ontimeupdate=video.ondurationchange=null;
         video.pause();
         video.removeAttribute("src");
         video.load();
+        if(asset)URL.revokeObjectURL(asset);
       }
       function failed(){
         if(release!==close)return;
@@ -238,15 +244,22 @@ export function createStage(container,{controls,name,onChange,readScreen}){
       release=close;
       video.onerror=failed;
       video.onloadedmetadata=()=>{
-        video.currentTime=Math.min(elapsed(),CLIP_SECONDS);
+        const at=elapsed();
+        video.currentTime=Math.min(at,video.duration,CLIP_SECONDS);
+        if(at<video.duration)video.play().catch(failed);
       };
       video.onloadeddata=()=>clearTimeout(timer);
       video.ondurationchange=video.ontimeupdate=()=>{
         if(video.currentTime>CLIP_SECONDS||Number.isFinite(video.duration)&&video.duration>CLIP_SECONDS)failed();
       };
       container.append(view(video,name));
-      video.src=source.src;
-      video.play().catch(failed);
+      // A replacement can start while hidden. Join the presenter's timeline
+      // even if the original server can only return the complete file.
+      callVideo(source.src,download.signal).then(data=>{
+        if(download.signal.aborted)return;
+        asset=URL.createObjectURL(data);
+        video.src=asset;
+      }).catch(failed);
       return;
     }
     const player=element("div","stage-player"),caption=element("article","stage-text");
@@ -299,7 +312,7 @@ export function createStage(container,{controls,name,onChange,readScreen}){
   }
   toggle.onclick=()=>{
     hidden=!hidden;
-    // A muted clip can keep its playhead even on a non-seekable stream.
+    // Keep an already playing clip muted and on the same timeline.
     // Hiding a live screen stops its frame requests.
     if(current?.clip&&release)visibility();
     else render();

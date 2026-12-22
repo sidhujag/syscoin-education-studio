@@ -1,5 +1,6 @@
 """One visit on the private Attendee network. Silent, send-only WebRTC output."""
 import asyncio
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
 from fractions import Fraction
 import json
@@ -30,6 +31,9 @@ def video_track(display, root):
         def __init__(self):
             super().__init__()
             self.display = display.Display(root)
+            # Serialize drawing and cleanup without blocking ICE, media
+            # control or the other participant. recv awaits just one frame.
+            self.painter = ThreadPoolExecutor(max_workers=1)
             self.packet = self.painted = self.last = None
             self.started = self.next = time.monotonic()
             self.played = 0
@@ -37,7 +41,25 @@ def video_track(display, root):
 
         def clear(self):
             self.packet = self.painted = self.last = None
-            self.display.close()
+            if self.painter:
+                self.painter.submit(self.display.close)
+                self.painter.shutdown(wait=False)
+                self.painter = None
+
+        def draw(self, packet):
+            image = self.display.render(packet)
+            return VideoFrame.from_ndarray(image, format="bgra").reformat(format="yuv420p")
+
+        def current(self, packet):
+            # An authorized heartbeat can arrive while drawing. A replacement
+            # or withdrawal must invalidate the old picture and its receipt.
+            active = self.packet
+            return (active and packet and not active.expired() and not packet.expired()
+                    and packet.order==active.order
+                    and packet.data["portrait"]==active.data["portrait"]
+                    and packet.data["name"]==active.data["name"]
+                    and packet.data["deck"]==active.data["deck"]
+                    and bool(packet.data.get("frame"))==bool(active.data.get("frame")))
 
         def blank(self):
             frame = VideoFrame(1280, 720, "yuv420p")
@@ -53,14 +75,15 @@ def video_track(display, root):
             self.last, self.painted = self.painted, None
             packet = self.packet
             frame = None
-            if packet is not None:
+            if packet is not None and self.painter:
                 try:
-                    image = self.display.render(packet)
-                    frame = VideoFrame.from_ndarray(image, format="bgra").reformat(format="yuv420p")
-                    if packet.expired():
+                    picture = await asyncio.get_running_loop().run_in_executor(self.painter, self.draw, packet)
+                    if self.packet and self.packet.expired():
                         raise ValueError()
-                    self.painted = packet
-                    self.played = time.monotonic()
+                    if self.current(packet):
+                        frame = picture
+                        self.painted = packet
+                        self.played = time.monotonic()
                 except Exception:
                     # Never leave a captured final slide on a live transport.
                     self.failed = True
@@ -111,8 +134,11 @@ class Visit:
             raise ValueError()
         return {"sdp":local.sdp, "type":local.type}
 
+    def expired(self):
+        return self.pc.connectionState in ("closed","failed") or time.monotonic() >= self.until
+
     async def start(self, data):
-        if self.task or set(data) != {"url"}:
+        if self.task or self.expired() or set(data) != {"url"}:
             raise ValueError()
         self.stream = await connect(data["url"])
         self.until = time.monotonic() + 80
@@ -127,10 +153,7 @@ class Visit:
                     break
                 self.video.packet = prior = packet
                 # A connected peer alone says nothing about frame playout.
-                last = self.video.last
-                shown = (self.pc.connectionState=="connected" and last and not last.expired()
-                         and last.order==packet.order and last.data["portrait"]==packet.data["portrait"]
-                         and bool(last.data["deck"])==bool(packet.data["deck"])
+                shown = (self.pc.connectionState=="connected" and self.video.current(self.video.last)
                          and time.monotonic()-self.video.played < 1)
                 if shown:
                     stats = await self.sender.getStats()
@@ -168,7 +191,7 @@ class Renderer:
         while True:
             await asyncio.sleep(1)
             async with self.lock:
-                if self.visit and time.monotonic() >= self.visit.until:
+                if self.visit and self.visit.expired():
                     await self.clear()
 
     async def request(self, route, data):
@@ -188,7 +211,10 @@ class Renderer:
                 await self.visit.start(data)
             elif route == "/keepalive" and not data:
                 if self.visit and self.visit.stream:
-                    self.visit.until = time.monotonic() + 80
+                    if self.visit.expired():
+                        await self.clear()
+                    else:
+                        self.visit.until = time.monotonic() + 80
             else:
                 raise ValueError()
             return {}

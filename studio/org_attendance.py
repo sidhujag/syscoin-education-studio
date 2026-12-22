@@ -152,6 +152,11 @@ def observe_host(db, ticket, now):
                (now,ticket,now,now,now-HOST_FRESH,ticket,now-FRESH,now))
 
 
+def _host(db, ticket):
+    if db.execute("SELECT 1 FROM sqlite_master WHERE name='org_meet_hosts'").fetchone():
+        return db.execute("SELECT scheduled,observed FROM org_meet_hosts WHERE ticket=?", (ticket,)).fetchone()
+
+
 def following(db, now):
     """A short extension requires both a fresh roster and a fresh Calendar snapshot."""
     if not db.execute("SELECT 1 FROM sqlite_master WHERE name='org_meet_hosts'").fetchone():
@@ -206,10 +211,12 @@ def sync(db, events, now):
             invite=replace(invite,end=min(invite.end,row["expires"]),attempt=row["attempt"])
         db.execute("UPDATE org_attendance SET checked=?,expires=? WHERE ticket=?",(now,invite.end,ticket))
         if invite.end<row["expires"]:
-            # The watcher publishing a shorter invitation may not own the
-            # socket. Close the same receipt window in this transaction.
-            db.execute("""UPDATE org_calls SET expires=min(expires,?) WHERE ticket=?
-                       AND channel='Meet' AND status IN ('opening','live')""",(invite.end,ticket))
+            # Losing a renewal changes attendance immediately. Only an
+            # earlier appointment end also shortens the call's hard limit.
+            host = _host(db,ticket)
+            if not host or invite.end < host[0]:
+                db.execute("""UPDATE org_calls SET expires=min(expires,?)
+                           WHERE ticket=? AND channel='Meet' AND status IN ('opening','live')""",(invite.end,ticket))
         if row["state"]=="active":
             current[actor]=invite
             continue
@@ -255,15 +262,13 @@ def window(db, ticket, now):
     if not installed(db) or not (row:=_row(db,ticket)):
         return True,None
     until=min(row["expires"],row["checked"]+FRESH) if row["checked"] else row["expires"]
-    if db.execute("SELECT 1 FROM sqlite_master WHERE name='org_meet_hosts'").fetchone():
-        overrun=db.execute("""SELECT scheduled,observed FROM org_meet_hosts WHERE ticket=?
-                           AND scheduled<=?""",(ticket,now)).fetchone()
-        if overrun:
-            scheduled,observed=overrun
-            # Preserve words from the scheduled session, never a late fragment
-            # sent against the participant service's longer cleanup deadline.
-            last=observed+HOST_FRESH+1 if observed<=now else scheduled
-            until=min(until,max(scheduled,last))
+    host = _host(db,ticket)
+    if host and host[0]<=now:
+        scheduled,observed=host
+        # Preserve words from the scheduled session, never a late fragment
+        # sent against the participant service's longer cleanup deadline.
+        last=observed+HOST_FRESH+1 if observed<=now else scheduled
+        until=min(until,max(scheduled,last))
     return row["state"]=="active" and bool(row["checked"]) and until>now,until
 
 

@@ -1,6 +1,7 @@
 """Render approved media on one visit's playback clock. No capture devices."""
 from dataclasses import dataclass
 from pathlib import Path
+import random
 import re
 import time
 
@@ -45,6 +46,15 @@ class Clip:
             raise ValueError()
         self.start = frame.time
         return frame
+
+    def begin_take(self, seconds):
+        # Every take begins at a keyframe. WebM timestamps have ms precision.
+        self.video.seek(round((seconds + .002) * av.time_base))
+        self.offset = self.end = 0
+        self.last = None
+        self.next = self.first()
+        if abs(self.start-seconds) > .002:
+            raise ValueError("Missing keyframe at take boundary")
 
     def at(self, seconds):
         # Limit catch-up after a slow frame. Discard old material instead of
@@ -99,7 +109,7 @@ class Packet:
         now = time.monotonic()
         order = (data["camera_order"], data["sequence"])
         motion, portrait, deck = data["motion"], data["portrait"], data["deck"]
-        if (not _number(data["expires"]) or not all(map(_number, order))
+        if (type(data.get("listening", False)) is not bool or not _number(data["expires"]) or not all(map(_number, order))
                 or not paint._text(data["name"],128) or type(data["speaking"]) is not bool
                 or (type(motion) is not bool and motion != "articulation")
                 or (not re.fullmatch(FACE,portrait) if motion else portrait != "")):
@@ -153,11 +163,67 @@ def _place(output, pixels, left, top, width, height):
     output[y:y+h,x:x+w] = pixels
 
 
+# Same editorial order and timing as portal/presence.js. Source positions
+# select complete, independently performed takes in one silent video.
+TAKE = 64 / 24
+
+
+def _choice(part, prior, now, heard, spoke, chance):
+    if heard > spoke and now - heard < 1.4:
+        choices = (1, 3, 6, 3, 6, 7)
+    elif now - spoke < .62:
+        choices = (1, 4, 5, 5, 7, 6)
+    elif heard > spoke and now - heard < 4.2:
+        choices = (2, 2, 6, 1, 7)
+    else:
+        choices = (1, 1, 6, 7, 7, 2, 3)
+    options = [i for i in choices if i not in (part, prior)]
+    return options[int(chance * len(options))]
+
+
+class Performance:
+    """Turn timing stays here, scoped to one camera and visit."""
+
+    def __init__(self, clip, now):
+        if abs((clip.video.duration or 0) / av.time_base - TAKE * 8) > .05:
+            raise ValueError("Invalid performance duration")
+        self.clip = clip
+        self.part, self.prior = 0, -1
+        self.start, self.rate = now, 1.
+        self.heard = self.spoke = self.soft = float("-inf")
+
+    def at(self, packet, now):
+        level = packet.level()
+        if packet.data.get("listening"):
+            self.heard = now
+        if level:
+            if now - self.spoke > .17:
+                self.soft = now + .028
+            self.spoke = now
+        elapsed = (now - self.start) * self.rate
+        if elapsed >= TAKE:
+            part = _choice(self.part, self.prior, now, self.heard, self.spoke, random.random())
+            self.prior, self.part = self.part, part
+            self.clip.begin_take(part * TAKE)
+            self.rate = .93 + .14 * random.random()
+            self.start, elapsed = now, 0
+        frame = self.clip.at(elapsed).to_ndarray(format="bgra")
+        image = frame[:360]
+        if level:
+            left = (3 if now < self.soft else level-1)*160
+            for pad, alpha in ((3, .3), (6, .6), (9, 1.)):
+                target = image[122+pad:258-pad,244+pad:404-pad]
+                lips = frame[368+pad:504-pad,left+pad:left+160-pad]
+                cv2.addWeighted(lips, alpha, target, 1-alpha, 0, dst=target)
+        return image
+
+
 class Display:
     """The media track is the sole owner of decoders and slide buffers."""
     def __init__(self, root=ROOT):
         self.root = root
         self.cameras = []
+        self.performance = None
         self.clip = self.label = self.slide = None
         self.order = self.face = None
 
@@ -165,25 +231,32 @@ class Display:
         for camera in self.cameras:
             camera.close()
         self.cameras.clear()
+        self.performance = None
         if self.clip:
             self.clip.close()
         self.clip = self.order = self.face = self.slide = self.label = None
 
     def _camera(self, packet, now):
         data = packet.data
-        key = (data["portrait"], data["motion"])
+        key = (data["portrait"], data["motion"], data["camera_order"])
         if key != self.face:
             for video in self.cameras:
                 video.close()
             self.cameras.clear()
             self.face = key
+            self.performance = None
             if key[1]:
                 names = ("articulation",) if key[1]=="articulation" else ("listening","speaking")
                 for state in names:
                     path = self.root / "motion" / f"{key[0]}-{state}.webm"
-                    self.cameras.append(Clip(path, loop=True))
+                    clip = Clip(path, loop=True)
+                    self.cameras.append(clip)
+                    if state == "articulation" and (clip.next.width, clip.next.height) == (640, 512):
+                        self.performance = Performance(clip, now)
         if not self.cameras:
             return
+        if self.performance:
+            return self.performance.at(packet, now)
         frames = [clip.at(now-packet.camera_start) for clip in self.cameras]
         if key[1] != "articulation":
             return frames[int(data["speaking"])].to_ndarray(format="bgra")

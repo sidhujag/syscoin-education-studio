@@ -386,6 +386,8 @@ async def relay(socket,live,bot,actor,floor,record,*,confirmed=None,name=None,ca
                     last_input=time.monotonic()
                     floor.opened=True
                     forwarded.heard(event)
+                    if stage:
+                        stage.listening()
                 elif not forwarded.includes(event) or (draining and event.end_ms>played_end):
                     continue
                 part=lines[-1] if lines else None

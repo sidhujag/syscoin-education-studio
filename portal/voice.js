@@ -273,6 +273,8 @@ export function voicePanel(api,speaker=()=>{},sessionEnd=()=>Infinity,messageSav
       if(!e.delta||e.event_id&&c.seen.has(e.event_id))return;
       if(e.event_id)c.seen.add(e.event_id);
       const role=e.type.includes(".input_")?"user":"assistant";
+      // Only signal the turn. No words or mic samples enter the camera.
+      if(role==="user"&&!c.ending)c.media?.listening();
       let part=c.words.at(-1);
       if(!part||part.role!==role||part.text.length+e.delta.length>1050||
          e.start_ms<part.from||e.start_ms-part.to>900){

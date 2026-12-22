@@ -425,6 +425,7 @@ export function callMedia(call){
     },
     connected:capture.connected,
     resume:capture.resume,
+    listening(){current?.listening();},
     speaking(value){
       talking=value;
       current?.speaking(value);

@@ -41,11 +41,12 @@ function speechPose(samples,rate){
 // No clone, recorder, local input, connection to a speaker or retained samples.
 function playoutMeter(audio,onLevel,onFailure){
   const context=new AudioContext();
-  let input,analyser,track;
+  let input,analyser,track,releaseAt=0;
   const samples=new Float32Array(1024);
   function detach(){
     input?.disconnect();
     input=analyser=track=null;
+    releaseAt=0;
   }
   function sample(){
     try{
@@ -68,16 +69,109 @@ function playoutMeter(audio,onLevel,onFailure){
       analyser.getFloatTimeDomainData(samples);
       const pose=speechPose(samples,context.sampleRate);
       samples.fill(0);
-      onLevel(pose);
+      // Relax through a small opening for one last syllable frame.
+      // A mute, pause, or change of speaker cancels it immediately.
+      const now=performance.now();
+      if(pose)releaseAt=now+36;
+      onLevel(pose||(now<releaseAt?1:0));
     }catch{onFailure();}
   }
-  const timer=setInterval(sample,40);
+  const timer=setInterval(sample,20);
   if(context.state==="suspended")context.resume().catch(onFailure);
   return ()=>{
     clearInterval(timer);
     detach();
     context.close().catch(()=>{});
   };
+}
+
+// An expressive take starts and ends at the same quiet, forward-facing pose.
+// Play a whole take before choosing the next one. The single video holds
+// eight 64-frame takes and aligned speech crops. One decoder and one clock.
+const performanceFrames=64,performanceRate=24;
+function repertoire(clip){
+  return clip.videoWidth===640&&clip.videoHeight===512;
+}
+
+function direction({part,prior,now,heard,spoke},chance){
+  // These are turn timings, not a guess at the speaker’s feelings.
+  const other=heard>spoke&&now-heard<1400;
+  const answering=now-spoke<620&&!other;
+  const pause=heard>spoke&&now-heard>=1400&&now-heard<4200;
+  // 0 welcome, 1 quiet, 2 glance at notes, 3 interest, 4 acknowledge,
+  // 5 emphasis, 6 focused attention, 7 relaxed.
+  const choices=other?[1,3,6,3,6,7]:
+    answering?[1,4,5,5,7,6]:
+    pause?[2,2,6,1,7]:
+    [1,1,6,7,7,2,3];
+  const options=choices.filter(i=>i!==part&&i!==prior);
+  return options[Math.floor(chance*options.length)];
+}
+
+// A static host can serve a complete WebM with no HTTP range support.
+// Make the approved local asset seekable on every browser. Keep one copy
+// for this call only. A failed or cancelled download leaves audio alone.
+async function performanceSource(url,signal){
+  const limit=8*1024*1024;
+  const response=await fetch(url,{signal,credentials:"omit",mode:"same-origin",redirect:"error"});
+  if(response.status!==200||!response.body||Number(response.headers.get("content-length"))>limit)
+    throw Error("Call visual unavailable");
+  let size=0;
+  const reader=response.body.getReader(),chunks=[];
+  try{
+    for(;;){
+      const {done,value}=await reader.read();
+      if(done)break;
+      size+=value.byteLength;
+      if(size>limit)throw Error("Call visual too large");
+      chunks.push(value);
+    }
+  }finally{
+    reader.releaseLock();
+  }
+  return new Blob(chunks,{type:"video/webm"});
+}
+
+function inTake(clip,acting,mediaTime,now){
+  if(clip.seeking||!Number.isFinite(mediaTime))return false;
+  if(Math.abs(clip.duration-performanceFrames*8/performanceRate)>.05)
+    throw Error("Invalid call performance duration");
+  const frame=Math.round(mediaTime*performanceRate)-acting.part*performanceFrames;
+  // A decoded frame from before a seek can arrive after "seeked".
+  // Wait for the requested segment before choosing another one.
+  if(acting.pending){
+    if(frame<0||frame>=performanceFrames){
+      if(now-acting.pending>1500)throw Error("Call visual did not advance");
+      return false;
+    }
+    acting.pending=0;
+  }
+  return true;
+}
+
+function nextTake(clip,acting,mediaTime,now){
+  const frame=Math.round(mediaTime*performanceRate)-acting.part*performanceFrames;
+  if(frame>=0&&frame<performanceFrames-1)return;
+  const part=direction({...acting,now},Math.random());
+  acting.prior=acting.part;
+  acting.part=part;
+  acting.pending=now;
+  clip.playbackRate=.93+.14*Math.random();
+  clip.currentTime=part*performanceFrames/performanceRate+.001;
+}
+
+function drawTake(ctx,clip,pose,mouthOnly){
+  // Keep the eyes, body and background on exactly the same decoded frame
+  // as the speech. Only one of the four 160×136 mouth crops is visible.
+  if(mouthOnly)ctx.drawImage(clip,244,122,160,136,488,244,320,272);
+  else ctx.drawImage(clip,0,0,640,360,0,0,1280,720);
+  if(!pose)return;
+  const x=(pose-1)*160;
+  for(const [pad,alpha] of [[3,.3],[6,.6],[9,1]]){
+    const w=160-pad*2,h=136-pad*2;
+    ctx.globalAlpha=alpha;
+    ctx.drawImage(clip,x+pad,368+pad,w,h,2*(244+pad),2*(122+pad),w*2,h*2);
+  }
 }
 
 // source is supplied by the approved registry, never inferred from messages.
@@ -96,6 +190,9 @@ export function createPresence({portrait,image,source,audio,onChange=()=>{}}){
   const track=source?.track;
   const articulated=source?.articulation!==undefined;
   let position=0,stopMeter,playing=false;
+  const download=new AbortController();
+  let asset,frame;
+  const acting={part:0,prior:-1,pending:0,heard:-Infinity,spoke:-Infinity,softUntil:-Infinity};
   const ownsVideo=track?.kind==="video"&&typeof MediaStreamTrack!=="undefined"&&track instanceof MediaStreamTrack;
   function setState(next){
     if(state==="stopped"||state===next)return;
@@ -121,6 +218,7 @@ export function createPresence({portrait,image,source,audio,onChange=()=>{}}){
     draw(still,width-inset*2,height-inset*2,width*x+inset,height*y+inset);
   }
   function release(){
+    download.abort();
     stopMeter?.();
     stopMeter=null;
     still.onload=still.onerror=null;
@@ -137,6 +235,9 @@ export function createPresence({portrait,image,source,audio,onChange=()=>{}}){
       clip.load();
     }
     clips.length=0;
+    if(asset)URL.revokeObjectURL(asset);
+    asset=null;
+    frame=null;
     if(ownsVideo){
       track.removeEventListener("ended",failed);
       track.stop();
@@ -158,7 +259,15 @@ export function createPresence({portrait,image,source,audio,onChange=()=>{}}){
     if(hasPortrait)paintPortrait();
     setState("error");
   }
-  function paintPosition(clip){
+  function paintPosition(clip,mouthOnly=false){
+    if(repertoire(clip)){
+      const pose=position>0&&performance.now()<acting.softUntil?4:position;
+      if(frame){
+        drawTake(ctx,frame.canvas,pose,mouthOnly);
+        acting.pose=pose;
+      }
+      return;
+    }
     const w=clip.videoWidth/2,h=clip.videoHeight/2;
     if(!Number.isInteger(w)||!Number.isInteger(h)||h<=2||w*9!==h*16)throw Error("Invalid call performance");
     // Keep a gutter between the four views, retaining the 16:9 aspect.
@@ -166,13 +275,19 @@ export function createPresence({portrait,image,source,audio,onChange=()=>{}}){
     draw(clip,w-2*w/h,h-2,left+w/h,top+1);
   }
   function setLevel(value){
-    if(!articulated||state==="stopped"||state==="error"||position===value||
+    if(!articulated||state==="stopped"||state==="error"||
         !Number.isInteger(value)||value<0||value>3)return;
+    if(value){
+      const now=performance.now();
+      if(now-acting.spoke>170)acting.softUntil=now+28;
+      acting.spoke=now;
+    }
+    if(position===value&&!(acting.pose===4&&performance.now()>=acting.softUntil))return;
     position=value;
     // A speech cue can fall between video frames. Use the new
     // position at exactly the same point in the performance, without seeking.
-    if(state==="ready"&&clips[0].readyState>=2){
-      try{paintPosition(clips[0]);}catch{failed();}
+    if(state==="ready"&&(frame||clips[0].readyState>=2)){
+      try{paintPosition(clips[0],true);}catch{failed();}
     }
   }
   function paintLoop(now){
@@ -191,7 +306,7 @@ export function createPresence({portrait,image,source,audio,onChange=()=>{}}){
   // Only declare video ready after actual presentation of decoded frames. In
   // particular, a newly bound track may be live without delivering any pixels.
   function watchFrame(clip){
-    const next=now=>{
+    const next=(now,info)=>{
       if(!clips.length)return;
       if(track?.readyState==="ended")return failed();
       watchFrame(clip);
@@ -204,9 +319,23 @@ export function createPresence({portrait,image,source,audio,onChange=()=>{}}){
       if(clips.some(v=>now-v.frame>5000))return failed();
       try{
         if(articulated){
-          // Keep a single closed-mouth frame until actual playout. Quiet
-          // samples still animate the listening pose, a paused player doesn't.
-          if(!stopMeter||playing)paintPosition(clip);
+          // Listening motion is independent of remote audio. Mute and
+          // pause clear the mouth cue without freezing the whole camera.
+          if(repertoire(clip)){
+            const time=info?.mediaTime??clip.currentTime,at=performance.now();
+            if(!inTake(clip,acting,time,at))return;
+            // Decode a frame once, then use that exact image for both the
+            // body and every speech pose until the next frame arrives.
+            if(!frame){
+              const sheet=document.createElement("canvas");
+              sheet.width=640;
+              sheet.height=512;
+              frame=sheet.getContext("2d",{alpha:false});
+            }
+            frame.drawImage(clip,0,0);
+            paintPosition(clip);
+            nextTake(clip,acting,time,at);
+          }else if(!stopMeter||playing)paintPosition(clip);
           if(audio&&!stopMeter)stopMeter=playoutMeter(audio,value=>{
             playing=value!==null;
             setLevel(value??0);
@@ -229,8 +358,8 @@ export function createPresence({portrait,image,source,audio,onChange=()=>{}}){
       video.play().catch(failed);
     }
   }
-  function start(){
-    if(state==="stopped")return;
+  async function start(){
+    if(state==="stopped"||state==="error")return;
     if(grid>1&&Math.min(still.naturalWidth,still.naturalHeight)<=grid*2)return failed();
     hasPortrait=true;
     clearTimeout(watch);
@@ -243,7 +372,10 @@ export function createPresence({portrait,image,source,audio,onChange=()=>{}}){
       if(articulated){
         if(track||!/^p(?:0[1-9]|1[0-6])$/.test(portrait)||
             source.articulation!=="/motion/"+portrait+"-articulation.webm")throw Error();
-        urls=[source.articulation];
+        const data=await performanceSource(source.articulation,download.signal);
+        if(download.signal.aborted)return;
+        asset=URL.createObjectURL(data);
+        urls=[asset];
       }else if(track){
         if(!ownsVideo||track.readyState!=="live")throw Error();
         track.addEventListener("ended",failed);
@@ -277,5 +409,6 @@ export function createPresence({portrait,image,source,audio,onChange=()=>{}}){
   });
   return {canvas,ready,stop,speaking(value){talking=!!value;},
     level(value){if(!audio)setLevel(value);},
+    listening(){if(state==="ready"&&articulated)acting.heard=performance.now();},
     get state(){return state;},get hasPortrait(){return hasPortrait;}};
 }

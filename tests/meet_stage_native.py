@@ -39,6 +39,18 @@ def check_staged_media(root):
                     raise ValueError(f"No motion in {path.name}")
                 if path.stem.endswith("-articulation") and (frame.width%2 or frame.height%2):
                     raise ValueError(f"Uneven performance grid in {path.name}")
+                if path.stem.endswith("-articulation") and (frame.width,frame.height)==(640,512):
+                    if total != 8*64 or abs(last-511/24) > .002:
+                        raise ValueError(f"Incomplete performance in {path.name}")
+                    for part in (5,0,7,2,6,1,4,3):
+                        when = display.TAKE * part
+                        clip.begin_take(when)
+                        if abs(clip.at(0).time-when) > .002:
+                            raise ValueError(f"Wrong seek target in {path.name}")
+                        for t in (18,44,63):
+                            result = clip.at(t/24+.002)
+                            if result is None or abs(result.time-(when+t/24)) > .002:
+                                raise ValueError(f"Wrong playback time in {path.name}")
                 print("Verified silent video", path.name, total, flush=True)
                 count += 1
             finally:
@@ -46,19 +58,19 @@ def check_staged_media(root):
     return count
 
 
-def pattern(path, tones):
+def pattern(path, tones, frames=18):
     """Four easily distinguished moving test patches. No call content or devices."""
     path.parent.mkdir(exist_ok=True)
     with av.open(str(path), "w", format="webm") as output:
         stream = output.add_stream("libvpx", rate=12)
         stream.width, stream.height, stream.pix_fmt = 320, 180, "yuv420p"
         stream.thread_count = 1
-        for tick in range(18):
+        for tick in range(frames):
             samples = np.empty((180,320,3), np.uint8)
             for i,tone in enumerate(tones):
                 y,x = divmod(i,2)
                 samples[y*90:(y+1)*90,x*160:(x+1)*160] = tone
-                samples[y*90+20:y*90+40,x*160+tick*5:x*160+tick*5+25] = (70,120,180)
+                samples[y*90+20:y*90+40,x*160+(tick%18)*5:x*160+(tick%18)*5+25] = (70,120,180)
             for packet in stream.encode(av.VideoFrame.from_ndarray(samples, format="rgb24")):
                 output.mux(packet)
         for packet in stream.encode():
@@ -315,6 +327,118 @@ async def exercise():
     summary('clean')
 
 
+async def simultaneous_publishers():
+    """Two simultaneous outbound tracks, observed on separate decoding peers."""
+    from aiortc.mediastreams import MediaStreamError
+    clock = time.monotonic
+    feeds = (Channel(), Channel())
+    sinks = [RTCPeerConnection(RTCConfiguration(iceServers=[])) for _ in feeds]
+    senders = [server.Renderer(display, ROOT) for _ in feeds]
+    movies, sounds, readers = [[], []], [[], []], []
+
+    async def observe(i, track):
+        try:
+            while True:
+                frame = await track.recv()
+                if track.kind == "audio":
+                    sounds[i].append((clock(),int(abs(frame.to_ndarray()).max())))
+                    continue
+                assert (frame.width, frame.height) == (1280,720)
+                y = frame.to_ndarray(format="yuv420p")[:720]
+                # Test patches away from labels and the moving pattern.
+                def value(x,y0):
+                    return round(float(y[y0:y0+14,x:x+22].mean()))
+                movies[i].append((clock(),value(270,123),value(1182,351),int(y.max())))
+        except MediaStreamError:
+            pass
+
+    async def connect(i):
+        peer, app = sinks[i], senders[i]
+        @peer.on("track")
+        def receive(track):
+            readers.append(asyncio.create_task(observe(i,track)))
+        peer.addTransceiver("video", direction="recvonly")
+        peer.addTrack(AudioStreamTrack())
+        offer = await peer.createOffer()
+        await peer.setLocalDescription(offer)
+        answer = await app.request("/offer", {"type":"offer","sdp":offer.sdp})
+        assert answer["sdp"].count("a=sendonly") == 2
+        await peer.setRemoteDescription(RTCSessionDescription(**answer))
+        address = "https://studio-voice.internal:8443/studio-stage/" + ("A" if not i else "B")*43
+        with patch.object(server, "connect", AsyncMock(return_value=feeds[i])):
+            await app.request("/start_streaming", {"url":address})
+        for _ in range(100):
+            if peer.connectionState == "connected":
+                break
+            await asyncio.sleep(.05)
+        assert peer.connectionState == "connected"
+
+    orders = [[0,0], [0,0]]
+    def packets(i, cam, show):
+        return state(name=("Juniper","Sage")[i], portrait=("p01","p03")[i] if cam else "",
+                     motion="articulation" if cam else False, camera_order=orders[i][0],
+                     sequence=orders[i][1], deck={"clip":("paper","markers")[i]} if show else None)
+
+    previous = [(False,False),(False,False)]
+    async def check(step, first, second, expect):
+        # Both receive fresh updates before testing either remote picture.
+        active = [i for i,x in enumerate((first,second)) if x]
+        for i in active:
+            choice = (first,second)[i]
+            for channel in (0,1):
+                if choice[channel] != previous[i][channel]:
+                    orders[i][channel] += 1
+            previous[i] = choice
+        def matches(i, observation):
+            _, field, side, peak = observation
+            if expect[i] is None:
+                return peak < 26
+            target, inset = expect[i]
+            return abs(field-target) < 10 and (inset is None or abs(side-inset) < 10)
+        start = clock()
+        sent = set()
+        while clock()-start < 3:
+            ack = await asyncio.gather(*(feeds[i].publish(packets(i,*(first,second)[i])) for i in active))
+            sent.update(i for i,result in zip(active,ack) if result=="rendered")
+            await asyncio.sleep(.1)
+            if (len(sent)==len(active) and all(len(m)>=3 and m[-3][0] > start
+                    and all(matches(i,f) for f in m[-3:]) for i,m in enumerate(movies))):
+                break
+        else:
+            raise AssertionError((step,sent,[m[-3:] for m in movies]))
+        assert abs(movies[0][-1][0]-movies[1][-1][0]) < .5
+        assert all(not senders[i].visit.video.failed for i in active)
+        print("Two publishers",step, [m[-1][1:] for m in movies], flush=True)
+
+    try:
+        await connect(0)
+        await connect(1)
+        # Video-range luma of each synthetic camera and presentation.
+        await check(1,(True,False),(True,False),[(38,38),(205,205)])
+        await check(2,(True,True),(True,False),[(85,38),(205,205)])
+        await check(3,(True,True),(True,True),[(85,38),(137,205)])
+        await check(4,(False,True),(True,True),[(85,None),(137,205)])
+        await check(5,(True,False),(False,True),[(38,38),(137,None)])
+        await check(6,(True,True),(True,True),[(85,38),(137,205)])
+        await feeds[0].packets.put(None)
+        await check(7,None,(True,True),[None,(137,205)])
+        assert feeds[0].closed and not feeds[1].closed
+        await check(8,None,(True,False),[None,(205,205)])
+        for sound in sounds:
+            assert sound and max(s[1] for s in sound) <= 4 and clock()-sound[-1][0] < .6
+        print("Independent receiver frames", [len(m) for m in movies],
+              "silent audio", [len(s) for s in sounds], flush=True)
+    finally:
+        for app in senders:
+            await app.request("/shutdown",{})
+        for peer in sinks:
+            await peer.close()
+        for task in readers:
+            task.cancel()
+        await asyncio.gather(*readers,return_exceptions=True)
+    summary("Two publisher cleanup")
+
+
 if __name__ == "__main__":
     assert not aioice.ice.get_host_addresses(use_ipv4=True,use_ipv6=False), "Use only the network-disabled test container."
     with TemporaryDirectory() as tmp:
@@ -331,3 +455,7 @@ if __name__ == "__main__":
         # peers on loopback within this isolated namespace.
         with patch.object(aioice.ice,"get_host_addresses",return_value=["127.0.0.1"]):
             asyncio.run(exercise())
+            pattern(ROOT/"motion/p03-articulation.webm",(220,)*4)
+            pattern(ROOT/"clips/paper.webm",(80,)*4, 300)
+            pattern(ROOT/"clips/markers.webm",(141,)*4, 300)
+            asyncio.run(simultaneous_publishers())

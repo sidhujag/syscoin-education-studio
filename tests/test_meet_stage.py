@@ -172,6 +172,33 @@ class Visit(IsolatedAsyncioTestCase):
                 self.assertEqual(pose(pcm), want)
                 self.assertEqual(pose(bytes(2400)), 0)
 
+    def test_each_visible_camera_notices_a_turn_once_and_clears_it_on_stop(self):
+        left, right = [meet.cloud_meet_stage.Stage(None,None,None) for _ in range(2)]
+        clock = SimpleNamespace(monotonic=lambda:10)
+        with patch.object(meet.cloud_meet_stage,"time",clock):
+            for stage in (left,right):
+                stage.listening()
+                self.assertEqual(stage.attending_until,0)
+                stage.camera = stage.articulated = stage.visible = True
+                stage.ack_until = 20
+            left.listening()
+            self.assertTrue(left.changed.is_set())
+            self.assertEqual(right.attending_until,0)
+            left.changed.clear()
+            clock.monotonic = lambda:10.5
+            left.listening()
+            self.assertFalse(left.changed.is_set())
+            self.assertGreater(left.attending_until,11.8)
+            clock.monotonic = lambda:12
+            left.listening()
+            self.assertTrue(left.changed.is_set())
+            right.listening()
+            left.show_camera(False,"only-left")
+            self.assertEqual(left.attending_until,0)
+            self.assertGreater(right.attending_until,12)
+            right.stop()
+            self.assertEqual(right.attending_until,0)
+
     def test_pcm_uses_the_queue_not_the_quiet_tail_and_never_replays_on_stop(self):
         stage = meet.cloud_meet_stage.Stage(None, None, None)
         clock = SimpleNamespace(monotonic=lambda:10, time=lambda:100)
@@ -241,6 +268,92 @@ class Visit(IsolatedAsyncioTestCase):
                 entries = list(db.execute("SELECT request,result FROM org_voice_tools"))
                 self.assertEqual([row[0] for row in entries],["demo_one"])
                 self.assertNotIn(self.deck["title"],entries[0][1])
+
+    async def test_two_agents_in_one_room_keep_independent_cameras_and_material(self):
+        from dataclasses import replace
+        f = self.f
+        second = replace(f.invite, actor="coordinator", address="second@example.invalid")
+        with store.database(f.path,write=True) as db:
+            db.execute("""INSERT INTO org_accounts(member_id,channel,provider,account_id,handle,
+                key_ref,checked_at) VALUES(?,'email','agentmail','second',?,'fixture',?)""",
+                (second.actor,second.address,f.now))
+        query = dict(action="visuals",member=second.actor)
+        current = cloud_voice.route(f.service,query)
+        opts = cloud_voice.route(f.service,dict(query,camera=True,present=True,
+            binding=current["binding"],revision=current["revision"]))
+        self.assertNotEqual(opts["portrait"],self.opts["portrait"])
+        streams, sessions, tasks = [], [], []
+        floor = meet.Floor()
+        loop = asyncio.get_running_loop()
+        def arrival(path, body=None, *, timeout=None):
+            result = f.api(path,body)
+            if not path:
+                self.assertTrue(command._allowed(path,body))
+                sound = receipts.Peer()
+                sound.close = self.close_peer
+                output = Feed()
+                streams.append(output)
+                def admit(url,peer):
+                    key = url[url.index("/studio-stage/"):] if "/studio-stage/" in url else url.removeprefix(STAGE_ORIGIN)
+                    loop.call_soon_threadsafe(self.lobby.slots[key].set_result,peer)
+                admit(body["websocket_settings"]["audio"]["url"],sound)
+                admit(body["websocket_settings"]["per_participant_video"]["url"],Feed())
+                admit(body["voice_agent_settings"]["url"],output)
+            return result
+        self.api.side_effect = arrival
+        async def expect(i,profile,work):
+            while True:
+                item = await streams[i].updates.get()
+                if item["portrait"]==profile and item["deck"]==work:
+                    return item
+        async with asyncio.timeout(15):
+            try:
+                for i,invite in enumerate((f.invite,second)):
+                    task = asyncio.create_task(meet.visit(f.service,self.api,self.lobby,invite,
+                                                          floor, connect=self.connect))
+                    tasks.append(task)
+                    waiter = asyncio.create_task(f.started.get())
+                    done,_ = await asyncio.wait([task,waiter],return_when=asyncio.FIRST_COMPLETED)
+                    if task in done:
+                        waiter.cancel()
+                        await task
+                        self.fail("Visit ended before admission")
+                    sessions.append(waiter.result())
+                    await expect(i,"",None)
+                self.assertEqual(len(self.lobby.slots),6)
+                self.assertEqual(len({v["voice_agent_settings"]["url"] for v in f.visits}),2)
+                left,right = self.opts["portrait"],opts["portrait"]
+                brief = {"title":"Compare the lines","steps":[{"title":"Look closer","text":"Read the blue line."}]}
+                # The same model-side call IDs are local to each visit.
+                for i,show in enumerate((self.deck,brief)):
+                    for ref,payload in (("start_camera",{"camera":True}),("show_steps",show)):
+                        reply = await self.demonstrate(sessions[i],ref,payload)
+                        self.assertEqual(reply["visual_order"],1)
+                one,two = await asyncio.gather(expect(0,left,self.deck),expect(1,right,brief))
+                self.assertNotEqual(one["name"],two["name"])
+                self.assertNotIn("blue line",str(one))
+                self.assertNotIn("axes",str(two))
+                self.change(camera=False)
+                await asyncio.gather(expect(0,"",self.deck),expect(1,right,brief))
+                tasks[0].cancel(meet._DEPART)
+                with self.assertRaises(asyncio.CancelledError):
+                    await tasks[0]
+                self.assertTrue(streams[0].done.is_set())
+                self.assertFalse(streams[1].done.is_set())
+                self.assertEqual(len(self.lobby.slots),3)
+                await expect(1,right,brief)
+                self.assertFalse(tasks[1].done())
+            finally:
+                for task in tasks:
+                    if not task.done():
+                        task.cancel(meet._DEPART)
+                await asyncio.gather(*tasks,return_exceptions=True)
+        self.assertFalse(self.lobby.slots)
+        self.assertEqual(f.leaves,["/bot_1/leave","/bot_2/leave"])
+        with store.database(f.path) as db:
+            rows = db.execute("SELECT actor,status,live_seconds,usage_final FROM org_calls").fetchall()
+            self.assertCountEqual([tuple(r) for r in rows],
+                                  [(a,"ended",7,1) for a in (f.actor,second.actor)])
 
     async def test_agent_can_show_camera_and_walkthrough_independently(self):
         async with self.connected() as (q, _):

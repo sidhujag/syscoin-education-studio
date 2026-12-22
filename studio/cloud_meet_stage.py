@@ -96,7 +96,7 @@ class Stage:
         self.camera = self.present = False
         self.articulated = False
         self.levels = deque()
-        self.ack_until = self.play_until = 0
+        self.ack_until = self.play_until = self.attending_until = 0
         self.changed = asyncio.Event()
         self.task = self.deck = self.request = None
         self.sequence = self.camera_order = 0
@@ -119,7 +119,7 @@ class Stage:
         self.task = asyncio.create_task(self._stream(service, bot, name, authorize))
 
     def stop(self):
-        self.ack_until = 0
+        self.ack_until = self.attending_until = 0
         self.articulated = False
         self.levels.clear()
         self.deck = None
@@ -135,6 +135,14 @@ class Stage:
         allowed = self.camera and options["camera"] if camera else self.present and options["present"]
         return (self.ready and allowed and options["binding"] == self.binding
                 and options["revision"] == self.revision)
+
+    def listening(self):
+        """A turn edge for this visible performance, with no speaker data."""
+        if self.visible and self.articulated:
+            now = time.monotonic()
+            if now >= self.attending_until:
+                self.changed.set()  # First sound, never every partial caption.
+            self.attending_until = now+1.4
 
     def played(self, until, frame):
         now = time.monotonic()
@@ -170,6 +178,7 @@ class Stage:
             self.camera_request = request
             self.camera_order += 1
             self.visible = visible
+            self.attending_until = 0
             self.levels.clear()
             self.articulated = False
             self.changed.set()
@@ -232,6 +241,7 @@ class Stage:
                     packet["speaking"] = time.monotonic() < self.play_until
                     if self.articulated:
                         packet["levels"] = self._upcoming(expires)
+                        packet["listening"] = time.monotonic() < self.attending_until
                     async with asyncio.timeout(2):
                         await peer.send(json.dumps(packet, ensure_ascii=False))
                         status = await peer.recv()

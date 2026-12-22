@@ -291,6 +291,80 @@ test("Meet · select synchronized poses locally without audio or a second playba
   assert.deepEqual(requests,["/motion/p01-articulation.webm"]);
 });
 
+test("Shipped camera · expression changes during a quiet call without HTTP range support",async t=>{
+  const p=await mount(t);
+  const requests=[];
+  await p.route(origin+"/motion/p01-articulation.webm",async route=>{
+    requests.push(route.request().headers().range);
+    await route.fulfill({status:200,contentType:"video/webm",
+      path:path.join(__dirname,"../portal/motion/p01-articulation.webm")});
+  });
+  assert.equal(await p.evaluate(()=>{
+    window.drawn=new Map();
+    const ctx=CanvasRenderingContext2D.prototype,draw=ctx.drawImage;
+    ctx.drawImage=function(image,...args){
+      draw.call(this,image,...args);
+      if(image.videoHeight===512){
+        window.decoder=image;
+        window.atlas=this.canvas;
+        return;
+      }
+      if(!window.atlas||image!==window.atlas||args[1]!==0)return;
+      // Sample actual drawn pixels, independent of the requested seek time.
+      const part=Math.floor(decoder.currentTime*24/64);
+      const hashes=drawn.get(part)||new Set();
+      const scan=this.getImageData(608,216,64,1).data;
+      hashes.add(scan.reduce((h,v)=>(h*31+v)>>>0,0));
+      drawn.set(part,hashes);
+    };
+    window.freed=[];
+    const revoke=URL.revokeObjectURL;
+    URL.revokeObjectURL=url=>{freed.push(url);revoke.call(URL,url);};
+    window.player=document.createElement("audio");
+    return start({portrait:"p01",articulation:"/motion/p01-articulation.webm"},
+      {portrait:"p01",audio:player});
+  }),"ready");
+  await p.waitForFunction(()=>[...drawn.values()].filter(x=>x.size>=6).length>=3,null,{timeout:14500});
+  assert.deepEqual(await p.evaluate(()=>{
+    const url=decoder.src;
+    view.stop();
+    view.stop();
+    return [player.paused,url.startsWith("blob:"),!decoder.hasAttribute("src"),freed.join()===url,
+      states,pixel()];
+  }),[true,true,true,true,["ready","stopped"],[22,30,37]]);
+  assert.deepEqual(requests,[undefined]);
+});
+
+test("A pending performance download belongs to its call and cannot continue after hang-up",async t=>{
+  const p=await mount(t);
+  assert.deepEqual(await p.evaluate(async()=>{
+    window.fetch=(url,init)=>new Promise((resolve,reject)=>{
+      window.download=init;
+      init.signal.addEventListener("abort",()=>reject(init.signal.reason));
+      queueMicrotask(()=>view.stop());
+    });
+    await start({portrait:"p01",articulation:"/motion/p01-articulation.webm"},{portrait:"p01"});
+    await new Promise(resolve=>setTimeout(resolve,0));
+    return [download.signal.aborted,download.credentials,download.redirect,states,pixel()];
+  }),[true,"omit","error",["stopped"],[22,30,37]]);
+});
+
+test("A partial or oversized camera download stays on the portrait",async t=>{
+  const p=await mount(t);
+  for(const response of ["partial","length","chunked"]){
+    assert.deepEqual(await p.evaluate(async kind=>{
+      window.fetch=async()=>new Response(new Uint8Array(kind==="chunked"?8388609:1),{
+        status:kind==="partial"?206:200,headers:kind==="length"?{"Content-Length":"8388609"}:{}
+      });
+      URL.createObjectURL=()=>{window.decoded=true;return "blob:unexpected";};
+      const state=await start({portrait:"p01",articulation:"/motion/p01-articulation.webm"},{portrait:"p01"});
+      const result=[state,view.hasPortrait,!!window.decoded];
+      view.stop();
+      return result;
+    },response),["error",true,false]);
+  }
+});
+
 test("Articulation · reject foreign or cross-identity sheets and retain a usable portrait",async t=>{
   const p=await mount(t);
   for(const articulation of ["/motion/p02-articulation.webm","https://else.invalid/motion/p01-articulation.webm",null]){

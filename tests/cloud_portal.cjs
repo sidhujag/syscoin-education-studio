@@ -8658,6 +8658,9 @@ for(const width of [320,1180])test("Research assignment · check required runs w
   await form.getByText(/Choose at least 4/).waitFor();
   const count=form.getByLabel("Minimum distinct runs");
   assert.ok(await count.evaluate(el=>el===document.activeElement));
+  await criterion.fill("All runs must meet their targets. Include a summary.");
+  assert.equal(await form.getByText(/Choose at least 4/).isVisible(),false);
+  assert.deepEqual(posts.map(r=>r.op),["research-preview","research-preview","research-preview"]);
   await count.selectOption("4");
   await form.getByLabel("Required subjects").fill("Benchmarks");
   await check.click();

@@ -86,7 +86,9 @@ function evidenceEditor(fields,item,amend){
     "To replace or relax this check, use Amend scope."));
   const warning=node("small","research-hold");
   warning.setAttribute("role","alert");warning.hidden=true;
-  group.oninput=()=>{warning.hidden=true;};
+  // Changing the terms can invalidate a minimum even without touching
+  // the compute controls. Discard the message with the old draft.
+  fields.addEventListener("input",()=>{warning.hidden=true;});
   group.append(warning);fields.append(group);
   function explain(message,field){
     warning.textContent=message;warning.hidden=false;

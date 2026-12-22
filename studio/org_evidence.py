@@ -261,31 +261,34 @@ _LOCAL=re.compile(rf"\b(?:compute pool|{_FIXTURE_NAMES}|(?:execution|run) (?:ids
 _NOUN=re.compile(r"\b(?:executions?|ejecuci[oó]n(?:es)?)\b")
 _PUBLIC_SOURCE=r"(?:the |a |its |their )?(?:(?:published |public )?(?:paper|study|authors?)|(?:published |public )report|literature)\b"
 _ATTRIBUTION=re.compile(rf"\b(?:{_PUBLIC_SOURCE}|the report|published results?)\b")
-_QUOTED_SPEAKER=re.compile(_ATTRIBUTION.pattern.replace(" ",r"\s+"),re.I)
-# A reference work may be the object of a command or of a verb attributed
-# to somebody else. Its grammatical role is independent of its title.
-_SOURCE_OBJECT=re.compile(r"(?:(?:please|first|then|now|also|[\w-]+ly) )*"
+# A quoted table can belong to a work, its authors or a new
+# assignment. Recognize a byline independently of the source title.
+_BYLINE=r"(?:authors?|researchers?|(?:original|research) team)"
+_QUOTED_SPEAKER=re.compile(
+    rf"(?:{_ATTRIBUTION.pattern}|\b(?:(?:the )?(?:{_BYLINE}|article)|their report|the team)\b)"
+    .replace(" ",r"\s+"),re.I)
+# Look for the action governing a reference at the *start* of the
+# instruction. Its object may include an arbitrary table, section,
+# qualifier or author credit. Keep an explicit speaking subject apart.
+_CONSULT=re.compile(r"^(?:(?:please|first|then|now|also|[\w-]+ly|do) )*"
     r"(?:use|read|consult|check|cite|review|reference|study|consider|compare|"
     r"skim|scan|examine|inspect|see|note|evaluate|visit|revisit|open|find|search|"
-    r"(?:look|refer|go|start|begin|work|draw|learn|read|check|rely|turn|take a look) "
-    r"(?:at|up|over|through|in|into|to|with|from|on|out))"
-    r"(?: (?:through|this|that|our|the|your|a|new|previous|published|original|cited|attached|provided))*$")
-# A request to consult part of a work can link the title by a preposition
-# or a second verb ("review the table in the paper", "read and review").
-_SOURCE_LINK=re.compile(r"(?:of|in|from|with|to|by|at|on|about|through|over|into)"
+    r"look|refer|go|start|begin|work|draw|learn|rely|turn|take|have|get|make|come|"
+    r"glance|browse|pull|spend|verify|run|double-check|summari[sz]e|analy[sz]e|listen)\b")
+_REPORT_SUBJECT=re.compile(rf"\b(?:(?:the|these|its|their) )?(?:{_BYLINE}|they|(?:the |our )?team)\b(?!['’])")
+_SOURCE_LINK=re.compile(r"(?:^| )(?:of|in|from|with|to|by|at|on|about|through|over|into|using)"
                          r"(?: (?:this|that|our|the|your|a|new|previous|published|original|cited|attached|provided))*$")
 
+
 def _source_object(phrase):
-    if _SOURCE_OBJECT.fullmatch(phrase):
-        return True
-    # Only the last coordinated action governs the title. The command
-    # must start with an action, not a subject reporting its actions.
-    end=phrase.rsplit(" and ",1)[-1]
-    if _SOURCE_OBJECT.fullmatch(end):
-        return True
-    return (re.match(r"(?:(?:please|first|then|now|also|[\w-]+ly) )*"
-                     r"(?:read|review|use|consult|consider|study|take|get|make|look|go|come|start|check|see|compare|refer)\b",end)
-            and re.search(rf"\b{_SOURCE_LINK.pattern}",end))
+    if not phrase or _REPORT_SUBJECT.match(phrase):
+        return False
+    # Another actor can start a new proposition after a request, as
+    # in "Review the graph. The authors ...". Don't transfer their verbs.
+    if _CONSULT.match(phrase):
+        return not _REPORT_SUBJECT.search(phrase)
+    return bool(_SOURCE_LINK.search(phrase) and not _ATTRIBUTION.search(phrase))
+
 
 _REPORT_VERB=r"(?:(?:describ|not)(?:e|es|ed)|(?:report|document|list|record)(?:s|ed)?)"
 _REPORTED_BEFORE=re.compile(rf"\b(?:paper|study|report|authors?|published account)(?:'s? | of | {_REPORT_VERB} (?:the )?)$")
@@ -296,16 +299,24 @@ _REPORTED_AFTER=re.compile(
 # A decimal point belongs to the threshold, not the sentence boundary.
 _CLAUSE=re.compile(r"(\.(?!\d)|[!?;,\n]|\b(?:and|but|then)\b)")
 _REPEAT=r"(?:reproduce|replicate|re-?run|repeat)"
-_COUNT_OBJECT=re.compile(r" (?:the |those |these |that |this |their |its )?(?:[\w-]+['’]s? )?"
-                         r"(?:same |reported |published |original )?(?:per-benchmark |benchmark |run |trial |execution )?"
-                         r"(?:counts|split|allocation|distribution|sample sizes)\b")
+# The referenced quantities are a single noun phrase. Descriptors
+# may be stacked ("their exact reported per-benchmark counts"). Keep
+# the match inside this phrase, clear of later actions or new numbers.
+_COUNT_ATTRIBUTE=(r"(?:the|those|these|that|this|their|its|same|very|exact|precise|identical|"
+                  r"original|previous|given|respective|per-benchmark|benchmark|run|trial|execution|"
+                  r"[\w-]+['’]s?|[\w-]+ly|[\w-]+ed)")
+_COUNT_OBJECT=re.compile(rf"(?: {_COUNT_ATTRIBUTE}){{0,9}} (?:counts|split|allocation|distribution|sample sizes)\b")
 # A request to *use* an allocation in a local run is a reference to
 # published quantities. Using the numbers in a report is not.
 _APPLY=r"(?:use|apply|adopt|follow|keep|match|maintain|carry over|stick to)"
 _APPLY_COUNTS=re.compile(rf"\b{_APPLY}(?={_COUNT_OBJECT.pattern})")
-_LOCAL_CONTEXT=(r"(?:here|locally|(?:at|in|on|for|to|during|with|throughout|when doing) (?:our |the |these |your |my |this )?"
-                r"(?:(?:local|new|own|fresh|studio|benchmark|independent) )*"
-                r"(?:runs?|trials?|measurements?|executions?|reruns?|replications?|compute pool))\b")
+_LOCAL_CONTEXT=(r"(?:here|locally|(?:at|in|on|for|to|during|with|throughout|when doing) "
+                r"(?:(?:our|the|these|those|your|my|this|each|every|all|of) )*"
+                r"(?:(?:next|local|new|own|fresh|studio|benchmark|independent|test|upcoming|planned) )*"
+                r"(?:runs?|trials?|measurements?|executions?|reruns?|replications?|experiments?|testing|"
+                r"compute pool|(?:local|studio) benchmarks?)|"
+                r"(?:when|while) (?:replicating|repeating|reproducing|rerunning|running)"
+                r"(?: (?:this|the|that|our|their) (?:study|experiments?|measurements?|trials?|runs?))? locally)\b")
 # Keep the action at the end of the match in both orders. Its object
 # still needs to bind the published split when a total is also stated.
 _LOCAL_COUNTS=re.compile(rf"\b(?:{_APPLY}(?={_COUNT_OBJECT.pattern} {_LOCAL_CONTEXT})|"
@@ -532,7 +543,13 @@ def _blocks(fields,research,sources=None):
             if not match[1]:
                 continue
             before=field[start:match.start()]
-            speakers=list(_QUOTED_SPEAKER.finditer(before))
+            def speaker_label(m):
+                # In "Study the table in the paper", "study" is a
+                # transitive verb. It cannot own a second attribution.
+                return not (key(m[0]) in ("study","report") and
+                            re.match(r"\s+(?:the|a|an|their|our|its|this|these|those)\b",before[m.end():],re.I)
+                            and not key(_SENTENCE.split(before[:m.start()])[-1]))
+            speakers=[m for m in _QUOTED_SPEAKER.finditer(before) if speaker_label(m)]
             if not speakers:
                 continue
             speaker=speakers[-1]
@@ -552,7 +569,9 @@ def _blocks(fields,research,sources=None):
                 if previous.end()>speaker.start():
                     continue
                 between=before[previous.end():speaker.start()]
-                if _SENTENCE.search(between) or not _source_object(key(between)):
+                phrase=key(between)
+                reported=_REPORT_SUBJECT.search(phrase) and re.match(_REPORT_VERB,phrase)
+                if _SENTENCE.search(between) or not (reported or _source_object(phrase)):
                     break
                 speaker=previous
             tail=before[speaker.end():]
@@ -585,15 +604,21 @@ def _blocks(fields,research,sources=None):
             # even if the introduction contains no publication title.
             reporter=re.match(r"(?:(?:above|below|and|its|their|the|appendix)(?:,? ))*"
                               r"(?:team|researchers|authors|they)\b",lead.lstrip(" ,"))
-            if _ATTRIBUTION.search(clause) or re.match(rf"(?:(?:also|often|[\w-]+ly) )*{_REPORT_VERB}\b",lead):
+            if _QUOTED_SPEAKER.search(clause) or re.match(rf"(?:(?:also|often|[\w-]+ly) )*{_REPORT_VERB}\b",lead):
                 purpose=None
             # A speaker governs coordinated verbs as well as noun phrases.
             # "They schedule and perform ..." describes the authors. A
             # clause addressed to us starts its own instruction instead.
-            local=not reporter and bool(purpose or _source_object(clause) or not clauses[0].strip())
+            named=(_REPORT_SUBJECT.search(key(speaker[0])) or _REPORT_SUBJECT.search(clause)
+                   or _REPORT_SUBJECT.search(clauses[0]))
+            # "… the paper first, then run …" puts the reference ahead
+            # of an independent action. The adverb can also occur without
+            # punctuation. A named speaker still owns their sequence.
+            preface=clauses[0].strip() in ("","first","beforehand","first of all")
+            local=not reporter and bool(purpose or _source_object(clause) or not named and preface)
             if any(instruction(part.strip(),standalone=local) and
                    (local or re.search(r"\bplease\b",part)
-                    or i and (clauses[i-1]=="but" or clauses[i-1]=="then" and i>=3 and clauses[i-3]==","
+                    or i and (clauses[i-1]=="but" or not named and clauses[i-1]=="then" and i>=3 and clauses[i-3]==","
                               or re.search(r"\b(?:we|you)\b",part)))
                    for i,part in enumerate(clauses) if i%2==0):
                 # The paper is the purpose of the new task. Prevent a

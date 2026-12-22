@@ -84,8 +84,7 @@ class PortalRequests(TestCase):
         self.post("research-scope",dict(proposal,**who,request_id="first"))
         item,=self.client.get(API+"briefing").json()["research"]
         self.assertEqual(item["scope_revision"],1)
-        for key in ("trial_rule","benchmark_minimums"):
-            self.assertEqual(item[key],preview[key])
+        self.assertEqual({k:item[k] for k in preview},preview)
         before=ledger()
         edit=dict(decision="amend",member_id=item["author"],scope_id=item["scope_id"],scope_revision=1,
                   brief=source,criterion="Run two fresh trials of each benchmark locally. All runs must meet their targets.",

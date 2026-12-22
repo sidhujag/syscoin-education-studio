@@ -360,6 +360,10 @@ def board(db,now=None):
         live=_live(db,row)
         item=_view(row) if live else dict(scope_id=row["id"],scope_revision=row["revision"],
                 author=row["actor"],decision="unavailable",title="Research assignment on hold")
+        # Show the owner the same explicit source flag as in preview.
+        # Preserve the shape of already-issued worker assignments.
+        if "trial_rule" in item:
+            item.setdefault("trial_approved",False)
         item.update(reviewer=row["reviewer"],updated_at=row["decided"],reason=row["reason"] if live else "")
         if live and now is not None and row["decision"]!="propose":
             item["waiting"]=_waiting(db,now,row["actor"])

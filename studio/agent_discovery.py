@@ -195,10 +195,11 @@ _ALIASES = {"id": "identifier", "arch": "architecture", "cpu": "processor", "pkg
             "crate": "package"}
 
 
-def _new_record(current, previous, header, clock, body):
+def _new_record(current, previous, header, clock):
     """A change of kind needs more than two capitalized words and a colon."""
     kind, code = header.groups()
-    if not previous or kind.casefold() in _PREPOSITIONS or kind.casefold() in _TIME_PREPOSITIONS:
+    if (kind.casefold() in _PREPOSITIONS or kind.casefold() in _TIME_PREPOSITIONS
+            or kind.casefold() in ("this", "that", "same", "number", "no", "no.", "id")):
         return False
     # A hash sign can number either a record or an amendment. Check the
     # meaning of the heading before using punctuation to infer a boundary.
@@ -207,33 +208,14 @@ def _new_record(current, previous, header, clock, body):
         if (_CHANGE.fullmatch(word) or _NUMERIC_DATE.fullmatch(word)
                 or _CALENDAR.intersection(re.split(r"[-.]", word))):
             return False
-    # A heading can sit inside an amendment or introduce one. A direct
-    # reference back to the selected record makes the cut ambiguous too.
+    # A heading can sit inside an amendment or introduce one.
     if _CHANGE.search(re.split(r"[.;!?\n]", previous)[-1]):
         return False
-    # A reference may give just the ID, or refer to "this" record.
-    # Require a cue for bare numbers and words that might just be prose.
-    subject, identifier = (part.casefold() for part in current.groups())
-    cues = {*_PREPOSITIONS, subject, "to", "number", "no", "id"}
-    prior, offset = "", 0
-    for match in re.finditer(r"#?" + _ID_CHAR + "+", body):
-        raw = match[0].rstrip(".")
-        word = raw.lstrip("#").casefold()
-        if _CHANGE.fullmatch(word) and body[match.end():match.end()+1] not in ("[", "]"):
-            return False
-        if word == subject and prior in ("this", "that", "same"):
-            return False
-        if word == identifier:
-            first = not prior or body[offset:match.start()].strip().endswith((":", ";"))
-            distinct = raw.isupper() or not (word.isalpha() or word.isdecimal())
-            if distinct or prior in cues or raw.startswith("#") or (first and raw == current[2]):
-                return False
-        prior, offset = word, match.end()
     # A separately marked identifier can follow any complete field, even
     # when its final dot also belongs to an abbreviation such as p.m.
     if header.string[header.start(2)-1] == "#":
         return True
-    if previous[-1] not in "\n.;!?])}":
+    if previous and previous[-1] not in "\n.;!?])}":
         # Compact tables can run numbered entries together without any
         # punctuation. Require a consistent numbering style in both rows.
         return (not clock and kind.islower() and current[2].isdecimal()
@@ -248,6 +230,30 @@ def _new_record(current, previous, header, clock, body):
         # ambiguous unless it has the form of a label followed by an ID.
         return kind.islower() and not kind.endswith("ed")
     return True
+
+
+def _refers_back(current, body, ambiguous):
+    """An adjacent amendment or a later reference can invalidate the cut."""
+    # A reference may give just the ID, or refer to "this" record.
+    # Require a cue for bare numbers and words that might just be prose.
+    subject, identifier = (part.casefold() for part in current.groups())
+    cues = {*_PREPOSITIONS, subject, "to", "number", "no", "id"}
+    prior, offset = "", 0
+    for match in re.finditer(r"#?" + _ID_CHAR + "+", body):
+        raw = match[0].rstrip(".")
+        word = raw.lstrip("#").casefold()
+        if ambiguous and _CHANGE.fullmatch(word) and body[match.end():match.end()+1] not in ("[", "]"):
+            return True
+        if ambiguous and word == subject and prior in ("this", "that", "same"):
+            return True
+        # The hour in "moved to 2:30" is not a reference to record 2.
+        if word == identifier and not (word.isdecimal() and _CLOCK.match(body, match.start())):
+            first = not prior or body[offset:match.start()].strip().endswith((":", ";"))
+            distinct = raw.isupper() or not (word.isalpha() or word.isdecimal())
+            if prior in cues or raw.startswith("#") or (ambiguous and (distinct or first and raw == current[2])):
+                return True
+        prior, offset = word, match.end()
+    return False
 
 
 def record_input(question, source, *, legacy=False):
@@ -340,15 +346,25 @@ def record_input(question, source, *, legacy=False):
         stamp = _CLOCK.match(source, other.start(2))
         if stamp and stamp[1]:
             return None
-        if other[1].casefold() != head[1].casefold():
-            previous = headings[head.end():end].rstrip(" \t")
-            # A clock in that entry (e.g. a logged time before a note)
-            # cannot hide a subsequent reference to the selected record.
-            limit = next((h.start() for h in heads[index + 2:]
-                          if not (_CLOCK.match(source, h.start(2))
-                                  or _NUMERIC_DATE.fullmatch(h[2].casefold()))), len(source))
-            if not _new_record(head, previous, other, stamp, source[other.end():limit]):
+        ambiguous = other[1].casefold() != head[1].casefold()
+        if ambiguous and not _new_record(head, headings[head.end():end].rstrip(" \t"), other, stamp):
+            return None
+        # Nested captions and timestamps do not end a reference. Check
+        # whole entries, excluding genuine sibling IDs from the prose.
+        start = other.end()
+        for h in heads[index + 2:]:
+            when = _CLOCK.match(source, h.start(2))
+            if when and when[1]:
+                continue
+            if not _new_record(head, source[start:h.start()].rstrip(" \t"), h, when):
+                continue
+            if _refers_back(head, source[start:h.start()], ambiguous):
                 return None
+            start = h.end()
+            if h[1].casefold() == head[1].casefold():
+                ambiguous = False
+        if _refers_back(head, source[start:], ambiguous):
+            return None
     record = source[head.start():end].rstrip()
     # Shared authorizations cover one line. Never drop a continuation or
     # choose the first of two values on the same record.

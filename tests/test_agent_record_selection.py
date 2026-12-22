@@ -216,6 +216,26 @@ class Records(TestCase):
                     source = f"{original} entry #5: {sibling}"
                     self.assertEqual(agent_discovery.record_input(goal, source), original)
 
+    def test_a_colon_inside_a_note_does_not_hide_a_later_reference(self):
+        for code in ("7", "IN", "U-52"):
+            selected = f"task {code}: target[one]."
+            goal = f"Read the target for task {code}."
+            for prefix in ("", "Logged 7:15 AM. ", "Desk #8: "):
+                for subject in (f"For #{code}", f"For task number {code}", "This task",
+                                "Operator correction", f"Please use the new value for {code}"):
+                    for punctuation in (":", ","):
+                        with self.subTest(code=code, subject=subject, prefix=prefix, punctuation=punctuation):
+                            note = f" Entry #4: {prefix}{subject}{punctuation} use target[two]."
+                            self.assertIsNone(agent_discovery.record_input(goal, selected + note))
+                note = f" Entry #4: {prefix}Final value: use target[two] for task No. {code}."
+                self.assertIsNone(agent_discovery.record_input(goal, selected + note))
+            for other in (f"For #{code}0: target[two].", "Moved to 7:30 PM.",
+                          f"A new line. invoice #{code}: target[two].",
+                          "task Y8: target[new]. Update #3: target[latest] for task Y8."):
+                self.assertEqual(agent_discovery.record_input(goal, selected+" Entry #4: "+other), selected)
+            later = f" task Y8: target[other]. Desk #3: Use target[two] for #{code}."
+            self.assertIsNone(agent_discovery.record_input(goal, selected + later))
+
     def test_a_clock_can_end_a_sentence_before_a_new_record(self):
         for clock in ("5 PM", "2:30 PM", "9 a.m"):
             chosen = f"build 8: target[arm64]. Reviewed at {clock}."

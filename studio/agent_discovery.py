@@ -152,15 +152,17 @@ _LABEL = agent_synthesis.LABEL
 _KEY = rf"""(?:"([^"\r\n]+)"|'([^'\r\n]+)'|{agent_synthesis.KEY})"""
 _BRACKET = agent_synthesis.BRACKET
 _FIELDS = re.compile(rf"""{_KEY}\s*(?:[=:]\s*(?:["']|{_BRACKET})?|{_BRACKET})\s*""")
+# Unlabelled groups and quotations can enclose sample fields too.
+_SURFACE = re.compile(_FIELDS.pattern + rf"""|{_BRACKET}|(?<!\w)["']""")
 RECORD_HELP = "Choose the source passage for this reading, or clarify which record and value to use."
 
 
-def record_key(brief, record, requested):
-    """Local retrieval can attest only a unique literal row label."""
-    first = _FIELDS.search(record)
-    if not first or record[:first.start()].strip() != requested:
-        return False
-    return len(re.findall(r"(?<![\w.-])" + re.escape(requested) + r"(?![\w.-])", brief)) == 1
+def labeled_record(lines, key):
+    """Resolve a unique row prefix, never a substring or a mention inside a value."""
+    label = re.compile(r"\s*" + re.escape(key) + r"(?![\w.-])")
+    rows = [line for line in lines if label.match(line)]
+    if len(rows) == 1 and (first := _FIELDS.search(rows[0])) and rows[0][:first.start()].strip() == key:
+        return rows[0]
 
 
 def _reader_keys(reader):
@@ -170,35 +172,24 @@ def _reader_keys(reader):
 def _bind(reader, text, scoped):
     """Resolve fields on the record surface, preserving their original offsets."""
     keys = set(_reader_keys(reader))
-    openings = {}
-    for size, tag in reader.get("openings", ()):
-        first = agent_synthesis.opening_offset(text, size, tag)
-        if first is None:
-            return
-        marker = text[first:first+size]
-        if re.search(r"\w", marker) and (text.find(marker, first+1) >= 0 or
-                first and re.match(r"\w", marker) and re.match(r"[\w.-]", text[first-1])):
-            return
-        openings[first] = first + size
-
+    positions = agent_synthesis.positions(reader, text) or ()
+    hidden = False
     fields, end = {}, 0
-    for label in _FIELDS.finditer(text):
-        if label.start() < end:
-            if label.end() >= end:
-                return  # The same delimiter cannot open one field and close another.
-            continue
-        key = label[label.lastindex]
+    tokens = _SURFACE if keys else _FIELDS
+    while label := tokens.search(text, end):
+        key = label[label.lastindex] if label.lastindex else None
         close = agent_synthesis.PAIRS.get(label[0].rstrip()[-1])
         if not scoped:
             if keys and (not close or re.search(r"\w", text[end:label.start()])):
                 return
-            if not close and not any(a <= label.end(label.lastindex) < b for a,b in openings.items()):
+            if not close and not any(a <= label.end(label.lastindex) < b for a,b,_,_ in positions):
                 return
         start = end = label.end()
         if close:
             end = agent_synthesis.closing_offset(text, start, close) + 1
-            if not end or any(start <= offset < end for offset in openings):
+            if not end:
                 return
+            hidden |= any(start <= a < end for a,_,_,_ in positions)
         if key not in keys:
             continue
         if key in fields:
@@ -214,15 +205,32 @@ def _bind(reader, text, scoped):
                 return
     if keys != fields.keys() or not scoped and keys and re.search(r"\w", text[end:]):
         return
-    # Keep the supplied record if the literal searches bind exactly
-    # these fields. A complete format also proves an enclosing passage.
-    forms = reader.get("forms", ())
-    views = [slice(None)]
-    if forms and reader["bounded"] and len(fields) == 1 and not reader.get("partial"):
-        views.append(slice(*next(iter(fields.values()))))
-    for view in views:
-        if agent_synthesis.binds(reader, text[view], fields, view.start or 0):
-            return view
+    # The record surface and the program must agree on every read.
+    # Only an independent field can be retried on a narrower input.
+    if positions and not hidden and _agrees(text, positions, fields, 0):
+        return slice(None)
+    if (len(fields) == 1 and reader["bounded"] and len(reader.get("forms", ())) == 1
+            and not reader.get("opaque") and not reader.get("partial")):
+        area = slice(*next(iter(fields.values())))
+        exact = agent_synthesis.positions(reader, text[area])
+        if exact and _agrees(text[area], exact, fields, area.start):
+            return area
+
+
+def _agrees(text, positions, fields, offset):
+    seen = set()
+    for first, start, stop, finish in positions:
+        marker = text[first:start]
+        if not text[start:stop].strip() or (not agent_synthesis._close(marker) and _FIELDS.search(text, start, stop)):
+            return False
+        if label := re.search(agent_synthesis.LABEL + r"\Z", marker):
+            key = label[1]
+            if key not in fields or fields[key][0] != offset + first + label.start(1):
+                return False
+            if agent_synthesis._close(marker) and fields[key][1] != offset + finish:
+                return False
+            seen.add(key)
+    return fields.keys() == seen
 
 
 def ambiguous_input(reader, text, *, scoped=False):

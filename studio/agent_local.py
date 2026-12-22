@@ -194,22 +194,15 @@ class _Wait(Exception):
         self.details = details
 
 
-def _format_line(row, tool):
-    """The caller declared the format alone identifies the row."""
-    lines = [line for line in row["brief"].splitlines() if line.strip()
-             and not agent_discovery.ambiguous(tool, line, scoped=True)]
-    if len(lines) != 1:
+def _record_line(row, scope, tool):
+    """Resolve only the declared structure. Incidental mentions are not labels."""
+    lines = row["brief"].splitlines()
+    if scope.get("match") != "format":
+        return agent_discovery.labeled_record(lines, row["objective"].strip())
+    matches = [s for s in lines if s.strip() and not agent_discovery.ambiguous(tool, s, scoped=True)]
+    if len(matches) != 1:
         raise _Wait("help", agent_discovery.RECORD_HELP)
-    return lines[0]
-
-
-def _retrieved(row, scope, tool, value):
-    """Recheck a local ranking against the caller's record declaration."""
-    if scope.get("match") == "format":
-        return _format_line(row, tool) == value
-    # Search cannot establish the meaning of a sentence or choose between occurrences.
-    key = row["objective"].strip()
-    return agent_discovery.record_key(row["brief"], value, key)
+    return matches[0]
 
 
 def _planned_input(db, row, step, agent):
@@ -233,7 +226,7 @@ def _planned_input(db, row, step, agent):
     if plan.get("select_record") or binding is None or binding.get("input_ref") != plan.get("input_ref"):
         raise _Wait("help", agent_discovery.RECORD_HELP)
     if (argument is None and scope and card.get("reader") and receipt.get("route") in agent_models.LOCAL
-            and not _retrieved(row, scope, card, value)):
+            and _record_line(row, scope, card) != value):
         raise _Wait("help", agent_discovery.RECORD_HELP)
     from . import source_ref
     ref = plan.get("input_ref")
@@ -340,8 +333,8 @@ class Personal:
             if select_line:
                 objective, _, source = prompt.partition("\n")
                 scope = agent_discovery.selection(db, row)
-                if self.candidate.get("reader") and scope and scope.get("match") == "format":
-                    source = _format_line(row, self.candidate)
+                if scope and self.candidate.get("reader"):
+                    source = _record_line(row, scope, self.candidate) or source
                     prompt = objective + "\n" + source
                 if not source.strip():
                     raise _Wait("help", "Use provide GOAL TEXT to supply evidence for the local tool.")

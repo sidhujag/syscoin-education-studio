@@ -87,8 +87,10 @@ class Records(TestCase):
                         self.assertEqual(invoke.call_args.args[4], expected)
 
     def test_record_label_is_distinct_from_a_field_value_or_a_longer_label(self):
-        for row, state in (("Tag 5 memo[Tag 7] target[X]", "help"), ("Tag 7 target[Y]", "completed")):
-            for lines in ((row, "Tag 70 target[Z]"), ("Tag 70 target[Z]", row)):
+        other, longer, exact = "Tag 5 memo[Tag 7] target[X]", "Tag 70 target[Z]", "Tag 7 target[Y]"
+        for left, right, state in ((other, longer, "help"), (exact, longer, "completed"),
+                                   (exact, other, "completed"), (exact, "Tag 7: target[Z]", "help")):
+            for lines in ((left, right), (right, left)):
                 log = "\n".join(lines)
                 for route in agent_models.LOCAL:
                     key = self.agent.goal("Tag 7", tool="Target", text=log, exact=True,
@@ -98,6 +100,8 @@ class Records(TestCase):
                         self.assertEqual(result["state"], state)
                         if state == "completed":
                             self.assertEqual(result["text"], "Y")
+                        else:
+                            self.assertEqual(Agent(self.agent.path).run(goal=key, decide=True), result)
 
     def test_literal_reader_requires_its_own_opening_and_a_unique_complete_value(self):
         for body in ("target(x)", "target[]", "target[x] target[y]", "outer(inner(x) target[y])",
@@ -106,6 +110,30 @@ class Records(TestCase):
                 key = self.agent.goal("target", tool="auto", exact=True, **inputs)
                 with self.subTest(inputs=inputs), patch.object(agent_tools, "execute", side_effect=AssertionError):
                     self.assertEqual(self.agent.run(goal=key, steps=3)["state"], "help")
+
+    def test_quoted_data_cannot_hide_a_second_value_or_create_a_surface_field(self):
+        for body in ("owner[O'Neil] target[A] supplier[D'Arcy] target[B]",
+                     'memo="other="inside" target[A]"', '"target[A]"', "(target[A])"):
+            for inputs in (dict(args=body), source_ref.record(body)):
+                key = self.agent.goal("target", tool="auto", exact=True, **inputs)
+                with self.subTest(body=body, inputs=inputs), patch.object(agent_tools, "execute", side_effect=AssertionError):
+                    self.assertEqual(self.agent.run(goal=key, steps=3)["state"], "help")
+        for data in ("owner[O'Neil]", "height[6' 2\"]", r'memo="earlier \"target[B]\""'):
+            key = self.agent.goal("target", tool="auto", args=data+" target[A]", exact=True)
+            with self.subTest(data=data):
+                self.assertEqual(self.agent.run(goal=key, steps=3)["text"], "A")
+
+    def test_contextual_reader_must_consume_the_selected_occurrence(self):
+        examples = [dict(input=f"active unit[{v}]", output=v) for v in ("East", "West")]
+        self.assertTrue(self.agent.synthesize("Unit", examples, objective="Unit", purpose="Read unit")["ok"])
+        visible, quoted = "active unit[South]", 'note="active unit[North]"'
+        for packet in ("unit[West]", "inactive unit[South]", "unit[West] "+quoted, quoted+" "+visible):
+            key = self.agent.goal("unit", tool="auto", exact=True, **source_ref.record(packet))
+            with self.subTest(packet=packet), patch.object(agent_tools, "execute", side_effect=AssertionError):
+                self.assertEqual(self.agent.run(goal=key, steps=3)["state"], "help")
+        for passage in (visible, visible+" "+quoted):
+            key = self.agent.goal("unit", tool="auto", exact=True, **source_ref.record(passage))
+            self.assertEqual(self.agent.run(goal=key, steps=3)["text"], "South")
 
     def test_declared_format_ignores_row_order_and_lexical_score(self):
         rows = ["target[X2]", "Measurement reference"]

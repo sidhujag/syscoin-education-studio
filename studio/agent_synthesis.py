@@ -37,10 +37,16 @@ def closing_offset(text, start, close):
         elif c == "\\" and stack[-1] in ("'", '"'):
             quoted = True
         elif c == stack[-1]:
+            if c in ("'", '"') and i+1 < len(text) and re.match(r"\w", text[i+1]):
+                return -1  # A quotation cannot end in the middle of a token.
             stack.pop()
             if not stack:
                 return i
         elif stack[-1] not in ("'", '"') and c in PAIRS:
+            # Quote tokens start at a boundary. Punctuation attached to a
+            # word or number cannot turn the next field into quoted text.
+            if c in ("'", '"') and i and re.match(r"\w", text[i-1]):
+                continue
             stack.append(PAIRS[c])
     return -1
 
@@ -318,38 +324,57 @@ def reader(manifest, *, synthesized=False):
         names = dict(fields=fields, partial=True)
     else:
         names = {"field": fields[0]} if len(fields) == 1 else {"fields": fields}
-    # Publish field syntax only. The surrounding examples and any
-    # arbitrary literals in a learned program stay private.
-    forms = [list(_bounds(left, right)) for left, right in slices
-             if re.fullmatch(LABEL, left) and right.lstrip() == _close(left)]
+    # Expose only complete field syntax. The same two normalized predicates
+    # drive preflight and the executable, even for private literal context.
+    forms, opaque = [], []
+    for step in slices:
+        left, right = _bounds(*step)
+        if re.fullmatch(LABEL, left) and right == _close(left):
+            forms.append([left, right])
+        else:
+            opaque.append([[len(s), sha256(s.encode()).hexdigest()] for s in (left, right)])
     if forms:
         names["forms"] = forms
-    # Even a delimiter-only reader needs evidence that its opening is present.
-    openings = dict.fromkeys(left for (left, _), match in zip(slices, matches) if left and not match)
-    if openings:
-        names["openings"] = [[len(s), sha256(s.encode()).hexdigest()] for s in openings]
-    return dict(version=2, scope="record", bounded=bounded, **names)
+    if opaque:
+        names["opaque"] = opaque
+    return dict(version=3 if opaque else 2, scope="record", bounded=bounded, **names)
 
 
-def binds(reader, text, fields, offset):
-    """The first opening seen by the compiled module must be the one selected."""
-    markers = {re.fullmatch(LABEL, left)[1]: left for left, _ in reader.get("forms", ())}
-    for key, (index, _) in fields.items():
-        pattern = re.escape(markers[key]) if key in markers else re.escape(key) + OPENER
-        if reader["bounded"]:
-            # Same byte boundary as _seek, including the last byte of a non-ASCII character.
+def _literal(text, token):
+    """Resolve a private boundary locally without publishing its example text."""
+    if isinstance(token, str):
+        return token
+    size, tag = token
+    for i in range(len(text) - size + 1):
+        candidate = text[i:i+size]
+        if sha256(candidate.encode()).hexdigest() == tag:
+            return candidate
+
+
+def positions(reader, text):
+    """Replay the executable's two seeks for every slice, in source coordinates."""
+    ranges = []
+    for tokens in (*reader.get("forms", ()), *reader.get("opaque", ())):
+        left, right = (_literal(text, t) for t in tokens)
+        if left is None or right is None:
+            return
+        pattern = re.escape(left)
+        if reader["bounded"] and re.fullmatch(LABEL, left):
+            # _seek skips a qualified prefix and any preceding non-ASCII byte.
             pattern = r"(?<![\w.\-\x80-\U0010ffff])" + pattern
         hit = re.search(pattern, text)
-        if not hit or hit.start() + offset != index:
-            return False
-    return True
-
-
-def opening_offset(text, size, tag):
-    """Match the compiled opening without using the tool name or goal as a proxy."""
-    for i in range(len(text) - size + 1):
-        if sha256(text[i:i+size].encode()).hexdigest() == tag:
-            return i
+        if not hit:
+            return
+        if hit.start() and re.match(r"\w", left) and re.match(r"[\w.-]", text[hit.start()-1]):
+            return
+        # A free literal has no field key to disambiguate a repeated match.
+        if re.search(r"\w", left) and not re.search(LABEL + r"\Z", left) and text.find(left, hit.start()+1) >= 0:
+            return
+        stop = text.find(right, hit.end()) if right else len(text)
+        if stop <= hit.end():
+            return
+        ranges.append((hit.start(), hit.end(), stop, stop+len(right)))
+    return ranges
 
 
 def proposal(name, examples, *, purpose=None):

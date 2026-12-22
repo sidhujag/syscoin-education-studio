@@ -376,7 +376,8 @@ def _decide(agent, goal, route, effort, contacts, allow_preference, *, scheduled
             # found no match. Polling alone never turns a question into a call.
             choose = not automatic and row["state"] == "help" and first and row["phase"] == "plan"
             if not choose and row["state"] in ("help", "failed", "unknown", "interrupted") and (not first or not prior):
-                return dict(goal=goal, state=row["state"], reason=row["reason"])
+                # This is the pending ordinary step, not a new decision request.
+                return dict(goal=goal, state=row["state"], reason=row["reason"], request_id=ordinary_key)
             if not first:
                 return _Ordinary(goal) if saved else _Ordinary(goal, route, effort)
         if not first or row["phase"] not in ("learn", "plan", "answer"):

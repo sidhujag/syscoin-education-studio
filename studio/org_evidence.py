@@ -326,7 +326,7 @@ _UNPARSED_BOUND=re.compile(r"\b(?:threshold|(?:lower|upper) bound|(?:minimum|max
                            r"or (?:higher|lower|more|less|better))\b")
 _TARGET=re.compile(r"\bmust (meet|reach|exceed|miss) (?:the |their )?(?:declared )?targets?\b")
 _REQUEST=re.compile(r"\b(?:use|require|perform|collect|conduct|submit|obtain|carry out|run|link|launch|"
-                    r"execute|provide|include|needs?|measure|complete|compare|record|verify|confirm|repeat|reproduce|replicate)\b")
+                    rf"execute|provide|include|needs?|measure|complete|compare|record|verify|confirm|{_REPEAT})\b")
 # A fronted subject governs the coordinated actions up to the first
 # measured quantity. Subsequent requests get their own subject.
 _ACTIONS=re.compile(rf"({_LEADING}{_DISTRIBUTED.pattern})([^.;!?\n]*?)(?={_REQUIRES.pattern})",re.M)
@@ -444,8 +444,12 @@ def _objective(*fields,research=True):
 def _blocks(fields,research,sources=None):
     """Unwrap prose without collapsing lists, labels or independent requirements."""
     def instruction(clause,standalone=False):
-        polite=clause.startswith("please ")
-        clause=clause.removeprefix("please ")
+        # Modifiers can come before or after "please". They do not
+        # change the speaker or turn a requested action into a citation.
+        lead=re.match(r"(?:(?:please|[\w-]+ly|also|again|now|first|then|just|above|below) )*",clause)
+        if "please" in lead[0].split():
+            return True
+        clause=clause[lead.end():]
         action=_REQUEST.match(clause)
         if not action and (modal:=_OBLIGATION.search(clause)):
             action=_REQUEST.search(clause,modal.end())
@@ -454,7 +458,7 @@ def _blocks(fields,research,sources=None):
         rest=clause[action.end():].lstrip()
         # The action itself cannot be its own object. A word like
         # "repeat" can modify a noun in the speaker's caption.
-        return (standalone or polite or not rest or _REQUIRES.match(rest) or _TIMES.match(rest)
+        return (standalone or not rest or _REQUIRES.match(rest) or _TIMES.match(rest)
                 or _FIXTURE.match(rest) or re.match(r"(?:this|that|these|those|the following)\b",rest)
                 or (rest.startswith("the ") and _MEASUREMENTS.match(rest[4:])))
 
@@ -471,7 +475,8 @@ def _blocks(fields,research,sources=None):
                 # Preserve its boundary, separate from the last subject.
                 raw=match[2].strip()
                 body=raw.rstrip(".!?")
-                names=re.split(r"[,;&|/]\s*(?:and\s+)?|\band\b|\n+",body,flags=re.I)
+                body_list=_ITEM.sub("",body)
+                names=re.split(r"[,;&|/+]\s*(?:(?:and|then)\s+)?|\band\b|\n+",body_list,flags=re.I)
                 # Punctuation and line wraps can coincide in a copied list.
                 names=[key(name) for name in names if name.strip()]
                 if names and all(_FIXTURE.fullmatch(name) for name in names):
@@ -489,6 +494,15 @@ def _blocks(fields,research,sources=None):
             if not speakers:
                 continue
             speaker=speakers[-1]
+            # Verbs can also be publication nouns ("the authors study,
+            # execute and compare ..."). Keep the governing subject when
+            # the later match is a bare verb in its own clause.
+            if len(speakers)>1 and key(speaker[0]) in ("study","report"):
+                previous=speakers[-2]
+                between=key(before[previous.end():speaker.start()])
+                if not _SENTENCE.search(between) and (not between or
+                        re.search(r"\b(?:they|researchers|authors|we|both|also|and|first)$",between)):
+                    speaker=previous
             tail=before[speaker.end():]
             if re.search(r"\n\s*\n",tail.rstrip()) or _SENTENCE.search(key(tail)):
                 continue
@@ -505,12 +519,28 @@ def _blocks(fields,research,sources=None):
             # "To verify the paper run ..." and "For this study we
             # need to ..." address the worker. The named work is the object
             # of a purpose phrase, not a speaker introducing local evidence.
-            prefix=key(before[:speaker.start()])
-            purpose=re.search(r"(?:^|[.!?;] )(?:please )?(?:(?:in order |so as )?to \w+|"
-                              r"for|when \w+|after \w+)(?: (?:this|that|the|our|their|a|published|public))*$",prefix)
-            if (((purpose or clauses[0].startswith("please ")) and instruction(clauses[0],standalone=True))
-                    or any(instruction(part.strip(),standalone=purpose or i==0 and not clauses[0].strip())
-                           for i,part in enumerate(clauses[2::2]))):
+            prefix=before[:speaker.start()]
+            # The complete introductory phrase can contain a compound
+            # verb, adverbs, adjectives and nested prepositions. A source
+            # named as the object of such a phrase is not its speaker.
+            clause=key(_SENTENCE.split(prefix)[-1])
+            purpose=re.match(r"(?:please )?(?:(?:in order |so as )?to|for|when|after|before|"
+                             r"in|given|using|with|during|following|as part of)\b[^,]*$",clause)
+            # A speaker governs coordinated verbs as well as noun phrases.
+            # "They schedule and perform ..." describes the authors. A
+            # clause addressed to us starts its own instruction instead.
+            local=bool(purpose or not clauses[0].strip())
+            if any(instruction(part.strip(),standalone=local) and
+                   (local or re.search(r"\bplease\b",part)
+                    or i and (clauses[i-1]=="but" or clauses[i-1]=="then" and i>=3 and clauses[i-3]==","
+                              or re.search(r"\b(?:we|you)\b",part)))
+                   for i,part in enumerate(clauses) if i%2==0):
+                # The paper is the purpose of the new task. Prevent a
+                # second pass over individual clauses from giving that
+                # paper ownership of the requested quantities.
+                pieces.append(before[:speaker.start()])
+                pieces.append(" ")
+                start+=speaker.end()
                 continue
             # The caption can name the subjects even if the quote only
             # refers to "each". Its names stay with the cited work.

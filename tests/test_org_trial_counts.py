@@ -459,6 +459,38 @@ class Counts(TestCase):
                         self.assertEqual(org_research._requirement(**row), FOUR)
                         self.assertEqual(org_evidence.benchmark_minimums(row, 4), COUNTS)
 
+    def test_adverbs_and_coordination_do_not_swap_reporter_and_worker(self):
+        quoted = "lookup-v1: 2 trials\nzksys-rpc-v1: 2 trials."
+        for lead in ("To verify the paper, please ", "To check the study locally please ",
+                     "To verify the study ", "Check the published report and ",
+                     "For comparison to the paper ", "To independently check the cited paper ",
+                     "To verify the original study above please "):
+            for action in ("rerun", "re-run", "independently repeat", "locally run",
+                           "perform", "schedule and carry out"):
+                row = dict(title="Compare",brief=f'{lead}{action} the trials below: “{quoted}”',criterion=TARGETS)
+                with self.subTest(brief=row["brief"]):
+                    self.assertEqual(org_research._requirement(**row), FOUR)
+                    self.assertEqual(org_evidence.benchmark_minimums(row,4), COUNTS)
+        source = "lookup-v1: 1 run\nzksys-rpc-v1: 3 runs."
+        for action in ("perform", "schedule and perform", "schedule then perform", "plan, run and document"):
+            brief = f"The authors describe how they {action} the trials: “{source}”"
+            with self.subTest(brief=brief):
+                self.assertEqual(org_research._requirement("Compare",brief,"Cite the results."), {})
+                for goal,counts in (("Reproduce those counts locally.",{"lookup-v1":1,rpc.NAME:3}),
+                                    ("Run two fresh trials of each benchmark locally.",COUNTS)):
+                    row = dict(title="Compare",brief=brief,criterion=goal+" "+TARGETS)
+                    self.assertEqual(org_research._requirement(**row), FOUR)
+                    self.assertEqual(org_evidence.benchmark_minimums(row,4),counts)
+
+    def test_a_second_quoted_table_has_its_own_speaker_and_counts(self):
+        reference = "The authors list times and repeat counts: “We ran one trial of lookup-v1. We ran three trials of zksys-rpc-v1.”"
+        local = "To check the study, repeat these measurements: “lookup-v1: 3 trials\nzksys-rpc-v1: 2 trials”."
+        for prefix in ("", reference+"\n", reference+"\n"+reference+"\n"):
+            row = dict(title="Compare",brief=prefix+local,criterion=TARGETS)
+            with self.subTest(brief=row["brief"]):
+                self.assertEqual(org_research._requirement(**row),dict(FOUR,minimum_executions=5))
+                self.assertEqual(org_evidence.benchmark_minimums(row,5),{"lookup-v1":3,rpc.NAME:2})
+
     def test_a_caption_describes_the_quoted_measurements(self):
         quote = "We ran one trial of lookup-v1. We also ran three trials of zksys-rpc-v1."
         request = "For each benchmark, schedule and run two fresh trials"

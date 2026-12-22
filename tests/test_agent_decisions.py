@@ -91,6 +91,26 @@ class Decisions(TestCase):
         self.assertEqual(self.llama.request.call_count, 2)
 
     @ENGINE
+    def test_select_a_repeated_excerpt_by_its_surroundings_after_a_restart(self):
+        self.a.synthesize("Read", CASES, objective=OBJECTIVE)
+        source = "Ω crate[two]\r\nα crate[two]. β crate[two]."
+        expected = source_ref.locate(source, "crate[two]", within="β crate[two].")
+        goal = self.a.goal(OBJECTIVE, tool="auto", text=source, exact=True)
+        for choice in ("crate[two]", {"quote":"crate[two]", "within":"Ω crate[two]"},
+                       {"quote":"crate[two]", "within":"crate[two]."},
+                       {"quote":"crate[one]", "within":"β crate[two]."}):
+            self.reply("select:1", body=choice, line=2)
+            self.assertEqual(self.decide(goal)["state"], "help", choice)
+            self.a = Agent(self.a.path)
+            self.a.replan(goal, tool="auto")
+        self.reply("select:1", body={"quote":"crate[two]", "within":"β crate[two]."}, line=2)
+        good = self.decide(goal)
+        self.assertEqual(good.get("selection"), expected, good)
+        self.assertEqual(Agent(self.a.path).run(goal=goal, steps=2)["text"], "two")
+        self.assertEqual([c["value"] for c in self.a.inspect()["checkpoints"]
+                          if c["phase"] == "tool"], ["two"])
+
+    @ENGINE
     def test_selection_requires_original_evidence_and_is_never_offered_for_private_arguments(self):
         self.a.synthesize("Decode artifact", CASES, objective=OBJECTIVE)
         for brief, quote in (("crate[a] crate[a]", "crate[a]"), ("crate[a]", "crate[b]")):
@@ -137,6 +157,23 @@ class Decisions(TestCase):
             with self.a.store() as db:
                 self.assertIsNone(db.execute("SELECT 1 FROM checkpoints WHERE goal=? AND phase='tool'", (goal,)).fetchone())
         self.assertEqual(self.llama.request.call_count, 2)
+
+    @ENGINE
+    def test_invalid_decision_cannot_fall_back_to_retrieval_on_reopen(self):
+        self.a.synthesize("Read", CASES, objective=OBJECTIVE)
+        brief = "crate[left]\r\ncrate[right]"
+        for line, quote in ((1, "crate[right]"), (2, "missing"), (3, "crate[left]")):
+            with self.subTest(line=line):
+                goal = self.a.goal("Read", tool="Read", text=brief, exact=True, selection=source_ref.records(brief))
+                self.reply("select:1", body=quote, line=line)
+                first = self.decide(goal)
+                self.assertEqual(first["state"], "help", first)
+                self.a = Agent(self.a.path)
+                for deciding in (False, True, False):
+                    self.assertEqual(self.a.run(goal=goal, steps=3, decide=deciding)["state"], "help")
+                self.a.replan(goal, tool="Read", selection=source_ref.line(brief, 2))
+                self.assertEqual(self.a.run(goal=goal, steps=3)["text"], "right")
+        self.assertEqual(self.llama.request.call_count, 3)
 
     @ENGINE
     def test_reconsider_unchanged_evidence_only_after_an_explicit_replan(self):

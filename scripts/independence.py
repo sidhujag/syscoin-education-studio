@@ -77,7 +77,7 @@ def _begin(root):
     initial = person.run(goal=person.goal(training, text=log))
     _check(initial["state"] == "completed" and not person.inspect()["tools"], "Expected a fresh agent.")
     examples = [_case(tag, lane) for lane in "AB"]
-    task = person.goal(training, text=log, selection=source_ref.records(log), examples=examples)
+    task = person.goal(training, text=log, selection=source_ref.records(log, by_format=True), examples=examples)
     learned = person.run(goal=task)
     _check(learned["state"] == "ready", learned.get("reason", "Could not learn a private method."))
     _artifact(home / "local", person, learned["method"])
@@ -178,7 +178,7 @@ def _attach(root):
     # Same objective, independently learned formats. Only the examples carry the random label.
     examples = [_case(peer_tag, lane) for lane in "AB"]
     log = _log(_case(peer_tag, "C")["input"])
-    partner = peer.goal(GOAL, text=log, selection=source_ref.records(log), examples=examples)
+    partner = peer.goal(GOAL, text=log, selection=source_ref.records(log, by_format=True), examples=examples)
     practice = peer.run(goal=partner)
     _check(practice["state"] == "ready", practice.get("reason", "Could not learn the peer method."))
     another = practice["method"]
@@ -214,7 +214,7 @@ def _costs(workspace):
 
 def _diagnose(person, log, *, shared, exact=True, scheduled=False):
     """One ordinary goal. Only read the worker's receipts after its run."""
-    goal = person.goal(GOAL, text=log, selection=source_ref.records(log), tool="auto", shared=shared, exact=exact)
+    goal = person.goal(GOAL, text=log, selection=source_ref.records(log, by_format=True), tool="auto", shared=shared, exact=exact)
     answer = person.run(steps=3) if scheduled else person.run(goal=goal, steps=3)
     _check(answer.get("goal") == goal, "The worker advanced a different goal.")
     history = {item["phase"]: item for item in person.inspect()["checkpoints"] if item["goal"] == goal}
@@ -345,7 +345,7 @@ def _dispatch(root):
     _check(task["operation"] == operation and task["text"] == brief, "Missing assignment.")
     # Explicitly select this lab log. Receiving a task alone does not schedule work.
     log = task["text"].split("\n", 1)[1]
-    goal = agent.goal(GOAL, text=log, selection=source_ref.records(log), tool="auto", shared=True)
+    goal = agent.goal(GOAL, text=log, selection=source_ref.records(log, by_format=True), tool="auto", shared=True)
     plan = agent.run(goal=goal)
     _check(plan["state"] == "ready", "Expected a saved plan before disconnecting.")
     agent.disconnect()
@@ -391,7 +391,7 @@ def _reconcile(root):
     # A normal saved plan loses its authority when the contributor withdraws.
     case = _case(_read(folder / "attach.json")["peer_tag"], "K")
     log = _log(case["input"])
-    goal = agent.goal(GOAL, text=log, selection=source_ref.records(log), tool="auto", shared=True)
+    goal = agent.goal(GOAL, text=log, selection=source_ref.records(log, by_format=True), tool="auto", shared=True)
     _check(agent.run(goal=goal).get("next") == "tool", "Missing shared plan.")
     plan, = [r["value"] for r in agent.inspect()["checkpoints"] if r["goal"] == goal and r["phase"] == "plan"]
     _check(plan["tool"].get("shared") and peer.withdraw(plan["tool"]["operation"]),

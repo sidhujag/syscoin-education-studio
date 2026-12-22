@@ -190,14 +190,14 @@ def ambiguous_input(reader, text, *, scoped=False):
                     or opening == close and re.match(r"[^" + close + r"\r\n]+" + close + r"\s*[:=]", text[end+1:])):
                 return True
     for size, tag in reader.get("openings", ()):
-        # The public descriptor contains a length and a digest, never the
-        # private examples. Only a single complete occurrence is admissible.
         first = agent_synthesis.opening_offset(text, size, tag)
-        if first is None or text.find(text[first:first+size], first+1) >= 0:
+        if first is None:
             return True
-        # Check the exact boundaries used by the compiled reader. A
-        # sentence boundary says nothing about a learned input format.
-        if _embedded(text, text[first:first+size]) and re.match(r"\w", text[first]):
+        marker = text[first:first+size]
+        # Names have to identify one value. Punctuation by itself is
+        # a delimiter and only establishes that a row has this format.
+        if re.search(r"\w", marker) and (text.find(marker, first+1) >= 0 or
+                _embedded(text, marker) and re.match(r"\w", marker)):
             return True
         # Syntax inside a verified literal belongs to that literal.
         unbound.difference_update(range(first, first + size))
@@ -208,16 +208,18 @@ def _record(reader, text):
     """Only a complete set of delimited fields can stand in for a record choice."""
     if not _reader_keys(reader) or reader.get("partial"):
         return False
+    required = set(_reader_keys(reader))
     end = 0
     for label in re.finditer(_LABEL, text):
         if label.start() < end:
             continue
         if re.search(r"\w", text[end:label.start()]) or not (close := agent_synthesis._close(label[0])):
             return False
+        required.discard(label[1])
         end = text.find(close, label.end()) + 1
         if not end:
             return False
-    return end > 0 and not re.search(r"\w", text[end:])
+    return not required and not re.search(r"\w", text[end:])
 
 
 def ambiguous(card, record, *, scoped=False):

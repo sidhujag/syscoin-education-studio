@@ -42,6 +42,56 @@ class Records(TestCase):
             goal = self.agent.goal("Target", tool="auto", args=record, exact=True)
             self.assertEqual(self.agent.run(goal=goal, steps=3)["text"], "A1")
 
+    def test_flat_input_does_not_reach_through_another_field(self):
+        for nested in ('annotation="target[value]"', "annotation{target[value]}",
+                       "other[x] annotation(target[value])"):
+            goal = self.agent.goal("target", tool="auto", args=nested, exact=True)
+            with self.subTest(nested=nested), patch.object(agent_tools, "execute", side_effect=AssertionError):
+                self.assertEqual(self.agent.run(goal=goal, steps=3)["state"], "help")
+
+    def test_a_ranked_record_needs_unambiguous_support_before_invoking(self):
+        for route in agent_models.LOCAL:
+            for query, competing in (("Rack Z", "Rack B"), ("Rack A", "Rack A")):
+                records = ["Rack A target[C1]", competing + " target[C2]"]
+                for order in (records, records[::-1]):
+                    brief = "\n".join(order)
+                    goal = self.agent.goal(query, text=brief, tool="Target", exact=True,
+                                           selection=source_ref.records(brief))
+                    with self.subTest(brief=brief, route=route, query=query):
+                        for a in (self.agent, Agent(self.agent.path)):
+                            self.assertEqual(a.run(goal=goal, route=route, steps=3)["state"], "help")
+                        self.agent.replan(goal, tool="Target", selection=source_ref.line(brief, 2))
+                        self.assertEqual(self.agent.run(goal=goal, steps=3)["text"], order[1][-3:-1])
+
+    def test_format_is_a_caller_choice_and_must_identify_one_row(self):
+        rows = "info ready\nreading target[X2]"
+        declared = source_ref.records(rows, by_format=True)
+        with self.assertRaises(ValueError):
+            source_ref.resolve(rows, None, dict(declared, match="unknown"))
+        for brief, match, expected in ((rows, True, "X2"), (rows, False, None),
+                                       (rows + "\nreading target[Z2]", True, None),
+                                       ("info ready\nother[X2]", True, None)):
+            with self.subTest(brief=brief, match=match):
+                key = self.agent.goal("Which reading?", tool="Target", exact=True, text=brief,
+                                      selection=source_ref.records(brief, by_format=match))
+                with patch.object(agent_tools, "execute", wraps=agent_tools.execute) as run:
+                    for person in (self.agent, Agent(self.agent.path)):
+                        result = person.run(goal=key, steps=3)
+                        self.assertEqual(result["state"], "completed" if expected else "help", result)
+                        self.assertEqual(result.get("text"), expected)
+                    self.assertEqual(run.call_count, int(bool(expected)))
+
+    def test_an_authoring_objective_cannot_resolve_a_missing_or_repeated_subject(self):
+        objective = "Read grade for reel 59"
+        samples = [dict(input=f"{p} grade[{v}]", output=v) for p, v in (("reel 59", "X"), ("b", "Y"))]
+        self.agent.synthesize("Grade", samples, objective=objective)
+        for query, packet in ((objective, "reel 51 grade[B]"), ("reel 59", "reel 590 grade[C]"),
+                              ("reel 59", "reel 59 grade[D]\nreel 59: grade[A]")):
+            goal = self.agent.goal(query, tool="Grade", text=packet, exact=True,
+                                   selection=source_ref.records(packet))
+            with self.subTest(packet=packet), patch.object(agent_tools, "execute", side_effect=AssertionError):
+                self.assertEqual(self.agent.run(goal=goal, steps=3)["state"], "help")
+
     def test_record_declaration_runs_only_the_chosen_line_and_stays_bound(self):
         record = "Target failure target[C2]"
         log = "Unrelated target[A1]\r\n" + record

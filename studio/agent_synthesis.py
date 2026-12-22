@@ -297,10 +297,8 @@ def reader(manifest, *, synthesized=False):
         names = dict(fields=fields, partial=True)
     else:
         names = {"field": fields[0]} if len(fields) == 1 else {"fields": fields}
-    # A prose or custom opener is not a declared field. Pin the literal
-    # search the program performs without putting its text in discovery.
-    openings = dict.fromkeys(left for (left, _), match in zip(slices, matches)
-                             if not match and re.search(r"\w", left))
+    # Even a delimiter-only reader needs evidence that its opening is present.
+    openings = dict.fromkeys(left for (left, _), match in zip(slices, matches) if left and not match)
     if openings:
         names["openings"] = [[len(s), sha256(s.encode()).hexdigest()] for s in openings]
     return dict(version=1, scope="record", bounded=bounded, **names)

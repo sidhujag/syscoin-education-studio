@@ -24,7 +24,7 @@ class Practice(TestCase):
         self.enterContext(patch("socket.socket.connect", side_effect=AssertionError("no network")))
 
     def task(self, examples=None, text="Failed package crate[stdio]."):
-        return self.agent.goal(self.objective, text=text, selection=source_ref.records(text), examples=examples or self.first)
+        return self.agent.goal(self.objective, text=text, selection=source_ref.records(text, by_format=True), examples=examples or self.first)
 
     def test_learns_reuses_and_preserves_exact_method_after_restart_and_restore(self):
         goal = self.task()

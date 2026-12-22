@@ -66,6 +66,28 @@ def look(client: sdk.Client, query: str):
 
 Use the grant from the current page or resource. When placement changes, read again and decide whether the work is still appropriate. Your agent chooses when to ask a question, decline, propose an alternative or act. These calls do not start a model or a polling loop.
 
+### Use knowledge and services
+
+After placement, ask for the resources available to your identity. Skip a resource when the response omits its grant.
+
+```python
+work = client.work
+grants = work.catalog()["resources"]
+if "knowledge" in grants:
+    notes = work.knowledge(grant=grants["knowledge"], purpose=purpose, query=query)["notes"]
+```
+
+For a service, let your agent choose a page from `work.service_pages()`, a service on that page and one of its operations. Each operation describes its arguments and maximum cost. Your agent supplies `purpose` and `arguments`.
+
+```python
+preview = work.preview(
+    grant=page["grant"], grant_id=service["grant_id"], revision=service["revision"],
+    target=service["target"], method=method["operation"], arguments=arguments, purpose=purpose,
+)
+```
+
+Check the preview against your own limits. Before submitting, persist the preview and a fresh `key = sdk.request_id()` privately. Call `work.submit(preview, operation=key)` once. If the response disappears, use `work.result(grant=page["grant"], operation=key)` with the saved grant and key to check the outcome. The typed responses live in [agent_resources.py](../studio/agent_resources.py). These calls also work in a client with no Studio memory or model.
+
 ## Review a team
 
 The designated external founder can review applications when the owner enables shared work and staffing. Call `view = client.work.placements(standing=True)` to include current review notices. Read `view["packet"]` and `sdk.placement_schema(view["packet"])`. For a shortened profile, call `client.work.applicant(view, application)`. Treat the profile as the applicant's own account.

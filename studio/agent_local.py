@@ -1,5 +1,6 @@
 """Personal turn adapter. Model calls run outside SQLite write transactions."""
 import json
+import re
 import sqlite3
 import time
 from uuid import uuid4
@@ -180,7 +181,7 @@ def _observation(db, row, agent):
         raise _Wait("help", "No tool observation is available. Inspect the history and replan.")
     pin = json.loads(last["receipt"]).get("tool")
     _check_tool(db, row, agent, pin)
-    _planned_input(db, row, checkpoint(db, row["id"], last["step"] - 1))
+    _planned_input(db, row, last["step"] - 1)
     value = json.loads(last["value"])
     if value is None or isinstance(value, str) and not value.strip() or value in ([], {}):
         raise _Wait("help", "The tool found no usable evidence. Replan with a different input or tool.")
@@ -193,8 +194,22 @@ class _Wait(Exception):
         self.details = details
 
 
-def _planned_input(db, row, plan):
+def _retrieved(row, scope, tool, value):
+    """Recheck a local ranking against the caller's record declaration."""
+    if scope.get("match") == "format":
+        lines = (s for s in row["brief"].splitlines() if s.strip())
+        return [s for s in lines if not agent_discovery.ambiguous(tool, s, scoped=True)] == [value]
+    # Search cannot establish the meaning of a sentence or choose between occurrences.
+    key = row["objective"].strip()
+    return row["brief"].count(key) == 1 and bool(re.search(r"(?<!\S)" + re.escape(key) + r"(?!\S)", value))
+
+
+def _planned_input(db, row, step):
     """Check saved lines and argument plans before execution and before delivery."""
+    saved = db.execute("SELECT value,receipt FROM checkpoints WHERE goal=? AND step=?", (row["id"], step)).fetchone()
+    if not saved:
+        raise ValueError("Missing agent checkpoint.")
+    plan, receipt = map(json.loads, saved)
     argument = agent_discovery.argument(db, row)
     value = plan["plan"] if argument is None else argument
     if "selection" in plan:
@@ -203,10 +218,14 @@ def _planned_input(db, row, plan):
             raise _Wait("help", "The selected passage changed. Review the original brief.")
     # Earlier versions stored a guessed boundary. An old plan must not
     # dispatch the whole document when the original slice is no longer known.
-    scoped = agent_discovery.selection(db, row) is not None
-    if plan.get("select_record") or agent_discovery.ambiguous(plan["tool"], value, scoped=scoped):
+    scope = agent_discovery.selection(db, row)
+    tool = plan["tool"]
+    if plan.get("select_record") or agent_discovery.ambiguous(tool, value, scoped=scope is not None):
         raise _Wait("help", agent_discovery.RECORD_HELP)
-    return value
+    if (argument is None and scope and tool.get("reader") and receipt.get("route") in agent_models.LOCAL
+            and not _retrieved(row, scope, tool, value)):
+        raise _Wait("help", agent_discovery.RECORD_HELP)
+    return tool, value
 
 
 class Personal:
@@ -359,10 +378,8 @@ class Personal:
         proof = self._verify_reply()
         with self.agent.store(write=True) as db, agent_inference.tool_costs(db, self.agent.actor, self.goal):
             row = self._current(db, step)
-            plan = checkpoint(db, self.goal, row["step"] - 1)
-            tool = plan["tool"]
+            tool, value = _planned_input(db, row, row["step"] - 1)
             connection = _check_tool(db, row, self.agent, tool)
-            value = _planned_input(db, row, plan)
             if self.selection and not self.selection(db, row):
                 raise _Wait("held", "The original assignment is no longer active.")
             if not connection:
@@ -476,6 +493,10 @@ def run(agent, *, goal, route, effort, steps, selection=None):
             if prior and prior["state"] == "unknown":
                 return dict(state="unknown", goal=row["id"], request_id=key,
                             reason="Reconcile the original decision before continuing.")
+            # A completed model turn can still fail validation before a
+            # checkpoint exists. Only new input or a replan can replace it.
+            if prior and prior["state"] == "completed" and row["state"] == "help":
+                return dict(state="help", goal=row["id"], request_id=key, reason=row["reason"])
             # A local answer can finish the named goal using its brief after
             # revocation. Never execute the stale proposal, repeat a charge,
             # or block recovery of an already recorded ordinary attempt.

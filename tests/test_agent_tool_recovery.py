@@ -34,7 +34,7 @@ class Recovery(TestCase):
         new = self.a.synthesize("reader", BROADER, objective=QUESTION)
         self.assertTrue(new["ok"], new)
         self.assertEqual(new["version"], 2)
-        return self.a.goal(QUESTION, text=LOG, selection=source_ref.records(LOG), tool="reader")
+        return self.a.goal(QUESTION, text=LOG, selection=source_ref.records(LOG, by_format=True), tool="reader")
 
     def revert(self):
         self.a.rollback_tool(self.tool["id"], 2, reason="Uses a different field.")
@@ -211,13 +211,13 @@ class Recovery(TestCase):
 
     def test_failed_plans_cannot_silently_replace_a_learned_version(self):
         p = Agent.create(self.home / "fresh", "Coder")
-        key = p.goal(QUESTION, text=LOG, selection=source_ref.records(LOG), examples=EXAMPLES)
+        key = p.goal(QUESTION, text=LOG, selection=source_ref.records(LOG, by_format=True), examples=EXAMPLES)
         tool = p.run(goal=key)["method"]
         for _ in range(2):
             with patch.object(agent_models, "complete", side_effect=StepError("declined", usage=(1, 1))):
                 self.assertEqual(p.run(goal=key)["state"], "failed")
             p.retry(key)
-        second = p.goal(QUESTION, text=LOG, selection=source_ref.records(LOG), examples=BROADER)
+        second = p.goal(QUESTION, text=LOG, selection=source_ref.records(LOG, by_format=True), examples=BROADER)
         self.assertEqual(p.run(goal=second)["method"]["version"], 2)
         p = Agent(p.path)
         with patch.object(agent_models, "complete") as sent:
@@ -229,7 +229,7 @@ class Recovery(TestCase):
     def test_no_evidence_or_empty_result_waits_for_real_input(self):
         key = self.a.goal(QUESTION, tool="reader")
         self.assertEqual(self.a.run(goal=key, steps=3)["state"], "help")
-        self.a.provide(key, LOG, selection=source_ref.records(LOG))
+        self.a.provide(key, LOG, selection=source_ref.records(LOG, by_format=True))
         self.assertEqual(self.a.run(goal=key, steps=3)["text"], "stdio")
         key = self.a.goal(QUESTION, tool="reader", text=LOG, **source_ref.record("Build failed on crate[]"))
         self.assertEqual(self.a.run(goal=key, steps=3)["state"], "help")
@@ -240,7 +240,7 @@ class Recovery(TestCase):
         with self.a.store(write=True) as db:
             agent_inference.grant(db, self.a.actor, route="llama:worker", private=True)
         self.a.prefer("bm25:passages", objective=QUESTION)
-        goal = self.a.goal(QUESTION, text=LOG, selection=source_ref.records(LOG), tool="reader")
+        goal = self.a.goal(QUESTION, text=LOG, selection=source_ref.records(LOG, by_format=True), tool="reader")
         initial = agent_models.complete
 
         def complete(route, prompt, **kw):

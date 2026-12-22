@@ -49,7 +49,7 @@ def charter(root, *, create=False, workspace=None, slots=None, grants=None,
     from studio import source_ref
     def trial(label, index, holdouts):
         brief = example(label, index)["input"]
-        return Problem(brief, label, holdouts, selection=source_ref.records(brief))
+        return Problem(brief, label, holdouts, selection=source_ref.records(brief, by_format=True))
 
     problems = {"initial": trial("trial", "c",
                     [example("new-api", "d"), example("another", "e")])}

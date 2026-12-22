@@ -223,7 +223,7 @@ class Recall(TestCase):
     @skipUnless(find_spec("wasmtime"), "Install the standalone tools extra")
     def test_actual_practice_and_exact_work_until_tool_withdrawal(self):
         record = "Failed package crate[stdio]."
-        self.complete(record, selection=source_ref.records(record), examples=EXAMPLES, exact=True)
+        self.complete(record, selection=source_ref.records(record, by_format=True), examples=EXAMPLES, exact=True)
         entries = self.lookup("package")["items"]
         self.assertEqual({i["source"] for i in entries}, {"practice", "work"})
         self.assertNotIn("crate[zip]", str(entries))
@@ -235,7 +235,7 @@ class Recall(TestCase):
     @skipUnless(find_spec("wasmtime"), "Install the standalone tools extra")
     def test_reserved_practice_cannot_copy_an_assigned_objective(self):
         record = "Failed package crate[stdio]."
-        self.complete(record, selection=source_ref.records(record), examples=EXAMPLES, exact=True,
+        self.complete(record, selection=source_ref.records(record, by_format=True), examples=EXAMPLES, exact=True,
                       operation="coordinator-task", require_route=True)
         self.assertTrue(self.agent.recall("package"))
         self.assertFalse(self.lookup("package")["items"])

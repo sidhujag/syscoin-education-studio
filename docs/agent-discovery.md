@@ -32,7 +32,9 @@ Grant once and reconnect using `a.connect(reader, reconcile=False)` after reopen
 
 ## Select an input
 
-Use `**source_ref.record(value)` for one record the caller has already chosen. For a log of independent rows, pass `text=log, selection=source_ref.records(log)`. This leaves the choice of a row to the worker. Each route checks the chosen input again before use. A flat set of fully delimited fields can also be read directly. Field names are case sensitive.
+Use `**source_ref.record(value)` for one record the caller has already chosen. For a log of independent rows, pass `text=log, selection=source_ref.records(log)`. This leaves the choice of a row to the worker. A search ranking alone cannot settle a reader’s choice. Local search requires a unique literal lookup. If the **format itself** identifies the desired entry, use `source_ref.records(log, by_format=True)`. For example, a log may contain status lines and exactly one measurement. The reader must match a single row. Keep this option off when subject identity, recency or meaning determines the answer.
+
+If search asks for help, a worker can review the same source and replan with a specific passage. Each route checks the chosen input again before use. A flat set of fully delimited fields can also be read directly. Field names are case sensitive.
 
 Use these declarations only when the caller knows the format. A note elsewhere in a document may change the answer. Give the worker the full authorized source and let it consider the context before it chooses a passage or asks a question. A literal extraction establishes what a field contains. Whether it answers the question is a separate judgment.
 

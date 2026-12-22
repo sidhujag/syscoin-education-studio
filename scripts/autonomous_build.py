@@ -115,10 +115,10 @@ def prepare(root):
     from studio import source_ref
     fixture = dict(problems={
         "initial": dict(brief=context + earlier["input"], expected=earlier["output"],
-                        selection=source_ref.records(context + earlier["input"]),
+                        selection=source_ref.records(context + earlier["input"], by_format=True),
                         holdouts=[_sample(compound=True), _sample()]),
         "update": dict(brief=later["input"], expected=later["output"],
-                       selection=source_ref.records(later["input"]),
+                       selection=source_ref.records(later["input"], by_format=True),
                        holdouts=[_sample("custom"), _sample("preview")])},
         examples={"auxpow": dict(initial=[_sample(), _sample()], update=[_sample("debug"), _sample("test")])})
     _write(root / "fixture.json", fixture)

@@ -45,7 +45,8 @@ class Choices:
             elif self.lines:
                 actions.extend("select:" + k.split(":")[1] for k in self.methods)
                 guide += (" Check the whole brief for revisions. Give method N only what it needs. "
-                          "select:N passes the unique verbatim excerpt you put in text. "
+                          "select:N passes the verbatim excerpt in text. If it repeats, "
+                          "give text as {quote, within} with a unique surrounding passage. "
                           "use:N passes the entire line and ignores text. Clarify unresolved conflicts.")
             else:
                 guide += " use:N passes the supplied local input to method N."
@@ -55,6 +56,10 @@ class Choices:
         if self.authoring:
             private = {k: card for k, card in self.methods.items() if "operation" not in card}
             guide += agent_authoring.describe(self.authoring, private, fields, actions)
+        if self.lines and self.methods and not self.practice:
+            string = dict(type="string")
+            excerpt = agent_authoring._object(quote=string, within=string)
+            fields["text"] = dict(anyOf=[*fields["text"].get("anyOf", [string]), excerpt])
         if self.lines > 1 and (self.methods or self.practice or self.authoring):
             fields["line"] = {"type": "integer"}
             guide += " For a method, pick the input line number starting at 1. Otherwise use 0."
@@ -67,8 +72,12 @@ class Choices:
     def unpack(self, value):
         body = value["text"]
         proposal = {k: v for k, v in value.items() if k != "text"}
-        if value["action"].partition(":")[0] in ("author", "revise"):
-            if not self.authoring or type(body) is not dict:
+        action = value["action"].partition(":")[0]
+        if action == "select" and isinstance(body, dict) and "quote" in body:
+            proposal["within"] = text(body["within"], 64000)
+            body = body["quote"]
+        if action in ("author", "revise"):
+            if not self.authoring or type(body) is not dict or "source" not in body:
                 raise ValueError("Supply a typed implementation.")
             proposal["implementation"] = body
             return "Private implementation proposed.", proposal
@@ -223,7 +232,7 @@ def _save(db, agent, row, choices, receipt, key, objective):
             card = choices.methods[selected]
             if choices.lines:
                 quote = receipt["text"] if action == "select" else None
-                span = source_ref.line(row["brief"], line, quote)
+                span = source_ref.line(row["brief"], line, quote, within=proposal.get("within"))
                 outcome["selection"] = span
                 value = source_ref.read(row["brief"], span)
             elif action == "select":

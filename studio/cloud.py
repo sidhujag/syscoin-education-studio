@@ -704,8 +704,10 @@ def _valid_body(op, data):
             if not isinstance(value,dict) or any(type(n) is not int for n in value.values()):
                 return False
         elif op in ("research-scope","research-preview") and key=="trial_rule" and value is not None:
-            if (not isinstance(value,dict) or value.keys()-{"trial_check","minimum_executions","comparator","target"}
-                    or any(type(v) not in (str,int,float) for v in value.values())):
+            if (not isinstance(value,dict) or value.keys()-{"trial_check","minimum_executions","comparator","target","benchmark_minimums"}
+                    or any(type(v) not in (str,int,float) for k,v in value.items() if k!="benchmark_minimums")
+                    or not isinstance(value.get("benchmark_minimums",{}),dict)
+                    or any(type(n) is not int for n in value.get("benchmark_minimums",{}).values())):
                 return False
         elif op=="control" and data.get("action")=="start" and key=="inference_routes":
             if (not isinstance(value,dict) or set(value)!={"revision","routes"}

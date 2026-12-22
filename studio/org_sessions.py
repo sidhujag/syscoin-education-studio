@@ -429,12 +429,15 @@ def attach(db, who, now, context, schema):
     research_guide=org_research.attach(db,who,context,schema["properties"]["task"])
     trial_guide=""
     if org_evidence.recent(context) or any(i.get("compute_trials") for i in context.get("quality_followup",())):
-        schema["properties"]["task"]["properties"]["evidence_jobs"]={"type":"array","items":{"type":"integer"}}
-        schema["properties"]["task"]["properties"]["minimum_executions"]={"type":"integer","minimum":0,"maximum":8}
-        schema["properties"]["task"]["properties"]["trial_check"]=brain._choice(*org_evidence.TRIAL_RULES)
+        schema["properties"]["task"]["properties"].update(
+            evidence_jobs={"type":"array","items":{"type":"integer"}},
+            minimum_executions={"type":"integer","minimum":0,"maximum":8},
+            benchmark_minimums=org_evidence.allocation_schema(),
+            trial_check=brain._choice(*org_evidence.TRIAL_RULES))
         trial_guide=("For scored work using compute_pool.recent, declare every supporting request ID in "
                      "task.evidence_jobs (up to 8). Use one request per distinct completed execution. "
                      "Set task.minimum_executions to the number of distinct executions the criterion requires. "
+                     "Use benchmark_minimums for required counts by benchmark, or all zeros for any. "
                      "Choose trial_check equal_output to compare results, meet_target or miss_target to require "
                      "every benchmark to pass or miss, observe for an open investigation. Use target only for "
                      "the owner's approved numeric comparator and target on each result. Copy these requirements "
@@ -536,8 +539,7 @@ def stage(db, who, key, now, context, choice, *, trace=(), inputs=None):
                 ((job,f"@brief:{i}",store.compact(value))
                  for i,(_,value) in enumerate(inputs.skills)))
     if targets:
-        org_quality.plan(db,job,targets,followup,grant)
-        org_evidence.plan(db,job,binding)
+        org_quality.plan(db,job,targets,followup,binding)
         if grant:
             org_research.pin(db,job,grant,targets,followup)
     if method:

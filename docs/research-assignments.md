@@ -6,9 +6,7 @@ The list is the scoring contract. Studio compares structured subject names. It c
 
 ## Choose the evidence before launch
 
-For a literature review, leave **Compute evidence** on **Follow the brief**. Attribute published measurements to their source. “Summarize the two executions described by the authors” requires a citation. “Repeat those two executions in the Studio compute pool” requires two local receipts.
-
-If a report names `lookup-v1` and `zksys-rpc-v1`, “Reproduce two runs per benchmark locally” requires two of each, even when the authors ran five of each. To reproduce a subset, name it in the local instruction, for example “Run only lookup-v1 twice locally.” Check the saved split before launching.
+Choose **Reading only** to cite existing results. For an experiment choose **Compute evidence**, then select the minimum for each required benchmark or **Any eligible benchmark**. The agent or reviewer interprets the instructions. Studio follows the approved fields when checking receipts.
 
 For local work, choose the check and **Minimum distinct runs** (one to eight) when assigning, confirming or amending research. Studio shows the saved requirement on the assignment and in the review. It checks every linked result, even if the researcher links more than the minimum.
 
@@ -22,21 +20,13 @@ For local work, choose the check and **Minimum distinct runs** (one to eight) wh
 
 For example, to require both recorded speeds to be at least 1.5×, choose **Numeric target**, set the minimum to 2 and select ≥ 1.5. To investigate whether a speedup is repeatable even when results differ, choose **Observe results** and specify a test that accepts either answer.
 
-Name a required Studio benchmark in the approved assignment, for example `lookup-v1` (lookup speedup, x) or `zksys-rpc-v1` (offline zkSYS RPC cases matched, cases). For a particular program, copy its full receipt digest into the brief as `Code SHA-256: …`. You can specify `Metric: lookup speedup.` and `Unit: x.` using the exact public receipt labels. Every linked execution must apply to that objective, including on a retry.
+Use **Check required runs** before saving. Compare the breakdown with the intended experiment. The preview creates no assignment. The editor checks the current revision again when you save.
 
-A run instruction in the title also counts. “Run lookup-v1 twice. Run zksys-rpc-v1 twice.” requires at least four distinct executions, two of each. A third RPC run cannot substitute for a missing lookup run. You can name the benchmarks in the brief and put “Two runs per benchmark” in the title or criterion. “Four runs in total, two each” requires the same split. “Four runs in total” alone allows a different split, with at least one run for each named benchmark.
-
-Check the per-benchmark counts on the saved assignment. “Run each benchmark twice” still requires two of each when followed by “Split the trials evenly.” Instructions to split costs or report each result leave those counts alone.
-
-For an extra round, state the final minimum for each benchmark. “Five in total, two apiece” allows the fifth run on either benchmark. Choose a whole number for each minimum. To describe someone else’s published results, ask for a citation. Ask for local reproduction only when the assignment needs new runs.
-
-If a paper reports two runs of `lookup-v1` and three of `zksys-rpc-v1`, “Reproduce those counts locally” requires that same split. Restating the matching total as “Reproduce those counts locally (five runs total)” keeps both minimums. A new instruction sets its own minimum. “Use four local runs total” allows two of each, and “Run only `lookup-v1` twice” requires just two lookup runs.
+For two local runs of each of two benchmarks, choose 2 beside each name. The minimum total starts at 4. Choose 5 to require an extra run of either selected benchmark. To reproduce a published split of 1 and 3, set those values explicitly. A total of 4 on its own would also admit 2 and 2.
 
 Choose **Observe results** or check each benchmark’s own target when the metrics have different units. Use separate assignments for numeric targets in different units.
 
 For “each output must be above 0.5”, choose **Numeric target** with > 0.5. To ask whether the outputs exceeded that value, choose **Observe results** and phrase it as a question. A single assignment supports one check. If the brief requires both matching outputs and a numeric bound, or an interval with two bounds, separate those checks before launch. An earlier vote that lacked the necessary evidence stays in the history with its charges and no longer counts toward verified credit.
-
-**Follow the brief** also supports existing assignments with clearly stated compute requirements. Studio recognizes explicit counts and common comparison terms in the title, brief and criterion. An unclear local replication request can require an owner choice. Check the saved requirement because Studio cannot interpret every paraphrase. To change an approved comparison or lower its minimum, amend the success criterion, explain why and update any conflicting instructions. To return to a literature review, choose **Follow the brief** when making that amendment.
 
 ## Independent proposals
 
@@ -73,15 +63,17 @@ The owner sends `POST /api/studio?op=research-scope` using the normal authentica
 | `amend` | `scope_id`, `scope_revision`, `reason`, `subjects`, `brief`, `criterion` |
 | `decline` | `scope_id`, `scope_revision`, `reason` |
 
-When the assignment names specific benchmarks, the saved scope reports `benchmark_minimums` alongside `trial_rule`. Studio derives those counts from the approved instructions. Review the breakdown before approving. The saved assignment keeps those minimums with the trial rule. Change the success criterion when reducing a benchmark’s minimum. To divide a total evenly, specify the total and name each benchmark. If the counts conflict, edit the assignment before dispatch.
+Supply `trial_rule: null` for reading only. For compute, send the check, total and `benchmark_minimums` in one object. An empty map allows any eligible benchmark. Weaker measurements require an amendment with a revised success criterion. Omit the rule on an edit to keep the current terms. Older clients that mention benchmarks without specifying the allocation may be asked to choose.
 
-On `assign`, `confirm` or `amend`, the owner can add `trial_rule`. For example, the following object sets a numeric minimum on every run.
+A numeric target for two lookup runs uses the following fields.
 
 ```json
-{"trial_rule":{"minimum_executions":2,"trial_check":"target","comparator":"gte","target":1.5}}
+{"trial_rule":{"minimum_executions":2,"benchmark_minimums":{"lookup-v1":2},"trial_check":"target","comparator":"gte","target":1.5}}
 ```
 
-`trial_check` accepts `observe`, `equal_output`, `meet_target`, `miss_target` or `target`. Only `target` takes `comparator` (`lt`, `lte`, `eq`, `gte`, `gt`) and a finite JSON number in `target` with absolute value at most 9,007,199,254,740,991. The other checks take only the check and minimum. An omitted field preserves an existing explicit choice. Send `trial_rule: null` on a changed-criterion amendment to derive the requirement from the new terms. A `400` response with `code=trial_rule` explains the measurement to correct. A stale version requires a refresh.
+`trial_check` accepts `observe`, `equal_output`, `meet_target`, `miss_target` or `target`. Only `target` accepts `comparator` (`lt`, `lte`, `eq`, `gte`, `gt`) and a finite number in `target` with absolute value at most 9,007,199,254,740,991. A `400` response with `code=trial_rule` explains what to correct. A stale version requires a refresh.
+
+The saved view returns `benchmark_minimums` alongside `trial_rule`. In structured model requests the schema lists the currently available benchmarks. Set unused entries to zero. A manager or owner confirms the terms before a worker can start an assigned experiment.
 
 The worker links `task.evidence_jobs` and may copy the approved `task.minimum_executions` and `task.trial_check`. Empty selections inherit the approval. The comparator and target come from the versioned assignment. A retry keeps the same request IDs and requirement.
 
@@ -93,7 +85,7 @@ The next team Start or managed-session configuration installs the tables idempot
 
 Opening an older workspace also indexes its credited findings and normalized page aliases once, preserving the original audit hashes. A prior scored review that reused a research assignment already recorded at the time of launch is held for reassessment. Its grade remains in the ledger, and the Work card shows it as unscored. Run the required subjects under an approved research version to earn new evidence.
 
-Before the first write, read-only views also recheck older compute claims against the original brief, criterion and linked executions. The upgrade records unsupported results without changing the old vote, trial plan or expense. Matching evidence can still support a prior award or a pending review. A queued task with a weaker selection cannot start. An ambiguous open assignment needs an owner amendment.
+Older awards can lack a stored allocation. Studio keeps the original vote, assignment and expense. Credit depending on missing evidence stays on hold. In **Work**, use **Confirm original terms** only when you can establish the original requirements. The owner records the measurement, allocation and reason. Receipts must satisfy both the prior saved checks and the confirmed terms. This decision cannot add evidence or launch another run. Amend an open assignment with incomplete terms before starting work.
 
 Use the project's Python environment for these offline checks from the repository root. The migration test reopens a disposable workspace with a prior milestone, runs the installer twice, verifies reassessment and earns a fresh credit. The worker and browser tests use synthetic provider receipts.
 

@@ -72,13 +72,16 @@ class PortalRequests(TestCase):
         self.post(route,proposal,403)
         self.service.identity.validate.return_value=self.owner
         for extra in (dict(subjects=["Blue"]),dict(request_id="unused"),dict(decision="confirm"),
-                      dict(trial_rule=None),dict(trial_rule=dict(more={})),dict(title="")):
+                      dict(trial_rule=dict(more={})),dict(title="")):
             self.post(route,dict(proposal,**extra),400)
-        self.assertIsNone(self.post(route,dict(proposal,criterion="Cite the findings."))["trial_rule"])
+        self.assertEqual(self.post(route,proposal,400)["code"],"trial_rule")
+        self.assertIsNone(self.post(route,dict(proposal,criterion="Cite the findings.",trial_rule=None))["trial_rule"])
+        proposal.update(trial_rule=dict(minimum_executions=4,trial_check="meet_target",
+                                        benchmark_minimums={"lookup-v1":3,"zksys-rpc-v1":1}))
         preview=self.post(route,proposal)
         self.assertEqual(preview["benchmark_minimums"],{"lookup-v1":3,"zksys-rpc-v1":1})
         self.assertEqual(preview["trial_rule"]["minimum_executions"],4)
-        self.assertFalse(preview["trial_approved"])
+        self.assertTrue(preview["trial_approved"])
         self.assertEqual(ledger(),before)
         who=dict(version=1,member_id="protocol-research",subjects=["Benchmarks"])
         self.post("research-scope",dict(proposal,**who,request_id="first"))
@@ -88,7 +91,8 @@ class PortalRequests(TestCase):
         before=ledger()
         edit=dict(decision="amend",member_id=item["author"],scope_id=item["scope_id"],scope_revision=1,
                   brief=source,criterion="Run two fresh trials of each benchmark locally. All runs must meet their targets.",
-                  trial_rule=dict(trial_check="meet_target",minimum_executions=4))
+                  trial_rule=dict(trial_check="meet_target",minimum_executions=4,
+                                  benchmark_minimums={"lookup-v1":2,"zksys-rpc-v1":2}))
         self.post(route,dict(edit,scope_revision=2),409)
         self.post(route,dict(edit,scope_id=2),409)
         weak=self.post(route,dict(edit,trial_rule=dict(edit["trial_rule"],minimum_executions=3)),400)

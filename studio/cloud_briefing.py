@@ -82,7 +82,7 @@ def read(swarm, now=None, *, kind="", page=1, project_page=None):
             WHERE NOT EXISTS(SELECT 1 FROM org_coding j WHERE j.case_id=c.id)
             ORDER BY c.status='answered',c.updated_at DESC,c.id DESC LIMIT 40""")
         cards.extend(dict(r,category="Case") for r in cases)
-        from . import org_research, org_sessions
+        from . import org_compute, org_research, org_sessions
         cards.extend(org_sessions.cards(db,now))
         inbox=org_chat.index(db,now,kind=kind,page=page)
         threads=[{k:row[k] for k in ("thread","preview","created_at","title","revision","unread",
@@ -94,6 +94,7 @@ def read(swarm, now=None, *, kind="", page=1, project_page=None):
                                 -r["updated_at"]))
         readers=[r[0] for r in db.execute("SELECT member_id FROM org_reading ORDER BY member_id")]
         return dict(items=cards,research=org_research.board(db,now),research_readers=readers,
+                    benchmarks=sorted(org_compute.MEASUREMENTS),
                     threads=threads,owner_wait=owner_wait,
                     retired=inbox["retired"],more_threads=inbox["more"],
                     more_projects=more_projects,

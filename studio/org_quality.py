@@ -59,10 +59,11 @@ def targets(items,criterion):
     return planned
 
 
-def plan(db,job,items,followup,scope=None):
+def plan(db,job,items,followup,binding):
     from . import cloud_session_outcomes
     _install_tests(db)  # A running workspace can predate the scoring contract.
     db.execute("INSERT INTO org_task_tests(job,targets) VALUES(?,?)",(job,store.compact(items)))
+    org_evidence.plan(db,job,binding)
     if followup:
         db.execute("UPDATE org_quality SET followup=? WHERE job=? AND followup IS NULL",(job,followup))
         # A retry is derived from the prior review. Withdrawing that evidence must
@@ -72,13 +73,13 @@ def plan(db,job,items,followup,scope=None):
     # Freeze public criteria, model and cap before any spend. A manager-authorized
     # second attempt has already consumed the single revision.
     row=db.execute("SELECT * FROM org_sessions WHERE id=?",(job,)).fetchone()
-    brief=assignment(db,row,scope)["brief"]
+    brief=assignment(db,row)["brief"]
     outcome=dict(input=cloud_session_outcomes.criteria(brief,row["verify"],items),
                  model=row["model"],max_iterations=1 if followup else 2)
     db.execute("INSERT INTO org_task_outcomes(job,plan) VALUES(?,?)",(job,store.compact(outcome)))
 
 
-def assignment(db,job,scope=None):
+def assignment(db,job):
     """Only public task inputs travel to the executor. Never forward review mail."""
     if not installed(db):
         return {}
@@ -91,15 +92,15 @@ def assignment(db,job,scope=None):
     brief=job["brief"]
     if row["brief"] and row["brief"]!=brief:
         brief=row["brief"]+"\nAdditional instructions for the retry\n"+brief
-    # The evaluator plan is created before pinning. The executor later
-    # reopens that same public approval, without private owner/reviewer mail.
-    if job["kind"]=="research":
-        scope=scope or org_research.binding(db,job["id"])
-        if scope and scope.get("trial_approved"):
-            brief+="\nApproved compute evidence\n"+org_evidence.describe(scope["trial_rule"])
-        if scope and scope.get("benchmark_minimums"):
+    # The executor and evaluator see the exact requirements recorded before dispatch.
+    record=(db.execute("SELECT * FROM org_task_provenance WHERE job=?",(job["id"],)).fetchone()
+            if org_evidence.installed(db) else None)
+    saved=json.loads(record["trial_rule"]) if record and "trial_rule" in record.keys() else {}
+    if saved:
+        brief+="\nCompute evidence\n"+org_evidence.describe(saved)
+        if counts:=saved.get("benchmark_minimums"):
             brief+="\nMinimum distinct runs by benchmark\n"+", ".join(
-                f"{name} × {count}" for name,count in scope["benchmark_minimums"].items())
+                f"{name} × {count}" for name,count in counts.items())
     data=dict(targets=json.loads(row["targets"]),brief=brief)
     if trials:=org_evidence.trials(db,job["id"]):
         data["compute_trials"]=trials

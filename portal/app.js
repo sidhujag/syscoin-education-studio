@@ -1379,7 +1379,7 @@ function drawBriefing(next){
     scrollY>0&&!document.querySelector("dialog[open]")&&$("conversations").getBoundingClientRect().bottom<=innerHeight+1;
   const historyTop=readingHistory&&historyPane.getBoundingClientRect().top;
   text("initiatives-title",projectPage===1?"Initiatives":"Projects · page "+projectPage);
-  research.draw(next.research);
+  research.draw(next.research,next.benchmarks);
   drawWork(cards.slice(0,maxWork),{
     memberName, elapsed, available:id=>roster.has(id),
     decide:openDecision,

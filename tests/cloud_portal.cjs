@@ -8612,6 +8612,91 @@ async function reviewActions(p,dialog){
   }
 }
 
+for(const width of [320,1180])test("Research assignment · review missing terms on the original version at "+width,async t=>{
+  const {p,user,open,handlers,posts}=await portal(t,{width});
+  user.briefing=true;
+  const item={decision:"verify",job:47,scope_id:4,scope_revision:3,author:"dev-1",title:"Measure reliability",
+    brief:"Compare both systems",criterion:"Three runs of each must meet the target.",subjects:["Performance"]};
+  let verified=false;
+  handlers.briefing=()=>({items:[],threads:[],retired:[],research:verified?[]:[item],benchmarks:["sample one","sample two"]});
+  handlers["research-scope"]=body=>{
+    verified=true;
+    return {ok:true,scope_id:4,scope_revision:3,job:47,decision:"verify",accepted:width===320};
+  };
+  await open("/#activity");
+  const board=p.locator("#research-scopes"),form=p.locator("dialog[open] form");
+  await board.locator("summary").click();
+  assert.equal(await board.getByText("Amend scope").count(),0);
+  await board.getByText("Review earlier evidence").click();
+  await form.getByText(item.brief).waitFor();
+  const type=form.getByLabel("Compute evidence");
+  assert.equal(await type.locator("option[value=none]").count(),0);
+  await type.selectOption("meet_target");
+  await form.getByLabel("sample one").selectOption("3");
+  await form.getByLabel("sample two").selectOption("3");
+  await form.getByLabel("Reason for this decision").fill("Original approval.");
+  await form.getByRole("button",{name:"Confirm original terms"}).click();
+  await form.getByText(width===320?/saved receipts meet/:/remains uncredited/).waitFor();
+  await form.getByRole("button",{name:"Done"}).click();
+  const [request]=posts.filter(r=>r.op==="research-scope");
+  assert.equal(request.body.scope_revision,3);
+  assert.equal(request.body.job,47);
+  assert.deepEqual(request.body.trial_rule,{trial_check:"meet_target",minimum_executions:6,
+    benchmark_minimums:{"sample one":3,"sample two":3}});
+  await board.getByText("Review earlier evidence").waitFor({state:"detached"});
+});
+
+for(const width of [320,1180])test("Research assignment · explicit evidence, recovery and amendment at "+width,async t=>{
+  const {p,user,open,handlers,posts}=await portal(t,{width});
+  user.briefing=true;
+  const benchmarks=["experiment-one","other experiment"];
+  let item;
+  handlers.briefing=()=>({items:[],threads:[],retired:[],research:item?[item]:[],benchmarks});
+  handlers["research-preview"]=body=>{
+    const {benchmark_minimums,...rule}=body.trial_rule;
+    return {trial_rule:rule,trial_approved:true,benchmark_minimums};
+  };
+  handlers["research-scope"]=body=>{
+    const {benchmark_minimums,...rule}=body.trial_rule;
+    item={...body,author:"dev-1",scope_id:12,scope_revision:1,trial_rule:rule,benchmark_minimums,trial_approved:true,
+          reviewer:"owner"};
+    return {ok:true,scope_id:12,scope_revision:1,decision:body.decision};
+  };
+  await open("/#activity");
+  const board=p.locator("#research-scopes"),form=p.locator("dialog[open] form");
+  await board.locator("summary").click();await board.getByText("Assign public research").click();
+  await form.getByLabel("Researcher").selectOption("dev-1");
+  await form.getByLabel("Assignment title").fill("Independent comparison");
+  await form.getByLabel("Public brief").fill("Use an appropriate local comparison.");
+  await form.getByLabel("Success criterion").fill("All measurements must pass.");
+  await form.getByLabel("Required subjects").fill("Methods");
+  const check=form.getByRole("button",{name:"Check required runs"});
+  const counts=benchmarks.map(name=>form.getByLabel(name,{exact:true}));
+  await form.getByLabel("Compute evidence").selectOption("meet_target");
+  await check.click();
+  await form.getByText(/Set runs by benchmark/).waitFor();
+  assert.ok(await counts[0].evaluate(el=>document.activeElement===el));
+  assert.equal(posts.length,0);
+  await counts[0].selectOption("3");
+  await counts[1].selectOption("1");
+  assert.equal(await form.getByLabel("Minimum distinct runs").inputValue(),"4");
+  await check.click();
+  await form.getByText(/experiment-one × 3, other experiment × 1/).waitFor();
+  const approval={trial_check:"meet_target",minimum_executions:4,benchmark_minimums:{"experiment-one":3,"other experiment":1}};
+  assert.deepEqual(posts[0].body.trial_rule,approval);
+  await form.getByRole("button",{name:"Assign research"}).click();
+  await board.getByRole("button",{name:"Amend scope"}).click();
+  assert.deepEqual(posts.find(r=>r.op==="research-scope").body.trial_rule,approval);
+  assert.equal(await counts[0].inputValue(),"3");
+  assert.equal(await counts[1].inputValue(),"1");
+  await form.getByLabel("Success criterion").fill("Any four measurements must pass.");
+  await form.getByLabel("Any eligible benchmark").check();
+  assert.ok(await counts[0].isDisabled());
+  await check.click();
+  await form.locator('[role="status"]').getByText(/Minimum distinct executions/).waitFor();
+  assert.deepEqual(posts.at(-1).body.trial_rule,{...approval,benchmark_minimums:{}});
+});
+
 for(const width of [320,1180])test("Research assignment · check required runs without approving anything at "+width,async t=>{
   const {p,user,open,handlers,posts}=await portal(t,{width});
   user.briefing=true;
@@ -8623,6 +8708,9 @@ for(const width of [320,1180])test("Research assignment · check required runs w
     if(body.trial_rule?.minimum_executions<4)
       return {status:400,code:"trial_rule",field:"minimum_executions",error:"Choose at least 4 distinct runs to meet this assignment."};
     if(body.brief==="First draft")await new Promise(resolve=>{release=resolve;});
+    if(body.brief==="Account changed")return {status:403,error:"Owner permission required."};
+    if(body.brief==="One additional run")return {trial_rule:rule,trial_approved:true,
+      benchmark_minimums:{"lookup-v1":2,"zksys-rpc-v1":1}};
     return {trial_rule:rule,trial_approved:!!body.trial_rule,
       benchmark_minimums:body.decision==="amend"?{"lookup-v1":2,"zksys-rpc-v1":2}:split};
   };
@@ -8644,6 +8732,11 @@ for(const width of [320,1180])test("Research assignment · check required runs w
   assert.equal(posts.length,0);
   await check.click();
   await form.getByText("Checking…").waitFor();
+  const busy=form.getByRole("button",{name:"Checking…"});
+  assert.equal(await busy.getAttribute("aria-disabled"),"true");
+  assert.ok(await busy.evaluate(el=>el===document.activeElement));
+  await p.keyboard.press("Enter");
+  assert.equal(posts.length,1);
   await brief.fill("Run three trials of lookup-v1 and one of zksys-rpc-v1.");
   release();
   await check.waitFor();
@@ -8662,6 +8755,19 @@ for(const width of [320,1180])test("Research assignment · check required runs w
   assert.equal(await form.getByText(/Choose at least 4/).isVisible(),false);
   assert.deepEqual(posts.map(r=>r.op),["research-preview","research-preview","research-preview"]);
   await count.selectOption("4");
+  const agreed=await brief.inputValue();
+  await brief.fill("Account changed");
+  await check.press("Enter");
+  const denied=form.getByText(/Only the owner can check/);
+  await denied.waitFor();
+  assert.ok(await check.evaluate(el=>el===document.activeElement));
+  await brief.fill("One additional run");
+  assert.equal(await denied.isVisible(),false);
+  await check.press("Enter");
+  const extra=form.getByText("To reach 4 total, add 1 more run on either benchmark.");
+  await extra.waitFor();
+  await brief.fill(agreed);
+  assert.equal(await extra.isVisible(),false);
   await form.getByLabel("Required subjects").fill("Benchmarks");
   await check.click();
   await breakdown.waitFor();
@@ -8679,6 +8785,46 @@ for(const width of [320,1180])test("Research assignment · check required runs w
   assert.ok(await form.evaluate(el=>el.scrollWidth<=el.clientWidth));
   await form.getByRole("button",{name:"Cancel"}).click();
   assert.equal(posts.filter(r=>r.op==="research-scope").length,1);
+});
+
+for(const width of [320,1180])test("Research assignment · stale edit stays readable until the board reloads at "+width,async t=>{
+  const {p,user,open,handlers,posts}=await portal(t,{width});
+  user.briefing=true;
+  const item={scope_id:15,scope_revision:1,author:"dev-1",decision:"assign",title:"Check the reports",
+    brief:"Read the reports.",criterion:"Compare the dates.",subjects:["Published results"],reviewer:"owner"};
+  const latest={...item,criterion:"Compare the dates and totals.",scope_revision:2};
+  let changed=false,release;
+  const later=new Promise(resolve=>{release=resolve;});
+  handlers.briefing=async()=>{
+    if(changed)await later;
+    return {items:[],threads:[],retired:[],research:[changed?latest:item]};
+  };
+  handlers["research-preview"]=()=>{
+    changed=true;
+    return {status:409,error:"Reopen the latest assignment."};
+  };
+  await open("/#activity");
+  const board=p.locator("#research-scopes"),form=p.locator("dialog[open] form");
+  await board.locator("summary").click();
+  const amend=board.getByRole("button",{name:"Amend scope"});
+  await amend.click();
+  const criterion=form.getByLabel("Success criterion");
+  await criterion.fill("Compare their samples.");
+  await form.getByRole("button",{name:"Check required runs"}).click();
+  await form.getByText(/The assignment changed/).waitFor();
+  assert.equal(await criterion.inputValue(),"Compare their samples.");
+  assert.ok(await form.getByRole("button",{name:"Save new version"}).isDisabled());
+  await criterion.fill("A change for my next draft.");
+  await form.getByText(/The assignment changed/).waitFor();
+  await form.getByRole("button",{name:"Cancel"}).click();
+  await board.getByRole("button",{name:"Refresh assignments"}).waitFor();
+  assert.equal(await amend.count(),0);
+  release();
+  await board.getByText(/#15 v2/).waitFor();
+  await amend.click();
+  assert.equal(await criterion.inputValue(),latest.criterion);
+  await form.getByRole("button",{name:"Cancel"}).click();
+  assert.deepEqual(posts.map(r=>r.op),["research-preview"]);
 });
 
 for(const width of [320,1180])test("Research assignment · clarify evidence, retry and keep the target on edit at "+width,async t=>{
@@ -8952,7 +9098,7 @@ test("Research proposal · strengthen observations, then explicitly reset only w
   await board.getByText(/Owner selected · Minimum distinct executions · 8 · Every value = 0/).waitFor();
   assert.deepEqual(posts[0].body.trial_rule,{trial_check:"target",minimum_executions:8,comparator:"eq",target:0});
   await board.getByText("Amend scope").click();
-  await mode.selectOption("");await form.getByLabel("Reason").fill("Reading only.");
+  await mode.selectOption("none");await form.getByLabel("Reason").fill("Reading only.");
   const save=form.getByRole("button",{name:"Save new version"});
   await save.click();await form.getByText(/Update the success criterion/).waitFor();
   assert.equal(posts.length,1);
@@ -8996,7 +9142,8 @@ test("Research proposal review, stale version and task credit remain distinct",a
   await form.getByRole("button",{name:"Confirm subjects"}).click();
   await p.getByText(/Required subjects · Red, Blue, Green, Amber/).waitFor();
   assert.deepEqual(posts[0].body,{member_id:"dev-1",decision:"confirm",request_id:posts[0].body.request_id,
-    version:7,scope_id:9,scope_revision:1,subjects,reason:"Include all four."});
+    version:7,scope_id:9,scope_revision:1,subjects,reason:"Include all four.",
+    trial_rule:{minimum_executions:2,trial_check:"equal_output"}});
   await p.getByRole("button",{name:"Close assignment"}).click();
   await form.locator('[name="reason"]').fill("This tab is stale.");
   await form.getByRole("button",{name:"Close assignment"}).click();

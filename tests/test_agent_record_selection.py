@@ -278,6 +278,36 @@ class Records(TestCase):
         for text in ('We moved "7".', "7 now has tag[yellow].", "We corrected 7 yesterday."):
             self.assertIsNone(agent_discovery.record_input(question, selected + " bill #9: " + text))
 
+    def test_corrections_in_a_later_note_can_name_one_or_several_subjects(self):
+        for code, references in (
+                ("Amber", ("Amber—use", "#Amber–use", "lot (Amber)", "lots Red and Amber only")),
+                ("7", ("lot (7)", "lots 5 and 7 only", "lots 7 and 5", "lots 5, 6 and 7 together")),
+                ("A", ("A now has", "A is", "A should have", "A's", "lot (A)")),
+                ("I—B", ("I—B—use", "lot I—B", "the lot (I—B)"))):
+            goal = f"Read the area for lot {code}."
+            row = f"lot {code}: area[east]."
+            back = row + " lot Red: area[south]. Memo #4: "
+            for reference in references:
+                with self.subTest(reference=reference):
+                    self.assertIsNone(agent_discovery.record_input(goal,back+reference+" area[west]."))
+            for detail in ("A new delivery arrived.", "Red—use area[west].", "lots 5 and 70 only.",
+                           "Sent to account 7.", "A truck and 7 items.", "tag("+code+")."):
+                with self.subTest(detail=detail):
+                    self.assertEqual(agent_discovery.record_input(goal,back+detail),row)
+        for kind, plural in (("box", "boxes"), ("batch", "batches"), ("category", "categories")):
+            q = f"Read the area for {kind} 7."
+            source = f"{kind} 7: area[east]. {kind} 8: area[south]. Log #3: "
+            for names in ("7 and 8", "8 and 7", "8 & 7"):
+                with self.subTest(kind=kind, names=names):
+                    self.assertIsNone(agent_discovery.record_input(
+                        q, source+f"For {plural} {names} together, use area[west]."))
+
+        base = "lot I: area[east]."
+        sibling = " lot I—B: area[south]. Memo #4: "
+        for whole in ("I—B", "#I—B—use"):
+            self.assertEqual(agent_discovery.record_input(
+                "Read the area for lot I.",base+sibling+whole+" area[west]."),base)
+
     def test_clock_and_articles_in_later_notes_are_not_bare_references(self):
         for code in ("A", "2", "30"):
             selected = f"task {code}: target[first]."

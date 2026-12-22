@@ -12,16 +12,37 @@ from . import agent_wasm as wasm
 
 
 # Assignment and enclosure are independent ("field=[…]", "field: (…)").
-OPENER = r"""["'\s]*(?:[=:](?:\s*[({\[<])?|[({\[<])["'\s]*"""
-LABEL = r"(?<![\w.-])([\w.-]{1,64})" + OPENER
+KEY = r"(?<![\w.-])([\w.-]{1,64})"
+BRACKET = r"[({\[<]"
+OPENER = rf"""["'\s]*(?:[=:](?:\s*{BRACKET})?|{BRACKET})["'\s]*"""
+LABEL = KEY + OPENER
 
 
-_PAIR = {"[": "]", "(": ")", "{": "}", "<": ">", '"': '"', "'": "'"}
+PAIRS = {"[": "]", "(": ")", "{": "}", "<": ">", '"': '"', "'": "'"}
 
 
 def _close(left):
     if left and re.search(LABEL + "$", left):
-        return _PAIR.get(left.rstrip()[-1])
+        return PAIRS.get(left.rstrip()[-1])
+
+
+def closing_offset(text, start, close):
+    """Find the matching end of a delimited field, including nested metadata."""
+    stack = [close]
+    quoted = False
+    for i in range(start, len(text)):
+        c = text[i]
+        if quoted:
+            quoted = False
+        elif c == "\\" and stack[-1] in ("'", '"'):
+            quoted = True
+        elif c == stack[-1]:
+            stack.pop()
+            if not stack:
+                return i
+        elif stack[-1] not in ("'", '"') and c in PAIRS:
+            stack.append(PAIRS[c])
+    return -1
 
 
 def _end(left, right):
@@ -173,6 +194,10 @@ def _padded(left, right):
     return right.lstrip() == _close(left) and (left != left.rstrip() or right != right.lstrip())
 
 
+def _bounds(left, right):
+    return (left.rstrip(), right.lstrip()) if _padded(left, right) else (left, right)
+
+
 def _compile(program, *, field=False):
     routines, code = [], ["(local.set $w (i32.const 32768))"]
     for step in program:
@@ -181,12 +206,8 @@ def _compile(program, *, field=False):
                 code.append(f"(i32.store8 (local.get $w) (i32.const {byte}))")
                 code.append("(local.set $w (i32.add (local.get $w) (i32.const 1)))")
             continue
-        left, right = step
-        trim = _padded(left, right)
-        leading = trim and left != left.rstrip()
-        trailing = trim and right != right.lstrip()
-        if leading:
-            left = left.rstrip()
+        left, right = _bounds(*step)
+        leading, trailing = left != step[0], right != step[1]
         if left:
             symbol = f"$s{len(routines)}"
             routines.append(_seek(symbol, left, field=field and re.fullmatch(LABEL, left)))
@@ -197,7 +218,7 @@ def _compile(program, *, field=False):
         end = "(local.get $n)"
         if right:
             symbol = f"$s{len(routines)}"
-            routines.append(_seek(symbol, right[-1] if trim else right))
+            routines.append(_seek(symbol, right))
             end = f"(call {symbol} (local.get $a) (local.get $n))"
         code.append(f"(local.set $size (i32.sub {end} (local.get $a)))")
         if leading:
@@ -297,11 +318,31 @@ def reader(manifest, *, synthesized=False):
         names = dict(fields=fields, partial=True)
     else:
         names = {"field": fields[0]} if len(fields) == 1 else {"fields": fields}
+    # Publish field syntax only. The surrounding examples and any
+    # arbitrary literals in a learned program stay private.
+    forms = [list(_bounds(left, right)) for left, right in slices
+             if re.fullmatch(LABEL, left) and right.lstrip() == _close(left)]
+    if forms:
+        names["forms"] = forms
     # Even a delimiter-only reader needs evidence that its opening is present.
     openings = dict.fromkeys(left for (left, _), match in zip(slices, matches) if left and not match)
     if openings:
         names["openings"] = [[len(s), sha256(s.encode()).hexdigest()] for s in openings]
-    return dict(version=1, scope="record", bounded=bounded, **names)
+    return dict(version=2, scope="record", bounded=bounded, **names)
+
+
+def binds(reader, text, fields, offset):
+    """The first opening seen by the compiled module must be the one selected."""
+    markers = {re.fullmatch(LABEL, left)[1]: left for left, _ in reader.get("forms", ())}
+    for key, (index, _) in fields.items():
+        pattern = re.escape(markers[key]) if key in markers else re.escape(key) + OPENER
+        if reader["bounded"]:
+            # Same byte boundary as _seek, including the last byte of a non-ASCII character.
+            pattern = r"(?<![\w.\-\x80-\U0010ffff])" + pattern
+        hit = re.search(pattern, text)
+        if not hit or hit.start() + offset != index:
+            return False
+    return True
 
 
 def opening_offset(text, size, tag):

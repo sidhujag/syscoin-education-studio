@@ -47,7 +47,8 @@ class Choices:
                 guide += (" Check the whole brief for revisions. Give method N only what it needs. "
                           "select:N passes the verbatim excerpt in text. If it repeats, "
                           "give text as {quote, within} with a unique surrounding passage. "
-                          "use:N passes the entire line and ignores text. Clarify unresolved conflicts.")
+                          "use:N chooses a line and ignores text. Only choose a method if its input "
+                          "supports the goal. Clarify unresolved conflicts.")
             else:
                 guide += " use:N passes the supplied local input to method N."
         if self.peers:
@@ -150,6 +151,8 @@ def _prompt(row, choices):
         shared = [c["name"] for c in choices.methods.values() if "operation" in c]
         for name, card in choices.methods.items():
             method = {k: card[k] for k in ("name", "purpose", "contract", "version")}
+            if choices.lines and not choices.practice and (forms := card.get("reader", {}).get("forms")):
+                method["delimiters"] = forms
             if "operation" in card:
                 method["shared"] = True
                 if shared.count(card["name"]) > 1:
@@ -237,13 +240,16 @@ def _save(db, agent, row, choices, receipt, key, objective):
                 value = source_ref.read(row["brief"], span)
             elif action == "select":
                 raise ValueError("Select a passage from the supplied brief.")
-            scoped = "selection" in outcome or agent_discovery.selection(db, row)
-            if agent_discovery.ambiguous(card, value, scoped=bool(scoped)):
+            agent_wasm.encode(value, card["contract"]["input"])
+            pin = agent_discovery.pin(card)
+        if pin:
+            scoped = "selection" in outcome or agent_discovery.selection(db, row) is not None
+            binding = agent_discovery.bind_input(pin, value, scoped=scoped)
+            if binding is None:
                 pin = None
                 outcome.update(action="clarify", text=agent_discovery.RECORD_HELP)
             else:
-                agent_wasm.encode(value, card["contract"]["input"])
-                pin = agent_discovery.pin(card)
+                outcome.update(binding)
         # The normal tool and summary steps already fence version changes and rollbacks.
         if pin:
             saved = "selection" in outcome or choices.local_input

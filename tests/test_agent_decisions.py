@@ -176,6 +176,21 @@ class Decisions(TestCase):
         self.assertEqual(self.llama.request.call_count, 3)
 
     @ENGINE
+    def test_malformed_choice_cannot_restart_as_an_ordinary_tool_plan(self):
+        self.a.synthesize("Read", CASES, objective=OBJECTIVE)
+        source = "A crate[left]\nB crate[right]"
+        goal = self.a.goal("B", text=source, tool="Read", exact=True, selection=source_ref.records(source))
+        self.reply("select:1", body={"quote": "crate[right]"}, line=2)
+        self.assertEqual(self.decide(goal)["state"], "failed")
+        self.a = Agent(self.a.path)
+        for deciding in (False, True, False):
+            self.assertEqual(self.a.run(goal=goal, steps=3, decide=deciding)["state"], "failed")
+        self.assertEqual(self.llama.request.call_count, 1)
+        self.a.retry(goal)
+        self.reply("select:1", body="crate[right]", line=2)
+        self.assertEqual(self.a.run(goal=goal, route=LLAMA, decide=True, steps=3)["text"], "right")
+
+    @ENGINE
     def test_reconsider_unchanged_evidence_only_after_an_explicit_replan(self):
         self.a.synthesize("Local extraction", CASES, objective=OBJECTIVE)
         source = "lot α: crate[first]. lot β: crate[second]. Revision to α → crate[third]."

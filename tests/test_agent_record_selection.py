@@ -49,6 +49,75 @@ class Records(TestCase):
             with self.subTest(nested=nested), patch.object(agent_tools, "execute", side_effect=AssertionError):
                 self.assertEqual(self.agent.run(goal=goal, steps=3)["state"], "help")
 
+    def test_record_selection_preserves_field_boundaries_until_a_passage_is_selected(self):
+        field = "target[R3]"
+        for nested in (f'note="{field}"', f"note({field})", f"note[key[K] {field}]"):
+            brief = "station " + nested
+            for job in (source_ref.record(nested),
+                        dict(text=brief, selection=source_ref.records(brief)),
+                        dict(text=brief, selection=source_ref.records(brief, by_format=True))):
+                with self.subTest(nested=nested, job=job):
+                    key = self.agent.goal("station", tool="Target", exact=True, **job)
+                    with patch.object(agent_tools, "execute", side_effect=AssertionError("Nested read")):
+                        self.assertEqual(self.agent.run(goal=key, steps=3)["state"], "help")
+            self.agent.replan(key, tool="Target", selection=source_ref.locate(brief, field))
+            self.assertEqual(self.agent.run(goal=key, steps=3)["text"], "R3")
+
+    def test_compiled_input_is_bound_before_use_and_rechecked_at_delivery(self):
+        field = "target[fresh]"
+        note = 'note="target[old]"'
+        for record in (note + " " + field, field + " " + note):
+            for deciding in (False, True):
+                with self.subTest(record=record, deciding=deciding):
+                    goal = self.agent.goal("target", tool="auto", text=record, exact=True)
+                    self.h.reply("select:1", body=record)
+                    result = self.agent.run(goal=goal, steps=1, decide=deciding,
+                                            route=fixture.LLAMA if deciding else "")
+                    self.assertEqual(result["state"], "ready", result)
+                    with self.agent.store() as db:
+                        plan = agent_local.checkpoint(db, goal, 0)
+                    expected = record if record.startswith(field) else field
+                    ref = plan.get("input_ref")
+                    self.assertEqual(source_ref.read(record, ref) if ref else record, expected)
+                    with patch.object(agent_tools, "execute", wraps=agent_tools.execute) as invoke:
+                        answer = Agent(self.agent.path).run(goal=goal, steps=2)
+                        self.assertEqual(answer["text"], "fresh")
+                        self.assertEqual(answer, Agent(self.agent.path).run(goal=goal, steps=2))
+                        invoke.assert_called_once()
+                        self.assertEqual(invoke.call_args.args[4], expected)
+
+    def test_record_label_is_distinct_from_a_field_value_or_a_longer_label(self):
+        for row, state in (("Tag 5 memo[Tag 7] target[X]", "help"), ("Tag 7 target[Y]", "completed")):
+            for lines in ((row, "Tag 70 target[Z]"), ("Tag 70 target[Z]", row)):
+                log = "\n".join(lines)
+                for route in agent_models.LOCAL:
+                    key = self.agent.goal("Tag 7", tool="Target", text=log, exact=True,
+                                          selection=source_ref.records(log))
+                    with self.subTest(route=route, lines=lines):
+                        result = self.agent.run(goal=key, route=route, steps=3)
+                        self.assertEqual(result["state"], state)
+                        if state == "completed":
+                            self.assertEqual(result["text"], "Y")
+
+    def test_literal_reader_requires_its_own_opening_and_a_unique_complete_value(self):
+        for body in ("target(x)", "target[]", "target[x] target[y]", "outer(inner(x) target[y])",
+                     'target["x" note[y]', "target['x'"):
+            for inputs in (dict(args=body), source_ref.record(body)):
+                key = self.agent.goal("target", tool="auto", exact=True, **inputs)
+                with self.subTest(inputs=inputs), patch.object(agent_tools, "execute", side_effect=AssertionError):
+                    self.assertEqual(self.agent.run(goal=key, steps=3)["state"], "help")
+
+    def test_declared_format_ignores_row_order_and_lexical_score(self):
+        rows = ["target[X2]", "Measurement reference"]
+        for order in (rows, rows[::-1]):
+            brief = "\r\n".join(order)
+            for route in agent_models.LOCAL:
+                key = self.agent.goal("Read measurement", tool="Target", exact=True, text=brief,
+                                      selection=source_ref.records(brief, by_format=True))
+                with self.subTest(order=order, route=route):
+                    self.assertEqual(self.agent.run(goal=key, route=route, steps=3)["text"], "X2")
+                    self.assertEqual(Agent(self.agent.path).run(goal=key, steps=3)["text"], "X2")
+
     def test_a_ranked_record_needs_unambiguous_support_before_invoking(self):
         for route in agent_models.LOCAL:
             for query, competing in (("Rack Z", "Rack B"), ("Rack A", "Rack A")):
@@ -482,7 +551,8 @@ class PortableReader(shared.Connected):
 
     def test_verified_field_with_unrelated_title_survives_transfer_and_restart(self):
         card, = self.agent.search("Architecture")
-        self.assertEqual(card["reader"], dict(field="target", scope="record", bounded=True, version=1))
+        self.assertEqual(card["reader"], dict(field="target", scope="record", bounded=True,
+                                              version=2, forms=[["target[", "]"]]))
         for private in ("tests", "source", "armv7", "mips", "riscv", "amd64"):
             self.assertNotIn(private, str(card))
         for structured in (False, True):
@@ -826,7 +896,7 @@ class QualifiedFields(shared.Connected):
     def test_old_shared_plan_and_observation_hold_without_another_dispatch(self):
         for steps in (1, 2):
             goal = self.agent.goal(self.question, shared=True, exact=True, tool=self.shared_id, text=self.shadowed)
-            with patch.object(agent_discovery, "ambiguous", return_value=False):
+            with patch.object(agent_discovery, "projection", return_value=slice(None)):
                 self.assertEqual(self.agent.run(goal=goal, steps=steps)["state"], "ready")
             self.reopen()
             with patch.object(self.reader, "use_shared", side_effect=AssertionError("Unexpected invocation")):

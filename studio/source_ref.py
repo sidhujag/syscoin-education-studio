@@ -33,7 +33,7 @@ def locate(text: str, quote: str, *, within: str | None = None) -> Span:
 
 
 def record(text: str) -> dict:
-    """Pass one complete, already chosen record as private tool input with **record(text)."""
+    """Declare an already chosen record. A verified field reader may use a subspan."""
     return dict(args=text, selection=locate(text, text))
 
 
@@ -73,6 +73,13 @@ def line(text: str, number: int, quote: str | None = None, *, within: str | None
     if not value.strip():
         raise ValueError("Choose a nonempty line.")
     return Span(source=stamp, start=start, end=start + len(value))
+
+
+def span(text: str, start: int, end: int) -> Span:
+    """Bind a verified interval, even when the same bytes occur elsewhere."""
+    ref = Span(source=_stamp(text), start=start, end=end)
+    read(text, ref)
+    return ref
 
 
 def read(text: str, span: Span) -> str:

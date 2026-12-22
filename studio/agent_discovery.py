@@ -146,95 +146,109 @@ def _terms(source):
     return set(re.findall(r"\w+", source.casefold()))
 
 
-_OPENER = agent_synthesis.OPENER
 _LABEL = agent_synthesis.LABEL
+# Record structure ends at the outer delimiter. A quote inside a bracket
+# is content, even when a learned extractor searches for the quote.
+_KEY = rf"""(?:"([^"\r\n]+)"|'([^'\r\n]+)'|{agent_synthesis.KEY})"""
+_BRACKET = agent_synthesis.BRACKET
+_FIELDS = re.compile(rf"""{_KEY}\s*(?:[=:]\s*(?:["']|{_BRACKET})?|{_BRACKET})\s*""")
 RECORD_HELP = "Choose the source passage for this reading, or clarify which record and value to use."
 
 
-def _embedded(record, marker):
-    start = record.find(marker)
-    return start > 0 and bool(re.match(r"[\w.-]", record[start - 1]))
+def record_key(brief, record, requested):
+    """Local retrieval can attest only a unique literal row label."""
+    first = _FIELDS.search(record)
+    if not first or record[:first.start()].strip() != requested:
+        return False
+    return len(re.findall(r"(?<![\w.-])" + re.escape(requested) + r"(?![\w.-])", brief)) == 1
 
 
 def _reader_keys(reader):
     return reader["fields"] if "fields" in reader else [reader["field"]]
 
 
-def ambiguous_input(reader, text, *, scoped=False):
-    """A literal search will use its first occurrence, even inside a different key."""
-    if not reader or not isinstance(text, str):
-        return False
-    # A missing closer must never let a reader borrow the end of a
-    # neighbouring field. Check the selected input before dispatch.
+def _bind(reader, text, scoped):
+    """Resolve fields on the record surface, preserving their original offsets."""
     keys = set(_reader_keys(reader))
-    labels = list(re.finditer(_LABEL, text))
-    # An open assignment outside the contract has no known end. A
-    # matching field could be inside its value. Let the caller select
-    # a passage rather than guessing where a record begins or ends.
-    unbound = {m.end(1) for m in labels if m[1] not in keys and not agent_synthesis._close(m[0])}
-    if keys:
-        if any(sum(m[1] == k for m in labels) != 1 for k in keys):
-            return True
-        for label in labels:
-            if label[1] not in keys or not (close := agent_synthesis._close(label[0])):
-                continue
-            end = text.find(close, label.end())
-            if end < 0:
-                return True
-            value = text[label.end():end]
-            # A second opener would take the first closer. Quoted
-            # siblings may instead lend us their opening quote.
-            opening = label[0].rstrip()[-1]
-            if (not value.strip() or opening in value
-                    or any(agent_synthesis._close(m[0]) for m in re.finditer(_LABEL, value + close))
-                    or opening == close and re.match(r"[^" + close + r"\r\n]+" + close + r"\s*[:=]", text[end+1:])):
-                return True
+    openings = {}
     for size, tag in reader.get("openings", ()):
         first = agent_synthesis.opening_offset(text, size, tag)
         if first is None:
-            return True
+            return
         marker = text[first:first+size]
-        # Names have to identify one value. Punctuation by itself is
-        # a delimiter and only establishes that a row has this format.
         if re.search(r"\w", marker) and (text.find(marker, first+1) >= 0 or
-                _embedded(text, marker) and re.match(r"\w", marker)):
-            return True
-        # Syntax inside a verified literal belongs to that literal.
-        unbound.difference_update(range(first, first + size))
-    return not scoped and bool(unbound)
+                first and re.match(r"\w", marker) and re.match(r"[\w.-]", text[first-1])):
+            return
+        openings[first] = first + size
 
-
-def _record(reader, text):
-    """Only a complete set of delimited fields can stand in for a record choice."""
-    if not _reader_keys(reader) or reader.get("partial"):
-        return False
-    required = set(_reader_keys(reader))
-    end = 0
-    for label in re.finditer(_LABEL, text):
+    fields, end = {}, 0
+    for label in _FIELDS.finditer(text):
         if label.start() < end:
+            if label.end() >= end:
+                return  # The same delimiter cannot open one field and close another.
             continue
-        if re.search(r"\w", text[end:label.start()]) or not (close := agent_synthesis._close(label[0])):
-            return False
-        required.discard(label[1])
-        end = text.find(close, label.end()) + 1
-        if not end:
-            return False
-    return not required and not re.search(r"\w", text[end:])
+        key = label[label.lastindex]
+        close = agent_synthesis.PAIRS.get(label[0].rstrip()[-1])
+        if not scoped:
+            if keys and (not close or re.search(r"\w", text[end:label.start()])):
+                return
+            if not close and not any(a <= label.end(label.lastindex) < b for a,b in openings.items()):
+                return
+        start = end = label.end()
+        if close:
+            end = agent_synthesis.closing_offset(text, start, close) + 1
+            if not end or any(start <= offset < end for offset in openings):
+                return
+        if key not in keys:
+            continue
+        if key in fields:
+            return
+        fields[key] = label.start(label.lastindex), end
+        if close:
+            value = text[start:end-1]
+            opening = label[0].rstrip()[-1]
+            # A literal reader cannot borrow a neighbour's closing delimiter.
+            if (not value.strip() or opening in value or close in value
+                    or any(agent_synthesis._close(m[0]) for m in re.finditer(_LABEL, value + close))
+                    or opening == close and re.match(r"[^" + close + r"\r\n]+" + close + r"\s*[:=]", text[end:])):
+                return
+    if keys != fields.keys() or not scoped and keys and re.search(r"\w", text[end:]):
+        return
+    # Keep the supplied record if the literal searches bind exactly
+    # these fields. A complete format also proves an enclosing passage.
+    forms = reader.get("forms", ())
+    views = [slice(None)]
+    if forms and reader["bounded"] and len(fields) == 1 and not reader.get("partial"):
+        views.append(slice(*next(iter(fields.values()))))
+    for view in views:
+        if agent_synthesis.binds(reader, text[view], fields, view.start or 0):
+            return view
+
+
+def ambiguous_input(reader, text, *, scoped=False):
+    return bool(reader and isinstance(text, str) and _bind(reader, text, scoped) is None)
+
+
+def projection(card, record, *, scoped=False):
+    """Only certified field readers can receive a strict subrange."""
+    reader = card.get("reader")
+    if not reader or not isinstance(record, str):
+        return slice(None)
+    if not scoped and (reader.get("partial") or not _reader_keys(reader)):
+        return
+    return _bind(reader, record, scoped)
 
 
 def ambiguous(card, record, *, scoped=False):
-    """Validate literal access, including old readers without bounded searches."""
-    reader = card.get("reader")
-    if not reader or not isinstance(record, str):
-        return False
-    if not scoped and not _record(reader, record):
-        return True
-    if ambiguous_input(reader, record, scoped=scoped):
-        return True
-    if reader["bounded"]:
-        return False
-    return any(_embedded(record, m) for key in _reader_keys(reader)
-               for m in re.findall(re.escape(key) + _OPENER, record))
+    return projection(card, record, scoped=scoped) is None
+
+
+def bind_input(card, record, *, scoped):
+    """A narrower input is a local reference within the chosen record."""
+    from . import source_ref
+    area = projection(card, record, scoped=scoped)
+    if area is not None:
+        return {} if area.start is None else dict(input_ref=source_ref.span(record, area.start, area.stop))
 
 
 def ranked(db, actor, row, value, agent=None, *, choosing=False, scope=None):
@@ -358,11 +372,17 @@ def argument(db, row):
     return value
 
 
+def same_operation(card, selected):
+    """Compare pinned authority and executable identity. Recompute reader metadata at use."""
+    def identity(method):
+        return dict(method, reader="reader" in method)
+    return identity(pin(card)) == identity(selected)
+
+
 def current(db, agent, row, selected):
     """Recheck the pinned provider and its record scope in one catalogue read."""
     value = argument(db, row)
     methods, connection = _shared(db, agent, row, value, pinned=True)
     for card in methods:
-        if pin(card) == selected:
-            if _accepts(card, row["brief"], value, selection(db, row) is not None):
-                return connection
+        if same_operation(card, selected) and _accepts(card, row["brief"], value, selection(db, row) is not None):
+            return connection, card

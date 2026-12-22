@@ -75,7 +75,7 @@ def _completed(db, row):
     """Build the same result from the committed plan on first delivery and replay."""
     result = dict(state="completed", goal=row["id"], text=row["result"])
     for phase, value, receipt in db.execute("""SELECT phase,value,receipt FROM checkpoints
-            WHERE goal=? AND step<? ORDER BY step DESC""", (row["id"], row["step"])):
+            WHERE goal=? AND step<? AND phase!='failed' ORDER BY step DESC""", (row["id"], row["step"])):
         if phase == "decision":
             choice = dict(json.loads(value), receipt=json.loads(receipt))
             if choice["state"] == "completed":

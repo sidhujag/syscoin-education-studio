@@ -1,4 +1,6 @@
 """Per-goal collaboration. Rank descriptions locally and pin one approved operation."""
+from bisect import bisect_right
+from itertools import accumulate
 import json
 import re
 import sqlite3
@@ -147,15 +149,11 @@ def _terms(source):
 
 
 _LABEL = agent_synthesis.LABEL
-# Record structure ends at the outer delimiter. A quote inside a bracket
-# is content, even when a learned extractor searches for the quote.
-_KEY = rf"""(?:"([^"\r\n]+)"|'([^'\r\n]+)'|{agent_synthesis.KEY})"""
 _BRACKET = agent_synthesis.BRACKET
 _TOKEN = rf"""(?:["']|{_BRACKET}|[^\x00-\x7f\w\s])"""
-_FIELDS = re.compile(rf"""{_KEY}\s*(?:[=:]\s*{_TOKEN}?|{_BRACKET})\s*""")
-# Unlabelled groups and quotations can enclose sample fields too.
+_SUFFIX = re.compile(rf"\s*(?:[=:]\s*{_TOKEN}?|{_BRACKET})\s*")
 _ENDS = re.escape("".join(agent_synthesis.PAIRS.values()))
-_SURFACE = re.compile(rf"{_FIELDS.pattern}|{_TOKEN}|[{_ENDS}]")
+_SURFACE = re.compile(rf"{agent_synthesis.KEY}{_SUFFIX.pattern}|{_TOKEN}|[{_ENDS}]")
 RECORD_HELP = "Choose the source passage for this reading, or clarify which record and value to use."
 
 
@@ -170,7 +168,7 @@ def record_line(row, scope, card):
              and not agent_synthesis.cuts_key(content, len(key))]
     if len(found) == 1:
         number, line = found[0]
-        if (first := _FIELDS.search(agent_synthesis.syntax(line))) and line[:first.start()].strip() == key:
+        if (first := _first_field(line)) is not None and line[:first].strip() == key:
             return number, line
 
 
@@ -179,41 +177,62 @@ def _reader_keys(reader):
 
 
 def _surface(text):
-    """Top-level labels and their original delimiter offsets, or no parse."""
+    """Return the original name and header spans, opener and matching end of each outer field."""
     groups = []
     scan = 0
     tokens = agent_synthesis.syntax(text)
-    while label := _SURFACE.search(tokens, scan):
-        key = text[slice(*label.span(label.lastindex))] if label.lastindex else None
-        opener = label.start() + len(label[0].rstrip()) - 1
-        opening = agent_synthesis.delimiter(text, opener)
-        enclosed = agent_synthesis.enclosure(opening)
-        if not enclosed and agent_synthesis.closing(opening):
-            return
-        if key is None and not enclosed:
-            scan = label.end()
-            continue
-        stop = None
-        if enclosed:
-            stop = agent_synthesis.closing_offset(text, label.end(), opening)
+    while hit := _SURFACE.search(tokens, scan):
+        first = hit.start()
+        name = slice(*hit.span(1)) if hit[1] else None
+        while True:
+            opener = hit.start() + len(hit[0].rstrip()) - 1
+            opening = agent_synthesis.delimiter(text, opener)
+            scan = hit.end()
+            if not agent_synthesis.enclosure(opening):
+                if agent_synthesis.closing(opening):
+                    return
+                stop = None
+                break
+            stop = agent_synthesis.closing_offset(text, scan, opening)
             if stop < 0:
                 return
-        groups.append((label, key, opener, stop))
-        scan = label.end() if stop is None else stop + 1
+            scan = stop + 1
+            # A quoted name follows the same nesting and escaping rules as a value.
+            if name or not (suffix := _SUFFIX.match(tokens, scan)):
+                break
+            if suffix[0].lstrip()[0] not in "=:" and not agent_synthesis.quoted(opening):
+                break
+            if stop == first + 1:
+                return
+            name = slice(first + 1, stop)
+            hit = suffix
+        if name or stop is not None:
+            groups.append((name, slice(first, hit.end()), opener, stop))
     return groups
+
+
+def _first_field(text):
+    return next((head.start for name, head, _, _ in _surface(text) or () if name), None)
 
 
 def passages(brief, methods):
     """Illustrate possible literal inputs. Only the worker chooses their relevance."""
-    for label, key, _, stop in _surface(brief) or ():
-        if key and stop is not None:
-            start = label.start()
+    ends = list(accumulate(map(len, brief.splitlines(keepends=True))))
+    for name_span, head, _, stop in _surface(brief) or ():
+        if name_span and stop is not None:
+            key, start = brief[name_span], head.start
+            row = bisect_right(ends, start)
+            if stop >= ends[row]:
+                continue  # A method choice names one line.
             quote = brief[start:stop+1]
             for name, card in methods.items():
                 reader = card.get("reader") or {}
                 if (key == reader.get("field") and reader.get("forms")
                         and not ambiguous(card, quote, scoped=True)):
-                    yield dict(method=name.replace("use:", "select:"), start=start, quote=quote)
+                    ref = dict(method=name.replace("use:", "select:"), start=start, quote=quote)
+                    if len(ends) > 1:
+                        ref["line"] = row + 1
+                    yield ref
 
 
 def _bind(reader, text, scoped):
@@ -226,22 +245,22 @@ def _bind(reader, text, scoped):
     if groups is None:
         return
     end = 0
-    for label, key, opener, stop in groups:
+    for name, head, opener, stop in groups:
+        key = text[name] if name else None
         enclosed = stop is not None
         if not scoped:
-            if keys and (not enclosed or re.search(r"\w", text[end:label.start()])):
+            if keys and (not enclosed or re.search(r"\w", text[end:head.start])):
                 return
-            if not enclosed and not any(a <= label.end(label.lastindex) < b for a,b,_,_ in positions):
+            if not enclosed and not any(a <= name.stop < b for a,b,_,_ in positions):
                 return
         # A quoted name is metadata, even if it looks like an entire reading.
-        if key:
-            if any(label.start() <= b < label.end(label.lastindex) for _,b,_,_ in positions):
-                positions = ()
-        start = end = label.end()
+        if name and any(head.start <= b < name.stop for _,b,_,_ in positions):
+            positions = ()
+        start = end = head.stop
         if enclosed:
             # A field owns the punctuation after its key. An anonymous group
             # owns only its content. A following marker may start on the close.
-            inside = label.end(label.lastindex) if key else start
+            inside = name.stop if name else start
             if key and reader.get("field_slot") and not text[inside:opener].strip():
                 inside = start
             covered[inside:stop] = b"\1" * (stop-inside)
@@ -250,14 +269,14 @@ def _bind(reader, text, scoped):
             continue
         if key in fields:
             return
-        fields[key] = label.start(label.lastindex), end
+        fields[key] = name.start, end
         if enclosed:
             value = text[start:stop]
             opening, close = text[opener], text[stop]
             # A literal reader cannot borrow a neighbour's closing delimiter.
             nested = re.finditer(_LABEL, agent_synthesis.syntax(value + close))
             if (not value.strip() or opening in value or close in value
-                    or any(agent_synthesis._close(m[0]) for m in nested)
+                    or any(agent_synthesis.enclosed_field(m[0]) for m in nested)
                     or opening == close and re.match(r"[^" + close + r"\r\n]+" + close + r"\s*[:=]", text[end:])):
                 return
     if keys != fields.keys() or not scoped and keys and re.search(r"\w", text[end:]):
@@ -281,8 +300,8 @@ def _agrees(text, positions, fields, offset, covered=None):
             return False
         marker = text[first:start]
         value = text[start:stop]
-        close = agent_synthesis._close(marker)
-        if not value.strip() or not close and _FIELDS.search(agent_synthesis.syntax(value)):
+        close = agent_synthesis.enclosed_field(marker)
+        if not value.strip() or not close and _first_field(value) is not None:
             return False
         if label := agent_synthesis.label(marker):
             index, key = label
@@ -314,6 +333,8 @@ def ambiguous_input(reader, text, *, scoped=False):
 
 def projection(card, record, *, scoped=False):
     """Only certified field readers can receive a strict subrange."""
+    if card.get("manual_only"):
+        return
     reader = card.get("reader")
     if not reader or not isinstance(record, str):
         return slice(None)
@@ -387,8 +408,8 @@ def _literal(card, goal, source):
     if not reader.get("partial") and keys == [goal]:
         return True
     # A method title cannot override a conflicting key in the input.
-    return named and not any(key and key not in keys and key.casefold() == goal.casefold()
-                             for _, key, _, _ in _surface(source) or ())
+    return named and not any(name and (key := source[name]) not in keys and key.casefold() == goal.casefold()
+                             for name, _, _, _ in _surface(source) or ())
 
 
 def rank(cards, row, value=None, *, db=None, choosing=False, scope=None):
@@ -404,7 +425,7 @@ def rank(cards, row, value=None, *, db=None, choosing=False, scope=None):
     automatic = row["tool"] in ("", "auto")
     matches = []
     for card in _compatible(cards, row, value):
-        if automatic and card.get("manual_only"):
+        if card.get("manual_only"):
             continue
         title = card["name"].strip()
         terms = _terms(title + " " + card["purpose"])

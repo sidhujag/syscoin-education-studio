@@ -71,6 +71,24 @@ class Decisions(TestCase):
         self.assertEqual(self.llama.request.call_count, 1)
 
     @ENGINE
+    def test_summary_retries_preserve_the_underlying_choice(self):
+        from studio.model import StepError
+        self.a.synthesize("Artifact", CASES, objective=OBJECTIVE)
+        goal = self.a.goal(OBJECTIVE, text="Release crate[home]", tool="Artifact")
+        self.reply("select:1", body="crate[home]")
+        choice = self.a.run(goal=goal, decide=True, route=LLAMA)
+        self.assertEqual(self.a.run(goal=goal)["state"], "ready")
+        with patch.object(agent_models, "complete", side_effect=StepError("Unavailable", usage=(5, 1))):
+            for _ in range(2):
+                self.assertEqual(self.a.run(goal=goal)["state"], "failed")
+                self.a.retry(goal)
+        result = Agent(self.a.path).run(goal=goal)
+        self.assertEqual(result["state"], "completed")
+        self.assertEqual(result["decision"], choice)
+        self.assertEqual(Agent(self.a.path).run(goal=goal, decide=True), result)
+        self.assertEqual(self.llama.request.call_count, 1)
+
+    @ENGINE
     def test_the_same_completed_goal_reports_the_same_decision(self):
         from studio import source_ref
         self.a.synthesize("Decode artifact", CASES, objective=OBJECTIVE)
@@ -158,10 +176,25 @@ class Decisions(TestCase):
         self.assertEqual(self.llama.request.call_count, 1)
         offered = json.loads(self.llama.request.call_args.kwargs["body"])["messages"][-1]
         self.assertEqual(json.loads(offered["content"])["passages"], [
-            dict(method="select:1", start=brief.index("crate["), quote="crate[old]"),
-            dict(method="select:1", start=brief.index("crate[new]"), quote="crate[new]"),
-            dict(method="select:1", start=brief.rindex("crate[new]"), quote="crate[new]"),
+            dict(method="select:1", line=1, start=brief.index("crate[old]"), quote="crate[old]"),
+            dict(method="select:1", line=2, start=brief.index("crate[new]"), quote="crate[new]"),
+            dict(method="select:1", line=2, start=brief.rindex("crate[new]"), quote="crate[new]"),
         ])
+
+    @ENGINE
+    def test_suggested_passages_use_the_same_lines_as_selections(self):
+        self.a.synthesize("Decode artifact", CASES, objective=OBJECTIVE)
+        for separator in ("\n", "\r\n", "\u2028"):
+            brief = separator.join(["archive[", "crate[inset]]", "", "β crate[ready]", "crate[", "partial]"])
+            goal = self.a.goal(OBJECTIVE, text=brief, tool="auto", exact=True)
+            self.reply("select:1", body="crate[ready]", line=4)
+            choice = self.decide(goal)
+            offered = json.loads(self.llama.request.call_args.kwargs["body"])["messages"][-1]
+            menu = json.loads(offered["content"])
+            self.assertEqual(menu["passages"], [dict(method="select:1", line=4,
+                                                     start=brief.index("crate[ready]"), quote="crate[ready]")])
+            self.assertEqual(menu["brief"]["4"], "β crate[ready]")
+            self.assertEqual(choice["selection"], source_ref.locate(brief, "crate[ready]"))
 
     def test_optional_references_cannot_crowd_out_the_original_or_skip_validation(self):
         card = dict(name="Reader", purpose="Extract", contract={}, version=1)

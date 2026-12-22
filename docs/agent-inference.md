@@ -59,7 +59,7 @@ g = a.goal("Summarize the failure", text="Build 2 failed. Retry with a clean cac
 print(a.run(goal=g, route="llama:studio-cpu"))
 ```
 
-The server must return the exact configured model alias, a completed assistant message and prompt and completion token counts. This adapter uses the local chat completions endpoint, text only and low effort. It never sends a hosted key to the server. Treat any process listening on the approved port as a recipient of the selected data.
+The server must return the exact configured model alias, a completed assistant message and prompt and completion token counts. This text-only adapter sends chat completions requests without a hosted key or a reasoning setting. Studio records `low` as the only supported effort label for `llama:` routes. The local server controls the model’s actual reasoning effort. When comparing runs, record the model file, quantization, server settings and timeout alongside the Studio receipt. Treat any process listening on the approved port as a recipient of the selected data.
 
 For a paid personal model, pin a credential by environment variable name on that device. The example below only grants access. Supply the actual model, approved payer, price ceilings and limits from the resource owner. A future selection can cause a bill.
 

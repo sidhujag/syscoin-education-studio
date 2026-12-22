@@ -23,6 +23,10 @@ LABEL = KEY + OPENER
 PAIRS = {"[": "]", "(": ")", "{": "}", "<": ">", '"': '"', "'": "'"}
 
 
+# A lexical view, never a substitute for the literal spelling in the source.
+_PUNCTUATION = {"Pc": "_", "Pd": "-", "Pi": '"', "Pf": '"', "Ps": "[", "Pe": "]"}
+
+
 def syntax(text):
     """One code point per input character. Only use this view to locate tokens."""
     if text.isascii():
@@ -34,10 +38,8 @@ def syntax(text):
             if kind.startswith("M") or kind == "Cf":
                 # A combining mark follows its base, whether a name or a symbol.
                 c = "_" if tokens and re.match(_PART, tokens[-1]) else " "
-            elif kind == "Pc":
-                c = "_"
-            elif kind in ("Pi", "Pf"):
-                c = '"'
+            elif kind in _PUNCTUATION:
+                c = _PUNCTUATION[kind]
             elif len(normal := normalize("NFKC", c)) == 1:
                 c = normal
         tokens.append(c)
@@ -52,11 +54,6 @@ def label(text, pattern=LABEL):
 
 def _field(text):
     return re.fullmatch(LABEL, syntax(text)) is not None
-
-
-def _close(left):
-    if label(left):
-        return PAIRS.get(left.rstrip()[-1])
 
 
 def cuts_key(text, start):
@@ -77,6 +74,10 @@ def enclosure(c):
     return c in PAIRS or c and category(c) in ("Pi", "Ps")
 
 
+def quoted(c):
+    return c in ("'", '"') or category(c) == "Pi"
+
+
 def closing(c):
     return c in PAIRS.values() or c and category(c) in ("Pf", "Pe")
 
@@ -94,29 +95,40 @@ def closing_offset(text, start, opening):
     escaped = False
     for i in range(start, len(text)):
         c, left = delimiter(text, i), stack[-1]
-        quoted = left in ("'", '"') or category(left) == "Pi"
+        in_quote = quoted(left)
         if escaped:
             escaped = False
-        elif c == "\\" and quoted:
+        elif c == "\\" and in_quote:
             escaped = True
         elif _matches(left, c):
-            if quoted and i+1 < len(text) and re.match(r"\w", text[i+1]):
+            if in_quote and i+1 < len(text) and re.match(r"\w", text[i+1]):
                 return -1
             stack.pop()
             if not stack:
                 return i
-        elif enclosure(c) and (not quoted or category(left) == category(c) == "Pi"):
+        elif enclosure(c) and (not in_quote or category(left) == category(c) == "Pi"):
             if not (c in ("'", '"') and i and re.match(r"\w", text[i-1])):
                 stack.append(c)
     return -1
 
 
+def paired(left, right=None):
+    """Compare the original delimiters using the record scanner's pairing rule."""
+    token = left.rstrip()
+    if not token or not enclosure(opening := delimiter(token, len(token)-1)):
+        return False
+    return right is None or len(right) == 1 and _matches(opening, delimiter(right, 0))
+
+
+def enclosed_field(left, right=None):
+    return bool(label(left) and paired(left, right))
+
+
 def _end(left, right):
-    """The matching close already ends a labelled value, even at sentence end."""
-    # Training examples can all end with the same punctuation. Waiting
-    # for that punctuation after the closing bracket would copy siblings.
-    if (close := _close(left)) and right.lstrip().startswith(close):
-        return right[:right.index(close) + 1]
+    """Keep the demonstrated closing character, without any following context."""
+    tail = right.lstrip()
+    if paired(left, tail[:1]):
+        return right[:len(right) - len(tail) + 1]
     return right
 
 
@@ -257,7 +269,7 @@ _TRIM = """(block $trimmed
 
 
 def _padded(left, right):
-    return right.lstrip() == _close(left) and (left != left.rstrip() or right != right.lstrip())
+    return (left != left.rstrip() or right != right.lstrip()) and enclosed_field(left, right.lstrip())
 
 
 def _bounds(left, right):
@@ -389,7 +401,7 @@ def reader(manifest, *, synthesized=False):
     forms, opaque = [], []
     for step in slices:
         left, right = _bounds(*step)
-        if _field(left) and right == _close(left):
+        if _field(left) and paired(left, right):
             forms.append([left, right])
         else:
             opaque.append([[len(s), sha256(s.encode()).hexdigest()] for s in (left, right)])
@@ -397,7 +409,7 @@ def reader(manifest, *, synthesized=False):
     # even when the key varies. Do not expose the keys or training text.
     if len(program) == 1 and not fields:
         left, right = slices[0]
-        if PAIRS.get(left) == right:
+        if len(left) == 1 and paired(left, right):
             labels = [label(case["input"].partition(left)[0], KEY + r"\s*")
                       for case in manifest.get("tests", ())]
             if all(labels) and len({label[1] for label in labels}) > 1:

@@ -123,9 +123,41 @@ class Records(TestCase):
                         else:
                             self.assertEqual(Agent(self.agent.path).run(goal=key, decide=True), result)
 
+    def test_demonstrated_pair_ends_at_the_delimiter(self):
+        for opening, closing in ("[]", "［］", "﹛﹜", "「」", "⟨⟩", "“”", "«»"):
+            def field(value):
+                return f"mass{opening}{value}{closing}"
+
+            with self.subTest(delimiters=(opening, closing)):
+                examples = [dict(input=prefix + field(value) + ".", output=value)
+                            for prefix, value in (("r ", "cyan"), ("w:", "blue"))]
+                method = self.agent.synthesize("Sample " + opening, examples, objective="Read mass")
+                text = f"{field('gold')} {opening}large{closing}."
+                task = self.agent.goal("Read mass", tool=method["id"], exact=True, **source_ref.record(text))
+                self.assertEqual(self.agent.run(goal=task, steps=3).get("text"), "gold")
+                text = f"other{opening}raw{closing} " + field("indigo")
+                task = self.agent.goal("Read mass", tool=method["id"], exact=True, **source_ref.record(text))
+                self.assertEqual(self.agent.run(goal=task, steps=3).get("text"), "indigo")
+
+    def test_selection_preserves_the_complete_key(self):
+        for join in ("_", "-", ".", "‿", "‐", "‑", "—", "－"):
+            name = f"rack{join}target"
+            text = f"entry {name}[violet]"
+            with self.subTest(name=name):
+                self.assertEqual(agent_synthesis.label(name+"["), (0, name))
+                self.assertTrue(agent_synthesis.cuts_key(text, text.index("target")))
+                for selected in (text, "target[violet]"):
+                    goal = self.agent.goal("Target", tool="Target", exact=True, args=text,
+                                           selection=source_ref.locate(text, selected))
+                    with patch.object(agent_tools, "execute", side_effect=AssertionError("Partial key")):
+                        self.assertEqual(self.agent.run(goal=goal, steps=3)["state"], "help")
+                paired = text + " target[gold]"
+                goal = self.agent.goal("Target", tool="Target", exact=True, **source_ref.record(paired))
+                self.assertEqual(self.agent.run(goal=goal, steps=3).get("text"), "gold")
+
     def test_row_names_use_the_same_boundary_as_field_names(self):
         label = "Row E"
-        for suffix in ("\u0301", "‿8", "\u200d7", "7", ""):
+        for suffix in ("\u0301", "‿8", "–8", "\u200d7", "7", ""):
             brief = f"{label}{suffix} target[North]\n{label} target[South]"
             goal = self.agent.goal(label, tool="Target", text=brief, exact=True,
                                    selection=source_ref.records(brief))
@@ -175,6 +207,32 @@ class Records(TestCase):
                     else:
                         self.assertEqual(result["text"], "G3")
 
+    def test_a_name_cannot_reenable_an_unverifiable_binding(self):
+        samples = [dict(input=f"{prefix}value［{v}］.", output=v)
+                   for prefix, v in (("a ", "East"), ("b:", "West"))]
+        old = agent_synthesis.proposal("Compass", samples)
+        old["source"] = agent_synthesis._compile([("value［", "］.")], field=True)
+        with patch.object(agent_synthesis, "proposal", return_value=old):
+            item = self.agent.synthesize("Compass", samples, objective="Compass")
+        self.assertTrue(item["ok"])
+        for tool in ("Compass", item["id"], "auto"):
+            goal = self.agent.goal("Compass", tool=tool, exact=True,
+                                   **source_ref.record("value［South］ ［wet］."))
+            with patch.object(agent_tools, "execute", side_effect=AssertionError):
+                self.assertEqual(self.agent.run(goal=goal, steps=3)["state"], "help")
+                self.assertEqual(Agent(self.agent.path).run(goal=goal, steps=3)["state"], "help")
+
+    def test_key_and_value_use_the_same_quotation_boundaries(self):
+        examples = [dict(input="#[East]!", output="East"), dict(input="&[West]?", output="West")]
+        reader = agent_synthesis.reader(agent_synthesis.proposal("Marker", examples))
+        for left, right in ('""', '“”', '«»', '「」'):
+            for name in ("captain’s text", "she said “hello”", "merchants’ code", "O'Neil", "N.　河"):
+                sample = f"{left}{name}{right} : [Grey]"
+                with self.subTest(sample=sample):
+                    self.assertTrue(agent_discovery.ambiguous_input(reader, sample, scoped=True))
+                    self.assertTrue(agent_discovery.ambiguous_input(reader, sample + " [Red]", scoped=True))
+                    self.assertFalse(agent_discovery.ambiguous_input(reader, "[Red] " + sample, scoped=True))
+
     def test_anonymous_and_named_delimiters_have_different_owners(self):
         for left, right in ("<>", "[]", "{}"):
             def token(value):
@@ -207,7 +265,7 @@ class Records(TestCase):
         examples = [dict(input="A active part[one]!", output="one"), dict(input="B:active part[two]?", output="two")]
         self.agent.synthesize("Active", examples, objective="Choose")
         quote = "active part[yellow]"
-        for prefix, ok in (("in", False), ("non-", False), ("“in", False), ("own:", True), ("", True)):
+        for prefix, ok in (("in", False), ("non-", False), ("off‑", False), ("“in", False), ("own:", True), ("", True)):
             source = prefix + quote
             key = self.agent.goal("Choose", tool="Active", args=source, exact=True,
                                   selection=source_ref.locate(source, quote))

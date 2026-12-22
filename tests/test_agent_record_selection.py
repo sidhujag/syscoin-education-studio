@@ -253,6 +253,31 @@ class Records(TestCase):
             for tail in (f" bill #{code}: target[other].", f" Note #4: status[{code}]."):
                 self.assertEqual(agent_discovery.record_input(goal, selected + other + tail), selected)
 
+    def test_prose_can_name_an_earlier_item_with_or_without_quotation_marks(self):
+        for code in ("oak", "Oak", "14", "K9", "W-29", "IN"):
+            selected = f"lot {code}: origin[west]."
+            question = f"Read the origin for lot {code}."
+            source = selected + " lot Y2: origin[south]. Memo #8: "
+            for form in ("{}", "‘{}’", '"{}"', "`{}`", "#{}—", "{}–", "—{}"):
+                who = form.format(code)
+                for intro in ("We corrected", "We moved lot", "Entry named", "Use this for"):
+                    with self.subTest(code=code, form=form, intro=intro):
+                        note = f"{intro} {who}. Use origin[north]."
+                        self.assertIsNone(agent_discovery.record_input(question, source+note))
+                        for other in (form.format("Y2"), form.format(code+"X"), form.format(code+"-09")):
+                            self.assertEqual(agent_discovery.record_input(question, source+note.replace(who, other)), selected)
+            note = f"Moved to 2:14 PM. tag=[ \"{code}\" ]."
+            self.assertEqual(agent_discovery.record_input(question, source+note), selected)
+            self.assertIsNone(agent_discovery.record_input(question, source+f"{code.title()} now has origin[north]."))
+
+    def test_a_count_and_another_number_are_not_the_target(self):
+        selected = "item 7: tag[blue]."
+        question = "Read tag for item 7."
+        for text in ("Delivery has tag[red] and 7 boxes.", "tag[red] for customer 7."):
+            self.assertEqual(agent_discovery.record_input(question, selected + " bill #9: " + text), selected)
+        for text in ('We moved "7".', "7 now has tag[yellow].", "We corrected 7 yesterday."):
+            self.assertIsNone(agent_discovery.record_input(question, selected + " bill #9: " + text))
+
     def test_clock_and_articles_in_later_notes_are_not_bare_references(self):
         for code in ("A", "2", "30"):
             selected = f"task {code}: target[first]."

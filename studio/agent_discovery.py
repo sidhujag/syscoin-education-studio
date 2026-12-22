@@ -162,6 +162,7 @@ _PREPOSITIONS = ("for", "from", "on", "in", "of", "about")
 _DASHES = r"\u00ad\u2010-\u2015\u2212-"
 _ID_CHAR = rf"[\w.{_DASHES}]"
 _HEADER_TOKEN = re.compile(_ID_CHAR + r"+(?=[ \t]*:)")
+_VALUE_END = re.compile(r"""["'”’»`]?\s*(?:[\]})>,.;]|$)""")
 # A date or a numbered change may introduce a newer value for the
 # selected record. Recognize the label independently of the ID format.
 _CALENDAR = {name[:n].casefold() for name in (*calendar.month_name, *calendar.day_name)
@@ -241,10 +242,14 @@ def _refers_back(current, body, implicit):
     if not _CLOCK.fullmatch(identifier):
         body = _CLOCK.sub(" ; ", body)
     article = identifier in ("a", "an", "the")
-    ordinary = article and not (_CHANGE.search(body) or re.search(_LABEL, body))
-    prior, offset = "", 0
-    for match in re.finditer(r"#?" + _ID_CHAR + "+", body):
-        raw = match[0].rstrip(".")
+    # Keep the colon in an ISO time from turning the preceding word into a label.
+    ordinary = article and not (_CHANGE.search(body)
+                                or re.search(_LABEL, _NUMERIC_DATE.sub(";", body.casefold())))
+    previous, prior, offset = "", "", 0
+    # Punctuation can enclose a name. Keep separators inside an ID,
+    # but do not read a trailing dash or period as part of that ID.
+    for match in re.finditer(rf"#?\w(?:{_ID_CHAR}*\w)?", body):
+        raw = match[0]
         word = raw.lstrip("#").casefold()
         if implicit and _CHANGE.fullmatch(word) and body[match.end():match.end()+1] not in ("[", "]"):
             return True
@@ -255,17 +260,26 @@ def _refers_back(current, body, implicit):
             after = body[match.end():match.end()+2].casefold()
             if raw.startswith("#") or after in ("'s", "’s") or (prior in cues and not gap):
                 return True
-            # A literal value such as status[IN] is distinct from the ID
-            # in the prose "IN now has status[ready]".
-            value = gap.endswith("[") and after.lstrip().startswith("]")
-            first = not prior or gap.endswith((":", ";", ",", ".", "!", "?"))
-            distinct = raw.isupper() or not (word.isalpha() or word.isdecimal())
-            # A capitalized article introducing prose or a change heading
-            # ("A correction for task X") is not a bare record name.
-            if not value and not ordinary and (distinct or first and raw == current[2]):
-                if not article or not _CHANGE.match(body, match.end() + 1):
-                    return True
-        prior, offset = word, match.start() + len(raw)
+            # Names in prose follow the same case-insensitive comparison
+            # as a record header. Quotation marks need not match the
+            # punctuation in the original heading.
+            before = gap.rstrip("\"'“‘«`").rstrip()
+            quoted = before != gap
+            # Exclude a stored value such as state[IN] or code=[ "7" ].
+            literal = before.endswith(("[", "{", "(", "<", "=")) and _VALUE_END.match(body, match.end())
+            if article:
+                named = not ordinary and raw.isupper() and not _CHANGE.match(body, match.end()+1)
+            elif word.isdecimal():
+                # Distinguish a bare subject from a quantity ("and 7 items")
+                # or another numbered entity ("for account 7").
+                other = previous in _PREPOSITIONS and prior not in cues
+                quantity = prior in ("and", "or", "plus") and re.match(r"\s+\w+[.!,;]?\s*$", body[match.end():])
+                named = bool(before) or not (other or quantity)
+            else:
+                named = identifier not in cues or raw.isupper() or (not prior and raw.istitle())
+            if not literal and (quoted or named):
+                return True
+        previous, prior, offset = prior, word, match.end()
     return False
 
 

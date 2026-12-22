@@ -58,12 +58,12 @@ The owner sends `POST /api/studio?op=research-scope` using the normal authentica
 
 | Decision | Additional fields beyond `decision`, `version`, `request_id`, `member_id` |
 | --- | --- |
-| `assign` | `title`, `brief`, `criterion`, `subjects` as a list of names |
+| `assign` | `title`, `brief`, `criterion`, `subjects` as a list of names, `trial_rule` |
 | `confirm` | `scope_id`, `scope_revision`, `reason`, `subjects` |
 | `amend` | `scope_id`, `scope_revision`, `reason`, `subjects`, `brief`, `criterion` |
 | `decline` | `scope_id`, `scope_revision`, `reason` |
 
-Supply `trial_rule: null` for reading only. For compute, send the check, total and `benchmark_minimums` in one object. An empty map allows any eligible benchmark. Weaker measurements require an amendment with a revised success criterion. Omit the rule on an edit to keep the current terms. Older clients that mention benchmarks without specifying the allocation may be asked to choose.
+Supply `trial_rule: null` for reading only. For compute, send the check, total and `benchmark_minimums` in one object. An empty map allows any eligible benchmark. Weaker measurements require an amendment with a revised success criterion. Omit the rule on an edit to keep the current terms. New approvals must state the evidence choice, even for work without a named benchmark. If a request omits the choice, Studio asks for it before saving. A confirmed reading-only choice survives edits, including edits that mention a benchmark.
 
 A numeric target for two lookup runs uses the following fields.
 
@@ -85,7 +85,7 @@ The next team Start or managed-session configuration installs the tables idempot
 
 Opening an older workspace also indexes its credited findings and normalized page aliases once, preserving the original audit hashes. A prior scored review that reused a research assignment already recorded at the time of launch is held for reassessment. Its grade remains in the ledger, and the Work card shows it as unscored. Run the required subjects under an approved research version to earn new evidence.
 
-Older awards can lack a stored allocation. Studio keeps the original vote, assignment and expense. Credit depending on missing evidence stays on hold. In **Work**, use **Confirm original terms** only when you can establish the original requirements. The owner records the measurement, allocation and reason. Receipts must satisfy both the prior saved checks and the confirmed terms. This decision cannot add evidence or launch another run. Amend an open assignment with incomplete terms before starting work.
+Older awards can lack a stored allocation or any record of whether measurements were required. Studio keeps the original vote, assignment and expense. Credit depending on missing evidence stays on hold. In **Work**, use **Confirm original terms** only when you can establish the original requirements. The owner records the reason and either selects reading only or specifies the required measurements. A stored measurement requirement always stays in force. Receipts must satisfy both the prior saved checks and the confirmed terms. This decision cannot add evidence or launch another run. Amend an open assignment with incomplete terms before starting work.
 
 Use the project's Python environment for these offline checks from the repository root. The migration test reopens a disposable workspace with a prior milestone, runs the installer twice, verifies reassessment and earns a fresh credit. The worker and browser tests use synthetic provider receipts.
 

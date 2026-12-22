@@ -18,7 +18,7 @@ class RoutedAssignment(TestCase):
 
     def test_owner_version_is_required_even_when_worker_chooses_another_kind(self):
         f = self.f
-        receipt = f.owner_action("research_scope",member_id=q.AUTHOR,decision="assign",title=q.TASK["title"],
+        receipt = f.owner_action("research_scope",member_id=q.AUTHOR,decision="assign",trial_rule=None,title=q.TASK["title"],
                                  brief=q.BRIEF,criterion=q.CRITERION,subjects=scopes.NAMES)
         for i,kind in enumerate(("review","browser","check")):
             with self.subTest(kind=kind):
@@ -148,7 +148,7 @@ class SourceIdentity(TestCase):
         first="4 public clients need an RPC compatibility check."
         last="Give the version of each."
         with self.write() as db:
-            scopes.owner(db,"assign",title=q.TASK["title"],brief=first+" "+last,
+            scopes.owner(db,"assign",trial_rule=None,title=q.TASK["title"],brief=first+" "+last,
                          criterion=q.CRITERION,subjects=scopes.NAMES)
         for prefix in ("1) ","1. ","(1) ","1.2) ","> 1) ","## ","* "):
             with self.subTest(prefix=prefix),self.write() as db:
@@ -245,7 +245,7 @@ class SourceIdentity(TestCase):
     def test_v4_partial_copy_loses_its_award_and_keeps_the_original_vote(self):
         with self.write() as db:
             brief="4 clients need a compatibility check. Give each version."
-            scopes.owner(db,"assign",title=q.TASK["title"],brief=brief,
+            scopes.owner(db,"assign",trial_rule=None,title=q.TASK["title"],brief=brief,
                          criterion=q.CRITERION,subjects=scopes.NAMES)
             with patch.object(org_research,"reserved",return_value=False):
                 job=self.f.launch(db,choice=dict(scopes.RED,kind="review",title="RPC notes",helpers=0,

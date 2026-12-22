@@ -71,7 +71,7 @@ class TrialRules(TestCase):
         with self.lab.write() as db:
             grant=org_research.owner(db,q.NOW,dict(action="research_scope",member_id=q.AUTHOR,decision="assign",
                 request_id="trial",version=1,title=q.TASK["title"],brief=q.BRIEF,
-                trial_rule=EQUAL,criterion=evidence.TRIAL["verify"],subjects=[t["subject"] for t in q.TARGETS]))
+                trial_rule=dict(EQUAL,benchmark_minimums={}),criterion=evidence.TRIAL["verify"],subjects=[t["subject"] for t in q.TARGETS]))
             self.assertEqual(org_research.board(db)[0]["trial_rule"],EQUAL)
         store.init(self.lab.db,q.NOW+1)
         with self.lab.write() as db:
@@ -94,7 +94,7 @@ class TrialRules(TestCase):
 
     def test_approved_rule_prevents_downgrade_before_reservation_and_at_review(self):
         with self.lab.write() as db:
-            task=self.owner(db,BRIEF,GENERIC,rule=EQUAL)
+            task=self.owner(db,BRIEF,GENERIC,rule=dict(EQUAL,benchmark_minimums={}))
             ctx=self.lab.runs(db,repeat="0.5")
             self.assertEqual(ctx["research_assignment"]["trial_rule"],EQUAL)
             with self.assertRaises(store.Conflict):
@@ -145,7 +145,7 @@ class TrialRules(TestCase):
             with self.lab.write() as db,self.assertRaises(store.Conflict):
                 org_evidence.prepare(db,{},task)
         with self.lab.write() as db:
-            task=self.owner(db,count,"Describe both recorded values. Do not require equal outputs.",rule=OBSERVE)
+            task=self.owner(db,count,"Describe both recorded values. Do not require equal outputs.",rule=dict(OBSERVE,benchmark_minimums={}))
             ctx=self.lab.runs(db,repeat="0.5")
             self.assertEqual(ctx["research_assignment"]["trial_rule"],OBSERVE)
             for ids in ([],[1],[1,2]):
@@ -164,8 +164,8 @@ class TrialRules(TestCase):
         public="Read the published report only. Summarize the two executions described by its authors."
         criterion="Cite the reported values using only the published study."
         with self.lab.write() as db:
-            task=self.owner(db,public,criterion)
-            self.assertNotIn("trial_rule",org_research.board(db)[0])
+            task=self.owner(db,public,criterion,rule=None)
+            self.assertIsNone(org_research.board(db)[0]["trial_rule"])
             db.execute("UPDATE org_control SET enabled=1")
             ctx,offer=self.lab.fixture.offer(db,q.AUTHOR)
             org_sessions.attach(db,store.member(db,q.AUTHOR),q.NOW+8,ctx,offer)
@@ -211,7 +211,7 @@ class TrialRules(TestCase):
                 with self.assertRaises(store.Conflict):
                     org_evidence._rule(dict(task,minimum_executions=1),True,OBSERVE)
         with self.lab.write() as db:
-            task=self.owner(db,"Reproduce the paper's two executions using the Studio compute pool.",GENERIC,rule=OBSERVE)
+            task=self.owner(db,"Reproduce the paper's two executions using the Studio compute pool.",GENERIC,rule=dict(OBSERVE,benchmark_minimums={}))
             ctx=self.lab.runs(db,repeat="0.5")
             self.assertEqual(ctx["research_assignment"]["trial_rule"],OBSERVE)
             for refs in ([],[1],[1,2]):
@@ -246,13 +246,13 @@ class TrialRules(TestCase):
         self.assertEqual(org_evidence._rule(task,False,OBSERVE),OBSERVE)
         with self.lab.write() as db:
             self.owner(db,"The paper reports two executions. Do not reproduce the two executions locally.",
-                       "Cite the published values only.")
-            self.assertNotIn("trial_rule",org_research.board(db)[0])
+                       "Cite the published values only.",rule=None)
+            self.assertIsNone(org_research.board(db)[0]["trial_rule"])
 
     def test_earlier_unlinked_promotion_loses_credit_but_preserves_vote_and_invoice(self):
         with self.lab.write() as db:
             with patch.object(org_evidence,"_rule",return_value={}):
-                task=self.owner(db,"Use two distinct successful executions from the Studio compute pool.",GENERIC,rule=OBSERVE)
+                task=self.owner(db,"Use two distinct successful executions from the Studio compute pool.",GENERIC,rule=dict(OBSERVE,benchmark_minimums={}))
                 ctx=self.lab.runs(db)
                 sentence="Replication showed 0.375 on each sample."
                 task["targets"]=[dict(subject="Replication",test="Were both values reported?",accept="yes")]
@@ -276,13 +276,13 @@ class TrialRules(TestCase):
 
     def test_amended_brief_increases_the_minimum_and_invalidates_the_first_offer(self):
         with self.lab.write() as db:
-            task=self.owner(db,BRIEF,GENERIC,rule=EQUAL)
+            task=self.owner(db,BRIEF,GENERIC,rule=dict(EQUAL,benchmark_minimums={}))
             ctx=self.lab.runs(db)
             brief="Use three distinct executions."
             org_research.owner(db,q.NOW+8,dict(action="research_scope",member_id=q.AUTHOR,decision="amend",
                 request_id="amend",version=1,scope_id=task["scope_id"],scope_revision=1,brief=brief,
                 criterion=GENERIC,subjects=["Replication"],reason="Require one extra run.",
-                trial_rule=dict(EQUAL,minimum_executions=3)))
+                trial_rule=dict(EQUAL,minimum_executions=3,benchmark_minimums={})))
             self.assertFalse(org_quality.current(db,ctx,q.NOW+9))
             self.assertEqual(org_research.board(db)[0]["trial_rule"],dict(EQUAL,minimum_executions=3))
             with self.assertRaises(store.Conflict):
@@ -292,7 +292,7 @@ class TrialRules(TestCase):
     def test_legacy_retry_with_new_instructions_must_still_match_the_original_brief(self):
         with self.lab.write() as db:
             with patch.object(org_evidence,"_rule",return_value=OBSERVE):
-                task=self.owner(db,BRIEF,GENERIC,rule=EQUAL)
+                task=self.owner(db,BRIEF,GENERIC,rule=dict(EQUAL,benchmark_minimums={}))
                 ctx=self.lab.runs(db,repeat="0.5")
                 first=self.lab.trial_task(db,ctx,[1,3],**task,**OBSERVE)
                 self.lab.fixture.finish(db,first,"[1 yes] "+evidence.TRIAL_RESULT+" "+q.PAGES[0],helpers=0)
@@ -316,7 +316,7 @@ class TrialRules(TestCase):
     def test_earlier_release_with_approved_condition_rechecks_approved_raise(self):
         with self.lab.write() as db:
             with patch.object(org_evidence,"_rule",return_value=OBSERVE):
-                task=self.owner(db,BRIEF,GENERIC,rule=EQUAL)
+                task=self.owner(db,BRIEF,GENERIC,rule=dict(EQUAL,benchmark_minimums={}))
                 ctx=self.lab.runs(db,repeat="0.5")
                 job=self.lab.trial_task(db,ctx,[1,3],**task,**OBSERVE)
                 db.execute("UPDATE org_sessions SET started=?,spent=7 WHERE id=?",(q.NOW,job))
@@ -350,7 +350,8 @@ class TrialRules(TestCase):
             ctx=lab.fixture.offer(db,lab.boss)[0]
             self.assertEqual(ctx["research_review"]["trial_rule"],EQUAL)
             grant=org_research.review(db,store.member(db,lab.boss),q.NOW+1,ctx,
-                dict(proposal,decision="confirm",subjects=[t["subject"] for t in q.TARGETS],reason="Use both runs."))
+                dict(proposal,decision="confirm",subjects=[t["subject"] for t in q.TARGETS],reason="Use both runs.",
+                     **EQUAL,benchmark_minimums=dict.fromkeys(org_compute.MEASUREMENTS,0)))
             self.assertEqual(org_sessions.reserved(db,q.NOW+2),0)
         store.init(lab.db,q.NOW+9)
         with lab.write() as db:
@@ -387,7 +388,7 @@ class TrialRules(TestCase):
             self.assertTrue(org_reviews._proof(db,q.AUTHOR))
 
     def legacy(self,db,repeat):
-        task=self.owner(db,BRIEF,GENERIC,rule=EQUAL)
+        task=self.owner(db,BRIEF,GENERIC,rule=dict(EQUAL,benchmark_minimums={}))
         ctx=self.lab.runs(db,repeat=repeat)
         # Reproduce the old selector and vote, then reopen without the
         # upgrade marker. Leave all executions, receipts and charges intact.
@@ -434,7 +435,7 @@ class TrialRules(TestCase):
 
     def test_old_queued_downgrade_is_held_before_dispatch(self):
         with self.lab.write() as db:
-            task=self.owner(db,BRIEF,GENERIC,rule=EQUAL)
+            task=self.owner(db,BRIEF,GENERIC,rule=dict(EQUAL,benchmark_minimums={}))
             ctx=self.lab.runs(db)
             job=self.lab.trial_task(db,ctx,[1,3],**task,**EQUAL)
             self.old_gate(db,job)

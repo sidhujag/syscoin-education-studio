@@ -16,7 +16,14 @@ function decimal(value){
 }
 
 // The same assigned version appears at intake, on the board and on the task receipt.
-export function researchEvidence(parent,{trial_rule:rule,trial_rule_error:error,trial_approved,benchmark_minimums}){
+function measurement(names,registry){
+  if(!names.length)return "All runs must share a metric and unit.";
+  const labels=new Set(names.map(name=>registry?.[name]).filter(Boolean).map(m=>m.metric+" ("+m.unit+")"));
+  if(labels.size>1)return "Choose benchmarks with the same metric and unit.";
+  return labels.size?"Measures "+[...labels][0]+".":"";
+}
+
+export function researchEvidence(parent,{trial_rule:rule,trial_rule_error:error,trial_approved,benchmark_minimums},registry){
   if(error)parent.append(node("small","research-hold","Evidence on hold · "+error));
   if(!rule){
     if(!error)parent.append(node("small","","No compute runs required by this scope."));
@@ -29,6 +36,10 @@ export function researchEvidence(parent,{trial_rule:rule,trial_rule_error:error,
   const prefix=error?"Recorded requirement · ":trial_approved?"Owner selected · ":"";
   parent.append(node("p","research-evidence",prefix+"Minimum distinct executions · "+rule.minimum_executions+
     " · "+(condition[rule.trial_check]||"Review the measurement requirement.")));
+  if(["target","equal_output"].includes(rule.trial_check)){
+    const label=measurement(Object.keys(benchmark_minimums||{}),registry);
+    if(label)parent.append(node("small","",label));
+  }
   const runs=Object.entries(benchmark_minimums||{}).map(([name,count])=>name+" × "+count);
   if(runs.length){
     parent.append(node("p","research-evidence","Required runs by benchmark · "+runs.join(", ")));
@@ -40,7 +51,7 @@ export function researchEvidence(parent,{trial_rule:rule,trial_rule_error:error,
   }
 }
 
-function evidenceEditor(fields,item,amend,benchmarks){
+function evidenceEditor(fields,item,amend,benchmarks,registry){
   const reviewing=item?.decision==="verify";
   const previous=reviewing?null:item?.trial_rule;
   const group=node("div","research-rule"),options=node("div","research-options"),help=node("small");
@@ -51,9 +62,11 @@ function evidenceEditor(fields,item,amend,benchmarks){
     wrap.append(label,el);parent.append(wrap);
     return el;
   }
-  const prompt=reviewing?"Choose the original check":previous?"Keep existing terms":"Choose if needed…";
-  const check=field("Compute evidence","trial_check",{"":prompt,...(reviewing?{}:{none:"Reading only"}),...checks});
-  check.required=reviewing;
+  const preserve=amend&&!item.trial_rule_error&&(previous===null||!!item.benchmark_minimums);
+  const prompt=reviewing?"Choose the original check":preserve?"Keep existing terms":"Choose evidence…";
+  const check=field("Compute evidence","trial_check",{"":prompt,...(reviewing&&item.trial_rule?{}:{none:"Reading only"}),...checks});
+  check.required=!preserve;
+  if(preserve&&previous===null)check.value="none";
   const count=field("Minimum distinct runs","minimum_executions",{});
   for(let i=1;i<=8;i++)count.add(new Option(i,i));
   const compare=field("Comparator","comparator",{"":"Choose…",...comparisons});
@@ -99,7 +112,7 @@ function evidenceEditor(fields,item,amend,benchmarks){
     options.classList.toggle("measured",measured);
     help.textContent={
       "":reviewing?"Use the original approved requirements.":previous?"The recorded requirements above will stay in effect.":
-        "Choose how to check local runs when assigning compute work.",
+        "Choose reading only or how to check local runs.",
       none:"Use existing information. No local runs are required.",
       observe:"Report the results even when the outputs differ.",
       equal_output:"Require identical outputs from at least two distinct runs.",
@@ -107,6 +120,10 @@ function evidenceEditor(fields,item,amend,benchmarks){
       meet_target:"Every run must meet its own benchmark target.",
       miss_target:"Every run must miss its own benchmark target."
     }[kind];
+    if(numeric||kind==="equal_output"){
+      const selected=any.checked?[]:minima.filter(([,el])=>el.value).map(([name])=>name);
+      help.textContent+=" "+measurement(selected,registry);
+    }
   }
   check.onchange=update;update();
   group.append(options,help,split);
@@ -127,10 +144,10 @@ function evidenceEditor(fields,item,amend,benchmarks){
   }
   return {group,explain,apply(body){
     warning.hidden=true;
-    if(!check.value)return !reviewing||explain("Choose the original measurement requirement.");
+    if(!check.value)return preserve||explain("Choose the evidence requirement.",check);
     const rule=check.value==="none"?null:{trial_check:check.value,minimum_executions:Number(count.value)};
-    if(reviewing&&split.hidden)return explain("No benchmarks are available. Refresh the assignment.");
-    if(rule&&!split.hidden){
+    if(rule&&split.hidden)return explain("No benchmarks are available. Refresh the assignment.");
+    if(rule){
       const counts=any.checked?{}:Object.fromEntries(minima.filter(([,input])=>input.value).map(([key,input])=>[key,Number(input.value)]));
       if(!any.checked&&!Object.keys(counts).length)
         return explain("Set runs by benchmark or allow any eligible benchmark.","benchmark_minimums");
@@ -161,7 +178,7 @@ function evidenceEditor(fields,item,amend,benchmarks){
 // Ask the same calculator that freezes the rule on approval. Only a
 // deliberate request sends the draft. Never send private review notes,
 // subjects, or the idempotency key for a real save.
-function runPreview({api,button,form,fields,evidence,item,decision,current,changed}){
+function runPreview({api,button,form,fields,evidence,item,decision,registry,current,changed}){
   const result=node("div");
   result.hidden=true;
   result.setAttribute("role","status");
@@ -191,7 +208,7 @@ function runPreview({api,button,form,fields,evidence,item,decision,current,chang
             !Number.isInteger(rule?.minimum_executions)||rule.minimum_executions<1))||
          (rule===null&&Object.keys(split).length)||
          Object.values(split).some(n=>!Number.isInteger(n)||n<1))throw Error();
-      researchEvidence(result,reading);
+      researchEvidence(result,reading,registry);
     }catch(error){
       if(request!==job||!current())return;
       if(error.code==="trial_rule")return evidence.explain(error.message,error.field);
@@ -231,11 +248,11 @@ function runPreview({api,button,form,fields,evidence,item,decision,current,chang
 // Work is polled. Keep edits and the exact request for an unconfirmed save
 // outside the refreshed list. A newer version can never inherit an old vote.
 export function researchPanel({api,refresh,ready,members,version,memberName}){
-  let dialog,shown,benchmarks=[];
+  let dialog,shown,benchmarks=[],registry;
   const outdated=new Map();
   const panel=$("research-scopes");
   function clear(){
-    shown=null;benchmarks=[];
+    shown=null;benchmarks=[];registry=null;
     outdated.clear();
     if(dialog){dialog.close();dialog.remove();dialog=null;}
     panel.hidden=true;
@@ -263,7 +280,7 @@ export function researchPanel({api,refresh,ready,members,version,memberName}){
     if(item){
       body.append(node("p","",memberName(item.author)+" · #"+item.scope_id+" v"+item.scope_revision+" · "+item.title));
       if(!amend&&!decline)body.append(node("p","",item.brief),node("p","","Success criterion · "+item.criterion));
-      if(item.decision!=="unavailable"&&(!verify||item.trial_rule))researchEvidence(body,item);
+      if(item.decision!=="unavailable"&&(!verify||item.trial_rule))researchEvidence(body,item,registry);
     }
     if(verify)body.append(node("p","","The original split was missing. Enter the terms you approved for work #"+item.job+
       ". This checks the saved receipts once. It cannot change the original vote or charges."));
@@ -294,7 +311,7 @@ export function researchPanel({api,refresh,ready,members,version,memberName}){
       field("Required subjects · one per line, up to eight","subjects",500,item?.subjects.join("\n"));
       if(amend)fields.append(node("small","","If removing a subject, update the brief or criterion to match."));
     }
-    const evidence=!decline&&evidenceEditor(fields,item,amend,benchmarks);
+    const evidence=!decline&&evidenceEditor(fields,item,amend,benchmarks,registry);
     if(!assign)field("Reason for this decision","reason",350);
     const status=node("p","learn-message"),save=node("button","primary",caption),buttons=node("div","buttons");
     status.setAttribute("role","status");
@@ -311,7 +328,7 @@ export function researchPanel({api,refresh,ready,members,version,memberName}){
     modal.oncancel=e=>{if(waiting)e.preventDefault();};
     const at=version();
     if(assign||amend){
-      const clear=runPreview({api,button,form,fields,evidence,item,decision,
+      const clear=runPreview({api,button,form,fields,evidence,item,decision,registry,
         changed(){
           // The owner can still read and copy the draft. Never put it on a
           // different revision or reopen a version the server just rejected.
@@ -396,9 +413,9 @@ export function researchPanel({api,refresh,ready,members,version,memberName}){
     const action=Array.from(panel.querySelectorAll("button")).find(b=>b.dataset.action===key);
     (action||panel.querySelector("summary"))?.focus({preventScroll:true});
   }
-  function draw(items,names=benchmarks){
+  function draw(items,names=benchmarks,measurements=registry){
     if(!items)return clear();
-    benchmarks=names;
+    benchmarks=names;registry=measurements;
     shown=items;
     for(const [id,revision] of outdated){
       if(!items.some(v=>v.scope_id===id&&v.scope_revision===revision))outdated.delete(id);
@@ -441,7 +458,7 @@ export function researchPanel({api,refresh,ready,members,version,memberName}){
           item.waiting||"Ready for a test plan"));
         row.append(node("p","",item.brief),node("p","","Success criterion · "+item.criterion),
           node("p","",(proposed?"Proposed":"Required")+" subjects · "+item.subjects.join(", ")));
-        researchEvidence(row,item);
+        researchEvidence(row,item,registry);
         if(item.reason)row.append(node("small","",(item.reviewer==="owner"?"You":memberName(item.reviewer))+" · "+item.reason));
         if(proposed&&!item.trial_rule_error)buttons.append(action("Review subjects","confirm",item,"primary"));
         buttons.append(action("Amend scope","amend",item));

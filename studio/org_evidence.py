@@ -222,13 +222,25 @@ class TrialRuleError(store.Conflict):
     """A fixable measurement choice, distinct from a stale assignment version."""
 
 
+MAX_RUNS=8
+
+
 class RunMinimumError(TrialRuleError):
-    """The explicit total is too small for the requested measurements."""
+    """Identify the control that can actually resolve a conflicting set of minimums."""
+
+    def __init__(self, required):
+        if required>MAX_RUNS:
+            self.field="benchmark_minimums"
+            super().__init__(f"The selected minimums add up to {required} runs. "
+                             f"Reduce them to {MAX_RUNS} or fewer, or split the assignment.")
+        else:
+            self.field="minimum_executions"
+            super().__init__(f"Choose at least {required} distinct runs to meet this assignment.")
 
 
 def allocation_schema():
     from . import org_brain as brain
-    return brain._object(**{name:dict(type="integer",minimum=0,maximum=8)
+    return brain._object(**{name:dict(type="integer",minimum=0,maximum=MAX_RUNS)
                             for name in org_compute.MEASUREMENTS})
 
 
@@ -237,7 +249,7 @@ def allocation(data, *, complete=False):
     raw=data.get("benchmark_minimums",{})
     if (not isinstance(raw,dict) or raw.keys()-org_compute.MEASUREMENTS.keys()
             or (complete and raw.keys()!=org_compute.MEASUREMENTS.keys())
-            or any(type(n) is not int or not 0<=n<=8 for n in raw.values())):
+            or any(type(n) is not int or not 0<=n<=MAX_RUNS for n in raw.values())):
         raise TrialRuleError("Set a run count for each available benchmark.")
     return {k:v for k,v in raw.items() if v}
 
@@ -249,8 +261,8 @@ def trial_rule(rule):
     check=rule["trial_check"]
     minimum=rule.get("minimum_executions")
     fields={"minimum_executions","trial_check"}
-    if type(minimum) is not int or not 1<=minimum<=8:
-        raise TrialRuleError("Choose a minimum of one to eight distinct runs.")
+    if type(minimum) is not int or not 1<=minimum<=MAX_RUNS:
+        raise TrialRuleError(f"Choose a minimum of 1 to {MAX_RUNS} distinct runs.")
     if check=="equal_output" and minimum<2:
         raise TrialRuleError("Matching outputs require at least two distinct runs.")
     if check=="target":
@@ -267,7 +279,7 @@ def trial_rule(rule):
             raise TrialRuleError("Choose a positive number of runs for each selected benchmark.")
         total=sum(counts.values())
         if total>minimum:
-            raise RunMinimumError(f"Choose at least {total} distinct runs to meet this assignment.")
+            raise RunMinimumError(total)
         if check in ("target","equal_output") and len({org_compute.MEASUREMENTS[k] for k in counts})>1:
             raise TrialRuleError("Use separate assignments for measurements with different units.")
     if set(rule)!=fields:
@@ -299,6 +311,8 @@ def benchmark_minimums(row, minimum=0):
     spec = row.get("trial_rule", row)
     if isinstance(spec, str):
         spec = json.loads(spec)
+    if spec is None:
+        return {}
     counts = row.get("benchmark_minimums", spec.get("benchmark_minimums", {}))
     if counts:
         trial_rule(dict(rule_fields(spec), benchmark_minimums=counts,
@@ -331,7 +345,7 @@ def _matching_fixtures(runs,rule):
 
 def _rule(choice,linked,approved=None,*,prior=False):
     """Bind the same typed commitment at proposal, approval, dispatch and review."""
-    minimum=store.integer(choice.get("minimum_executions",0),0,8,"trial count")
+    minimum=store.integer(choice.get("minimum_executions",0),0,MAX_RUNS,"trial count")
     check=choice.get("trial_check","")
     if check not in TRIAL_RULES:
         raise TrialRuleError("Choose a supported measurement test.")
@@ -351,7 +365,7 @@ def _rule(choice,linked,approved=None,*,prior=False):
                 for k in ("target","comparator"))):
             raise TrialRuleError("Keep the approved measurement test and run counts.")
         if minimum and minimum<saved["minimum_executions"] and not prior:
-            raise RunMinimumError(f"Choose at least {saved['minimum_executions']} distinct runs to meet this assignment.")
+            raise RunMinimumError(saved["minimum_executions"])
         saved["minimum_executions"]=max(minimum,saved["minimum_executions"])
         if required:
             saved["benchmark_minimums"]=required
@@ -388,7 +402,7 @@ def prepare(db,context,choice):
         approved=scope.get("trial_rule")
         objective=dict(choice,research_scope=scope)
     requests=choice.get("evidence_jobs",[])
-    if (not isinstance(requests,list) or len(requests)>8 or any(type(i) is not int or i not in offered for i in requests)
+    if (not isinstance(requests,list) or len(requests)>MAX_RUNS or any(type(i) is not int or i not in offered for i in requests)
             or (pins:=_resolve(db,requests,offered)) is None):
         raise store.Conflict("Choose distinct, completed compute trials that are still available.")
     selected=dict(choice,research_scope=objective.get("research_scope",{}))
@@ -834,19 +848,19 @@ def legacy_trial_holds(db,job=None,*,unconfirmed=None):
             # award, the actual evidence may still prove the stronger criterion.
             objective=dict(row,targets=json.loads(row["targets"]),research_scope=scope,**saved)
             rule=_rule(objective,row["measured"],scope.get("trial_rule"),prior=not queued)
-            if not rule:
-                continue
-            runs=trials(db,ident)
-            if (current(db,ident) and len(runs)>=rule["minimum_executions"]
-                    and _matching_fixtures(runs,rule) and (queued or _measured(rule,runs))):
-                # Old assignments could store the total alone or a machine guess.
-                # Neither proves what was authorized. Keep history and credit separate.
-                if scope and "benchmark_minimums" not in scope:
-                    if not queued and unconfirmed is not None:
-                        unconfirmed.append(ident)
-                    else:
-                        held.append(ident)
-                continue
+            if rule:
+                runs=trials(db,ident)
+                if not (current(db,ident) and len(runs)>=rule["minimum_executions"]
+                        and _matching_fixtures(runs,rule) and (queued or _measured(rule,runs))):
+                    raise ValueError("The original runs do not meet the recorded requirement.")
+            # Old approvals without an evidence decision are unresolved, even
+            # when the worker linked no runs. Preserve the original audit.
+            if scope and scope.get("trial_rule",{}) is not None and "benchmark_minimums" not in scope:
+                if not queued and unconfirmed is not None:
+                    unconfirmed.append(ident)
+                else:
+                    held.append(ident)
+            continue
         except ValueError:
             pass
         held.append(ident)

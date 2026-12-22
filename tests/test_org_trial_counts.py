@@ -97,8 +97,10 @@ class Counts(TestCase):
             for total in range(1,9):
                 rule=dict(FOUR,minimum_executions=total,benchmark_minimums=counts)
                 if a+b>total:
-                    with self.assertRaises(org_evidence.RunMinimumError):
+                    with self.assertRaises(org_evidence.RunMinimumError) as caught:
                         org_research._requirement("Compare",PAIR,TARGETS,rule)
+                    self.assertEqual(caught.exception.field,
+                                     "benchmark_minimums" if a+b>8 else "minimum_executions")
                     continue
                 for text in (PAIR, "Compare results.", "“\n"+"\n".join(reversed(names))+"\n”"):
                     with self.subTest(counts=counts,total=total,brief=text):

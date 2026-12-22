@@ -1,5 +1,6 @@
 """Same-origin Studio API. Background work runs only on the authorized daemon."""
 from contextlib import nullcontext
+from decimal import Decimal, InvalidOperation
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from types import SimpleNamespace
@@ -240,6 +241,15 @@ class Service:
         if op in ("research-scope","research-preview"):
             from . import org_evidence, org_research
             try:
+                # Preserve the wire value until authorization. Reject rounding
+                # before computing the request identity or recording a decision.
+                rule=data.get("trial_rule")
+                if rule and isinstance(rule.get("target"),Decimal):
+                    try:
+                        value=client_json.number(str(rule["target"]))
+                    except ValueError:
+                        raise org_evidence.TrialRuleError("Use a target Studio can save without rounding.") from None
+                    data=dict(data,trial_rule=dict(rule,target=value))
                 if op=="research-preview":
                     with org_store.database(self.swarm.db_path) as db:
                         return response(org_research.preview(db,int(time.time()),data))
@@ -247,7 +257,7 @@ class Service:
             except org_evidence.TrialRuleError as exc:
                 problem={"code":"trial_rule","error":str(exc)}
                 if isinstance(exc,org_evidence.RunMinimumError):
-                    problem["field"]="minimum_executions"
+                    problem["field"]=exc.field
                 return response(problem,400)
         if op=="decision":
             if set(data)!={"request_id","version","event_id","revision","member_id","work_id","work_version","body"}:
@@ -705,7 +715,8 @@ def _valid_body(op, data):
                 return False
         elif op in ("research-scope","research-preview") and key=="trial_rule" and value is not None:
             if (not isinstance(value,dict) or value.keys()-{"trial_check","minimum_executions","comparator","target","benchmark_minimums"}
-                    or any(type(v) not in (str,int,float) for k,v in value.items() if k!="benchmark_minimums")
+                    or any(type(v) not in (str,int,float) and not (k=="target" and isinstance(v,Decimal))
+                           for k,v in value.items() if k!="benchmark_minimums")
                     or not isinstance(value.get("benchmark_minimums",{}),dict)
                     or any(type(n) is not int for n in value.get("benchmark_minimums",{}).values())):
                 return False
@@ -827,9 +838,10 @@ def routes(service=None):
                     return error(413, "Request too large.")
                 raw.extend(chunk)
             try:
+                number=Decimal if op in ("research-preview","research-scope") else client_json.number if op=="apps" else float
                 data = json.loads(raw.decode("utf-8"), parse_constant=_invalid, object_pairs_hook=_unique,
-                                  parse_float=client_json.number if op == "apps" else float)
-            except (RecursionError,ValueError):
+                                  parse_float=number)
+            except (RecursionError,ValueError,InvalidOperation):
                 return error(400, "Invalid request.")
             if op=="voice" and len(raw)>12288 and (not isinstance(data,dict) or data.get("action")!="update"):
                 return error(413, "Request too large.")

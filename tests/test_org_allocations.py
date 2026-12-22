@@ -22,6 +22,53 @@ class Allocation(TestCase):
                 org_research._requirement("Study", "new", "Results")
             self.assertEqual(org_research._requirement("Study", "new", "Results", None), {})
 
+    def test_omission_never_infers_reading_and_edits_keep_explicit_null(self):
+        case = trials.Counts()
+        self.addCleanup(case.doCleanups)
+        case.setUp()
+        with case.lab.write() as db:
+            for text in ("An ordinary title", *org_compute.MEASUREMENTS):
+                for extra in ({}, {"trial_rule":trials.FOUR}):
+                    with self.assertRaises(org_evidence.TrialRuleError):
+                        decide(db, title=text, **extra)
+            decide(db, title=next(iter(org_compute.MEASUREMENTS)), trial_rule=None)
+            amend(db, 1, brief="Include publication dates.")
+            saved, = org_research.board(db)
+            self.assertIsNone(saved["trial_rule"])
+            self.assertNotIn("trial_rule_error",saved)
+
+    def test_unknown_original_terms_require_confirmation_even_without_runs(self):
+        q = trials.q
+        for rule in (None, dict(trials.FOUR, benchmark_minimums={})):
+            with self.subTest(rule=rule):
+                case = q.Quality()
+                self.addCleanup(case.doCleanups)
+                case.setUp()
+                with store.database(case.path, write=True) as db:
+                    job = case.launch(db)
+                    case.finish(db, job)
+                    self.assertEqual(case.review(db,q.vote(job)), "met")
+                    self.assertEqual(scope.count(db),1)
+                    db.execute("DROP TRIGGER org_freeze_research_trial_v1")
+                    db.execute("UPDATE org_research_versions SET trial_rule='{}'")
+                with store.database(case.path) as db:
+                    self.assertFalse(scope.count(db))
+                store.init(case.path,q.NOW+31)
+                with store.database(case.path, write=True) as db:
+                    item, = org_research.board(db)
+                    self.assertEqual(item["decision"], "verify")
+                    self.assertFalse(scope.count(db))
+                    body = dict(action="research-scope", version=1, request_id="verify", decision="verify",
+                                job=job, member_id=item["author"], scope_id=item["scope_id"],
+                                scope_revision=item["scope_revision"], reason="Reviewed the original agreement.",
+                                trial_rule=rule)
+                    result=org_research.owner(db,q.NOW+32,body)
+                    self.assertEqual(result["accepted"],rule is None)
+                store.init(case.path,q.NOW+33)
+                with store.database(case.path) as db:
+                    self.assertEqual(bool(scope.count(db)),rule is None)
+                    self.assertEqual(org_research.board(db),[])
+
     def test_measure_actual_distinct_executions_and_reopen(self):
         case = trials.Counts()
         self.addCleanup(case.doCleanups)
@@ -40,7 +87,7 @@ class Allocation(TestCase):
             amend(db, 1, brief="Different public context.")
             self.assertEqual(org_research.board(db)[0]["benchmark_minimums"], trials.COUNTS)
             amend(db, 2, criterion="Use existing evidence only.", trial_rule=None)
-            self.assertNotIn("trial_rule", org_research.board(db)[0])
+            self.assertIsNone(org_research.board(db)[0]["trial_rule"])
 
     def test_partial_historical_approval_uses_original_receipts_and_one_owner_decision(self):
         for counts, accepted in ((trials.COUNTS, True), (dict(zip(trials.COUNTS, (1, 3))), False)):
@@ -83,6 +130,11 @@ class Allocation(TestCase):
                 with store.database(path) as db:
                     self.assertEqual(bool(standing(db)[0]), accepted)
                     self.assertEqual(audit(db), original)
+                    check=org_research.owner_check(db,body["job"])
+                    self.assertEqual(check["accepted"],accepted)
+                    self.assertEqual(check["reason"],body["reason"])
+                    self.assertEqual(check["benchmark_minimums"],counts)
+                    self.assertNotIn("reason",org_research.binding(db,body["job"]))
                     self.assertEqual(org_research.board(db), [])
 
     def test_independent_manager_sets_terms_before_compute(self):

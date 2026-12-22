@@ -8560,6 +8560,7 @@ for(const width of [320,1180])test("Research assignment keeps its subjects and v
   await form.locator('[name="title"]').fill("Client comparison");
   await form.locator('[name="brief"]').fill("Compare all clients.");
   await form.locator('[name="criterion"]').fill("Report method support.");
+  await form.getByLabel("Compute evidence").selectOption("none");
   await form.locator('[name="subjects"]').fill("Red\nＲＥＤ");
   await form.getByRole("button",{name:"Assign research"}).click();
   assert.equal(posts.length,0);
@@ -8573,7 +8574,7 @@ for(const width of [320,1180])test("Research assignment keeps its subjects and v
   assert.deepEqual(posts[0],posts[1]);
   assert.deepEqual(posts[0],{op:"research-scope",body:{version:7,request_id:posts[0].body.request_id,
     member_id:"dev-1",decision:"assign",title:"Client comparison",brief:"Compare all clients.",
-    criterion:"Report method support.",subjects:["Red","Blue","Green","Amber"]}});
+    criterion:"Report method support.",trial_rule:null,subjects:["Red","Blue","Green","Amber"]}});
   await p.getByRole("button",{name:"Amend scope"}).click();
   await form.locator('[name="subjects"]').fill("Blue");
   await form.locator('[name="brief"]').fill("Check Blue only.");
@@ -8583,7 +8584,7 @@ for(const width of [320,1180])test("Research assignment keeps its subjects and v
   await p.getByText(/Required subjects · Blue/).waitFor();
   assert.deepEqual(posts[2].body,{version:7,request_id:posts[2].body.request_id,
     member_id:"dev-1",decision:"amend",scope_id:7,scope_revision:1,brief:"Check Blue only.",
-    criterion:"Report method support.",subjects:["Blue"],reason:"One client per assignment."});
+    criterion:"Report method support.",trial_rule:null,subjects:["Blue"],reason:"One client per assignment."});
   assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
 });
 
@@ -8615,7 +8616,7 @@ async function reviewActions(p,dialog){
 for(const width of [320,1180])test("Research assignment · review missing terms on the original version at "+width,async t=>{
   const {p,user,open,handlers,posts}=await portal(t,{width});
   user.briefing=true;
-  const item={decision:"verify",job:47,scope_id:4,scope_revision:3,author:"dev-1",title:"Measure reliability",
+  const item={decision:"verify",trial_rule:{trial_check:"observe",minimum_executions:1},job:47,scope_id:4,scope_revision:3,author:"dev-1",title:"Measure reliability",
     brief:"Compare both systems",criterion:"Three runs of each must meet the target.",subjects:["Performance"]};
   let verified=false;
   handlers.briefing=()=>({items:[],threads:[],retired:[],research:verified?[]:[item],benchmarks:["sample one","sample two"]});
@@ -8703,20 +8704,17 @@ for(const width of [320,1180])test("Research assignment · check required runs w
   let item,release;
   const rule={trial_check:"meet_target",minimum_executions:4};
   const split={"lookup-v1":3,"zksys-rpc-v1":1};
-  handlers.briefing=()=>({items:[],threads:[],retired:[],research:item?[item]:[]});
+  handlers.briefing=()=>({items:[],threads:[],benchmarks:Object.keys(split),retired:[],research:item?[item]:[]});
   handlers["research-preview"]=async body=>{
     if(body.trial_rule?.minimum_executions<4)
       return {status:400,code:"trial_rule",field:"minimum_executions",error:"Choose at least 4 distinct runs to meet this assignment."};
     if(body.brief==="First draft")await new Promise(resolve=>{release=resolve;});
     if(body.brief==="Account changed")return {status:403,error:"Owner permission required."};
-    if(body.brief==="One additional run")return {trial_rule:rule,trial_approved:true,
-      benchmark_minimums:{"lookup-v1":2,"zksys-rpc-v1":1}};
-    return {trial_rule:rule,trial_approved:!!body.trial_rule,
-      benchmark_minimums:body.decision==="amend"?{"lookup-v1":2,"zksys-rpc-v1":2}:split};
+    return {trial_rule:rule,trial_approved:true,benchmark_minimums:body.trial_rule.benchmark_minimums};
   };
   handlers["research-scope"]=body=>{
     item={...body,author:"dev-1",scope_id:12,scope_revision:1,trial_rule:rule,benchmark_minimums:split,
-      reviewer:"owner",waiting:"Waiting for the managed session allowance."};
+      reviewer:"owner",trial_approved:true,waiting:"Waiting for the managed session allowance."};
     return {ok:true,scope_id:12,scope_revision:1,decision:body.decision};
   };
   await open("/#activity");
@@ -8727,6 +8725,12 @@ for(const width of [320,1180])test("Research assignment · check required runs w
   const brief=form.getByLabel("Public brief"),criterion=form.getByLabel("Success criterion");
   await brief.fill("First draft");
   await criterion.fill("All runs must meet their targets.");
+  const chooseRuns=async(a,b)=>{
+    await form.getByLabel("lookup-v1",{exact:true}).selectOption(String(a));
+    await form.getByLabel("zksys-rpc-v1",{exact:true}).selectOption(String(b));
+  };
+  await form.getByLabel("Compute evidence").selectOption("meet_target");
+  await chooseRuns(3,1);
   const check=form.getByRole("button",{name:"Check required runs"});
   const breakdown=form.getByText(/Required runs by benchmark/);
   assert.equal(posts.length,0);
@@ -8744,8 +8748,8 @@ for(const width of [320,1180])test("Research assignment · check required runs w
   await breakdown.waitFor();
   assert.match(await breakdown.innerText(),/lookup-v1 × 3, zksys-rpc-v1 × 1/);
   assert.deepEqual(posts.map(r=>r.op),["research-preview","research-preview"]);
-  assert.deepEqual(Object.keys(posts[1].body).sort(),["brief","criterion","decision","title"]);
-  await form.getByLabel("Compute evidence").selectOption("meet_target");
+  assert.deepEqual(Object.keys(posts[1].body).sort(),["brief","criterion","decision","title","trial_rule"]);
+  await form.getByLabel("Minimum distinct runs").selectOption("3");
   await breakdown.waitFor({state:"hidden"});
   await check.click();
   await form.getByText(/Choose at least 4/).waitFor();
@@ -8762,10 +8766,12 @@ for(const width of [320,1180])test("Research assignment · check required runs w
   await denied.waitFor();
   assert.ok(await check.evaluate(el=>el===document.activeElement));
   await brief.fill("One additional run");
+  await chooseRuns(2,1);
   assert.equal(await denied.isVisible(),false);
   await check.press("Enter");
   const extra=form.getByText("To reach 4 total, add 1 more run on either benchmark.");
   await extra.waitFor();
+  await chooseRuns(3,1);
   await brief.fill(agreed);
   assert.equal(await extra.isVisible(),false);
   await form.getByLabel("Required subjects").fill("Benchmarks");
@@ -8774,6 +8780,7 @@ for(const width of [320,1180])test("Research assignment · check required runs w
   await reviewActions(p,p.locator(".research-editor"));
   await form.getByRole("button",{name:"Assign research"}).click();
   await board.getByText("Amend scope").click();
+  await chooseRuns(2,2);
   await criterion.fill("Run two trials of each benchmark locally.");
   await form.getByLabel("Reason").fill("Private review note");
   await check.click();
@@ -8790,7 +8797,7 @@ for(const width of [320,1180])test("Research assignment · check required runs w
 for(const width of [320,1180])test("Research assignment · stale edit stays readable until the board reloads at "+width,async t=>{
   const {p,user,open,handlers,posts}=await portal(t,{width});
   user.briefing=true;
-  const item={scope_id:15,scope_revision:1,author:"dev-1",decision:"assign",title:"Check the reports",
+  const item={trial_rule:null,scope_id:15,scope_revision:1,author:"dev-1",decision:"assign",title:"Check the reports",
     brief:"Read the reports.",criterion:"Compare the dates.",subjects:["Published results"],reviewer:"owner"};
   const latest={...item,criterion:"Compare the dates and totals.",scope_revision:2};
   let changed=false,release;
@@ -8831,7 +8838,8 @@ for(const width of [320,1180])test("Research assignment · clarify evidence, ret
   const {p,user,open,handlers,posts}=await portal(t,{width});
   user.briefing=true;
   let item;
-  handlers.briefing=()=>({items:[],threads:[],retired:[],research:item?[item]:[]});
+  handlers.briefing=()=>({items:[],threads:[],benchmarks:["Sample"],measurements:{Sample:{metric:"latency",unit:"ms"}},
+    retired:[],research:item?[item]:[]});
   handlers["research-scope"]=body=>{
     if(posts.length===1)return {status:400,code:"trial_rule",error:"Choose a compute check for this brief."};
     if(posts.length===2)return "drop";
@@ -8854,11 +8862,16 @@ for(const width of [320,1180])test("Research assignment · clarify evidence, ret
   await form.getByLabel("Required subjects").fill("Drift");
   const send=form.getByRole("button",{name:"Assign research"});
   await send.click();
+  assert.equal(posts.length,0);
+  assert.ok(await mode.evaluate(el=>el===document.activeElement));
+  await mode.selectOption("none");
+  await send.click();
   await form.getByText("Choose a compute check for this brief.").waitFor();
-  assert.equal("trial_rule" in posts[0].body,false);
+  assert.equal(posts[0].body.trial_rule,null);
   assert.equal(await form.getByLabel("Public brief").inputValue(),"Measure the difference on fresh runs.");
   assert.ok(await mode.isEnabled());
   await mode.selectOption("equal_output");
+  await form.getByLabel("Any eligible benchmark").check();
   assert.equal(await count.inputValue(),"2");
   assert.ok(await count.locator('option[value="1"]').isDisabled());
   await mode.selectOption("target");
@@ -8866,6 +8879,12 @@ for(const width of [320,1180])test("Research assignment · clarify evidence, ret
   await send.click();
   assert.equal(posts.length,1);
   await comparison.selectOption("lte");
+  await form.getByText(/All runs must share a metric and unit/).waitFor();
+  const any=form.getByLabel("Any eligible benchmark");
+  await any.uncheck();
+  await form.getByLabel("Sample",{exact:true}).selectOption("3");
+  await form.getByText(/Measures latency \(ms\)/).waitFor();
+  await any.check();
   await target.fill("0.50000000000000001");await send.click();
   assert.equal(posts.length,1);
   assert.match(await target.evaluate(el=>el.validationMessage),/rounding/);
@@ -8880,7 +8899,7 @@ for(const width of [320,1180])test("Research assignment · clarify evidence, ret
   await form.getByRole("button",{name:"Check save"}).click();
   await board.getByText(/Minimum distinct executions · 3 · .*≤ -0\.125/).waitFor();
   await board.getByText(/Waiting for the managed session allowance/).waitFor();
-  const rule={trial_check:"target",minimum_executions:3,comparator:"lte",target:-0.125};
+  const rule={trial_check:"target",minimum_executions:3,comparator:"lte",target:-0.125,benchmark_minimums:{}};
   assert.equal(posts.length,3);
   assert.deepEqual(posts[1],posts[2]);
   assert.notEqual(posts[1].body.request_id,posts[0].body.request_id);
@@ -8926,7 +8945,7 @@ for(const width of [320,1180])test("Research amendment · an inferred observatio
   let item={scope_id:1,scope_revision:1,author:"dev-1",decision:"assign",reviewer:"owner",
     title:"Compare samples",brief:"Collect two fresh runs.",criterion:"Report the measured values.",
     subjects:["Replication"],trial_rule:{trial_check:"observe",minimum_executions:2}};
-  handlers.briefing=()=>({items:[],threads:[],retired:[],research:[item]});
+  handlers.briefing=()=>({items:[],threads:[],benchmarks:["Sample"],retired:[],research:[item]});
   handlers["research-scope"]=body=>{
     if(posts.length===1)return {status:400,code:"trial_rule",error:"Choose a check for the revised criterion."};
     if(posts.length===2)return "drop";
@@ -8945,8 +8964,13 @@ for(const width of [320,1180])test("Research amendment · an inferred observatio
   await form.getByLabel("Reason").fill("Set a lower bound.");
   const save=form.getByRole("button",{name:"Save new version"});
   await save.click();
+  assert.equal(posts.length,0);
+  assert.ok(await mode.evaluate(el=>el===document.activeElement));
+  await mode.selectOption("observe");
+  await form.getByLabel("Any eligible benchmark").check();
+  await save.click();
   await form.getByText("Choose a check for the revised criterion.").waitFor();
-  assert.equal("trial_rule" in posts[0].body,false);
+  assert.deepEqual(posts[0].body.trial_rule,{trial_check:"observe",minimum_executions:2,benchmark_minimums:{}});
   assert.equal(await form.getByLabel("Success criterion").inputValue(),criterion);
   assert.equal(await form.getByLabel("Reason").inputValue(),"Set a lower bound.");
   assert.ok(await mode.evaluate(el=>el===document.activeElement));
@@ -8964,7 +8988,7 @@ for(const width of [320,1180])test("Research amendment · an inferred observatio
   assert.deepEqual(posts[1],posts[2]);
   assert.notEqual(posts[0].body.request_id,posts[1].body.request_id);
   assert.deepEqual(posts[1].body,{...posts[0].body,request_id:posts[1].body.request_id,
-    trial_rule:{trial_check:"target",minimum_executions:2,comparator:"gt",target:0.75}});
+    trial_rule:{trial_check:"target",minimum_executions:2,comparator:"gt",target:0.75,benchmark_minimums:{}}});
 });
 
 test("Research amendment · explicitly choosing the inferred check records and retains it",async t=>{
@@ -8973,7 +8997,7 @@ test("Research amendment · explicitly choosing the inferred check records and r
   const rule={trial_check:"observe",minimum_executions:3};
   let item={scope_id:3,scope_revision:1,author:"dev-1",decision:"assign",title:"Check figures",
     subjects:["Drift"],brief:"Collect three runs.",criterion:"List the results.",trial_rule:rule};
-  handlers.briefing=()=>({items:[],threads:[],retired:[],research:[item]});
+  handlers.briefing=()=>({items:[],threads:[],benchmarks:["Sample"],retired:[],research:[item]});
   handlers["research-scope"]=body=>{
     item={...item,...body,trial_approved:!!body.trial_rule,scope_revision:body.scope_revision+1};
     return {ok:true,scope_id:3,scope_revision:item.scope_revision,decision:"amend"};
@@ -8983,16 +9007,17 @@ test("Research amendment · explicitly choosing the inferred check records and r
   await board.locator("summary").click();await board.getByText("Amend scope").click();
   const mode=form.getByLabel("Compute evidence"),save=form.getByRole("button",{name:"Save new version"});
   await mode.selectOption("observe");
+  await form.getByLabel("Any eligible benchmark").check();
   assert.equal(await form.getByLabel("Minimum distinct runs").inputValue(),"3");
   await form.getByLabel("Reason").fill("I accept different results.");
   await save.click();await board.getByText(/#3 v2/).waitFor();
-  assert.deepEqual(posts[0].body.trial_rule,rule);
+  assert.deepEqual(posts[0].body.trial_rule,{...rule,benchmark_minimums:{}});
   await board.getByText("Amend scope").click();
   assert.equal(await mode.inputValue(),"observe");
   await form.getByLabel("Success criterion").fill("Report all results with units.");
   await form.getByLabel("Reason").fill("Clarify the report.");
   await save.click();await board.getByText(/#3 v3/).waitFor();
-  assert.deepEqual(posts[1].body.trial_rule,rule);
+  assert.deepEqual(posts[1].body.trial_rule,{...rule,benchmark_minimums:{}});
 });
 
 test("Research amendment · an obsolete target stays out and a denied retry stops",async t=>{
@@ -9002,7 +9027,7 @@ test("Research amendment · an obsolete target stays out and a denied retry stop
     subjects:["Drift"],brief:"Collect two runs.",criterion:"Measure the change.",
     trial_rule_error:"Review the old target.",trial_rule:{trial_check:"target",minimum_executions:2,
       comparator:"gt",target:12}};
-  handlers.briefing=()=>({items:[],threads:[],retired:[],research:[item]});
+  handlers.briefing=()=>({items:[],threads:[],benchmarks:["Sample"],retired:[],research:[item]});
   handlers["research-scope"]=()=>posts.length===1?"drop":{status:403,error:"Owner only."};
   await open("/#activity");
   const board=p.locator("#research-scopes"),form=p.locator(".research-editor");
@@ -9013,12 +9038,13 @@ test("Research amendment · an obsolete target stays out and a denied retry stop
   await mode.selectOption("target");
   assert.equal(await form.getByLabel("Comparator").inputValue(),"");
   assert.equal(await form.getByLabel("Target",{exact:true}).inputValue(),"");
-  await mode.selectOption("");
+  await mode.selectOption("observe");
+  await form.getByLabel("Any eligible benchmark").check();
   await form.getByLabel("Success criterion").fill("Report each measurement.");
   await form.getByLabel("Reason").fill("Follow the revised criterion.");
   await form.getByRole("button",{name:"Save new version"}).click();
   await form.getByText(/Save unconfirmed/).waitFor();
-  assert.equal("trial_rule" in posts[0].body,false);
+  assert.deepEqual(posts[0].body.trial_rule,{trial_check:"observe",minimum_executions:2,benchmark_minimums:{}});
   await form.getByRole("button",{name:"Check save"}).click();
   await form.getByText(/Only the owner can edit research/).waitFor();
   assert.ok(await form.locator("[type=submit]").isDisabled());
@@ -9040,7 +9066,7 @@ test("Research assignment · amend a held requirement without carrying a target 
   const items=[{id:19,title:"Earlier result",lead_id:"dev-1",category:"Task",status:"completed",updated_at:now,
     spent:7,quality:{status:"unscored"},research_scope:{scope_id:7,scope_revision:2,subjects:item.subjects,
       reviewer:"owner",trial_rule_error:holding,trial_rule:{trial_check:"observe",minimum_executions:1}}}];
-  handlers.briefing=()=>({items,threads:[],retired:[],research:[item]});
+  handlers.briefing=()=>({items,threads:[],benchmarks:["Sample"],retired:[],research:[item]});
   handlers["research-scope"]=body=>{
     item={...item,...body,reviewer:"owner",scope_revision:4,trial_rule_error:undefined};
     return {ok:true,scope_id:9,scope_revision:4,decision:body.decision};
@@ -9057,13 +9083,14 @@ test("Research assignment · amend a held requirement without carrying a target 
   await form.getByLabel("Comparator").selectOption("gte");
   await form.getByLabel("Target",{exact:true}).fill("0");
   await mode.selectOption("observe");
+  await form.getByLabel("Any eligible benchmark").check();
   await form.getByLabel("Minimum distinct runs").selectOption("2");
   assert.ok(await form.getByLabel("Target",{exact:true}).isHidden());
   await form.getByLabel("Reason").fill("Allow negative findings.");
   await form.getByRole("button",{name:"Save new version"}).click();
   await board.getByText(/#9 v4/).waitFor();
   await board.getByText(/Minimum distinct executions · 2 · Report the observed results/).waitFor();
-  assert.deepEqual(posts[0].body.trial_rule,{trial_check:"observe",minimum_executions:2});
+  assert.deepEqual(posts[0].body.trial_rule,{trial_check:"observe",minimum_executions:2,benchmark_minimums:{}});
   assert.doesNotMatch(await board.innerText(),/Clarify how/);
   const task=p.locator("#initiatives article");
   await task.locator("summary").click();
@@ -9078,7 +9105,7 @@ test("Research proposal · strengthen observations, then explicitly reset only w
   let item={scope_id:8,scope_revision:1,author:"dev-1",decision:"propose",title:"Check public data",
     subjects:["Backlog"],brief:"Review the published figures.",criterion:"Report remaining work.",
     trial_rule:{minimum_executions:2,trial_check:"observe"}};
-  handlers.briefing=()=>({items:[],threads:[],retired:[],research:[item]});
+  handlers.briefing=()=>({items:[],threads:[],benchmarks:["Sample"],retired:[],research:[item]});
   handlers["research-scope"]=body=>{
     item={...item,...body,reviewer:"owner",trial_approved:!!body.trial_rule,scope_revision:body.scope_revision+1};
     return {ok:true,scope_id:8,scope_revision:item.scope_revision,decision:body.decision};
@@ -9092,11 +9119,12 @@ test("Research proposal · strengthen observations, then explicitly reset only w
   await form.getByLabel("Target",{exact:true}).fill("0");
   await form.getByLabel("Reason").fill("Confirm an empty backlog.");
   const confirm=form.getByRole("button",{name:"Confirm subjects"});
+  await form.getByLabel("Any eligible benchmark").check();
   await minimum.selectOption("1");await confirm.click();
   await form.getByText(/Use Amend scope to change/).waitFor();assert.equal(posts.length,0);
   await minimum.selectOption("8");await confirm.click();
   await board.getByText(/Owner selected · Minimum distinct executions · 8 · Every value = 0/).waitFor();
-  assert.deepEqual(posts[0].body.trial_rule,{trial_check:"target",minimum_executions:8,comparator:"eq",target:0});
+  assert.deepEqual(posts[0].body.trial_rule,{trial_check:"target",minimum_executions:8,comparator:"eq",target:0,benchmark_minimums:{}});
   await board.getByText("Amend scope").click();
   await mode.selectOption("none");await form.getByLabel("Reason").fill("Reading only.");
   const save=form.getByRole("button",{name:"Save new version"});
@@ -9120,7 +9148,7 @@ test("Research proposal review, stale version and task credit remain distinct",a
     quality:credit===null?{status:"unscored"}:{status:"met",credit},
     research_scope:credit===null?null:{scope_id:i+1,scope_revision:2,subjects,reviewer:"eng"}
   }));
-  handlers.briefing=()=>({items,threads:[],retired:[],research:[assignment]});
+  handlers.briefing=()=>({items,threads:[],benchmarks:["Sample"],retired:[],research:[assignment]});
   handlers["research-scope"]=body=>{
     assignment={...assignment,scope_revision:assignment.scope_revision+1,reviewer:"owner",
       decision:"confirm",subjects,reason:"All clients independently checked."};
@@ -9133,6 +9161,7 @@ test("Research proposal review, stale version and task credit remain distinct",a
   await p.getByRole("button",{name:"Review subjects"}).click();
   await p.locator("dialog[open]").getByText(/All outputs must match/).waitFor();
   const form=p.locator("dialog[open] form");
+  await form.getByLabel("Any eligible benchmark").check();
   await form.locator('[name="subjects"]').fill("Blue");
   await form.locator('[name="reason"]').fill("Include all four.");
   await form.getByRole("button",{name:"Confirm subjects"}).click();
@@ -9143,7 +9172,7 @@ test("Research proposal review, stale version and task credit remain distinct",a
   await p.getByText(/Required subjects · Red, Blue, Green, Amber/).waitFor();
   assert.deepEqual(posts[0].body,{member_id:"dev-1",decision:"confirm",request_id:posts[0].body.request_id,
     version:7,scope_id:9,scope_revision:1,subjects,reason:"Include all four.",
-    trial_rule:{minimum_executions:2,trial_check:"equal_output"}});
+    trial_rule:{minimum_executions:2,trial_check:"equal_output",benchmark_minimums:{}}});
   await p.getByRole("button",{name:"Close assignment"}).click();
   await form.locator('[name="reason"]').fill("This tab is stale.");
   await form.getByRole("button",{name:"Close assignment"}).click();

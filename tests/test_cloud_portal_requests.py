@@ -58,6 +58,35 @@ class PortalRequests(TestCase):
             return (org_store.settings(db)["version"],org_routes.settings(db,self.service.swarm)["active"],
                     org_sessions.overview(db,0)["revision"])
 
+    def test_owner_target_survives_the_wire_or_is_rejected_before_retry_lookup(self):
+        proposal=dict(decision="assign",title="Check",brief="Measure throughput.",criterion="Check each result.",
+                      trial_rule=dict(minimum_executions=2,trial_check="target",comparator="gte",
+                                      target="replace",benchmark_minimums={}))
+        def submit(token,status,op="research-scope"):
+            data=proposal if op=="research-preview" else dict(proposal,version=1,request_id="target-1",
+                                                            member_id="protocol-research",subjects=["Throughput"])
+            body=json.dumps(data).replace('"replace"',token)
+            reply=self.client.post(API+op,content=body,headers={"Content-Type":"application/json"})
+            self.assertEqual(reply.status_code,status,reply.text)
+            return reply.json()
+        rounded="0.37500000000000001"
+        self.service.identity.validate.return_value=SimpleNamespace(role="viewer")
+        submit(rounded,403)
+        self.service.identity.validate.return_value=self.owner
+        for op in ("research-preview","research-scope"):
+            self.assertEqual(submit(rounded,400,op)["code"],"trial_rule")
+        self.assertEqual(submit("0.375",200,"research-preview")["trial_rule"]["target"],0.375)
+        first=submit("0.375",200)
+        submit(rounded,400)
+        submit("0.3750000000000001",409)
+        self.assertEqual(submit("375e-3",200),first)
+        board=self.client.get(API+"briefing").json()
+        item,=board["research"]
+        self.assertEqual(item["trial_rule"]["target"],0.375)
+        self.assertEqual(sorted(board["measurements"]),board["benchmarks"])
+        for info in board["measurements"].values():
+            self.assertTrue(info["metric"] and info["unit"])
+
     def test_check_run_requirements_has_no_effect_and_uses_the_same_split_as_saving(self):
         route="research-preview"
         source="The paper reports these counts: “lookup-v1: 3 trials\nzksys-rpc-v1: 1 trial.”"
@@ -78,6 +107,11 @@ class PortalRequests(TestCase):
         self.assertIsNone(self.post(route,dict(proposal,criterion="Cite the findings.",trial_rule=None))["trial_rule"])
         proposal.update(trial_rule=dict(minimum_executions=4,trial_check="meet_target",
                                         benchmark_minimums={"lookup-v1":3,"zksys-rpc-v1":1}))
+        over=dict(proposal["trial_rule"],minimum_executions=8,
+                  benchmark_minimums={"lookup-v1":7,"zksys-rpc-v1":2})
+        warning=self.post(route,dict(proposal,trial_rule=over),400)
+        self.assertEqual(warning["field"],"benchmark_minimums")
+        self.assertIn("split",warning["error"])
         preview=self.post(route,proposal)
         self.assertEqual(preview["benchmark_minimums"],{"lookup-v1":3,"zksys-rpc-v1":1})
         self.assertEqual(preview["trial_rule"]["minimum_executions"],4)
@@ -110,7 +144,7 @@ class PortalRequests(TestCase):
 
     def test_owner_research_scope_is_versioned_before_any_session_is_enabled(self):
         payload=dict(version=1,request_id="research-1",member_id="protocol-research",decision="assign",
-                     title="Client check",brief="Compare all clients.",criterion="Report method support.",
+                     title="Client check",brief="Compare all clients.",criterion="Report method support.",trial_rule=None,
                      subjects=["Red","Blue","Green","Amber"])
         self.service.identity.validate.return_value=SimpleNamespace(role="viewer")
         self.post("research-scope",payload,403)

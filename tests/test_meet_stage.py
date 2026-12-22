@@ -172,6 +172,21 @@ class Visit(IsolatedAsyncioTestCase):
                 self.assertEqual(pose(pcm), want)
                 self.assertEqual(pose(bytes(2400)), 0)
 
+    def test_refreshes_keep_the_time_of_the_participants_turn(self):
+        stage = meet.cloud_meet_stage.Stage(None,None,None)
+        stage.visible = stage.articulated = True
+        elapsed = 0
+        clock = SimpleNamespace(monotonic=lambda:10+elapsed, time=lambda:200+elapsed)
+        with patch.object(meet.cloud_meet_stage,"time",clock):
+            self.assertEqual(stage._heard_at(),0)
+            stage.listening()
+            for elapsed in (.5, 1, 3):
+                self.assertEqual(stage._heard_at(),200000)
+            stage.listening()
+            self.assertEqual(stage._heard_at(),203000)
+            stage.show_camera(False,"stop")
+            self.assertEqual(stage._heard_at(),0)
+
     def test_each_visible_camera_notices_a_turn_once_and_clears_it_on_stop(self):
         left, right = [meet.cloud_meet_stage.Stage(None,None,None) for _ in range(2)]
         clock = SimpleNamespace(monotonic=lambda:10)

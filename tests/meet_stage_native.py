@@ -104,6 +104,18 @@ class Frames(unittest.TestCase):
             with self.assertRaises(ValueError):
                 self.output.render(display.Packet.accept(invalid))
 
+    def test_turn_timestamp_survives_refresh_without_renewing_attention(self):
+        prior = None
+        for elapsed in (0, 1, 2):
+            with patch.object(display.time,"time",return_value=200+elapsed), \
+                    patch.object(display.time,"monotonic",return_value=10+elapsed):
+                prior = display.Packet.accept(state(heard_at=200000),prior)
+                self.assertAlmostEqual(prior.heard_at(),10)
+                self.assertLess(display.Packet.accept(state()).heard_at(),0)
+                for invalid in (-1,True,210000):
+                    with self.assertRaises(ValueError):
+                        display.Packet.accept(state(heard_at=invalid))
+
     def test_replacement_withdrawal_and_late_packets(self):
         first = display.Packet.accept(state(deck=deck(),portrait="p01", motion="articulation"))
         repeat = display.Packet.accept(dict(first.data), first)

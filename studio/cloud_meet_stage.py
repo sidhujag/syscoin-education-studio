@@ -12,6 +12,7 @@ from . import call_media, cloud_calendar, cloud_voice, org_attendance, org_store
 from .attendee import AttendeeProvider, STAGE_ORIGIN
 
 LOG = logging.getLogger(__name__)
+TURN_WINDOW = 1.4
 
 
 def speech_pose(pcm):
@@ -142,7 +143,14 @@ class Stage:
             now = time.monotonic()
             if now >= self.attending_until:
                 self.changed.set()  # First sound, never every partial caption.
-            self.attending_until = now+1.4
+            self.attending_until = now + TURN_WINDOW
+
+    def _heard_at(self):
+        # Timestamp the turn, not the refresh carrying it. Use the same clock as the speech cues.
+        if not self.attending_until:
+            return 0
+        elapsed = time.monotonic() - (self.attending_until - TURN_WINDOW)
+        return int((time.time() - elapsed) * 1000)
 
     def played(self, until, frame):
         now = time.monotonic()
@@ -243,7 +251,7 @@ class Stage:
                     packet["speaking"] = time.monotonic() < self.play_until
                     if self.articulated:
                         packet["levels"] = self._upcoming(expires)
-                        packet["listening"] = time.monotonic() < self.attending_until
+                        packet["heard_at"] = self._heard_at()
                     async with asyncio.timeout(2):
                         await peer.send(json.dumps(packet, ensure_ascii=False))
                         status = await peer.recv()

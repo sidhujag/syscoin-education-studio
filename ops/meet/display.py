@@ -109,7 +109,9 @@ class Packet:
         now = time.monotonic()
         order = (data["camera_order"], data["sequence"])
         motion, portrait, deck = data["motion"], data["portrait"], data["deck"]
-        if (type(data.get("listening", False)) is not bool or not _number(data["expires"]) or not all(map(_number, order))
+        heard = data.get("heard_at", 0)
+        if (not _number(data["expires"]) or not _number(heard) or heard >= data["expires"]
+                or not all(map(_number, order))
                 or not paint._text(data["name"],128) or type(data["speaking"]) is not bool
                 or (type(motion) is not bool and motion != "articulation")
                 or (not re.fullmatch(FACE,portrait) if motion else portrait != "")):
@@ -142,6 +144,11 @@ class Packet:
                     raise ValueError()
                 camera_start = prior.camera_start
         return cls(data, now + remaining, order, camera_start, deck_start)
+
+    def heard_at(self):
+        """A repeat of the same packet cannot turn into another listening event."""
+        stamp = self.data.get("heard_at")
+        return self.deadline + (stamp - self.data["expires"]) / 1000 if stamp else float("-inf")
 
     def level(self):
         if not self.data["speaking"]:
@@ -190,19 +197,17 @@ class Performance:
         self.clip = clip
         self.part, self.prior = 0, -1
         self.start, self.rate = now, 1.
-        self.heard = self.spoke = self.soft = float("-inf")
+        self.spoke = self.soft = float("-inf")
 
     def at(self, packet, now):
         level = packet.level()
-        if packet.data.get("listening"):
-            self.heard = now
         if level:
             if now - self.spoke > .17:
                 self.soft = now + .028
             self.spoke = now
         elapsed = (now - self.start) * self.rate
         if elapsed >= TAKE:
-            part = _choice(self.part, self.prior, now, self.heard, self.spoke, random.random())
+            part = _choice(self.part, self.prior, now, packet.heard_at(), self.spoke, random.random())
             self.prior, self.part = self.part, part
             self.clip.begin_take(part * TAKE)
             self.rate = .93 + .14 * random.random()

@@ -238,10 +238,13 @@ def _new_record(current, previous, header, clock):
 _PROSE_DASH = re.compile(r"[\u2012-\u2015](?=[^\W\d_])")
 _REFERENCE = re.compile(rf"#?\w(?:{_ID_CHAR}*\w)?")
 _PREDICATE = re.compile(r"\s+(?:now|still|already|no longer|has|had|is|was|will|can|must|"
-                        r"should|needs?|became|remains?|uses?|moved|changed)\b", re.I)
+                        r"should|needs?|became|remains?|uses?|moved|went|switched|changed|"
+                        r"(?:\w+ed|\w+s)\s+(?:its|from|to|into|on|at|by|as|back|out|again|with))\b", re.I)
+_LIST_NOUN = re.compile(r"(?:id|identifier|no|num(?:ber)?|ref(?:erence)?|code|name|label|key)s?")
+_ARTICLE_NOUN = re.compile(r"\s+(?:new|different|second|separate|another|small|large|recent|single)\s+\w+\b", re.I)
 
 
-def _refers_back(current, body, implicit, identifiers=()):
+def _refers_back(current, body, implicit, identifiers=(), siblings=()):
     """A sibling changes the implied subject, never the meaning of a named reference."""
     subject, identifier = (part.casefold() for part in current.groups())
     plural = {subject+"s"}
@@ -249,22 +252,40 @@ def _refers_back(current, body, implicit, identifiers=()):
         plural.add(subject+"es")
     elif subject.endswith("y") and subject[-2:-1] not in "aeiou":
         plural.add(subject[:-1]+"ies")
-    cues = {*_PREPOSITIONS, subject, *plural, "to", "number", "no", "id"}
+    kinds = plural | {subject}
+    cues = {*_PREPOSITIONS, *kinds, "to", "number", "no", "id"}
     # Neither the hour nor the minutes in "moved to 2:30" name a record.
     # Preserve compact IDs such as 3PM and the break after a timestamp.
     if not _CLOCK.fullmatch(identifier):
         body = _CLOCK.sub(" ; ", body)
+    # Retain the boundary even after splitting prose from a short name
+    # that is also a common word (e.g. "A—its status changed").
+    attached = set()
     if _PROSE_DASH.search(body):
         def segment(match):
             token = match[0]
             if token.lstrip("#").casefold() in identifiers:
                 return token
             # In "P—Q—use ..." preserve the longest declared compound ID.
-            for dash in reversed(list(_PROSE_DASH.finditer(token, 0, 67))):
-                part = token[:dash.start()]
-                if part.lstrip("#").casefold() in identifiers:
-                    return part+" "+_PROSE_DASH.sub(" ", token[dash.end():])
-            return _PROSE_DASH.sub(" ", token)
+            # Either side of a dash can be prose. At each boundary keep the
+            # longest declared compound, replacing only the separating dash.
+            breaks = [m.start() for m in _PROSE_DASH.finditer(token)]
+            chunks, start, i = [], 0, 0
+            while i < len(breaks):
+                if len(token)-start <= 65 and token[start:].lstrip("#").casefold() in identifiers:
+                    break
+                end = breaks[i]
+                j = i
+                while j < len(breaks) and breaks[j] - start <= 65:
+                    if token[start:breaks[j]].lstrip("#").casefold() in identifiers:
+                        attached.add(match.start()+start)
+                        end = breaks[j]
+                        i = j
+                    j += 1
+                chunks.append(token[start:end])
+                start = end+1
+                i += 1
+            return " ".join([*chunks,token[start:]])
         body = _REFERENCE.sub(segment, body)
     article = identifier in ("a", "an", "the")
     # Keep the colon in an ISO time from turning the preceding word into a label.
@@ -279,11 +300,19 @@ def _refers_back(current, body, implicit, identifiers=()):
         word = raw.lstrip("#").casefold()
         # Keep a set of coordinated IDs together ("orders 7 and 8 only").
         # A conjunction before an unrelated quantity gives no such evidence.
-        listing = prior in plural or (listing and (
-            prior in ("and", "or") or word in ("and", "or") or
-            body[offset:match.start()].strip() in (",", "&")))
+        # Labels such as "IDs" describe the entire coordinated group.
+        # Either the record kind or the label can carry the plural.
+        if prior in kinds or (previous in kinds and _LIST_NOUN.fullmatch(prior)):
+            listing = "plural" if prior in plural or prior.endswith("s") or previous in plural else "singular"
+        elif not (prior in ("and", "or") or word in ("and", "or") or
+                  body[offset:match.start()].strip(" \t\r\n()") in (",", "&", "/")):
+            listing = False
         if implicit and _CHANGE.fullmatch(word) and body[match.end():match.end()+1] not in ("[", "]"):
-            return True
+            # A declared sibling can be the subject of a transition.
+            # A sentence break still starts an independent correction.
+            if not (prior in siblings and body[offset:match.start()].isspace()
+                    and word.endswith("ed") and re.match(r"\s+(?:from|to|its)\b", body[match.end():], re.I)):
+                return True
         if implicit and word == subject and prior in ("this", "that", "same"):
             return True
         if word == identifier:
@@ -298,19 +327,26 @@ def _refers_back(current, body, implicit, identifiers=()):
             quoted = before != gap
             # Exclude a stored value such as state[IN] or code=[ "7" ].
             literal = before.endswith(("[", "{", "(", "<", "=")) and _VALUE_END.match(body, match.end())
-            if literal and prior in cues and before == "(":
-                # An aside after the named subject ("lot (B7)") identifies
-                # it. A stored value such as tag(B7) still has no such cue.
-                literal = not body[offset:match.start()].startswith((" ", "\t", "\n"))
+            if literal and (prior in cues or listing) and before.endswith("("):
+                # Parenthesized names can also be coordinated. Field values
+                # like tag(B7) stay literal without a subject cue.
+                literal = not body[offset:match.start()][:1].isspace()
             if article:
-                named = (raw.isupper() and not _CHANGE.match(body, match.end()+1)
-                         and (not ordinary or _PREDICATE.match(body, match.end())))
+                named = listing or raw.isupper() and (
+                    match.start() in attached or _PREDICATE.match(body, match.end())
+                    or (not ordinary and not _CHANGE.match(body, match.end()+1)
+                        and not _ARTICLE_NOUN.match(body, match.end())))
             elif word.isdecimal():
                 # Distinguish a bare subject from a quantity ("and 7 items")
                 # or another numbered entity ("for account 7").
-                other = (previous in _PREPOSITIONS or previous == "to") and prior not in cues
+                other = (previous in _PREPOSITIONS or previous == "to" or _CHANGE.fullmatch(previous)) and prior not in cues
                 quantity = prior in ("and", "or", "plus") and re.match(r"\s+\w+[.!,;]?\s*$", body[match.end():])
-                named = bool(before) or listing or not (other or quantity)
+                # A singular record can be followed by an unrelated count
+                # ("order 38 and 17 packages"). Plural headers govern the
+                # whole list, including a trailing adverb ("... 17 only").
+                count = quantity and re.match(r"\s+\w+s\b", body[match.end():], re.I)
+                grouped = listing and (listing == "plural" or not count)
+                named = bool(before) or grouped or not (other or quantity)
             else:
                 named = identifier not in cues or raw.isupper() or (not prior and raw.istitle())
             if not literal and (quoted or named):
@@ -415,6 +451,8 @@ def record_input(question, source, *, legacy=False):
         # Nested captions and timestamps do not end a reference. Check
         # whole entries, excluding genuine sibling IDs from the prose.
         identifiers = {h[2].casefold() for h in heads}
+        siblings = {h[2].casefold() for h in heads if h[1].casefold() == head[1].casefold()}
+        siblings.discard(head[2].casefold())
         start = other.end()
         for h in heads[index + 2:]:
             when = _CLOCK.match(source, h.start(2))
@@ -422,12 +460,12 @@ def record_input(question, source, *, legacy=False):
                 continue
             if not _new_record(head, source[start:h.start()].rstrip(" \t"), h, when):
                 continue
-            if _refers_back(head, source[start:h.start()], ambiguous, identifiers):
+            if _refers_back(head, source[start:h.start()], ambiguous, identifiers, siblings):
                 return None
             start = h.end()
             if h[1].casefold() == head[1].casefold():
                 ambiguous = False
-        if _refers_back(head, source[start:], ambiguous, identifiers):
+        if _refers_back(head, source[start:], ambiguous, identifiers, siblings):
             return None
     record = source[head.start():end].rstrip()
     # Shared authorizations cover one line. Never drop a continuation or

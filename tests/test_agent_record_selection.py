@@ -308,6 +308,36 @@ class Records(TestCase):
             self.assertEqual(agent_discovery.record_input(
                 "Read the area for lot I.",base+sibling+whole+" area[west]."),base)
 
+    def test_labels_qualify_an_entire_list_of_record_ids(self):
+        for code in ("7","M4","A"):
+            goal = f"Read the area for box {code}."
+            row = f"box {code}: area[east]."
+            notes = row+" box 18: area[north]. Note #3: "
+            for group in ("box IDs", "box numbers", "boxes"):
+                for names in (f"18 and {code}", f"{code} and 18", f"(18) and ({code})",
+                              f"({code}) and (18)", f"18, 19, and {code}"):
+                    with self.subTest(group=group, names=names):
+                        self.assertIsNone(agent_discovery.record_input(
+                            goal,notes+f"Use area[west] for {group} {names} only."))
+            for gap in (" ", "\t", "\u00a0", "\u202f"):
+                self.assertIsNone(agent_discovery.record_input(
+                    goal,notes+f"Moved box{gap}({code}) to area[west]."))
+            for valid in ("A new delivery arrived. Store it in area[west].",
+                          "For box 18 and 7 packages.", "For account 7.", f"Scanned tag ({code})."):
+                with self.subTest(code=code,valid=valid):
+                    self.assertEqual(agent_discovery.record_input(goal,notes+valid),row)
+
+    def test_a_letter_can_be_the_subject_of_a_change_and_longer_ids_stay_whole(self):
+        rows = "lot A: area[first]. lot A—East: area[second]. lot A—West: area[third]. Log #8: "
+        for note,affected in (("A changed from first to fourth.","A"), ("A—its area is now fourth.","A"),
+                             ("Check lot—A—East—use area[fourth].","A—East"),
+                             ("Check lot—A—West.","A—West"), ("Check lot A—East.","A—East")):
+            for ident,area in (("A","first"), ("A—East","second"), ("A—West","third")):
+                with self.subTest(ident=ident,note=note):
+                    expected = None if affected == ident else f"lot {ident}: area[{area}]."
+                    self.assertEqual(agent_discovery.record_input(
+                        f"Read the area for lot {ident}.",rows+note),expected)
+
     def test_clock_and_articles_in_later_notes_are_not_bare_references(self):
         for code in ("A", "2", "30"):
             selected = f"task {code}: target[first]."

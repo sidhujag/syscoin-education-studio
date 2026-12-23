@@ -9,18 +9,18 @@ from .agent_store import digest
 
 
 _PAGE = 20
-_CARD = ("key", "kind", "title", "summary", "byline", "scope", "timestamp", "source", "task_key", "status")
+_CARD = ("key", "kind", "title", "summary", "byline", "scope", "timestamp", "source", "task_key", "status", "published")
 _TEXT = ("title", "body", "source", "name")
 
 
 def _entry(key, kind, text, at, *, scope="Studio", status="reference", task_key="",
-           version="", checked="", revision=0, example=""):
+           version="", checked="", revision=0, example="", published=False):
     summary = " ".join(text["body"].split())
     return dict(key=key, kind=kind, title=text["title"], byline=text["name"],
                 summary=summary if len(summary)<=180 else summary[:179].rstrip()+"…",
                 body=text["body"], source=text["source"], scope=scope, timestamp=int(at),
                 status=status, task_key=task_key, version=version, revision=revision,
-                checked=checked, example=example, evidence=[], checks=0, uses=0,
+                published=published, checked=checked, example=example, evidence=[], checks=0, uses=0,
                 local_checks=0, local_uses=0)
 
 
@@ -81,7 +81,7 @@ def _contributions(scope, kind, detail, ref):
         if not text:
             continue
         item = _entry(key, category, text, row["created"], status=method_status(row), task_key=f"peer:{row['target']}",
-                      revision=row["version"], version=str(row["version"]))
+                      revision=row["version"], version=str(row["version"]), published=row.get("published", False))
         if detail:
             _evidence(board, row, item)
         yield item

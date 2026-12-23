@@ -18,6 +18,7 @@ from .agent_store import database, digest, encode, identifier, text
 
 
 _KINDS = {"memory", "result", "tool", "read", "use", "publication", "relay", "review", "tool_signoff"}
+_METHOD_ACCESS = frozenset(("read", "use"))
 _SCHEMA = (
     """CREATE TABLE IF NOT EXISTS org_portable_space (
         singleton INTEGER PRIMARY KEY CHECK(singleton=1), id TEXT NOT NULL)""",
@@ -51,6 +52,9 @@ class Binding:
     relay: bool = field(default=False, compare=False)
     peers: tuple = field(default=(), compare=False)
     _current: Callable[[object], bool] | None = field(default=None, compare=False, repr=False)
+
+    # A hint for planning only. The transaction always checks the live grant.
+    can_use_methods: bool = field(default=False, compare=False)
 
     def during(self, assigned):
         """Restrict one call on the trusted host. Never change the connected session."""
@@ -144,10 +148,12 @@ class Studio:
 
     def _check(self, db, identity, *kinds, expected=None):
         row = _present(db) and _live(db, self.actor, identity, self._now())
-        if not row or not set(kinds) <= set(json.loads(row["kinds"])):
+        allowed = set(json.loads(row["kinds"])) if row else set()
+        if not row or not set(kinds) <= allowed:
             raise Unavailable("Reconnect with current Studio permission for this operation.")
         space = db.execute("SELECT id FROM org_portable_space").fetchone()[0]
-        binding = Binding(space, self.actor, identity, row["revision"], "relay" in json.loads(row["kinds"]))
+        binding = Binding(space, self.actor, identity, row["revision"], "relay" in allowed,
+                          can_use_methods=_METHOD_ACCESS <= allowed)
         if expected and binding != expected:
             raise Unavailable("The Studio revision changed. Reconnect and review this selection.")
         # Recheck after acquiring the workspace transaction. A queued write
@@ -300,10 +306,13 @@ class Studio:
                 (self.actor, key, version)).fetchone()
             return dict(row) if row else None
 
+    def _check_method_access(self, db, binding):
+        self._check(db, binding.identity, *_METHOD_ACCESS, expected=binding)
+
     def methods(self, binding):
         """Fetch approved, executable descriptions without sending any personal query or input."""
         with self._db() as db:
-            self._check(db, binding.identity, "read", "use", expected=binding)
+            self._check_method_access(db, binding)
             return list(self._entries(db, binding, tools_only=True))
 
     def search(self, binding, query):
@@ -336,7 +345,7 @@ class Studio:
                 r"goal:[0-9a-f]{32}", objective_ref):
             raise ValueError("Choose one objective or its accounting reference.")
         with self._db(write=True) as db:
-            self._check(db, binding.identity, "read", "use", expected=binding)
+            self._check_method_access(db, binding)
             if reply is not None:
                 # Validate the wake and the tool under the same workspace lock.
                 self._check_reply(db, binding, reply)

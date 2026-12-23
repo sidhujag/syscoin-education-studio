@@ -13,7 +13,7 @@ function record(item,library){
   const label=item.state==="claimed"&&item.claimant_name?"Claimed by "+item.claimant_name:
     states[item.state]||(method&&item.state==="active"?item.contested?"Disputed":
     item.recommended&&item.uses?"Recommended · Reused by another operator":item.local_uses?"Team reuse only":
-    item.checks?"Checked by another operator":item.local_checks?"Team checks only":item.published?"Tests passed":"Untested":"");
+    item.checks?"Checked by another operator":item.local_checks?"Team checks only":item.published?"Tests passed":"No reported checks":"");
   const entry=node("details","learn-item"),head=node("summary");
   head.append(node("strong","",item.title));
   const line=["#"+item.id,item.name,kind,label,item.target&&"On #"+item.target];

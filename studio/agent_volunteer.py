@@ -89,6 +89,9 @@ class Volunteer:
                     return Offer(member, need, method, 0, "Ask a qualified contact before spending a call.")
                 # Let the volunteer answer before duplicating their work.
                 return
+            # Losing access to a requested method isn't a decision to buy a guess.
+            if not agent._binding.can_use_methods and any(m.startswith("ask:") for m in tried):
+                return
         action = "practice" if can_practice else "apply" if found else "answer"
         with agent.store() as db:
             routes = self._routes(db, objective, "answer" if action == "answer" else "plan")

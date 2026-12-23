@@ -60,7 +60,7 @@ const findKinds={people:["person"],methods:["method"],knowledge:["note","guide",
   lessons:["solution"],apps:["app"],operations:["operation"]};
 function sourceLabel(item){
   const evidence={contested:"Disputed",proven:"Used by another operator",checked:"Checked by another operator",
-    local:"Team checks only",untested:"Untested"};
+    local:"Team checks only",untested:"No reported checks"};
   return line(findKind[item.kind],item.kind==="solution"?"Unverified":evidence[item.status],
     item.kind==="operation"?item.name:"",item.app?appSource(item):item.provider||item.byline);
 }

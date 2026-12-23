@@ -29,6 +29,10 @@ Read `report.json`. Each `before.jobs` entry identifies its volunteer, proposed 
 
 A job’s `trace.attempts[].personal_check` captures the worker’s own comparison. The job’s `state` on the coordinator board determines whether the team has a verified result. When a required witness is unavailable, the job stays open and its provisional answer contributes nothing to model selection. A rejection leaves the personal result available for inspection. A confirmed approval counts only for the attempt that supplied the final answer. A missing acknowledgement is recovered from the committed board before the next offer.
 
+A volunteer can ask a contact for help with relay access alone. Receiving a notice that a shared method is ready also requires permission to read and use it. Without those permissions, the request can wait without spending a model call on an unrelated guess.
+
+The coordinator checks the worker's result after the handoff. Drafting a new private version leaves the original verified execution available as evidence for that answer. Only a current version can be invoked or supply a new ranking sample. A withdrawal or rollback invalidates the affected evidence.
+
 After the full run the harness withdraws one successful answer as a separate test. Compare the `before` and `after` boards. That answer loses credit while the attempt and cost receipts remain. An interrupted run keeps previously verified answers. `expenses.combined` counts a shared execution once even when its consumer and host both retained a receipt. Unknown tool prices leave total cost per answer unknown. Model call counts include calls made before an unconfirmed final receipt. The report counts human interventions during execution separately from initial configuration and the post-run withdrawal.
 
 This test measures a bounded skill on generated build failures. It uses two local passage selectors and a synthesis algorithm. It cannot establish free-form model performance, live adoption by developers or production savings. The regular [inference](agent-inference.md) and [decision](agent-decisions.md) paths also support separate operator-authorized models.

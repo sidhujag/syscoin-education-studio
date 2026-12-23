@@ -161,12 +161,17 @@ class Challenge:
             if trace.get("peer") != member or self.tasks[job["need"]][0] != case:
                 continue
 
+            recipient = self.people[job["member"]].agent
+            if review and not recipient._binding.can_use_methods:
+                continue
+
             def requested(workspace=None, *, prior=job["operation"]):
                 if not assigned(workspace, prior=prior):
                     return False
-                if workspace is not None and review and not agent_tools._active(
-                        workspace, review["tool"], review["version"], author._studio._now()):
-                    raise Unavailable("The reviewed method is no longer available.")
+                if workspace is not None and review:
+                    recipient._studio._check_method_access(workspace, recipient._binding)
+                    if not agent_tools._active(workspace, review["tool"], review["version"], author._studio._now()):
+                        raise Unavailable("The reviewed method is no longer available.")
                 return True
 
             if not requested():
@@ -182,7 +187,7 @@ class Challenge:
                 answer = agent_relay.queue(author, "", body, kind="reply", parent=request, reserved=True)
             except ValueError:
                 raise Unavailable("A separate answer owns the original question.") from None
-            _deliver(author, self.people[job["member"]].agent, answer, requested, request)
+            _deliver(author, recipient, answer, requested, request)
 
     def _step(self, job, jobs):
         case, member = self.tasks[job["need"]]
@@ -241,22 +246,26 @@ class Challenge:
                                     selection=(lambda db, row: assigned()) if method == "apply" else None)["state"]
         if state not in ("completed", "failed", "help"):
             return dict(state=state, operation=operation, goal=goal)
-        trace = _delivery(agent, goal)
-        # A complete local result may still be waiting for a handoff. Keep
-        # its incurred costs, but cancellation ends authority for new work.
-        stopped = trace, "inconclusive", "The assignment was withdrawn."
+        def stopped():
+            return _delivery(agent, goal), "inconclusive", "The assignment was withdrawn."
+
         if not assigned():
-            return stopped
-        learned = trace["learned"]
+            return stopped()
+        review = None
+        learned = None
+        if method == "practice":
+            with agent.store() as db:
+                row = db.execute("SELECT value FROM checkpoints WHERE goal=? AND phase='learn'", (goal,)).fetchone()
+                if row:
+                    learned = json.loads(row[0])
         if learned and learned["decision"] == "author":
             review = agent_review.inspect_candidate(agent, {k: p.agent for k, p in self.people.items()},
                       learned, objective=org_expenses.objective_id(self.objective), cases=problem.holdouts,
                       goal=goal, demonstrations=digest(person.examples[case]), assigned=assigned)
             if not assigned():
-                return stopped
+                return stopped()
             if "awaiting" in review:
                 return dict(state="review", operation=operation, **review)
-            trace["review"] = review
             if not review["passed"]:
                 # Don't supersede the working personal method either. Repeating
                 # the finalization after a crash never rolls back its successor.
@@ -266,14 +275,19 @@ class Challenge:
                         agent_tools.rollback(db, agent.actor, learned["id"], learned["version"],
                                              reason="The shared candidate was rejected.", now=agent_local.now())
                 self._respond(member, case, jobs, assigned)
-                return trace, "rejected", "The independent reviewer rejected the candidate."
+                return dict(_delivery(agent, goal), review=review), "rejected", "The independent reviewer rejected the candidate."
         if method == "practice":
-            self._respond(member, case, jobs, assigned, trace.get("review"))
+            self._respond(member, case, jobs, assigned, review)
+        # Read the personal comparison after the handoff on every path, including
+        # recovery. Publication and a current personal result are separate facts.
+        trace = _delivery(agent, goal)
+        if review:
+            trace["review"] = review
         matched = (trace["state"] == "completed" and trace["answer"].strip() == problem.expected.strip()
                    and any(x["passed"] for x in trace["attempts"]))
         if matched and self.witness:
             if not assigned():
-                return stopped
+                return stopped()
             # The adapter owns its test and must replay the same attempt safely.
             proof = self.witness.verify(case, trace["answer"], operation=operation)
             trace["witness"] = dict(version=self.witness.version, proof=digest(proof))
@@ -328,7 +342,11 @@ class Challenge:
                     return dict(state="busy")
                 raise
         if not job:
-            return dict(state="held", missing=plan["missing"], available=plan["available"])
+            held = dict(state="held", missing=plan["missing"], available=plan["available"])
+            if any(p["need"] in plan["missing"] and p["method"].startswith("ask:")
+                   and not self.people[p["member"]].agent._binding.can_use_methods for p in plan["jobs"]):
+                held["reason"] = "A requester needs permission to read and use shared methods."
+            return held
         if job["state"] == "reserved" and not self.board.begin(job["operation"]):
             return dict(state="busy")
         with self.people[job["member"]].agent.store() as db:

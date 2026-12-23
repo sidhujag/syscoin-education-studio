@@ -3,7 +3,7 @@ import { $, node, text, citation, showProgress } from "./ui.js";
 const kinds=[["","All"],["method","Methods"],["tool","Tools"],["note","Notes"],["guide","Guides"]];
 const kindName={method:"Method",tool:"Tool",note:"Note",guide:"Guide"};
 const labels={contested:"Disputed",proven:"Used by another operator",checked:"Checked by another operator",
-  local:"Team checks only",untested:"Untested"};
+  local:"Team checks only",untested:"No reported checks"};
 const results={pass:"Check passed",fail:"Check failed",used:"Reused",stopped:"Stopped using",rejected:"Rejected"};
 const date=(t,guide)=>t?new Date(t*1000).toLocaleDateString(undefined,{month:"short",day:"numeric",year:"numeric",timeZone:guide?"UTC":undefined}):"";
 const line=(...bits)=>bits.filter(Boolean).join(" · ");
@@ -46,8 +46,11 @@ function button(label,run,cls=""){
 }
 function badge(item){
   const tags=node("span","kb-tags");
-  const status=node("span","kb-status "+item.status,labels[item.status]||item.scope);
-  status.prepend(icon(item.status==="contested"||item.status==="untested"?"question":item.status==="reference"?"book":"check"));
+  // Release tests and subsequent reports are separate kinds of evidence.
+  const release=item.published&&item.status==="untested";
+  const state=release?"checked":item.status;
+  const status=node("span","kb-status "+state,release?"Tests passed":labels[state]||item.scope);
+  status.prepend(icon(state==="contested"||state==="untested"?"question":state==="reference"?"book":"check"));
   tags.append(status,node("span","kb-kind",kindName[item.kind]));
   return tags;
 }
@@ -60,6 +63,7 @@ function facts(item){
 function evidence(item){
   const panel=node("section","kb-evidence");
   panel.append(node("h4","","Evidence"));
+  if(item.published)panel.append(node("p","kb-meta","Release tests passed. The coordinator approved this revision."));
   const tally=(name,a,b)=>{
     const row=node("div","kb-tally");
     row.append(node("span","",name),node("strong","",a+" check"+(a===1?"":"s")+" · "+b+" reuse"+(b===1?"":"s")));

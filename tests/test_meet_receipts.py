@@ -435,6 +435,45 @@ class Output(IsolatedAsyncioTestCase):
         with patch.object(meet,"time",Item(monotonic=lambda:clock)):
             self.assertEqual(await self.transcript(events),(2,["Hold on."]))
 
+    async def test_later_timestamp_can_disambiguate_a_stalled_reply(self):
+        for question in (False,True):
+            for gap in (0,90):
+                clock=0
+                async def events(_):
+                    nonlocal clock
+                    yield Item(type="session.output_audio.delta",delta=FRAME)
+                    yield words("First.",0,20)
+                    clock=.91
+                    yield Item(type="session.output_audio.delta",delta=FRAME)
+                    if question:
+                        yield words("Who?",950,1010,"input")
+                    yield words("Discarded.",20+gap,40+gap)
+                    yield Item(type="session.usage.updated",usage=Item(seconds=1))
+                    yield words("Last.",910,930)
+                with self.subTest(question=question,gap=gap),patch.object(meet,"time",Item(monotonic=lambda:clock)):
+                    count,lines=await self.transcript(events)
+                    self.assertEqual((count,[x for x in lines if x!="Who?"]),(2,["First.","Last."]))
+
+    async def test_pause_preserves_each_spoken_range_without_spending_silence(self):
+        for gap in (17,53,107):
+            for pcm in (False,True):
+                clock=0
+                async def events(_):
+                    nonlocal clock
+                    yield words("Next?",0,125,"input")
+                    clock=.23
+                    yield words("Keep",230,250)
+                    clock=.28
+                    yield Item(type="session.output_audio.delta",delta=FRAME)
+                    if pcm:
+                        clock+=.02
+                        yield Item(type="session.output_audio.delta",delta=b64encode(bytes(48*gap)).decode())
+                    clock=.3+gap/1000
+                    yield Item(type="session.output_audio.delta",delta=FRAME)
+                    yield words(" both.",250+gap,270+gap)
+                with self.subTest(gap=gap,pcm=pcm),patch.object(meet,"time",Item(monotonic=lambda:clock)):
+                    self.assertEqual(await self.transcript(events),(2,["Next?","Keep both."]))
+
     async def test_meter_does_not_spend_the_first_packet_after_a_gap_on_earlier_words(self):
         # The intervening usage report counts time. It does not identify
         # which reply the new sample belongs to, even when the buffer fills.

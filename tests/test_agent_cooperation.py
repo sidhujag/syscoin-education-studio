@@ -313,6 +313,41 @@ class Cooperation(TestCase):
             self.assertNotEqual(org_expenses.current(db), org_expenses.objective_id(OBJECTIVE))
             self.assertIsNone(db.execute("SELECT 1 FROM org_portable_operations WHERE kind='tool'").fetchone())
 
+    def test_delivered_comparison_survives_a_private_draft_but_not_as_current_guidance(self):
+        c = charter(self.home, create=True, include_update=False)
+        for _ in range(6):
+            event = c.tick()
+            if event["state"] == "review":
+                break
+        sign(c, event)
+        author = c.people["auxpow"].agent
+        relay = Studio.relay_send
+
+        def draft(studio, binding, item):
+            tool, = author.inspect()["tools"]
+            next_tool = author.synthesize(tool["name"], [example("new", "r"), example("two", "s")],
+                                          objective=OBJECTIVE, purpose=OBJECTIVE)
+            self.assertEqual(next_tool["version"], 2)
+            return relay(studio, binding, item)
+
+        with patch.object(Studio, "relay_send", draft):
+            result = c.tick()
+        self.assertEqual(result["state"], "verified")
+        self.assertEqual(result["trace"]["attempts"][0]["personal_check"], "passed")
+        with author.store() as db:
+            from studio import agent_outcomes
+            record, = agent_outcomes.deliveries(db, author.actor, result["goal"])
+            self.assertFalse(record["eligible"])
+            self.assertEqual(record["personal_check"], "passed")
+
+    def test_authorized_reviewer_without_execution_access_gets_no_unusable_offer(self):
+        c = charter(self.home, create=True, include_update=False, grants={"protocol":["relay","review"]})
+        plan = advance(lambda: c, stop="held")
+        reader = c.people["protocol"].agent
+        self.assertFalse(reader.inbox())
+        self.assertIn("read and use", c.tick()["reason"])
+        self.assertEqual([j["calls"] for j in plan["jobs"] if j["member"]=="protocol"], [0])
+
     def test_retiring_the_tool_at_reply_prevents_the_announcement(self):
         c = charter(self.home, create=True, include_update=False)
         for _ in range(6):

@@ -812,18 +812,35 @@ def execute(db, actor, tool_id, version, value, *, objective, request_id, now, s
     return _record(db, actor, now, request, "run", [wasm.digest(value)], response)
 
 
-def result(db, actor, usage_ref, *, now=None):
-    """Recover only the caller's own receipt while that implementation is current."""
+def _verified_run(db, actor, usage_ref):
     _actor(db, actor)
     if installed(db) and (job := db.execute(
             "SELECT * FROM agent_tool_runs WHERE ref=? AND actor=? AND phase='run'",
             (usage_ref, actor)).fetchone()):
         row, _ = _version(db, job["tool"], job["version"])
         receipt = json.loads(job["result"])
-        if (wasm.digest(receipt) == job["proof"] and row["digest"] == receipt["digest"]
-                and _available(db, actor, row, False, now)):
-            return receipt
+        if wasm.digest(receipt) == job["proof"] and row["digest"] == receipt["digest"]:
+            return row, receipt
     raise ValueError("This result is unavailable.")
+
+
+def result(db, actor, usage_ref, *, now=None):
+    """Recover only the caller's own receipt while that implementation is current."""
+    row, receipt = _verified_run(db, actor, usage_ref)
+    if _available(db, actor, row, False, now):
+        return receipt
+    raise ValueError("This result is unavailable.")
+
+
+def comparison(db, actor, usage_ref, *, now):
+    """A draft changes future choices, not the execution that supplied an answer."""
+    row, _ = _verified_run(db, actor, usage_ref)
+    if _available(db, actor, row, False, now):
+        return "current"
+    if (row["author"] == actor and row["state"] in ("private", "pending", "checked")
+            and _supported(db, row, now) and _private_ready(db, row, now)):
+        return "historical"
+    raise ValueError("This check is unavailable.")
 
 
 def implementation(db, actor, tool_id, version, *, now=None):

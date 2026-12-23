@@ -260,20 +260,21 @@ def _worker(db, actor, row, now):
         return attempt
     # A disconnected store can show its personal match on a peer result,
     # but it cannot attest to continued access. Check local tools again.
-    shared_tool = False
+    current_local = True
     for tool, in db.execute("SELECT receipt FROM checkpoints WHERE goal=? AND phase='tool'", (goal,)):
         receipt = json.loads(tool)
         if receipt["tool"].get("shared"):
-            shared_tool = True
+            current_local = False
             continue
         try:
-            agent_tools.result(db, actor, receipt["usage_ref"], now=now)
+            if agent_tools.comparison(db, actor, receipt["usage_ref"], now=now) != "current":
+                current_local = False
         except ValueError:
             return attempt
     passed = attempt.delivered and digest(result["result"].strip()) == check["expected"]
     attempt.personal = "passed" if passed else "failed"
     attempt.check = ((check["question"], check["expected"]), int(passed))
-    attempt.eligible = not shared_tool and (attempt.shared == "not_required" or
+    attempt.eligible = current_local and (attempt.shared == "not_required" or
         (attempt.shared == "verified" and root == approved and passed))
     return attempt
 

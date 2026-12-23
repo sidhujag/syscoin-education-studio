@@ -347,7 +347,8 @@ class _ForwardedAudio:
             # A late caption can still label sound sent before the question.
             # None of those samples can belong to an answer after the question.
             if self.unplaced:
-                self.prior=(self.cursor-self.unplaced,start,self.sent-self.unplaced,self.unplaced)
+                self.prior=(self.cursor-self.unplaced,start,self.sent-self.unplaced,self.unplaced,
+                            None if self.anchored else self.unplaced_at)
             self.unplaced=0
             self.anchored=False
 
@@ -367,7 +368,7 @@ class _ForwardedAudio:
                 return offset+start-left
         return None
 
-    def record(self,event,size,sent,arrived,anchor):
+    def record(self,event,size,sent,arrived,anchor,*,silent=False):
         # A packet may contain a fractional millisecond of 24 kHz mono.
         # Combining packets must neither create nor lose a sample.
         duration=Fraction(size,48)
@@ -384,6 +385,10 @@ class _ForwardedAudio:
         self.queued_until=max(arrived,self.queued_until)+duration/1000
         if timed or not self.muted:
             self.suppressed=None
+        if silent and not timed and self.unplaced:
+            # A quiet packet consumes playout time, but neither supplies
+            # spoken samples nor revokes the samples before the pause.
+            return False
         if timed or not sent:
             self.unplaced=0
         if timed:
@@ -413,10 +418,11 @@ class _ForwardedAudio:
             if left<=start and end<=right:
                 return True
         if self.prior:
-            left,limit,offset,remaining=self.prior
-            if left<=start and end<=limit and end-start<=remaining:
+            left,limit,offset,remaining,earliest=self.prior
+            if (left<=start and end<=limit and end-start<=remaining
+                    and (earliest is None or earliest<self.started+end/1000)):
                 self._locate(start,end,offset)
-                self.prior=(end,limit,offset+end-start,remaining-(end-start))
+                self.prior=(end,limit,offset+end-start,remaining-(end-start),None)
                 return True
         # Primary audio has no timestamp. One caption can cover many packets
         # and one packet can cover many words. A pause can move unused samples
@@ -424,14 +430,7 @@ class _ForwardedAudio:
         # If an untimed packet and its label are far apart, wait for
         # adjacent labels before committing a possibly older response.
         if not settled and self.precedes_audio(end):
-            # A network stall can delay a continuation after the preceding
-            # samples were already located. Only join adjacent ranges on both
-            # clocks when the next label finds its audio already in hand.
-            if not self.windows:
-                return False
-            left,right,offset=self.windows[-1]
-            if start!=right or offset+right-left!=self.sent-self.unplaced:
-                return False
+            return False
         if start<self.cursor-self.unplaced or end-start+reserve>self.unplaced:
             return False
         self._locate(start,end,self.sent-self.unplaced)
@@ -441,8 +440,33 @@ class _ForwardedAudio:
         self.anchored=True
         return True
 
-    def resolve(self, pending, following, contiguous):
-        """Decide which time ranges have audio. Leave the unresolved tail queued."""
+    def resolve(self, waiting, following, contiguous, *, final=False):
+        """Only spend the unplaced samples once their captions are supported."""
+        if not waiting:
+            return
+        pending=[(event.start_ms,event.end_ms) for event,_ in waiting]
+        ranges=pending+([following] if following else [])
+        start=ranges[0][0]
+        offset=self.sent-self.unplaced
+        # A label can arrive on either side of its packet. Across a pause,
+        # count just the durations of the words. Do not spend silence as speech.
+        ordered=all(left<right for left,right in ranges) and all(
+            prev[1]<=part[0] for prev,part in zip(ranges,ranges[1:]))
+        complete=(ordered and start>=self.cursor-self.unplaced
+                  and sum(right-left for left,right in ranges)==self.unplaced)
+        # After a stall a touching label may also be a cancelled continuation.
+        # Keep the samples available for a better timestamp until the stream ends.
+        continuation=False
+        if final and self.windows and waiting[0][1]>=self.sent:
+            a,b,at=self.windows[-1]
+            continuation=b==start and at+b-a==offset
+        # Two captions that both arrived after one burst cannot establish
+        # a pause within that burst. Its leading label must precede its audio.
+        leading=waiting[0][1]<=offset and not self.precedes_audio(ranges[-1][1])
+        if complete and (continuation or (leading and not contiguous)):
+            for left,right in pending:
+                yield self.includes(left,right,settled=True)
+            return
         reserve=0
         if following and following[0]>=self.cursor-self.unplaced:
             duration=following[1]-following[0]
@@ -664,13 +688,12 @@ async def relay(socket,live,bot,actor,floor,record,*,confirmed=None,name=None,ca
     # pending deltas. Never attach a previous turn's words to later audio.
     waiting=deque(maxlen=32)
 
-    def settle(following=None,*,contiguous=False):
+    def settle(following=None,*,contiguous=False,final=False):
         nonlocal played_end
         if contiguous and draining:
             return
-        pending=[(part.start_ms,part.end_ms) for part in waiting]
-        for accepted in forwarded.resolve(pending,following,contiguous):
-            caption=waiting.popleft()
+        for accepted in forwarded.resolve(waiting,following,contiguous,final=final):
+            caption,_=waiting.popleft()
             if accepted:
                 played_end=max(played_end,caption.end_ms)
                 append(caption,"assistant")
@@ -683,7 +706,9 @@ async def relay(socket,live,bot,actor,floor,record,*,confirmed=None,name=None,ca
             if event.type=="session.output_audio.delta":
                 arrived=time.monotonic()
                 frame=pcm if pcm is not None else b64decode(event.delta,validate=True)
-                sent=await may_send() and forwarded.play(floor,actor,frame)
+                allowed=await may_send()
+                sent=allowed and forwarded.play(floor,actor,frame)
+                silent=allowed and not sent and not forwarded.muted and not any(frame)
                 if sent:
                     until=floor.until
                     chunk=event.delta if pcm is None else b64encode(frame).decode()
@@ -696,7 +721,7 @@ async def relay(socket,live,bot,actor,floor,record,*,confirmed=None,name=None,ca
                         queue.put_nowait((dict(lines=[],tools=[],speaking=True),()))
                         announced=True
                 position=forwarded.sent
-                timed=forwarded.record(event,len(frame),sent,arrived,anchor)
+                timed=forwarded.record(event,len(frame),sent,arrived,anchor,silent=silent)
                 if sent:
                     if not audiences or any(t>audiences[-1][1] for t in floor.admitted.values()):
                         # Bind admission to the first sample sent after join.
@@ -707,7 +732,7 @@ async def relay(socket,live,bot,actor,floor,record,*,confirmed=None,name=None,ca
                         settle()
                     elif waiting:
                         sentence.set()
-                else:
+                elif not silent:
                     waiting.clear()
             elif event.type in ("session.input_transcript.delta","session.output_transcript.delta"):
                 role="user" if event.type=="session.input_transcript.delta" else "assistant"
@@ -720,11 +745,11 @@ async def relay(socket,live,bot,actor,floor,record,*,confirmed=None,name=None,ca
                     forwarded.heard(event.start_ms,event.end_ms)
                     if stage:
                         stage.listening()
-                elif ((waiting and waiting[-1].end_ms==event.start_ms)
+                elif ((waiting and waiting[-1][0].end_ms==event.start_ms)
                       or not forwarded.includes(event.start_ms,event.end_ms) or (draining and event.end_ms>played_end)):
                     if not draining and not forwarded.muted and (
                             event.end_ms>forwarded.cursor or forwarded.precedes_audio(event.end_ms)):
-                        waiting.append(event)
+                        waiting.append((event,forwarded.sent))
                         sentence.set()
                     continue
                 else:
@@ -749,7 +774,7 @@ async def relay(socket,live,bot,actor,floor,record,*,confirmed=None,name=None,ca
             elif event.type in ("session.usage.updated","session.closed"):
                 final=event.type=="session.closed"
                 if not draining:
-                    settle(contiguous=not final)
+                    settle(contiguous=not final,final=final)
                 seconds=getattr(getattr(event,"usage",None),"seconds",None)
                 if seconds is not None:
                     submit(seconds=seconds,terminal=final)
@@ -764,7 +789,7 @@ async def relay(socket,live,bot,actor,floor,record,*,confirmed=None,name=None,ca
                     continue
                 raise RuntimeError("Live could not continue the conversation.")
         if not draining:
-            settle()
+            settle(final=True)
 
     def share_saved(lines,played,result):
         if not played:

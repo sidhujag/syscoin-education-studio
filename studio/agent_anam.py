@@ -78,7 +78,8 @@ class Conversation:
         self.camera = self.closing = False
         self.ready = asyncio.Event()
         self.tasks, self.seen = set(), set()
-        self.playing = None
+        self.spoken = []
+        self.caption = None
         self.onset = None
         self.shutdown = None
         self.history = deque(maxlen=96)
@@ -88,7 +89,6 @@ class Conversation:
         self.near, self.far = _Speech(), _Speech()
         for name, callback in (
             ("SESSION_READY", self._ready), ("MESSAGE_RECEIVED", self._message),
-            ("MESSAGE_STREAM_EVENT_RECEIVED", self._fragment),
             ("USER_SPEECH_STARTED", self._speaking), ("USER_SPEECH_ENDED", self._ended),
             ("TALK_STREAM_INTERRUPTED", self._interrupted), ("CONNECTION_CLOSED", self._lost),
             ("MESSAGE_DELIVERY_FAILED", self._lost), ("ERROR", self._lost)
@@ -137,6 +137,7 @@ class Conversation:
         # Release the session first. Only the provider's ended session,
         # matched by ID, can supply a final duration. Never infer its bill.
         seconds = None
+        await self._delivered()
         self._cancel()
         with suppress(Exception):
             async with asyncio.timeout(1.2):
@@ -160,18 +161,21 @@ class Conversation:
         self.turn += 1
         if self.reply and not self.reply.done():
             self.reply.cancel()
-        self.stream = self.said = self.playing = self.image = None
+        self.stream = self.said = self.caption = self.image = None
+        self.spoken = []
 
-    async def _fragment(self, part):
-        # The SDK emits a chunk before the assembled message. Bind the first
-        # chunk to its own stream, even on engines without utterance IDs.
-        import anam
-        if (part.role == anam.MessageRole.ASSISTANT and part.content_index == 0
-                and part.id not in self.seen and self.stream
-                and part.utterance_id in (None, self.stream.correlation_id)):
-            self.playing = part.id
+    async def _delivered(self):
+        # A final label may arrive before its audio. Keep passing frames
+        # through until the utterance has sound and reaches a boundary.
+        if self.reply and self.caption and self.said:
+            key, text = self.caption
+            start, end = self.said
+            self.stream = self.said = self.caption = None
+            self.history.append([dict(role="assistant", content=text)])
+            await self.queue.put(_caption("output", key, text, start, end))
 
     async def _speaking(self, *args):
+        await self._delivered()
         self.heard = self.onset if self.onset is not None else self._ms()
         self._cancel()
 
@@ -191,6 +195,7 @@ class Conversation:
         if not value:
             return
         if msg.role == anam.MessageRole.USER:
+            await self._delivered()
             self._cancel()
             end = self.ended or self._ms()
             start = self.heard if self.heard is not None else end
@@ -198,16 +203,19 @@ class Conversation:
             self.history.append([dict(role="user", content=value)])
             await self.queue.put(_caption("input", msg.id, value, start, end))
             self.answer()
-        elif msg.role == anam.MessageRole.ASSISTANT and self.playing == msg.id:
-            if msg.interrupted or not self.said:
-                self.stream = self.said = self.playing = None
+        elif msg.role == anam.MessageRole.ASSISTANT and self.stream:
+            # Match the complete provider message, never the arrival order.
+            # For older engines without IDs only a verbatim echo can bind.
+            if msg.utterances:
+                if any(u.id != self.stream.correlation_id for u in msg.utterances):
+                    return
+            elif value.split() != "".join(self.spoken).split():
                 return
-            # Never commit the LLM's draft. Only a finished provider utterance
-            # backed by its own audio is eligible for the transport's receipt.
-            start, end = self.said
-            self.stream = self.said = self.playing = None
-            self.history.append([dict(role="assistant", content=value)])
-            await self.queue.put(_caption("output", msg.id, value, start, end))
+            if msg.interrupted:
+                self.stream = self.said = self.caption = None
+                return
+            self.caption = msg.id, value
+            await self._delivered()
 
     def answer(self):
         if self.reply and not self.reply.done():
@@ -253,8 +261,11 @@ class Conversation:
                 if event.type == "response.output_text.delta" and event.delta:
                     if not talk:
                         self.stream = talk = self.session.create_talk_stream(correlation_id=str(uuid.uuid4()))
+                        self.said = self.caption = None
+                        self.spoken = [event.delta]
                         await talk.send(event.delta, utterance_id=talk.correlation_id)
                     elif talk.is_active:
+                        self.spoken.append(event.delta)
                         await talk.send(event.delta)
                 elif event.type == "response.output_item.done":
                     item = event.item.model_dump(exclude_none=True)
@@ -366,6 +377,8 @@ class Conversation:
                 if self.speaker:
                     self.speaker.audio(bytes(len(data)), start)
                 continue
+            if not talking and self.caption:
+                await self._delivered()
             if talking or self.said:
                 self.said = (self.said[0] if self.said else start, end)
             if self.speaker:

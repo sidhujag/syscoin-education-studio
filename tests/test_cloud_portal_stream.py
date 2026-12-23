@@ -91,6 +91,24 @@ class Stream(TestCase):
             ws.receive_json()
         self.assertEqual(closed.exception.code,code)
 
+    def test_camera_opt_out_preserves_the_voice_identity(self):
+        import os
+        from studio import call_media, client_live
+        roster={"member":dict(avatar_id="face",voice_id="voice")}
+        with patch.dict(os.environ,STUDIO_ANAM=json.dumps(roster),
+                        STUDIO_MOTION_PORTRAITS="", STUDIO_ARTICULATED_PORTRAITS=""):
+            self.assertIsNone(call_media.camera_source("member","p01"))
+            self.assertEqual(client_live.persona("member"),roster["member"])
+
+    def test_bad_call_config_leaves_messages_available(self):
+        import os
+        with patch.dict(os.environ,STUDIO_ANAM="invalid"):
+            response=self.client.get("/api/studio",headers=self.http,
+                                     params=dict(op="messages",member="coordinator"))
+        self.assertEqual(response.status_code,200)
+        self.assertIn("items",response.json())
+        self.assertEqual(response.json()["voice_provider"],"unavailable")
+
     def test_secure_origin_and_exact_handshake(self):
         for url,headers in (
             (URL.replace("wss:","ws:"),{}),(URL+"&op=stream",{}),(URL+"&member=coordinator",{}),

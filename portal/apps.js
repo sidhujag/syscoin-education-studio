@@ -1,6 +1,6 @@
 // The shell owns the session and chat. Native controls use the same operations
 // as the headless SDK. Opted-in provider markup stays inside the isolated relay.
-import {node,showProgress} from "./ui.js";
+import {node,showProgress,evidenceLabels} from "./ui.js";
 
 const symbols={
   back:"M15 5l-7 7 7 7",close:"M6 6l12 12M6 18 18 6",
@@ -59,9 +59,7 @@ const findKind={person:"Person",method:"Method",tool:"Tool",guide:"Guide",note:"
 const findKinds={people:["person"],methods:["method"],knowledge:["note","guide","tool"],
   lessons:["solution"],apps:["app"],operations:["operation"]};
 function sourceLabel(item){
-  const evidence={contested:"Disputed",proven:"Used by another operator",checked:"Checked by another operator",
-    local:"Team checks only",untested:"No reported checks"};
-  return line(findKind[item.kind],item.kind==="solution"?"Unverified":evidence[item.status],
+  return line(findKind[item.kind],item.kind==="solution"?"Unverified":evidenceLabels[item.status],
     item.kind==="operation"?item.name:"",item.app?appSource(item):item.provider||item.byline);
 }
 function status(text=""){

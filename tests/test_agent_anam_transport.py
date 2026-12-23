@@ -42,7 +42,7 @@ class SignedMedia(unittest.IsolatedAsyncioTestCase):
         self.commands, self.events = asyncio.Queue(), asyncio.Queue()
         self.member = member
 
-    async def open(self, offer=None, *, change=False):
+    async def open(self, offer=None, *, change=False, lost=False):
         shared = offer is None
         with self.worker.f.db() as db:
             config = cloud_voice.setup(db, org_store.member(db,self.member), self.worker.now,
@@ -65,6 +65,8 @@ class SignedMedia(unittest.IsolatedAsyncioTestCase):
                         dict(binding=agent_store.digest(self.grant._record),nonce=data["nonce"]))
                 await self.commands.put(dict(type=data["type"],authorization=proof))
             else:
+                if lost and data["type"]=="session.started":
+                    raise ConnectionError("Opening reply lost")
                 self.external.append(data)
                 await self.events.put(data)
 
@@ -87,6 +89,11 @@ class SignedMedia(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(all(req["model"]==self.grant.model for req in self.requests))
         self.assertNotIn(self.grant.api_key,str(self.external))
         self.peer.client.connect_async.assert_awaited_once()
+
+    async def test_lost_starting_reply_settles_the_original_session(self):
+        self.assertEqual(await self.open(lost=True),dict(type="error",status="unknown"))
+        await self.ledger()
+        self.peer.client.close.assert_awaited_once()
 
     async def test_changed_pair_never_dispatches(self):
         self.assertEqual(await self.open(change=True),dict(type="error",status="refused"))

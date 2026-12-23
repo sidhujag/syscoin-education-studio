@@ -1,4 +1,4 @@
-import { $, node, showProgress } from "./ui.js";
+import { $, node, showProgress, evidenceLabels } from "./ui.js";
 import { dollars } from "./learning.js";
 
 const stamp=at=>new Date(at*1000).toLocaleString();
@@ -11,9 +11,9 @@ function record(item,library){
   const method=item.kind==="contribution",evidence=item.kind==="evidence",need=item.kind==="opportunity";
   const kind=method?methods[item.format]:evidence?results[item.result]:need?"Opportunity":"Update";
   const label=item.state==="claimed"&&item.claimant_name?"Claimed by "+item.claimant_name:
-    states[item.state]||(method&&item.state==="active"?item.contested?"Disputed":
-    item.recommended&&item.uses?"Recommended · Reused by another operator":item.local_uses?"Team reuse only":
-    item.checks?"Checked by another operator":item.local_checks?"Team checks only":item.published?"Tests passed":"No reported checks":"");
+    states[item.state]||(method&&item.state==="active"?item.contested?evidenceLabels.contested:
+    item.uses?(item.recommended?"Recommended · ":"")+evidenceLabels.proven:
+    item.checks?evidenceLabels.checked:item.local_checks?evidenceLabels.local:item.published?"Tests passed":evidenceLabels.untested:"");
   const entry=node("details","learn-item"),head=node("summary");
   head.append(node("strong","",item.title));
   const line=["#"+item.id,item.name,kind,label,item.target&&"On #"+item.target];

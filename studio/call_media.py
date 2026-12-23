@@ -31,6 +31,8 @@ def _identity(db, actor):
 
 def camera_source(actor, portrait):
     from . import client_live
+    if not any(motion_keys()):
+        return
     if media := client_live.persona(actor):
         return {"stream": client_live.media_id(media)}
     return motion(portrait)

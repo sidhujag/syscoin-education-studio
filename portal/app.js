@@ -1566,8 +1566,9 @@ function memberStatus(){
     "\n"+p.assignment.title:"View tasks and discussions");
   if(!owner()||retired||memberDetails?.member!==p.id)return clearSchedule();
   calendarTag(p.independent?memberDetails.calendarTag:"");
-  $("member-voice-note").hidden=!p.independent&&!memberDetails.avatar;
-  text("member-voice-note",memberDetails.avatar&&voiceAllowed()?
+  $("member-voice-note").hidden=!p.independent&&!memberDetails.avatar&&!memberDetails.voiceUnavailable;
+  text("member-voice-note",memberDetails.voiceUnavailable?
+    "Calls unavailable. Check the configured faces and voices. Messages still work.":memberDetails.avatar&&voiceAllowed()?
     "Anam handles call audio and the agent’s video. Studio saves the transcript. Calls can incur charges.":
     !p.independent?"":memberDetails.sharedVoice?
     "Calls use paid OpenAI voice. Studio saves call transcripts.":
@@ -1764,7 +1765,7 @@ $("direct-ask").onclick=()=>{
 };
 let meetRequest=null,lastMeet=null,meetTimer,meetStale=false,meetRead=null,meetReadTimer;
 function voiceAllowed(){
-  return !roster.get(selected)?.independent||memberDetails?.sharedVoice===true;
+  return !memberDetails?.voiceUnavailable&&(!roster.get(selected)?.independent||memberDetails?.sharedVoice===true);
 }
 function liveVisit(){
   // Only a recent, displayed DM read can offer Live delivery. A delayed poll,
@@ -1879,10 +1880,12 @@ function drawMessages(list,auth=session){
   if(!thread){
     // Independent agents have no hosted preference record. Their own permission
     // comes from this private read, separately from any Calendar invitation.
-    const sharedVoice=person?.independent&&auth.voice===true&&list.voice===true;
+    const voiceUnavailable=list.voice_provider==="unavailable";
+    const sharedVoice=!voiceUnavailable&&person?.independent&&auth.voice===true&&list.voice===true;
     memberDetails=person?.independent||list.preferences?.member===selected?{
       member:selected,calendar:messageCursor?null:list.calendar,calendarTag:list.calendar_tag,hasMeet:!!list.meet,
-      sharedVoice,avatar:list.voice_provider==="anam",schedule:!person?.independent&&list.schedule?.member===selected?{...list.schedule,held:paused.includes(selected)}:null
+      sharedVoice,avatar:list.voice_provider==="anam",voiceUnavailable,
+      schedule:!person?.independent&&list.schedule?.member===selected?{...list.schedule,held:paused.includes(selected)}:null
     }:null;
     if(person&&auth.voice&&(!voiceAllowed()||!voice.active()))
       voice.select(voiceAllowed()?{...person,avatar:list.voice_provider==="anam"}:null);

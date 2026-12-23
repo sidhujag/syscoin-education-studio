@@ -181,6 +181,34 @@ class Conversation(unittest.IsolatedAsyncioTestCase):
                                      utterance_id=self.session.speech[i].correlation_id)
         self.assertEqual((await self.wait_for("session.output_transcript.delta")).delta,"Second.")
 
+    async def test_uncorrelated_final_message_cannot_claim_the_next_answer(self):
+        await self.start()
+        self.replies.extend([["old"],["new", " answer"]])
+        for key in ("before","after"):
+            await self.hear("Which?", key)
+            await self.wait_for("response.event")
+        self.session.tone()
+        await until(lambda:self.live.said)
+        await self.session.words("stale","old",role="persona")
+        await self.session.words("actual","new answer",role="persona")
+        self.assertEqual((await self.wait_for("session.output_transcript.delta")).delta,"new answer")
+        self.assertNotIn("old",str(self.live.history))
+
+    async def test_final_label_ahead_of_sound_waits_for_media(self):
+        await self.start()
+        self.replies.append(["Ready."])
+        await self.hear()
+        await self.wait_for("response.event")
+        await self.session.words("reply","Ready.",role="persona",
+                                 utterance_id=self.session.speech[0].correlation_id)
+        self.assertNotIn("Ready.",str(self.live.history))
+        self.session.tone(7)
+        await until(lambda:self.live.said and self.session.sound.empty())
+        await self.session.data("userSpeechStarted")
+        delivered=await self.wait_for("session.output_transcript.delta")
+        self.assertEqual(delivered.delta,"Ready.")
+        self.assertGreater(delivered.end_ms-delivered.start_ms,20)
+
     async def test_wrong_binding_does_not_contact_either_provider(self):
         config=profile()
         config["audio"]["output"]["voice"]=client_live.media_id(dict(MEDIA,voice_id="replacement"))

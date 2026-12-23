@@ -200,6 +200,7 @@ class _ForwardedAudio:
         self.input_end=0
         self.muted=False
         self.queued_until=self.started
+        self.origin=self.started
         self.playout=deque()
         self.unplaced=0
         self.anchored=False
@@ -393,6 +394,10 @@ class _ForwardedAudio:
         if anchor is not None:
             start,end=anchor,anchor+duration
         timed=start is not None and end is not None
+        if self.anchored and not self.unplaced:
+            # The last settled sample relates the provider clock to actual
+            # playout, including transport delay. A stall cannot update it.
+            self.origin=max(self.started,self.queued_until-float(self.cursor)/1000)
         if not sent or arrived>self.queued_until:
             self.anchored=False
         onset=max(arrived,self.queued_until)
@@ -428,10 +433,31 @@ class _ForwardedAudio:
         # Never use a previous burst's arrival to validate a later one.
         while len(bursts)>1 and bursts[1][0]<=offset:
             bursts.popleft()
-        return bursts and bursts[0][0]==offset and bursts[0][1]>=self.started+end/1000
+        return bursts and bursts[0][0]==offset and bursts[0][1]>=self.origin+end/1000
 
     def precedes_audio(self,end):
         return self.unplaced>0 and self._precedes(end,self.sent-self.unplaced,self.playout)
+
+    def _placement(self,left,start,end,offset,remaining,bursts):
+        """Map the full range, including a possible unused tail before a pause."""
+        length=end-start
+        if start<left or length>remaining:
+            return
+        if self.windows and start>left:
+            for at,onset in bursts:
+                if at<=offset:
+                    continue
+                if at>=offset+length:
+                    break
+                # After a break, leftover samples cannot carry a caption
+                # across a burst that started after the entire caption.
+                if onset>=self.origin+end/1000:
+                    return
+                if at-offset<=min(start-left,remaining-length):
+                    remaining-=at-offset
+                    left+=at-offset
+                    offset=at
+        return offset
 
     def includes(self,start,end,reserve=0,*,settled=False):
         """Only samples sent to this room can cover words on the source clock."""
@@ -442,10 +468,11 @@ class _ForwardedAudio:
                 return True
         if self.prior:
             left,limit,offset,remaining,bursts=self.prior
-            if (left<=start and end<=limit and end-start<=remaining
-                    and not self._precedes(end,offset,bursts)):
-                self._locate(start,end,offset)
-                self.prior=(end,limit,offset+end-start,remaining-(end-start),bursts)
+            at=self._placement(left,start,end,offset,remaining,bursts)
+            if at is not None and end<=limit and not self._precedes(end,at,bursts):
+                self._locate(start,end,at)
+                after=at+end-start
+                self.prior=(end,limit,after,offset+remaining-after,bursts)
                 return True
         # Primary audio has no timestamp. One caption can cover many packets
         # and one packet can cover many words. A pause can move unused samples
@@ -454,15 +481,17 @@ class _ForwardedAudio:
         # adjacent labels before committing a possibly older response.
         if not settled and self.precedes_audio(end):
             return False
-        if start<self.cursor-self.unplaced or end-start+reserve>self.unplaced:
+        at=self._placement(self.cursor-self.unplaced,start,end,self.sent-self.unplaced,
+                           self.unplaced-reserve,self.playout)
+        if at is None:
             return False
-        self._locate(start,end,self.sent-self.unplaced)
-        self.unplaced-=end-start
+        self._locate(start,end,at)
+        self.unplaced=self.sent-at-(end-start)
         self.cursor=end+self.unplaced
         self.anchored=True
         return True
 
-    def resolve(self, waiting, following, contiguous, *, final=False):
+    def resolve(self, waiting, following, contiguous, *, finishing_phrase=False):
         """Only spend the unplaced samples once their captions are supported."""
         if not waiting:
             return
@@ -480,24 +509,30 @@ class _ForwardedAudio:
         # After a stall a touching label may also be a cancelled continuation.
         # Keep the samples available for a better timestamp until the stream ends.
         continuation=False
-        if final and self.windows and waiting[0][2]<self.queued_until:
+        if finishing_phrase and self.windows and waiting[0][2]<self.queued_until:
             a,b,at=self.windows[-1]
             continuation=b==start and at+b-a==offset
-        # Two captions that both arrived after one burst cannot establish
-        # a pause within that burst. Its leading label must precede its audio.
-        leading=waiting[0][1]<=offset and not self.precedes_audio(ranges[-1][1])
+        # A sequence straddling the audio can establish its own delay,
+        # even when that delay is longer than the utterance. A single
+        # earlier label cannot do that on its own.
+        spans_audio=following is not None or waiting[-1][1]>offset
+        leading=waiting[0][1]<=offset and (spans_audio or not self.precedes_audio(ranges[-1][1]))
         # Keep a leading caption with its unfinished sequence. A packet
         # boundary cannot tell us whether a later label replaces that prefix.
-        if (following and compatible and duration>self.unplaced and waiting[0][1]<=offset
-                and self.precedes_audio(pending[0][1])):
+        if (following and compatible and waiting[0][1]<=offset and
+                (duration<self.unplaced or duration>self.unplaced and self.precedes_audio(pending[0][1]))):
             return
-        if complete and (continuation or (leading and not contiguous)):
-            for left,right in pending:
-                yield self.includes(left,right,settled=True)
-            if following:
-                # The adjacent ranges were resolved as a unit. The caller
-                # will find this last range on the established timeline.
-                self.includes(*following,settled=True)
+        if complete and (continuation or leading):
+            # The leading label and the matching total establish the whole
+            # sequence. Resolve it atomically, independent of packet cuts.
+            for left,right in ranges:
+                self._locate(left,right,offset)
+                offset+=right-left
+            self.unplaced=0
+            self.cursor=ranges[-1][1]
+            self.anchored=True
+            for _ in pending:
+                yield True
             return
         reserve=0
         if following and following[0]>=self.cursor-self.unplaced:
@@ -724,7 +759,9 @@ async def relay(socket,live,bot,actor,floor,record,*,confirmed=None,name=None,ca
         nonlocal played_end
         if contiguous and draining:
             return
-        for accepted in forwarded.resolve(waiting,following,contiguous,final=final):
+        unfinished=(final and lines and lines[-1]["role"]=="assistant"
+                    and not _SENTENCE_END.search(lines[-1]["text"]))
+        for accepted in forwarded.resolve(waiting,following,contiguous,finishing_phrase=unfinished):
             caption,_,_=waiting.popleft()
             if accepted:
                 played_end=max(played_end,caption.end_ms)

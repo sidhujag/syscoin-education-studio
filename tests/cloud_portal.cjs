@@ -2913,6 +2913,20 @@ test("Independent voice · operator funding works without a hosted model or key"
   assert.ok(posts.every(r=>r.op==="voice"));
 });
 
+test("Private call status · an invalid media setup leaves text available",async t=>{
+  const {p,posts,handlers}=await liveCall(t,320,true,true);
+  await p.waitForFunction(()=>window.allowMic!==undefined);
+  await p.fill("#draft","Keep the text");
+  handlers.messages=member=>({member,voice:true,voice_provider:"unavailable",items:[]});
+  await p.clock.fastForward(4100);
+  await p.waitForSelector("#sector:has-text('Text only')");
+  await p.evaluate(()=>window.allowMic());await p.waitForFunction(()=>audioTrace.stops===1);
+  assert.ok(await p.isHidden("#call"));assert.deepEqual(posts,[]);
+  assert.equal(await p.inputValue("#draft"),"Keep the text");
+  await p.click("#profile-toggle");
+  assert.match(await p.innerText("#member-voice-note"),/Calls unavailable/);
+});
+
 test("Independent voice · late microphone permission cannot outlive a grant",async t=>{
   const {p,posts,handlers}=await liveCall(t,390,true,true);
   await p.waitForFunction(()=>window.allowMic!==undefined);
@@ -3474,6 +3488,53 @@ test("The private phone button mutes immediately and accepts only final events o
   assert.deepEqual(last.tools,[]);
   assert.equal(last.seconds,13);
   assert.equal(commands[2].confirmed,true);
+});
+
+for(const [failure,expected] of [
+  ["duration","Call ended. Final usage unconfirmed."],
+  ["update","Call ended. The last words may not have saved."],
+  ["end","Call ended. Studio could not confirm the final update."],
+  ["none","Call ended."]
+])test("Private call status survives a message refresh during hang-up · "+failure,async t=>{
+  const {p,handlers,posts}=await liveCall(t);
+  await p.waitForSelector("#mute");
+  const request=Promise.withResolvers(),release=Promise.withResolvers();
+  handlers.messages=async member=>{
+    request.resolve();await release.promise;
+    return {member,items:[{member_id:member,body:"Refresh received",created_at:now}]};
+  };
+  await p.clock.fastForward(4100);
+  await request.promise;
+  await p.click("#hangup");
+  release.resolve();
+  await p.waitForSelector('#messages :text("Refresh received")');
+  const reply=handlers.voice;
+  handlers.voice=body=>body.action===failure?{status:409,error:"Could not save"}:reply(body);
+  if(failure==="duration")await p.clock.fastForward(1600);
+  else await p.evaluate(()=>{
+    emitLive({type:"session.input_transcript.delta",event_id:"last",delta:"Last detail.",start_ms:250,end_ms:690});
+    emitLive({type:"session.closed",usage:{seconds:8}});
+  });
+  await p.waitForSelector("#call:enabled");
+  assert.equal(await p.textContent("#call-status"),expected);
+  const calls=posts.filter(r=>r.op==="voice").map(r=>r.body);
+  assert.equal(calls.filter(c=>c.action==="end").length,1);
+  assert.equal(calls.at(-1).ticket,calls[0].ticket);
+  assert.equal(calls.at(-1).confirmed,["none","end"].includes(failure));
+  assert.equal(await p.evaluate(()=>audioTrace.stops),1);
+});
+
+test("The previous call's receipt cannot overwrite another conversation",async t=>{
+  const {p,posts}=await liveCall(t);
+  await p.waitForSelector("#mute");
+  await p.click("#hangup");
+  await p.click("#close");
+  await p.click('[data-member="eng"]');
+  await p.waitForSelector("#call:enabled");
+  await p.clock.fastForward(1750);
+  await p.waitForFunction(()=>audioTrace.closed);
+  assert.equal(await p.textContent("#call-status"),"");
+  assert.equal(posts.filter(r=>r.op==="voice"&&r.body.action==="start").length,1);
 });
 
 test("A recoverable Live command error keeps the call and unconfirmed final duration distinct",async t=>{
@@ -13009,7 +13070,8 @@ for(const width of [320,390,880,1320]){
     }
     const action=label=>row.getByRole("button",{name:label,exact:true}).click();
     await action("Evidence");await row.getByText("Restored the original balance.").waitFor();
-    assert.match(await row.innerText(),/Team checks only/);
+    assert.match(await row.innerText(),/Team reports only/);
+    assert.match(await row.innerText(),/1 check · 1 reuse/);
     await action("Evidence");item.status="contested";await action("Evidence");
     await p.waitForSelector("#knowledge-issues:has-text('1 disputed')");
     assert.match(await row.innerText(),/Disputed/);

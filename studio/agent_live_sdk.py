@@ -411,22 +411,22 @@ async def _avatar(grant, config, packet, names, receive, send, dispatch):
             first = await live.recv()
         _require(first.type=="session.started")
         sid = _id(first.session.id)
-        await asyncio.to_thread(grant.settle,{"session_id":sid},final=False)
-        if private:
-            grant = await _context(grant, receive, send)
-            result = dict(type="private",id=sid,sdp=answer)
-            if grant.instructions:
-                config["instructions"] += "\nPrivate context. Do not disclose. " + grant.instructions
-                if sources := getattr(grant,"verified_sources",()):
-                    _require(await grant.confirm(receive,send,background=True))
-                    result["sources"] = list(sources)
-        else:
-            result = dict(type="session.started",session=dict(id=sid))
-        _bounded(result,grant.api_key,256*1024)
-        _require(await asyncio.to_thread(grant.current))
-        await send(result)
         relay = _Relay(grant,live,speaker.send if private else send,names,sid)
         try:
+            await asyncio.to_thread(grant.settle,{"session_id":sid},final=False)
+            if private:
+                grant = relay.grant = await _context(grant, receive, send)
+                result = dict(type="private",id=sid,sdp=answer)
+                if grant.instructions:
+                    config["instructions"] += "\nPrivate context. Do not disclose. " + grant.instructions
+                    if sources := getattr(grant,"verified_sources",()):
+                        _require(await grant.confirm(receive,send,background=True))
+                        result["sources"] = list(sources)
+            else:
+                result = dict(type="session.started",session=dict(id=sid))
+            _bounded(result,grant.api_key,256*1024)
+            _require(await asyncio.to_thread(grant.current))
+            await send(result)
             if private:
                 await speaker.run(live,relay)
             else:

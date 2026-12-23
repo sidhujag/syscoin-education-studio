@@ -81,6 +81,10 @@ export function voicePanel(api,speaker=()=>{},sessionEnd=()=>Infinity,messageSav
       }catch{}finally{checking=false;}
     },250);
   }
+  // A poll can refresh the profile while the last call events are in flight.
+  function finalStatus(c,message){
+    if(!active&&finishing.get(member?.id)===c)status(message);
+  }
   function finish(c,confirmed=false){
     if(c.finished)return;
     c.finished=true;
@@ -89,10 +93,9 @@ export function voicePanel(api,speaker=()=>{},sessionEnd=()=>Infinity,messageSav
     c.peer?.close();
     if(c.started){
       flush(c,[],c.seconds!==c.reported||!!c.receipts.length);
-      if(!confirmed&&c.ready&&!active&&member===c.member)
-        status("Call ended. Final usage unconfirmed.");
+      if(!confirmed&&c.ready)finalStatus(c,"Call ended. Final usage unconfirmed.");
       c.queue.finally(()=>end(c,confirmed&&!c.unsaved)).catch(()=>{
-        if(!active&&member===c.member)status("Call ended. Studio could not confirm the final update.");
+        finalStatus(c,"Call ended. Studio could not confirm the final update.");
       }).finally(()=>{finishing.delete(c.member.id);view(active);});
     }
   }
@@ -223,7 +226,7 @@ export function voicePanel(api,speaker=()=>{},sessionEnd=()=>Infinity,messageSav
     }).catch(()=>{
       c.unsaved=true;
       if(active===c)close("Connection lost. Some recent speech may be missing from memory.");
-      else if(!active&&member===c.member)status("Call ended. The last words may not have saved.");
+      else finalStatus(c,"Call ended. The last words may not have saved.");
     });
     if(lines.length){
       const saved=c.speech=c.queue;

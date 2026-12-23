@@ -364,6 +364,11 @@ class Service:
             # Vault metadata uses a separate connection. Do not hold the
             # workspace lock while checking actual funding availability.
             from . import client_live
+            # Optional call setup must not gate the text conversation.
+            try:
+                provider = "anam" if client_live.persona(member) else None
+            except ValueError:
+                provider = "unavailable"
             available=shared_voice=="operator" or shared_voice=="studio" and self.vault.metadata()["configured"]
             keys = ("id","member_id","body","created_at","unread","held","kind","reply","answers","media","simulated",
                     "work","work_unavailable","meet_delivery","tasks","subject","app_card")
@@ -371,7 +376,7 @@ class Service:
                                                        for item in items],
                              "before":history["before"], "reports":reports,**history["owner"],
                              **({"preferences":prefs.view(),"schedule":schedule} if prefs else {"voice":available}),
-                             **({"voice_provider":"anam"} if client_live.persona(member) else {}),
+                             **({"voice_provider":provider} if provider else {}),
                              **({"media_previews":True} if previews else {}),
                              **({"role_brief":brief} if brief else {}),
                              **({"direct":direct} if direct else {}),

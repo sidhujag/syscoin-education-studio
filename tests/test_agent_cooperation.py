@@ -340,6 +340,18 @@ class Cooperation(TestCase):
             self.assertFalse(record["eligible"])
             self.assertEqual(record["personal_check"], "passed")
 
+    def test_an_available_method_gets_the_first_attempt_only_for_its_own_problem(self):
+        from studio.agent_mission import Offer
+        study=charter(self.home,create=True)
+        def offer(worker,*,case,need,**kwargs):
+            method="apply" if need=="update:protocol" else "answer"
+            return Offer(worker.member,need,method+":low:local",1,"Ready.")
+        plan=study.board.inspect()
+        with patch.object(Volunteer,"volunteer",offer):
+            self.assertEqual({o.need for o in study._offers(plan)},set(study.tasks)-{"update:auxpow"})
+            plan["missing"].remove("update:protocol")
+            self.assertEqual({o.need for o in study._offers(plan)},set(plan["missing"]))
+
     def test_authorized_reviewer_without_execution_access_gets_no_unusable_offer(self):
         c = charter(self.home, create=True, include_update=False, grants={"protocol":["relay","review"]})
         plan = advance(lambda: c, stop="held")

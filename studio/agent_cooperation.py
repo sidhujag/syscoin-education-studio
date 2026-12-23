@@ -154,7 +154,10 @@ class Challenge:
                 need=need, jobs=plan["jobs"], teachers=teachers, practiced_by=practiced_by)
             if offer:
                 offers.append(offer)
-        return offers
+        # Spend the shared allowance on a compatible method before trying
+        # unaided answers to the same problem. Reconsider on the next tick.
+        ready = {self.tasks[o.need][0] for o in offers if o.method.startswith("apply:")}
+        return [o for o in offers if self.tasks[o.need][0] not in ready or not o.method.startswith("answer:")]
 
     def _respond(self, member, case, jobs, assigned, review=None):
         author = self.people[member].agent

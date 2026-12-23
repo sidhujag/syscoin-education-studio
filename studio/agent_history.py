@@ -1,10 +1,34 @@
 """An agent's private search. Only explicit Studio selectors cross the wire."""
-from . import agent_arrival as wire, agent_store
+from . import agent_store
 
 
 PURPOSE = "Find shared references and tool descriptions."
 DIRECTIONS = ("both", "sent", "received")
 _FIELDS = {"query", "person", "group", "limit", "before", "direction"}
+
+
+PAGE = 8
+MAX_REFERENCES = 128
+
+
+def pages(ids):
+    """Opening several pages must not bypass the limit on distinct references."""
+    if (not isinstance(ids, (list, tuple)) or not 1 <= len(ids) <= MAX_REFERENCES
+            or any(type(k) is not int or not 0 < k < 2**63 for k in ids)
+            or len(set(ids)) != len(ids)):
+        raise ValueError("Choose distinct message references.")
+    for start in range(0, len(ids), PAGE):
+        yield list(ids[start:start + PAGE])
+
+
+def reopen(ids, read):
+    """Bind the ordered pages together, preserving existing single-page receipts."""
+    items, checks = [], []
+    for group in pages(ids):
+        rows, check = read(group)
+        items.extend(rows)
+        checks.append(check)
+    return items, checks[0] if len(checks) == 1 else agent_store.digest(checks)
 
 
 def selector(query="", *, person="", group="", direction="both", limit=10, before=0):
@@ -60,6 +84,7 @@ def _intent(fields, data):
 
 
 def sign_intent(key, fields):
+    from . import agent_arrival as wire
     data = fields["data"]
     discover = fields["action"] == "apps" and data.get("action") == "discover"
     if discover or fields["action"] in ("history", "poll") and topic(fields["action"], data):
@@ -70,6 +95,7 @@ def sign_intent(key, fields):
 
 def verify_intent(signed):
     """Call only after verifying the outer packet and its placement."""
+    from . import agent_arrival as wire
     fields = {k:v for k,v in signed.items() if k != "signature"}
     data = dict(fields["data"])
     intent = data.pop("intent", None)
@@ -79,19 +105,23 @@ def verify_intent(signed):
     return data, intent
 
 
+def shared(client, request):
+    page = client._exchange("history", request)
+    agent_store._check(page)
+    if not isinstance(page.get("items"), list) or type(page.get("before")) is not int:
+        raise ValueError("Check the signed history page.")
+    return presentation(page)
+
+
 def search(agent, query="", *, transport=None, **options):
     """Combine private results on this worker. A personal-only search needs no Studio."""
     from . import agent_recall
     request = selector(query, **options)
     result = {}
     if transport is not None:
-        from .agent_peers import Client
-        client = Client(agent, transport)
-        page = client._send(request, channel="history")
-        agent_store._check(page)
-        if not isinstance(page.get("items"), list) or type(page.get("before")) is not int:
-            raise ValueError("Check the signed history page.")
-        result["studio"] = presentation(page)
+        from . import agent_arrival as wire
+        client = wire.Connection(agent, transport)
+        result["studio"] = shared(client, request)
     if not focused(request):
         with agent.store() as db:
             if transport is not None:

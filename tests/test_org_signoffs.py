@@ -183,7 +183,7 @@ class Signoffs(Fixtures):
         task=dict(quality.TASK,helpers=0,cents=cents)
         names=[t["subject"] for t in task["targets"]]
         if existing:
-            scope=f.owner_action("research_scope",member_id=self.manager,decision="assign",
+            scope=f.owner_action("research_scope",member_id=self.manager,decision="assign",trial_rule=None,
                 title=task["title"],brief=task["brief"],criterion=task["verify"],subjects=names)
             task.update(scope_id=scope["scope_id"],scope_revision=scope["scope_revision"])
         if ordinary:

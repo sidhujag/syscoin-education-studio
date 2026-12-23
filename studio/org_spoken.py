@@ -8,7 +8,7 @@ import json
 import time
 
 from . import org_chat, org_lineage, org_readers, org_store as store
-from .client_live import KEY
+from .client_live import KEY, voice_draft
 
 # A private reply takes a snapshot of participant speech and the member's
 # own voice. New words from the owner on a private call can still correct it.
@@ -296,7 +296,10 @@ def history(db, actor, now, *, include_text=True, limit=10, before=None, own_not
                 if not org_readers.visible(who,body):
                     continue
                 rows.append(dict(source=line["channel"],at=line["start"]+line["start_ms"]//1000+elapsed,
-                                 role=line["speaker"],text=_excerpt(body),note=line["id"],order=2*line["after_event"]+1))
+                                 role="user" if line["speaker"]=="user" else "assistant",text=_excerpt(body),
+                                 note=line["id"],order=2*line["after_event"]+1))
+                if line["speaker"]=="draft":
+                    rows[-1]["playback"]="unconfirmed"
                 if name:
                     rows[-1]["display_name"]=name
                 if line["visit"]==visit:
@@ -419,7 +422,7 @@ def attach(db, who, now, context, trace, *, include_history=True):
 
 
 def write(db, call, who, payload, now, *, accepted=None, cursors=None):
-    """Ingest a batch of completed transcript fragments exactly once, even out of order."""
+    """Ingest speech and explicitly unconfirmed drafts once, even out of order."""
     if not isinstance(payload,list) or len(payload)>24:
         raise ValueError("Invalid spoken history.")
     count=0
@@ -427,7 +430,7 @@ def write(db, call, who, payload, now, *, accepted=None, cursors=None):
         if not isinstance(line,dict) or set(line)!={"id","role","from","to","text"}:
             raise ValueError("Invalid transcript segment.")
         event,role,start,end=(line[k] for k in ("id","role","from","to"))
-        if (not isinstance(event,str) or not KEY.fullmatch(event) or role not in ("user","assistant")
+        if (not isinstance(event,str) or not KEY.fullmatch(event) or role not in ("user","assistant","draft")
                 or type(start)!=int or type(end)!=int or not 0<=start<=end<=(call["expires"]-call["start"]+5)*1000):
             raise ValueError("Invalid transcript segment.")
         try:
@@ -443,7 +446,9 @@ def write(db, call, who, payload, now, *, accepted=None, cursors=None):
             if prior[0]!=digest:
                 raise store.Conflict("A spoken segment changed.")
             continue
-        speaker=who["name"] if role=="assistant" else ("Participant" if call["channel"]=="Meet" else "Owner")
+        speaker=who["name"] if role!="user" else ("Participant" if call["channel"]=="Meet" else "Owner")
+        if role=="draft":
+            text=voice_draft(text)
         key=store.remember(db,min(now,call["start"]+start//1000),who["id"],"personal",who,
                            "note",f"{speaker[:70]} · {call['channel']}",text,
                            f"{call['channel']} · {call['id']} · {role} · {event}")

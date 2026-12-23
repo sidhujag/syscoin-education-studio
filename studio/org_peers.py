@@ -6,7 +6,7 @@ an artifact, or permission to execute as a retry receipt.
 """
 import json
 
-from . import org_peer_access as access, org_peer_tasks, org_store as store
+from . import org_peer_access as access, org_peer_methods as methods, org_peer_tasks, org_store as store, org_tool_review
 from .agent_store import digest, encode, identifier
 
 
@@ -65,6 +65,7 @@ class Board:
         self.records, self.details, self.circles, self.claims = {}, {}, {}, {}
         self.feedback, self._validations = {}, {}
         self._stale_authors = set()
+        self._drafts = set()
         if not access.installed(scope.db):
             return
         # Work summaries need whole branches, including superseded versions.
@@ -72,13 +73,7 @@ class Board:
         # parents and all evidence, including negative or withdrawn checks.
         params = dict(goal=scope.goal)
         branch = ""
-        if opportunities is not None and references:
-            # A private answer may cite a handful of still-open public
-            # requests. Load those roots and their live claims only.
-            params["roots"] = store.compact(opportunities)
-            branch = """AND e.kind='opportunity' AND e.audience='studio' AND e.circle='{}'
-                AND e.id IN (SELECT value FROM json_each(:roots))"""
-        elif opportunities is not None:
+        if opportunities is not None:
             if not scope.owner:
                 raise ValueError("Only owner summaries can select task branches.")
             params["roots"] = store.compact(opportunities)
@@ -125,9 +120,26 @@ class Board:
             d = self.details[item] = json.loads(row["details"])
             if kind=="opportunity" and not present:
                 self._stale_authors.add(item)
-            if state in ("active","open") and (not present or target and
+            if state in ("active","open","pending","checked") and (not present or target and
                     (not parent or parent["state"] in ("withdrawn","held","superseded"))):
                 state = "held"
+            review = None
+            if d.get("format")=="tool" and row["audience"]=="studio":
+                if state in ("pending","checked") and "replaces" in d:
+                    previous = self.records.get(d["replaces"])
+                    if not previous or previous["state"]!="active":
+                        state = "held"
+                if state in ("pending","checked","active"):
+                    try:
+                        review = methods.status(scope.db,item,author,d,state)
+                    except ValueError:
+                        state = "held"
+                # Publication changes the shared history. A private review
+                # or its cancellation must not change anyone's assignment.
+                if state!="active" and not methods.published(scope.db,item,d):
+                    if not (scope.owner or scope.actor==author or review and review["awaiting"]==scope.actor):
+                        continue
+                    self._drafts.add(item)
             claimant, until = "", 0
             if state=="open" and row["claimant"] and row["until"]>scope.now and scope.enabled:
                 seat = scope.seat(row["claimant"])
@@ -148,6 +160,10 @@ class Board:
                 fingerprint=d.get("fingerprint",""), result=d.get("result",""),
                 source=d.get("source",""), format=d.get("format",""), recommended=False,
                 replaces=d.get("replaces",0), fork=d.get("fork",0), version=d.get("version",1))
+            if d.get("format")=="tool" and row["audience"]=="studio":
+                self.records[item]["published"] = item not in self._drafts
+            if review:
+                self.records[item]["review"] = review
             if oversight:
                 self.records[item]["oversight"] = True
         for record in self.records.values():
@@ -229,9 +245,21 @@ class Board:
         if not scope.owner:
             data["grant"] = scope.grant
             if scope.direction:
-                data["direction"] = scope.direction
-                data["role"] = scope._members[scope.actor]["role"]
-                data["rank"] = scope.seat(scope.actor).rank
+                # Placement already binds the active chain. Names are context,
+                # never addresses, task recipients or new contact permissions.
+                from . import org_direction
+                seat = scope.seat(scope.actor)
+                chart = dict(purpose=org_direction.PURPOSE,
+                             coordinator=scope._members["coordinator"]["name"])
+                if seat.parent and (lead := scope.seat(seat.parent)):
+                    chart["supervisor"] = lead.name
+                data.update(direction=scope.direction, role=scope._members[scope.actor]["role"],
+                            rank=seat.rank, organization=chart)
+            # Saving this appointment's brief is a distinct owner decision.
+            # It never opts a worker into a shared goal or a check-in.
+            from . import org_role_briefs
+            if brief := org_role_briefs.current(scope.db, scope.actor):
+                data["role_brief"] = brief
             # A busy task can have a commitment for every occupied seat. Keep
             # the signed reply within its envelope without dropping recipients.
             people = self.people(page)
@@ -254,9 +282,7 @@ class Board:
         result = dict(record=record)
         if record["format"]=="tool":
             result["validation"] = self._validations.get(key,"")
-            source = self.scope.db.execute("SELECT artifact FROM org_peer_artifacts WHERE entry=?",
-                                           (key,)).fetchone()
-            result["artifact"] = json.loads(source[0])
+            result["artifact"] = methods.artifact(self,key)
         return result
 
     def _contribution(self, data, target, item):
@@ -350,6 +376,11 @@ class Board:
             state = "open"
         elif kind=="contribution" and parent:
             self._contribution(data,parent,item)
+            if data["format"]=="tool" and audience=="studio":
+                org_tool_review.path(self.scope.db,actor)
+                data.setdefault("version",1)
+                data.update(artifact_digest=digest(item["artifact"]),contract=item["artifact"]["contract"])
+                state = "pending"
         elif kind=="evidence" and parent:
             self._evidence(data,parent,item)
         elif kind=="record":
@@ -366,7 +397,9 @@ class Board:
             db.execute("INSERT INTO org_peer_proofs VALUES(?,?)",(data["receipt"],entry))
         if "artifact" in item:
             db.execute("INSERT INTO org_peer_artifacts VALUES(?,?)",(entry,encode(item["artifact"])))
-        if "replaces" in data:
+        if state=="pending":
+            methods.submit(db,entry,actor,data)
+        elif "replaces" in data:
             db.execute("""UPDATE org_peer_entries SET state='superseded', changed=? WHERE id=?""",
                        (self.scope.now,data["replaces"]))
         if kind=="contribution" and parent["exclusive"]:
@@ -397,7 +430,8 @@ class Board:
             db.execute("DELETE FROM org_peer_claims WHERE entry=?",(entry,))
             return dict(id=entry,state="open")
         _only(request,common,("reason",))
-        if target["actor"]!=actor or target["state"] not in ("open","active","claimed","closed"):
+        cancellable = entry in self._drafts and target["state"] in ("pending","checked","held")
+        if target["actor"]!=actor or not (cancellable or target["state"] in ("open","active","claimed","closed")):
             raise store.Conflict("This is not your current shared work.")
         if action=="close" and target["state"] not in ("open","claimed"):
             raise ValueError("Choose an open opportunity.")
@@ -471,6 +505,12 @@ def _write(scope, principal, data, *, signed=False):
                 and (item.get("kind")=="evidence" or item.get("format")=="tool")):
             raise ValueError("Use the method's personal runner for this receipt.")
         result = Board(scope).add(item)
+    elif signed and data.get("action")=="review_tool":
+        base = ("action","grant","operation","target","stamp","decision")
+        value = data.get("decision")
+        _only(data,(*base,"cases" if value=="evaluate" else "reason"))
+        result = methods.decide(Board(scope),_id(data["target"]),_hash(data["stamp"]),value,
+                                cases=data.get("cases"),reason=data.get("reason"))
     elif data.get("action")=="task":
         _only(data,("action","grant","operation","target","step","stamp","body"),("member",))
         result = org_peer_tasks.apply(Board(scope),data)
@@ -530,6 +570,19 @@ def exchange(db, now, row, request, state, *, signed=None):
         if data["grant"]!=scope.grant:
             raise store.Conflict("Check the current seat before reading.")
         return org_peer_tasks.history(Board(scope),data["target"],data.get("before",0))
+    if action in ("review_source","review_tool"):
+        if data.get("grant")!=scope.grant or not signed or signed["data"]!=request:
+            raise store.Conflict("Refresh your signed review request.")
+        if scope.direction and not row["sponsor"]:
+            from . import org_peer_resources
+            if not org_peer_resources._token(db,scope,"tools"):
+                raise store.Conflict("Current method access is required for review.")
+        if action=="review_source":
+            _only(data,("action","grant","target","stamp","purpose"))
+            result = methods.inspect(Board(scope),_id(data["target"]),_hash(data["stamp"]))
+            if scope.direction and not row["sponsor"]:
+                org_peer_resources.tools(db,scope,signed,data["purpose"],result)
+            return result
     if action=="fetch":
         _only(data,("action","grant","target"),("purpose","operation"))
         if "operation" in data:
@@ -552,6 +605,6 @@ def exchange(db, now, row, request, state, *, signed=None):
                 raise store.Conflict("Sign this method request.")
             org_peer_resources.tools(db,scope,signed,data.get("purpose"),result)
         return result
-    if action not in ("publish","claim","release","close","withdraw","task"):
+    if action not in ("publish","claim","release","close","withdraw","task","review_tool"):
         raise ValueError("Choose a peer operation.")
     return _write(scope,principal,data,signed=True)

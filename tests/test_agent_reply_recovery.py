@@ -246,7 +246,7 @@ class Replies(_Peers, TestCase):
         with ThreadPoolExecutor(max_workers=2) as pool:
             list(pool.map(lambda worker: worker.sync(), [self.reopen(), self.reopen()]))
         self.assertEqual(self.record(goal)["state"], "ready")
-        self.assertEqual([r["phase"] for r in self.agent.inspect()["checkpoints"]], ["decision", "reply"])
+        self.assertEqual([r["phase"] for r in self.agent.inspect()["checkpoints"]], ["input", "decision", "reply"])
         with org_store.database(self.t.team) as db:
             self.assertEqual(db.execute("SELECT count(*) FROM org_portable_relay WHERE received IS NOT NULL")
                              .fetchone()[0], 2)
@@ -317,7 +317,7 @@ class Recovery(_Peers, TestCase):
         self.assertEqual(self.reopen().run()["state"], "idle")
         self.assertEqual(len(self.agent.outbox()), 1)
         self.assertEqual([r["phase"] for r in self.agent.inspect()["checkpoints"]],
-                         ["decision", "reply", "plan", "tool", "summarize"])
+                         ["input", "decision", "reply", "plan", "tool", "summarize"])
         with self.agent.store() as db:
             self.assertEqual(db.execute("SELECT count(*) FROM agent_model_runs").fetchone()[0], 2)
         with org_store.database(self.t.team) as db:

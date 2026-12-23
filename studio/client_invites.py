@@ -12,7 +12,8 @@ from . import client_dialogue
 
 TTL = 86400
 PROOF_TTL = 900
-GUIDE="https://github.com/sidhujag/syscoin-education-studio/blob/main/docs/agent-startup.md"
+REPOSITORY = "https://github.com/sidhujag/syscoin-education-studio"
+GUIDE = REPOSITORY + "/blob/main/docs/agent-startup.md"
 NOTE_PREFIX="Inviter note (untrusted context only): "
 SUBJECTS = {"invitation": "Your invitation to Studio", "proof": "Confirm your Studio agent identity"}
 _DOMAIN = re.compile(r"(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9][a-z0-9-]{0,62}")

@@ -80,6 +80,51 @@ class Following(TestCase):
             self.assertEqual(self.wake(), "ready")
         return card
 
+    def test_guided_call_preserves_integral_numbers_and_schema_pattern_keys(self):
+        schema = dict(type="object", properties={"sku": {"type": "integer"}},
+                      patternProperties={"^part_[0-9]+$": {"type": "boolean"}},
+                      required=["sku"], additionalProperties=False)
+        self.f.discovery.return_value = [dict(_TOOL, inputSchema=schema)]
+        self.begin(2)
+        args = {"sku": 735.0, "part_44": True}
+        self.steps[0] = ("call", json.dumps(args))
+        self.assertEqual(self.wake(), "ready")
+        self.assertEqual(self.wake(), "completed")
+        call, = self.f.calls
+        self.assertEqual(call[-1], args)
+        self.assertIs(type(call[-1]["sku"]), float)
+
+    def test_decimal_record_id_is_exact_before_selection_and_on_the_wire(self):
+        current = 939126185500000001
+        schema = dict(type="object", properties={"sku": {"type": "integer", "enum": [current - 1, current]}})
+        self.f.discovery.return_value = [dict(_TOOL, inputSchema=schema)]
+        self.begin(2)
+        self.steps[0] = ("call", '{"sku":939126185500000001.0}')
+        self.assertEqual(self.wake(), "ready")
+        self.assertEqual(self.wake(), "completed")
+        call, = self.f.calls
+        self.assertEqual(call[-1], {"sku": current})
+
+    def test_large_integral_ids_keep_their_digits_through_json_serialization(self):
+        from decimal import Decimal
+        from studio.agent_app_tools import arguments
+        for token in ("939126185500000128.0", "-9.39126185500000128e17", "9007199254740993.0",
+                      "939126185500000100.0", "1e23", "1e24"):
+            with self.subTest(token=token):
+                parsed = arguments('{"nested":[%s]}' % token, {})
+                wire = json.loads(json.dumps(parsed), parse_float=Decimal)
+                self.assertEqual(wire["nested"], [Decimal(token)])
+
+    def test_decimal_arguments_cannot_silently_round_nested_selectors_or_fractions(self):
+        from studio.agent_app_tools import arguments
+        schema = {"properties": {"sku": {"type": "integer"}}}
+        for token in ("735.00000000000001", "1.234567890123456789", "1e-400", "1e400"):
+            for template in ('{"sku":%s}', '{"nested":[%s]}'):
+                with self.subTest(token=token, template=template), self.assertRaises(ValueError):
+                    arguments(template % token, schema)
+        self.assertEqual(arguments('{"data":[-9.39126185500000001e17,0.3]}', schema),
+                         {"data": [-939126185500000001, 0.3]})
+
     def test_four_decisions_private_inputs_and_receipt_even_after_lost_response(self):
         card = self.begin(3)
         self.assertFalse(self.f.calls)

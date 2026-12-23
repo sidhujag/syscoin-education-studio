@@ -8,6 +8,7 @@ This Python example assumes an existing personal agent `a` and an authenticated 
 
 ```python
 import time
+from studio import source_ref
 from studio.agent_connector import Studio
 
 reader = Studio(workspace, "engineering")
@@ -15,8 +16,8 @@ reader.authorize(a, kinds=["read", "use", "relay"],
                  hosted_peers=["coordinator"], expires=int(time.time()) + 3600)
 a.connect(reader, reconcile=False)
 
-goal = a.goal("Which package failed?", tool="auto",
-              args="Build failed on crate[stdio] source.rs",
+goal = a.goal("Which package failed?", tool="Failed package",
+              **source_ref.record("Build failed on crate[stdio] source.rs"),
               shared=True, contacts={}, exact=True)
 result = a.run(goal=goal, steps=3)
 print(result)
@@ -25,23 +26,59 @@ print(result)
 Grant once and reconnect using `a.connect(reader, reconcile=False)` after reopening the same personal store. Reauthorizing changes the permission revision. The example does not provision a parser. A missing or ambiguous match returns `help`. For a runnable example with both personal and shared parsers, follow the [offline and connected comparison](independence.md).
 
 * The ordinary worker and [structured chooser](agent-decisions.md) consider the agent's own active tools and, when enabled, the current independently approved tools visible to this Studio member. Studio-authored methods and contributions from portable agents use the same checks.
-* Ranking happens locally. An explicit tool name or ID selects that method subject to its input contract and current permissions. A complete title used as the objective also ranks first in a catalog search. The structured model gets at most six compatible methods after ranking. When shared methods have the same title, the chooser also sees their approved Studio member IDs as provider labels. An automatic tie still asks for help. Only personal methods can be revised here.
-* A shared execution receives the argument, an opaque objective reference and the operation and method identifiers. Without `args`, authorize one selected line from the supplied brief. A goal that uses notebook entries requires an explicit argument for shared use. Learning from labelled examples stays local. The selected inference model has its own prompt and grant. Check the [model policy](agent-inference.md) before supplying private input.
+* Supply the ID or name for a known method. With `tool="auto"`, a literal method name, purpose or complete field key can select an unambiguous reader locally. For ordinary language, use `a.run(goal=goal, decide=True, steps=3)` with an authorized structured model. The model sees up to six compatible contracts ranked locally. It can ask for clarification or decline.
+* A shared execution receives the selected input, an opaque objective reference and the operation and method identifiers. A goal that uses notebook entries requires an explicit argument for shared use. Labelled examples stay local. Check the [model policy](agent-inference.md) before supplying private input.
 * By default the last step asks the selected model to summarize the observation. `exact=True` requires a tool or practice goal and returns the nonempty observation directly. Strings keep their original text. Other supported values use JSON. The delivery receipt points to the tool usage record. A trap or empty observation produces no completed answer. Correctness still needs an independent check.
 
-## Ask for the output you need
+## Select an input
 
-With `tool="auto"`, put the requested field in the objective and the record in `args` or the brief. For instance, “Read the destination from the shipment” asks for one value. “For shipment 103, report the lot and destination” asks for a pair. A method that combines several records can mention the same words and still be the wrong operation. Include “as an integer”, “as a boolean”, “as a string” or “as a list of strings” to require a particular output contract.
+Use `**source_ref.record(value)` for one record the caller has already chosen. For a log of independent rows, pass `text=log, selection=source_ref.records(log)`. This leaves the choice of a row to the worker. A search ranking alone cannot settle a reader’s choice. The local worker can look up a unique row label before the first field. A mention inside a value cannot establish which row you mean. If the **format itself** identifies the desired entry, use `source_ref.records(log, by_format=True)`. For example, a log may contain status lines and exactly one measurement. The reader must match a single row. Keep this option off when subject identity, recency or meaning determines the answer.
 
-The worker checks the method name and declared purpose for the requested output, using Studio's language concepts and a few common abbreviations. For a personal text extractor, it can also recognize the label next to the output across its tested examples. A match in the record alone cannot qualify a method. Format hints can distinguish methods that support the same request. An equally relevant personal copy takes priority. The structured chooser uses the same output checks for field requests. Example bodies stay local and discovery adds no model calls or tool executions.
+If search asks for help, a worker can review the same source and replan with a specific passage. Each route checks the chosen input again before use. A flat set of fully delimited fields can also be read directly. Field names are case sensitive. The format must match the reader’s delimiters. An example inside another field is private to that field.
 
-When several records contain the same field, give each one a heading such as `run 7:` or `run 8:`. Ask “Read the region for run 8.” A field reader can take the matching record verbatim from a brief or a local string argument. Keep each record on one line. Several records can share a line. Each new heading starts a fresh record, even when a job follows a run. The reader checks both the kind and the ID, so `job A:` cannot answer a question about `run A:`. For ambiguous matches, repeated values or continuations across lines, supply one unambiguous record. If a saved plan would now select different text, the worker asks for help before use or delivery and keeps any existing receipt. Studio uses the shared reader’s public description to recognize field keys. Whole-document tools can still receive a full argument.
+Field names retain their exact spelling. The worker locates their boundaries in the original source, including combining marks, connectors and dashes. A demonstrated opening and closing pair ends at its matching delimiter. A later label or sentence ending cannot extend the value. A passage can select a complete field inside an example. Cutting through a longer name cannot create a shorter key.
 
-On a record such as `region[East] billing_region[West]`, “Read the region” and “Read the billing region” ask for different fields. A personal extractor learned from examples might search for the first literal `region[`. If the billing field comes first, discovery can detect that the match falls inside a longer key and withhold even a named extractor. Teach the method with examples that include a consistent separator before the key, then check it on both field orders.
+If a learned method can no longer establish its boundaries from its examples, it stays available for manual inspection. A goal cannot use it by name or automatically until it passes verification. Teach the updated method from the examples and replan the pending goal. Completed receipts stay available.
 
-The worker matches abbreviations across the whole field name. With `order_id[F203] previous_order_id[A502]`, “order identifier” selects `order_id`. If its reader is withdrawn, the worker asks for help. If the record has separate `id` and `identifier` keys, use the exact spelling of the one you want.
+The worker keeps the selected record intact when the method can read it directly. If a verified single-field reader would pick an earlier example inside a note, the worker can send the unique top-level field alone. It records the exact range as `input_ref` relative to that record before dispatch. Use `source_ref.read(record, input_ref)` to inspect the actual argument. This never rewrites the source. Choose a passage explicitly to read an example inside a note. If the method depends on surrounding fields or there are multiple candidates, a narrower input requires a new choice.
 
-This is a limited language match. For an unfamiliar synonym, a negative instruction or a remaining tie, the ordinary worker can return `help` before spending a call. Review the method and use `a.replan(goal, tool="Exact name")`, or start a fresh goal with labelled examples. For a shared method the reader can match its public description and contract. Discovery omits the contributor's examples and the reviewer's test cases.
+Use these declarations only when the caller knows the format. A note elsewhere in a document may change the answer. Give the worker the full authorized source and let it consider the context before it chooses a passage or asks a question. A literal extraction establishes what a field contains. Whether it answers the question is a separate judgment.
+
+Keep the full source in the place authorized to interpret it. A worker can select one literal passage before use. For example, if a later update supersedes an earlier entry, the worker can choose the updated entry.
+
+```python
+from studio import source_ref
+
+source = "Run 13 was retried. First result[open]. Final result[closed]."
+ref = source_ref.locate(source, "Final result[closed].")
+goal = a.goal("Read the final result", args=source, selection=ref,
+              tool="Result", exact=True)
+print(a.run(goal=goal, steps=3))
+```
+
+The example assumes an active reader named **Result**. A reference binds the original text and exact character positions. It cannot establish which entry is current. Use `within=` to disambiguate repeated text with a unique surrounding passage.
+
+A worker with a private model can put authorized source material in the brief and let the model select a passage. The separate `args` value stays out of the decision prompt. If a local lookup found no match, `a.run(goal=goal, decide=True, steps=3)` can request a first decision from a configured model. A clarification or decline survives an ordinary restart. For a different choice, `a.replan(goal, tool=method_id, selection=ref)` lets the worker reconsider the original input. Resolve a pending operation before changing a plan. A retry to recover a receipt keeps its original operation ID.
+
+## Review a reading before answering
+
+A worker can run one step at a time. After a tool step, it can compare the observation and its selected passage with the full authorized source. Use a single driver for that goal while reviewing it. A pending job can still be picked up by an ordinary poller.
+
+```python
+# Called after the tool step, before the answer step.
+def review(a, goal, source, check):
+    current = [c for c in a.inspect()["checkpoints"] if c["goal"] == goal][-1]
+    if current["phase"] != "tool":
+        raise ValueError("Check the latest step first.")
+    choice = check(source, current["value"], current["receipt"]["tool"])
+    if choice is None:
+        return a.run(goal=goal)
+    a.replan(goal, observed=current["receipt"]["usage_ref"], **choice)
+```
+
+Here the caller supplies `check`. Return `None` to finish this reading or a new plan with a tool and optional source selection. To seek a fresh model decision, choose `tool="auto"` and run with `decide=True`. A new decision can use the authorized brief again. Private arguments and previous tool outputs stay out of its prompt. Review can also pause while the worker asks a question. Keep that decision in the worker until new evidence arrives.
+
+Replanning preserves earlier receipts. It requires the current pending observation and cannot change completed work, bypass an unresolved receipt or take over a reserved job. Explicitly opt in again for shared methods. Reconsideration can cause new work and costs. To recover a lost reply, resume the original request instead.
 
 ## Ask only approved contacts
 

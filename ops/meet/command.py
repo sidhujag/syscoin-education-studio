@@ -28,6 +28,13 @@ OCCUPIED = "?" + "&".join("states=" + state for state in STATES)
 
 def _admission(plan):
     """Only the ephemeral Studio participant. No alternate endpoints or recordings."""
+    if isinstance(plan, dict) and "voice_agent_settings" in plan:
+        plan = plan.copy()
+        stage = plan.pop("voice_agent_settings")
+        if (not isinstance(stage, dict) or set(stage) != {"url"} or not isinstance(stage["url"], str)
+                or not re.fullmatch(r"https://studio-voice\.internal:8443/studio-stage/[a-zA-Z0-9_-]{43}",
+                                    stage["url"])):
+            return False
     if not isinstance(plan, dict) or set(plan) != {
             "bot_name", "meeting_url", "deduplication_key", "recording_settings",
             "websocket_settings", "automatic_leave_settings"}:
@@ -36,7 +43,15 @@ def _admission(plan):
     settings = plan["websocket_settings"]
     audio = settings["audio"]["url"]
     video = settings["per_participant_video"]["url"]
-    seconds = plan["automatic_leave_settings"]["max_uptime_seconds"]
+    settings_leave = plan["automatic_leave_settings"]
+    seconds = settings_leave["max_uptime_seconds"]
+    # Keep accepting the smaller pre-upgrade admission during a rolling
+    # upgrade. New connectors bind their silence window to the same horizon.
+    silence = {}
+    if "silence_timeout_seconds" in settings_leave:
+        if type(settings_leave["silence_timeout_seconds"]) is not int:
+            return False
+        silence = dict(silence_timeout_seconds=seconds)
     return (isinstance(name, str) and 0 < len(name) <= 128 and name.isprintable()
             and re.fullmatch(r"https://meet\.google\.com/[a-z]{3}-[a-z]{4}-[a-z]{3}", plan["meeting_url"])
             and re.fullmatch(r"studio-[a-f0-9]{64}", plan["deduplication_key"])
@@ -46,8 +61,8 @@ def _admission(plan):
                                                              screenshare_resolution="720p"))
             and plan["recording_settings"] == dict(format="none",
                 record_participant_speech_start_stop_events=True)
-            and type(seconds) is int and 1 <= seconds <= 1800
-            and plan["automatic_leave_settings"] == dict(max_uptime_seconds=seconds,
+            and type(seconds) is int and 1 <= seconds <= (24 * 60 * 60 if silence else 1800)
+            and settings_leave == dict(max_uptime_seconds=seconds, **silence,
                 waiting_room_timeout_seconds=min(300, seconds),
                 only_participant_in_meeting_timeout_seconds=120))
 
@@ -100,6 +115,9 @@ async def _relay(reader, writer, lease):
         await _send(writer, b"L", 0, b'{"busy":true}\n')
         return
     capacity = grant["capacity"]
+    offered = dict(capacity=capacity)
+    if grant.pop("stage", None) is True:
+        offered["stage"] = True
     if (set(grant) != {"socket", "capacity", "token"} or grant["socket"] != str(SOCKET)
             or not re.fullmatch(r"[a-zA-Z0-9]{32}", grant["token"])
             or type(capacity) is not int or not 1 <= capacity <= 42):
@@ -113,7 +131,7 @@ async def _relay(reader, writer, lease):
 
     async def media(source, client):
         nonlocal sequence
-        if not accepting or len(streams) >= capacity * 2 + 1:
+        if not accepting or len(streams) >= capacity * 3 + 1:
             client.close()
             return
         sequence += 1
@@ -189,7 +207,7 @@ async def _relay(reader, writer, lease):
     try:
         sock.bind(str(SOCKET))
         async with await asyncio.start_unix_server(media, sock=sock) as listener:
-            await _send(writer, b"L", 0, (json.dumps(dict(capacity=capacity)) + "\n").encode())
+            await _send(writer, b"L", 0, (json.dumps(offered) + "\n").encode())
             tasks = (asyncio.create_task(incoming()), asyncio.create_task(responses()))
             try:
                 await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)

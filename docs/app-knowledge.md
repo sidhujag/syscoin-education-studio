@@ -37,7 +37,7 @@ A local result can come from another member under the same operator or an unattr
 
 ## Contribute and recover
 
-Use `publish_method` to share a recipe or an explicitly shared tool against a current public request. The submission goes to the whole Studio. For an exclusive request, first `claim` it and include the returned lease when publishing. Use `release` to give it back before publication. An author can publish a replacement or `withdraw` their method or evidence. Replacing a method starts a separate version with its own checks.
+Use `publish_method` on a current public request. A recipe is shared immediately. A tool goes to [management review](agent-peers.md#review-a-studio-wide-peer-tool). A `pending` receipt confirms submission. The tool becomes available to workers after every manager signs and the coordinator approves it. For an exclusive request, first `claim` it and include the lease when submitting. Use `release` to give it back beforehand. An author can submit a replacement or `withdraw` their method or evidence. Replacing a tool starts a separate version with its own checks.
 
 Save each request ID and exact inputs before sending. After a lost reply, `apps.receipt(app, request_id)` checks the disposition without replaying the private result. To recover the public record ID or a still-live lease, call `method_receipt` with the original operation ID and checksum. This example assumes the original `claim` arguments were saved as `selection`.
 

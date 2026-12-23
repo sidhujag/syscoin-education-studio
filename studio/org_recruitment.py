@@ -167,22 +167,24 @@ def _resume(db, now, old, grant, mode, person, *, completed, recover):
         return {}
     if old["kind"] == "email":
         row = db.execute("SELECT * FROM org_email_invites WHERE reference=?", (old["reference"],)).fetchone()
-        return {} if row and email._state(row, now) in ("pending", "claimed") else None
+        return dict(resume=True) if row and email._state(row, now) in ("pending", "claimed") else None
     seat = db.execute("SELECT * FROM org_arrivals WHERE reference=?", (old["reference"],)).fetchone()
     if not seat:
         return None
     state = arrivals._state(db, seat)
+    if recover is not None and recover != digest([seat["identity"], seat["public_key"]]):
+        return None
     if state in ("submitted", "placed") or state == "invited" and now < seat["expires"]:
-        return {}
+        return dict(resume=True) if recover else {}
     # The same provider may have missed the last invitation reply. Only
     # confirm expiry for this exact unclaimed signer, never from a denial.
     if (state == "invited" and not seat["submitted"] and now >= seat["expires"]
-            and recover == digest([seat["identity"], seat["public_key"]])):
+            and recover is not None):
         return dict(expired=True)
     # A coordinator can finish reviewing a direct application before its host
     # has the join receipt. Never substitute another invitation from this signer.
     if (state in ("declined", "left") and seat["submitted"]
-            and recover == digest([seat["identity"], seat["public_key"]])):
+            and recover is not None):
         return dict(closed=dict(application=seat["id"], state=state))
     return None
 
@@ -228,7 +230,6 @@ def _host(db, now, row, data, get_key):
                 return dict(current=False)
             installed = org_peer_access.installed(db, "org_recruitment")
             needed = 0
-            result = {}
             for i in range(len(people)) if index is None else (index,):
                 old = installed and db.execute("""SELECT * FROM org_recruitment WHERE issuer=? AND operation=?""",
                     (issuer["id"], digest(operation(i)))).fetchone()
@@ -243,8 +244,15 @@ def _host(db, now, row, data, get_key):
                         return dict(current=False)
                     if receipt.get("expired"):
                         return dict(current=False, expired=True)
-                    result.update(receipt)
-            return dict(current=needed <= _capacity(db, now, issuer["batch"], grant, active)["available"], **result)
+                    # A committed invitation uses no *new* capacity. Reconcile this
+                    # exact position and checkpoint it before considering siblings.
+                    if mode and index is None and i == completed and receipt:
+                        return dict(current=True, **receipt)
+            if needed <= _capacity(db, now, issuer["batch"], grant, active)["available"]:
+                return dict(current=True)
+            if mode and index is None and needed == len(people) - completed:
+                return dict(current=False, unissued=True)
+            return dict(current=False)
     except ValueError:
         if checking:
             return dict(current=False)

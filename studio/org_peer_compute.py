@@ -9,7 +9,7 @@ import json
 import re
 
 from . import agent_arrival as wire, cloud_machine, org_arrivals, org_fleet
-from . import org_peer_access as access, org_peer_numeric as numeric, org_shared_work, org_store as store
+from . import client_peer_numeric as numeric, org_peer_access as access, org_store as store
 from .agent_store import digest, encode, identifier
 
 
@@ -47,10 +47,7 @@ def _install(db):
 
 
 def _open(db):
-    if not access.installed(db,"org_shared_work"):
-        return False
-    shared = org_shared_work.access(db)
-    return shared["explicit"] and shared["enabled"] and access.active(db) and access.installed(db,"org_arrival_signer")
+    return access.sharing(db) and access.installed(db, "org_arrival_signer")
 
 
 def offer(db, slot, revision, now, image):
@@ -116,15 +113,15 @@ class _View:
         for row in db.execute("""SELECT * FROM org_arrivals WHERE state='placed' AND sponsor=''
                 AND member!='' ORDER BY id"""):
             actor = row["member"]
-            seat = self.scope.seat(actor)
-            if (not seat or seat.reader or not org_arrivals._hex(row["public_key"],64)
+            seat = self.scope.eligible_seat(actor)
+            if (not seat or not org_arrivals._hex(row["public_key"],64)
                     or not org_arrivals._hex(row["identity"],32)):
                 continue
             managers = {}
             parent = seat.parent
             while parent:
-                manager = self.scope.seat(parent)
-                if not manager or manager.reader:
+                manager = self.scope.eligible_seat(parent)
+                if not manager:
                     break
                 managers[parent] = manager.grant
                 parent = manager.parent
@@ -202,18 +199,21 @@ def _sha(text):
     return sha256(text.encode()).hexdigest()
 
 
-def _evidence(job, grant):
-    packet = json.loads(job["request"])
-    return dict(workspace=packet["workspace"],id=job["id"],actor=grant["actor"],grant_id=grant["id"],
+def _summary(job):
+    return {k:job[k] for k in ("id","grant_id","state","created","started","finished")}
+
+
+def _evidence(job, grant, packet):
+    return dict(_summary(job),workspace=packet["workspace"],actor=grant["actor"],
                 slot=grant["slot"],revision=grant["revision"],request_sha256=digest(packet),
-                program_sha256=job["program_sha256"],image=grant["image"],state=job["state"],
-                output_sha256=_sha(job["output"]) if job["output"] else "",created=job["created"],
-                started=job["started"],finished=job["finished"],**_LIMITS)
+                program_sha256=job["program_sha256"],image=grant["image"],
+                output_sha256=_sha(job["output"]) if job["output"] else "",**_LIMITS)
 
 
 def _seal(db, ident):
     job = _job(db,ident)
-    proof = wire._signed(org_arrivals._signer(db),b"compute",_evidence(job,_grant(db,job["grant_id"])))
+    evidence = _evidence(job, _grant(db,job["grant_id"]), json.loads(job["request"]))
+    proof = wire._signed(org_arrivals._signer(db),b"compute",evidence)
     db.execute("UPDATE org_peer_cpu_jobs SET proof=? WHERE id=?",(encode(proof),ident))
 
 
@@ -221,16 +221,14 @@ def _verify(db, job, grant):
     packet = json.loads(job["request"])
     workspace = wire._public(org_arrivals._signer(db))
     original = wire._verify(packet["public_key"],b"request",packet)
-    proof = wire._verify(workspace,b"compute",json.loads(job["proof"]))
-    if (workspace!=packet["workspace"] or proof!=_evidence(job,grant)
+    signed = json.loads(job["proof"])
+    proof = wire._verify(workspace,b"compute",signed)
+    if (workspace!=packet["workspace"] or proof!=_evidence(job,grant,packet)
             or original["data"]["grant"]!=_token(grant)
             or _sha(original["data"]["program"])!=job["program_sha256"]):
         raise store.Conflict("This CPU record does not match its signed receipt.")
-    return original["data"]
-
-
-def _summary(job):
-    return {k:job[k] for k in ("id","grant_id","state","created","started","finished")}
+    return dict(_summary(job), request=packet, proof=signed, program_sha256=proof["program_sha256"],
+                output_sha256=proof["output_sha256"])
 
 
 def inspect(db, now, id, *, actor=None, deployment=""):
@@ -242,13 +240,11 @@ def inspect(db, now, id, *, actor=None, deployment=""):
     grant = _grant(db,job["grant_id"])
     if actor is not None and not view.manages(actor,grant):
         raise store.Conflict(_CHANGED)
-    data = _verify(db,job,grant)
-    return dict(_summary(job), **{k:grant[k] for k in ("actor","name","slot","revision")},
+    receipt = _verify(db,job,grant)
+    data = receipt["request"]["data"]
+    return dict(receipt, **{k:grant[k] for k in ("actor","name","slot","revision","image")},
                 grant_state=view.state(grant),purpose=data["purpose"],program=data["program"],
-                program_sha256=job["program_sha256"],image=grant["image"],output=job["output"],
-                output_sha256=_sha(job["output"]) if job["output"] else "",
-                workspace=wire._public(org_arrivals._signer(db)),
-                request=json.loads(job["request"]),proof=json.loads(job["proof"]))
+                workspace=receipt["request"]["workspace"],output=job["output"])
 
 
 def _report(view, actor=None):
@@ -353,8 +349,7 @@ def decide(db, now, data, *, deployment=""):
                 or host["revision"]!=_id(data["revision"])):
             raise store.Conflict(_CHANGED)
         _install(db)
-        if any(view.state(g) in ("active","exhausted") for g in db.execute(
-                "SELECT * FROM org_peer_cpu_grants WHERE actor=? AND revoked=0 AND expires>?",(actor,now))):
+        if next(_permissions(view, actor), None):
             raise store.Conflict("Revoke the earlier CPU permission before issuing another.")
         # A stale build or a restored image cannot revive an earlier permission.
         db.execute("""UPDATE org_peer_cpu_grants SET revoked=?,revoker='owner',reason='Permission replaced.'
@@ -392,10 +387,7 @@ def _pull(db, grant, ident):
     job = _job(db, _id(ident))
     if not job or job["grant_id"]!=grant["id"]:
         raise store.Conflict(_CHANGED)
-    _verify(db,job,grant)
-    reply = dict(_summary(job),proof=json.loads(job["proof"]),request=json.loads(job["request"]),
-                 program_sha256=job["program_sha256"],
-                 output_sha256=_sha(job["output"]) if job["output"] else "")
+    reply = _verify(db,job,grant)
     if job["state"]=="completed":
         reply["output"] = job["output"]
     return reply
@@ -501,7 +493,7 @@ def claim(db, now, slot, revision, image, *, deployment=""):
     grant = _grant(db,job["grant_id"])
     if job["created"]>now or view.state(grant) not in ("active","exhausted"):
         return None
-    data = _verify(db,job,grant)
+    data = _verify(db,job,grant)["request"]["data"]
     db.execute("UPDATE org_peer_cpu_jobs SET state='claimed',deadline=? WHERE id=?",
                (int(now)+45,job["id"]))
     _seal(db,job["id"])

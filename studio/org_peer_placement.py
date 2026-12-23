@@ -19,7 +19,7 @@ def _founder(db, row, state):
             or assembly["batch"] != row["batch"] or not db.execute(
                 """SELECT 1 FROM org_founder WHERE singleton=1 AND claimed=? AND batch=? AND reference=?""",
                 (row["id"], row["batch"], row["reference"])).fetchone()):
-        raise store.Conflict("Only this Studio’s external founder can place applicants.")
+        raise store.Conflict("This action requires the current external founder of this Studio.")
 
 
 def _tasks(board, offer, standing, evidence):

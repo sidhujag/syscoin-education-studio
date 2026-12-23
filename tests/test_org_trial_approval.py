@@ -34,7 +34,7 @@ class Approved(TestCase):
         f.setUp()
         self.lab=f.lab
 
-    def task(self,db,rule=TARGET,**changes):
+    def task(self,db,rule,**changes):
         grant=decide(db,trial_rule=rule,**changes)
         return dict(kind="research",scope_id=grant["scope_id"],scope_revision=grant["scope_revision"],
                     brief=changes.get("brief",BRIEF),verify=changes.get("criterion",CRITERION),
@@ -47,77 +47,48 @@ class Approved(TestCase):
 
     def test_owner_rejects_partial_and_incompatible_requirements_at_intake(self):
         with self.lab.write() as db:
-            for rule in (None,{},dict(TARGET,minimum_executions=True),dict(TARGET,minimum_executions=9),
+            for rule in ({},dict(TARGET,minimum_executions=True),dict(TARGET,minimum_executions=9),
                          dict(trials.EQUAL,minimum_executions=1),dict(TARGET,target=True),
                          dict(TARGET,target="0.375"),dict(TARGET,target=float("inf")),dict(TARGET,target=2**53),
                          dict(TARGET,comparator=""),dict(TARGET,other="x"),dict(TARGET,trial_check="observe"),
                          dict(trials.OBSERVE,trial_check="target")):
                 with self.subTest(rule=rule),self.assertRaises(org_evidence.TrialRuleError):
                     decide(db,trial_rule=rule)
-            for phrase in ("Use two distinct executions with matching outputs.",
-                           "Use two distinct executions. Both outputs must be the same.",
-                           "Collect three separate runs. Results must agree."):
-                with self.subTest(brief=phrase),self.assertRaises(org_evidence.TrialRuleError):
-                    decide(db,trial_rule=trials.OBSERVE,brief=phrase)
+
             self.assertFalse(org_research.board(db))
             self.assertEqual(org_sessions.reserved(db,q.NOW),0)
 
-    def test_ambiguous_local_comparison_needs_an_owner_choice(self):
+    def test_read_only_and_explicit_comparison_are_independent_of_wording(self):
+        for text in ("Use two independent runs. Results should agree.",
+                     "Compare both figures from the source.", "Repite las mediciones."):
+            with self.subTest(brief=text):
+                self.assertEqual(org_research._requirement("Review",text,CRITERION,None),{})
+                for terms in (trials.EQUAL,trials.OBSERVE,TARGET):
+                    rule=org_research._requirement("Review",text,CRITERION,dict(terms,benchmark_minimums={}))
+                    self.assertEqual(rule,dict(terms,benchmark_minimums={}))
+                    self.assertEqual(org_evidence._rule({"brief":text},True,terms),terms)
+                with self.assertRaises(store.Conflict):
+                    org_evidence._rule(dict(brief=text,**trials.OBSERVE),True,trials.EQUAL)
+
+    def test_an_approved_count_needs_distinct_work_without_an_available_pool(self):
         with self.lab.write() as db:
-            for phrase in ("Re-run the benchmark locally.",
-                           "Replicate the result twice.",
-                           "Repeat twice and require exact hashes.",
-                           "Collect two fresh runs and check for agreement within tolerance.",
-                           "Run the simulation twice and confirm consistent readings.",
-                           "Use two independent runs. Each must be below the limit."):
-                with self.subTest(brief=phrase),self.assertRaises(org_evidence.TrialRuleError):
-                    decide(db,brief=phrase)
-            self.task(db,brief=phrase)
-            card,=org_research.board(db)
-            self.assertEqual(card["trial_rule"],TARGET)
-            self.assertTrue(card["trial_approved"])
+            task=self.task(db,dict(trials.OBSERVE,benchmark_minimums={}))
+            self.assertEqual(org_research.board(db)[0]["trial_rule"],trials.OBSERVE)
+            context=self.lab.fixture.offer(db,q.AUTHOR)[0]
+            with self.assertRaises(store.Conflict):
+                self.lab.trial_task(db,context,[],**task)
+            self.assertFalse(db.execute("SELECT 1 FROM org_sessions").fetchone())
 
-    def test_public_reading_and_a_separate_local_count_remain_distinct(self):
-        for phrase in ("Read the published account of four independent runs.",
-                       "Compare the authors' published measurements.",
-                       "Compare the public report of four runs.",
-                       "Use the public report of two clinical trials.",
-                       "Do not run anything locally. Use published measurements."):
-            task=dict(kind="research",brief=phrase,verify=CRITERION)
-            with self.subTest(brief=phrase):
-                self.assertEqual(org_evidence._rule(task,False),{})
-                task["verify"]="Use two independent runs on the public data set."
-                self.assertEqual(org_evidence._rule(task,False),trials.OBSERVE)
-        for phrase in ("Report whether both returned the same output.",
-                       "Do not require the outputs to be identical.",
-                       "No matching outputs required."):
-            task=dict(kind="research",brief="Obtain two fresh runs.",verify=phrase)
-            self.assertEqual(org_evidence._rule(task,False),trials.OBSERVE)
-
-    def test_plain_run_count_keeps_minimum_without_an_available_pool(self):
-        for phrase in ("Use two independent runs.","Conduct two separate runs.",
-                       "Collect two fresh trials.","Obtain both completed runs.",
-                       "Use two independent runs to document the published result."):
-            task=dict(kind="research",brief=phrase,verify=CRITERION)
-            with self.subTest(brief=phrase),self.lab.write() as db:
-                self.assertEqual(org_evidence._rule(task,False),trials.OBSERVE)
-                with self.assertRaises(store.Conflict):
-                    org_evidence.prepare(db,{},task)
-                self.assertEqual(org_sessions.reserved(db,q.NOW),0)
-
-    def test_comparison_and_repetition_count_survive_paraphrased_requirements(self):
-        for phrase in ("Run the simulation three times. Require matching outputs.",
-                       "Collect three independent measurements. Only the same value is acceptable.",
-                       "Conduct three fresh runs. The results must be identical."):
-            task=dict(kind="research",brief=phrase,verify=CRITERION)
-            with self.subTest(brief=phrase):
-                self.assertEqual(org_evidence._rule(task,False),dict(trials.EQUAL,minimum_executions=3))
-                with self.assertRaises(store.Conflict):
-                    org_evidence._rule(dict(task,**trials.EQUAL),True)
+    def test_unscoped_text_does_not_grant_covert_compute_on_its_own(self):
+        with self.lab.write() as db:
+            task=self.task(db,None,brief="Compare the published outputs of two runs.")
+            with self.assertRaises(org_evidence.TrialRuleError):
+                self.lab.trial_task(db,self.lab.runs(db),[1,3],**task,**trials.EQUAL)
+            self.assertEqual(org_sessions.reserved(db,q.NOW),0)
 
     def test_explicit_target_binds_launch_review_credit_and_withdrawal(self):
         with self.lab.write() as db:
-            task=self.task(db)
+            task=self.task(db,dict(TARGET,benchmark_minimums={}))
         store.init(self.lab.db,q.NOW+1)
         with self.lab.write() as db:
             context=self.lab.runs(db,repeat="0.5")
@@ -156,7 +127,7 @@ class Approved(TestCase):
 
     def test_owner_choice_survives_old_clients_and_requires_a_deliberate_replacement(self):
         with self.lab.write() as db:
-            self.task(db)
+            self.task(db,dict(TARGET,benchmark_minimums={}))
             context=self.lab.runs(db)
             for rule in (None,trials.OBSERVE,dict(TARGET,target=0),dict(TARGET,minimum_executions=1)):
                 with self.subTest(rule=rule),self.assertRaises(org_evidence.TrialRuleError):
@@ -164,13 +135,14 @@ class Approved(TestCase):
             amend(db,1,criterion="Provide a cited answer.")
             self.assertFalse(org_quality.current(db,context,q.NOW+9))
             self.assertEqual(org_research.board(db)[0]["trial_rule"],TARGET)
-            amend(db,2,criterion="Allow different values.",trial_rule=trials.OBSERVE)
+            amend(db,2,criterion="Allow different values.",trial_rule=dict(trials.OBSERVE,benchmark_minimums={}))
             self.assertEqual(org_research.board(db)[0]["trial_rule"],trials.OBSERVE)
             amend(db,3,criterion="Use public sources alone.",trial_rule=None)
-            self.assertNotIn("trial_rule",org_research.board(db)[0])
+            self.assertIsNone(org_research.board(db)[0]["trial_rule"])
             records=db.execute("SELECT trial_rule,trial_approved FROM org_research_versions ORDER BY revision")
             self.assertEqual([(json.loads(rule),flag) for rule,flag in records],
-                             [(TARGET,1),(TARGET,1),(trials.OBSERVE,1),({},0)])
+                             [(dict(rule,benchmark_minimums={}),1) for rule in
+                              (TARGET,TARGET,trials.OBSERVE)]+[(None,0)])
 
     def test_independent_proposal_can_be_confirmed_with_a_stronger_owner_measurement(self):
         with self.lab.write() as db:
@@ -186,7 +158,7 @@ class Approved(TestCase):
             owner.update(proposal,decision="confirm")
             with self.assertRaises(org_evidence.TrialRuleError):
                 org_research.owner(db,q.NOW,dict(owner,trial_rule=dict(TARGET,minimum_executions=1)))
-            org_research.owner(db,q.NOW,dict(owner,trial_rule=TARGET))
+            org_research.owner(db,q.NOW,dict(owner,trial_rule=dict(TARGET,benchmark_minimums={})))
             item,=org_research.board(db)
             self.assertEqual((item["scope_revision"],item["trial_rule"],item["trial_approved"]),(2,TARGET,True))
             self.assertEqual(org_sessions.reserved(db,q.NOW+10),0)
@@ -194,20 +166,20 @@ class Approved(TestCase):
     def test_unclear_legacy_assignment_waits_for_owner_amendment(self):
         with self.lab.write() as db:
             brief="Use two independent runs. Results must agree within tolerance."
-            with patch.object(org_evidence,"_rule",return_value=trials.OBSERVE):
-                task=self.f.owner(db,brief,CRITERION)
+            task=self.task(db,dict(trials.OBSERVE,benchmark_minimums={}),brief=brief)
+            db.execute("UPDATE org_research_versions SET trial_rule=?",(json.dumps(trials.OBSERVE),))
             self.assertIn("trial_rule_error",org_research.board(db)[0])
             context=self.lab.runs(db)
             with self.assertRaises(store.Conflict):
                 self.lab.trial_task(db,context,[1,3],**task)
             self.assertEqual(org_sessions.reserved(db,q.NOW+10),0)
-            amend(db,1,brief=brief,trial_rule=trials.EQUAL)
+            amend(db,1,brief=brief,trial_rule=dict(trials.EQUAL,benchmark_minimums={}))
             self.assertFalse(org_quality.current(db,context,q.NOW+9))
             self.assertNotIn("trial_rule_error",org_research.board(db)[0])
 
     def test_failed_comparison_cannot_be_overturned_by_a_positive_vote(self):
         with self.lab.write() as db:
-            task=self.task(db,dict(TARGET,comparator="gt"))
+            task=self.task(db,dict(TARGET,comparator="gt",benchmark_minimums={}))
             context=self.lab.runs(db,repeat="0.5")
             job=self.lab.trial_task(db,context,[1,3],**task,trial_check="target")
             vote=self.finish(db,job)
@@ -217,7 +189,7 @@ class Approved(TestCase):
     def test_intentional_negative_keeps_credit_after_reopen(self):
         with self.lab.write() as db:
             task=self.task(
-                db,trials.OBSERVE,brief="Use two distinct executions. Do not require matching outputs.")
+                db,dict(trials.OBSERVE,benchmark_minimums={}),brief="Use two distinct executions. Do not require matching outputs.")
             context=self.lab.runs(db,repeat="0.5")
             job=self.lab.trial_task(db,context,[1,3],**task)
             self.assertEqual(self.lab.fixture.review(db,self.finish(db,job,"no")),"met")
@@ -227,7 +199,7 @@ class Approved(TestCase):
 
     def test_target_retry_keeps_original_comparator_and_approvals(self):
         with self.lab.write() as db:
-            task=self.task(db)
+            task=self.task(db,dict(TARGET,benchmark_minimums={}))
             context=self.lab.runs(db)
             job=self.lab.trial_task(db,context,[1,3],**task)
             self.finish(db,job)
@@ -261,7 +233,7 @@ class Approved(TestCase):
 
     def test_v4_replay_retires_bad_credit_before_writes_and_preserves_audit(self):
         with self.lab.write() as db,patch.object(org_evidence,"_rule",return_value=trials.OBSERVE):
-            task=self.f.owner(db,"Use two distinct executions with matching outputs.",trials.GENERIC)
+            task=self.f.owner(db,"Use two distinct executions with matching outputs.",trials.GENERIC,rule=None)
             context=self.lab.runs(db,repeat="0.5")
             job=self.lab.trial_task(db,context,[1,3],**task)
             self.assertEqual(self.lab.fixture.review(db,self.finish(db,job)),"met")
@@ -269,6 +241,8 @@ class Approved(TestCase):
                                                 org_reviews._proof(db,q.AUTHOR),"Original review."))
             self.assertEqual(self.f.standing(db),(1,1,70000,1,70000))
             db.execute("DROP TRIGGER org_freeze_research_trial_v1")
+            # Simulate the pre-decision row only after creating the original award.
+            db.execute("UPDATE org_research_versions SET trial_rule='{}'")
             audit="""SELECT q.status,q.reason,q.reviewed,s.spent,p.credit,p.trial_rule,v.trial_rule
                 FROM org_sessions s JOIN org_quality q ON q.job=s.id JOIN org_task_provenance p ON p.job=s.id
                 JOIN org_research_versions v ON v.revision=1"""
@@ -282,9 +256,9 @@ class Approved(TestCase):
                 self.assertEqual(db.execute(audit).fetchall(),original)
                 self.assertTrue(org_reviews._evidence(db,q.AUTHOR)["reassessment"])
 
-    def test_pending_legacy_vote_can_use_the_existing_pair_when_it_proves_equality(self):
+    def test_pending_vote_cannot_replace_the_approved_comparison(self):
         with self.lab.write() as db,patch.object(org_evidence,"_rule",return_value=trials.OBSERVE):
-            task=self.f.owner(db,"Use two distinct executions. Both outputs must be the same.",trials.GENERIC)
+            task=self.task(db,dict(trials.EQUAL,benchmark_minimums={}),brief="Use two distinct executions.",criterion=trials.GENERIC)
             context=self.lab.runs(db)
             job=self.lab.trial_task(db,context,[1,3],**task)
             vote=self.finish(db,job)
@@ -292,12 +266,11 @@ class Approved(TestCase):
         store.init(self.lab.db,q.NOW+30)
         with self.lab.write() as db:
             item,=self.lab.fixture.offer(db,self.lab.boss)[0]["quality_inbox"]
-            self.assertEqual(org_evidence.rule_fields(item),trials.EQUAL)
-            self.assertEqual(self.lab.fixture.review(db,vote),"met")
-            self.assertEqual(self.f.standing(db),(1,0,70000,1,70000))
+            self.assertEqual(item["research_scope"]["trial_rule"],trials.EQUAL)
+            self.assertEqual(self.lab.fixture.review(db,vote),"pending")
+            self.assertEqual(self.f.standing(db),(0,0,70000,0,None))
             old,=db.execute("SELECT trial_rule FROM org_task_provenance").fetchone()
             self.assertEqual(json.loads(old),trials.OBSERVE)
-
 
 class OwnerRequests(TestCase):
     def test_research_api_preserves_owner_choice_and_editable_error(self):
@@ -305,15 +278,15 @@ class OwnerRequests(TestCase):
         f=portal.PortalRequests()
         self.addCleanup(f.doCleanups)
         f.setUp()
-        payload=dict(REQUEST,brief="Run the benchmark locally.")
+        payload=dict(REQUEST,brief="Run lookup-v1 locally.")
         f.service.identity.validate.return_value=SimpleNamespace(role="viewer")
         f.post("research-scope",dict(payload,trial_rule=TARGET),403)
         f.service.identity.validate.return_value=f.owner
         self.assertEqual(f.post("research-scope",payload,400)["code"],"trial_rule")
-        payload["trial_rule"]=TARGET
+        payload["trial_rule"]=dict(TARGET,benchmark_minimums={"lookup-v1":2})
         saved=f.post("research-scope",payload)
         self.assertEqual(f.post("research-scope",payload),saved)
-        f.post("research-scope",dict(payload,trial_rule=dict(TARGET,target=1)),409)
+        f.post("research-scope",dict(payload,trial_rule=dict(payload["trial_rule"],target=1)),409)
         item,=f.client.get(portal.API+"briefing").json()["research"]
         self.assertEqual(item["trial_rule"],TARGET)
         self.assertTrue(item["trial_approved"])

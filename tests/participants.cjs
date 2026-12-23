@@ -20,11 +20,11 @@ async function mount(t,width){
     if(url.origin===origin&&url.pathname==="/")return route.fulfill({contentType:"text/html",
       headers:{"Content-Security-Policy":"default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' blob:"},body:
       '<!doctype html><meta name="viewport" content="width=device-width, initial-scale=1">'+
-      '<link rel="stylesheet" href="/style.css"><link rel="stylesheet" href="/participants.css">'+
+      '<link rel="stylesheet" href="/style.css"><link rel="stylesheet" href="/participants.css"><link rel="stylesheet" href="/portraits.css">'+
       '<header><div class="shell mast"><a class="brand"><img src="/syscoin.svg" width="31" height="31">Syscoin <b>Studio</b></a>'+
       '<div class="actions" id="profile"><button class="quiet">Sign out</button></div></div></header>'+
       '<main class="shell"><div id="alert" hidden></div><section id="participant-home"></section></main>'});
-    if(url.origin!==origin||!/^\/((participants|ui|chat|media|work|storyboard)\.js|(participants|style)\.css|syscoin\.svg)$/.test(url.pathname)){
+    if(url.origin!==origin||!/^\/((participants|ui|chat|media|work|storyboard|portraits|portrait-image)\.js|(participants|style|portraits)\.css|syscoin\.svg|(?:p01|team)\.png)$/.test(url.pathname)){
       errors.push("Unexpected request");return route.abort();
     }
     return route.fulfill({path:path.join(__dirname,"../portal",url.pathname)});

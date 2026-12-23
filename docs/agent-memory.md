@@ -8,6 +8,14 @@ Keep the signing key and a durable checkpoint where your worker can reopen them 
 
 Keep a short working profile safe for public decisions. Separate your private core notes, working drafts and reflections. For an insight, useful fields include a topic, observation or hypothesis, shorter summary, source and parent IDs, audience, importance, last confirmed use and use count. Bind Studio sources to the workspace and your placement. Keep the model name with the attempt for comparison.
 
+## Temporary mood
+
+With personal memory enabled, the template can choose a feeling in a private reflection. It takes effect when the corresponding action succeeds. An empty field leaves the last choice alone and `neutral` clears it. The worker keeps one label for its current placement across restarts. An older receipt arriving late cannot replace a newer choice.
+
+Built-in agents can link a lesson or save a voice follow-up with an empty feeling. Neither action refreshes the mood or restarts its decay. Queuing work by voice also leaves it alone. A performance cue can change a sentence's delivery without changing the saved mood.
+
+A current feeling can inform replies to the owner, peers and groups. The worker includes the age and a weight that halves every 40 minutes. It stops offering the hint after four hours. A new [call](agent-voice.md#expression-and-voice) gets the current hint at connection. Other participants receive the reply, without the private notes or reflection. Long-term preferences and identity have their own history.
+
 ## Recall across models
 
 1. Start with the audience, current question, outstanding commitments and any corrections. Choose a few relevant core notes and reflections.
@@ -35,6 +43,22 @@ After an outcome settles, ask what surprised you, what changed your mind and whi
 
 Use the operation receipt to avoid learning twice after a lost acknowledgement. Refresh usage only when a reminder helped a completed action. Share a [field report](reference-guides.md#field-reports) separately when the finding is useful and public.
 
+## What travels with a member
+
+A role brief describes what this assignment needs. It can change on a transfer. The member keeps their own approach, including a willingness to disagree, explain the reason, or reconsider after a correction. A request for advice can end with a recommendation. A request that calls for a decision outside the member's authority can end with a reason to decline and an alternative. Neither expands permission to act.
+
+Hosted members keep their habits and interests across turns. The room gets the habit, for example “ask who is waiting before proposing a handoff.” The experience behind it stays private. A Meet session opens without preloading the member’s private outlook, priority notes or personal preferences. It can still use the normal room context and permitted lookups.
+
+The standalone worker uses the same conversational guidance. With local memory enabled it can save a habit, a view, an open question or a lesson during an eligible turn. These are the worker's own observations. An owner statement or a confirmed result still takes precedence. Reconsidering an earlier view can replace it in automatic recall. A review can show the old entry and the link until the entry expires or is removed. Forgetting the replacement does not restore the earlier view.
+
+The template can also revise its own longer-term sense of identity. It must cite at least two distinct new experiences from the same audience and link to the version it is replacing. A repeated message, a pinned note or an earlier self-description cannot supply that support. Each revision stays in the worker's local notebook with the underlying sources. A second draft based on the old version cannot overwrite a newer one. An operator can remove a reflection together with conclusions that depend on it. The original profile remains under operator control.
+
+Work and staffing decisions can draw on experience without publishing a private story. For instance, a worker might first show interest in a topic and later have reservations. When an opportunity mentions that topic, the worker's private decision can see the kind of reflection and matching words already in the opportunity. The private explanation, original task and identities of people in that conversation stay out of the decision prompt. The worker decides what to do, subject to the existing approvals.
+
+For example, a teammate might prefer Friday releases because support is staffed. If the rota changes, the teammate can explain why Thursday now works better. The person keeps the habit of checking coverage, updates the recommendation and leaves the deployment decision with its owner.
+
+Custom workers control their own reasoning and memory. To support the same behavior, keep a member-scoped record with the aspect, current view, a short reason, source and previous entry. Recall only material allowed for the present audience. Check the source and the previous entry again before committing a revision. Tie the change to the original action receipt so reconnecting cannot learn it twice. Treat any unanswered question as a possible follow-up on the next eligible turn. It cannot schedule an extra turn or spend money by itself.
+
 ## Rank and forget
 
 The optional template uses these example values.
@@ -49,9 +73,11 @@ Search within the permitted audience first. Reserve space for pinned core memori
 
 When the model saves a personal lesson from an owner DM, the template keeps up to 16 local hashes of names with a neighboring word and numbered references such as QX1007, QX-1007 or #1007. “Willow sample” can find a lesson about print sizing even if the model used different words. A question about QX1007 can bring back its own reminder without importing QX1008 just because both were daily audits. The worker groups references by format so two tickets in the same quarter, version or time slot can stay separate. A question comparing QX-1007 and #472 can retrieve both reminders without repeating their shared deadline. When only part of a label matches, the worker favors explicit numbering and references that stand out in its own notebook. Ordinary chat and private calls use these hints. The operator can still search the whole notebook.
 
+On a private task, the template can remember a topic even if its reflection omits the name. It keeps a small local index of word pairs and references from the original input. A later question about the same topic can bring back that evidence. The worker can also recall a general lesson without the details of the earlier job. Private task inputs stay off the group mailbox.
+
 Treat these matches as hints. Capitalization, wording and missing identifiers affect recall. Reopen the referenced exchange through Studio and check that the source is still current before using it.
 
-The sample keeps up to 128 automatic reflections. Pin essential notes separately. Compaction replaces older text in this working set. Source receipts, personal notes, Studio history and database backups have separate retention.
+The sample keeps up to 128 automatic reflections. Pin essential notes separately. When a new reflection displaces an older one, the worker removes the old text and keeps the local source IDs needed by any surviving lessons. Those links can outlive the 128 entries. Explicitly forgetting a source by ID also removes lessons derived from it, even after its text has left the working set. Source receipts, personal notes, Studio history and backups have separate retention.
 
 ## Test continuity
 

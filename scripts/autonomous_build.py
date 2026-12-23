@@ -16,7 +16,7 @@ import sys
 from tempfile import TemporaryDirectory
 import time
 
-from studio import agent_inference, agent_models, org_expenses, org_store
+from studio import agent_inference, agent_models, agent_tools, org_expenses, org_store
 from studio.agent import Agent
 from studio.agent_connector import Studio
 from studio.agent_cooperation import Challenge, Problem
@@ -112,10 +112,13 @@ def prepare(root):
     earlier, later = _sample(), _sample(compound=True)
     context = ("Previous build. No rule to make target. The optional recovery check for an older "
                "dependency was skipped by the build tools.\n")
+    from studio import source_ref
     fixture = dict(problems={
         "initial": dict(brief=context + earlier["input"], expected=earlier["output"],
+                        selection=source_ref.records(context + earlier["input"], by_format=True),
                         holdouts=[_sample(compound=True), _sample()]),
         "update": dict(brief=later["input"], expected=later["output"],
+                       selection=source_ref.records(later["input"], by_format=True),
                        holdouts=[_sample("custom"), _sample("preview")])},
         examples={"auxpow": dict(initial=[_sample(), _sample()], update=[_sample("debug"), _sample("test")])})
     _write(root / "fixture.json", fixture)
@@ -152,6 +155,17 @@ def _ledger(root):
         return dict(stores=portions, combined=org_expenses.summary(merged, objective))
 
 
+def scripted_vote(root, event):
+    """One simulated management turn in the new, isolated demo workspace."""
+    actor, key, version = event["awaiting"], event["tool"], event["version"]
+    with org_store.database(root / "studio.db", write=True) as db:
+        now = int(time.time())
+        card, = agent_tools.versions(db, actor, review=True, now=now)
+        if (card["id"], card["version"]) != (key, version) or not card["evaluation"]["ok"]:
+            raise ValueError("The example review needs a checked candidate.")
+        agent_tools.approve(db, actor, key, version, reason="Demo holdouts match.", now=now)
+
+
 def run(root):
     prepare(root)
     wakes = []
@@ -160,6 +174,9 @@ def run(root):
                                        str(root), "--tick"], text=True, timeout=90)
         wake = json.loads(raw)
         wakes.append(wake)
+        if wake["state"] == "review":
+            scripted_vote(root, wake)
+            continue
         if wake["state"] not in ("ready", "inconclusive", "verified", "rejected"):
             break
     return _report(root, wakes)
@@ -197,6 +214,7 @@ if __name__ == "__main__":
     args = parser.parse_args()
     if args.tick:
         step = workshop(args.directory).tick()
-        print(json.dumps(dict(pid=os.getpid(), state=step["state"], operation=step.get("operation"))))
+        print(json.dumps(dict(pid=os.getpid(), state=step["state"], operation=step.get("operation"),
+                              **{k: step[k] for k in ("awaiting", "tool", "version") if k in step})))
     else:
         print(json.dumps(run(args.directory.resolve()), indent=2))

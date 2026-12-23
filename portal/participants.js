@@ -1,3 +1,4 @@
+import {paintPortrait,portraitPicker} from "./portraits.js";
 import {avatarHue,avatarInitials,node,rememberPosition,showProgress} from "./ui.js";
 
 const paths={
@@ -26,10 +27,10 @@ function control(label,click,glyph){
   el.setAttribute("aria-label",label);el.title=label;
   return el;
 }
-function face(name,id){
+function face(name,id,portrait){
   const el=node("span","post-face ph-face",avatarInitials(name));
   el.dataset.hue=avatarHue(id);el.ariaHidden="true";
-  return el;
+  return paintPortrait(el,portrait);
 }
 function status(){
   const el=node("div","ph-notice");el.setAttribute("role","status");
@@ -121,6 +122,8 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
   const owner={id:"owner",name:"Owner"};
   const channel=id=>overview?.channels.find(g=>g.id===id);
   const member=id=>overview?.members.find(m=>m.id===id);
+  const portraits=portraitPicker({api,refresh,members:()=>overview.members,person:id=>
+    session()&&overview?.id===id?{id,name:overview.name,human:true,portrait:overview.portrait}:null});
   const task=key=>overview?.tasks?.find(t=>t.key===key);
   const isCurrent=visit=>visit===epoch&&!!session();
   const appStamp=()=>JSON.stringify([channel(main?.id)?.app_revision,channel(detail?.id)?.app_revision]);
@@ -225,6 +228,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     }
   }
   function clear(){
+    portraits.close();
     apps()?.workspace(null);
     ++epoch;++readNumber;
     closePreview();document.removeEventListener("visibilitychange",checkPreview);
@@ -237,7 +241,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
   }
   function showMenu(open){
     menu=open;layout();
-    (open?identity:base).querySelector("button")?.focus({preventScroll:true});
+    (open?identity.querySelector(".ph-mobile"):base.querySelector("button"))?.focus({preventScroll:true});
   }
   function heading(title,sub="",inset=false){
     const h=node("div","ph-head"),copy=node("div","ph-heading");
@@ -291,7 +295,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     b.dataset.anchor="member:"+person.id;
     const copy=node("span","ph-text");
     copy.append(node("strong","",person.name),node("small","",person.role||"Agent"));
-    b.append(face(person.name,person.id),copy);
+    b.append(face(person.name,person.id,person.portrait),copy);
     return b;
   }
   function taskButton(item){
@@ -312,16 +316,31 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     if(overview.before)row.append(button("ph-inline","Older tasks",()=>turn([...pages,overview.before])));
     return row;
   }
-  function directory(){
-    const q=normalize(input.value.trim()),match=(...texts)=>normalize(texts.join(" ")).includes(q);
-    const current=JSON.stringify([overview.name,overview.channels.map(g=>[g.id,g.title]),overview.members,
-      q?overview.tasks:overview.tasks?.length,pages,overview.before,q,main.id,main.type]);
-    if(current===directoryVersion)return;
-    directoryVersion=current;
+  function myProfile(){
+    const old=identity.querySelector(".portrait-self");
+    if(old&&old.dataset.name===overview.name){
+      paintPortrait(old.firstChild,overview.portrait);
+      return;
+    }
     const me=node("div","ph-text");
     me.append(node("strong","",overview.name),node("small","",session()?.role==="viewer"?"Workspace viewer":"Channel guest"));
     const close=control("Back to workspace",()=>showMenu(false),"back");close.classList.add("ph-mobile");
-    identity.replaceChildren(face(overview.name,overview.id),me,close);
+    const mine=face(overview.name,overview.id,overview.portrait);
+    if(typeof overview.portrait==="string"){
+      const edit=button("portrait-self","",()=>portraits.open(overview.id));
+      edit.dataset.name=overview.name;
+      edit.title=edit.ariaLabel="Change your portrait";
+      edit.append(mine);
+      identity.replaceChildren(edit,me,close);
+    }else identity.replaceChildren(mine,me,close);
+  }
+  function directory(){
+    const q=normalize(input.value.trim()),match=(...texts)=>normalize(texts.join(" ")).includes(q);
+    const current=JSON.stringify([overview.name,overview.portrait,overview.channels.map(g=>[g.id,g.title]),overview.members,
+      q?overview.tasks:overview.tasks?.length,pages,overview.before,q,main.id,main.type]);
+    if(current===directoryVersion)return;
+    directoryVersion=current;
+    myProfile();
     const rows=[];
     if(!q&&overview.tasks){
       const tasks=button("ph-nav","Tasks",e=>choose(info("tasks"),e),"tasks");
@@ -356,7 +375,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     const {el,type,id,key}=this;
     const person=member(id),item=task(key),group=type==="people"&&main?.room;
     const visible=(overview.tasks||[]).filter(t=>type==="tasks"||t.workers.includes(id));
-    const signature=JSON.stringify([person,item,group,visible,overview.members,pages,overview.before,
+    const signature=JSON.stringify([person,item,group,visible,overview.members,overview.owner_portrait,overview.portrait,pages,overview.before,
       type==="task"&&overview.channels.map(g=>[g.id,g.title])]);
     if(this.version===signature)return;
     this.version=signature;
@@ -374,7 +393,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       append(visible.map(taskButton),paged?"No tasks on this page.":"No public tasks to show yet.");
     }else if(type==="person"&&person){
       head=heading(person.name,["Agent",person.role].filter(Boolean).join(" · "),true);
-      head.lastChild.before(face(person.name,person.id));
+      head.lastChild.before(face(person.name,person.id,person.portrait));
       content.append(node("h3","ph-label","Public tasks"));
       append(visible.map(taskButton),paged?"No tasks for "+person.name+" on this page.":"No public tasks for "+person.name+".");
     }else if(type==="task"&&item){
@@ -400,9 +419,14 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     if(paged)el.append(taskPager());
     content.scrollTop=offset||0;
   }
+  function portrait(id,room){
+    if(id==="owner")return overview.owner_portrait;
+    if(id===overview.id)return overview.portrait;
+    return member(id)?.portrait||room?.people.find(p=>p.id===id)?.portrait;
+  }
   function humanRow(p){
     const row=node("div","ph-member");
-    row.append(face(p.name,p.id),node("strong","",p.name),node("small","",p.id===overview.id?"You":"Human"));
+    row.append(face(p.name,p.id,portrait(p.id,main.room)),node("strong","",p.name),node("small","",p.id===overview.id?"You":"Human"));
     return row;
   }
 
@@ -517,7 +541,9 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
         const version=JSON.stringify([message,apps()?!!app_card:app_card?.summary,original,name(post.member_id),!!member(post.member_id),
           post.reply&&name(post.reply.member_id)]);
         keep(post.id,version,()=>postRow(post,original));
-        if(app_card)apps()?.updateCard(next.get(post.id).row,app_card);
+        const row=next.get(post.id).row;
+        paintPortrait(row.firstChild,portrait(post.member_id,entry.room));
+        if(app_card)apps()?.updateCard(row,app_card);
       }
       if(thread&&page.root)display(page.root,true);
       if(before)keep("older",true,()=>button("ph-older","Earlier messages",()=>read(before)));
@@ -548,7 +574,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
          (entry.room&&(entry.room.revision!==current.revision||entry.room.members.some(m=>!member(m)))))reset();
       if(!el.getClientRects().length)return;
       const stamp=JSON.stringify([current.title,current.latest,current.updated_at,current.revision,current.app_revision,
-        overview.members.map(m=>[m.id,m.name])]);
+        current.portrait_revision,overview.portrait,overview.owner_portrait,overview.members.map(m=>[m.id,m.name,m.portrait])]);
       if(stamp!==snapshot)return read(0,stamp);
     }
     async function read(cursor=0,stamp=snapshot){

@@ -284,7 +284,7 @@ class TaskThreads(TestCase):
     def test_research_session_requires_current_scope_revision(self):
         job,_ = self.session()
         data = org_research._create(self.db,NOW,store.member(self.db,"auxpow"),"Client check",
-                                    "Compare client Red.","Give the version.",["Red"])
+                                    "Compare client Red.","Give the version.",["Red"],rule=None)
         scope = data["scope_id"]
         task = f"research:{scope}"
         self.db.execute("INSERT INTO org_task_tests(job,targets) VALUES(?,'[]')",(job,))

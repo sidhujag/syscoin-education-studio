@@ -203,7 +203,8 @@ class VercelHTTP(TestCase):
             ids = [org_store.event(db,now,"owner","message","Owner direction",f"Private {i}",peer="coordinator")
                    for i in range(81)]
         first = self.client.get(path).json()
-        self.assertEqual(set(first), {"member","items","before","reports","preferences","schedule"})
+        self.assertEqual(set(first), {"member","items","before","reports","preferences","schedule","role_brief"})
+        self.assertEqual(first["role_brief"]["member"], "coordinator")
         self.assertEqual(first["schedule"]["member"], "coordinator")
         self.assertEqual(first["preferences"]["member"],"coordinator")
         self.assertEqual(first["before"], ids[-40])
@@ -222,6 +223,7 @@ class VercelHTTP(TestCase):
         self.assertEqual(first["reports"], oldest["reports"])
         self.assertEqual(first["preferences"], second["preferences"])
         self.assertEqual(first["preferences"], oldest["preferences"])
+        self.assertEqual(first["role_brief"], oldest["role_brief"])
         change=dict(member="coordinator",revision=0,voice="cedar",recall=3)
         saved=self.client.post(API+"member-preferences",json=change).json()["preferences"]
         self.assertEqual(saved["revision"],1)
@@ -255,6 +257,61 @@ class VercelHTTP(TestCase):
         self.assertEqual(client.post(url,json=change|dict(revision=1,voice="",recall=6)).status_code,200)
         self.assertEqual(self.client.get(DM).json()["preferences"],initial|{"revision":2})
 
+    def test_signed_out_owner_does_not_finish_a_waiting_guidance_edit(self):
+        self.login()
+        form = self.client.get(DM).json()["role_brief"]
+        auth = self.service.identity
+        check = auth.validate
+        def leave_after_read(token, **kw):
+            user = check(token, **kw)
+            if user:
+                auth.logout(token)
+            return user
+        with patch.object(auth, "validate", side_effect=leave_after_read):
+            response = self.client.post(API+"role-brief", json=dict(form, text="New priorities."))
+        self.assertEqual(response.status_code, 401)
+        self.login()
+        self.assertEqual(self.client.get(DM).json()["role_brief"], form)
+
+    def test_only_owner_can_set_guidance_for_the_same_current_role(self):
+        self.login()
+        lead = API+"messages&member=engineering"
+        url = API+"role-brief"
+        # The schedule includes the read time. Deliberately cross a second
+        # while checking that the edit leaves every schedule field intact.
+        read_at = int(time.time())
+        clock = self.enterContext(patch.object(cloud, "time", wraps=time))
+        clock.time.return_value = read_at
+        first = self.client.get(DM).json()
+        self.assertEqual(first["schedule"]["at"], read_at)
+        old = first["role_brief"]
+        self.assertEqual(old, dict(member="coordinator", revision=0, assignment=old["assignment"], text=""))
+        self.assertTrue(old["assignment"])
+        other = self.client.get(lead).json()["role_brief"]
+        change = dict(old, text="Notice who is waiting. Follow through once.")
+        reader = self.open()
+        self.login("reader", reader)
+        self.assertEqual(reader.get(DM).status_code, 403)
+        self.assertEqual(reader.post(url, json=change).status_code, 403)
+        for extra in (dict(revision=False), dict(actor="engineering"), dict(text="t"*801), dict(text=["go"])):
+            with self.subTest(extra=extra):
+                self.assertEqual(self.client.post(url, json=change|extra).status_code, 400)
+        self.assertEqual(self.client.post(url, json=dict(change, member="engineering")).status_code, 409)
+        came_back = self.cold(self.client)
+        expected = dict(change, revision=1)
+        self.assertEqual(self.client.post(url, json=change).json(), {"role_brief":expected})
+        self.assertEqual(came_back.post(url, json=change).status_code, 409)
+        clock.time.return_value = read_at + 1
+        now = came_back.get(DM).json()
+        self.assertEqual(now["role_brief"], expected)
+        self.assertEqual(now["schedule"], dict(first["schedule"], at=read_at + 1))
+        for key in ("preferences", "items"):
+            self.assertEqual(now[key], first[key])
+        self.assertEqual(came_back.get(lead).json()["role_brief"], other)
+        self.assertEqual(came_back.post(url, json=expected).json(), {"role_brief":expected})
+        self.assertEqual(came_back.post(url, json=dict(expected,text="")).status_code, 200)
+        self.assertEqual(self.client.get(DM).json()["role_brief"], dict(old,revision=2))
+
     def test_history_cursor_is_one_positive_integer(self):
         self.login()
         path = DM+"&before="
@@ -263,6 +320,7 @@ class VercelHTTP(TestCase):
                 self.assertEqual(self.client.get(path+bad).status_code,400)
         page = self.client.get(path+"9"*18).json()
         self.assertEqual(page.pop("schedule")["member"], "coordinator")
+        self.assertEqual(page.pop("role_brief"), self.client.get(DM).json()["role_brief"])
         self.assertEqual(page,
                          {"member":"coordinator","items":[],"before":None,"reports":[],
                           "preferences":self.client.get(DM).json()["preferences"]})

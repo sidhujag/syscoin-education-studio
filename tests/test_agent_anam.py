@@ -1,0 +1,486 @@
+"""Exercise the local Anam adapter without a microphone, provider accounts or a paid session."""
+import asyncio
+from base64 import b64decode
+from importlib.util import find_spec
+import json
+from types import SimpleNamespace as NS
+import unittest
+from unittest.mock import Mock, patch
+
+from studio import agent_anam, agent_live_sdk, client_live, client_media
+from tests.anam_local import MEDIA, Session, profile, text_client, tool, until
+
+AVAILABLE = all(find_spec(name) for name in ("anam", "av", "aiortc", "openai", "webrtcvad", "PIL"))
+
+
+@unittest.skipUnless(AVAILABLE, "Install the optional call media dependencies")
+class Conversation(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.session = Session()
+        self.replies, self.requests = [], []
+        self.text = await self.enterAsyncContext(text_client(self.replies, self.requests))
+        self.live = agent_anam.Conversation(self.text, self.session.client, MEDIA)
+        self.addAsyncCleanup(self.live.close)
+
+    async def start(self):
+        await self.live.send(dict(type="session.start", session=profile()))
+        self.assertEqual((await self.live.recv()).session.id, self.session.session_id)
+        self.assertFalse(self.session.client.connect_async.call_args.args[0].enable_session_replay)
+
+    async def hear(self, value="Is anyone there?", key="first"):
+        await self.session.data("userSpeechStarted")
+        await self.session.data("userSpeechEnded")
+        await self.session.words(key, value)
+
+    async def wait_for(self, kind):
+        async with asyncio.timeout(3):
+            while (packet := await self.live.recv()).type != kind:
+                self.assertNotEqual(packet.type,"session.closed")
+            return packet
+
+    def quiet_track(self, pts, count=10):
+        for n in range(count):
+            self.session.sound.put_nowait((bytes(960), pts + n*.02))
+
+    async def test_text_stream_and_final_words_are_distinct(self):
+        await self.start()
+        self.replies.append(["I", " can hear you."])
+        await self.hear()
+        await self.session.words("first","Is anyone there?")
+        inbound = await self.wait_for("session.input_transcript.delta")
+        self.assertEqual(inbound.delta, "Is anyone there?")
+        self.assertRegex(inbound.event_id, client_live.KEY)
+        result = await self.wait_for("response.event")
+        self.assertEqual(result.event["response"]["usage"]["input_tokens"],84)
+        self.assertEqual(len(self.requests),1)
+        self.assertFalse(self.requests[0]["store"])
+        self.assertEqual(self.requests[0]["input"],[dict(role="user",content=inbound.delta)])
+        self.assertIn("A private preference",self.requests[0]["instructions"])
+        talk, = self.session.speech
+        self.assertEqual(talk.sent, ["I", " can hear you."])
+        self.assertTrue(talk.done.is_set())
+        self.assertTrue(self.live.queue.empty())
+        self.session.tone()
+        first = await self.wait_for("session.output_audio.delta")
+        self.assertEqual(len(b64decode(first.delta)), 960)
+        await until(lambda: self.live.said)
+        await self.session.words("answer","I can hear you.", role="persona")
+        await self.session.words("answer","I can hear you.", role="persona")
+        self.session.tone(25, silent=True)
+        delivered = await self.wait_for("session.output_draft.delta")
+        self.assertEqual(delivered.delta, "I can hear you.")
+        self.assertGreater(delivered.end_ms, delivered.start_ms)
+        self.assertTrue(self.live.queue.empty())
+
+    async def test_a_style_outside_the_presets_keeps_the_same_face_and_voice(self):
+        config = dict(profile(),delivery="reflective")
+        before = self.session.client.get_persona_config().to_dict()
+        await self.live.send(dict(type="session.start",session=config))
+        await self.live.recv()
+        self.assertEqual(self.session.client.get_persona_config().to_dict(),
+                         dict(before,directorNotes={"customStylePrompt":"reflective"}))
+
+    async def test_delivery_is_separate_from_the_callers_words_and_confirmed_speech(self):
+        config = dict(profile(), delivery="warm")
+        await self.live.send(dict(type="session.start", session=config))
+        await self.live.recv()
+        persona = self.session.client.get_persona_config().to_dict()
+        self.assertEqual(persona["directorNotes"], {"presetStyle":"warm"})
+        self.assertNotIn("private preference",str(persona))
+        self.replies.extend([["[cur","ious] Which one? ", "[warm] I'm here."], []])
+        await self.hear("I marked it [warm].")
+        await self.wait_for("response.event")
+        import anam
+        self.assertIn(anam.__version__,self.requests[0]["instructions"])
+        self.assertIn(agent_anam.__name__,self.requests[0]["instructions"])
+        self.assertIn("[curious]",self.requests[0]["instructions"])
+        speech = "Which one? I'm here."
+        self.assertEqual("".join(self.session.speech[0].sent),"[curious] Which one? [warm] I'm here.")
+        self.session.tone()
+        await until(lambda: self.live.said)
+        await self.session.words("answer",speech,role="persona")
+        self.session.tone(25, silent=True)
+        delivered = await self.wait_for("session.output_draft.delta")
+        self.assertEqual(delivered.delta,speech)
+        await self.hear("Yes.",key="next")
+        await self.wait_for("response.event")
+        self.assertEqual([r["content"] for r in self.requests[1]["input"]],
+                         ["I marked it [warm].", "[Voice draft, playback unconfirmed] " + speech, "Yes."])
+
+    async def test_new_speaker_invalidates_previous_draft_and_duplicate(self):
+        await self.start()
+        self.replies.extend([["old"],["current"]])
+        await self.hear()
+        await self.wait_for("response.event")
+        self.session.tone()
+        await until(lambda: self.live.said)
+        await self.session.data("speechText",message_id="one",role="persona",content="ol",content_index=0)
+        await self.hear("Please stop.", "second")
+        await self.wait_for("response.event")
+        self.session.tone()
+        await until(lambda: self.live.said)
+        await self.session.data("speechText", message_id="one", role="persona", content="d",
+                                content_index=1, end_of_speech=True)
+        await self.session.words("two","current",role="persona")
+        self.session.tone(25, silent=True)
+        self.assertEqual((await self.wait_for("session.output_draft.delta")).delta, "current")
+        self.assertNotIn("old", str(self.live.history))
+
+    async def test_one_interrupt_then_audio_resumes(self):
+        await self.start()
+        self.replies.append(["Will stop"])
+        await self.hear()
+        await self.wait_for("response.event")
+        self.session.tone()
+        await until(lambda: self.live.said)
+        data = b"\x00\x23"*480
+        with patch.object(self.live.near.detector, "is_speech", return_value=True):
+            await self.live.input(data[:430])
+            await self.live.input(data[430:])
+            self.session.interrupt.assert_not_called()
+            for _ in range(6):
+                await self.live.input(data)
+        self.session.interrupt.assert_awaited_once()
+        await self.session.words("answer","Will stop",role="persona", interrupted=True)
+        self.assertNotIn("Will stop", str(self.live.history))
+        self.assertEqual((await self.session.mic.get())[1],dict(sample_rate=24000,num_channels=1))
+
+    async def test_camera_start_and_stop_use_approved_call_result(self):
+        await self.start()
+        self.replies.extend([[tool()], ["Hello."], [tool("t1",False)],["Off."]])
+        self.session.frame()
+        await until(self.session.picture.empty)
+        self.assertTrue(self.live.queue.empty())
+        for i, active in enumerate((True, False)):
+            await self.hear("Can we change the view?",str(i))
+            while True:
+                event = (await self.wait_for("response.event")).event
+                if event["type"]=="response.output_item.done":
+                    break
+            self.assertEqual(event["item"]["call_id"],f"t{i}")
+            self.assertIs(self.live.camera,not active)
+            await self.live.send(dict(type="response.item.create",item=dict(type="function_call_output",
+                call_id=f"t{i}", output=json.dumps(dict(visual="camera",visual_order=i+1)))))
+            await self.live.send(dict(type="response.create"))
+            await until(lambda: len(self.session.speech)==i+1)
+            self.assertIs(self.live.camera,active)
+            self.session.frame(i+1)
+            await until(self.session.picture.empty)
+            if active:
+                frame = await self.wait_for("session.output_video.delta")
+                self.assertTrue(client_media._jpeg(frame.delta))
+        self.assertEqual(self.session.client.connect_async.await_count,1)
+        self.assertEqual(len(self.requests),4)
+
+    async def test_relay_orders_usage_before_tool_and_rejects_unrequested_results(self):
+        await self.start()
+        outputs = asyncio.Queue()
+        requests = asyncio.Queue()
+        grant = NS(api_key="not-in-frames",current=lambda:True,context="meet",media=MEDIA,settle=Mock())
+        relay = agent_live_sdk._Relay(grant,self.live,outputs.put,{"present_steps"},self.session.session_id)
+        self.replies.extend([[tool()],["Continuing by audio."]])
+        async with asyncio.timeout(5):
+            runner = asyncio.create_task(relay.pump(requests.get))
+            try:
+                await self.hear()
+                self.assertEqual((await outputs.get())["type"],"session.input_transcript.delta")
+                while (await outputs.get()).get("event",{}).get("type")!="response.output_item.done":
+                    pass
+                grant.settle.assert_called_once()
+                await requests.put(dict(type="response.item.create",item=dict(type="function_call_output",
+                    call_id="t0",output='{"error":"Unavailable"}')))
+                await requests.put(dict(type="response.create"))
+                await until(lambda: len(self.requests)==2)
+                self.assertFalse(self.live.camera)
+                await requests.put(dict(type="session.close"))
+                await runner
+                self.assertTrue(relay.draining)
+            finally:
+                runner.cancel()
+                await asyncio.gather(runner,return_exceptions=True)
+
+    async def test_final_duration_is_bound_to_the_session_after_close(self):
+        await self.start()
+        self.live.duration=Mock(return_value=56)
+        await self.live.send(dict(type="session.close"))
+        self.session.client.close.assert_awaited_once()
+        self.live.duration.assert_called_once_with(self.session.session_id)
+        self.assertEqual((await self.live.recv()).usage.seconds,56)
+        await self.live.close()
+        self.session.client.close.assert_awaited_once()
+
+    async def test_late_whole_utterance_does_not_use_new_audio(self):
+        await self.start()
+        self.replies.extend([["First."],["Second."]])
+        for i in range(2):
+            await self.hear("Which?",str(i))
+            await self.wait_for("response.event")
+            self.session.tone()
+            await until(lambda:self.live.said)
+        for i, value in enumerate(("First.","Second.")):
+            await self.session.words(str(i),value,role="persona",
+                                     utterance_id=self.session.speech[i].correlation_id)
+        self.session.tone(25, silent=True)
+        self.assertEqual((await self.wait_for("session.output_draft.delta")).delta,"Second.")
+
+    async def test_uncorrelated_final_message_cannot_claim_the_next_answer(self):
+        await self.start()
+        self.replies.extend([["old"],["new", " answer"]])
+        for key in ("before","after"):
+            await self.hear("Which?", key)
+            await self.wait_for("response.event")
+        self.session.tone()
+        await until(lambda:self.live.said)
+        await self.session.words("stale","old",role="persona")
+        await self.session.words("actual","new answer",role="persona")
+        self.session.tone(25, silent=True)
+        self.assertEqual((await self.wait_for("session.output_draft.delta")).delta,"new answer")
+        self.assertNotIn("old",str(self.live.history))
+
+    async def test_final_label_ahead_of_sound_waits_for_media(self):
+        await self.start()
+        self.replies.append(["Ready."])
+        await self.hear()
+        await self.wait_for("response.event")
+        await self.session.words("reply","Ready.",role="persona",
+                                 utterance_id=self.session.speech[0].correlation_id)
+        self.assertNotIn("Ready.",str(self.live.history))
+        self.session.tone(7)
+        await until(lambda:self.live.said and self.session.sound.empty())
+        self.session.tone(25, silent=True)
+        await until(lambda:self.live.caption is None)
+        await self.session.data("userSpeechStarted")
+        await self.session.data("userSpeechEnded")
+        self.replies.append([])
+        await self.session.words("follow-up", "Thanks.")
+        delivered=await self.wait_for("session.output_draft.delta")
+        self.assertEqual(delivered.delta,"Ready.")
+        self.assertGreater(delivered.end_ms-delivered.start_ms,20)
+
+    async def test_label_position_does_not_cut_audio_or_shorten_the_recorded_interval(self):
+        self.enterContext(patch.object(agent_anam, "pcm", lambda track: track))
+        self.enterContext(patch.object(self.live.far, "active", side_effect=any))
+        await self.start()
+        frames = [bytes([i])*960 for i in range(1, 8)]
+        for split in range(len(frames)+1):
+            with self.subTest(split=split):
+                text = f"Reply {split}"
+                self.replies.append([text])
+                await self.hear(key=f"ask-{split}")
+                await self.wait_for("response.event")
+                identity = {} if split % 2 else dict(utterance_id=self.session.speech[-1].correlation_id)
+                for i in range(len(frames)+1):
+                    if split == i:
+                        await self.session.words(f"answer-{split}", text, role="persona", **identity)
+                    if i < len(frames):
+                        self.session.sound.put_nowait((frames[i], split + i*.02))
+                        await until(self.session.sound.empty)
+                for expected in frames:
+                    packet = await self.live.recv()
+                    self.assertEqual(packet.type, "session.output_audio.delta")
+                    self.assertEqual(b64decode(packet.delta), expected)
+                self.quiet_track(split + len(frames)*.02)
+                caption = await self.wait_for("session.output_draft.delta")
+                self.assertEqual(caption.delta, text)
+                self.assertEqual(caption.end_ms - caption.start_ms, 20*len(frames))
+                self.assertTrue(self.live.queue.empty())
+                await self.session.data("userSpeechStarted")
+                await self.session.data("userSpeechEnded")
+                self.replies.append([])
+                await self.session.words(f"next-{split}", "Go on.")
+                self.assertEqual((await self.live.recv()).delta, "Go on.")
+                self.assertEqual((await self.live.recv()).type, "response.event")
+                self.assertTrue(self.live.queue.empty())
+
+    async def test_later_media_survives_caption_settlement_until_explicit_interruption(self):
+        self.enterContext(patch.object(agent_anam, "pcm", lambda track: track))
+        self.enterContext(patch.object(self.live.far, "active", side_effect=any))
+        await self.start()
+        self.replies.append(["A reply"])
+        await self.hear()
+        await self.wait_for("response.event")
+        talk = self.session.speech[-1].correlation_id
+        self.session.sound.put_nowait((b"x"*960, 0))
+        await self.wait_for("session.output_audio.delta")
+        await self.session.words("id", "A reply", role="persona", utterance_id=talk)
+        self.quiet_track(.02)
+        await self.wait_for("session.output_draft.delta")
+        self.session.sound.put_nowait((b"y"*960, .5))
+        self.assertEqual(b64decode((await self.wait_for("session.output_audio.delta")).delta), b"y"*960)
+        await self.live._interrupted(talk)
+        self.session.sound.put_nowait((b"z"*960, .52))
+        await until(self.session.sound.empty)
+        self.assertTrue(self.live.queue.empty())
+        self.assertEqual(sum(batch[0]["role"] == "assistant" for batch in self.live.history), 1)
+
+    async def test_new_mic_activity_after_silence_preserves_the_finished_reply(self):
+        self.enterContext(patch.object(agent_anam, "pcm", lambda track: track))
+        self.enterContext(patch.object(self.live.far, "active", side_effect=any))
+        await self.start()
+        self.replies.append(["All done"])
+        await self.hear()
+        await self.wait_for("response.event")
+        self.session.sound.put_nowait((b"x"*960, 0))
+        await self.wait_for("session.output_audio.delta")
+        await self.session.words("finished", "All done", role="persona")
+        self.quiet_track(.02)
+        await until(self.session.sound.empty)
+        await until(lambda:self.live.caption is None)
+        with patch.object(self.live.near, "active", return_value=True):
+            await self.live.input(b"m"*960)
+        self.session.interrupt.assert_not_called()
+        self.assertEqual((await self.wait_for("session.output_draft.delta")).delta, "All done")
+        self.assertIsNone(self.live.playback)
+
+    async def test_cut_off_speech_stays_out_of_the_next_request_in_either_event_order(self):
+        self.enterContext(patch.object(agent_anam, "pcm", lambda track: track))
+        self.enterContext(patch.object(self.live.far, "active", side_effect=any))
+        await self.start()
+        for i, order in enumerate(("before", "after", "unsent", "stale")):
+            with self.subTest(order=order):
+                text = f"Reply {i}"
+                self.replies.extend([[text], []])
+                await self.hear(key=f"q-{i}")
+                await self.wait_for("response.event")
+                talk = self.session.speech[-1].correlation_id
+                await self.session.words(f"early-{i}", text, role="persona", utterance_id=talk)
+                self.session.sound.put_nowait((b"x"*960, i))
+                await self.wait_for("session.output_audio.delta")
+                interrupt = self.session.client._handle_talk_stream_interrupted
+                if order == "before":
+                    await interrupt(talk)
+                elif order == "stale":
+                    await interrupt("other")
+                    self.quiet_track(i+.02)
+                    await until(lambda:self.live.caption is None)
+                await self.session.data("userSpeechStarted")
+                if order == "after":
+                    await interrupt(talk)
+                elif order == "unsent":
+                    self.session.sound.put_nowait((b"y"*960, i+.02))
+                    await until(self.session.sound.empty)
+                await self.session.data("userSpeechEnded")
+                await self.session.words(f"again-{i}", "Can you repeat that?")
+                captions = []
+                while (event := await self.live.recv()).type != "response.event":
+                    self.assertNotEqual(event.type, "session.closed")
+                    if event.type == "session.output_draft.delta":
+                        captions.append(event.delta)
+                expected = [text] if order == "stale" else []
+                self.assertEqual(captions, expected)
+                self.assertEqual([r["content"] for r in self.requests[-1]["input"]
+                                  if r.get("role") == "assistant"], [client_live.voice_draft(v) for v in expected])
+
+    async def test_missing_packets_and_timestamp_jumps_are_not_silence(self):
+        self.enterContext(patch.object(agent_anam, "pcm", lambda track: track))
+        self.enterContext(patch.object(self.live.far, "active", side_effect=any))
+        await self.start()
+        self.replies.extend([["In progress."], []])
+        await self.hear()
+        await self.wait_for("response.event")
+        key = self.session.speech[-1].correlation_id
+        self.session.sound.put_nowait((b"x"*960, 0))
+        await self.wait_for("session.output_audio.delta")
+        await self.session.words("early", "In progress.", role="persona", utterance_id=key)
+        await asyncio.sleep(.35)
+        self.assertTrue(self.live.queue.empty())
+        self.quiet_track(1, count=6)
+        self.session.sound.put_nowait((b"y"*960, 1.12))
+        self.quiet_track(2, count=6)
+        await until(self.session.sound.empty)
+        await self.hear("Please stop.", "second")
+        await self.wait_for("response.event")
+        self.assertFalse(any(row.get("role") == "assistant" for row in self.requests[-1]["input"]))
+
+    async def test_unsettled_speech_cannot_be_confirmed_by_the_next_request(self):
+        self.enterContext(patch.object(agent_anam, "pcm", lambda track: track))
+        self.enterContext(patch.object(self.live.far, "active", side_effect=any))
+        await self.start()
+        for i, onset in enumerate(("mic", "service", "recognition")):
+            with self.subTest(onset=onset):
+                self.replies.extend([["Partly played."], []])
+                await self.hear(key=f"ask-{i}")
+                await self.wait_for("response.event")
+                key = self.session.speech[-1].correlation_id
+                self.session.sound.put_nowait((b"x"*960, i))
+                await self.wait_for("session.output_audio.delta")
+                await self.session.words(f"part-{i}", "Partly played.", role="persona", utterance_id=key)
+                if onset == "mic":
+                    with patch.object(self.live.near, "active", return_value=True):
+                        await self.live.input(b"m"*960)
+                    await asyncio.sleep(.3)
+                elif onset == "service":
+                    await self.session.data("userSpeechStarted")
+                    await self.session.data("userSpeechEnded")
+                await self.session.words(f"correction-{i}", "Go back.")
+                self.assertEqual((await self.live.recv()).type, "session.input_transcript.delta")
+                await self.wait_for("response.event")
+                await self.session.client._handle_talk_stream_interrupted(key)
+                self.assertNotIn("Partly played.", str(self.live.history))
+                self.assertFalse(any(r.get("role") == "assistant" for r in self.requests[-1]["input"]))
+
+    async def test_caller_and_media_must_both_settle_before_the_next_request(self):
+        self.enterContext(patch.object(agent_anam, "pcm", lambda track: track))
+        self.enterContext(patch.object(self.live.far, "active", side_effect=any))
+        await self.start()
+        for i, order in enumerate(("caller talking", "caller finished", "withheld audio", "short interruption",
+                                   "awaiting recognition", "unplayed tail")):
+            with self.subTest(order=order):
+                self.replies.extend([["Interrupted."], []])
+                await self.hear(key=f"question-{i}")
+                await self.wait_for("response.event")
+                key = self.session.speech[-1].correlation_id
+                self.session.sound.put_nowait((b"x"*960, i))
+                await self.wait_for("session.output_audio.delta")
+                await self.session.words(f"possible-{i}", "Interrupted.", role="persona", utterance_id=key)
+                await self.session.data("userSpeechStarted")
+                if order in ("awaiting recognition", "unplayed tail"):
+                    await self.session.data("userSpeechEnded")
+                    await asyncio.sleep(.5)
+                    self.assertTrue(self.live.queue.empty())
+                    self.assertNotIn("Interrupted.", str(self.live.history))
+                    if order == "unplayed tail":
+                        self.session.sound.put_nowait((b"y"*960, i+.02))
+                        await until(self.session.sound.empty)
+                    else:
+                        await self.session.client._handle_talk_stream_interrupted(key)
+                    await self.session.words(f"clarify-{i}", "Hold on.")
+                elif order in ("caller finished", "short interruption"):
+                    if order == "short interruption":
+                        await asyncio.sleep(.13)
+                    await self.session.data("userSpeechEnded")
+                    final = asyncio.create_task(self.session.words(f"short-{i}", "Wait."))
+                    await asyncio.sleep(.12 if order == "short interruption" else 0)
+                    await self.session.client._handle_talk_stream_interrupted(key)
+                    await final
+                else:
+                    await asyncio.sleep(.25)
+                    self.assertTrue(self.live.queue.empty())
+                    if order == "withheld audio":
+                        self.session.sound.put_nowait((b"y"*960, i+.02))
+                        await until(self.session.sound.empty)
+                    else:
+                        await self.session.client._handle_talk_stream_interrupted(key)
+                    await self.session.data("userSpeechEnded")
+                    await self.session.words(f"correction-{i}", "Stop.")
+                self.assertEqual((await self.live.recv()).type, "session.input_transcript.delta")
+                await self.wait_for("response.event")
+                self.assertFalse(any(r.get("role") == "assistant" for r in self.requests[-1]["input"]))
+                self.assertNotIn("Interrupted.", str(self.live.history))
+
+    async def test_wrong_binding_does_not_contact_either_provider(self):
+        config=profile()
+        config["audio"]["output"]["voice"]=client_live.media_id(dict(MEDIA,voice_id="replacement"))
+        with self.assertRaises(ValueError):
+            await self.live.send(dict(type="session.start",session=config))
+        self.session.client.connect_async.assert_not_called()
+        self.assertFalse(self.requests)
+
+    async def test_close_suppresses_late_speech_and_has_no_invented_invoice(self):
+        await self.start()
+        await self.live.send(dict(type="session.close"))
+        await self.session.words("gone","One last thing")
+        event=await self.live.recv()
+        self.assertEqual((event.type,event.reason),("session.closed","close_requested"))
+        self.assertFalse(hasattr(event,"usage"))
+        self.assertFalse(self.requests)

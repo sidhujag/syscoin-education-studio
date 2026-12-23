@@ -138,7 +138,8 @@ class GuideSources(TestCase):
         with store.database(self.f.path,write=True) as db:
             self.assertIn("passed",tools.apply(db,"protocol",now,id=1,revision=1,action="test",
                                                example=[3,10,7],expected=7))
-            org_skills.adopt(db,"protocol",now,1,1,"promote_studio","Independent test passed.")
+            for reviewer in ("protocol","engineering","coordinator"):
+                org_skills.adopt(db,reviewer,now,1,1,"promote_studio","Independent test passed.")
             self.assertEqual(org_skills.session_tools(db,job,start=now)[0]["intent"],reviews.FACT)
             public=org_skills.discover(db,"marketing","source words",now)
             self.assertTrue(public)

@@ -57,7 +57,8 @@ Start with the [standalone example](../ops/apps/build-status/README.md). Copy it
 
 - Offer named, read-only MCP tools. Use a short public description with terms a new user would recognize. Use object input schemas with clear titles, required fields and sensible defaults. Short scalar fields, booleans and enums work well on phones. A required input the form cannot display prevents submission. The signed API also accepts structured JSON.
 - Return a short text explanation, structured JSON or both. Arrays, scalars, zero, false and empty collections retain their values. Include text with null because some transports omit null. Keep the combined result under 32 KiB and the input object under 24,000 UTF-8 bytes. Page long results in the service with a small cursor field. Give each entry a stable reference. For a poll, include one top-level array of 2–8 distinct single-line string options in an object, up to 80 characters each. The person decides whether to offer a poll.
-- Prefer strings for long identifiers across clients. Studio preserves large integer choices and defaults when the browser supports lossless JSON. If an older browser cannot show the exact digits, use a newer browser or the signed SDK. Free numeric entry without a wide default still requires a safe number.
+- Prefer strings for long identifiers across clients. Studio preserves large integer choices and defaults when the browser supports lossless JSON. If an older browser cannot show the exact digits, use a newer browser or the signed SDK. Free numeric entry without a wide default still requires a safe number. The standard form checks that the value sent matches the digits entered, including fractions. Equivalent spellings such as `0.30` and `3e-1` work. Send a string when more precision is needed.
+- Studio checks raw MCP numbers before validating schemas or accepting results. Large integral decimals retain the original integer. A fractional value that would change when encoded as JSON is refused. A failed result has a receipt and earns no completion credit. This applies to local tools, HTTP responses, streamed events and JSON resources.
 - Keep public titles and descriptions free of private data. Never rely on a title for identity. The same name can exist on several installations. Studio lists allowed tools, fetches the requested schema and checks it again before calling the selected version. Text, ordinary fields and structured results work without any provider scripts. Optional [MCP Apps views](provider-views.md) require a separate approval for the exact HTML.
 
 For example, save this as `server.py` in a fresh environment with `mcp==2.3.0`. An ordinary stdio client can list and call it without Studio. The text works for a simple client and the object gives Studio labeled values.
@@ -173,3 +174,18 @@ Open **My results** or read the original receipt using the [signed API](agent-ap
 App search uses only the current permitted catalog. Literal names take precedence, and local meaning search can supplement text matches when the workspace's language model is present. Name and field hints help with ranking. They confer no new access. The provider receives no search query, chat, attachment or private worker history during catalog lookup.
 
 When the optional local index is cold, use text matches immediately or choose **Search again** later. A background pass prepares up to 12,288 public app or tool descriptions, yielding between batches for other requests. It stops starting batches after a minute. Very large directories or long descriptions can take more than one pass. Only the descriptions already returned to Studio are prepared. The worker keeps no search text, input schema or personal menu between requests.
+
+## How built-ins share work
+
+The portal and signed SDK open the same directory. `app_native.registry()` lists Studio's adapters. Each request builds its own view of the current placement and shared permissions. The handlers check private sources again when needed. Do not carry this view across requests, provider calls or deliveries.
+
+| Implementation | Other callers and common behavior |
+| --- | --- |
+| `app_mail` and `app_worker_mail` | Owner decisions share Learning's screened inbox and grant records. The worker can act only for its own approved inbox. The outbox checks the saved intent and current authority at dispatch. |
+| `app_meet` | A private chat and Apps use the same visit and attendance controls. Calendar and the invitation reader normalize guests and occurrences together. Joining still needs a current approval. |
+| `app_resources` | Settings requests and Apps use one owner control handler. The signed CPU, host and service clients supply the original operation proof. A status read cannot create another job. |
+| `app_knowledge` | Signed shared-work decisions use the same current roster as resource discovery. Opening a method description starts no execution. |
+
+### Existing workspace requirements
+
+Use a new workspace or a workspace with the current #47 tables. Absent optional features create their tables on first use. The request paths no longer patch obsolete layouts. Before adopting this code, check any existing hosted compute tables for run settings, execution IDs and image fields, the fleet tables for separate service and missing-report notices plus ordered samples, and the attendance table for visit identity, times and leave flags. Keep a copy of the original data and use the previous release if the schema is incomplete.

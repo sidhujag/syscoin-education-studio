@@ -6,7 +6,7 @@ from types import SimpleNamespace
 from unittest import TestCase
 
 from studio import cloud_agents, cloud_briefing, cloud_provider, cloud_sessions, cloud_turn
-from studio import org_capacity, org_growth, org_knowledge, org_quality, org_research, org_reviews
+from studio import org_capacity, org_compute, org_growth, org_knowledge, org_quality, org_research, org_reviews
 from studio import org_sessions, org_store as store
 from tests import test_org_quality as q, test_org_runtime as turns
 from tests.test_org_reviews import assess, packet, submit
@@ -16,6 +16,7 @@ NAMES=["Red","Blue","Green","Amber"]
 RED=dict(q.TASK,targets=q.TARGETS[:1])
 IDLE=dict(kind="",title="",brief="",helpers=0,cents=0,targets=[],verify="")
 T=q.NOW
+READ_ONLY=dict(trial_check="",minimum_executions=0,benchmark_minimums=dict.fromkeys(org_compute.MEASUREMENTS,0))
 
 
 def owner(db,decision,**values):
@@ -300,7 +301,7 @@ class IndependentReview(TestCase):
             self.assertEqual(org_sessions.reserved(db,f.now),0)
             self.assertFalse(db.execute("SELECT id FROM org_sessions").fetchone())
         return dict(scope_id=item["scope_id"],scope_revision=item["scope_revision"],
-                    decision="confirm",subjects=NAMES,reason="The comparison requires all four clients.")
+                    decision="confirm",subjects=NAMES,reason="The comparison requires all four clients.",**READ_ONLY)
 
     def test_agent_proposal_then_independent_enumeration_and_execution_across_restart(self):
         f=self.f
@@ -363,7 +364,7 @@ class IndependentReview(TestCase):
             context,_=q.Quality().offer(db,other)
             pending=cloud_turn.stage(db,store.member(db,other),turn,T,context,dict(task=RED))
             self.assertIn("independent",pending.detail)
-        idle=dict(scope_id=0,scope_revision=0,decision="",reason="",subjects=[])
+        idle=dict(scope_id=0,scope_revision=0,decision="",reason="",subjects=[],**READ_ONLY)
         self.assertTrue(f.tick(after=5,task=IDLE,research_review=idle))
         self.assertEqual(f.sent[-1]["research_review"]["author"],q.AUTHOR)
         f.restart()

@@ -1,4 +1,7 @@
 """A signed resource request from a personal worker, using its existing Studio link."""
+from collections.abc import Iterable, Iterator
+from typing import Any, NotRequired, TypedDict
+
 from . import agent_arrival as wire, agent_peers
 from .agent_store import digest, encode, identifier, _check
 
@@ -31,6 +34,76 @@ def verify(record, *, workspace, event):
         raise ValueError("The receipt does not match this workspace and use.") from None
 
 
+class Grants(TypedDict):
+    grant: str
+    goal: str
+    direction: str
+    resources: dict[str, str]
+
+
+class Note(TypedDict):
+    id: int
+    kind: str
+    title: str
+    body: str
+    source: str
+    created_at: float
+
+
+class Knowledge(TypedDict):
+    use: int
+    notes: list[Note]
+
+
+class Method(TypedDict):
+    operation: str
+    method: str
+    path: str
+    arguments: dict[str, dict[str, Any]]
+    fields: list[str]
+    max_micros: int
+
+
+class Service(TypedDict):
+    target: str
+    connection: str
+    action: str
+    grant_id: int
+    revision: int
+    remaining: int
+    available_micros: int
+    expires_at: int
+    evidence: str
+    remedy: str
+    operations: list[Method]
+
+
+class Services(TypedDict):
+    grant: str
+    services: list[Service]
+    after: str
+
+
+class Preview(TypedDict):
+    request: dict[str, Any]
+    digest: str
+    max_micros: int
+
+
+class ServiceResult(TypedDict):
+    id: int
+    state: str
+    method: str
+    grant_id: int
+    revision: int
+    digest: str
+    max_micros: int
+    spent_micros: int | None
+    updated: int
+    receipt: str | None
+    response: NotRequired[dict[str, Any]]
+
+
 class Client(agent_peers.Client):
     """Reads never submit a service plan. Supply a stable operation for each chosen write."""
 
@@ -48,7 +121,7 @@ class Client(agent_peers.Client):
             verify(result, workspace=self.workspace, event=request["id"])
         return result
 
-    def catalog(self):
+    def catalog(self) -> Grants:
         return self.resource(dict(action="catalog"))
 
     def guides(self, query, *, grant, purpose, operation):
@@ -69,7 +142,7 @@ class Client(agent_peers.Client):
         return self.publish(dict(kind="lesson",title=title,body=body),grant=grant,
                             operation=operation,reference=reference,knowledge=key)
 
-    def knowledge(self, *, grant, purpose, query="", ids=()):
+    def knowledge(self, *, grant: str, purpose: str, query: str = "", ids: Iterable[int] = ()) -> Knowledge:
         return self.resource(dict(action="knowledge", grant=grant, purpose=purpose, query=query, ids=list(ids)))
 
     def conversations(self, *, thread="", query="", before=0):
@@ -92,7 +165,7 @@ class Client(agent_peers.Client):
     def restrict(self, event, *, reason, operation):
         return self.resource(dict(action="restrict",id=event,reason=reason,operation=operation))
 
-    def services(self, *, grant=None, after=""):
+    def services(self, *, grant: str | None = None, after: str = "") -> Services:
         """One signed page of complete services. A continuation needs its original grant."""
         request = dict(action="services")
         if grant is not None:
@@ -101,7 +174,7 @@ class Client(agent_peers.Client):
             request["after"] = after
         return self.resource(request)
 
-    def service_pages(self, *, grant=None):
+    def service_pages(self, *, grant: str | None = None) -> Iterator[Services]:
         """Follow current service permissions without preparing or submitting a request."""
         after, seen = "", set()
         while True:
@@ -116,14 +189,15 @@ class Client(agent_peers.Client):
                 return
             seen.add(after)
 
-    def preview(self, *, grant, grant_id, revision, target, method, arguments, purpose):
+    def preview(self, *, grant: str, grant_id: int, revision: int, target: str, method: str,
+                arguments: dict[str, Any], purpose: str) -> Preview:
         request = dict(grant=grant,grant_id=grant_id,revision=revision,target=target,
                        method=method,arguments=arguments,purpose=purpose)
         preview = self.resource(dict(request,action="preview"))
         return dict(request=request,**preview)
 
-    def submit(self, preview, *, operation):
+    def submit(self, preview: Preview, *, operation: str) -> ServiceResult:
         return self.resource(dict(preview["request"],action="request",operation=operation,digest=preview["digest"]))
 
-    def result(self, *, grant, operation):
+    def result(self, *, grant: str, operation: str) -> ServiceResult:
         return self.resource(dict(action="result",grant=grant,operation=operation))

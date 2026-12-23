@@ -6,7 +6,7 @@ Any project-owned stores are partitioned by seat, grant, account and capabilitie
 import json
 
 from . import agent_session_skills as skills, client_agents, client_session_api
-from .agent_store import digest, encode
+from .agent_store import digest, encode, placement
 
 
 def options(grants):
@@ -34,11 +34,8 @@ def selected(settings):
 
 def _scope(db, grant, settings):
     identity = db.execute("SELECT identity FROM person WHERE actor=?", (grant["actor"],)).fetchone()[0]
-    seat = None
-    if db.execute("SELECT 1 FROM sqlite_master WHERE name='arrival_link'").fetchone():
-        link = db.execute("SELECT origin,workspace,reference,member,state FROM arrival_link WHERE singleton=1").fetchone()
-        if link:
-            seat = tuple(link)
+    link = placement(db)
+    seat = tuple(link) if link else None
     methods = sorted((s["name"],s["digest"]) for s in settings["skills"])
     return digest([identity,grant["actor"],seat,grant["route"],grant["generation"],
                    settings["public"],settings.get("owner",""),list(selected(settings)),methods])

@@ -17,8 +17,53 @@ class MeetPermissions(TestCase):
         self.service = f.team.service
         f.voice.consent(True)
         visit = f.voice.account()
-        calendar = SimpleNamespace(poll=lambda now: {visit.actor: visit})
+        calendar = SimpleNamespace(poll=lambda now, *, replies: {visit.actor: visit})
         self.assertIn(visit.actor, cloud_meet._poll(self.service, calendar, None, f.team.now, {}))
+
+    def test_worker_and_api_both_require_the_current_approval(self):
+        from unittest.mock import MagicMock
+        from studio import cloud_calendar_bridge as bridge, cloud_invitation_reader as reader
+        from tests import test_invitation_reader as source
+
+        f = self.app
+        self.service.config.owner = source.OWNER
+        self.service.calendar_reader = reader.Reader(self.service, source.SERVICE, source.PROVIDER)
+        session = MagicMock()
+        event = source.event(f.team.now-10, f.team.now+600, hangoutLink="https://meet.google.com/abc-defg-hij",
+                             attendees=[dict(email=voice.ACTOR+"@example.invalid", responseStatus="accepted")])
+        session.get.return_value = source.page(items=[event])
+        exported = []
+
+        def request(action):
+            page = bridge.handle(self.service, action, "synthetic-subject")
+            exported.append(page)
+            if len(exported) == 2:
+                f.voice.consent(False)
+            return page
+
+        bridge.attach(self.service, request)
+        calendar = self.service.calendar_reader.bridge_calendar("host", lambda: None)
+        with patch.object(bridge, "_host", return_value="host"), patch.object(reader, "_session") as connect:
+            connect.return_value.__enter__.return_value = session
+            def poll():
+                return cloud_meet._poll(self.service, calendar, None, f.team.now, {})
+            self.assertIn(voice.ACTOR, poll())
+            self.assertFalse(poll())
+            self.assertIn(voice.ACTOR, exported[-1]["visits"])
+            self.assertFalse(poll())
+            self.assertFalse(exported[-1]["visits"])
+            f.voice.consent(True)
+            # Reapproval restores the offer, never an instruction to rejoin.
+            self.assertFalse(poll())
+            self.assertIn(voice.ACTOR, exported[-1]["visits"])
+            visit, = f.page()["items"]
+            self.assertEqual(visit["state"], "staying out")
+            f.call("attend", member=voice.ACTOR, reference=visit["reference"], intent="join")
+            self.assertIn(voice.ACTOR, poll())
+            self.assertEqual(session.get.call_count, 5)
+        self.assertNotIn("@example.invalid", str(exported))
+        with f.team.db() as db:
+            self.assertIsNone(db.execute("SELECT 1 FROM org_calls").fetchone())
 
     def test_owner_reads_and_writes_agree_after_downgrade(self):
         f = self.app

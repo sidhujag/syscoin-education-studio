@@ -2,7 +2,7 @@
 from hashlib import sha256
 import time
 
-from . import org_worker_mail
+from . import org_outbound, org_worker_mail
 from . import cloud_mail, org_correspondence as mail, org_grants, org_runtime, org_store as store
 
 _LEASE = 90
@@ -72,7 +72,6 @@ def tick(service,clock=time.time):
     sent=False
     local=True
     receipt=""
-    adapter=mail._adapter()
 
     def before_send():
         nonlocal sent
@@ -106,13 +105,13 @@ def tick(service,clock=time.time):
             routing["message_id" if row["action"]=="email_reply" else "consent_id"]=source["message_id"]
             routing["binding"]=source["binding"]
         local=False
-        remote=adapter.send(credential,a["account"],expected=a["handle"],to=source["sender"],
-                            subject=row["subject"],text=row["body"],before_send=before_send,**routing)
+        remote=org_outbound.send(credential,a["account"],expected=a["handle"],to=source["sender"],
+                                 subject=row["subject"],text=row["body"],before_send=before_send,**routing)
         if not sent or not isinstance(remote,str) or not remote.strip():
             raise ValueError
         receipt=sha256(remote.encode()).hexdigest()
         status,issue="accepted","Provider accepted the email. Delivery is unconfirmed."
-    except adapter.Refused:
+    except org_outbound.Refused:
         status,issue=(("failed","Provider declined the email. Check the inbox and permission.")
                       if sent else ("cancelled",_CHANGED))
     except Exception:

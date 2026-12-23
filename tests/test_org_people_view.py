@@ -299,8 +299,9 @@ class PublicTasks(TestCase):
         with store.database(self.t.p.path) as db:
             db.execute("PRAGMA query_only=ON")
             data = view.overview(db,NOW,self.sam)
-            self.assertEqual(set(data),{"id","name","channels","members","tasks"})
-            self.assertTrue(all(set(m)=={"id","name","role"} for m in data["members"]))
+            self.assertEqual(set(data),{"id","name","channels","members","tasks","portrait","owner_portrait"})
+            self.assertEqual((data["portrait"],data["owner_portrait"]), ("",""))
+            self.assertTrue(all(set(m)=={"id","name","role","portrait"} for m in data["members"]))
             card, = data["tasks"]
             self.assertEqual(card,dict(key=self.key,title="Failed build",state="working",
                 updated=NOW,workers=[self.worker],links=[dict(thread=self.thread,id=self.item)]))

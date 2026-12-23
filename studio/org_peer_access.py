@@ -59,6 +59,14 @@ def active(db):
     return bool(row and row["state"]=="active")
 
 
+def sharing(db):
+    """Independent CPU and services need an explicit shared-work approval."""
+    if not installed(db, "org_shared_work") or not active(db):
+        return False
+    state = org_shared_work.access(db)
+    return state["explicit"] and state["enabled"]
+
+
 @dataclass(frozen=True)
 class Seat:
     key: str
@@ -89,8 +97,8 @@ class Scope:
         self._members = {r["id"]:r for r in db.execute(
             "SELECT id,name,rank,role,parent_id,sector,created_at FROM org_members WHERE active")}
         if not owner:
-            who = self.seat(actor)
-            if not self.enabled or not who or who.reader:
+            who = self.eligible_seat(actor)
+            if not who:
                 raise store.Conflict("Recheck the current team, assignment and shared work access.")
             self.grant = who.grant
 
@@ -116,6 +124,12 @@ class Scope:
                      member["parent_id"],member["rank"],actor in self._readers)
         self._seats[actor] = value
         return value
+
+    def eligible_seat(self, actor):
+        """An owner view can inspect a past receipt even if the seat can no longer work."""
+        seat = self.seat(actor) if self.enabled else None
+        if seat and not seat.reader:
+            return seat
 
     def circle(self, audience):
         if audience=="studio":

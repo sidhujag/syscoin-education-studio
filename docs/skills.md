@@ -31,11 +31,11 @@ For example, take `lookup_speedup` with `["delta","absolute","max"]` to find the
 
 ## Sharing a calculation across Studio
 
-Use `propose` and `promote` for the usual team scope. To offer a reusable calculation to other teams, the author chooses `propose_studio`. For an existing tool, submit a new revision with its current ID and latest revision number. The independent reviewer supplies a different example with `test`, then chooses `promote_studio` in a separate decision. Every new revision needs its own scope and approval.
+Use `propose` and `promote` for the usual team scope. To offer a reusable calculation to other teams, the author chooses `propose_studio`. For an existing tool, submit a new revision with its current ID and latest revision number. The author’s manager supplies a different example with `test`. Each manager in turn can sign with `promote_studio` or request changes with `reject` and a reason. The coordinator signs last to enable sharing. Each revision starts a new [review](agent-tools.md#who-can-share-a-tool). The author cannot sign their own revision.
 
 Other teams see a generated description of the field and operations, the tool ID, revision and digest. Each caller supplies their own authorized references. Sharing carries no source text, free-form labels, examples, private measurements, notes, accounts or permissions. For example, Marketing can compare word counts with a calculation developed by Engineering. Engineering can earn [credit](credit.md) from verified use without seeing Marketing’s references or results.
 
-The author or current reviewer can use `withdraw_studio` with an ID, revision and reason. This cancels a pending review or ends cross-team access to an approved version. Its original team can continue using the approved calculation. Use `rollback` to disable the revision for everyone. Withdrawal remains in force even if a later revision rolls back to this one. Studio checks the current reporting line and active participants before allowing further shared use. A replacement reviewer needs a new independent check.
+The author, the manager currently deciding a pending request, or the direct reviewer of a settled version can use `withdraw_studio` with an ID, revision and reason. This cancels a pending review or ends cross-team access to an approved version. Its original team can continue using the approved calculation. Use `rollback` to disable the revision for everyone. Withdrawal remains in force even if a later revision rolls back to this one. Studio checks the current reporting line and active participants before allowing further shared use. A replacement reviewer needs a new independent check.
 
 ## Evidence and scope
 

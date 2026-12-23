@@ -12,7 +12,7 @@ import secrets
 import time
 
 from . import agent_arrival as wire, agent_hiring as hiring, agent_inference as ai
-from . import agent_memory, agent_model_pool as pools, client_live, client_stream
+from . import agent_history, agent_memory, agent_model_pool as pools, client_live, client_stream
 from .agent import Agent
 from .agent_store import digest, encode, text
 
@@ -118,7 +118,7 @@ def _plan(db, record, packet, now):
                 or origins.get("notes") and cfg["owner"] != scope):
             continue
         more = [int(k) for k in origins["events"] if int(k) not in ids]
-        if len(ids) + len(more) <= 7:
+        if len(ids) + len(more) < agent_history.MAX_REFERENCES:
             cards.append(card)
             ids.extend(more)
         if len(cards) == 3:
@@ -137,7 +137,9 @@ def _authorization(db, agent, cfg, record, child):
     row, keys = _source(db, agent, cfg)
     instructions = _private(db) if record["channel"] == "Studio call" else ""
     _require(not any(key in instructions for key in keys))
-    pin = digest([who, epoch, row["generation"], client_live.MODEL, instructions])
+    media = client_live.persona(record["member"], worker=True)
+    voice = client_live.media_id(media) if media else client_live.MODEL
+    pin = digest([who, epoch, row["generation"], voice, instructions])
     return row, keys, pin, instructions
 
 
@@ -171,6 +173,10 @@ class Grant:
     _plan: agent_memory.Context | None = None
     _verified: agent_memory.Context | None = None
     _connection: client_stream.Snapshot | None = None
+
+    @property
+    def media(self):
+        return client_live.persona(self._record["member"], worker=True)
 
     @property
     def references(self):
@@ -236,6 +242,8 @@ class Grant:
                 (actor, request, call["binding"], row["payer"], row["route"], "Operator-funded voice.",
                  "personal:" + digest([actor, request]), now, "Awaiting the Live receipt."))
             ai._record(db, actor, request)
+            # Read the optional delivery style in the transaction that authorizes this use.
+            return agent_memory.recent_mood(db, now)
 
     async def confirm(self, receive, send, *, background=False):
         """Require a fresh Studio decision for this opening and specific action."""
@@ -256,7 +264,7 @@ class Grant:
     def dispatch(self):
         """Last authority check and durable dispatch claim. This may succeed only once."""
         try:
-            self._check(True)
+            return self._check(True)
         except ValueError:
             self.unstarted()
             raise
@@ -372,7 +380,8 @@ def reserve(fleet, cfg, record, *, packet=None, binding=None):
         db.execute("""INSERT INTO agent_live_calls(ticket,request,binding,seat,approval,channel,
                        model,expires,state) VALUES(?,?,?,?,?,?,?,?,'ready')""",
                    (ticket, request, digest(record), digest(_seat(db, agent)), pin, channel,
-                    client_live.MODEL, record["expires"]))
+                    (client_live.media_id(media) if (media:=client_live.persona(record["member"],worker=True))
+                     else client_live.MODEL), record["expires"]))
     return Grant(key, row["route"].partition(":")[2], instructions,
                  "private" if channel == "Studio call" else "meet", ticket, agent, parent, cfg, record, plan,
                  _connection=connection)

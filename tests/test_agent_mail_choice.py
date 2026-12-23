@@ -53,6 +53,35 @@ class Recipient(TestCase):
     def used(self):
         return [(c.args[0], c.kwargs["effort"]) for c in self.model.call_args_list]
 
+    def test_peer_reply_prices_the_unforced_choice_before_saving_it(self):
+        self.grant(OTHER[0], output_rate=1, budget_micros=1)
+        self.f.a.prefer(BASE[0], effort="low", policy="economy")
+        self.ask()
+        self.assertEqual(self.f.wake(), "completed")
+        self.assertEqual(self.used(), [BASE])
+
+    def test_peer_reply_can_substitute_a_saved_fixed_route_but_not_an_explicit_override(self):
+        self.grant(BASE[0], payer="demo", input_rate=100, output_rate=100, budget_micros=50)
+        self.grant(OTHER[0], payer="demo", input_rate=1, output_rate=1, budget_micros=50)
+        self.f.a.prefer(BASE[0], effort="low", policy="fixed")
+        self.ask()
+        self.assertEqual(self.f.wake(), "completed")
+        self.assertEqual(self.used(), [(OTHER[0], "low")])
+        self.ask("second", "Please check again.")
+        self.assertEqual(mail.run_one(self.f.a, self.transport, route=BASE[0], effort="low")["state"], "held")
+        self.assertEqual(self.used(), [(OTHER[0], "low")])
+        self.assertEqual(mail.run_one(self.f.a, self.transport, route=OTHER[0], effort="low")["state"], "delivered")
+        self.assertEqual(self.used(), [(OTHER[0], "low")] * 2)
+
+    def test_unaffordable_saved_route_cannot_raise_effort_by_grant_order(self):
+        self.grant(BASE[0], input_rate=100, output_rate=100, budget_micros=50, payer="demo")
+        self.grant(OTHER[0], input_rate=1, output_rate=1, budget_micros=50,
+                   payer="demo", efforts=["high", "low"])
+        self.f.a.prefer(BASE[0], policy="fixed")
+        self.ask()
+        self.assertEqual([self.f.wake(), self.f.wake()], ["completed", "idle"])
+        self.assertEqual(self.used(), [(OTHER[0], "low")])
+
     def test_signed_brief_only_one_call_and_no_changed_preference(self):
         self.f.a.remember("Private cobalt thought.")
         event = self.ask()

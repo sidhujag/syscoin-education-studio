@@ -5,14 +5,12 @@ provider code from these calls. The separate agent_tool action runs only
 inside the restricted WebAssembly process.
 """
 from dataclasses import dataclass
-import json
 import re
 
 from . import org_skill_ops as ops, org_skills, org_store as store
 
 NAMESPACE = "studio_skills"
 MAX_CALLS = 4
-_ID = re.compile(r"[a-zA-Z0-9_-]{1,180}")
 _PARAMS = {"type":"object","properties":{"refs":{"type":"array","items":{"type":"string"}}},
            "required":["refs"],"additionalProperties":False}
 _RESULTS = dict(skill_id={"type":"integer"},revision={"type":"integer"},ok={"type":"boolean"},
@@ -109,7 +107,7 @@ def _loaded(item, allowed):
 
 def parse(output, skills, unique, *, continuation=None, allow=True):
     """Validate a stateless sequence. Return a batch or the remaining final/lookup items."""
-    from .cloud_tools import MAX_ARGUMENTS
+    from .cloud_tools import CALL_ID, check_continuation, decode_call
     history,loaded,ids,depth,program = [],set(),set(),1,""
     allowed = {name(s) for s in skills}
     if continuation:
@@ -134,7 +132,7 @@ def parse(output, skills, unique, *, continuation=None, allow=True):
             if not searching:
                 loaded.update(_loaded(item,allowed))
         elif kind=="program":
-            if (program or searching or calls or not _ID.fullmatch(item["call_id"]) or item["call_id"] in ids
+            if (program or searching or calls or not CALL_ID.fullmatch(item["call_id"]) or item["call_id"] in ids
                     or not all(type(item.get(k)) is str and item[k] for k in ("id","code","fingerprint"))):
                 raise ValueError
             program = item["call_id"]
@@ -146,15 +144,13 @@ def parse(output, skills, unique, *, continuation=None, allow=True):
             program = ""
         elif kind=="function_call" and item.get("name") not in ("search_studio","infer"):
             if (not allow or depth>2 or len(calls)>=MAX_CALLS or item.get("namespace")!=NAMESPACE
-                    or item["name"] not in loaded or item.get("status","completed")!="completed"
-                    or not _ID.fullmatch(item["call_id"]) or item["call_id"] in ids
-                    or type(item["arguments"]) is not str or len(item["arguments"])>MAX_ARGUMENTS):
+                    or item["name"] not in loaded or item["call_id"] in ids):
                 raise ValueError
             caller = item.get("caller")
             if ((program and caller != {"type":"program","caller_id":program})
                     or not program and (calls or caller not in (None,{"type":"direct"}))):
                 raise ValueError
-            args = json.loads(item["arguments"],object_pairs_hook=unique)
+            args = decode_call(item,unique)
             calls.append((item,arguments(skills,item["name"],args)))
             ids.add(item["call_id"])
         else:
@@ -164,17 +160,7 @@ def parse(output, skills, unique, *, continuation=None, allow=True):
     if searching or program and not calls:
         raise ValueError
     if calls:
-        for item in plain:
-            if item["type"]=="reasoning":
-                if (not all(type(item.get(k)) is str and item[k] for k in ("id","encrypted_content"))
-                        or not isinstance(item.get("summary",[]),list)):
-                    raise ValueError
-            elif not (item["type"]=="message" and item.get("phase")=="commentary"
-                      and item.get("role")=="assistant" and item.get("status")=="completed"
-                      and isinstance(item.get("content"),list) and item["content"]
-                      and all(isinstance(x,dict) and x.get("type")=="output_text"
-                              and type(x.get("text")) is str for x in item["content"])):
-                raise ValueError
+        check_continuation(plain)
         return SkillCalls([*history,*output],calls,program,depth)
     if not plain or plain[-1] is not output[-1]:
         raise ValueError

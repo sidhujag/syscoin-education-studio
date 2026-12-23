@@ -318,47 +318,46 @@ def edit(service, data):
         return {**_report(service, db, cipher), **extra}
 
 
-def heartbeat(service, data, token):
-    """No owner session, workspace access or commands. Trust only the server clock."""
-    slot, hostname = data.get("slot"), data.get("hostname", "")
-    if (not hosts.server(slot) or not isinstance(hostname, str)
-            or (hostname and not _HOST.fullmatch(hostname))):
-        raise ValueError("Choose a server and an optional host label.")
-    if not isinstance(token, str) or not _TOKEN.fullmatch(token):
+def reporter(service, op, token, data):
+    """Keep a paired host's revision locked through the whole report or exchange."""
+    from . import org_compute, org_fleet, org_runtime, org_store
+    if not isinstance(token,str):
         raise PermissionError(_DENIED)
-    offer = data.get("offer",False)
-    if type(offer) is not bool:
-        raise ValueError("Invalid capacity report.")
-    metrics = _metrics({k:v for k,v in data.items() if k not in ("slot","hostname","offer")})
-    with _database(service, reporter=True) as (db, cipher):
-        row = _locked(db,slot)
+    if op == "batch" and token.startswith("sg_"):
+        from . import cloud_rental
+        return cloud_rental.exchange(service,token,data)
+    data = data.copy()
+    slot = data.pop("slot",None)
+    if op == "heartbeat":
+        hostname = data.pop("hostname","")
+        if not hosts.server(slot) or not isinstance(hostname,str) or (hostname and not _HOST.fullmatch(hostname)):
+            raise ValueError("Choose a server and an optional host label.")
+        offer = data.pop("offer",False)
+        if type(offer) is not bool:
+            raise ValueError("Invalid capacity report.")
+        metrics = _metrics(data)
+    elif op == "batch" and hosts.server(slot):
+        image = data.pop("image","")
+        if not isinstance(image,str) or image and not re.fullmatch(r"sha256:[0-9a-f]{64}",image):
+            raise ValueError("Invalid batch image.")
+    else:
+        raise PermissionError(_DENIED)
+    if not _TOKEN.fullmatch(token):
+        raise PermissionError(_DENIED)
+    with _database(service, reporter=True) as (pg, cipher):
+        row = _locked(pg,slot)
         raw=_open(cipher,row)
         expected = hosts.verifier(slot,raw)
         if not secrets.compare_digest(expected, sha256(token.encode("ascii")).digest()):
             raise PermissionError(_DENIED)
-        db.execute("""UPDATE studio_resources SET last_seen=clock_timestamp(), hostname=%s, metrics=%s
-                      WHERE slot=%s""", (hostname, Jsonb(metrics), slot))
-        from . import org_store,org_fleet
-        with org_store.database(service.swarm.db_path,write=True) as org:
-            org_fleet.sample(org,slot,row[1],hosts.profile(slot,raw)["label"],int(time.time()),metrics,
-                             offer=offer)
-    return {"ok": True}
-
-
-def owned_batch(service, token, data):
-    from . import org_store, org_runtime, org_compute
-    slot = data.pop("slot",None)
-    image = data.pop("image","")
-    if not isinstance(image,str) or image and not re.fullmatch(r"sha256:[0-9a-f]{64}",image):
-        raise ValueError("Invalid batch image.")
-    if not hosts.server(slot) or not _TOKEN.fullmatch(token):
-        raise PermissionError()
-    with _database(service, reporter=True) as (pg,cipher):
-        row = _locked(pg,slot)
-        if not secrets.compare_digest(hosts.verifier(slot,_open(cipher,row)),sha256(token.encode("ascii")).digest()):
-            raise PermissionError()
+        if op == "heartbeat":
+            pg.execute("""UPDATE studio_resources SET last_seen=clock_timestamp(), hostname=%s, metrics=%s
+                          WHERE slot=%s""", (hostname, Jsonb(metrics), slot))
         with org_store.database(service.swarm.db_path,write=True) as db:
             now = int(time.time())
+            if op == "heartbeat":
+                org_fleet.sample(db,slot,row[1],hosts.profile(slot,raw)["label"],now,metrics,offer=offer)
+                return {"ok": True}
             # No offer means no new assignment. The same authenticated host
             # can still return its own in-flight job after becoming busy.
             if not org_compute.installed(db):

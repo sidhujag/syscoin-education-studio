@@ -108,8 +108,9 @@ class Scheduling(TestCase):
         self.assertEqual(self.c.wake(cold=True),"held")
         self.assertEqual(self.model.call_count,2)
         self.assertFalse(self.c.requests("deliver"))
-        self.assertEqual(mail.deliver(self.f.a,event,"New audience confirmed.",p.exchange)["result"]["state"],
-                         "delivered")
+        updated, = mail.poll(self.f.a,p.exchange)["result"]["messages"]
+        answer = mail.deliver(self.f.a,event,"New audience confirmed.",p.exchange,source=updated["source"])
+        self.assertEqual(answer["result"]["state"], "delivered")
 
     def test_new_owner_question_invalidating_group_cursor_retains_priority(self):
         self.f.owner(body="What about cobalt?")

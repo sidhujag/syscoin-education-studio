@@ -1,8 +1,8 @@
 """Choose a local text method by demonstration. No examples go to inference."""
 import json
 
-from . import agent_tools, agent_wasm
-from .agent_store import digest, encode
+from . import agent_synthesis, agent_tools, agent_wasm
+from .agent_store import digest, encode, task_title
 
 
 def assignment(examples, value):
@@ -18,11 +18,18 @@ def _match(db, actor, row, examples, objective, request, now, preferred):
     # Try at most three local candidates. A name alone is insufficient.
     # The candidate has to agree on every demonstration.
     options = [item for item in agent_tools.discover(db, actor, row["objective"], now=now)
-               if item["author"] == actor and item["contract"] == dict(input="string", output="string")]
+               if item["author"] == actor and not item.get("manual_only")
+               and item["contract"] == dict(input="string", output="string")]
     if preferred:
         options.sort(key=lambda item: item["id"] != preferred)
+    # Reusing a reader must preserve the input contract that a fresh worker
+    # would learn. A broader method can return all the right sample values.
+    expected = agent_synthesis.demonstrated(examples) if options else None
     checked = []
     for tool in options[:3]:
+        if tool.get("reader") != expected:
+            checked.append(dict(id=tool["id"], version=tool["version"], result="mismatch"))
+            continue
         for case in examples:
             receipt = agent_tools.execute(db, actor, tool["id"], tool["version"], case["input"],
                 objective=objective, request_id=digest([request, tool["id"], tool["digest"], case]), now=now)
@@ -33,7 +40,7 @@ def _match(db, actor, row, examples, objective, request, now, preferred):
             return dict(ok=True, decision="reuse", id=tool["id"], version=tool["version"],
                         digest=tool["digest"], checked=checked, passed=len(examples))
     name = "method-" + objective.split(":")[-1][:16]
-    purpose = " ".join(row["objective"].split())[:220]
+    purpose = task_title(row["objective"])[:220]
     method = agent_tools.synthesize(db, actor, name, examples, purpose=purpose, objective=objective,
                                     request_id=request, now=now)
     return dict(method, decision="author", checked=checked)

@@ -9,7 +9,8 @@ The conversation shows a Studio card. **Fill privately** opens standard fields f
 - **From a form**, the view starts blank. Studio keeps its own draft separate. The view can suggest inputs for this operation. Studio shows the provider, installation ID, operation, field names and values outside the view. **Go back** lets you edit. **Run privately** sends one request under your own access.
 - **From a saved result**, the view receives the visible text and structured answer. It cannot run the operation. Earlier inputs, the rest of the conversation and other receipts stay out of the view.
 - **While you type in chat**, Studio hides the interactive controls so the app cannot take your keystrokes. A reply can appear as a private summary. **Return to app** restores the same view with its fields intact.
-- **After an interruption**, the form stays hidden. **Check receipt** looks up the original request without submitting it again. You can also find the receipt in **My results**. A new private result does not change the shared post. Sharing requires a separate audience review.
+- **If a shared form pauses before sending**, **Try again** checks access to the same post and operation. An unchanged invitation lets you resume editing or review the request. You still choose **Run privately** to send. Changed access closes the form.
+- **If you switch tabs after sending**, Studio closes the private view. When you return, it checks access again. **Check receipt** looks up the original request without submitting it again. You can also find the receipt in **My results**. A new private result does not change the shared post. Sharing requires a separate audience review.
 
 If the resource, version or access changes, return to the current post or open the standard Studio view. A provider may need to issue a new version. A later personal approval cannot revive a withdrawn invitation.
 

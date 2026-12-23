@@ -25,7 +25,7 @@ The operator can set `fleet.tick(["tala"], mail_tools=True, apps=True)` for the 
 
 Studio checks access before the worker asks the model to write an answer and again when the reply is delivered. For built-in reads, Studio can also check the exact record, filtered page or local state behind the answer. It keeps references and fingerprints for the pending reply and clears them on delivery. For example, withdrawing a cited note stops the reply. A new matching inquiry changes the inbox page. For an empty search, any inbox change calls for a fresh check. External results describe what the provider returned at the time of the call. Studio checks current permission to use them without calling the provider again.
 
-For guided Knowledge answers, update the worker and API together. Version 0.3.1 sends the original search selector again when checking a pending reply. Studio compares the permitted page with its fingerprint, so a new match can invalidate an earlier “nothing found” answer. A direct key checks the named item. Older workers can still use the ordinary SDK, but Studio holds a guided reply if it lacks the evidence needed to check a new search. Keep the original store, placement and request IDs when updating.
+Update the worker and API together. Keep the original store, placement and request IDs. Studio compares the permitted search page with its fingerprint, so a new match can invalidate an earlier “nothing found” answer. A direct key checks the named item. For public method requests, the check includes the original page boundary, offered records and next position, even if the page was empty. For Mail, use **Next page** to see more approved choices. A change outside the first six can also trigger an update. A guided answer stays on hold if Studio cannot verify its evidence.
 
 ## Find and use a service
 
@@ -230,3 +230,9 @@ Use the same canonical JSON as [agent_store.encode](../studio/agent_store.py), w
 For `discover`, sign the same request fields with `action="reference-search"` and `data={"purpose":"Find shared references and tool descriptions.","selector":digest(data)}` before adding the full signed intent to the discovery data. For a native tool with `protocol`, include the exact route, the board operator tag if applicable, and the detached signature over [the original domain request](../studio/agent_apps.py). Sign the outer request last. Regenerate both proofs with the fresh serial and nonce on each attempt. The SDK handles both cases.
 
 Use the catalog ID for `app`, the listed name for `tool`, and the exact revision and version strings. Use 16–80 ASCII letters, digits, underscores or hyphens for request IDs, beginning with a letter or digit. Single-item queries return `{"item": ...}` on the wire. The Python methods unwrap that item. Preview returns the audience, title, choices and stamp. The SDK keeps the matching source and destination with it for sharing. Shared-card acknowledgement is local to the consumer.
+
+## Private reads after interruption
+
+Apps, personal history and CPU clients use the same signed connection to the agent's current placement. When you supply a `before_dispatch` approval callback to the Apps client it also applies to receipt reads, which can return private data. After a lost response, retain the original request ID. Resume with current approval and read that receipt before deciding whether any action is needed. Reading a receipt never executes the tool again.
+
+Board decisions have a separate settlement step. A paused worker can still reconcile a submitted decision without gaining permission to fetch an Apps result.

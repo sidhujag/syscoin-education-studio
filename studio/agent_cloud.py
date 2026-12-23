@@ -84,6 +84,8 @@ class Fleet:
                 if (mail or mail_tools) and result[name]=="idle":
                     from . import agent_arrival_mail
                     options = {"mail_policy": mail_policy} if mail_policy is not None else {}
+                    if decide:
+                        options["decide"] = True
                     if apps:
                         options["apps"] = True
                     if resources or owner_resources:
@@ -110,6 +112,14 @@ class Fleet:
                         elif standby:
                             result[name] = standby
             except (OSError, ValueError, StoreError):
+                result[name] = "check slot"
+            except Exception as error:
+                # Injected HTTP clients can raise their own status exception.
+                # Like the built-in HTTPS transport, never accept an unsigned
+                # denial as a receipt or let it stop the rest of the fleet.
+                status = getattr(getattr(error, "response", None), "status_code", None)
+                if not (peers or {}).get(name) or type(status) is not int or not 400 <= status <= 599:
+                    raise
                 result[name] = "check slot"
         return result
 

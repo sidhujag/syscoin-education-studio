@@ -4,8 +4,9 @@ Construct on the trusted side of the workspace boundary. A portable ID,
 archive, operation key or model response never authenticates a member.
 No vendor credential is passed to a client or stored in a transfer.
 """
+from collections.abc import Callable
 from contextlib import contextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 import json
 import re
 import time
@@ -16,7 +17,8 @@ from .client_connector import Unavailable, WorkspaceOffline, operation_key
 from .agent_store import database, digest, encode, identifier, text
 
 
-_KINDS = {"memory", "result", "tool", "read", "use", "publication", "relay", "review"}
+_KINDS = {"memory", "result", "tool", "read", "use", "publication", "relay", "review", "tool_signoff"}
+_METHOD_ACCESS = frozenset(("read", "use"))
 _SCHEMA = (
     """CREATE TABLE IF NOT EXISTS org_portable_space (
         singleton INTEGER PRIMARY KEY CHECK(singleton=1), id TEXT NOT NULL)""",
@@ -49,6 +51,14 @@ class Binding:
     revision: int
     relay: bool = field(default=False, compare=False)
     peers: tuple = field(default=(), compare=False)
+    _current: Callable[[object], bool] | None = field(default=None, compare=False, repr=False)
+
+    # A hint for planning only. The transaction always checks the live grant.
+    can_use_methods: bool = field(default=False, compare=False)
+
+    def during(self, assigned):
+        """Restrict one call on the trusted host. Never change the connected session."""
+        return replace(self, _current=assigned)
 
 
 def _live(db, actor, identity, now):
@@ -138,19 +148,24 @@ class Studio:
 
     def _check(self, db, identity, *kinds, expected=None):
         row = _present(db) and _live(db, self.actor, identity, self._now())
-        if not row or not set(kinds) <= set(json.loads(row["kinds"])):
+        allowed = set(json.loads(row["kinds"])) if row else set()
+        if not row or not set(kinds) <= allowed:
             raise Unavailable("Reconnect with current Studio permission for this operation.")
         space = db.execute("SELECT id FROM org_portable_space").fetchone()[0]
-        binding = Binding(space, self.actor, identity, row["revision"], "relay" in json.loads(row["kinds"]))
+        binding = Binding(space, self.actor, identity, row["revision"], "relay" in allowed,
+                          can_use_methods=_METHOD_ACCESS <= allowed)
         if expected and binding != expected:
             raise Unavailable("The Studio revision changed. Reconnect and review this selection.")
+        # Recheck after acquiring the workspace transaction. A queued write
+        # can outlive the assignment that initiated it.
+        if expected and expected._current is not None and not expected._current(db):
+            raise Unavailable("The assignment was withdrawn.")
         return binding
 
     def session(self, identity):
         with self._db() as db:
             binding = self._check(db, identity)
             if binding.relay:
-                from dataclasses import replace
                 from . import org_agent_relay
                 binding = replace(binding, peers=org_agent_relay.contacts(db, self.actor, self._now()))
             return binding
@@ -239,10 +254,65 @@ class Studio:
             if origin != "transfer":
                 yield dict(card, operation=source, actor=card["author"], kind="tool", revision=card["version"])
 
+    def tool_reviews(self, binding):
+        """Return just the versions waiting for this manager, without private cases."""
+        with self._db() as db:
+            self._check(db, binding.identity, "tool_signoff", expected=binding)
+            return agent_tools.versions(db, self.actor, review=True, now=self._now())
+
+    def _pending_tool(self, db, binding, card):
+        self._check(db, binding.identity, "tool_signoff", expected=binding)
+        now = self._now()
+        for current in agent_tools.versions(db, self.actor, review=True, now=now):
+            if current == card:
+                return current["id"], current["version"], now
+        raise Unavailable("Refresh the review before deciding this version.")
+
+    def review_source(self, binding, card):
+        """Inspect the exact submitted program. This neither runs it nor grants access."""
+        with self._db() as db:
+            key, version, now = self._pending_tool(db, binding, card)
+            return agent_tools.implementation(db, self.actor, key, version, now=now)
+
+    def evaluate_tool(self, binding, card, *, cases, operation, objective):
+        """Run the submitted and independent cases under the first reviewer's authority."""
+        with self._db(write=True) as db:
+            key, version, now = self._pending_tool(db, binding, card)
+            self._check(db, binding.identity, "review", expected=binding)
+            return agent_tools.evaluate(db, self.actor, key, version, cases,
+                                        objective=objective, request_id=identifier(operation), now=now)
+
+    def decide_tool(self, binding, card, *, decision, reason):
+        """Sign the reviewed version or return it to its author for revision."""
+        with self._db(write=True) as db:
+            key, version, now = self._pending_tool(db, binding, card)
+            if decision == "reject":
+                agent_tools.reject(db, self.actor, key, version, now=now, reason=reason)
+                return "rejected"
+            if decision != "approve":
+                raise ValueError("Choose approve or reject.")
+            released = agent_tools.approve(db, self.actor, key, version, now=now, reason=reason)
+            return "published" if released else "endorsed"
+
+    def tool_decision(self, binding, key, version):
+        """Recover this manager's receipt after a lost reply, even after the queue moves on."""
+        with self._db() as db:
+            self._check(db, binding.identity, "tool_signoff", expected=binding)
+            if not agent_tools.installed(db):
+                return None
+            row = db.execute("""SELECT tool, version, digest, actor, decision, created
+                FROM agent_tool_decisions WHERE actor=? AND tool=? AND version=?
+                AND decision IN ('checked','rejected','endorse','approve','reject') ORDER BY id DESC LIMIT 1""",
+                (self.actor, key, version)).fetchone()
+            return dict(row) if row else None
+
+    def _check_method_access(self, db, binding):
+        self._check(db, binding.identity, *_METHOD_ACCESS, expected=binding)
+
     def methods(self, binding):
         """Fetch approved, executable descriptions without sending any personal query or input."""
         with self._db() as db:
-            self._check(db, binding.identity, "read", "use", expected=binding)
+            self._check_method_access(db, binding)
             return list(self._entries(db, binding, tools_only=True))
 
     def search(self, binding, query):
@@ -275,7 +345,7 @@ class Studio:
                 r"goal:[0-9a-f]{32}", objective_ref):
             raise ValueError("Choose one objective or its accounting reference.")
         with self._db(write=True) as db:
-            self._check(db, binding.identity, "read", "use", expected=binding)
+            self._check_method_access(db, binding)
             if reply is not None:
                 # Validate the wake and the tool under the same workspace lock.
                 self._check_reply(db, binding, reply)
@@ -326,6 +396,25 @@ class Studio:
                        (operation,))
             return True
 
+    def _prior(self, db, binding, item):
+        self._check(db, binding.identity, item["kind"], expected=binding)
+        row = db.execute("SELECT * FROM org_portable_operations WHERE operation=?",
+                         (item["operation"],)).fetchone()
+        if row and (row["actor"], row["identity"], row["kind"], row["digest"]) != (
+                self.actor, binding.identity, item["kind"], item["digest"]):
+            raise Unavailable("This operation is already bound to different material.")
+        return row
+
+    def receipt(self, binding, item):
+        """Observe the original transfer without submitting it or refreshing a grant."""
+        if (binding.workspace != item["workspace"] or item["operation"] !=
+                operation_key(binding, item["kind"], item["ref"], item["version"])):
+            raise Unavailable("Reconnect to the original workspace for this selection.")
+        with self._db() as db:
+            row = self._prior(db, binding, item)
+            if row and row["state"] != "unknown" and row["revision"] == item["revision"] == binding.revision:
+                return _receipt(row)
+
     def send(self, binding, item, payload):
         """Publish a selected item once. Only approved external writes leave the transaction."""
         operation, kind = item["operation"], item["kind"]
@@ -334,12 +423,8 @@ class Studio:
                 or operation != operation_key(binding, kind, item["ref"], item["version"])):
             raise Unavailable("The selected item or workspace changed. Review the selection.")
         with self._db(write=True) as db:
-            self._check(db, binding.identity, kind, expected=binding)
-            prior = db.execute("SELECT * FROM org_portable_operations WHERE operation=?", (operation,)).fetchone()
+            prior = self._prior(db, binding, item)
             if prior:
-                if (prior["actor"], prior["identity"], prior["kind"], prior["digest"]) != (
-                        self.actor, binding.identity, kind, item["digest"]):
-                    raise Unavailable("This operation is already bound to different material.")
                 if prior["state"] != "unknown":
                     if prior["state"] == "withdrawn":
                         return dict(operation=operation, state="withdrawn")
@@ -366,7 +451,7 @@ class Studio:
                     result = agent_tools.import_candidate(db, self.actor, payload["tool"],
                                       objective=objective, request_id=operation, now=now)
                     metadata = {k: result[k] for k in ("id", "version", "digest")}
-                    if result["ok"]:
+                    if result.get("deferred") or result["ok"]:
                         metadata["review"] = "pending"
                         metadata["reviewer"] = agent_tools.submit(db, self.actor, result["id"],
                                                                   result["version"], now=now)

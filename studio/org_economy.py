@@ -67,7 +67,8 @@ def _approval(db,row):
     decision = db.execute("""SELECT actor FROM org_skill_decisions WHERE skill=? AND revision=?
                            AND digest=? AND decision IN ('promote','promote_studio') ORDER BY id DESC LIMIT 1""",
                           (row["id"],row["revision"],row["digest"])).fetchone()
-    if not decision or not skills._verified(db,row,reviewer=decision[0]):
+    tester = skills._reviewer(db,row) if row["studio"] else decision and decision[0]
+    if not decision or not skills._verified(db,row,reviewer=tester):
         raise ValueError("This skill lacks its independent approval.")
     return skills._member(db,decision[0])["id"]
 
@@ -79,7 +80,9 @@ def _use(db,actor,trial_id):
         raise ValueError("Choose your current independent use of an approved skill.")
     version = skills._executable(db,actor,trial["id"],trial["revision"])
     reviewer = _approval(db,version)
-    if actor in (version["author"],reviewer) or db.execute("""SELECT 1 FROM org_skill_trials
+    if actor in (version["author"],reviewer) or db.execute("""SELECT 1 FROM org_skill_decisions
+            WHERE skill=? AND revision=? AND decision='endorse' AND actor=?""",
+            (version["id"],version["revision"],actor)).fetchone() or db.execute("""SELECT 1 FROM org_skill_trials
             WHERE skill=? AND revision=? AND phase='review' AND actor=?""",
             (version["id"],version["revision"],actor)).fetchone():
         raise ValueError("The author and approving reviewer cannot endorse their own work.")
@@ -334,7 +337,7 @@ def _capacity(db,now,spent,active):
 
 def _authorize(db,actor,expected):
     if actor!="coordinator" or skills._member(db,actor)["rank"]!="coordinator":
-        raise ValueError("Only Aster can allocate priority.")
+        raise ValueError("Only the coordinator can allocate priority.")
     if (not installed(db) or type(expected) is not int or expected!=revision(db)
             or not store.settings(db)["enabled"]):
         raise ValueError("The available priorities changed. Refresh before choosing.")
@@ -598,7 +601,7 @@ def offer(db,who,context,schema,now):
         "the intended objective and why it helped. largest_gap means the largest absolute adjacent change. "
         "Studio compares quality and local computation time. Monetary savings remain unknown. "
         "Withdraw your own contribution by its id if the use no longer applies. "
-        "Only Aster can allocate one earned queue preference by candidate id. Use replace to transfer an "
+        "Only the coordinator can allocate one earned queue preference by candidate id. Use replace to transfer an "
         "existing priority by priority id, or release one by id. Respect urgency, time and spending limits. "
         "Do not award for activity alone. Use empty strings and zeroes when taking no action.")
 

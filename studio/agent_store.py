@@ -8,7 +8,7 @@ import re
 import sqlite3
 from uuid import uuid4
 
-from . import agent_inference, agent_tools, client_expenses, text_rules
+from . import text_rules
 
 # No raw database backups or SQL dumps. Keep the transfer list independent of
 # the tables installed by deployments and optional adapters.
@@ -66,10 +66,21 @@ def text(value, maximum, *, empty=False):
     return value
 
 
+def task_title(objective):
+    """Display the task as one line. Keep the recorded objective and evidence intact."""
+    return " ".join(objective.split())
+
+
 def identifier(value):
     if not isinstance(value, str) or not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._:-]{0,99}", value):
         raise ValueError("Use a short, stable agent or operation ID.")
     return text(value, 100)
+
+
+def placement(db):
+    """Read the local seat identity without loading a signer or a transport."""
+    if db.execute("SELECT 1 FROM sqlite_master WHERE name='arrival_link'").fetchone():
+        return db.execute("SELECT origin,workspace,reference,member,state FROM arrival_link WHERE singleton=1").fetchone()
 
 
 def reserve_goal(db, goal):
@@ -81,6 +92,15 @@ def reserve_goal(db, goal):
 
 def _reservations(db):
     return db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='reserved_goals'").fetchone()
+
+
+def reserved_transfer(db, item):
+    """Management of a reserved goal extends to the program it produced."""
+    return (item["kind"] == "tool" and _reservations(db) and db.execute("""
+        SELECT 1 FROM checkpoints JOIN reserved_goals USING (goal)
+        WHERE phase='learn' AND json_extract(value,'$.decision')='author'
+        AND json_extract(value,'$.id')=? AND json_extract(value,'$.version')=? LIMIT 1""",
+        (item["ref"], item["version"])).fetchone() is not None)
 
 
 def restrict_inference(db, goal):
@@ -99,6 +119,12 @@ def local_goals(db):
     if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='local_goals'").fetchone():
         return [r[0] for r in db.execute("SELECT goal FROM local_goals ORDER BY rowid")]
     return []
+
+
+def fresh(db, row):
+    """An initial source reference is input, not a worker turn."""
+    return not row["step"] or bool(row["step"] == 1 and db.execute(
+        "SELECT 1 FROM checkpoints WHERE goal=? AND step=0 AND phase='input'", (row["id"],)).fetchone())
 
 
 def next_goal(db, now, *, decide=False):
@@ -176,6 +202,7 @@ def _create_store(path):
 
 @contextmanager
 def _new(path):
+    from . import agent_inference, agent_tools, client_expenses
     with _create_store(path) as db:
         for sql in _SCHEMA:
             db.execute(sql)
@@ -208,6 +235,7 @@ def _expenses(db, actor):
 
 
 def export(db, path, *, include_outgoing=False):
+    from . import agent_inference, agent_tools
     """Read all modules under one snapshot. Never overwrite an older checkpoint."""
     data = {table: [list(r) for r in db.execute(f"SELECT {fields} FROM {table} ORDER BY rowid")]
             for table, fields in _COLUMNS.items()}
@@ -242,6 +270,7 @@ def export(db, path, *, include_outgoing=False):
 
 
 def restore(path, archive):
+    from . import agent_inference, agent_tools, client_expenses
     with open(archive, "rb") as handle:
         raw = handle.read(_MAX_TRANSFER + 1)
     if len(raw) > _MAX_TRANSFER:

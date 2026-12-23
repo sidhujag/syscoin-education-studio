@@ -30,7 +30,7 @@ def _read(db, member_id, now, ids=None, *, own_notes=None, question=None):
     fragments=list(db.execute(f"""SELECT n.id,n.created_at,c.channel,s.speaker,n.body,c.id,s.after_event
         FROM {source} CROSS JOIN org_spoken s ON s.note=n.id CROSS JOIN org_calls c ON c.id=s.call
         WHERE n.sector=? AND n.member_id=? AND n.group_id='' AND c.actor=?
-          AND n.withdrawn_at IS NULL AND n.superseded_by IS NULL AND n.created_at<=?
+          AND s.speaker!='draft' AND n.withdrawn_at IS NULL AND n.superseded_by IS NULL AND n.created_at<=?
           AND (? IS NULL OR s.after_event<? OR (c.channel='Meet' AND n.created_at<?))
           AND {org_spoken.REPLY_WINDOW}
         ORDER BY n.created_at DESC,c.id DESC,s.start_ms DESC,n.id DESC LIMIT ?""",

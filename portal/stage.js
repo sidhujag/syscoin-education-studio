@@ -1,0 +1,353 @@
+import {callVideo} from "./presence.js";
+
+// One screen per call. A display request never supplies a URL or opens a device.
+export const STEP_SECONDS=8, CLIP_SECONDS=80, CLIP_TIMEOUT=8000;
+
+export function parsePresentation(raw){
+  if(raw?.screen===true&&Object.keys(raw).length===1)return {screen:true};
+  if(!raw||!Object.hasOwn(raw,"clip"))return parseDeck(raw);
+  if(Array.isArray(raw)||Object.keys(raw).length!==1||typeof raw.clip!=="string"||
+     !/^[a-z][a-z0-9-]{0,39}$/.test(raw.clip))return null;
+  return {clip:raw.clip,src:"/clips/"+raw.clip+".webm"};
+}
+
+function label(value,limit){
+  return typeof value==="string"&&value.length<=2*limit&&[...value].length<=limit&&
+    !/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(value)&&value.trim();
+}
+
+export function parseDeck(raw){
+  if(!label(raw?.title,80)||!Array.isArray(raw.steps)||!raw.steps.length||raw.steps.length>10)return null;
+  const steps=[];
+  for(const step of raw.steps){
+    if(!label(step?.title,64)||!label(step.text,240))return null;
+    const {visual="steps",items=[]}=step;
+    if(!["steps","flow","code"].includes(visual)||!Array.isArray(items)||items.length>4||
+       !items.every(item=>label(item,36)))return null;
+    steps.push({title:step.title,text:step.text,visual,items:[...items]});
+  }
+  return {title:raw.title,steps};
+}
+
+const ink="#f4f5eb",mint="#a5edc7",amber="#ffce8e",muted="#bed2ca";
+const sans='"Helvetica Neue", system-ui, sans-serif',mono='ui-monospace, Menlo, monospace';
+
+// Fit the complete copy, including long tokens and scripts without spaces.
+function paragraph(ctx,text,x,y,width,height,start,weight,color){
+  const words=text.trim().split(/\s+/u);
+  for(let size=start;size>=12;size-=2){
+    ctx.font=weight+" "+size+"px "+sans;
+    const lines=[];
+    let line="";
+    for(const word of words){
+      const joined=line?line+" "+word:word;
+      if(ctx.measureText(joined).width<=width){line=joined;continue;}
+      if(line)lines.push(line);
+      line="";
+      for(const char of word){
+        if(ctx.measureText(line+char).width>width){lines.push(line);line="";}
+        line+=char;
+      }
+    }
+    lines.push(line);
+    const spacing=size*1.24;
+    if(lines.length*spacing>height)continue;
+    ctx.fillStyle=color;
+    for(const [i,part] of lines.entries())ctx.fillText(part,x,y+i*spacing,width);
+    return lines.length*spacing;
+  }
+  return 0;
+}
+
+// The caller owns the clock and transform. Draw only within this 16:9 tile.
+export function drawStep(ctx,deck,index,progress){
+  const {title,text,visual,items}=deck.steps[index],count=deck.steps.length;
+  const t=Math.max(0,Math.min(progress,1)),active=Math.min(items.length-1,Math.floor(t*items.length));
+  const box=(x,y,w,h,r,color)=>{
+    ctx.fillStyle=color;
+    ctx.beginPath();ctx.roundRect(x,y,w,h,r);ctx.fill();
+  };
+  const type=(value,x,y,font,color,width)=>{
+    ctx.font=font;ctx.fillStyle=color;ctx.fillText(value,x,y,width);
+  };
+  ctx.save();
+  ctx.beginPath();ctx.rect(0,0,1280,720);ctx.clip();
+  ctx.textAlign="left";ctx.textBaseline="top";
+  const bg=ctx.createLinearGradient(0,0,1280,720);
+  bg.addColorStop(0,"#142e27");bg.addColorStop(1,"#0b191b");
+  ctx.fillStyle=bg;ctx.fillRect(0,0,1280,720);
+  box(54,50,12,30,6,amber);
+  type(deck.title,84,48,"600 28px "+sans,mint,906);
+  type("STEP "+String(index+1).padStart(2,"0")+" / "+String(count).padStart(2,"0"),
+    1030,48,"600 26px "+mono,ink,200);
+  box(54,114,1172,2,1,"#3c594f");
+  const w=items.length?550:1100;
+  const heading=paragraph(ctx,title,54,166,w,165,items.length?54:66,650,ink);
+  paragraph(ctx,text,54,196+heading,w,408-heading,items.length?34:42,400,muted);
+  if(visual==="code"&&items.length){
+    box(652,160,574,420,24,"#081412");
+    type("CODE",686,191,"600 22px "+mono,muted,380);
+    for(const [i,item] of items.entries()){
+      const y=245+76*i;
+      if(active===i)box(664,y-14,550,58,8,"#1e4033");
+      type(String(i+1),685,y,"24px "+mono,muted,30);
+      type(item,730,y,"25px "+mono,active===i?amber:mint,462);
+    }
+  }else if(items.length){
+    const flow=visual==="flow",origin=365-((items.length-1)*112)/2;
+    if(flow)box(695,origin,4,112*(items.length-1),2,"#688779");
+    for(const [i,item] of items.entries()){
+      const y=origin+i*112,on=i===active;
+      box(650,y-44,576,88,18,on?mint:"#233e36");
+      box(672,y-25,50,50,flow?25:11,on?"#16362c":"#10241e");
+      type(String(i+1),689,y-14,"600 26px "+mono,on?amber:mint,28);
+      type(item,743,y-17,"600 30px "+sans,on?"#0b241c":ink,455);
+    }
+  }
+  const span=1184/count;
+  for(let i=0;i<count;i++){
+    box(54+i*span,646,span-12,12,6,i<index?mint:"#3b554d");
+    if(i===index&&t>0)box(54+i*span,646,(span-12)*t,12,6,amber);
+  }
+  ctx.restore();
+}
+
+// The receiver can inspect a shared picture without sending input to its author.
+function view(picture,name){
+  const port=document.createElement("div"),zoom=document.createElement("button");
+  port.className="stage-viewport";
+  zoom.type="button";
+  zoom.ariaPressed="false";
+  zoom.ariaLabel=zoom.title="Enlarge "+name+"’s screen on this device";
+  zoom.append(picture);
+  port.append(zoom);
+  zoom.onclick=e=>{
+    const fit=zoom.ariaPressed==="true";
+    const r=picture.getBoundingClientRect();
+    const scale=Math.min(r.width/16,r.height/9);
+    const x=e.detail?(e.clientX-r.left-r.width/2)/(16*scale):0;
+    const y=e.detail?(e.clientY-r.top-r.height/2)/(9*scale):0;
+    zoom.ariaPressed=String(!fit);
+    port.scrollLeft=fit?0:(.5+x)*zoom.offsetWidth-port.clientWidth/2;
+    port.scrollTop=fit?0:(.5+y)*zoom.offsetHeight-port.clientHeight/2;
+  };
+  return port;
+}
+
+// One remote screen. Display changes never request access to local devices.
+function live(container,name,read){
+  const session=new AbortController();
+  const notice=document.createElement("span");
+  notice.className="stage-notice";
+  notice.setAttribute("role","status");
+  const canvas=document.createElement("canvas");
+  canvas.width=1280;canvas.height=720;
+  const viewport=view(canvas,name);
+  let timer,expiry;
+  function clear(text){
+    if(session.signal.aborted)return;
+    clearTimeout(expiry);
+    if(container.firstChild!==notice)container.replaceChildren(notice);
+    if(notice.textContent!==text)notice.textContent=text;
+  }
+  async function refresh(){
+    const start=performance.now();
+    try{
+      const {frame}=await read(session.signal);
+      if(session.signal.aborted)return;
+      if(performance.now()-start>=2000)clear("Screen paused.");
+      else if(!frame)clear("Waiting for "+name+"’s screen…");
+      else{
+        const bytes=Uint8Array.from(atob(frame),x=>x.charCodeAt(0));
+        const picture=await createImageBitmap(new Blob([bytes],{type:"image/jpeg"}));
+        try{
+          if(session.signal.aborted)return;
+          if(performance.now()-start<2000&&picture.width===1280&&picture.height===720){
+            canvas.getContext("2d").drawImage(picture,0,0);
+            if(container.firstChild!==viewport)container.replaceChildren(viewport);
+            clearTimeout(expiry);
+            expiry=setTimeout(()=>clear("Screen paused."),2000);
+          }
+        }finally{picture.close();}
+      }
+    }catch(error){
+      if(session.signal.aborted)return;
+      clear("Screen unavailable.");
+      if(error.status>=400&&error.status<500)return;
+    }
+    timer=setTimeout(refresh,Math.max(0,200-(performance.now()-start)));
+  }
+  clear("Waiting for "+name+"’s screen…");
+  refresh();
+  return ()=>{session.abort();clearTimeout(timer);clearTimeout(expiry);canvas.width=0;};
+}
+
+export function createStage(container,{controls,name,onChange,readScreen}){
+  function element(tag,cls="",text=""){
+    const el=document.createElement(tag);
+    el.className=cls;
+    el.textContent=text;
+    return el;
+  }
+  const toggle=element("button","stage-toggle");
+  toggle.type="button";
+  toggle.hidden=container.hidden=true;
+  controls.append(toggle);
+  container.classList.add("studio-stage");
+  let current,started,disposed=false,hidden=false,release;
+  // Presenter time continues while the viewer hides the screen.
+  const elapsed=()=>(performance.now()-started)/1000;
+  function visibility(){
+    const restore=!current&&document.activeElement===toggle;
+    toggle.hidden=!current;
+    container.hidden=!current||hidden;
+    toggle.textContent=(hidden?"Show ":"Hide ")+name+"’s screen";
+    toggle.setAttribute("aria-pressed",String(!container.hidden));
+    onChange(restore);
+  }
+  function render(){
+    release?.();
+    release=null;
+    container.replaceChildren();
+    visibility();
+    if(container.hidden)return;
+    container.scrollTop=0;
+    const source=current;
+    if(source.screen){
+      release=live(container,name,signal=>readScreen(source.id,signal));
+      return;
+    }
+    if(source.clip){
+      const video=element("video"),download=new AbortController();
+      let asset;
+      video.preload="auto";
+      video.defaultMuted=video.muted=video.playsInline=true;
+      video.disableRemotePlayback=video.disablePictureInPicture=true;
+      video.setAttribute("aria-label",name+"’s screen");
+      video.onvolumechange=()=>{if(!video.muted)video.muted=true;};
+      function close(){
+        clearTimeout(timer);
+        download.abort();
+        video.onloadedmetadata=video.onloadeddata=video.onerror=video.ontimeupdate=video.ondurationchange=null;
+        video.pause();
+        video.removeAttribute("src");
+        video.load();
+        if(asset)URL.revokeObjectURL(asset);
+      }
+      function failed(){
+        if(release!==close)return;
+        const focus=container.contains(document.activeElement);
+        close();
+        release=null;
+        const notice=element("span","stage-notice",name+"’s screen is unavailable.");
+        const retry=element("button","stage-retry","Retry screen");
+        notice.setAttribute("role","status");
+        retry.type="button";
+        retry.onclick=()=>{
+          if(disposed||hidden||current!==source||!container.contains(retry))return;
+          render();
+          container.querySelector(".stage-viewport button")?.focus({preventScroll:true});
+        };
+        container.replaceChildren(notice,retry);
+        if(focus)retry.focus({preventScroll:true});
+      }
+      const timer=setTimeout(failed,CLIP_TIMEOUT);
+      release=close;
+      video.onerror=failed;
+      video.onloadedmetadata=()=>{
+        const at=elapsed();
+        video.currentTime=Math.min(at,video.duration,CLIP_SECONDS);
+        if(at<video.duration)video.play().catch(failed);
+      };
+      video.onloadeddata=()=>clearTimeout(timer);
+      video.ondurationchange=video.ontimeupdate=()=>{
+        if(video.currentTime>CLIP_SECONDS||Number.isFinite(video.duration)&&video.duration>CLIP_SECONDS)failed();
+      };
+      container.append(view(video,name));
+      // A replacement can start while hidden. Join the presenter's timeline
+      // even if the original server can only return the complete file.
+      callVideo(source.src,download.signal).then(data=>{
+        if(download.signal.aborted)return;
+        asset=URL.createObjectURL(data);
+        video.src=asset;
+      }).catch(failed);
+      return;
+    }
+    const player=element("div","stage-player"),caption=element("article","stage-text");
+    const canvas=element("canvas");
+    canvas.width=1280;canvas.height=720;
+    canvas.setAttribute("role","img");
+    player.append(canvas,caption);
+    container.append(player);
+    const ctx=canvas.getContext("2d");
+    // Keep the active line readable when the keyboard shortens the view.
+    // Move only this pane, without changing focus or following every redraw.
+    let index=-1,line;
+    function reveal(){
+      if(!line?.offsetHeight)return;
+      const pane=container.getBoundingClientRect(),row=line.getBoundingClientRect();
+      container.scrollTop+=Math.min(row.top-pane.top,Math.max(0,row.bottom-pane.bottom));
+    }
+    const size=new ResizeObserver(reveal);
+    size.observe(container);
+    function draw(){
+      const time=elapsed()/STEP_SECONDS;
+      const i=Math.min(Math.floor(time),source.steps.length-1);
+      const step=source.steps[i],progress=Math.min(1,time-i);
+      if(i!==index){
+        index=i;
+        container.scrollTop=0;
+        canvas.setAttribute("aria-label",[source.title,step.title,step.text,...step.items].join(". "));
+        caption.replaceChildren(element("small","",source.title),element("strong","",step.title),
+          element("p","",step.text));
+        if(step.items.length){
+          const list=element("ol",step.visual);
+          for(const text of step.items)list.append(element("li","",text));
+          caption.append(list);
+        }
+      }
+      const focus=Math.min(step.items.length-1,Math.floor(progress*step.items.length));
+      const active=caption.querySelectorAll("li")[focus]||caption.querySelector("p");
+      if(active!==line){
+        line?.classList.remove("current");
+        line=active;
+        line.classList.add("current");
+        reveal();
+      }
+      drawStep(ctx,source,i,progress);
+      if(time>=source.steps.length)clearInterval(timer);
+    }
+    const timer=setInterval(draw,100);
+    release=()=>{size.disconnect();clearInterval(timer);};
+    draw();
+  }
+  toggle.onclick=()=>{
+    hidden=!hidden;
+    // Keep an already playing clip muted and on the same timeline.
+    // Hiding a live screen stops its frame requests.
+    if(current?.clip&&release)visibility();
+    else render();
+  };
+  return {
+    offer(raw,id){
+      if(disposed)return false;
+      const parsed=raw===null?null:parsePresentation(raw);
+      if(!parsed&&raw!==null)return false;
+      if(parsed?.screen){
+        if(!readScreen||!id)return false;
+        parsed.id=id;
+      }
+      current=parsed;
+      started=performance.now();
+      render();
+      return true;
+    },
+    destroy(){
+      disposed=true;
+      release?.();
+      toggle.remove();
+      container.replaceChildren();
+      container.hidden=true;
+    }
+  };
+}

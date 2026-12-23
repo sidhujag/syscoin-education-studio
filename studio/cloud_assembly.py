@@ -9,10 +9,12 @@ import time
 
 from . import cloud_direct, cloud_vault, model, org_arrivals, org_clean_start, org_formation
 from . import org_runtime, org_shared_work, org_store as store
+from .pg_store import controls
 
 MAX_CALLS = 3
 _WINDOW = 1800
 _CHANGED = "The roster, worker or approval changed. Refresh the team before trying again."
+# Persisted hold marker. Older hosts also use this value to prevent a second charge.
 _RECEIPT = "Aster's last request has no confirmed result. Check the original provider receipt."
 _TABLE = """CREATE TABLE IF NOT EXISTS org_assembly(
     batch TEXT PRIMARY KEY, state TEXT NOT NULL, created INTEGER NOT NULL, version INTEGER NOT NULL,
@@ -161,7 +163,10 @@ def _status(service,db,now,identity):
                 FROM org_arrivals a JOIN org_members m ON a.member=m.id
                 WHERE a.batch=? AND a.state='placed' AND m.active""",(batch,)).fetchone()
             return result
-        if state not in ("held","new") or row["issue"]==_RECEIPT:
+        if row["issue"]==_RECEIPT:
+            result["issue"]="Team setup has no confirmed result. Check the original provider receipt."
+            return result
+        if state not in ("held","new"):
             return result
     publish=bool(row and row["plan"] and row["roster"]==_roster(db)
                  and tuple(row[k] for k in ("build","model","revision"))==identity[:3])
@@ -191,38 +196,20 @@ def status(service):
         return _status(service,db,int(time.time()),identity)
 
 
-def resource_control(db,now,data,*,deployment):
-    """One batch-bound action after owner reauthentication under studio_controls."""
-    from . import org_founder, org_peer_compute, org_peer_resources
-    row=current(db)
-    if (not row or row["state"]!="active" or row["batch"]!=data.get("batch")
-            or org_founder.pending(db)):
-        raise store.Conflict(_CHANGED)
-    action=data.get("action")
-    if action in ("compute_inspect","resource_inspect") and set(data)=={"action","batch","id"}:
-        if action=="resource_inspect":
-            return org_peer_resources.inspect(db,now,None,data["id"])
-        return org_peer_compute.inspect(db,now,data["id"],deployment=deployment)
-    if action in ("compute_grant","compute_revoke"):
-        fields={k:v for k,v in data.items() if k!="batch"}
-        fields["action"]=action.removeprefix("compute_")
-        return org_peer_compute.decide(db,now,fields,deployment=deployment)
-    if (action in ("resource_restrict","resource_restore")
-            and set(data)=={"action","batch","id","operation","reason"}):
-        return org_peer_resources.restrict(db,None,now,data["id"],data["operation"],data["reason"],
-                                           restore=action=="resource_restore")
-    raise ValueError(_CHANGED)
-
-
 def change(service,data,*,authorize):
     """Queue only. The Vercel function never creates an agent or calls a provider."""
-    with service.pool.connection() as pg:
-        pg.execute("SELECT pg_advisory_xact_lock(hashtext(current_schema()),hashtext('studio_controls'))")
+    with controls(service.pool):
         identity=_identity(service)
         with store.database(service.swarm.db_path,write=True) as db:
             now=int(time.time())
             if authorize() is not True:
                 raise PermissionError()
+            from . import app_resources
+            action=data.get("action")
+            if action in app_resources.SETTINGS:
+                receipt=app_resources.control(db,now,data,deployment=identity[0])
+                extra={"inspection":receipt} if action=="compute_inspect" else {}
+                return dict(_status(service,db,now,identity),**extra)
             old=_status(service,db,now,identity)
             if old.get("founder_pending"):
                 from . import org_founder
@@ -232,11 +219,6 @@ def change(service,data,*,authorize):
                 raise store.Conflict(_CHANGED)
             if data.get("action")=="access":
                 return _access(service,db,now,identity,old,data)
-            action=data.get("action")
-            if action in ("compute_grant","compute_revoke","compute_inspect","resource_restrict","resource_restore"):
-                receipt=resource_control(db,now,data,deployment=identity[0])
-                extra={"inspection":receipt} if action=="compute_inspect" else {}
-                return dict(_status(service,db,now,identity),**extra)
             from . import cloud_email_invites
             if data.get("action") in cloud_email_invites.ACTIONS:
                 return cloud_email_invites.change(service,db,now,old,data)
@@ -333,7 +315,7 @@ def _plan(service,batch,lease,clock):
             _hold(db,batch,problem)
             return
         if row["attempts"]>=row["cap"]:
-            _hold(db,batch,"Aster could not complete a valid reporting chart within the allowance.")
+            _hold(db,batch,"The coordinator could not complete a valid reporting chart within the allowance.")
             return
         packet=org_formation.packet(db,batch,now)
         spec=org_formation.schema(db,batch,now)
@@ -351,8 +333,7 @@ def _plan(service,batch,lease,clock):
     def before_send():
         if swarm.org_shutdown.is_set():
             return False
-        with service.pool.connection() as pg:
-            pg.execute("SELECT pg_advisory_xact_lock(hashtext(current_schema()),hashtext('studio_controls'))")
+        with controls(service.pool):
             current_identity=_identity(service)
             with store.database(swarm.db_path,write=True) as db:
                 at=int(clock())
@@ -416,7 +397,7 @@ def _plan(service,batch,lease,clock):
                     db.execute("""UPDATE org_assembly SET state='enrolling',lease='',deadline=0,answer=?
                         WHERE batch=?""",(str(exc)[:250],batch))
                 else:
-                    _hold(db,batch,"Aster could not finish a valid chart. "+str(exc)[:200])
+                    _hold(db,batch,"The coordinator could not finish a valid chart. "+str(exc)[:200])
             else:
                 db.execute("""UPDATE org_assembly SET state='review',plan=?,answer='',lease='',deadline=0
                     WHERE batch=?""",(store.compact(result),batch))
@@ -426,8 +407,7 @@ def _publish(service,batch,lease,clock):
     """Swap the new SQLite image, enrollment receipts and chart in a single PostgreSQL commit."""
     from . import pg_workspace
     workspace=service.swarm.db_path
-    with service.pool.connection() as pg:
-        pg.execute("SELECT pg_advisory_xact_lock(hashtext(current_schema()),hashtext('studio_controls'))")
+    with controls(service.pool) as pg:
         identity=_identity(service)
         revision,digest,image=workspace._load(pg,True,False)
         with closing(sqlite3.connect(":memory:")) as old, closing(sqlite3.connect(":memory:")) as db:
@@ -449,7 +429,7 @@ def _publish(service,batch,lease,clock):
                           answer='',considered=(SELECT coalesce(max(id),0) FROM org_arrivals)
                           WHERE batch=?""",(batch,))
             store.event(db,now,"coordinator","progress","Team formed",
-                        f"Aster placed {outcome['active']} members. Routine work is stopped.")
+                        f"The coordinator placed {outcome['active']} members. Routine work is stopped.")
             if (db.execute("PRAGMA foreign_key_check").fetchone() or store.settings(db)["enabled"]
                     or db.execute("PRAGMA integrity_check").fetchone()[0]!="ok"):
                 raise store.Conflict("The new team could not be verified.")

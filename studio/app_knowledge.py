@@ -50,7 +50,7 @@ def _detail(c, args):
 def _worker(c):
     if not c.agent or c.row["sponsor"] or c.row["member"] != c.actor:
         raise PermissionError()
-    scope = resources._scope(c.db, c.now, c.actor)
+    scope = c.shared
     if (not scope or not scope.direction or
             scope._arrivals.get(c.actor) != (c.row["identity"], c.row["reference"], "placed")):
         raise store.Conflict(resources._CHANGED)
@@ -132,16 +132,25 @@ def _public_target(scope, target, action):
     raise store.Conflict("Select the current public opportunity, method or evidence.")
 
 
-def _opportunity(row):
-    return {k: row[k] for k in ("id", "title", "body", "expected", "exclusive", "state", "until")}
+def _opportunities(result):
+    # Use the same filtered snapshot for the initial read and both reply checks.
+    # The next cursor can change even if all visible items are unchanged.
+    fields = ("id", "title", "body", "expected", "exclusive", "state", "until")
+    items = [{k: row[k] for k in fields} for row in result["records"]
+             if row["kind"] == "opportunity" and row["audience"] == "studio"
+             and row["state"] in ("open", "claimed") and not row.get("oversight")]
+    page = dict(grant=result["grant"], items=items, before=result["before"])
+    while len(items) > 1 and len(encode(page).encode()) > 22_000:
+        items.pop()
+        page["before"] = items[-1]["id"]
+    return page
 
 
 def _opportunities_current(c, sources):
-    if not sources:
-        return True
-    board = org_peers.Board(_worker(c), references=True, opportunities=[key for key, _ in sources])
-    return all(digest(_opportunity(board.get(key, kind="opportunity", states=("open", "claimed")))) == stamp
-               for key, stamp in sources)
+    if not isinstance(sources, dict):
+        return False
+    result = org_peers.Board(_worker(c)).page(sources["before"])
+    return digest(_opportunities(result)) == sources["page"]
 
 
 def _board(name, c, args):
@@ -180,24 +189,21 @@ def _board(name, c, args):
                 result["result"] = dict(id=old["id"], state="ended")
         return _reply("Original board receipt." if old else "No matching write.", result)
     if command == "sync":
-        items = [_opportunity(row) for row in result["records"]
-                 if row["kind"] == "opportunity" and row["audience"] == "studio"
-                 and row["state"] in ("open", "claimed") and not row.get("oversight")]
-        page = dict(grant=result["grant"], items=items, before=result["before"])
-        while len(items) > 1 and len(encode(page).encode()) > 22_000:
-            items.pop()
-            page["before"] = items[-1]["id"]
+        page = _opportunities(result)
+        items = page["items"]
         actions = []
         if page["before"]:
             actions.append(Action("opportunities", "Next page", "Earlier public method requests",
                                   dict(args, before=page["before"])))
         dates = ("until",) if any(row["until"] > 0 for row in items) else ()
         return _reply(f"Public requests on this page · {len(items)}", page, actions=actions, timestamps=dates,
-                      sources=tuple((row["id"], digest(row)) for row in items))
+                      sources=dict(before=args.get("before", 0), page=digest(page)))
     if command == "fetch":
         return _reply("Public tool retrieved. Check it locally before use.", result)
     if command == "claim" and org_peers.Board(scope).claims.get(result["id"]) != result["lease"]:
         return _reply("The original reservation ended.", dict(id=result["id"], state="ended"))
+    if name == "publish_method" and result["state"] == "pending":
+        return _reply(f"Tool #{result['id']} submitted. Each manager must sign before the coordinator can publish it.", result)
     if name == "report_evidence":
         return _reply("Signed evidence recorded. Reopen the method for its current standing.", result)
     return _reply(f"Receipt for #{result['id']} · {result['state']} at commit.", result)
@@ -276,7 +282,7 @@ def offer(c):
                  dict(target=_ID, seconds=dict(type="integer", minimum=1, maximum=3600)), ("target",))
     yield action("release", "Release a reservation", "Return your current reservation to the open board.",
                  dict(target=_ID, lease=_HASH), ("target", "lease"))
-    yield action("publish_method", "Publish a method", "Share a recipe or public tool with the whole Studio for one open request.",
+    yield action("publish_method", "Submit a method", "Share a recipe or send a tool for review on one open Studio request.",
                  dict(item=_METHOD), ("item",))
     yield action("report_evidence", "Report evidence", "Share a check, fresh use or objection with blinded case and receipt digests.",
                  dict(item=_EVIDENCE), ("item",))

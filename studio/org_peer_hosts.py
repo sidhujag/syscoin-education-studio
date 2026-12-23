@@ -70,12 +70,15 @@ def _binding(db, scope):
     return scope and scope.direction and uses._token(db,scope,"services")
 
 
+_PROVIDERS = """SELECT h.*,a.member FROM org_peer_hosts h JOIN org_arrivals a ON a.id=h.provider
+    WHERE a.state='placed' AND a.sponsor=''"""
+
+
 def _authorized(db, now, host):
     """The offer revision and service grant outlive its availability heartbeat."""
     if not seats.installed(db,"org_peer_hosts"):
         return
-    offer=db.execute("""SELECT h.*,a.member FROM org_peer_hosts h JOIN org_arrivals a ON a.id=h.provider
-        WHERE h.host=? AND a.state='placed' AND a.sponsor=''""",(host,)).fetchone()
+    offer = db.execute(_PROVIDERS + " AND h.host=?", (host,)).fetchone()
     if offer and _binding(db,uses._scope(db,now,offer["member"]))==offer["binding"]:
         return offer
 
@@ -91,13 +94,15 @@ def _grant(offer, row, binding):
         return digest([offer["host"],row["reference"],binding])
 
 
-def offers(db, now, row, binding):
-    """Current offers for one signed requester. Even a capacity request is a separate job."""
-    if seats.installed(db,"org_peer_hosts"):
-        for key, in db.execute("SELECT host FROM org_peer_hosts WHERE expires>? ORDER BY provider",(now,)):
-            offer=_live(db,now,key)
-            if grant:=_grant(offer,row,binding):
-                yield dict(host=key,label=offer["label"],methods=json.loads(offer["methods"]),grant=grant)
+def offers(scope, row, binding):
+    """Resolve all live providers against the requester's transaction snapshot."""
+    if not seats.installed(scope.db, "org_peer_hosts"):
+        return
+    rows = scope.db.execute(_PROVIDERS + " AND h.expires>? ORDER BY h.provider", (scope.now,))
+    for offer in rows:
+        grant = _grant(offer, row, binding)
+        if grant and uses._token(scope.db, scope, "services", actor=offer["member"]) == offer["binding"]:
+            yield dict(host=offer["host"], label=offer["label"], methods=json.loads(offer["methods"]), grant=grant)
 
 
 def _requester(db, now, offer, job):
@@ -284,7 +289,7 @@ def exchange(db, now, row, data, signed):
                 and next(_jobs(db, now, offer), None) is None)
         return dict(idle=idle)
     if action=="hosts":
-        return dict(hosts=list(offers(db,now,row,binding)))
+        return dict(hosts=list(offers(scope,row,binding)))
     if action=="host_pull":
         if not offer or offer["provider"]!=row["id"]:
             raise store.Conflict(_CHANGED)

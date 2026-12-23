@@ -6,6 +6,7 @@ from unittest import TestCase
 from unittest.mock import patch
 
 from studio import agent_cli, agent_decisions, agent_inference, agent_models, agent_parallel, model
+from studio import source_ref
 from studio.agent import Agent
 from tests import test_agent_affordability as paid, test_agent_decisions as choices
 
@@ -102,7 +103,7 @@ class Routing(TestCase):
     def test_tool_summary_preview_and_persistent_limit(self):
         built = self.a.synthesize("Read package", choices.CASES, objective=paid.OBJECTIVE)
         for local in (True, False):
-            goal = self.a.goal(paid.OBJECTIVE, tool=built["id"], args="a crate[stdio] @3", local_only=local)
+            goal = self.a.goal(paid.OBJECTIVE, tool=built["id"], **source_ref.record("a crate[stdio] @3"), local_only=local)
             plan = self.a.run(goal=goal, route=SENTENCE)
             observed = Agent(self.a.path).run(goal=goal)
             for pending in (plan, observed):

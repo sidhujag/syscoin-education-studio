@@ -72,8 +72,10 @@ Choose **Withdraw consent** for a contact or **Cancel unsent email** for
 an email still queued or being checked. Confirm the exact record after a
 fresh owner sign-in. A contact marked unavailable can still have a queued
 email. Withdrawing consent cancels that unsent email too. The shortcuts
-appear only on the current private result. Both changes use the same
-decision and retry records as Learning. Settings controls provider
+appear only on the current private result. Apps and Learning derive their
+contact status and permission choices from the same screened inquiries.
+They share the original decision and retry records. A new request checks
+the current account and consent again. Settings controls provider
 connections and existing permissions. In a hosted workspace, use Learning
 for contact consent and grants. Turning off the owner’s personal Mail view
 leaves hosted permissions and authorized work unchanged.
@@ -174,7 +176,11 @@ Call `draft` with the choice’s `id`, `action` and plain `text`. Include
 `subject` only for a named contact. Review the returned preview, including
 the Studio disclosure. If the worker chooses to send, call `submit` within
 90 seconds using the original inputs, the returned `draft` ID and
-`confirm: true`. The existing outbox takes one reservation. `submit` means
+`confirm: true`. The worker draft record contains a fingerprint and
+expiry instead of another copy of the email. Studio checks the exact draft,
+current permissions and inquiry when queuing, then rechecks access before
+contacting the provider and again before sending. The outbox takes one
+reservation. `submit` means
 queued. Check `mail_status` with `request` set to the submission request ID
 to see provider acceptance or an unresolved outcome. After losing a response,
 check the same Apps receipt before deciding what to do. Native receipts

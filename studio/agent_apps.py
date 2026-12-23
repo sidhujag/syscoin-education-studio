@@ -1,9 +1,23 @@
 """Opt-in Studio Apps for a placed personal agent. No polling, inference or MCP client."""
 import re
+from typing import Any, NotRequired, TypedDict
 from uuid import uuid4
 
-from . import agent_arrival, agent_peers
+from . import agent_arrival
 from .agent_store import digest, encode
+
+
+class Tool(TypedDict):
+    name: str
+    version: str
+    inputSchema: dict[str, Any]
+    description: NotRequired[str]
+    effect: NotRequired[str]
+
+
+class Results(TypedDict):
+    items: list[dict[str, Any]]
+    next: int | None
 
 
 class RestartSearch(ValueError):
@@ -54,31 +68,12 @@ def _destination(target, *, reply=False):
     return destination
 
 
-class _Connection(agent_peers.Client):
-    """Use the signed exchange without exposing peer outbox or board methods on Apps."""
-
-    def __init__(self, agent, transport, before_dispatch):
-        super().__init__(agent, transport, before_dispatch=before_dispatch)
-        with agent.store() as db:
-            super()._guard(db)
-            self.member = agent_arrival._link(db)["member"]
-            self._guard(db)
-
-    def _guard(self, db, *, settle=False):
-        # An Apps receipt can contain private data. Never use the board's
-        # settlement exception for a paused worker or an earlier epoch.
-        super()._guard(db)
-        link = agent_arrival._link(db)
-        if (link["state"] != "placed" or not self.member or self.member != link["member"]
-                or self.origin != link["origin"] or self.origin != getattr(self.transport, "studio_origin", "")):
-            raise ValueError("Check this agent's current placement and original Studio connection.")
-
-
 class Client:
     """Use one current signed placement. Pass catalog and tool items to pin their versions."""
 
     def __init__(self, agent, transport, *, before_dispatch=None, owner_dm=None):
-        self._link = _Connection(agent, transport, before_dispatch)
+        self._link = agent_arrival.Connection(agent, transport, require_placement=True,
+                                              before_dispatch=before_dispatch)
         self._pending = None
         self._question = (None if owner_dm is None else
                           dict(event=owner_dm["id"], source=owner_dm["source"]))
@@ -96,23 +91,23 @@ class Client:
             raise ValueError("Use a stable Apps request ID for this action.")
         with self._link.agent.store() as db:
             self._link._guard(db)
-        result = self._link._send(dict(action=action, **fields), channel="apps")
+        result = self._link._exchange("apps", dict(action=action, **fields))
         if result == {"held": True}:
             raise ValueError("Review this request and its current app permissions.")
         if action in ("catalog", "tools", "discover") and result.get("restart"):
             raise RestartSearch(RestartSearch.message)
         return result
 
-    def catalog(self, query="", *, filter="all", cursor=0):
+    def catalog(self, query: str = "", *, filter: str = "all", cursor: int = 0) -> Results:
         """One authorized page, including pins. Reading it does not enable anything."""
         return self._send("catalog", query=query, filter=filter, cursor=cursor)
 
-    def discover(self, query, *, kinds=None, cursor=0):
+    def discover(self, query: str, *, kinds=None, cursor: int = 0) -> Results:
         """Find eligible Studio references and capabilities without running a tool."""
         filters = {} if kinds is None else dict(kinds=list(kinds))
         return self._send("discover", query=query, cursor=cursor, **filters)
 
-    def resolve(self, hit):
+    def resolve(self, hit: dict) -> tuple[dict, Tool]:
         """Open one chosen operation from discover(). Fetch its schema without calling it."""
         if hit.get("kind") != "operation" or not hit.get("enabled"):
             raise ValueError("Choose an enabled operation from Studio search.")
@@ -162,7 +157,7 @@ class Client:
     def describe(self, app, tool):
         return self._send("describe", **_app(app), **_tool(tool))["item"]
 
-    def call(self, app, tool, arguments, *, request_id):
+    def call(self, app: dict, tool: Tool, arguments: dict, *, request_id: str) -> dict:
         """Make one explicit invocation. Recover a missing reply with receipt()."""
         extra = {}
         if self._question:
@@ -176,7 +171,7 @@ class Client:
         return self._send("call", **_app(app), **_tool(tool), arguments=arguments,
                           request_id=request_id, **extra)["item"]
 
-    def receipt(self, app, request_id):
+    def receipt(self, app: dict, request_id: str) -> dict:
         return self._send("receipt", **_app(app), request_id=request_id)["item"]
 
     def check_answer(self, evidence):

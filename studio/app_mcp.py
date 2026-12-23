@@ -8,6 +8,8 @@ import os
 import re
 from urllib.parse import urlsplit
 
+from . import app_mcp_wire, client_json
+
 
 _VIEW_MIME = "text/html;profile=mcp-app"
 _VIEW_BYTES = 512 * 1024
@@ -111,6 +113,9 @@ class _Provider:
     credential = None
     refused = False
 
+    def __init__(self):
+        self.numbers = app_mcp_wire.Numbers()
+
     async def _status(self, response):
         # Suppress redirect targets (logged by the SDK) and prevent a 3xx
         # body from being mistaken for a successful JSON or event stream.
@@ -129,11 +134,13 @@ class _Provider:
         except Rejected:
             raise
         except Exception:
-            if self.refused:
+            if self.refused or self.numbers.invalid:
                 raise Rejected("The app refused the request.") from None
             raise RuntimeError("The app did not confirm a result.") from None
 
     def public(self, value):
+        if self.numbers.invalid:
+            raise Rejected("The app returned an unsupported number.")
         if self.credential and _encode(self.credential)[1:-1] in _encode(value):
             raise Rejected("The app returned private connection details.")
         return value
@@ -141,13 +148,11 @@ class _Provider:
     async def connect(self, stack, server):
         # Only the operator's installation config reaches this function. Never
         # splice an argument into the command, environment, URL or credentials.
-        from mcp import Client, StdioServerParameters
+        from mcp import Client
 
         if command := endpoint(server):
-            from mcp.client.stdio import stdio_client
-
-            params = StdioServerParameters(command=command[0], args=command[1:])
-            transport = stdio_client(params, errlog=stack.enter_context(open(os.devnull, "w")))
+            errlog = stack.enter_context(open(os.devnull, "w"))
+            transport = app_mcp_wire.stdio(command, errlog, self.numbers)
         else:
             import httpx2
             from mcp.client.streamable_http import streamable_http_client
@@ -164,7 +169,7 @@ class _Provider:
             http = await stack.enter_async_context(httpx2.AsyncClient(
                 headers=headers, trust_env=False, max_redirects=0, timeout=10,
                 event_hooks={"response": [self._status]}))
-            transport = streamable_http_client(server["url"], http_client=http)
+            transport = streamable_http_client(server["url"], http_client=app_mcp_wire.HTTP(http, self.numbers))
         extensions = None
         if server.get("views"):
             from mcp.client import advertise
@@ -270,26 +275,46 @@ async def _resources(client, approved, reads):
     return items
 
 
-def _validate(item, arguments):
+def _numeric(value):
+    """Match decimal JSON steps exactly without changing the wire value."""
+    if isinstance(value, float):
+        from fractions import Fraction
+        exact = Fraction(str(value))
+        return exact.numerator if exact.denominator == 1 else exact
+    if isinstance(value, dict):
+        return {key: _numeric(v) for key, v in value.items()}
+    if isinstance(value, list):
+        return [_numeric(v) for v in value]
+    return value
+
+
+@contextmanager
+def _contract(message):
     from jsonschema.exceptions import SchemaError, ValidationError
+    from referencing.exceptions import Unresolvable
+
+    try:
+        yield
+    except (ValidationError, SchemaError, Unresolvable, RecursionError, TypeError, ValueError, ArithmeticError):
+        raise Rejected(message) from None
+
+
+def _validate(item, arguments):
     from jsonschema.validators import Draft202012Validator, validator_for
     from referencing import Registry
-    from referencing.exceptions import Unresolvable
+
+    def compile_schema(schema):
+        validator = validator_for(schema, default=Draft202012Validator)
+        validator.check_schema(schema)
+        # Local definitions only. Never retrieve an external schema.
+        return validator(_numeric(schema), registry=Registry())
 
     if not isinstance(arguments, dict):
         raise Rejected("Supply a JSON object.")
-    try:
-        for field in ("inputSchema", "outputSchema"):
-            if field not in item:
-                continue
-            schema = item[field]
-            validator = validator_for(schema, default=Draft202012Validator)
-            validator.check_schema(schema)
-            if field == "inputSchema":
-                # Resolve local definitions only, never fetch an external schema.
-                validator(schema, registry=Registry()).validate(arguments)
-    except (ValidationError, SchemaError, Unresolvable, RecursionError, TypeError, ValueError):
-        raise Rejected("Check the app contract and inputs.") from None
+    with _contract("Check the app contract and inputs."):
+        compile_schema(item["inputSchema"]).validate(_numeric(arguments))
+        if "outputSchema" in item:
+            return compile_schema(item["outputSchema"])
 
 
 def _object(pairs):
@@ -318,7 +343,7 @@ async def _read(client, uri, advertised, title):
     data, summary = None, part.text
     if mime == "application/json":
         try:
-            data = json.loads(part.text, object_pairs_hook=_object)
+            data = json.loads(part.text, object_pairs_hook=_object, parse_float=client_json.number)
         except (ValueError, RecursionError):
             raise Rejected("Expected JSON resource content.") from None
         if isinstance(data, (dict, list)) and data:
@@ -326,7 +351,7 @@ async def _read(client, uri, advertised, title):
     return {"summary": summary, "data": data}
 
 
-async def _call(client, item, arguments, resource):
+async def _call(client, item, arguments, resource, output):
     from mcp import types
     from mcp.shared.exceptions import MCPError
 
@@ -334,25 +359,27 @@ async def _call(client, item, arguments, resource):
     try:
         if resource:
             return await _read(client, *resource, item["title"])
-        # Client.call_tool can re-list and resend on HEADER_MISMATCH. Use
-        # the single session request and never follow an input challenge.
-        result = await client.session.call_tool(name, arguments, allow_input_required=True)
+        # One tools/call. No header mismatch retries or input challenges.
+        # The same checked decimal contract applies to input and output,
+        # avoiding the SDK's second, binary float multipleOf evaluation.
+        from pydantic import TypeAdapter
+        request = types.CallToolRequest(params=types.CallToolRequestParams(name=name, arguments=arguments))
+        result = await client.session.send_request(
+            request, TypeAdapter(types.CallToolResult | types.InputRequiredResult))
     except MCPError as exc:
         if exc.code in (types.INVALID_PARAMS, types.METHOD_NOT_FOUND, types.HEADER_MISMATCH,
                         types.MISSING_REQUIRED_CLIENT_CAPABILITY, types.URL_ELICITATION_REQUIRED):
             raise Rejected("The app refused the request.") from None
         raise
-    except RuntimeError as exc:
-        # SDK 2.3 reports output-schema violations as RuntimeError. An
-        # unrelated transport failure must stay unconfirmed.
-        if str(exc).startswith(("Invalid structured content returned by tool ", "Invalid schema for tool ",
-                                f"Tool {name} has an output schema but did not return structured content")):
-            raise Rejected("The result did not match the app contract.") from None
-        raise
     if not isinstance(result, types.CallToolResult) or result.is_error:
         raise Rejected("The app could not complete this request.")
     text = "\n".join(part.text for part in result.content if isinstance(part, types.TextContent)).strip()
     data = result.structured_content
+    if output is not None:
+        with _contract("The result did not match the app contract."):
+            if "structured_content" not in result.model_fields_set:
+                raise ValueError
+            output.validate(_numeric(data))
     # MCP permits any JSON value. The SDK uses None for both absent and explicit null.
     if not text and data is None:
         if "structured_content" not in result.model_fields_set:
@@ -424,14 +451,13 @@ async def _run(server, request=None, *, reading=False, form=False):
             item = next((t for t in tools if t["name"] == name and t["version"] == version), None)
             if not item or (form and not item.get("interactive")):
                 raise Rejected("The app operation changed. Choose it again.")
-            if not reading:
-                _validate(item, arguments)
+            output = None if reading else _validate(item, arguments)
             if before_call() is False:
                 raise Rejected("App access changed.")
             with provider.exchange():
                 if reading:
                     return provider.public(await _view(client, views[name]))
-                value = provider.public(await _call(client, item, arguments, reads.get(name)))
+                value = provider.public(await _call(client, item, arguments, reads.get(name), output))
                 if len(_encode(value)) > 32 * 1024:
                     raise Rejected("The app result is too large.")
                 return value

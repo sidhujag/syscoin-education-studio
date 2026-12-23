@@ -40,6 +40,8 @@ def _check(frame, worker):
         raise ValueError(_INVALID)
     kind = frame.get("type")
     if worker:
+        if kind == "ready" and set(frame) == {"type","nonce","displays"} and frame["displays"] is True:
+            return
         if kind in ("ready", "dispatch", "background") and set(frame) == {"type", "nonce"}:
             return
         if kind == "recall" and set(frame) == {"type", "ids"}:
@@ -63,7 +65,7 @@ class _Channel:
     def __init__(self, router, key, worker):
         self.router, self.key, self.worker = router, key, worker
         self.queue = asyncio.Queue(maxsize=2)
-        self.task = None
+        self.task = self.timer = None
 
     async def receive(self):
         if self.queue.empty() and self.router.current is not self:
@@ -83,6 +85,10 @@ class _Channel:
         # the local writer finishes draining the first one.
         if frame["type"] in _TERMINAL:
             self.stop()
+            # Negotiation has finished. A worker hosting its own WebRTC
+            # peer may now stay on the call, within its signed lease.
+            if self.timer and frame["type"] == "private":
+                self.timer.reschedule(asyncio.get_running_loop().time()+client_live.LENGTH)
         await self.router.send(message)
 
     def stop(self, *, discard=False):
@@ -139,7 +145,7 @@ class Router:
 
     async def _answer(self, channel):
         try:
-            async with asyncio.timeout(_TIMEOUT):
+            async with asyncio.timeout(_TIMEOUT) as channel.timer:
                 await self.handler(channel.receive, channel.send)
         except Exception:
             # Never log a worker exception or infer whether it spent a ticket.

@@ -9,6 +9,7 @@ from unittest.mock import patch
 
 from scripts import replay_agent_tools as demo
 from studio import agent_tools as tools, agent_wasm, org_capacity, org_store
+from studio import source_ref
 from studio.agent import Agent
 from tests.test_agent_tools import NOW, copy_tool, module
 
@@ -240,7 +241,7 @@ class Replacement(TestCase):
         changed = Agent(person.path)
         self.assertTrue(changed.synthesize("x-only", NARROW, objective="diagnostics")["ok"])
         item = log("e", "cipher", "N9")
-        goal = changed.goal("diagnostics", tool=first["id"], args=item["input"])
+        goal = changed.goal("diagnostics", tool=first["id"], **source_ref.record(item["input"]))
         self.assertEqual(changed.run(goal=goal, steps=3)["text"], item["output"])
 
 
@@ -264,6 +265,8 @@ class HostedReplacement(TestCase):
             worker(demo.CHECKER, fresh)
             if training is TRAIN:
                 worker(demo.CHECKER)
+                worker("engineering")
+                worker("coordinator")
             worker(demo.USER, [dict(input=item["input"])])
         org_store.init(path, NOW + 200)
         with org_store.database(path) as db:

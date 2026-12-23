@@ -144,6 +144,37 @@ class PublicText(TestCase):
         self.assertFalse(search([changed], "fees")["items"])
         self.assertEqual(search([changed], "coastal")["items"], [changed])
 
+    def test_literal_id_skips_unrelated_bodies_but_keeps_secondary_hits_and_pages(self):
+        from studio import app_discovery
+        rows = [dict(id=f"shop{i}", description=f"District {i}. " + "Service " * 68,
+                     _operations=[f"find_{i}", f"edit_{i}"]) for i in range(200)]
+        rows.extend([dict(id="mention", description="Ask shóp199 for hours"),
+                     dict(id="provider", _operations=["shop199"]),
+                     dict(id="prefix", name="Shop199Express")])
+        first = search(rows, "shop199", limit=2)
+        self.assertEqual([x["id"] for x in first["items"]], ["shop199", "provider"])
+        self.assertEqual(first["next"], 2)
+        self.assertLessEqual(self.index.cache_info().misses, 8)
+        second = search(rows, "shop199", first["next"], limit=2)
+        self.assertCountEqual([x["id"] for x in second["items"]], ["prefix", "mention"])
+        self.assertIsNone(second["next"])
+        rows[-2]["_operations"] = []
+        self.assertNotIn("provider", [x["id"] for x in search(rows, "shop199")["items"]])
+        self.assertTrue(app_discovery._operation_terms.cache_info().hits)
+
+    def test_literal_filter_matches_full_ranking_with_aliases_stems_and_punctuation(self):
+        from unittest.mock import patch
+        from studio import app_discovery
+        rows = [dict(id="valley", name="Cities", description="Weather in São Paulo"),
+                dict(id="reports", name="Health", description="Bitcoin, miners, tarifas"),
+                dict(id="cards", _operations=["lookupDelivery", "readID", "state"])]
+        for query in ("city", "cit", "health", "status", "network", "fee", "minin", "sao", "ID",
+                      "bitco", "lookup", "delivery", "weather", "reports", "read_ID", "latest reports"):
+            with self.subTest(query=query):
+                with patch.object(app_discovery, "_literal", return_value=""):
+                    expected = search(rows, query)
+                self.assertEqual(search(rows, query), expected)
+
     def test_public_text_survives_only_with_fresh_authority_and_current_flags(self):
         public = dict(name="Tides", description="Reports. " * 60 + "Coastal forecast.")
         raw = dict(public, revision="r1", enabled=True, permissions={"invoke": True},

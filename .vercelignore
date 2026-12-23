@@ -49,6 +49,28 @@
 !/portal/work.js
 !/portal/storyboard.js
 !/portal/voice.js
+!/portal/portraits.js
+!/portal/portraits.css
+!/portal/portrait-image.js
+!/portal/p01.png
+!/portal/team.png
+!/portal/call-media.js
+!/portal/call-media.css
+!/portal/stage.js
+!/portal/stage.css
+!/portal/presence.js
+# Build inputs must already be safe for publication. The build selects exact keys.
+!/portal/motion
+/portal/motion/*
+!/portal/motion/p0[1-9]-listening.webm
+!/portal/motion/p0[1-9]-speaking.webm
+!/portal/motion/p0[1-9]-articulation.webm
+!/portal/motion/p1[0-6]-listening.webm
+!/portal/motion/p1[0-6]-speaking.webm
+!/portal/motion/p1[0-6]-articulation.webm
+!/portal/clips
+/portal/clips/*
+!/portal/clips/[a-z]*.webm
 !/portal/engineering.js
 !/portal/resources.js
 !/portal/public.js
@@ -64,6 +86,7 @@
 /scripts/*
 !/scripts/setup_org_models.py
 !/scripts/build_portal.py
+!/scripts/stage_call_assets.py
 !/sources
 /sources/*
 !/sources/catalog.json

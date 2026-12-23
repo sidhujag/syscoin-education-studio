@@ -18,6 +18,40 @@ _EXAMPLE = Path(__file__).resolve().parents[1] / "ops/apps/build-status/server.p
 
 @_SDK
 class Example(unittest.TestCase):
+    def test_stdio_keeps_exact_decimal_ids_and_refuses_lossy_schema_steps(self):
+        code = """
+import json, sys
+for line in sys.stdin:
+    request = json.loads(line)
+    method = request["method"]
+    result = {"resultType": "complete"}
+    if method == "server/discover":
+        result.update(capabilities={"tools": {}}, supportedVersions=["2026-07-28"])
+    elif method == "tools/list":
+        result.update(cacheScope="private", ttlMs=0, tools=[
+            dict(name="read", inputSchema={"type": "object"},
+                 outputSchema={"type": "number", "multipleOf": "step"})])
+    elif method == "tools/call":
+        result.update(content=[], structuredContent="value")
+    else:
+        raise ValueError(method)
+    raw = json.dumps({"jsonrpc": "2.0", "id": request["id"], "result": result})
+    print(raw.replace('"step"', sys.argv[1]).replace('"value"', sys.argv[2]), flush=True)
+"""
+        command = [sys.executable, "-I", "-c", code]
+        for step, value in (("3", "9007199254740993.0"), ("2", "9.007199254740993e15")):
+            server = {"command": [*command, step, value]}
+            item, = app_mcp.discovery(server)
+            calls = []
+            args = (server, "read", item["version"], {})
+            if step == "3":
+                reply = app_mcp.invoke(*args, before_call=lambda: calls.append(1))
+                self.assertEqual(reply["data"], 9007199254740993)
+            else:
+                self.assertRaises(app_mcp.Rejected, app_mcp.invoke, *args, before_call=lambda: calls.append(1))
+            self.assertEqual(calls, [1])
+        self.assertRaises(app_mcp.Rejected, app_mcp.discovery, {"command": [*command, "0.30000000000000001", "0"]})
+
     def test_only_server_file_needed_across_restarts(self):
         with tempfile.TemporaryDirectory() as folder:
             script = shutil.copy(_EXAMPLE, folder)
@@ -266,6 +300,98 @@ class Remote(unittest.TestCase):
             self._invoke(version)
         self.assertNotIn("example-only", str(exc.exception))
         self.message = {"result": {"content": [{"type": "text", "text": "Bearer example-only"}]}}
+        with self.assertRaises(app_mcp.Rejected):
+            self._invoke(version)
+        self.assertEqual(len(self.calls), 3)
+
+    def test_decimal_input_and_output_checks_use_the_same_exact_step(self):
+        step = {"type": "number", "multipleOf": 0.1}
+        ref = {"$ref": "#/$defs/volume"}
+        tool = self.pages[0][0]
+        tool["inputSchema"] = {"type": "object", "patternProperties": {"^sku_[0-9]+$": ref},
+                               "$defs": {"volume": step}, "additionalProperties": False}
+        tool["outputSchema"] = {"type": "array", "items": ref, "$defs": {"volume": step}}
+        version = self._version()
+        for args in ({"sku_9": 0.35}, {"sku_9": 0.30000000000000004}, {"other": 0.3},
+                     {"sku_9": False}):
+            with self.subTest(args=args), self.assertRaises(app_mcp.Rejected):
+                self._invoke(version, args)
+        self.assertFalse(self.starts or self.calls)
+        args = {"sku_735": 0.3}
+        values = [-0.7, 0.0, 0.3, 0.6, 1.0, 939126185500000001]
+        self.message = {"result": {"content": [], "structuredContent": values}}
+        self.assertEqual(json.dumps(self._invoke(version, args)["data"]), json.dumps(values))
+        self.assertEqual(self.calls, [("lookup", args, 1)])
+        for data in ([0.35], [0.30000000000000004], ["0.3"]):
+            self.message = {"result": {"content": [], "structuredContent": data}}
+            with self.subTest(data=data), self.assertRaises(app_mcp.Rejected):
+                self._invoke(version, args)
+        self.assertEqual((len(self.starts), len(self.calls)), (4, 4))
+
+    def test_exponential_json_obeys_the_same_input_and_output_step_as_its_integer(self):
+        tool = self.pages[0][0]
+        for divisor, valid, invalid, exact in ((0.3, 3e24, 1e24, 3 * 10**24), (10, 1e23, 11, 10**23)):
+            contract = {"type": "object", "properties": {"size": {"type": "integer", "multipleOf": divisor}}}
+            tool["inputSchema"] = tool["outputSchema"] = contract
+            version = self._version()
+            before = len(self.calls)
+            for value in (invalid, 10**24 if divisor == 0.3 else 11.0):
+                with self.assertRaises(app_mcp.Rejected):
+                    self._invoke(version, {"size": value})
+            self.assertEqual(len(self.calls), before)
+            self.message = {"result": {"content": [], "structuredContent": {"size": valid}}}
+            self.assertEqual(self._invoke(version, {"size": valid})["data"], {"size": exact})
+            self.message["result"]["structuredContent"]["size"] = invalid
+            with self.assertRaises(app_mcp.Rejected):
+                self._invoke(version, {"size": valid})
+            self.assertEqual(len(self.calls), before + 2)
+
+    def test_raw_decimal_responses_checked_before_the_sdk_can_round_them(self):
+        import httpx2
+
+        class Chunks(httpx2.AsyncByteStream):
+            async def __aiter__(self):
+                yield b"id: 7\r\ndata:\r\n\r\nretry: 1000\r\nevent: message\r\ndata: "
+                yield body[:body.index(b'"result"')] + b"\r\ndata: "
+                for char in body[body.index(b'"result"'):]:
+                    yield bytes([char])
+                yield b"\r\n\r\n"
+
+        def response(request):
+            nonlocal body
+            body = json.dumps({"jsonrpc": "2.0", "id": json.loads(request.content)["id"],
+                               "result": {"resultType": "complete", "content": [],
+                                          "structuredContent": {"n": "value"}}}).replace('"value"', raw).encode()
+            if events:
+                return httpx2.Response(200, headers={"content-type": "text/event-stream"}, stream=Chunks())
+            return httpx2.Response(200, headers={"content-type": "application/json"}, content=body)
+
+        body = b""
+        self.message = response
+        for events in (False, True):
+            for raw, step, expected in [("9007199254740993.0", 2, None), ("9.007199254740993e15", 2, None),
+                                        ("9007199254740993.0", 3, 9007199254740993),
+                                        ("0.30000000000000001", 0.1, None), ("0.3", 0.1, 0.3)]:
+                with self.subTest(raw=raw, step=step, events=events):
+                    self.pages[0][0]["outputSchema"] = {
+                        "type": "object", "properties": {"n": {"type": "number", "multipleOf": step}}}
+                    before, version = len(self.calls), self._version()
+                    if expected is None:
+                        self.assertRaises(app_mcp.Rejected, self._invoke, version)
+                    else:
+                        self.assertEqual(self._invoke(version)["data"], {"n": expected})
+                    self.assertEqual(len(self.calls), before + 1)
+
+    def test_output_validation_resolves_only_local_definitions_and_distinguishes_null(self):
+        tool = self.pages[0][0]
+        tool["outputSchema"] = {"$ref": "https://outside.invalid/schema"}
+        self.message = {"result": {"content": [], "structuredContent": None}}
+        with self.assertRaises(app_mcp.Rejected):
+            self._invoke(self._version())
+        tool["outputSchema"] = {"type": "null"}
+        version = self._version()
+        self.assertIsNone(self._invoke(version)["data"])
+        self.message = {"result": {"content": [{"type": "text", "text": "OK"}]}}
         with self.assertRaises(app_mcp.Rejected):
             self._invoke(version)
         self.assertEqual(len(self.calls), 3)

@@ -9,6 +9,7 @@ import time
 from unittest import TestCase, skipUnless
 from unittest.mock import patch
 
+from tests.tool_signatures import sign_release
 from studio import agent_inference, agent_review, org_expenses, org_store
 from studio.agent import Agent
 from studio.agent_connector import Studio
@@ -46,15 +47,27 @@ def charter(root, *, create=False, workspace=None, slots=None, grants=None,
     for member in PEOPLE:
         agents[member].connect(Studio(workspace, member), reconcile=False)
     examples = {"initial": [example("first", "a"), example("second", "b")]}
-    problems = {"initial": Problem(example("trial", "c")["input"], "trial",
+    from studio import source_ref
+    def trial(label, index, holdouts):
+        brief = example(label, index)["input"]
+        return Problem(brief, label, holdouts, selection=source_ref.records(brief, by_format=True))
+
+    problems = {"initial": trial("trial", "c",
                     [example("new-api", "d"), example("another", "e")])}
     if include_update:
         examples["update"] = [example("test", "f", "debug"), example("extra", "g", "special")]
-        problems["update"] = Problem(example("build-header", "h")["input"], "build-header",
+        problems["update"] = trial("build-header", "h",
                                      [example("west", "i", "debug"), example("east", "j", "custom")])
     return Challenge(agents["coordinator"], "joint", objective=OBJECTIVE, problems=problems,
                      volunteers=[Volunteer(agents["auxpow"], caps[0], examples),
                                  Volunteer(agents["protocol"], caps[1])], limit=limit, witness=witness)
+
+
+def sign(study, event):
+    studio = study.people[event["awaiting"]].agent._studio
+    with studio._db(write=True) as db:
+        sign_release(db, event["awaiting"], event["tool"], event["version"],
+                     now=studio._now(), reason="Independent tests passed.")
 
 
 def advance(open_again, *, stop="completed"):
@@ -63,6 +76,8 @@ def advance(open_again, *, stop="completed"):
         event = study.tick()
         if event["state"] == stop:
             return study.board.inspect()
+        if event["state"] == "review":
+            sign(study, event)
         if event["state"] in ("paused", "held", "completed"):
             raise AssertionError(event)
     raise AssertionError("No terminal event within the agreed call ceiling.")
@@ -173,8 +188,10 @@ class Cooperation(TestCase):
         person.agent.synthesize(OBJECTIVE, author.examples["initial"], objective=OBJECTIVE,
                                 purpose="Parse synthetic log.")
         first = person.volunteer(objective=OBJECTIVE, case="initial", need="initial:protocol",
-                          jobs=[], teachers={"auxpow"}, brief=c.problems["initial"].brief)
+                          jobs=[], teachers={"auxpow"}, brief=c.problems["initial"].brief,
+                          selection=c.problems["initial"].selection)
         self.assertTrue(first.method.startswith("apply:"))
+        self.assertFalse(first.fallback)
         study = advance(lambda: charter(self.home, include_update=False))
         task, = (j for j in study["jobs"] if j["member"] == "protocol")
         self.assertEqual(task["trace"]["answer"], "trial")
@@ -208,6 +225,11 @@ class Cooperation(TestCase):
                 self.assertEqual(replacement.run(decide=decide)["state"], "idle")
             self.assertEqual(snapshot(replacement), before)
             c = charter(self.home, include_update=False)
+        pending = c.tick()
+        self.assertEqual(pending["state"], "review")
+        cold = charter(self.home, include_update=False)
+        self.assertEqual(cold.tick(), pending)
+        sign(cold, pending)
         self.assertEqual(c.tick()["state"], "verified")
 
     def test_a_reused_private_implementation_is_never_transferred(self):
@@ -273,6 +295,202 @@ class Cooperation(TestCase):
         with author.store() as db:
             self.assertFalse(agent_inference.deliveries(db, author.actor, first["trace"]["goal"])[0]["checked"])
 
+    def test_changing_the_objective_at_upload_prevents_sharing(self):
+        c = charter(self.home, create=True, include_update=False)
+        for state in ("inconclusive", "ready", "ready"):
+            self.assertEqual(c.tick()["state"], state)
+        send = Studio.send
+
+        def change(studio, binding, item, payload):
+            with studio._db(write=True) as db:
+                db.execute("UPDATE org_control SET goal=?", ("A different objective",))
+            return send(studio, binding, item, payload)
+
+        with patch.object(Studio, "send", change):
+            self.assertEqual(c.tick()["state"], "held")
+        author = c.people[PEOPLE[0]].agent
+        author.sync()
+        with author._studio._db() as db:
+            self.assertNotEqual(org_expenses.current(db), org_expenses.objective_id(OBJECTIVE))
+            self.assertIsNone(db.execute("SELECT 1 FROM org_portable_operations WHERE kind='tool'").fetchone())
+
+    def test_delivered_comparison_survives_a_private_draft_but_not_as_current_guidance(self):
+        c = charter(self.home, create=True, include_update=False)
+        for _ in range(6):
+            event = c.tick()
+            if event["state"] == "review":
+                break
+        sign(c, event)
+        author = c.people["auxpow"].agent
+        relay = Studio.relay_send
+
+        def draft(studio, binding, item):
+            tool, = author.inspect()["tools"]
+            next_tool = author.synthesize(tool["name"], [example("new", "r"), example("two", "s")],
+                                          objective=OBJECTIVE, purpose=OBJECTIVE)
+            self.assertEqual(next_tool["version"], 2)
+            return relay(studio, binding, item)
+
+        with patch.object(Studio, "relay_send", draft):
+            result = c.tick()
+        self.assertEqual(result["state"], "verified")
+        self.assertEqual(result["trace"]["attempts"][0]["personal_check"], "passed")
+        with author.store() as db:
+            from studio import agent_outcomes
+            record, = agent_outcomes.deliveries(db, author.actor, result["goal"])
+            self.assertFalse(record["eligible"])
+            self.assertEqual(record["personal_check"], "passed")
+
+    def test_ready_work_gets_the_last_call_across_the_whole_objective(self):
+        from studio.agent_mission import Offer
+        study = charter(self.home, create=True, limit=1)
+        def offer(worker, *, need, **kwargs):
+            return Offer(worker.member, need, "local", 1, "Ready.", fallback=need != "update:protocol")
+        plan = study.board.inspect()
+        with patch.object(Volunteer, "volunteer", offer):
+            offers = study._offers(plan)
+        self.assertEqual({o.need for o in offers}, set(study.tasks))
+        job = study.board.select(offers, version=plan["version"])
+        self.assertEqual(job["need"], "update:protocol")
+        self.assertEqual(study.board.inspect()["available"], 0)
+
+    def test_unassisted_offer_is_a_fallback_without_examples_or_a_compatible_method(self):
+        study = charter(self.home, create=True, include_update=False)
+        for member in PEOPLE:
+            person = study.people[member]
+            offer = person.volunteer(objective=OBJECTIVE, case="initial", need="initial:"+member,
+                                     jobs=[], teachers=set(), brief=study.problems["initial"].brief)
+            self.assertEqual(offer.fallback, "initial" not in person.examples)
+
+    def test_authorized_reviewer_without_execution_access_gets_no_unusable_offer(self):
+        c = charter(self.home, create=True, include_update=False, grants={"protocol":["relay","review"]})
+        plan = advance(lambda: c, stop="held")
+        reader = c.people["protocol"].agent
+        self.assertFalse(reader.inbox())
+        self.assertIn("read and use", c.tick()["reason"])
+        self.assertEqual([j["calls"] for j in plan["jobs"] if j["member"]=="protocol"], [0])
+
+    def test_wait_for_an_already_contacted_teacher_only_on_their_work(self):
+        c = charter(self.home, create=True, grants={"protocol":["relay","read"]})
+        worker = c.people["protocol"]
+        prior = dict(member="protocol", need="initial:protocol", method="ask:auxpow",
+                     peak=0, state="verified", trace={"peer":"auxpow"})
+        request = dict(objective=OBJECTIVE, case="update", need="update:protocol",
+                       teachers=set(), jobs=[prior])
+        self.assertIsNone(worker.volunteer(**request, practiced_by={"auxpow"}))
+        self.assertTrue(worker.volunteer(**request, practiced_by=set()).method.startswith("answer:"))
+
+    def test_retiring_the_tool_at_reply_prevents_the_announcement(self):
+        c = charter(self.home, create=True, include_update=False)
+        for _ in range(6):
+            event = c.tick()
+            if event["state"] == "review":
+                break
+        self.assertEqual(event["state"], "review")
+        sign(c, event)
+        author, reader = (c.people[name].agent for name in PEOPLE)
+        with author._studio._db() as db:
+            row, = db.execute("SELECT operation FROM org_portable_operations WHERE kind='tool'")
+        relay = Studio.relay_send
+
+        def retire(studio, binding, item):
+            self.assertTrue(studio.withdraw(binding, row["operation"]))
+            return relay(studio, binding, item)
+
+        with patch.object(Studio, "relay_send", retire):
+            self.assertEqual(c.tick()["state"], "held")
+        author.sync()
+        reader.sync()
+        self.assertFalse(reader.inbox())
+
+    def test_withdrawn_assignment_cannot_restart_a_pending_transfer(self):
+        c = charter(self.home, create=True, include_update=False)
+        for state in ("inconclusive", "ready", "ready"):
+            self.assertEqual(c.tick()["state"], state)
+        with patch.object(Studio, "send", side_effect=TimeoutError("Offline")) as send:
+            self.assertEqual(c.tick()["state"], "held")
+            send.assert_called_once()
+        active = c.board.inspect()["active"]
+        c.board.withdraw(active["operation"], "Test cancelled.")
+        with patch.object(Studio, "send", side_effect=AssertionError("Cancelled delivery")):
+            cold = charter(self.home, include_update=False)
+            self.assertIn(cold.tick()["state"], ("withdrawn", "held"))
+            cold.people[active["member"]].agent.sync()
+
+    def test_reconnecting_a_worker_does_not_send_an_interrupted_assignment_reply(self):
+        c = charter(self.home, create=True, include_update=False)
+        for _ in range(6):
+            event = c.tick()
+            if event["state"] == "review":
+                break
+        self.assertEqual(event["state"], "review")
+        sign(c, event)
+        with patch("studio.agent_relay.send", side_effect=OSError("Connection dropped")) as send:
+            self.assertEqual(c.tick()["state"], "held")
+            send.assert_called_once()
+        c.board.withdraw(c.board.inspect()["active"]["operation"], "Test cancelled.")
+        c = charter(self.home, include_update=False)
+        c.tick()
+        author, reader = (c.people[name].agent for name in PEOPLE)
+        blocked, = author.outbox()
+        note = author.message(reader.actor, "Unrelated note.")
+        author.sync()
+        author.sync(only=blocked["operation"])
+        reader.sync()
+        self.assertEqual([row["operation"] for row in reader.inbox()], [note])
+        self.assertEqual({row["operation"]: row["state"] for row in author.outbox()},
+                         {note: "delivered", blocked["operation"]: "unknown"})
+
+    def test_cancelled_question_no_longer_accepts_an_assignment_reply(self):
+        challenge = charter(self.home, create=True, include_update=False)
+        for _ in range(6):
+            event = challenge.tick()
+            if event["state"] == "review":
+                break
+        sign(challenge, event)
+        question, author = challenge.board.inspect()["jobs"]
+        self.assertNotEqual(question["member"], author["member"])
+        challenge.board.withdraw(question["operation"], "Question withdrawn.")
+        cold = charter(self.home, include_update=False)
+        with patch("studio.agent_relay.send", side_effect=AssertionError("Answer after withdrawal")):
+            self.assertEqual(cold.tick()["state"], "verified")
+            self.assertEqual(cold.people[author["member"]].agent.outbox(), [])
+
+    def test_lost_assignment_upload_can_be_confirmed_without_authorizing_a_new_send(self):
+        challenge = charter(self.home, create=True, include_update=False)
+        for state in ("inconclusive", "ready", "ready"):
+            self.assertEqual(challenge.tick()["state"], state)
+        job = challenge.board.inspect()["active"]
+        send = Studio.send
+        def interrupt(*args):
+            send(*args)
+            raise TimeoutError("Reply lost after the write")
+        with patch.object(Studio, "send", interrupt):
+            # The independent review can read the committed copy while
+            # the author's outgoing queue still lacks the acknowledgement.
+            self.assertEqual(challenge.tick()["state"], "review")
+        challenge.board.withdraw(job["operation"], "No further work.")
+        author = charter(self.home, include_update=False).people[job["member"]].agent
+        with patch.object(Studio, "send", side_effect=AssertionError("Transfer repeated")):
+            self.assertIn("shared", [receipt["state"] for receipt in author.sync()])
+
+    def test_withdrawal_after_upload_stops_the_queued_evaluation(self):
+        c = charter(self.home, create=True, include_update=False)
+        for state in ("inconclusive", "ready", "ready"):
+            self.assertEqual(c.tick()["state"], state)
+        active = c.board.inspect()["active"]
+        send = Studio.send
+
+        def delivered(*args, **kwargs):
+            result = send(*args, **kwargs)
+            c.board.withdraw(active["operation"], "Cancelled after delivery.")
+            return result
+
+        with patch.object(Studio, "send", delivered), patch.object(agent_review.agent_tools, "evaluate") as run:
+            self.assertEqual(c.tick()["state"], "held")
+            cold = charter(self.home, include_update=False)
+            self.assertIn(cold.tick()["state"], ("withdrawn", "held"))
+            run.assert_not_called()
     def test_only_authorized_reviewer_can_switch_shared_version(self):
         charter(self.home, create=True, grants={"protocol": ["read", "use", "relay"]})
         report = advance(lambda: charter(self.home), stop="held")
@@ -302,6 +520,9 @@ class Cooperation(TestCase):
         with patch.object(agent_review, "inspect_candidate", lose):
             advance(reopen, stop="held")
         c = reopen()
+        waiting = c.tick()
+        self.assertEqual(waiting["state"], "review")
+        sign(c, waiting)
         real = c.board.finish
         def finish(*args, **kwargs):
             real(*args, **kwargs)

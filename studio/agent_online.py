@@ -67,6 +67,7 @@ def _answer(fleet, name, row, area, args, host, *, links=None):
                         return "check slot"
         result = agent_arrival_mail.idle(agent, transport, mail_tools=tools, resources=resources,
                                          distinguish_wait=True, pushed=pushed,
+                                         decide=row is None and getattr(args, "decide", False),
                                          **({"apps": True} if row is None and getattr(args, "apps", False) else {}),
                                          mail_policy=None if row is not None else getattr(args, "mail_policy", None))
         # Only a receipt-only wait has left this wake's decision available.

@@ -17,6 +17,28 @@ TICKET = "webrtc_over_operator_channel"
 
 
 class Frames(TestCase):
+    def test_operator_pipe_stays_up_for_the_authorized_session(self):
+        async def check():
+            loop = asyncio.get_running_loop()
+            read_clock = loop.time
+            pipe = Mock()
+
+            async def connected(*args):
+                # Advance only the scheduler clock while the call is still active.
+                with patch.object(loop, "time", lambda: read_clock() + client_live.LENGTH / 2):
+                    await asyncio.sleep(.01)
+
+            with (
+                patch.object(loop, "connect_read_pipe", return_value=(pipe, None)),
+                patch.object(command.agent_hiring, "config"),
+                patch.object(command.agent_cloud, "deployment", return_value=nullcontext()),
+                patch.object(command, "session", connected),
+            ):
+                await command._command()
+            pipe.close.assert_called_once_with()
+
+        asyncio.run(check())
+
     def test_operator_and_studio_share_the_exact_utf8_byte_limit(self):
         body = dict(type="recall", topic="révision")
         body["topic"] += "x" * (gateway.MAX_FRAME - len(command._encode(body)))

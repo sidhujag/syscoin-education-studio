@@ -72,7 +72,7 @@ async def session(fleet,cfg,receive,send,*,binding=None):
     sent = False
     try:
         nonce = secrets.token_hex(32)
-        await send(dict(type="ready",nonce=nonce))
+        await send(dict(type="ready",nonce=nonce,displays=True))
         async with asyncio.timeout(12):
             packet = await receive()
         grant = await _admit(fleet,cfg,packet,nonce,binding)
@@ -111,8 +111,8 @@ async def _command():
     try:
         cfg = agent_hiring.config("/run/operator/team.json")
         with agent_cloud.deployment() as fleet:
-            async with asyncio.timeout(1850):
-                await session(fleet,cfg,receive,send)
+            # The same session checks the grant and hangup on both transports.
+            await session(fleet,cfg,receive,send)
     finally:
         transport.close()
 

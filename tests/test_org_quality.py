@@ -79,7 +79,7 @@ def assigned(db,actor=AUTHOR,*,criterion=CRITERION,required=("Red","Blue","Green
     if prior:
         return dict(scope_id=prior["id"],scope_revision=prior["revision"])
     grant=org_research.owner(db,NOW,dict(action="research_scope",member_id=actor,decision="assign",
-        request_id="fixture",version=1,title=TASK["title"],brief=BRIEF,criterion=criterion,subjects=list(required)))
+        request_id="fixture",version=1,title=TASK["title"],brief=BRIEF,criterion=criterion,subjects=list(required),trial_rule=None))
     return {k:grant[k] for k in ("scope_id","scope_revision")}
 
 

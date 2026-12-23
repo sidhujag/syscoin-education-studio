@@ -140,6 +140,46 @@ class Invitations(Workspace):
         t.service.swarm.org_api_request.assert_not_called()
         t.smtp.assert_not_called()
 
+    def test_excess_cancellations_are_labelled_without_retaining_an_extra_title(self):
+        f, t = self.f, self.t
+        events = [tags.event(self.tag, ident=f"abcde0{i}", start=t.now+3600*(i+1)) for i in range(7)]
+        snapshot = f.publish(events)
+        cancelled = [dict(e, status="cancelled") for e in events]
+        for _ in range(2):
+            t.now += 20
+            snapshot = f.publish(cancelled, snapshot)
+            self.assertEqual(len(next(iter(snapshot["_changes"].values()))), 6)
+            answer = self.client.call(self.app, self.listed()["my_invitations"], {}, request_id=uuid4().hex)
+            self.assertIn("omitted", answer["summary"])
+            self.assertTrue(answer["data"]["calendar"]["recent_changes_truncated"])
+        t.now += 3579
+        snapshot = f.publish(cancelled, snapshot)
+        self.assertEqual(len(self.call("my_invitations")["calendar"]["recent_changes"]), 6)
+        t.now += 1  # The checked snapshot still exists. No poll at the cutoff.
+        cached = self.call("my_invitations")["calendar"]
+        self.assertNotIn("recent_changes_truncated", cached)
+        self.assertNotIn("recent_changes", cached)
+        f.publish(cancelled, snapshot)
+        data = self.call("my_invitations")["calendar"]
+        self.assertNotIn("recent_changes_truncated", data)
+        self.assertNotIn("recent_changes", data)
+
+    def test_restoring_six_displayed_invitations_keeps_omission_until_original_expiry(self):
+        f, t = self.f, self.t
+        events = [tags.event(self.tag, ident=f"abcde0{i}", start=t.now+3600*(i+2)) for i in range(7)]
+        snapshot = f.publish(events)
+        cancelled = [dict(id=e["id"], status="cancelled") for e in events]
+        t.now += 10
+        snapshot = f.publish(cancelled, snapshot)
+        expiry = t.now + 3600
+        for now in (expiry - 3500, expiry - 1, expiry):
+            t.now = now
+            snapshot = f.publish(events[:6] + cancelled[6:], snapshot)
+            self.assertNotIn("_changes", snapshot)
+            answer = self.client.call(self.app, self.listed()["my_invitations"], {}, request_id=uuid4().hex)
+            self.assertEqual("omitted" in answer["summary"], t.now < expiry)
+            self.assertEqual("recent_changes_truncated" in answer["data"]["calendar"], t.now < expiry)
+
     def test_cancelled_occurrence_and_revoked_grant(self):
         event = tags.event(self.tag)
         self.f.publish([event])
@@ -291,7 +331,7 @@ class Visits(Workspace):
         t.now += 5
         with t.db() as db:
             prior = org_attendance.view(db, voice.ACTOR, t.now)
-            cloud_voice.owner_meet(db, t.now, t.service.config.deployment, voice.ACTOR, prior["reference"], "join")
+            app_meet.owner_change(db, t.now, t.service.config.deployment, voice.ACTOR, prior["reference"], "join")
             later = org_attendance.sync(db, {voice.ACTOR: self.invite}, t.now)[voice.ACTOR]
         admit(t.service, later)
         fresh = self.call("my_visit")["meet"]

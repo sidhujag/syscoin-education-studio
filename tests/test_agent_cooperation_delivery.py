@@ -54,8 +54,8 @@ class Delivery(TestCase):
             self.assertEqual(db.execute("SELECT count(*) FROM org_portable_relay").fetchone()[0], 2)
             self.assertEqual(db.execute("SELECT count(*) FROM agent_tool_decisions WHERE decision='approve'")
                              .fetchone()[0], 1)
-            self.assertCountEqual([r[0] for r in db.execute("SELECT phase FROM agent_tool_runs")],
-                                  ["author", "review", "run"])
+            self.assertCountEqual([tuple(r) for r in db.execute("SELECT actor,phase FROM agent_tool_runs")],
+                                  [("protocol", "transfer"), ("protocol", "review"), ("protocol", "run")])
             ref, = db.execute("SELECT ref FROM agent_tool_runs WHERE phase='run'").fetchone()
         with reader.store() as db:
             self.assertEqual(db.execute("SELECT count(*) FROM org_cost_usage WHERE usage_ref=?", (ref,))
@@ -104,6 +104,28 @@ class Delivery(TestCase):
 
     def test_catalog_offline_before_planning(self):
         self.recovered_plan(1)
+
+    def test_first_discovery_outage_does_not_spend_the_only_attempt(self):
+        reader = self.reopen().people["protocol"].agent
+        with reader.store(write=True) as db:
+            agent_inference.revoke(db, reader.actor, "bm25:passages")
+        original = agent_discovery._shared
+
+        def offline(db, agent, row, value, *, pinned=False):
+            if agent and agent.actor == reader.actor and row["phase"] == "plan" and not pinned:
+                with patch.object(agent._studio, "methods", side_effect=TimeoutError):
+                    return original(db, agent, row, value)
+            return original(db, agent, row, value, pinned=pinned)
+
+        with patch.object(agent_discovery, "_shared", offline):
+            held = advance(self.reopen, stop="held")
+            for _ in range(3):
+                trial = self.reopen()
+                self.assertEqual(trial.tick()["state"], "held")
+                self.assertEqual(trial.board.inspect()["active"], held["active"])
+        with reader.store() as db:
+            self.assertFalse(db.execute("SELECT 1 FROM agent_model_runs").fetchone())
+        self.assert_recovered(held)
 
     def test_catalog_offline_after_the_model_receipt(self):
         self.recovered_plan(2)

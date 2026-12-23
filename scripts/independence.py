@@ -10,7 +10,7 @@ import subprocess
 import sys
 import time
 
-from studio import agent_inference as ai, agent_models, agent_store, agent_tools, agent_wasm, org_expenses
+from studio import agent_inference as ai, agent_models, agent_store, agent_tools, agent_wasm, org_expenses, source_ref
 from studio.agent import Agent
 from studio.agent_store import digest
 
@@ -68,7 +68,7 @@ def _begin(root):
     home = root / "offline"
     person = Agent.create(home / "personal.db", "Bina")
     tag = "runner_" + secrets.token_hex(5)
-    training = GOAL + " " + tag
+    training = GOAL
     person.prefer(BASE, objective=training, policy="measured")
     case = _case(tag, "C")
     log = _log(case["input"])
@@ -77,7 +77,7 @@ def _begin(root):
     initial = person.run(goal=person.goal(training, text=log))
     _check(initial["state"] == "completed" and not person.inspect()["tools"], "Expected a fresh agent.")
     examples = [_case(tag, lane) for lane in "AB"]
-    task = person.goal(training, text=log, examples=examples)
+    task = person.goal(training, text=log, selection=source_ref.records(log, by_format=True), examples=examples)
     learned = person.run(goal=task)
     _check(learned["state"] == "ready", learned.get("reason", "Could not learn a private method."))
     _artifact(home / "local", person, learned["method"])
@@ -148,7 +148,7 @@ def _links(root):
 
 
 def _review(workspace, transfer, tag):
-    from studio import org_store
+    from studio import org_roster, org_store
     _check(transfer.get("review") == "pending", "The candidate did not reach independent review.")
     # Holdouts are created after submission and never sent to the author.
     cases = [_case(tag, lane) for lane in "DE"]
@@ -157,8 +157,10 @@ def _review(workspace, transfer, tag):
         observed = agent_tools.evaluate(db, reviewer, tool, version, cases, objective=OBJECTIVE,
                            request_id="independent:" + tool, now=_now())
         if observed["ok"]:
-            agent_tools.approve(db, reviewer, tool, version, now=_now(),
-                                reason="All fresh unseen logs matched their labels.")
+            # The demo scripts each separate decision in its fixed synthetic roster.
+            for manager in org_roster._lineage(db, reviewer):
+                agent_tools.approve(db, manager["id"], tool, version, now=_now(),
+                                    reason="All fresh unseen logs matched their labels.")
     return dict(transfer=transfer, checks=cases, observed=observed)
 
 
@@ -175,9 +177,10 @@ def _attach(root):
     _check(agent.identity == report["identity"], "Expected the original agent.")
     peer = Agent.create(folder / "peer.db", "Mika")
     peer_tag = "peer_" + secrets.token_hex(5)
-    # The format name in the purpose is metadata for later discovery.
+    # Same objective, independently learned formats. Only the examples carry the random label.
     examples = [_case(peer_tag, lane) for lane in "AB"]
-    partner = peer.goal(GOAL + " " + peer_tag, text=_log(_case(peer_tag, "C")["input"]), examples=examples)
+    log = _log(_case(peer_tag, "C")["input"])
+    partner = peer.goal(GOAL, text=log, selection=source_ref.records(log, by_format=True), examples=examples)
     practice = peer.run(goal=partner)
     _check(practice["state"] == "ready", practice.get("reason", "Could not learn the peer method."))
     another = practice["method"]
@@ -213,10 +216,14 @@ def _costs(workspace):
 
 def _diagnose(person, log, *, shared, exact=True, scheduled=False):
     """One ordinary goal. Only read the worker's receipts after its run."""
-    goal = person.goal(GOAL, text=log, tool="auto", shared=shared, exact=exact)
+    goal = person.goal(GOAL, text=log, selection=source_ref.records(log, by_format=True), tool="auto", shared=shared, exact=exact)
     answer = person.run(steps=3) if scheduled else person.run(goal=goal, steps=3)
     _check(answer.get("goal") == goal, "The worker advanced a different goal.")
     history = {item["phase"]: item for item in person.inspect()["checkpoints"] if item["goal"] == goal}
+    if "plan" not in history and answer.get("state") == "help":
+        # Discovery may rule out every parser before planning. There is no
+        # attempt, charge or usage reference to invent for an abstention.
+        return dict(answer=answer, plan=None, inferences=[], source=None, receipt=None)
     plan = history["plan"]
     execution = history.get("tool")
     recorded = execution["receipt"] if execution else answer.get("tool_receipt")
@@ -238,6 +245,7 @@ def _arm(root, cases, *, use_peer, exact):
     folder = root / "connected"
     arm = ("opted" if use_peer else "alone") + ("" if exact else "-summary")
     person = Agent.restore(folder / f"{arm}.db", root / "offline" / "portable.json")
+    before = person.inspect()["costs"][GOAL]
     maximum = len(cases) * (1 if exact else 2)
     with person.store(write=True) as db:
         # Rolling limit across both routes. The copies have the same prior history.
@@ -254,12 +262,14 @@ def _arm(root, cases, *, use_peer, exact):
     rows = [dict(id=case["id"], **_diagnose(person, case["log"], shared=use_peer,
                                              exact=exact, scheduled=True)) for case in cases]
     invoices = [r for row in rows for r in row["inferences"]]
-    executions = [row["receipt"] for row in rows]
-    ledger = person.inspect()["costs"][GOAL]
+    executions = [row["receipt"] for row in rows if row["receipt"]]
+    after = person.inspect()["costs"][GOAL]
+    ledger = {k: after[k] - before[k] for k in ("attempts", "unknown")}
     _check(ledger["attempts"] == len(invoices) + len(executions)
            and ledger["unknown"] == len(executions), "Worker usage disagrees with its ledger.")
     totals = dict(model_calls=len(invoices), tool_runs=len(executions),
-                  summary_calls=len(invoices)-len(rows),
+                  summary_calls=len(invoices)-len(executions),
+                  no_method=sum(row["plan"] is None for row in rows),
                   token_counts={k: sum(r["tokens"][k] for r in invoices)
                                 for k in ("input_tokens", "output_tokens")},
                   tool_fuel=sum(r.get("fuel", 0) for r in executions),
@@ -267,7 +277,8 @@ def _arm(root, cases, *, use_peer, exact):
                   known_model_micros=sum(r["cost_micros"] for r in invoices),
                   unpriced_tools=ledger["unknown"])
     return dict(identity=person.identity, workload=digest(cases), use_peer=use_peer,
-                exact=exact, allowance=allowance, rows=rows, usage=totals, ledger=ledger)
+                exact=exact, allowance=allowance, rows=rows, usage=totals, ledger=ledger,
+                ledger_before=before, ledger_after=after)
 
 
 def _trial(root, *, use_peer):
@@ -335,7 +346,8 @@ def _dispatch(root):
     task, = agent.inbox()
     _check(task["operation"] == operation and task["text"] == brief, "Missing assignment.")
     # Explicitly select this lab log. Receiving a task alone does not schedule work.
-    goal = agent.goal(GOAL, text=task["text"].split("\n", 1)[1], tool="auto", shared=True)
+    log = task["text"].split("\n", 1)[1]
+    goal = agent.goal(GOAL, text=log, selection=source_ref.records(log, by_format=True), tool="auto", shared=True)
     plan = agent.run(goal=goal)
     _check(plan["state"] == "ready", "Expected a saved plan before disconnecting.")
     agent.disconnect()
@@ -380,9 +392,10 @@ def _reconcile(root):
     _check(events == 3 and not hosted, "Unexpected extra hosted work.")
     # A normal saved plan loses its authority when the contributor withdraws.
     case = _case(_read(folder / "attach.json")["peer_tag"], "K")
-    goal = agent.goal(GOAL, text=_log(case["input"]), tool="auto", shared=True)
+    log = _log(case["input"])
+    goal = agent.goal(GOAL, text=log, selection=source_ref.records(log, by_format=True), tool="auto", shared=True)
     _check(agent.run(goal=goal).get("next") == "tool", "Missing shared plan.")
-    plan, = [r["value"] for r in agent.inspect()["checkpoints"] if r["goal"] == goal]
+    plan, = [r["value"] for r in agent.inspect()["checkpoints"] if r["goal"] == goal and r["phase"] == "plan"]
     _check(plan["tool"].get("shared") and peer.withdraw(plan["tool"]["operation"]),
            "Withdrawal was not recorded.")
     blocked = agent.run(goal=goal, steps=2)

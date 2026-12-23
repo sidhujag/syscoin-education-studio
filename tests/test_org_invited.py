@@ -201,7 +201,7 @@ class Invited(TestCase):
         current=event(end=when(NOW+3600))
         self.poll(current)
         first,=self.offers()
-        self.assertEqual(first["ends"],NOW-10+1800)
+        self.assertEqual(first["ends"],NOW+3600)
         for edit in (dict(end=when(NOW+300)),dict(summary="New label"),
                      dict(hangoutLink="https://meet.google.com/xyz-efgh-hij"),
                      dict(start=when(NOW+150))):
@@ -343,9 +343,10 @@ class Invited(TestCase):
         self.assertEqual(len(self.offers()),1)
 
     def test_duration_edits_beyond_the_meet_limit_still_refresh_the_scope(self):
-        self.poll(event(end=when(NOW+3600)))
+        self.poll(event(end=when(NOW+90000)))
         old,=self.offers()
-        self.poll(event(end=when(NOW+3000)))
+        self.assertEqual(old["ends"],NOW-10+86400)
+        self.poll(event(end=when(NOW+88000)))
         new,=self.offers()
         self.assertEqual((old["ends"],old["origin"]),(new["ends"],new["origin"]))
         self.assertIsNone(self.check(old))

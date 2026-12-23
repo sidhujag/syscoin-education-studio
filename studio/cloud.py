@@ -1,5 +1,6 @@
 """Same-origin Studio API. Background work runs only on the authorized daemon."""
 from contextlib import nullcontext
+from decimal import Decimal, InvalidOperation
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from types import SimpleNamespace
@@ -14,9 +15,9 @@ from fastapi import FastAPI, Request, WebSocket
 from fastapi.responses import JSONResponse
 from starlette.concurrency import run_in_threadpool
 
-from . import cloud_identity, cloud_media, cloud_provider, cloud_vault, cloud_view
+from . import client_json, cloud_identity, cloud_media, cloud_provider, cloud_vault, cloud_view
 from . import org_capacity, org_chat, org_replies, org_routes, org_runtime, org_store, organization
-from .pg_store import Pool
+from .pg_store import Pool, controls
 from .pg_workspace import Workspace
 from .catalog import _load_catalog
 
@@ -34,7 +35,7 @@ READS = {"meet-host","personal-profiles","session", "snapshot", "settings", "mes
          "inbox","cleanup","community","learning","member-inspection","member-standing","assembly","peers","knowledge","worklog","thread_files"}
 WRITES = {"channel-people","channel-post","channel-preview","set-meet-host","prepare-profiles","storyboard", "nonce", "login", "logout", "save-key", "reveal-key", "control", "message", "reply", "decision", "assignment", "seen", "cleanup",
           "resource", "heartbeat", "compute", "batch", "group", "group-message", "upload", "media", "remove-media", "sessions", "voice", "steer", "maintenance", "browser", "contribute", "learning_action","public",
-          "member-preferences", "research-scope","assembly","task-link","calculation-check","apps"}
+          "member-preferences", "role-brief", "research-scope","research-preview","assembly","task-link","calculation-check","apps","portrait"}
 
 
 @dataclass(frozen=True)
@@ -230,21 +231,34 @@ class Service:
                 before=organization._cursor(data,"before") or 0
                 now=int(time.time())
                 if data.get("resource")=="uses":
-                    from . import cloud_assembly, org_peer_resources
-                    row=cloud_assembly.current(db)
-                    return response(dict(batch=row["batch"] if row and row["state"]=="active" else "",
-                        **org_peer_resources.overview(db,None,now,before=before)))
+                    from . import app_resources
+                    return response(app_resources.owner_uses(db,now,before=before))
                 page=org_peers.owner(db,now,before=before,attention=data.get("resource")=="attention")
                 return response(dict(available=True,**page) if page else dict(available=False,records=[]))
         if op=="public":
             from . import cloud_public
             return response(cloud_public.edit(self,data))
-        if op=="research-scope":
-            from . import org_evidence
+        if op in ("research-scope","research-preview"):
+            from . import org_evidence, org_research
             try:
+                # Preserve the wire value until authorization. Reject rounding
+                # before computing the request identity or recording a decision.
+                rule=data.get("trial_rule")
+                if rule and isinstance(rule.get("target"),Decimal):
+                    try:
+                        value=client_json.number(str(rule["target"]))
+                    except ValueError:
+                        raise org_evidence.TrialRuleError("Use a target Studio can save without rounding.") from None
+                    data=dict(data,trial_rule=dict(rule,target=value))
+                if op=="research-preview":
+                    with org_store.database(self.swarm.db_path) as db:
+                        return response(org_research.preview(db,int(time.time()),data))
                 return response(organization.act(self.swarm,dict(data,action="research_scope")))
             except org_evidence.TrialRuleError as exc:
-                return response({"code":"trial_rule","error":str(exc)},400)
+                problem={"code":"trial_rule","error":str(exc)}
+                if exc.field:
+                    problem["field"]=exc.field
+                return response(problem,400)
         if op=="decision":
             if set(data)!={"request_id","version","event_id","revision","member_id","work_id","work_version","body"}:
                 raise ValueError("Choose a current decision and supply your answer.")
@@ -320,17 +334,11 @@ class Service:
             before = organization._cursor(data, "before")
             with org_store.database(self.swarm.db_path) as db:
                 now = int(time.time())
-                from . import cloud_briefing, cloud_direct, org_voice_access
+                from . import app_meet, cloud_briefing, cloud_direct, org_voice_access
                 history,items,visible=cloud_briefing.owner_history(db,now,"dm:"+member,before,
                     apps=getattr(self,"apps",None))
-                config=getattr(self,"config",None)
-                meet=org_voice_access.meet_view(db,member,now,getattr(config,"deployment",""))
+                attendance = app_meet.owner_context(db, self, member, now, latest=not before)
                 direct = cloud_direct.latest(db,member,now) if not before else None
-                from . import cloud_calendar, cloud_calendar_tags
-                address = cloud_calendar.contacts(db).get(member)
-                tag = cloud_calendar_tags.tag(db,config,member)
-                read=getattr(self.swarm,"org_calendar",None)
-                calendar=read(db,member,now) if read and not before else None
                 from . import org_perspective, org_steering
                 learning = org_perspective.changes(db, member, now)
                 task = org_steering.active(db,now,member)
@@ -345,7 +353,8 @@ class Service:
                     if report["id"] in held:
                         report["title"] = "Source on hold"
                 cloud_media.describe(self.pool,items,db=db)
-                from . import org_checkins, org_pods, org_arrival_mail, org_arrival_media
+                from . import org_checkins, org_pods, org_arrival_mail, org_arrival_media, org_role_briefs
+                brief=org_role_briefs.profile(db,member)
                 # The owner can edit the profile from any page. A fresh read
                 # recovers a lost save receipt or a conflict in another tab.
                 prefs=None if member in org_arrival_mail.external(db) else org_pods.preferences(db,member)
@@ -354,24 +363,27 @@ class Service:
                 previews=not prefs and org_arrival_media.available(db,member)
             # Vault metadata uses a separate connection. Do not hold the
             # workspace lock while checking actual funding availability.
+            from . import client_live
+            # Optional call setup must not gate the text conversation.
+            try:
+                provider = "anam" if client_live.persona(member) else None
+            except ValueError:
+                provider = "unavailable"
             available=shared_voice=="operator" or shared_voice=="studio" and self.vault.metadata()["configured"]
             keys = ("id","member_id","body","created_at","unread","held","kind","reply","answers","media","simulated",
                     "work","work_unavailable","meet_delivery","tasks","subject","app_card")
-            return response({"member":member, **({"email":address} if address else {}), "items":[{k:item[k] for k in keys if k in item}
+            return response({"member":member, **attendance, "items":[{k:item[k] for k in keys if k in item}
                                                        for item in items],
                              "before":history["before"], "reports":reports,**history["owner"],
                              **({"preferences":prefs.view(),"schedule":schedule} if prefs else {"voice":available}),
+                             **({"voice_provider":provider} if provider else {}),
                              **({"media_previews":True} if previews else {}),
+                             **({"role_brief":brief} if brief else {}),
                              **({"direct":direct} if direct else {}),
-                             **({"calendar":calendar} if calendar else {}),
-                             **({"calendar_tag":tag} if tag else {}),
-                             **({"meet":meet} if meet else {}),
                              **({"task":task} if task else {}),**({"directions":steering} if steering else {}),
                              **({"learning":learning} if learning else {})})
-        with self.pool.connection() as pg:
-            # Serialize key changes with paid starts across function instances.
-            if op in ("control","save-key","reveal-key","assignment","sessions","maintenance"):
-                pg.execute("SELECT pg_advisory_xact_lock(hashtext(current_schema()),hashtext('studio_controls'))")
+        guarded = op in ("control","save-key","reveal-key","assignment","sessions","maintenance")
+        with controls(self.pool) if guarded else self.pool.connection() as pg:
             if op=="maintenance":
                 from . import cloud_maintenance
                 return response(cloud_maintenance.change(self,pg,data))
@@ -542,6 +554,18 @@ class Service:
                 return response(cloud_people.route(self,user,op,data,member))
             except PermissionError:
                 return error(403, "This account needs a current channel invitation.")
+        if op == "portrait":
+            from . import cloud_people, org_portraits
+            actor = "owner" if user.role == "owner" else cloud_people.actor(user, self)
+            if not actor:
+                return error(403, "Choose a portrait for your own profile.")
+            with org_store.database(self.swarm.db_path, write=True) as db:
+                if auth.validate(session) != user or int(time.time()) >= user.expires_at:
+                    return error(401, "Sign in to Studio.")
+                try:
+                    return response(org_portraits.portal(db, actor, data))
+                except PermissionError:
+                    return error(403, "Check your current profile or team.")
         if op == "channel-people":
             if user.role != "owner":
                 return error(403, "Only the owner can manage channel access.")
@@ -591,6 +615,13 @@ class Service:
                 return error(403, "This action needs an individual invitation and the right role.")
         if user.role != "owner":
             return error(403, "Owner permission required.")
+        if op=="role-brief":
+            from . import org_role_briefs
+            with org_store.database(self.swarm.db_path,write=True) as db:
+                # The edit may have waited for another workspace writer.
+                if auth.validate(session)!=user:
+                    return error(401, "Sign in to Studio.")
+                return response({"role_brief":org_role_briefs.save(db,data)})
         if op=="assembly":
             from . import cloud_assembly
             if not data:
@@ -647,6 +678,17 @@ class Service:
                     return error(401, "Sign in to Studio.")
                 return response({**cloud_learning.view(db,int(time.time()),
                     deployment=getattr(self.config,"deployment","")),**receipt})
+        if op=="voice" and data.get("action")=="visuals":
+            from . import cloud_voice
+            fresh=bool(data.get("camera") or data.get("present"))
+            def authorize():
+                return auth.validate(session,fresh=fresh)==user
+            try:
+                if fresh and not authorize():
+                    raise PermissionError()
+                return response(cloud_voice.route(self,data,authorize=authorize))
+            except PermissionError:
+                return error(428, "Confirm with Google and review the current selection.")
         if op=="voice" and data.get("action")=="start":
             # Leave time for the final WebRTC transcript, usage and end receipts.
             if user.expires_at-int(time.time())<90:
@@ -710,9 +752,12 @@ def _valid_body(op, data):
         elif op=="sessions" and key=="team_caps":
             if not isinstance(value,dict) or any(type(n) is not int for n in value.values()):
                 return False
-        elif op=="research-scope" and key=="trial_rule" and value is not None:
-            if (not isinstance(value,dict) or value.keys()-{"trial_check","minimum_executions","comparator","target"}
-                    or any(type(v) not in (str,int,float) for v in value.values())):
+        elif op in ("research-scope","research-preview") and key=="trial_rule" and value is not None:
+            if (not isinstance(value,dict) or value.keys()-{"trial_check","minimum_executions","comparator","target","benchmark_minimums"}
+                    or any(type(v) not in (str,int,float) and not (k=="target" and isinstance(v,Decimal))
+                           for k,v in value.items() if k!="benchmark_minimums")
+                    or not isinstance(value.get("benchmark_minimums",{}),dict)
+                    or any(type(n) is not int for n in value.get("benchmark_minimums",{}).values())):
                 return False
         elif op=="control" and data.get("action")=="start" and key=="inference_routes":
             if (not isinstance(value,dict) or set(value)!={"revision","routes"}
@@ -832,8 +877,10 @@ def routes(service=None):
                     return error(413, "Request too large.")
                 raw.extend(chunk)
             try:
-                data = json.loads(raw.decode("utf-8"), parse_constant=_invalid, object_pairs_hook=_unique)
-            except (RecursionError,ValueError):
+                number=Decimal if op in ("research-preview","research-scope") else client_json.number if op=="apps" else float
+                data = json.loads(raw.decode("utf-8"), parse_constant=_invalid, object_pairs_hook=_unique,
+                                  parse_float=number)
+            except (RecursionError,ValueError,InvalidOperation):
                 return error(400, "Invalid request.")
             if op=="voice" and len(raw)>12288 and (not isinstance(data,dict) or data.get("action")!="update"):
                 return error(413, "Request too large.")
@@ -862,13 +909,7 @@ def routes(service=None):
                 if ("cookie" in header or len(auth)!=1 or not auth[0].startswith("Bearer ")):
                     return error(403,"A paired server is required.")
                 try:
-                    token=auth[0][7:]
-                    if op=="batch":
-                        from . import cloud_rental
-                        if token.startswith("sg_"):
-                            return response(await run_in_threadpool(cloud_rental.exchange,current,token,data))
-                        return response(await run_in_threadpool(cloud_resources.owned_batch,current,token,data))
-                    return response(await run_in_threadpool(cloud_resources.heartbeat,current,data,token))
+                    return response(await run_in_threadpool(cloud_resources.reporter,current,op,auth[0][7:],data))
                 except PermissionError:
                     return error(403,"Pair the server again.")
             return await run_in_threadpool(current.handle, op, data, request.cookies.get(SESSION),

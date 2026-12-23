@@ -14,6 +14,7 @@ except ImportError:
 from studio import agent_arrival, agent_cloud, agent_wasm, org_formation, org_peers, org_store, organization
 from studio.agent_peers import Client
 from studio.agent_store import digest
+from tests import peer_reviews
 from tests.peer_workspace import PeerWorkspace, peer_workspace
 from tests.test_agent_tools import copy_tool
 from tests.test_org_formation import current
@@ -147,6 +148,9 @@ class SignedRecords(TestCase):
         item = dict(recipe(root), format="tool", artifact=tool)
         with patch.object(agent_wasm, "run", side_effect=AssertionError("Reads must not execute tools.")):
             old = self.a.publish(item, grant=self.grant_a, operation="tool")["id"]
+        with self.w.db(write=True) as db:
+            peer_reviews.review(db, self.w.now, old)
+        with patch.object(agent_wasm, "run", side_effect=AssertionError("Reads must not execute tools.")):
             page = self.b.sync()
             self.assertNotIn("memory.copy", json.dumps(page))
             fetched = self.b.fetch(old, grant=self.grant_b)

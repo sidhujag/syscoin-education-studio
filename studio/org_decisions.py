@@ -28,7 +28,7 @@ def enabled(db):
 def configure(db, now, data):
     on = data.get("enabled")
     if type(on) is not bool:
-        raise ValueError("Choose whether Aster handles routine decisions.")
+        raise ValueError("Choose whether the coordinator handles routine decisions.")
     if on == enabled(db):
         return {"enabled":on}
     db.execute("""INSERT INTO org_decision_policy VALUES(1,?,1)
@@ -40,7 +40,7 @@ def configure(db, now, data):
         # Old unanswered requests stay with the owner even if delegation is granted again.
         db.execute("DELETE FROM org_decision_queue WHERE action IS NULL")
     store.event(db,now,"owner","control","Routine decisions",
-                "Aster handles team decisions." if on else "Team decisions return to the owner.")
+                "The coordinator handles team decisions." if on else "Team decisions return to the owner.")
     return {"enabled":on}
 
 
@@ -58,7 +58,7 @@ def bind_review(db,event,job):
 
 
 def _review_current(db,now,event,answer=None):
-    """The question and Aster's answer can rely on different reviewed results."""
+    """The question and the coordinator's answer can rely on different reviewed results."""
     if not db.execute("SELECT 1 FROM sqlite_master WHERE name='org_decision_reviews'").fetchone():
         return True
     from . import org_sessions
@@ -144,7 +144,7 @@ def direct(db,now,ident,context,result):
 
 
 def _routed(db,now,ident=None,*,history=False):
-    """Each queue row is one owner clock. Aster's processing time is not owner wait."""
+    """Each queue row is one owner clock. Coordinator processing time is not owner wait."""
     where=(" AND (e.resolved_at IS NULL OR e.resolved_at>?)" if history else " AND e.resolved_at IS NULL")
     params=(now-30*store.DAY,) if history else ()
     if ident is not None:
@@ -289,7 +289,7 @@ def snapshot(db, items, now):
     waiting = {r["id"]:r["retry_at"] for r in _pending(db,now)} if on else {}
     for item in items:
         row = db.execute(_OPEN+" AND e.id=?",(item["id"],)).fetchone()
-        item.update(with_aster=item["id"] in waiting,can_delegate=bool(on and row and _eligible(db,now,row)))
+        item.update(with_coordinator=item["id"] in waiting,can_delegate=bool(on and row and _eligible(db,now,row)))
         if (row and row["escalation"] and not row["simulated"] and _available(db,now,row)
                 and not org_lineage.Inputs().filter(db,now,"event",[row["answer_id"]])):
             item["escalation"] = row["escalation"]
@@ -319,8 +319,8 @@ def attach(db, who, context, schema, now):
             return _GUIDE+" Take routine questions to your manager."
         schema["properties"]["signal"]["enum"].append("delegate")
         return _GUIDE+"""
-When a routine decision needs Aster, choose signal 'delegate' and put the specific question,
-alternatives and your recommendation in report. Do not also send her a message."""
+To ask the coordinator for a routine decision, choose signal 'delegate'. Include the question,
+alternatives and your recommendation in report. This sends the request."""
     context["decision_authority"] = policy[0]
     guide = _GUIDE+"""
 As coordinator, decide priorities, assignments and internal reviews yourself. Tell the team your

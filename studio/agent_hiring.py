@@ -17,7 +17,8 @@ from .agent_store import digest, encode, identifier
 
 _HELD = "Check the operator's hiring approval and the original worker."
 _INBOX = "Check provisioning on the original BotsInbox account. Do not create another inbox."
-_TERMINAL = ("declined", "left", "expired")
+_UNUSED = ("expired", "unused")
+_TERMINAL = ("declined", "left", *_UNUSED)
 
 
 @dataclass(frozen=True, repr=False)
@@ -170,7 +171,6 @@ def _authority(db, cfg):
 
 def _sponsored(db, cfg, row, transport):
     """Bind this turn to the original placement, pause epoch and existing grants."""
-    from . import agent_arrival_mail
     approval = _authority(db, cfg)
     workspace, reference, _ = approval
     if workspace != row["workspace"] or not db.execute(
@@ -185,7 +185,7 @@ def _sponsored(db, cfg, row, transport):
         except ValueError:
             return False
 
-    return agent_arrival_mail._bound(transport, dict(workspace=workspace, reference=reference)), current
+    return wire._bound(transport, dict(workspace=workspace, reference=reference)), current
 
 
 def _slots(db):
@@ -200,7 +200,7 @@ def summary(agent, cfg):
     with agent.store() as db:
         slots = [dict(slot=r["slot"], name=json.loads(r["profile"])["name"], state=r["state"])
                  for r in _slots(db)]
-    used = sum(s["state"] != "expired" for s in slots)
+    used = sum(s["state"] not in _UNUSED for s in slots)
     return dict(mode=cfg.mode, max_agents=cfg.max_agents, used=used,
                 remaining=max(0, cfg.max_agents - used), slots=slots)
 
@@ -258,7 +258,7 @@ def _reserve_many(agent, cfg, people, current):
         workspace, reference, epoch = _authority(db, cfg)
         reserved = {r["operation"]: r for r in _slots(db)}
         new = profiles.keys() - reserved.keys()
-        if new and sum(r["state"] != "expired" for r in reserved.values()) + len(new) > cfg.max_agents:
+        if new and sum(r["state"] not in _UNUSED for r in reserved.values()) + len(new) > cfg.max_agents:
             raise Capacity(_HELD)
         pins = _pins(cfg) if new else None
         for operation, profile in profiles.items():

@@ -51,6 +51,16 @@ class Coordination(TestCase):
         with self.assertRaises(ValueError):
             board(self.a, limit=9)
 
+    def test_fallback_can_run_when_the_preferred_work_is_ineligible(self):
+        trial = Offer("two", "check", "alternate", 1, "No other method.", fallback=True)
+        blocked = Offer("one", "learn", "costly", 9, "Over budget.")
+        chosen = select(self.m, blocked, USE, trial)
+        self.assertTrue(chosen["fallback"])
+        self.assertEqual(chosen["method"], trial.method)
+        self.assertEqual(self.m.inspect()["available"], 7)
+        with self.assertRaises(ValueError):
+            Offer("two", "check", "other", 1, "Maybe.", fallback="no")
+
     def test_duplicate_worker_handoff_and_uncertain_restart(self):
         saved = self.m.inspect()
         job = select(self.m, FIRST)

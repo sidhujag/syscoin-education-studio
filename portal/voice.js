@@ -1,108 +1,33 @@
 import { $, text, citation } from "./ui.js";
+import { callMedia, canShareVideo, callButton } from "./call-media.js";
 
 // Require H.264 on the actual negotiated video m-line, not just a browser codec list.
-function videoSection(sdp,answer=false){
+function videoSection(sdp,answer=false,avatar=false,sharing=true){
   const sections=(sdp||"").split(/\r?\n(?=m=)/).filter(s=>s.startsWith("m=video "));
   if(sections.length!==1)return false;
   const [media,...attributes]=sections[0].split(/\r?\n/);
   const [_,port,proto,...payloads]=media.split(/\s+/);
   const dirs=attributes.filter(a=>/^a=(sendonly|recvonly|sendrecv|inactive)$/.test(a));
   if(!(Number(port)>0)||!proto?.includes("RTP/")||dirs.length!==1||
-      !(answer?["a=recvonly","a=sendrecv"]:["a=sendonly"]).includes(dirs[0]))return false;
+      !(avatar?[sharing?"a=sendrecv":answer?"a=sendonly":"a=recvonly"]:
+        answer?["a=recvonly","a=sendrecv"]:["a=sendonly"]).includes(dirs[0]))return false;
   return attributes.some(a=>payloads.includes(a.match(/^a=rtpmap:(\d+)\s+H264\/90000$/i)?.[1]));
 }
 
-function canShare(){
-  if(!navigator.mediaDevices?.getDisplayMedia)return false;
-  try{
-    const codecs=window.RTCRtpSender?.getCapabilities?.("video")?.codecs;
-    return !codecs||codecs.some(codec=>codec.mimeType.toLowerCase()==="video/h264");
-  }catch{return false;}
-}
-
-// WebRTC carries the sound and, on request, a display track. Only completed text and local tool calls
-// cross the Studio API. A pending microphone permission may outlive this dialog.
-export function voicePanel(api,speaker=()=>{},sessionEnd=()=>Infinity,messageSaved=()=>{}) {
+// WebRTC carries the caller’s sound and optional camera/screen. A worker can return a
+// separate view over the authorized call. A device request may outlive this dialog.
+export function voicePanel(api,speaker=()=>{},sessionEnd=()=>Infinity,messageSaved=()=>{},portrait=()=>null) {
   let member, active, inMeet=false,latest=0;
   const finishing=new Map();
   const caller=$("call"), status=value=>text("call-status",value);
-  const share=$("share-screen");
-  const shareHint="Selected view goes to OpenAI · 7¢/min while sharing, plus tools.";
-  function screenView(c){
-    const visible=!!(c?.ready&&c.display&&c.peer?.connectionState!=="disconnected");
-    const occupied=c?.capture, sharing=!!occupied?.attached;
-    $("call-screen").hidden=!visible&&!c?.screenNote;
-    share.hidden=!visible;
-    share.disabled=!!occupied&&!sharing;
-    share.setAttribute("aria-pressed",String(sharing));
-    text("share-screen",sharing?"Stop sharing":"Share screen");
-    text("screen-status",c?.screenNote||(visible?shareHint:""));
+  // The Live event can precede the negotiated answer. Never offer capture
+  // until both belong to this open call.
+  function media(c){
+    if(!c?.ready||!c.negotiated||active!==c)return;
+    c.media??=callMedia(c,(request,signal)=>
+      api("voice",{action:"screen",ticket:c.ticket,request},"",false,signal));
+    c.media.connected(c.peer.connectionState!=="disconnected");
   }
-  function screenNotice(c,on){
-    if(c!==active||c.events?.readyState!=="open")return;
-    c.sharedBefore=true;
-    const content=on?"A screen is being shared now. Use only the current view.":
-      "Screen sharing stopped. Earlier images are history. You have no live view now.";
-    try{
-      c.events.send(JSON.stringify({type:"session.thinking.append",delegation_id:null,
-        event_id:"screen-"+crypto.randomUUID(),content:content+" Do not announce this update."}));
-    }catch{} // Media teardown cannot depend on delivery of a context hint.
-  }
-  function stopScreen(c,note=""){
-    const capture=c.capture;
-    if(!capture)return;
-    c.capture=null;
-    // Release capture now, even if WebRTC is congested or the session is closing.
-    if(capture.track){
-      capture.track.onended=capture.track.onmute=capture.track.onunmute=null;
-      capture.track.stop();
-      try{c.display.replaceTrack(null).catch(()=>{});}catch{}
-    }
-    if(capture.attached)screenNotice(c,false);
-    c.screenNote=note;
-    if(c===active)screenView(c);
-  }
-  share.onclick=async()=>{
-    const c=active;
-    if(!c?.ready||!c.display||c.peer.connectionState==="disconnected")return;
-    if(c.capture){
-      if(c.capture.attached)stopScreen(c);
-      return;
-    }
-    const capture=c.capture={};
-    c.screenNote="Choose what to share. Hide passwords and keys.";
-    screenView(c);
-    try{
-      // Only this direct user gesture opens the browser's display picker.
-      const stream=await navigator.mediaDevices.getDisplayMedia({audio:false,video:true});
-      const track=stream.getVideoTracks()[0];
-      for(const item of stream.getTracks())if(item!==track)item.stop();
-      if(c!==active||c.capture!==capture||!$("detail").open){
-        track?.stop();
-        return;
-      }
-      if(!track||track.readyState==="ended")throw new Error();
-      capture.track=track;
-      track.onended=()=>{if(c.capture===capture)stopScreen(c);};
-      await c.display.replaceTrack(track);
-      if(c!==active||c.capture!==capture)return;
-      if(track.readyState==="ended")return stopScreen(c);
-      capture.attached=true;
-      const update=()=>{
-        if(c!==active||c.capture!==capture)return;
-        c.screenNote=track.muted?"Screen paused by the browser. Sharing will resume when the view returns.":
-          "Sharing with "+c.member.name+" · 7¢/min plus tools. Mute only stops audio.";
-        screenNotice(c,!track.muted);
-        screenView(c);
-      };
-      track.onmute=track.onunmute=update;
-      update();
-    }catch(error){
-      if(c===active&&c.capture===capture)stopScreen(c,
-        ["NotAllowedError","AbortError"].includes(error.name)?"Screen not shared. "+shareHint:
-        "Couldn’t share. Your voice call continues. "+shareHint);
-    }
-  };
   const deliveryWarning="Still connected. A message hasn’t reached this call. It’s saved in chat.";
   function clearSources(){
     const list=$("call-sources");
@@ -130,8 +55,9 @@ export function voicePanel(api,speaker=()=>{},sessionEnd=()=>Infinity,messageSav
     $("hangup").hidden=!call;
     $("mute").hidden=!call?.ready;
     $("call-bar").classList.toggle("live",!!call?.ready);
-    text("mute",call?.muted?"Unmute":"Mute");
-    screenView(call);
+    callButton($("mute"),call?.muted?"Unmute":"Mute",call?.muted?"micOff":"mic");
+    callButton($("hangup"),"End call","end");
+    media(call);
   }
   // WebRTC playout can lag transcript events. Only signal speech from
   // received audio levels while the player is actually active.
@@ -150,9 +76,14 @@ export function voicePanel(api,speaker=()=>{},sessionEnd=()=>Infinity,messageSav
         if(!!c.talking!==talking){
           c.talking=talking;
           speaker(talking?c.member.id:null);
+          c.media?.speaking(talking);
         }
       }catch{}finally{checking=false;}
     },250);
+  }
+  // A poll can refresh the profile while the last call events are in flight.
+  function finalStatus(c,message){
+    if(!active&&finishing.get(member?.id)===c)status(message);
   }
   function finish(c,confirmed=false){
     if(c.finished)return;
@@ -162,10 +93,9 @@ export function voicePanel(api,speaker=()=>{},sessionEnd=()=>Infinity,messageSav
     c.peer?.close();
     if(c.started){
       flush(c,[],c.seconds!==c.reported||!!c.receipts.length);
-      if(!confirmed&&c.ready&&!active&&member===c.member)
-        status("Call ended. Final usage unconfirmed.");
+      if(!confirmed&&c.ready)finalStatus(c,"Call ended. Final usage unconfirmed.");
       c.queue.finally(()=>end(c,confirmed&&!c.unsaved)).catch(()=>{
-        if(!active&&member===c.member)status("Call ended. Studio could not confirm the final update.");
+        finalStatus(c,"Call ended. Studio could not confirm the final update.");
       }).finally(()=>{finishing.delete(c.member.id);view(active);});
     }
   }
@@ -180,7 +110,7 @@ export function voicePanel(api,speaker=()=>{},sessionEnd=()=>Infinity,messageSav
     clearTimeout(c.disconnect);
     clearInterval(c.watch);clearInterval(c.meter);
     speaker(null,c.member.id);
-    stopScreen(c);
+    c.media?.close();
     c.mic?.getTracks().forEach(t=>t.stop());
     c.audio.muted=true;
     c.audio.pause();c.audio.srcObject=null;
@@ -275,6 +205,8 @@ export function voicePanel(api,speaker=()=>{},sessionEnd=()=>Infinity,messageSav
       if(data.message_id&&member?.id===c.member.id)messageSaved();
       if(c!==active)return;
       if(data.leaving){close(c.member.name+" ended the call.");return;}
+      if(data.agent_camera_id)c.media?.camera(data.agent_camera_id,data.agent_camera,data.agent_gesture);
+      if(data.presentation_id)c.media?.offer(data.presentation_id,data.presentation);
       const inbound=data.events.filter(e=>e.type==="session.thinking.append");
       if(!c.mail&&through===c.through){
         if(data.through)c.mail={items:inbound,through:data.through};
@@ -294,7 +226,7 @@ export function voicePanel(api,speaker=()=>{},sessionEnd=()=>Infinity,messageSav
     }).catch(()=>{
       c.unsaved=true;
       if(active===c)close("Connection lost. Some recent speech may be missing from memory.");
-      else if(!active&&member===c.member)status("Call ended. The last words may not have saved.");
+      else finalStatus(c,"Call ended. The last words may not have saved.");
     });
     if(lines.length){
       const saved=c.speech=c.queue;
@@ -305,13 +237,13 @@ export function voicePanel(api,speaker=()=>{},sessionEnd=()=>Infinity,messageSav
     if(c.finished||c!==active&&!c.ending)return;
     const e=JSON.parse(raw);
     if(c.ending&&!["session.closed","session.usage.updated","session.input_transcript.delta",
-        "session.output_transcript.delta","response.event"].includes(e.type))return;
+        "session.output_transcript.delta","session.output_draft.delta","response.event"].includes(e.type))return;
     if(e.type==="session.started"){
       c.ready=true;clearTimeout(c.timeout);view(c);
       status("On the call · "+c.member.name);
       if(c.wanted)flush(c,[],true);
-    }else if(e.type==="session.resumed"&&c.sharedBefore){
-      screenNotice(c,c.capture?.attached&&!c.capture.track.muted);
+    }else if(e.type==="session.resumed"){
+      c.media?.resume();
     }else if(e.type==="session.usage.updated"||e.type==="session.closed"){
       const seconds=e.usage?.seconds;
       const confirmed=Number.isSafeInteger(seconds)&&seconds>=(c.seconds??0);
@@ -342,12 +274,14 @@ export function voicePanel(api,speaker=()=>{},sessionEnd=()=>Infinity,messageSav
         return;
       }
       close("Voice service interrupted. Check the project’s model access and usage.");
-    }else if(["session.input_transcript.delta","session.output_transcript.delta"].includes(e.type)){
+    }else if(["session.input_transcript.delta","session.output_transcript.delta","session.output_draft.delta"].includes(e.type)){
       if(!e.delta||e.event_id&&c.seen.has(e.event_id))return;
       if(e.event_id)c.seen.add(e.event_id);
-      const role=e.type.includes(".input_")?"user":"assistant";
+      const role=e.type==="session.output_draft.delta"?"draft":e.type.includes(".input_")?"user":"assistant";
+      // Only signal the turn. No words or mic samples enter the camera.
+      if(role==="user"&&!c.ending)c.media?.listening();
       let part=c.words.at(-1);
-      if(!part||part.role!==role||part.text.length+e.delta.length>1050||
+      if(!part||role==="draft"||part.role!==role||part.text.length+e.delta.length>1050||
          e.start_ms<part.from||e.start_ms-part.to>900){
         if(c.words.length>=12)flush(c);
         part={id:e.event_id||crypto.randomUUID(),role,from:e.start_ms,to:e.start_ms,text:""};
@@ -383,17 +317,20 @@ export function voicePanel(api,speaker=()=>{},sessionEnd=()=>Infinity,messageSav
     peer.addTrack(track,c.mic);
     let display;
     try{
-      if(wantScreen){
-        const transceiver=peer.addTransceiver("video",{direction:"sendonly"});
-        display=transceiver.sender;
-        if(!display?.replaceTrack)throw new Error();
+      if(wantScreen||c.avatar){
+        const direction=c.avatar?(wantScreen?"sendrecv":"recvonly"):"sendonly";
+        const transceiver=peer.addTransceiver("video",{direction});
+        if(wantScreen){
+          display=transceiver.sender;
+          if(!display?.replaceTrack)throw new Error();
+        }
         const codecs=window.RTCRtpSender?.getCapabilities?.("video")?.codecs;
         if(codecs&&transceiver.setCodecPreferences)
           transceiver.setCodecPreferences(codecs.filter(codec=>codec.mimeType.toLowerCase()==="video/h264"));
       }
       const events=peer.createDataChannel("oai-events");
       await peer.setLocalDescription(await peer.createOffer());
-      if(display&&!videoSection(peer.localDescription.sdp))throw new Error();
+      if((display||c.avatar)&&!videoSection(peer.localDescription.sdp,false,c.avatar,wantScreen))throw new Error();
       return {peer,events,display};
     }catch(e){
       peer.close();
@@ -405,9 +342,9 @@ export function voicePanel(api,speaker=()=>{},sessionEnd=()=>Infinity,messageSav
   async function open(remaining){
     if(active||!member)return;
     clearSources();
-    const c=active={member,ticket:crypto.randomUUID(),audio:new Audio(),words:[],receipts:[],sources:new Set(),
+    const c=active={member,avatar:!!member.avatar,ticket:crypto.randomUUID(),audio:new Audio(),words:[],receipts:[],sources:new Set(),
                     seen:new Set(),progress:new Map(),queue:Promise.resolve()};
-    const limit=remaining<1830?" · About "+Math.floor((remaining-30)/60)+" min before sign-in expires":"";
+    const limit=remaining<3630?" · About "+Math.floor((remaining-30)/60)+" min before sign-in expires":"";
     view(c);status("Waiting for microphone access…"+limit);
     try{
       const mic=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true,noiseSuppression:true}});
@@ -417,22 +354,29 @@ export function voicePanel(api,speaker=()=>{},sessionEnd=()=>Infinity,messageSav
       status("Connecting to "+c.member.name+"…"+limit);
       const track=mic.getAudioTracks()[0];
       track.onended=()=>{if(c===active)close("Microphone disconnected.");};
-      const {peer,events,display}=await negotiate(c,track,canShare());
+      const {peer,events,display}=await negotiate(c,track,canShareVideo());
       if(c!==active||!$("detail").open)return;
       peer.ontrack=e=>{
-        if(c!==active||e.track?.kind==="video")return;
+        if(c!==active)return;
+        if(e.track?.kind==="video"){
+          if(c.avatar)c.video=new MediaStream([e.track]);
+          return;
+        }
         c.audio.srcObject=e.streams[0]||new MediaStream([e.track]);
         watchAudio(c);
         c.audio.play().catch(()=>{if(c===active)$("hear").hidden=false;});
       };
       const lost=()=>{if(c.ending)finish(c);else if(c===active)close("Voice disconnected. You can call again.");};
       peer.onconnectionstatechange=()=>{
-        clearTimeout(c.disconnect);
-        if(peer.connectionState==="disconnected"){
-          stopScreen(c);
-          c.disconnect=setTimeout(lost,3500);
+        // ICE can be briefly disconnected during a network handoff. Keep
+        // this one session and its receipts. Explicit hang-up stays immediate.
+        if(peer.connectionState==="connected"){
+          clearTimeout(c.disconnect);
+          c.disconnect=null;
+        }else if(peer.connectionState==="disconnected"&&!c.disconnect){
+          c.disconnect=setTimeout(lost,8000);
         }
-        if(c===active)screenView(c);
+        if(c===active)media(c);
         if(["closed","failed"].includes(peer.connectionState))lost();
       };
       c.events=events;
@@ -440,7 +384,7 @@ export function voicePanel(api,speaker=()=>{},sessionEnd=()=>Infinity,messageSav
       events.onclose=events.onerror=lost;
       c.started=true;
       const opening=api("voice",{action:"start",ticket:c.ticket,member:c.member.id,
-                                 sdp:peer.localDescription.sdp,confirm:true,...(display?{screen:true}:{})});
+                                 sdp:peer.localDescription.sdp,confirm:true,demos:true,...(display?{screen:true}:{})});
       // A hangup during admission must close this ticket exactly once,
       // after Studio has had a chance to record the opening request.
       c.queue=opening.then(()=>{},()=>{});
@@ -449,15 +393,22 @@ export function voicePanel(api,speaker=()=>{},sessionEnd=()=>Infinity,messageSav
       await peer.setRemoteDescription({type:"answer",sdp:res.sdp});
       if(c!==active)return;
       if(display){
-        if(videoSection(res.sdp,true))c.display=display;
-        else c.screenNote="Screen sharing unavailable. This call is audio only.";
-        screenView(c);
+        if(videoSection(res.sdp,true,c.avatar))c.display=display;
+        else c.screenNote="Video sharing unavailable. This call is audio only.";
       }
-      c.deadline=setTimeout(()=>{
-        if(c===active)close("Time’s up. The call has ended.");
-      },Math.max(0,res.expires*1000-Date.now()));
+      c.portrait=portrait(c.member.id)??c.member.portrait;
+      c.motion=res.motion;
+      c.negotiated=true;
+      media(c);
+      const expired=()=>{
+        if(c!==active)return;
+        const signin=(sessionEnd()??Infinity)-Date.now()/1000<90;
+        $("call-renew").hidden=!signin;
+        close(signin?"Your Studio session is ending. Sign in again to call.":"The voice session ended.");
+      };
+      c.deadline=setTimeout(expired,Math.max(0,res.expires*1000-Date.now()));
       c.watch=setInterval(()=>{
-        if(Date.now()>=res.expires*1000)close("Time’s up. The call has ended.");
+        if(Date.now()>=res.expires*1000)expired();
         else flush(c,[],true);
       },12000);
     }catch(e){
@@ -466,6 +417,7 @@ export function voicePanel(api,speaker=()=>{},sessionEnd=()=>Infinity,messageSav
         e.status===428?"Your Studio session is ending.":
         e.status===401?"Session expired. Sign in to call again.":
         e.status===409?"That member is already on a call or the settings changed.":
+        c.avatar?"Couldn’t connect. Check this agent’s Anam settings and call relay.":
         c.member.independent?"Couldn’t connect. Check this agent’s voice service.":
         "Couldn’t connect. Check your API key and Live model access.");
     }
@@ -509,7 +461,10 @@ export function voicePanel(api,speaker=()=>{},sessionEnd=()=>Infinity,messageSav
       member=person;
       view(active);
       $("call-bar").hidden=!person;
-      if(person)caller.setAttribute("aria-label","Call "+person.name);
+      if(person){
+        caller.setAttribute("aria-label","Call "+person.name);
+        caller.title="Private call with "+(person.avatar?"Anam":"OpenAI Live")+" · Studio saves the transcript.";
+      }
     }
   };
 }

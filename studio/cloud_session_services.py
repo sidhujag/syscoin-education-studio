@@ -131,7 +131,7 @@ def check(db,row,call):
 
 def _choose(db,row,now,query,services,forbidden):
     connection,name=query.connection,query.operation
-    args=json.loads(store.clean(query.arguments,4096,"arguments"),object_pairs_hook=requests._pairs)
+    args=requests.arguments(query.arguments)
     encoded_args=store.compact(args)
     if any(v in encoded_args for v in forbidden) or "$SESSION_ID" in encoded_args:
         raise ValueError

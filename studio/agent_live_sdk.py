@@ -22,7 +22,7 @@ _SERVER = ["session.started","session.resumed","session.closed","session.usage.u
 _RESULTS = ("response.completed","response.incomplete","response.failed")
 # The operator needs no hosted tool executor. Accept only the Studio voice functions
 # with their fixed argument types. No remote connectors, headers or custom endpoints.
-_FUNCTIONS = {"search_studio":{"query":"string"}, "studio_status":{"refresh_servers":"boolean"},
+_FUNCTIONS = {"present_steps":{"deck":"string"}, "search_studio":{"query":"string"}, "studio_status":{"refresh_servers":"boolean"},
               "leave_call":{}, "meet_attendance":{"action":"string","reference":"string"}}
 _OWNER = {"studio_work":{"request":"string"}, "send_studio_message":{"body":"string"}}
 _MEET = {"view_screen":{"screen":"integer"}}
@@ -81,14 +81,17 @@ def _profile(grant,packet,meet):
     expected = {"model","store","speech_eagerness","instructions","input","audio","delegation"}
     if not meet:
         expected.add("client")
-    _require(set(config)==expected and config["model"]==client_live.MODEL and config["store"] is False)
+    media = getattr(grant, "media", None)
+    _require(set(config)==expected and config["model"]==("anam" if media else client_live.MODEL)
+             and config["store"] is False)
     _require(config["speech_eagerness"]==("low" if meet else "medium"))
     agent_store.text(config["instructions"],64000)
     voice = config["audio"]["output"]["voice"]
     audio = {"output":{"voice":voice}}
     if meet:
         audio["format"] = {"type":"audio/pcm","rate":24000}
-    _require(voice in client_live.VOICES and config["audio"]==audio)
+    _require(config["audio"]==audio)
+    _require(voice==client_live.media_id(media) if media else voice in client_live.VOICES)
     items = config["input"]
     _require(isinstance(items,list) and len(items)<=(0 if meet else 128))
     for item in items:
@@ -110,7 +113,7 @@ def _profile(grant,packet,meet):
     config = dict(config,delegation=dict(delegate,responses=dict(backend,model=grant.model)))
     if not meet:
         sdp = packet["sdp"]
-        _require(client_live._offer(sdp,False) or client_live._offer(sdp,True))
+        _require(any(client_live._offer(sdp,screen,camera=bool(media)) for screen in (False,True)))
         channel = {"allowed_client_events":_CLIENT}
         _require(config["client"]=={"data_channel":channel})
         if grant.instructions or getattr(grant,"references",()):
@@ -152,7 +155,7 @@ async def _personalize(grant,session,receive,send):
                     pending.discard(event.client_event_id)
 
 
-async def _background(grant,sid,receive,send):
+async def _context(grant,receive,send):
     """Check any insight sources before opening the private hint channel."""
     original = grant
     if ids := getattr(grant,"references",()):
@@ -166,6 +169,11 @@ async def _background(grant,sid,receive,send):
         # The private call is authorized but a selected lesson changed before
         # the first send. The original profile has no Studio-derived material.
         grant = original
+    return grant
+
+
+async def _background(grant,sid,receive,send):
+    grant = await _context(grant,receive,send)
     if grant.instructions:
         await _personalize(grant,sid,receive,send)
         # All parts must be acknowledged before the same call can receive
@@ -278,7 +286,20 @@ class _Relay:
                 return
             _require(len(self.seen)<8192)
             self.seen.add(call)
-            args = agent_store.text(item["arguments"],8192)
+            if name == "present_steps":
+                # Studio limits this JSON envelope in characters. A valid
+                # walkthrough can occupy four UTF-8 bytes per character.
+                # Keep its call ID even on refusal so the normal tool error
+                # can be returned without interrupting the audio stream.
+                raw = item.get("arguments")
+                try:
+                    args = agent_store.text(raw, 4*8192) if isinstance(raw,str) and len(raw)<=8192 else None
+                except ValueError:
+                    args = None
+                if args is None:
+                    args = '{"deck":""}'
+            else:
+                args = agent_store.text(item["arguments"],8192)
             _require(await asyncio.to_thread(self.grant.current))
             self.pending[call] = name
             return dict(type=kind,item=dict(type="function_call",name=name,call_id=call,arguments=args))
@@ -305,13 +326,17 @@ class _Relay:
                 data["event"] = nested
             elif self.draining:
                 continue
+            elif kind=="session.output_video.delta":
+                _require(self.grant.context=="meet" and self.grant.media
+                         and len(event.delta)<=245760 and client_media._jpeg(event.delta))
+                data["delta"] = event.delta
             elif kind=="session.output_audio.delta":
                 data["delta"] = _audio(event.delta)
                 for field in ("start_ms","end_ms"):
                     if (offset:=getattr(event,field,None)) is not None:
                         _require(type(offset) is int and 0<=offset<=86400000)
                         data[field] = offset
-            elif kind in ("session.input_transcript.delta","session.output_transcript.delta"):
+            elif kind in ("session.input_transcript.delta","session.output_transcript.delta",client_live.OUTPUT_DRAFT):
                 _require(type(event.start_ms) is type(event.end_ms) is int
                          and 0<=event.start_ms<=event.end_ms<=86400000)
                 data.update(event_id=_id(event.event_id),start_ms=event.start_ms,end_ms=event.end_ms,
@@ -372,6 +397,53 @@ class _Relay:
             await asyncio.gather(*tasks,return_exceptions=True)
 
 
+async def _avatar(grant, config, packet, names, receive, send, dispatch):
+    """Keep the authorized worker alive for the media session on either transport."""
+    from . import agent_anam, agent_camera
+    private = grant.context=="private"
+    peer = agent_camera.answer(packet["sdp"]) if private else contextlib.nullcontext((None,None))
+    async with peer as (speaker, answer), agent_anam.connect(
+            grant.api_key, grant.media, speaker=speaker) as live:
+        async with asyncio.timeout(10):
+            await grant.confirm(receive,send)
+            await dispatch()
+            await live.send(dict(type="session.start",session=config))
+            first = await live.recv()
+        _require(first.type=="session.started")
+        sid = _id(first.session.id)
+        relay = _Relay(grant,live,speaker.send if private else send,names,sid)
+        try:
+            await asyncio.to_thread(grant.settle,{"session_id":sid},final=False)
+            if private:
+                grant = relay.grant = await _context(grant, receive, send)
+                result = dict(type="private",id=sid,sdp=answer)
+                if grant.instructions:
+                    config["instructions"] += "\nPrivate context. Do not disclose. " + grant.instructions
+                    if sources := getattr(grant,"verified_sources",()):
+                        _require(await grant.confirm(receive,send,background=True))
+                        result["sources"] = list(sources)
+            else:
+                result = dict(type="session.started",session=dict(id=sid))
+            _bounded(result,grant.api_key,256*1024)
+            _require(await asyncio.to_thread(grant.current))
+            await send(result)
+            if private:
+                await speaker.run(live,relay)
+            else:
+                await relay.pump(receive)
+        finally:
+            await relay.abort()
+
+
+def _dispatch(grant, config):
+    # Voice consent and the worker's memory settings can change while
+    # waiting for confirmation. Take one snapshot for this session.
+    if mood := grant.dispatch():
+        config["instructions"] += "\nYour recent mood (context only) " + agent_store.encode(mood)
+        if getattr(grant, "media", None):
+            config["delivery"] = mood["feeling"]
+
+
 async def run(grant,receive,send):
     """Serve one authenticated operation using decoded JSON. Never retry a paid start."""
     dispatched = rejected = observed = False
@@ -388,12 +460,18 @@ async def run(grant,receive,send):
         packet = await asyncio.wait_for(receive(),10)
         config,names = _profile(grant,packet,meet)
         _require(await asyncio.to_thread(grant.current))
+        if getattr(grant, "media", None):
+            async def dispatch():
+                nonlocal dispatched
+                await asyncio.to_thread(_dispatch,grant,config)
+                dispatched = True
+            return await _avatar(grant,config,packet,names,receive,send,dispatch)
         if not meet:
             with client_live.sdk(grant.api_key,observe_headers=headers) as client:
                 await grant.confirm(receive,send)
                 def create():
                     nonlocal dispatched,rejected
-                    grant.dispatch()
+                    _dispatch(grant,config)
                     dispatched = True
                     try:
                         return client.create(session=config,transport={"type":"webrtc","sdp":packet["sdp"]})
@@ -420,7 +498,7 @@ async def run(grant,receive,send):
         async with client_live.meeting_sdk(grant.api_key) as live:
             async with asyncio.timeout(10):
                 await grant.confirm(receive,send)
-                await asyncio.to_thread(grant.dispatch)
+                await asyncio.to_thread(_dispatch,grant,config)
                 dispatched = True
                 await live.send(dict(type="session.start",session=config))
                 first = await live.recv()

@@ -58,20 +58,26 @@ def _unique(pairs):
 
 
 class _Share:
-    def __init__(self,ref,edge):
+    def __init__(self,ref,edge,changed):
+        self.changed=changed
         self.ref=ref
         self.edge=edge
         self.frame=self.expiry=None
 
     def discard(self):
+        if self.frame:
+            self.changed.set()
         self.frame=None
         if self.expiry:
             self.expiry.cancel()
             self.expiry=None
 
     def update(self,encoded):
+        if not self.frame:
+            self.changed.set()
         token=self.frame[2] if self.frame else object()
-        self.discard()
+        if self.expiry:
+            self.expiry.cancel()
         # The wire payload has no capture timestamp. Bound the lifetime by
         # arrival even if both the roster and the socket then fall silent.
         self.frame=(time.monotonic(),"data:image/jpeg;base64,"+encoded,token)
@@ -82,6 +88,7 @@ class Presentation:
     def __init__(self,bot):
         self._bot=bot
         self._shares={}
+        self.changed=asyncio.Event()
         self._sequence=0
         self._checked=0
 
@@ -111,7 +118,7 @@ class Presentation:
                 break
             if uid not in self._shares:
                 self._sequence+=1
-                self._shares[uid]=_Share(self._sequence,edge)
+                self._shares[uid]=_Share(self._sequence,edge,self.changed)
         self._checked=time.monotonic()
 
     def _expire(self):

@@ -1,0 +1,329 @@
+// The same text-only canvas in the private player and the Meet video surface.
+// Local fixtures, a real canvas video and local playback. No network or devices.
+const {after,before,test}=require("node:test");
+const assert=require("node:assert/strict");
+const path=require("node:path");
+const {readFileSync}=require("node:fs");
+const {chromium}=require("playwright-core");
+const {headers}=require("../vercel.json");
+const site="https://stage.example.invalid",shots=process.env.STUDIO_TEST_SHOTS;
+const deck={title:"Your first project",steps:[
+  {title:"Start with one goal",text:"Write a short goal. Invite a reviewer, then agree on a way to measure progress.",
+    visual:"flow",items:["Choose a goal","Invite a reviewer","Agree on a test"]},
+  {title:"Try the change",text:"Check the result in a scratch folder. Compare it to the goal.",
+    visual:"code",items:["const count = 2","const goal = 3","count >= goal"]},
+  {title:"Review the evidence",text:"Keep both the result and how you measured it.",
+    items:["What changed?","What did you observe?","What is still unclear?"]}
+]};
+let browser;
+before(async()=>{browser=await chromium.launch({executablePath:process.env.CHROME_PATH});});
+after(()=>browser?.close());
+const button=(p,name)=>p.getByRole("button",{name,exact:true});
+const shot=(p,name)=>shots&&p.screenshot({path:path.join(shots,"stage-"+name+".png"),fullPage:true});
+
+async function mount(t,width=390){
+  const p=await browser.newPage({viewport:{width,height:740},offline:true,serviceWorkers:"block",hasTouch:width<600});
+  const errors=[],requests=[];
+  p.setDefaultTimeout(3500);
+  p.on("pageerror",e=>errors.push(e.message));
+  t.after(async()=>{
+    await p.close();
+    assert.deepEqual(errors,[]);
+    assert.deepEqual(requests,[]);
+  });
+  await p.route("**/*",route=>{
+    const req=route.request(),u=new URL(req.url());
+    if(req.method()!=="GET"||u.origin!==site||!["/","/stage.js","/presence.js","/stage.css","/style.css"].includes(u.pathname)){
+      requests.push(req.url());return route.abort();
+    }
+    const policy=Object.fromEntries(headers.filter(r=>new RegExp("^"+r.source+"$").test(u.pathname))
+      .flatMap(r=>r.headers.map(h=>[h.key,h.value])));
+    if(u.pathname==="/")return route.fulfill({contentType:"text/html",headers:policy,body:'<!doctype html><meta charset="utf-8">'+
+      '<link rel="stylesheet" href="/style.css"><link rel="stylesheet" href="/stage.css">'+
+      '<div id="controls"></div><div id="stage" hidden></div><textarea aria-label="Draft"></textarea>'});
+    return route.fulfill({path:path.join(__dirname,"../portal",u.pathname),headers:policy});
+  });
+  await p.goto(site);
+  await p.evaluate(async()=>{
+    const {createStage,parseDeck,drawStep}=await import("./stage.js");
+    window.parseDeck=parseDeck;window.drawStep=drawStep;
+    window.changes=[];
+    window.player=createStage(document.querySelector("#stage"),{
+      controls:document.querySelector("#controls"),name:"Mika",onChange:()=>changes.push(!document.querySelector("#stage").hidden),
+      readScreen:(id,signal)=>window.read(id,signal)
+    });
+  });
+  return p;
+}
+
+test("Shared renderer accepts bounded steps and sends no data, markup or actions",async t=>{
+  const p=await mount(t);
+  const result=await p.evaluate(d=>{
+    const one=d.steps[0],demo=step=>({title:"Guide",steps:[{...one,...step}]});
+    const invalid=[null,{},[],{title:"",steps:[one]},{...d,title:"x".repeat(81)},
+      {...d,steps:[]},{...d,steps:Array(11).fill(one)},demo({title:"x".repeat(65)}),
+      demo({text:"x".repeat(241)}),demo({text:" \n "}),demo({text:43}),demo({items:[null]}),
+      demo({items:Array(5).fill("x")}),demo({items:["z".repeat(37)]}),demo({visual:"url"})];
+    const safe=parseDeck({...demo({title:"<img src='/never'>",href:"/never"}),target:"/never"});
+    const c=document.createElement("canvas");c.width=1280;c.height=720;
+    const ctx=c.getContext("2d");
+    drawStep(ctx,safe,0,0);
+    const first=c.toDataURL();
+    drawStep(ctx,safe,0,0.9);
+    player.offer(safe);
+    return {rejected:invalid.every(obj=>!parseDeck(obj)),keys:Object.keys(safe.steps[0]),
+      animated:c.toDataURL()!==first,caption:document.querySelector("article strong").textContent,
+      executable:document.querySelectorAll("img,iframe,script").length};
+  },deck);
+  assert.deepEqual(result,{rejected:true,keys:["title","text","visual","items"],
+    animated:true,caption:"<img src='/never'>",executable:0});
+});
+
+test("The active line stays visible when a draft takes space",async t=>{
+  const p=await mount(t,320);
+  await p.clock.install();
+  await p.locator("textarea").fill("Halfway through a question");
+  await p.evaluate(d=>{
+    player.offer(d);
+    Object.assign(document.querySelector("#stage").style,{height:"72px",overflow:"auto"});
+  },deck);
+  async function visible(){
+    await p.waitForFunction(()=>{
+      const pane=document.querySelector("#stage").getBoundingClientRect();
+      const active=document.querySelector("li.current").getBoundingClientRect();
+      return active.top>=pane.top-1&&active.bottom<=pane.bottom+1;
+    });
+    assert.equal(await p.evaluate(()=>document.activeElement.tagName),"TEXTAREA");
+  }
+  await visible();
+  await p.clock.fastForward(6300);
+  await visible();
+  assert.equal(await p.locator("li.current").textContent(),deck.steps[0].items[2]);
+});
+
+for(const width of [320,390,1040]){
+  test("Screen "+width+" · no picker or timeline, hide survives replacements, same draft",async t=>{
+    const p=await mount(t,width);
+    await p.clock.install();
+    await p.locator("textarea").fill("Keep typing");
+    assert.equal(await p.getByRole("button").count(),0);
+    await p.evaluate(d=>player.offer(d),deck);
+    assert.equal(await p.evaluate(()=>document.activeElement.tagName),"TEXTAREA");
+    assert.equal(await p.getByRole("button").count(),1);
+    assert.equal(await p.locator("input,select,a").count(),0);
+    assert.equal(await p.isVisible("article"),width<540);
+    assert.equal(await p.isVisible("canvas"),width>=540);
+    assert.equal(await p.locator("article strong").textContent(),deck.steps[0].title);
+    await shot(p,"shared-"+width);
+    await p.clock.fastForward(8300);
+    assert.equal(await p.locator("article strong").textContent(),deck.steps[1].title);
+    assert.match(await p.locator("canvas").getAttribute("aria-label"),/Try the change/);
+    await button(p,"Hide Mika’s screen").click();
+    await button(p,"Show Mika’s screen").click();
+    assert.equal(await p.locator("article strong").textContent(),deck.steps[1].title);
+    await button(p,"Hide Mika’s screen").click();
+    await p.clock.fastForward(18000);
+    await button(p,"Show Mika’s screen").click();
+    assert.equal(await p.locator("article strong").textContent(),deck.steps[2].title);
+    await button(p,"Hide Mika’s screen").click();
+    await p.evaluate(d=>player.offer({...d,title:"Changed"}),deck);
+    assert.equal(await p.locator("#stage").isVisible(),false);
+    assert.equal(await p.locator("canvas,video").count(),0);
+    await button(p,"Show Mika’s screen").click();
+    assert.equal(await p.locator("small").textContent(),"Changed");
+    assert.equal(await p.locator("article strong").textContent(),deck.steps[0].title);
+    assert.equal(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
+    assert.equal(await p.evaluate(()=>player.offer(null)),true);
+    await p.clock.fastForward(9000);
+    assert.equal(await p.getByRole("button").count(),0);
+    assert.equal(await p.evaluate(d=>{player.destroy();return player.offer(d);},deck),false);
+    assert.equal(await p.locator("#stage *").count(),0);
+    assert.equal(await p.locator("textarea").inputValue(),"Keep typing");
+  });
+}
+
+test("One agent screen can show a changing browser and stop without touching caller devices",async t=>{
+  const p=await mount(t,1040),source=await browser.newPage({viewport:{width:1280,height:720},offline:true});
+  t.after(()=>source.close());
+  await source.setContent('<body style="background:#a52222"><button onclick="document.body.style.background=\'#207a44\'">Change</button>');
+  const picture=async()=> (await source.screenshot({type:"jpeg",quality:78})).toString("base64");
+  await p.evaluate(frame=>{
+    window.frame=frame;
+    window.observations=[];
+    window.requests=[];
+    window.read=(id,signal)=>{
+      observations.push(id);
+      return new Promise(resolve=>requests.push({resolve,signal}));
+    };
+  },await picture());
+  assert.equal(await p.evaluate(()=>player.offer({screen:true})),false);
+  assert.equal(await p.evaluate(()=>player.offer({screen:true},"a")),true);
+  assert.match(await p.getByRole("status").textContent(),/Waiting for Mika/);
+  await p.evaluate(()=>requests.shift().resolve({frame}));
+  const rgb=()=>p.locator("canvas").evaluate(c=>Array.from(c.getContext("2d").getImageData(400,400,1,1).data));
+  const first=await rgb();
+  assert.ok(first[0]>140&&first[1]<50);
+  const zoom=button(p,"Enlarge Mika’s screen on this device");
+  await zoom.press("Enter");
+  const pan=()=>zoom.evaluate(b=>[b.ariaPressed,b.parentNode.scrollLeft]);
+  const [mode,center]=await pan();
+  assert.equal(mode,"true");
+  assert.ok(center>10);
+  await p.keyboard.press("ArrowLeft");
+  await p.waitForFunction(x=>document.querySelector(".stage-viewport").scrollLeft<x,center);
+  assert.equal(await source.locator("body").evaluate(b=>b.style.background),"rgb(165, 34, 34)");
+  await source.getByRole("button",{name:"Change"}).click();
+  await p.waitForFunction(()=>requests.length);
+  await p.evaluate(next=>requests.shift().resolve({frame:next}),await picture());
+  await p.waitForFunction(()=>document.querySelector("canvas").getContext("2d").getImageData(400,400,1,1).data[1]>100);
+  await p.waitForFunction(()=>requests.length);
+  assert.equal((await pan())[0],"true");
+  await zoom.press("Space");
+  assert.deepEqual(await pan(),["false",0]);
+  await button(p,"Hide Mika’s screen").click();
+  assert.equal(await p.evaluate(()=>requests[0].signal.aborted),true);
+  await p.evaluate(()=>{player.offer({screen:true},"b");requests.shift().resolve({frame});});
+  assert.deepEqual(await p.evaluate(()=>observations),["a","a","a"]);
+  assert.equal(await p.locator("canvas").count(),0);
+  await button(p,"Show Mika’s screen").click();
+  assert.equal(await p.evaluate(()=>observations.at(-1)),"b");
+  await p.evaluate(()=>{player.offer(null);requests.shift().resolve({frame});});
+  assert.equal(await p.locator("#stage *").count(),0);
+  assert.equal(await p.getByRole("button").count(),0);
+});
+
+test("Live pictures expire on connection loss. A refused request ends polling",async t=>{
+  const p=await mount(t);
+  await p.clock.install();
+  await p.evaluate(()=>{
+    const c=document.createElement("canvas");c.width=1280;c.height=720;
+    window.frame=c.toDataURL("image/jpeg").split(",")[1];
+    window.count=0;
+    window.read=()=>{
+      if(++count===1)return {frame};
+      if(count===2)return new Promise(resolve=>window.release=resolve);
+      throw Object.assign(Error(),{status:403});
+    };
+    player.offer({screen:true},"a");
+  });
+  await p.locator("#stage canvas").waitFor();
+  await p.clock.runFor(2300);
+  assert.match(await p.getByRole("status").textContent(),/paused/);
+  await p.evaluate(()=>window.release({frame}));
+  await p.clock.fastForward(500);
+  assert.match(await p.getByRole("status").textContent(),/unavailable/);
+  await p.clock.fastForward(30000);
+  assert.equal(await p.evaluate(()=>count),3);
+  assert.equal(await p.locator("#stage canvas").count(),0);
+});
+
+test("Only approved clip identifiers resolve. The agent's clip is muted and released on withdrawal",async t=>{
+  const p=await mount(t,320);
+  const body=await require("./stage_clip.js")(browser,"private-paper");
+  const reads=[];
+  await p.route(site+"/clips/paper.webm",route=>{
+    reads.push(route.request().method());
+    return route.fulfill({body,contentType:"video/webm"});
+  });
+  assert.equal(await p.evaluate(d=>{
+    const invalid=[{clip:1},{clip:["paper"]},{clip:"paper",src:"paper"},{...d,clip:"paper"},
+      {screen:true,clip:"paper"},{screen:true,src:"/never"},...["","../paper","1paper","paper.webm","paper?x","UP","a".repeat(41)].map(clip=>({clip}))];
+    return invalid.every(obj=>!player.offer(obj));
+  },deck),true);
+  assert.deepEqual(reads,[]);
+  await p.evaluate(()=>player.offer({clip:"paper"}));
+  await p.waitForFunction(()=>document.querySelector("video")?.currentTime>0);
+  assert.ok(reads.length>0&&reads.every(m=>m==="GET"));
+  assert.equal(await p.locator("video").evaluate(v=>v.muted&&v.playsInline),true);
+  await p.waitForFunction(()=>document.querySelector("video").currentTime>.35);
+  const position=await p.locator("video").evaluate(v=>{window.playing=v;return v.currentTime;});
+  await button(p,"Hide Mika’s screen").click();
+  assert.equal(await p.locator("video").isVisible(),false);
+  await p.waitForFunction(t=>playing.currentTime>t+.1,position);
+  await button(p,"Show Mika’s screen").click();
+  assert.ok(await p.locator("video").evaluate((v,t)=>v===playing&&v.currentTime>t,position));
+  await p.evaluate(()=>{window.video=document.querySelector("video");video.muted=false;});
+  await p.waitForFunction(()=>video.muted);
+  await p.evaluate(()=>player.offer(null));
+  assert.deepEqual(await p.evaluate(()=>[video.paused,video.hasAttribute("src"),video.isConnected]),[true,false,false]);
+});
+
+test("Showing a replacement joins its timeline even on a full-file response",async t=>{
+  const p=await mount(t);
+  const file="/clips/team-portraits.webm",body=readFileSync(path.join(__dirname,"../portal",file));
+  let reads=0;
+  await p.route(site+file,route=>{
+    reads++;
+    return route.fulfill({status:200,contentType:"video/webm",body});
+  });
+  await p.clock.install();
+  await p.evaluate(d=>player.offer(d),deck);
+  await button(p,"Hide Mika’s screen").click();
+  await p.evaluate(()=>player.offer({clip:"team-portraits"}));
+  await p.clock.fastForward(2000);
+  assert.equal(reads,0);
+  await button(p,"Show Mika’s screen").click();
+  await p.waitForFunction(()=>document.querySelector("video")?.readyState>=2);
+  assert.ok(await p.locator("video").evaluate(v=>v.muted&&v.currentTime>=1.95));
+  assert.equal(reads,1);
+  await button(p,"Hide Mika’s screen").click();
+  await p.evaluate(()=>player.offer({clip:"team-portraits"}));
+  await p.clock.fastForward(81000);
+  await button(p,"Show Mika’s screen").click();
+  await p.waitForFunction(()=>document.querySelector("video")?.readyState>=2);
+  assert.ok(await p.locator("video").evaluate(v=>v.paused&&v.currentTime>=v.duration-.05));
+  assert.equal(reads,2);
+});
+
+for(const [width,status] of [[320,503],[1180,206]]){
+  test("Retry a failed screen on the current timeline at "+width,async t=>{
+    const p=await mount(t,width);
+    const file="/clips/team-portraits.webm",body=readFileSync(path.join(__dirname,"../portal",file));
+    let reads=0;
+    await p.route(site+file,route=>route.fulfill({status:++reads===2?200:status,contentType:"video/webm",body}));
+    await p.clock.install();
+    await p.evaluate(()=>player.offer({clip:"team-portraits"}));
+    const retry=button(p,"Retry screen");
+    await retry.waitFor();
+    await shot(p,"retry-"+width);
+    await p.clock.fastForward(2400);
+    assert.equal(reads,1);
+    await retry.press("Enter");
+    await p.waitForFunction(()=>document.querySelector("video")?.readyState>=2);
+    assert.ok(await p.locator("video").evaluate(v=>v.muted&&v.currentTime>=2.35&&v.parentNode===document.activeElement));
+    assert.equal(reads,2);
+    await p.evaluate(()=>player.offer({clip:"team-portraits"}));
+    await retry.waitFor();
+    await retry.evaluate(b=>{window.priorRetry=b;});
+    await p.evaluate(d=>{player.offer(d);priorRetry.click();},deck);
+    assert.equal(await p.locator(".stage-player").count(),1);
+    assert.equal(reads,3);
+  });
+}
+
+test("A stalled or overlong clip cannot persist or overwrite a newer screen",async t=>{
+  const p=await mount(t);
+  let release;
+  const held=new Promise(resolve=>{release=resolve;});
+  await p.route(site+"/clips/paper.webm",async route=>{await held;await route.abort().catch(()=>{});});
+  await p.clock.install();
+  await p.evaluate(()=>player.offer({clip:"paper"}));
+  await p.clock.fastForward(8001);
+  assert.equal(await p.locator("video").count(),0);
+  assert.match(await p.locator(".stage-notice").textContent(),/unavailable/);
+  await p.evaluate(()=>player.offer({clip:"paper"}));
+  const result=await p.locator("video").evaluate(v=>{
+    for(const value of [80,81]){
+      Object.defineProperty(v,"duration",{configurable:true,value});
+      v.dispatchEvent(new Event("durationchange"));
+      if(value===80&&!v.isConnected)return "early";
+    }
+    return [v.isConnected,v.hasAttribute("src")];
+  });
+  assert.deepEqual(result,[false,false]);
+  await p.evaluate(()=>player.offer({clip:"paper"}));
+  await p.evaluate(d=>player.offer(d),deck);
+  release();
+  await p.clock.fastForward(9000);
+  assert.equal(await p.locator("article strong").textContent(),deck.steps[1].title);
+});

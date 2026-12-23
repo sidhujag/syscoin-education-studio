@@ -70,6 +70,38 @@ class VoiceLanguage(TestCase):
             self.assertEqual([x["role"] for x in other],["developer"])
             self.assertIn("first known private exchange",str(other))
 
+    def test_draft_is_private_context_after_redial_and_never_spoken_evidence(self):
+        from studio import org_voice_recall
+        path=Path(self.enterContext(TemporaryDirectory()))/"org.db"
+        now=1800000000
+        store.init(path,now=now)
+        service=SimpleNamespace(swarm=SimpleNamespace(db_path=path),
+            config=SimpleNamespace(model="offline",deployment="test"),
+            vault=SimpleNamespace(metadata=lambda:dict(revision=1,configured=True)))
+        actor="engineering"
+        self.enterContext(patch.object(cloud_voice,"time",wraps=cloud_voice.time)).time.return_value=now
+        for room in ("","meeting"):
+            ticket="local-test-draft-call-"+room
+            cloud_voice.reserve(service,actor,ticket,room=room)
+            cloud_voice.mark_live(service,ticket,"offline")
+            with store.database(path,write=True) as db:
+                call,who=cloud_voice.current(db,service,ticket,now)
+                line={"id":"answer","role":"draft","from":0,"to":400,"text":"All set."}
+                self.assertEqual(org_spoken.write(db,call,who,[line],now),1)
+                self.assertEqual(org_spoken.write(db,call,who,[line],now),0)
+                with self.assertRaises(store.Conflict):
+                    org_spoken.write(db,call,who,[dict(line,role="assistant")],now)
+            cloud_voice.end(service,ticket)
+        store.init(path,now=now+60)
+        with store.database(path) as db:
+            history=org_spoken.history(db,actor,now+60)
+            self.assertEqual([(r["role"],r["playback"]) for r in history],[("assistant","unconfirmed")]*2)
+            self.assertEqual(org_voice_recall.rows(db,actor,now+60),[])
+            member=store.member(db,actor)
+            private=cloud_voice.setup(db,member,now+60,"offline")
+            self.assertIn("[Voice draft, playback unconfirmed] All set.",str(private["input"]))
+            self.assertNotIn("All set.",str(cloud_voice.setup(db,member,now+60,"offline",shared=True)))
+
     def test_live_speaker_controls_language_across_members_and_channels(self):
         path=Path(self.enterContext(TemporaryDirectory()))/"org.db"
         now=1800000000
@@ -84,6 +116,7 @@ class VoiceLanguage(TestCase):
                 for shared in (False,True):
                     profile=cloud_voice.setup(db,store.member(db,actor),now+1,"offline",shared=shared)
                     guide=profile["instructions"]
+                    self.assertIn("ask the speaker to repeat just that part", " ".join(guide.split()))
                     self.assertNotIn("Spanish by default",guide)
                     self.assertIn("open in English",guide)
                     self.assertIn("Switch immediately",guide)

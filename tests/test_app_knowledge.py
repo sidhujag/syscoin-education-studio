@@ -8,6 +8,7 @@ from studio import agent_resources, agent_wasm, app_knowledge as app, org_apps, 
 from studio import org_peer_resources as resources, org_peers, org_shared_work, org_store as store
 from studio.agent_store import digest, encode
 from studio.app_native import Context
+from tests import peer_reviews
 from tests.peer_workspace import peer_workspace
 from tests.test_agent_peer_tools import BLIND, TRAIN, USE, echo
 from tests.test_peer_records import evidence, need, recipe
@@ -68,7 +69,11 @@ class Knowledge(TestCase):
             return db.execute(f"SELECT count(*) FROM {table}").fetchone()[0]
 
     def publish(self, item, request="publish-000000001"):
-        return self.call(0, "publish_method", request, grant=self.grants[0], item=item)
+        result = self.call(0, "publish_method", request, grant=self.grants[0], item=item)
+        if item.get("format") == "tool":
+            with self.w.db(write=True) as db:
+                peer_reviews.review(db, self.w.now, result["id"])
+        return result
 
     def acquire(self, target, request="acquire-000000001", purpose="Check a build label."):
         return self.call(1, "acquire_tool", request, grant=self.grants[1], target=target, purpose=purpose)
@@ -116,6 +121,63 @@ class Knowledge(TestCase):
         self.sharing(False)
         self.assertFalse(self.tools(0))
         self.assertRaises(store.Conflict, self.owner, "open_reference", query=first["items"][0]["key"])
+
+    def pending_requests(self):
+        self.w.service.apps = self.w.service.swarm.org_apps = org_apps.Hub(native=(app.APP,))
+        from types import SimpleNamespace
+        from studio import cloud_apps, organization
+        self.enterContext(patch.object(cloud_apps, "time", SimpleNamespace(time=lambda: self.w.now)))
+        with self.w.db() as db:
+            version = store.settings(db)["version"]
+        event = organization.act(self.w.service.swarm, dict(action="message", member_id=self.w.members[1],
+            body="Which public requests are open?", version=version, request_id=agent_apps.request_id()),
+            now=self.w.now)["event_id"]
+        worker = self.w.reopen(1)
+        inbox = agent_arrival.call(worker, "poll", {}, self.w.transport)["result"]
+        message = next(m for m in inbox["messages"] if m["id"] == event)
+        client = agent_apps.Client(worker, self.w.transport, owner_dm=message)
+        entry, = client.catalog(app.APP.id)["items"]
+        tool = client.describe(entry, client.tools(entry, "opportunities")["items"][0])
+        def page(**args):
+            request = agent_apps.request_id()
+            reply = client.call(entry, tool, args, request_id=request)
+            proof = dict(app=app.APP.id, revision=entry["revision"], request_id=request, approval=tool["approval"])
+            client.check_answer([proof])
+            return reply["data"], proof
+        return client, page
+
+    def test_public_request_checks_include_empty_pages_and_ignore_unrelated_records(self):
+        client, read = self.pending_requests()
+        first, proof = read()
+        self.assertEqual(len(first["items"]), 1)
+        self.a.publish(recipe(self.target), grant=self.grants[0], operation="guide")
+        client.check_answer([proof])
+        self.a.withdraw(self.target, reason="Done", grant=self.grants[0], operation="remove")
+        with self.assertRaises(ValueError):
+            client.check_answer([proof])
+        empty, proof = read()
+        self.assertEqual(empty["items"], [])
+        self.a.publish(dict(need(), title="Next"), grant=self.grants[0], operation="new")
+        with self.assertRaises(ValueError):
+            client.check_answer([proof])
+
+    def test_later_page_rechecks_the_original_selector_and_lease(self):
+        key = self.a.publish(need(exclusive=True), grant=self.grants[0], operation="exclusive")["id"]
+        for i in range(16):
+            self.a.publish(dict(need(), title=f"Review {i}"), grant=self.grants[0], operation=f"request-{i}")
+        self.call(1, "claim", grant=self.grants[1], target=key, seconds=45)
+        client, read = self.pending_requests()
+        first, early = read()
+        self.assertTrue(first["before"])
+        later, proof = read(before=first["before"])
+        self.assertEqual(later["items"][0]["state"], "claimed")
+        self.a.publish(dict(need(), title="Newest"), grant=self.grants[0], operation="next")
+        client.check_answer([proof])
+        with self.assertRaises(ValueError):
+            client.check_answer([early])
+        self.w.now += 46
+        with self.assertRaises(ValueError):
+            client.check_answer([proof])
 
     def test_reserve_release_commit_rollback_and_lost_confirmation(self):
         target = self.a.publish(need(exclusive=True), grant=self.grants[0], operation="exclusive")["id"]
@@ -252,6 +314,8 @@ class Knowledge(TestCase):
             artifact = agent_peer_tools.share(db, author.actor, learned["id"], learned["version"], now=self.w.now)
         item = dict(recipe(self.target), title="Build tag", format="tool", artifact=artifact)
         target = self.invoke(0, "publish_method", item=item, grant=self.grants[0])["data"]["id"]
+        with self.w.db(write=True) as db:
+            peer_reviews.review(db, self.w.now, target, peer_reviews.LABELS)
         selected, = self.invoke(1, "search", query="Build tag")["data"]["tools"]
         self.assertEqual(selected["id"], target)
         public = dict(grant=self.grants[1], target=target, purpose="Check a build label.")
@@ -346,6 +410,8 @@ class Knowledge(TestCase):
         artifact["source"] = artifact["source"][:-1] + "(;" + "a" * 22_000 + ";))"
         row = dict(recipe(self.target), format="tool", artifact=artifact)
         target = self.a.publish(row, grant=self.grants[0], operation="legacy")["id"]
+        with self.w.db(write=True) as db:
+            peer_reviews.review(db, self.w.now, target)
         with patch.object(agent_wasm, "run", side_effect=AssertionError("Never execute on transfer")):
             self.assertRaises(store.Conflict, self.acquire, target)
             original = self.b.fetch(target, grant=self.grants[1], purpose="Check the method.")

@@ -19,7 +19,7 @@ class Results(TestCase):
         self.now=checks.NOW+40
 
     def accepted(self,db,ctx,requests=(2,3)):
-        job=self.lab.trial_task(db,ctx,list(requests))
+        job=self.lab.trial_task(db,ctx,list(requests),minimum_executions=2,trial_check="equal_output")
         note=self.f.finish(db,job,"[1 yes] "+trials.TRIAL_RESULT,helpers=0)
         self.assertEqual(self.f.review(db,trials.trial_vote(job)),"met")
         return job,note

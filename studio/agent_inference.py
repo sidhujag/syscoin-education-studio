@@ -329,10 +329,6 @@ def request_measurements(db, actor, objective):
 
 def _pick(db, actor, objective, candidates, anchor, policy, task, now):
     _, observed = _measurements(db, actor, objective, now)
-    # An omitted effort means the configured model's default. Another
-    # model's differently ordered grant must not change the comparison.
-    effort = candidates[anchor]["effort"]
-    candidates = {r: c for r, c in candidates.items() if c["effort"] == effort}
     empty = _totals()
     stats = {r: observed.get((r, c["effort"], task), empty) for r, c in candidates.items()}
     common = set(stats[anchor]["checks"])
@@ -402,6 +398,12 @@ def _allowance(option, window, inputs, outputs):
                     and (budget is None or used + reserve <= budget))
 
 
+def preference(db, actor, objective):
+    return db.execute("""SELECT route,effort,policy FROM agent_model_preferences
+              WHERE actor=? AND objective IN ('',?) AND undone=0
+              ORDER BY objective!='' DESC,id DESC LIMIT 1""", (_id(actor), objective)).fetchone()
+
+
 def choose(db, actor, *, objective="", route="", effort="", context="minimal",
            tools=(), delegate=False, modality="text", now=None, allow_external=True,
            task="answer", input_bound=None, output_limit=1024, for_decision=False, steering=False,
@@ -417,9 +419,7 @@ def choose(db, actor, *, objective="", route="", effort="", context="minimal",
         now = int(time.time()) if now is None else now
     if objective:
         _id(objective)
-    pref = db.execute("""SELECT route,effort,policy FROM agent_model_preferences
-              WHERE actor=? AND objective IN ('',?) AND undone=0
-              ORDER BY objective!='' DESC,id DESC LIMIT 1""", (_id(actor), objective)).fetchone()
+    pref = preference(db, actor, objective)
     if local_only and pref and pref["route"] not in models.LOCAL:
         pref = None
     chosen = route or (pref["route"] if pref else _DEFAULT)
@@ -430,6 +430,10 @@ def choose(db, actor, *, objective="", route="", effort="", context="minimal",
     base = dict(route=chosen, available=False, external=chosen not in models.LOCAL)
     if not selected:
         return dict(base, reason="Grant the selected route on this machine or choose another one.")
+
+    # Resolve the configured default once, before pricing alternatives.
+    # A different order of the same approved efforts must not change it.
+    effort = effort or selected["efforts"][0]
 
     def held(c):
         if local_only and c["external"]:
@@ -444,7 +448,7 @@ def choose(db, actor, *, objective="", route="", effort="", context="minimal",
             return "The selected model cannot process this modality."
         if not set(tools) <= set(c["tools"]) or delegate and not c["delegate"]:
             return "Request compatible tools and delegation or select a different route."
-        if effort and effort not in c["efforts"]:
+        if effort not in c["efforts"]:
             return "The selected effort is not supported."
         return ""
 
@@ -454,17 +458,18 @@ def choose(db, actor, *, objective="", route="", effort="", context="minimal",
     if for_decision and selected["structured"]:
         task = "decision"
     # A signed reply can require structured choices without being a plan.
+    keep_limits = for_decision or match_structure
     match_structure = match_structure or task == "decision"
     # A local selection cannot opt into an external adapter, including one
     # whose grant happens to use the same payer label.
-    candidates = {k: dict(c, effort=effort or c["efforts"][0]) for k, c in routes.items()
+    candidates = {k: dict(c, effort=effort) for k, c in routes.items()
                   if c["payer"] == selected["payer"] and not held(c)
                   and (selected["external"] or not c["external"])
                   and (selected["input_rate"] or not c["input_rate"])
                   and (not match_structure or selected["structured"] == c["structured"])}
     if input_bound is not None:
         window = _window(db, selected["payer"], now)
-        if window[2] and steering and context=="private" and task=="decision":
+        if window[2] and steering and context == "private" and match_structure:
             # A confirmed, running owner job may need a correction from that
             # owner. Retain every call and cent of its reservation. Never
             # waive an uncertain or unrelated request awaiting settlement.
@@ -479,7 +484,7 @@ def choose(db, actor, *, objective="", route="", effort="", context="minimal",
         # Never increase the requested allowance via a more generous grant.
         remaining = anchor["remaining_micros"]
         candidates = {k: c for k, c in candidates.items() if c["affordable"] and anchor["remaining_calls"] != 0
-                      and (not for_decision or _within_limits(c, anchor))
+                      and (not keep_limits or _within_limits(c, anchor))
                       and (remaining is None or c["reserve_micros"] <= remaining)}
         if chosen not in candidates:
             cheaper = [k for k, c in candidates.items() if c["structured"] == anchor["structured"]
@@ -490,10 +495,6 @@ def choose(db, actor, *, objective="", route="", effort="", context="minimal",
             reason = "Replanned before dispatch within the same payer's remaining allowance."
             policy = "fixed"
     if policy != "fixed":
-        level = candidates[chosen]["effort"]
-        for option in candidates.values():
-            if level in option["efforts"]:
-                option["effort"] = level
         chosen, reason = _pick(db, actor, objective, candidates, chosen, policy, task, now)
         if input_bound is None and chosen != selected["route"]:
             # A worker can persist a preview as just a route name. Do not
@@ -578,6 +579,37 @@ def _contract(tools, delegate):
             dict(type="object", properties=fields, required=list(fields), additionalProperties=False))
 
 
+def _guidance(db, actor, now, instructions):
+    feedback, private_totals = agent_usage.feedback(db, actor, now)
+    return (instructions + "\nPrivate guidance. " + feedback +
+            " Inference costs money. Decide how much effort is useful given the stakes,"
+            " progress and cost. Keep these figures out of messages and tool arguments."), private_totals
+
+
+def _bound(prompt, instructions, schema):
+    return len(_json([prompt, instructions, schema]).encode()) + 512
+
+
+def _conversation(offer, instructions):
+    # Price the same guidance the model sees. Existing receipts keep their
+    # original request identity, including on recovery after an upgrade.
+    if getattr(offer, "conversation", False):
+        from .client_dialogue import JUDGMENT
+        return instructions + JUDGMENT
+    return instructions
+
+
+def message_bound(db, actor, now, prompt, offer, frame):
+    """Price the first private text decision before committing its route."""
+    from . import agent_reflection
+    instructions, schema = offer.contract()
+    instructions = _conversation(offer, instructions)
+    prompt, instructions, schema, _ = agent_reflection.augment(
+        db, now, prompt, instructions, schema, goal="", frame=frame, decision=offer, preview=True)
+    instructions, _ = _guidance(db, actor, now, instructions)
+    return _bound(prompt, instructions, schema)
+
+
 def _forecast(db, actor, prompt, instructions, schema, choices, objective, now, output_limit):
     """Expose an affordability bit, never a payer label, grant, ceiling or account balance."""
     offered = {r for r, _ in choices.preferences.values()}
@@ -614,7 +646,7 @@ def _forecast(db, actor, prompt, instructions, schema, choices, objective, now, 
     if observations:
         body["delivered_results"] = observations
     # Use integer flags so the final byte count is identical after filling in the bits.
-    bound = len(_json([_json(body), instructions, schema]).encode()) + 512
+    bound = _bound(_json(body), instructions, schema)
     for name, option in offered_routes.items():
         allowance = _allowance(option, windows[option["payer"]], bound, output_limit)
         flags[name] = int(allowance["affordable"])
@@ -624,7 +656,7 @@ def _forecast(db, actor, prompt, instructions, schema, choices, objective, now, 
 def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="", context="minimal",
           tools=(), delegate=False, modality="text", allow_external=True, check_id="", kind="ordinary",
           output_limit=1024, before_send=None, plan_digest=None, select_line=False, personal=None,
-          goal="", replan=False, memory=None, previews=(), owner_control=False):
+          goal="", replan=False, memory=None, previews=(), owner_control=False, dialogue=False):
     """Reserve once. Repeating a request, including after a crash, only returns the existing receipt."""
     if (not isinstance(prompt, str) or not prompt.strip() or len(prompt.encode()) > 64000 or _unsafe(prompt)
             or kind not in ("ordinary", "helper") or type(now) is not int or now < 0
@@ -642,6 +674,10 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
     elif select_line:
         raise ValueError("Choose a local tool before selecting its input.")
     request = [prompt, options, kind, check_id, output_limit]
+    if dialogue:
+        if not goal or context != "private" or personal or plan_digest or check_id or tools or delegate:
+            raise ValueError("Choose a private reply.")
+        request.append("dialogue")
     if previews:
         if (not route.startswith("openai:") or context!="private" or personal is None
                 or not before_send or replan or goal):
@@ -700,6 +736,9 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
         # for the next turn is stale. Other adapters have distinct contracts.
         optional_next = bool(goal and personal is not None and type(personal) is Choices
                              and personal.preferences)
+        instructions = _conversation(personal, instructions)
+        if dialogue:
+            instructions += agent_memory.reply_instructions(db, now)
         plain = prompt, instructions, schema
         frame = None
         if (context == "private" and (personal is not None or goal)
@@ -711,7 +750,7 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
             if preview["available"] and preview["structured"]:
                 prompt, instructions, schema, frame = agent_reflection.augment(
                     db, now, prompt, instructions, schema, goal=goal, frame=memory,
-                    decision=personal is not None)
+                    decision=personal)
         selection = options
         # Dynamic statistics are attached only to a new send, after matching
         # the stable request identity. A replay never needs yesterday's balance.
@@ -719,10 +758,7 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
         if personal is not None and not getattr(personal, "channel", False):
             # A private decision can weigh another step. Keep usage out of
             # shared channel answers, tool inputs and the saved user prompt.
-            feedback, private_totals = agent_usage.feedback(db, actor, now)
-            instructions += ("\nPrivate guidance. " + feedback +
-                             " Inference costs money. Decide how much effort is useful given the stakes,"
-                             " progress and cost. Keep these figures out of messages and tool arguments.")
+            instructions, private_totals = _guidance(db, actor, now, instructions)
         if personal is not None and personal.preferences:
             prompt, instructions = _forecast(db, actor, prompt, instructions, schema, personal,
                                                objective, now, output_limit)
@@ -732,7 +768,7 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
                 # Re-read the policy under the dispatch lock. Its evidence
                 # or remaining allowance could have changed since the offer.
                 selection = dict(options, route="")
-        size = len(_json([prompt, instructions, schema]).encode()) + 512
+        size = _bound(prompt, instructions, schema)
         if previews:
             if not media_allowed(db, actor, route):
                 return _hold(route, "Check the operator's current preview grant.")

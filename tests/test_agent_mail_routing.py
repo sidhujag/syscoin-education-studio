@@ -45,9 +45,9 @@ class Routing(TestCase):
 
     def grant(self, route, **overrides):
         with self.agent.store(write=True) as db:
-            opts = dict(payer="demo", calls=50, private=True, efforts=["low", "high"], budget_micros=100000)
-            ai.grant(db, self.agent.actor, route=route, key_env="TEST_MAIL_MODEL", input_rate=5, output_rate=5,
-                     **dict(opts, **overrides))
+            opts = dict(payer="demo", calls=50, private=True, efforts=["low", "high"], budget_micros=100000,
+                        input_rate=5, output_rate=5)
+            ai.grant(db, self.agent.actor, route=route, key_env="TEST_MAIL_MODEL", **dict(opts, **overrides))
 
     def turn(self, route, policy, steps):
         self.agent.prefer(route, effort="low", policy=policy)
@@ -82,6 +82,61 @@ class Routing(TestCase):
             self.assertEqual(totals(entry), ("answer", 2, 3, price, 2, 2))
             self.assertEqual(entry["mean_ms"], ms)
         self.assertEqual(self.turn(CHEAP, "fast", 2), [FAST, FAST])
+
+    def priced_history(self, ceiling):
+        self.grant(CHEAP, budget_micros=ceiling)
+        for route in (CHEAP, FAST, FAST, FAST):
+            self.assertEqual(self.turn(route, "fixed", 1), [route])
+        with self.agent.store() as db:
+            self.assertEqual(db.execute("SELECT sum(cost) FROM agent_model_runs").fetchone()[0], 130)
+        self.agent.prefer(FAST, effort="low", policy="economy")
+
+    def test_alternative_must_afford_the_entire_first_message(self):
+        self.priced_history(131)
+        self.agent.remember("Use a concise answer on this project.")
+        self.assertEqual(self.turn(FAST, "economy", 1), [FAST])
+        self.assertEqual(self.provider.call_count, 5)
+        self.assertEqual(len(self.f.answers()), 5)
+
+    def test_exhausted_alternative_does_not_strand_the_message(self):
+        self.priced_history(130)
+        self.assertEqual(self.turn(FAST, "economy", 1), [FAST])
+        self.assertEqual(self.provider.call_count, 5)
+
+    def test_saved_speed_preference_cannot_pin_an_unaffordable_first_call(self):
+        for route, price in ((FAST, 12), (CHEAP, 1)):
+            self.grant(route, input_rate=price, output_rate=price, budget_micros=80)
+            self.assertEqual(self.turn(route, "fixed", 1), [route])
+        with self.agent.store() as db:
+            self.assertEqual(db.execute("SELECT sum(cost) FROM agent_model_runs").fetchone()[0], 50)
+        self.assertEqual(self.turn(FAST, "fast", 1), [CHEAP])
+        self.assertEqual(self.f.wake(), "idle")
+        self.assertEqual(self.provider.call_count, 3)
+        self.assertEqual(len(self.f.answers()), 3)
+
+    def test_unpriced_default_effort_is_preserved_on_cheaper_route(self):
+        self.grant(FAST, input_rate=100, output_rate=100, budget_micros=50)
+        self.grant(CHEAP, input_rate=1, output_rate=1, budget_micros=50, efforts=["high", "low"])
+        self.agent.prefer(FAST, policy="fixed")
+        self.f.ask()
+        self.f.inputs = [("answer", "Checked.")]
+        self.assertEqual([self.f.wake(), self.f.wake()], ["completed", "idle"])
+        call, = self.provider.call_args_list
+        self.assertEqual((call.args[0], call.kwargs["effort"]), (CHEAP, "low"))
+
+    def test_no_eligible_route_leaves_the_message_unspent(self):
+        self.priced_history(131)
+        self.grant(FAST, budget_micros=131)
+        self.f.ask()
+        self.f.inputs = [("answer", "Checked.")]
+        for _ in range(2):
+            self.assertEqual(self.f.wake(), "held")
+        self.assertEqual(self.provider.call_count, 4)
+        self.assertEqual(len(self.f.answers()), 4)
+        self.grant(FAST)
+        self.assertEqual(self.f.wake(), "completed")
+        self.assertEqual(self.provider.call_args.args[0], FAST)
+        self.assertEqual(self.provider.call_count, 5)
 
     def test_only_compatible_approved_models_can_win(self):
         for route in (FAST, CHEAP):

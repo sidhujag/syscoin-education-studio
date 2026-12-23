@@ -1,0 +1,135 @@
+"""Assign stable media identities once, outside the real-time path.
+
+The operator chooses which saved Anam personas can supply media. Ignore
+their tools, instructions, voices' samples and other private configuration.
+Session creation always uses the worker's own instructions and authority.
+"""
+import argparse
+import json
+import os
+
+from . import client_live
+
+
+def _read(path, **params):
+    from openai import DefaultHttpxClient
+    with DefaultHttpxClient(trust_env=False, follow_redirects=False, timeout=5) as client:
+        reply = client.get("https://api.anam.ai/v1/" + path, params=params,
+                           headers={"Authorization":"Bearer " + os.environ["ANAM_API_KEY"]})
+        reply.raise_for_status()
+        return reply.json()
+
+
+def duration(session):
+    """Cumulative whole seconds for Studio's usage record, never a dollar amount."""
+    if not client_live.KEY.fullmatch(session):
+        return
+    report = _read("sessions/" + session)
+    ms = report.get("sessionLengthMs")
+    if (report.get("id") == session and report.get("endTime")
+            and type(ms) is int and 0 <= ms <= 86400000):
+        return (ms + 500) // 1000
+
+
+def available():
+    """Yield saved face/voice pairs. Never follow an external pagination URL."""
+    for page in range(1, 101):
+        result = _read("personas", page=page)
+        meta = result["meta"]
+        if meta["currentPage"] != page:
+            break
+        yield from result["data"]
+        if page >= meta["lastPage"]:
+            return
+    raise ValueError("Could not load the entire persona inventory.")
+
+
+def assign(members, inventory, *, saved=None, allowed=None):
+    """Keep existing selections. Pair new members deterministically from approved identities."""
+    slots = dict(saved or {})
+    pending = sorted(set(members) - slots.keys())
+    rows = sorted(inventory, key=lambda item:item["id"])
+    faces, voices = {}, {}
+    for row in rows:
+        avatar, voice = row.get("avatar"), row.get("voice")
+        if avatar and voice:
+            faces[avatar["id"]] = (avatar.get("displayName") or avatar["id"]).strip().casefold()
+            voices[voice["id"]] = (voice.get("provider"), voice.get("providerVoiceId") or voice["id"])
+    try:
+        used_faces = {faces[item["avatar_id"]] for item in slots.values()}
+        used_voices = {voices[item["voice_id"]] for item in slots.values()}
+    except KeyError:
+        raise ValueError("An existing face or voice is missing. Review the roster first.") from None
+    if len(used_faces) != len(slots) or len(used_voices) != len(slots):
+        raise ValueError("Some saved members share a face or voice. Review their choices.")
+    # Different outfits and voice models can refer to the same individual.
+    choices = {}
+    for row in rows:
+        if allowed is not None and row["id"] not in allowed:
+            continue
+        if not row.get("avatar") or not row.get("voice"):
+            continue
+        avatar, voice = row["avatar"]["id"], row["voice"]["id"]
+        if faces[avatar] not in used_faces and voices[voice] not in used_voices:
+            options = dict(avatar_id=avatar, voice_id=voice)
+            if model := row["avatar"].get("activeVersion"):
+                options["avatar_model"] = model
+            choices.setdefault(faces[avatar], {})[voices[voice]] = options
+
+    # Pair by identity rather than taking the first option and needlessly
+    # exhausting a voice another member could have used.
+    pairs = {}
+    def take(face, seen):
+        for voice, pair in choices[face].items():
+            if voice in seen:
+                continue
+            seen.add(voice)
+            if voice not in pairs or take(pairs[voice][0], seen):
+                pairs[voice] = (face, pair)
+                return True
+        return False
+
+    for face in choices:
+        if len(pairs) == len(pending):
+            break
+        take(face, set())
+    if len(pairs) < len(pending):
+        raise ValueError("Not enough distinct approved faces and voices. No assignments changed.")
+    slots.update((name, pair) for name, (_, pair) in zip(pending, pairs.values()))
+    return client_live.profiles(json.dumps(slots))
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Prepare call identities without starting a session.")
+    parser.add_argument("members", nargs="*", help="Studio member IDs")
+    scope = parser.add_mutually_exclusive_group(required=True)
+    scope.add_argument("--check-voice", metavar="ID", help="Show the provider and model of one Anam voice.")
+    scope.add_argument("--allow", action="append", help="An approved persona ID. Repeat for each pair.")
+    scope.add_argument("--all-saved", action="store_true", help="Allow all saved personas on this account.")
+    parser.add_argument("--worker", action="store_true", help="Extend AGENT_ANAM instead of STUDIO_ANAM")
+    args = parser.parse_args()
+    if args.check_voice is not None:
+        if args.members or args.worker or not client_live.KEY.fullmatch(args.check_voice):
+            parser.error("Supply only --check-voice and an Anam voice ID.")
+        try:
+            voice = _read("voices/" + args.check_voice)
+            if voice["id"] != args.check_voice:
+                parser.error("The returned voice does not match.")
+            print(json.dumps({key: voice.get(key) for key in ("provider", "providerModelId")}))
+        except Exception:
+            parser.error("Check the Anam API key, voice access and network.")
+        return
+    if not args.members:
+        parser.error("Select at least one Studio member.")
+    try:
+        previous = client_live.profiles(os.getenv("AGENT_ANAM" if args.worker else "STUDIO_ANAM") or "{}")
+        result = assign(args.members, available(), saved=previous, allowed=args.allow)
+    except ValueError as error:
+        parser.error(str(error))
+    except Exception:
+        parser.error("Check the Anam API key, inventory access and network.")
+    print(json.dumps(result, sort_keys=True, separators=(",",":")))
+
+
+if __name__ == "__main__":
+    main()

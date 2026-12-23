@@ -59,7 +59,7 @@ function workStatus(item){
   return labels[item.status]||item.status.replaceAll("_"," ");
 }
 
-function receipt(item,memberName){
+function receipt(item,memberName,measurements){
   const detail=node("details","trace");
   detail.append(node("summary","",item.answer?"Read result":"Execution details"));
   if(item.answer)detail.append(answerWithSources(item.answer));
@@ -79,7 +79,17 @@ function receipt(item,memberName){
     const r=item.research_scope;
     detail.append(node("p","","Scope #"+r.scope_id+" v"+r.scope_revision+" · "+r.subjects.join(", ")),
       node("small","","Required subjects confirmed by "+(r.reviewer==="owner"?"you":memberName(r.reviewer))+"."));
-    researchEvidence(detail,r);
+    if(item.owner_check){
+      const check=item.owner_check;
+      if(r.trial_rule){
+        detail.append(node("strong","","Original requirement"));
+        researchEvidence(detail,r,measurements);
+      }
+      detail.append(node("strong","",check.accepted?"Evidence met the confirmed requirements":
+        "Unscored · Evidence did not meet the confirmed requirements"));
+      researchEvidence(detail,check,measurements);
+      detail.append(node("p","","Owner’s reason · "+check.reason));
+    }else researchEvidence(detail,r,measurements);
   }else if(item.research_scope===null){
     detail.append(node("small","","No independently confirmed scope. Start a new assignment to qualify for credit."));
   }
@@ -167,13 +177,13 @@ function brief(item,load,memberName,storyboard,ask,available){
   return detail;
 }
 
-function initiative(item,{memberName,elapsed,review,ask,available,browser,details,decide,storyboard}){
+function initiative(item,{memberName,measurements,elapsed,review,ask,available,browser,details,decide,storyboard}){
   const card=node("article","initiative");
   card.dataset.key=item.category+"-"+item.id;
   card.append(node("small",item.review?"needed":"",workStatus(item)),
     node("strong","",item.title),node("small","",memberName(item.lead_id)+" · "+elapsed(item.updated_at)));
   if(item.held_fields?.length)card.append(node("small","needed","Some details are hidden because their evidence changed."));
-  if(item.category==="Task")card.append(receipt(item,memberName));
+  if(item.category==="Task")card.append(receipt(item,memberName,measurements));
   if(details&&["Project","Case"].includes(item.category))card.append(brief(item,details,memberName,storyboard,ask,available));
   const buttons=node("div","buttons");
   if(item.category==="Decision"){

@@ -6,6 +6,7 @@
 !studio/agent_account_file.py
 !studio/agent_accounts.py
 !studio/agent_actions.py
+!studio/agent_anam.py
 !studio/agent_app_tools.py
 !studio/agent_app_turn.py
 !studio/agent_apps.py
@@ -13,6 +14,7 @@
 !studio/agent_arrival_mail.py
 !studio/agent_authoring.py
 !studio/agent_call.py
+!studio/agent_camera.py
 !studio/agent_cli.py
 !studio/agent_cloud.py
 !studio/agent_core.py
@@ -39,6 +41,7 @@
 !studio/agent_managed.py
 !studio/agent_memory.py
 !studio/agent_memory_mail.py
+!studio/agent_messages.py
 !studio/agent_model_pool.py
 !studio/agent_models.py
 !studio/agent_onboarding.py
@@ -50,6 +53,7 @@
 !studio/agent_peer_tools.py
 !studio/agent_peer_work.py
 !studio/agent_peers.py
+!studio/agent_personas.py
 !studio/agent_placement.py
 !studio/agent_postgres.py
 !studio/agent_practice.py
@@ -74,6 +78,7 @@
 !studio/agent_usage.py
 !studio/agent_wasm.py
 !studio/agent_worker.py
+!studio/call_assets.py
 !studio/client_agents.py
 !studio/client_anthropic.py
 !studio/client_botsinbox.py
@@ -82,6 +87,7 @@
 !studio/client_expenses.py
 !studio/client_feed.py
 !studio/client_invites.py
+!studio/client_json.py
 !studio/client_live.py
 !studio/client_mail.py
 !studio/client_media.py
@@ -98,4 +104,7 @@
 !studio/pg_store.py
 !studio/pg_tls.py
 !studio/project_channels.py
+!studio/py.typed
+!studio/sdk.py
+!studio/source_ref.py
 !studio/text_rules.py

@@ -758,7 +758,7 @@ def _decision(db, now, who, proposal, context):
         if (key!="coordinator" or not context.get("team_review") or
                 not org_assembly_review.request(db,now)):
             raise ValueError("The current team is not available for review.")
-        return "Aster requested a new review of the team and its reporting lines."
+        return "The coordinator requested a new review of the team and its reporting lines."
     if proposal.get("candidate") or action in ("refer","decline"):
         from . import org_candidates
         if action!="hire":
@@ -886,7 +886,7 @@ def _separate_attendance(db,actor,now,context,result,receipt,marked,*,unsent=Non
     if unsent and selected[0]["id"] in unsent:
         receipt+=" "+_UNSENT_HANDOFF
         unsent.remove(selected[0]["id"])
-    body=org_attendance.with_answer(receipt,{},dict(other_answer=_independent_answer(result)))
+    body=org_attendance.with_answer(receipt,_independent_answer(result))
     org_delivery.acknowledge(db,actor,{"messages":selected},body,now=now)
     reply=event(db,now,actor,"progress","Meet attendance",body)
     org_chat.answer(db,actor,reply,selected)
@@ -913,10 +913,10 @@ def _staffing_held(db,who,key,ctl,now,context,usage,error,result,invited_through
     if attendance and not _separate_attendance(db,actor,now,context,result,attendance,owner):
         # Only the verified action and a distinct answer may survive rollback.
         # Don't forward the private staffing explanation to a group.
-        extra=dict(other_answer=_independent_answer(result))
+        extra=_independent_answer(result)
         if not group:
-            text=org_attendance.with_answer(attendance+" "+text,{},extra)
-        shared=org_attendance.with_answer(attendance+" The team is unchanged.",{},extra,limit=1200)
+            text=org_attendance.with_answer(attendance+" "+text,extra)
+        shared=org_attendance.with_answer(attendance+" The team is unchanged.",extra,limit=1200)
     org_delivery.acknowledge(db,actor,{"messages":owner},text,now=now)
     report=event(db,now,actor,"waiting",title,text)
     org_chat.answer(db,actor,report,owner)
@@ -1115,7 +1115,7 @@ def _append_task_answer(db,report_id,group_answer,answer):
                    EXISTS(SELECT 1 FROM org_chat_answers WHERE report=?)""",(key,key)).fetchone()
     if not row or answer==row["body"] or answer in row["body"].splitlines() or row["body"].endswith((" "+answer,"\n"+answer)):
         return
-    body=org_attendance.with_answer(row["body"],{},dict(other_answer=answer),limit=1200 if group_answer else 2000)
+    body=org_attendance.with_answer(row["body"],answer,limit=1200 if group_answer else 2000)
     if body!=row["body"]:
         db.execute("UPDATE org_events SET body=? WHERE id=?",(body,key))
 
@@ -1406,7 +1406,7 @@ def _finish(db, key, now, context, result, usage, observation, spec, trace=(), i
     if not held and actor=="coordinator":
         outcome = org_decisions.answer(db,now,context,result,review_job=review_job)
         if signal=="owner" and outcome=="escalate":
-            signal = "blocked"  # The original question already carries Aster's escalation.
+            signal = "blocked"  # The original question already carries the coordinator's escalation.
     elif held and context.get("decision_request"):
         db.execute("UPDATE org_decision_queue SET retry_at=? WHERE attempt_id=?",(max(now+300,next_at),key))
     # Give this exact packet one early correction. A repeated hold goes to
@@ -1519,7 +1519,7 @@ def _finish(db, key, now, context, result, usage, observation, spec, trace=(), i
                 correction.detail if correction and "task" in parts else "",
                 email_receipt if "email" in parts else "",_UNSENT_HANDOFF if "handoff" in parts else "")))
             text=answer if "answer" in parts else ""
-            body=org_attendance.with_answer(prefix,{},dict(other_answer=text)) if prefix else text
+            body=org_attendance.with_answer(prefix,text) if prefix else text
             if body:
                 separate.append((questions,body))
                 unsent.difference_update(m["id"] for m in questions)
@@ -1556,8 +1556,7 @@ def _finish(db, key, now, context, result, usage, observation, spec, trace=(), i
             result=dict(result,other_answer=held)
         team=team_receipt
         if team:
-            # A combined turn cannot revive a guessed roster outcome via
-            # the legacy report fallback or disclose staffing in a group.
+            # Keep staffing out of the group and preserve the verified task outcome.
             result=dict(result,other_answer=held or task_answer)
             if context.get("group_request"):
                 team="Team action recorded."
@@ -1574,7 +1573,7 @@ def _finish(db, key, now, context, result, usage, observation, spec, trace=(), i
         prefix=" ".join(filter(None,(staged,team,attendance,*receipts))) if settled else action_receipt
         if decision_notice:
             prefix+=" "+decision_notice
-        report=org_attendance.with_answer(prefix,context,result,
+        report=org_attendance.with_answer(prefix,result.get("other_answer"),
                 limit=1200 if context.get("group_request") else 2000).strip() or action_receipt
         memory=team_receipt if staffing in ("retire","replace") else ""
         result=dict(result,follow_up="",team_lesson=memory)

@@ -1,7 +1,7 @@
 """Private Calendar and Meet controls. The existing connector owns admission and media."""
 from hashlib import sha256
 
-from . import org_apps, org_attendance, org_peer_access, org_store as store, org_voice_access
+from . import org_attendance, org_peer_access, org_store as store, org_voice_access
 from .agent_store import digest
 from .app_native import Action, App, Reply, Tool
 
@@ -26,13 +26,26 @@ def _member(ctx, target):
     return row
 
 
-def _reader(ctx):
-    return getattr(getattr(ctx.service, "swarm", None), "org_calendar", None)
+def _reader(service):
+    return getattr(getattr(service, "swarm", None), "org_calendar", None)
+
+
+def owner_context(db, service, member, now, *, latest):
+    """Meet controls stay current on older DM pages. Only the latest page reads invitations."""
+    from . import cloud_calendar, cloud_calendar_tags
+    config = getattr(service, "config", None)
+    contact = cloud_calendar.contacts(db).get(member)
+    tag = cloud_calendar_tags.tag(db, config, member)
+    visit = org_voice_access.meet_view(db, member, now, getattr(config, "deployment", ""))
+    read = _reader(service)
+    calendar = read(db, member, now) if latest and read else None
+    fields = dict(email=contact, calendar_tag=tag, meet=visit, calendar=calendar)
+    return {key: value for key, value in fields.items() if value}
 
 
 def _invitations(ctx, args):
     member, name = _member(ctx, args["member"])
-    read = _reader(ctx)
+    read = _reader(ctx.service)
     if not read:
         raise store.Conflict("Calendar is unavailable.")
     return _calendar(member, name, read(ctx.db, member, ctx.now), owner=True)
@@ -54,6 +67,8 @@ def _calendar(member, name, calendar, *, owner=False):
         if count > shown:
             text += f" (showing {shown})"
         text += f" · {changes} recent change{'s' if changes != 1 else ''}"
+        if calendar.get("recent_changes_truncated"):
+            text += " shown · earlier changes omitted"
         # Calendar titles and times never identify or authorize a visit.
         if owner:
             actions = (_check(member, name),)
@@ -116,25 +131,31 @@ def _attendance_stamp(ctx):
     return stamp.hexdigest()
 
 
+def owner_change(db, now, deployment, member, reference, intent):
+    """Apply the same authenticated owner intent from Apps or private chat."""
+    if not isinstance(member, str):
+        raise ValueError("Choose a member.")
+    who = store.member(db, member)
+    if intent != "leave":
+        org_voice_access.require(db, member, deployment, meeting=True)
+    result = org_attendance.request(db, member, now, reference, intent, owner=True)
+    if not result["accepted"]:
+        raise store.Conflict(result["status"])
+    visit = org_voice_access.meet_view(db, member, now, deployment)
+    text = intent.capitalize() + " requested."
+    if intent != "leave":
+        text += " Admission is pending."
+    return Reply(text, {"meet": visit}, actions=(_check(member, who["name"]),))
+
+
 def _attend(ctx, args):
-    from . import cloud_voice
     if not ctx.owner or not ctx.request_id:
         raise PermissionError()
-    result = cloud_voice.owner_meet(ctx.db, ctx.now, ctx.deployment, **args)
-    name = store.member(ctx.db, args["member"])["name"]
-    text = args["intent"].capitalize() + " requested."
-    if args["intent"] != "leave":
-        text += " Admission is pending."
-    return Reply(text, result, actions=(_check(args["member"], name),))
-
-
-def _independent(ctx):
-    return ctx.agent and ctx.row["member"] == ctx.actor and not ctx.row["sponsor"] and ctx.row["state"] == "placed"
+    return owner_change(ctx.db, ctx.now, ctx.deployment, **args)
 
 
 def _grant(ctx, *, meeting=False):
-    row = _independent(ctx) and org_apps.placement(ctx.db, ctx.actor)
-    if not row or row["id"] != ctx.row["id"] or row["reference"] != ctx.row["reference"]:
+    if not ctx.same_placement():
         raise PermissionError()
     grant = org_voice_access._grant(ctx.db, ctx.actor, ctx.deployment, meeting=meeting)
     if grant and grant[0] != ctx.row["id"]:
@@ -143,7 +164,9 @@ def _grant(ctx, *, meeting=False):
 
 
 def _voice(ctx):
-    return {"enabled": bool(_grant(ctx)), "meet": bool(_grant(ctx, meeting=True))}
+    # Meet is an additional approval on the same voice grant.
+    meet = bool(_grant(ctx, meeting=True))
+    return {"enabled": meet or bool(_grant(ctx)), "meet": meet}
 
 
 def _status(ctx, args):
@@ -158,7 +181,7 @@ def _status(ctx, args):
 
 def _personal_calendar(ctx, *, following=False):
     from . import org_lineage
-    if not _grant(ctx, meeting=True) or not _reader(ctx):
+    if not _grant(ctx, meeting=True) or not _reader(ctx.service):
         raise PermissionError()
     who = store.member(ctx.db, ctx.actor)
     return who, org_lineage.private_calendar(ctx.db, ctx.service.swarm, who, ctx.now, following=following)
@@ -178,8 +201,9 @@ def _visit(ctx, *, speech=False):
     if not row or row["bot"] in ("", "?") or not org_peer_access.installed(ctx.db, "org_meet_contacts"):
         return None
     ref = org_attendance._reference(row)
-    call = org_meet_chat._connected(ctx.db, ctx.actor, ctx.now, ref)
-    if (not call or call["deployment"] != ctx.deployment or org_voice_access.pinned(ctx.db, call) != grant):
+    call = org_meet_chat.live_call(ctx.db, row, ctx.now)
+    if (not call or not org_meet_chat.fresh(call, ctx.now) or call["deployment"] != ctx.deployment
+            or org_voice_access.pinned(ctx.db, call) != grant):
         return None
     address = cloud_calendar.contacts(ctx.db, config=ctx.service.config).get(ctx.actor)
     if not address or not ctx.db.execute("SELECT 1 FROM org_meet_contacts WHERE call=? AND proof=?",
@@ -237,7 +261,7 @@ def changes(ctx):
         status = _voice(ctx)
         if not status["meet"]:
             return digest(status)
-        calendar = _personal_calendar(ctx, following=True)[1] if _reader(ctx) else None
+        calendar = _personal_calendar(ctx, following=True)[1] if _reader(ctx.service) else None
         return digest([status, calendar, _visit(ctx)])
     if not ctx.owner:
         return None
@@ -248,7 +272,7 @@ def changes(ctx):
 
 def offer(ctx):
     if ctx.owner:
-        if _reader(ctx):
+        if _reader(ctx.service):
             yield Tool("invitations", "Calendar invitations", "Check a member's invitations, changes and cancellations.",
                        _invitations, inputs={"member": _MEMBER}, required=("member",),
                        scope=getattr(getattr(ctx.service, "calendar_reader", None), "binding", ""))
@@ -261,13 +285,13 @@ def offer(ctx):
                        "member": {"type": "string", "title": "Member ID", "minLength": 1, "maxLength": 100},
                        "reference": _REFERENCE,
                        "intent": {"type": "string", "title": "Action", "enum": ["join", "rejoin", "leave"]}})
-    elif _independent(ctx):
+    elif ctx.placed:
         yield Tool("voice_status", "My voice permissions", "Check your own private voice and Meet approval.", _status,
                    recheck=lambda c, stamp: digest(_voice(c)) == stamp)
         if not (grant := _grant(ctx, meeting=True)):
             return
         scope = digest([ctx.deployment, ctx.row["reference"], grant])
-        if _reader(ctx):
+        if _reader(ctx.service):
             binding = getattr(getattr(ctx.service, "calendar_reader", None), "binding", "")
             yield Tool("my_invitations", "My invitations", "Check my private invitations, changes and cancellations.",
                        _mine, scope=digest([scope, binding]),

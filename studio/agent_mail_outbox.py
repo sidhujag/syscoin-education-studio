@@ -2,6 +2,10 @@
 from . import agent_arrival as wire, agent_local, agent_store
 
 
+class DeliveryConflict(ValueError):
+    """The original signed reply may already have arrived."""
+
+
 def _has(db, table):
     return db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)).fetchone()
 
@@ -20,7 +24,7 @@ def stage(db, reference, payload):
     if not db.execute("""SELECT 1 FROM arrival_outgoing JOIN arrival_incoming USING(reference,event,source)
             WHERE reference=? AND event=? AND source=? AND checksum=? AND reply IS NULL
             AND started=source""", key).fetchone():
-        raise ValueError("Check the original Studio delivery.")
+        raise DeliveryConflict("Check the original Studio delivery.")
 
 
 def confirm(db, reference, action, data, result):
@@ -63,10 +67,9 @@ def pending(db, now):
 
 def reconcile(agent, transport, row):
     """Lost reply only. A missing, old or inaccessible item never proves delivery."""
-    from . import agent_arrival_mail as mail
     try:
         result = wire.call(agent, "poll", dict(delivered=row["event"],checksum=row["checksum"]),
-                           mail._bound(transport, row))["result"]
+                           wire._bound(transport, row))["result"]
     except (ValueError, OSError):
         result = None
     if isinstance(result, dict) and type(result.get("event")) is int and result["event"] > row["event"]:

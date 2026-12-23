@@ -113,9 +113,8 @@ def receipt(db, applicant, ticket):
 
 def _witness(db, now, actor, ids):
     """Attest only to current, exact owner sources for the member on this call."""
-    from . import agent_memory, org_agent_history, org_spoken
-    if (not isinstance(ids, list) or not 1 <= len(ids) <= 7 or
-            not all(type(k) is int and 0 < k < 2**63 for k in ids) or len(set(ids)) != len(ids)
+    from . import agent_history, agent_memory, org_agent_history, org_spoken
+    if (not isinstance(ids, list) or len(ids) >= agent_history.MAX_REFERENCES
             or db.execute("""SELECT 1 FROM org_turns WHERE member_id=? AND deadline>?
                AND status IN ('preparing','working')""", (actor,now)).fetchone()):
         raise ValueError(_UNAVAILABLE)
@@ -129,7 +128,7 @@ def _witness(db, now, actor, ids):
     typed = [(msg["id"],body) for msg,body in originals if msg["member_id"]=="owner"]
     if not typed or typed[-1][0] != event:
         raise ValueError(_UNAVAILABLE)
-    items = org_agent_history.anchors(db,now,actor,event,ids)
+    items = org_agent_history.sources(db,now,actor,event,ids)
     checks = {str(item["id"]):agent_memory.stamp(item) for item in items
               if item["thread"]=="dm:"+actor and item["sender"]=="owner"}
     return dict(ids=ids,topic=digest(typed[-1][1]),events=checks)
@@ -214,7 +213,8 @@ def _event(data):
 
 
 class _Stream:
-    def __init__(self, identity, receive, send, nonce, authorize):
+    def __init__(self, identity, receive, send, nonce, authorize, *, displays=False):
+        self.displays = displays
         self.identity,self.read,self.write,self.nonce = identity,receive,send,nonce
         self.authorize = authorize
         self.started = False
@@ -274,14 +274,23 @@ async def meeting(identity, *, authorize=None, channel=None):
         if (hello.get("type") != "ready" or not isinstance(nonce,str)
                 or not re.fullmatch("[0-9a-f]{64}",nonce)):
             raise Refused(_UNAVAILABLE)
-        yield _Stream(identity,receive,send,nonce,authorize)
+        yield _Stream(identity,receive,send,nonce,authorize,displays=hello.get("displays") is True)
 
 
-async def _private(identity,profile,sdp,*,channel=None):
+async def _private(identity,profile,sdp,*,channel=None,connected=None):
     stream = None
     try:
-        async with asyncio.timeout(18):
+        async with asyncio.timeout(18) as opening:
             async with (meeting(identity,channel=channel) if channel is not None else meeting(identity)) as stream:
+                # The internal offer crosses only the Studio mailbox. Select
+                # tools before signing so a voice-only installation can answer.
+                if "_display" in profile:
+                    from copy import deepcopy
+                    from . import call_media
+                    profile = deepcopy(profile)
+                    display = profile.pop("_display")
+                    if stream.displays:
+                        call_media.offer(profile, camera=display["camera"], worker=True)
                 packet = dict(type="private",session=profile,sdp=sdp)
                 await stream.send(packet)
                 result = await stream.read()
@@ -321,8 +330,15 @@ async def _private(identity,profile,sdp,*,channel=None):
                         or not result["id"].strip() or not isinstance(result.get("sdp"),str)
                         or not result["sdp"].startswith("v=0")):
                     raise RuntimeError(_UNAVAILABLE)
-                return SimpleNamespace(transport=SimpleNamespace(type="webrtc",sdp=result["sdp"]),
-                                       session=SimpleNamespace(id=result["id"]),owner_sources=owner_sources)
+                answer = SimpleNamespace(transport=SimpleNamespace(type="webrtc",sdp=result["sdp"]),
+                                         session=SimpleNamespace(id=result["id"]),owner_sources=owner_sources)
+                if connected:
+                    # A paired operator hosting its own peer needs this
+                    # command to remain alive until the peer disconnects.
+                    opening.reschedule(None)
+                    connected(answer)
+                    await stream.read()
+                return answer
     except Refused:
         raise
     except Exception:

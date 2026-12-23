@@ -215,7 +215,9 @@ class SharedWork(TestCase):
         board.close(entry,grant=updated["grant"],operation="close")
         fresh, = mail.poll(a,self.transport)["result"]["messages"]
         self.assertNotEqual(fresh["source"],old["source"])
-        answer = mail.deliver(a,event,"Saturday.",self.transport)
+        with self.assertRaisesRegex(ValueError, "source"):
+            mail.deliver(a,event,"Sunday.",self.transport)
+        answer = mail.deliver(a,event,"Saturday.",self.transport,source=fresh["source"])
         self.assertEqual(answer["result"]["state"],"delivered")
         self.assertFalse(mail.poll(a,self.transport)["result"]["messages"])
         self.assertEqual(w.usage()["calls"],2)

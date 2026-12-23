@@ -72,7 +72,7 @@ async function mount(t,role="owner",width=390,access="on"){
       const req=route.request(),u=new URL(req.url());
       assert.equal(u.origin,site);
       if(u.pathname!=="/api/studio"){
-        assert.match(u.pathname,/^\/(?:[\w-]+\.(js|css|svg)|app-sandbox\.html)?$/);
+        assert.match(u.pathname,/^\/(?:[\w-]+\.(js|css|svg)|(?:p01|team)\.png|app-sandbox\.html)?$/);
         if(u.pathname==="/app-sandbox.html")state.frames=(state.frames||0)+1;
         return await route.fulfill({path:path.join(__dirname,"../portal",u.pathname==="/"?"index.html":u.pathname),
           headers:Object.fromEntries(headers.filter(r=>new RegExp("^"+r.source+"$").test(u.pathname)&&
@@ -378,6 +378,22 @@ test("A required manual choice and an exact wide integer stay intact on the wire
   await p.getByText("Only you in Studio",{exact:true}).waitFor();
   assert.equal(sent.length,1);assert.match(sent[0],/"build":9007199254740993\b/);
 });
+for(const [kind,invalid,valid,expected] of [["integer","735.00000000000001","7.3500e2",735],
+  ["number","0.30000000000000001","0.3000",0.3]]){
+  test("Free "+kind+" entry refuses a rounded value and accepts equivalent notation",async t=>{
+    const {row,log,tool}=await mount(t);
+    tool.inputSchema.properties.build={type:kind};
+    await button(row,"Fill privately").click();
+    await row.locator("select").last().selectOption({label:"Test"});
+    const input=row.locator("input");
+    await input.fill(invalid);await button(row,"Run privately").click();
+    assert.equal(await input.evaluate(el=>el.validity.customError),true);
+    assert.deepEqual(log("call"),[]);
+    await input.fill(valid);await button(row,"Run privately").click();
+    await row.page().getByText("Only you in Studio",{exact:true}).waitFor();
+    assert.deepEqual(log("call").map(x=>x.arguments.build),[expected]);
+  });
+}
 test("Chat and app drafts stay separate and return to the right event and caret",async t=>{
   const {p,row,log}=await mount(t,"owner",1320);
   await p.locator("#draft").fill("Leave this unsent");
@@ -507,12 +523,15 @@ const viewFixture=`<!doctype html>
  send({id:1,method:"ui/initialize",params:{protocolVersion:"2026-01-26",
    appInfo:{name:"Independent viewer",version:"1"},appCapabilities:{}}});
 </script>`;
-async function interactive(t,role="owner",width=1320){
+async function interactive(t,role="owner",width=1320,shared=false){
   const self=await mount(t,role,width);
   const {p,tool,state,log}=self;
   state.html=viewFixture;
   Object.assign(tool,{provider_view:true,provider_stamp:"b".repeat(32)});
-  await pick(p,role==="owner");
+  if(shared){
+    await button(self.row,"Open").click();
+    await button(p,"Open private form").click();
+  }else await pick(p,role==="owner");
   const open=button(p,"Open interactive view");
   await open.waitFor();
   assert.deepEqual(log("view"),[]);
@@ -598,6 +617,188 @@ for(const role of ["owner","participant"]){
     assert.equal(state.frames,1);assert.equal(log("view").length,1);
     assert.deepEqual(log("call"),[]);assert.deepEqual(log("receipt"),[]);
   });
+}
+
+async function visibility(p,hidden){
+  await p.evaluate(hidden=>{
+    Object.defineProperty(document,"hidden",{configurable:true,get:()=>hidden});
+    document.dispatchEvent(new Event("visibilitychange"));
+  },hidden);
+}
+for(const [role,width] of [["owner",1320],["participant",320]]){
+  test(role+" rechecks a paused interactive form without another view or automatic call",async t=>{
+    const {p,state,frame,log,start,room,poll}=await interactive(t,role,width,true);
+    await start();
+    await frame.locator("input").fill("854");
+    await frame.locator("#ask").click();
+    state.fail="shared";
+    await button(p,"Run privately").click();
+    const retry=button(p,"Try again");
+    await retry.waitFor();
+    assert.equal(await p.locator(".ap-view-review").isVisible(),false);
+    assert.equal(await p.locator(".ap-view-frame").isVisible(),false);
+    assert.equal(await frame.locator("input").inputValue(),"854");
+    await shot(p,"paused-"+role);
+    state.fail="view_check";
+    await retry.click();
+    await p.getByText(/Couldn’t check access/).waitFor();
+    state.fail=null;
+    room.app_revision++;
+    await poll();
+    await retry.waitFor();
+    assert.deepEqual(log("call"),[]);
+    await retry.press("Enter");
+    await button(p,"Run privately").waitFor();
+    assert.match(await p.locator(".ap-view-review").innerText(),/854/);
+    assert.deepEqual(log("call"),[]);
+    await button(p,"Go back").click();
+    await frame.getByText("Cancelled").waitFor();
+    assert.equal(await frame.locator("input").inputValue(),"854");
+    await frame.locator("#ask").click();
+    await button(p,"Run privately").click();
+    await button(p,"Open private result").waitFor();
+    assert.deepEqual(log("call").map(r=>r.arguments),[{build:"854",stage:"Test"}]);
+    assert.equal(log("view").length,1);
+    assert.ok(log("view_check").every(r=>r.form_ref.stamp==="s1"));
+  });
+  test(role+" clears private inputs if a paused form has changed",async t=>{
+    const {p,frame,log,start,card,state,room,poll}=await interactive(t,role,width,true);
+    await start();await frame.locator("input").fill("958");
+    state.fail="view_check";room.app_revision++;
+    await poll();await button(p,"Try again").waitFor();
+    assert.equal(await p.locator(".ap-view-frame").isVisible(),false);
+    state.fail=null;
+    if(role==="owner")card.can_fill=false;
+    else card.stamp="replacement";
+    await button(p,"Try again").click();
+    await p.getByText(/Access changed/).waitFor();
+    assert.equal(p.frames().length,1);
+    assert.equal(await button(p,"Run privately").count(),0);
+    assert.deepEqual(log("call"),[]);
+  });
+  test(role+" keeps the receipt unavailable after Back until a provider request settles",async t=>{
+    const {p,frame,log,start,state}=await interactive(t,role,width,true);
+    await start();await frame.locator("#ask").click();
+    let settle;
+    state.wait=state.fail="call";state.status=410;
+    state.gate=new Promise(ok=>{settle=ok;});t.after(settle);
+    const pending=p.waitForRequest(r=>r.url().endsWith("?op=apps")&&r.postDataJSON()?.action==="call");
+    await button(p,"Run privately").click();await pending;
+    await visibility(p,true);await visibility(p,false);
+    const receipt=button(p,"Check receipt");
+    await receipt.waitFor();assert.ok(await receipt.isDisabled());
+    await button(p,"Back to Studio").click();
+    await button(p,"Run privately").waitFor();
+    assert.ok(await receipt.isDisabled());
+    assert.ok(await button(p,"Run privately").isDisabled());
+    settle();
+    await p.getByText(/earlier request was declined/i).waitFor();
+    assert.equal(await receipt.count(),0);
+    assert.equal(log("call").length,1);assert.deepEqual(log("receipt"),[]);
+  });
+  for(const stage of ["catalog","describe"]){
+    test(role+" retains provider settlement while Back waits for "+stage,async t=>{
+      const {p,frame,log,start,state}=await interactive(t,role,width,true);
+      await start();await frame.locator("#ask").click();
+      const operation=name=>r=>r.url().endsWith("?op=apps")&&r.postDataJSON()?.action===name;
+      const hold=name=>{
+        state.wait=name;
+        let release;
+        state.gate=new Promise(ok=>{release=ok;});t.after(release);
+        return release;
+      };
+      const finish=hold("call"),sending=p.waitForRequest(operation("call"));
+      await button(p,"Run privately").click();
+      const call=await sending;
+      await visibility(p,true);await visibility(p,false);
+      const receipt=button(p,"Check receipt");
+      await receipt.waitFor();assert.ok(await receipt.isDisabled());
+      const resume=hold(stage),reading=p.waitForRequest(operation(stage));
+      await button(p,"Back to Studio").click();await reading;
+      const refused=role==="participant";
+      if(refused){state.fail="call";state.status=410;}
+      const done=p.waitForEvent("requestfinished",r=>r===call);
+      finish();await done;
+      await p.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+      resume();
+      if(refused){
+        await p.getByText(/earlier request was declined/i).waitFor();
+        assert.ok(await button(p,"Run privately").isDisabled());
+        assert.equal(await button(p,"Open interactive view").count(),0);
+        assert.equal(await receipt.count(),0);
+        assert.deepEqual(log("receipt"),[]);
+      }else{
+        await receipt.click();await p.locator(".ap-answer").waitFor();
+        assert.deepEqual(log("receipt").map(r=>r.request_id),[call.postDataJSON().request_id]);
+      }
+      assert.equal(log("call").length,1);
+    });
+  }
+  for(const verifyFirst of [false,true]){
+    test(role+" keeps a refused request out of receipts after a tab switch, check first="+verifyFirst,async t=>{
+      const {p,frame,log,start,state}=await interactive(t,role,width,true);
+      const operation=name=>r=>r.url().endsWith("?op=apps")&&r.postDataJSON()?.action===name;
+      await start();await frame.locator("#ask").click();
+      let settle,check;
+      state.wait=state.fail="call";state.status=verifyFirst?410:400;
+      state.gate=new Promise(ok=>{settle=ok;});t.after(settle);
+      const calling=p.waitForRequest(operation("call"));
+      await button(p,"Run privately").click();
+      const request=await calling;
+      await visibility(p,true);
+      state.wait="view_check";state.gate=new Promise(ok=>{check=ok;});t.after(check);
+      const checking=p.waitForRequest(operation("view_check"));
+      await visibility(p,false);await checking;
+      const receipt=button(p,"Check receipt");
+      if(verifyFirst){
+        check();await receipt.waitFor();
+        assert.ok(await receipt.isDisabled());
+        await p.getByText(/Still waiting/).waitFor();
+      }
+      const finished=p.waitForEvent("requestfinished",r=>r===request);
+      settle();await finished;
+      if(!verifyFirst)check();
+      await p.getByText(/Request declined/).waitFor();
+      assert.equal(await receipt.count(),0);
+      assert.equal(log("call").length,1);assert.equal(log("view").length,1);
+      assert.deepEqual(log("receipt"),[]);
+      assert.deepEqual(log("share"),[]);
+      await button(p,"Back to Studio").click();
+      assert.equal(await p.locator(".ap-view-frame").count(),0);
+    });
+  }
+  for(const lost of [false,true]){
+    test(role+" points to the exact private receipt after returning to a hidden tab, loss="+lost,async t=>{
+      const {p,frame,log,start,state}=await interactive(t,role,width,true);
+      await start();await frame.locator("#ask").click();
+      let release;
+      state.wait="call";state.gate=new Promise(ok=>{release=ok;});t.after(release);
+      if(lost)state.drop="call";
+      const outgoing=p.waitForRequest(r=>r.url().endsWith("?op=apps")&&r.postDataJSON().action==="call");
+      await button(p,"Run privately").click();
+      const call=await outgoing;
+      const settled=p.waitForEvent(lost?"requestfailed":"requestfinished",r=>r===call);
+      await visibility(p,true);
+      release();await settled;
+      assert.equal(await p.locator(".ap-view-frame").count(),0);
+      if(lost)state.fail="view_check";
+      await visibility(p,false);
+      if(lost){
+        await button(p,"Try again").waitFor();
+        assert.deepEqual(log("receipt"),[]);
+        state.fail=null;await button(p,"Try again").click();
+      }
+      await button(p,"Check receipt").waitFor();
+      assert.equal(await button(p,"Open again").count(),0);
+      assert.equal(log("view_check").at(-1).form_ref.stamp,"s1");
+      assert.deepEqual(log("receipt"),[]);
+      await shot(p,"return-"+role);
+      await button(p,"Check receipt").click();await p.locator(".ap-answer").waitFor();
+      assert.deepEqual(log("receipt").map(r=>r.request_id),[call.postDataJSON().request_id]);
+      assert.equal(log("view").length,1);
+      assert.equal(log("call").length,1);
+    });
+  }
 }
 test("A provider request with a lost response opens the right receipt",async t=>{
   const {p,log,frame,state,start}=await interactive(t,"participant",390);

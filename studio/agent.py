@@ -8,6 +8,12 @@ from . import agent_inference, agent_local, agent_store, agent_tools, client_exp
 from .agent_store import digest, encode, identifier, text as plain
 
 
+def _input(db, goal, selection):
+    db.execute("""INSERT INTO checkpoints SELECT id,step,'input','null',?,? FROM goals WHERE id=?""",
+               (encode(dict(selection=selection)), agent_local.now(), goal))
+    db.execute("UPDATE goals SET step=step+1 WHERE id=?", (goal,))
+
+
 class Agent:
     """Open an existing personal store. Construction never creates or sends work."""
 
@@ -35,6 +41,17 @@ class Agent:
         migrate(path, workspace, actor, notes)
         return cls(path)
 
+    def _acknowledged(self, db, message, reply):
+        """Commit the reference worker's optional local effects with its signed receipt."""
+        action, data = message["action"], message["data"]
+        if action in ("deliver", "poll") and reply["state"] == "placed" and (
+                action == "deliver" or "checksum" in data):
+            from . import agent_mail_outbox
+            agent_mail_outbox.confirm(db,message["reference"],action,message["data"],reply["result"])
+        if action == "status" or reply["state"] in ("left","declined"):
+            from . import agent_memory
+            agent_memory.orientation(db, reply)
+
     def return_preferences(self, workspace, *, rollback=False):
         from .agent_migration import return_preferences
         return return_preferences(self, workspace, rollback=rollback)
@@ -46,6 +63,16 @@ class Agent:
                               (self.identity, self.actor)).fetchone():
                 raise ValueError("The file belongs to a different agent.")
             yield db
+
+    async def screen_request(self):
+        """The current request and its audience, if this agent asked to share."""
+        from . import agent_stream
+        return await agent_stream.screen_request(self)
+
+    def screen(self, scope, *, audience):
+        """Publish frames to this worker's chosen private call or meeting."""
+        from . import agent_stream
+        return agent_stream.screen(self, scope, audience)
 
     def export(self, archive, *, include_outgoing=False):
         with self.store() as db:
@@ -151,7 +178,7 @@ class Agent:
             return agent_inference.withdraw(db, self.actor, check_id)
 
     def goal(self, objective, *, text="", tool="", args=None, memories=(), context="private",
-             examples=None, shared=False, contacts=None, exact=False, operation="", evaluation=None,
+             examples=None, shared=False, contacts=None, exact=False, operation="", evaluation=None, selection=None,
              require_route=False, recover_reply=False, local_only=False):
         """Pin selected personal inputs. Unselected memories are never inferred or synchronized."""
         key = uuid4().hex
@@ -162,6 +189,11 @@ class Agent:
             raise ValueError("Choose whether a peer reply may reopen this plan once.")
         if type(require_route) is not bool or (require_route and not operation):
             raise ValueError("A reserved route requires a durable assignment ID.")
+        if selection is not None:
+            from . import source_ref
+            if not tool and examples is None and args is None:
+                raise ValueError("Choose a tool, auto or examples to select an input passage.")
+            source_ref.resolve(text, args, selection)
         if examples is not None:
             from .agent_practice import assignment
             if tool:
@@ -181,6 +213,8 @@ class Agent:
                 signature = digest([objective, text, tool, args, selected, context, phase, exact,
                                     shared, contacts, evaluation, require_route, binding and
                                     [binding.workspace, binding.actor, binding.revision]])
+                if selection is not None:
+                    signature = digest([signature, selection])
                 if recover_reply:
                     signature = digest([signature, "recover_reply"])
                 if local_only:
@@ -197,10 +231,12 @@ class Agent:
             if any(not db.execute("SELECT 1 FROM memories WHERE id=?", (identifier(k),)).fetchone() for k in selected):
                 raise ValueError("Choose a memory from this agent.")
             db.execute("""INSERT INTO goals(id,objective,brief,memories,context,tool,arguments,step,phase,state,reason,result,created)
-                VALUES(?,?,?,?,?,?,?,0,?,'ready','','',?)""",
+                VALUES(?,?,?,?,?,?,?,?,?,'ready','','',?)""",
                 (key, plain(objective, 4000), plain(text, 59000, empty=True), encode(selected), context,
-                 plain(tool, 300, empty=True), plain(encode(args), 65536), phase,
-                 agent_local.now()))
+                 plain(tool, 300, empty=True), plain(encode(args), 65536), 0,
+                 phase, agent_local.now()))
+            if selection is not None:
+                _input(db, key, selection)
             # Restores can continue a prior step locally. Only newly created
             # goals can acquire a new billable request on another device.
             db.execute("INSERT INTO originated VALUES(?)", (key,))
@@ -236,34 +272,51 @@ class Agent:
         with self.store(write=True) as db:
             return agent_relay.reply_policy(db, self, identifier(goal), recover=recover)
 
-    def replan(self, goal, *, tool, args=None, shared=False, contacts=None):
-        """Retire a held tool choice without reusing its operation ID."""
+    def replan(self, goal, *, tool, args=None, selection=None, shared=False, contacts=None, observed=None):
+        """Revise held work or reconsider one specific observation before answering."""
         with self.store(write=True) as db:
-            row = db.execute("""SELECT * FROM goals WHERE id=? AND state IN ('help','failed','unknown')
-                AND lease='' AND phase IN ('learn','tool','plan','summarize')""", (goal,)).fetchone()
-            if not row:
-                raise ValueError("Choose a held local tool assignment.")
+            row = db.execute("""SELECT * FROM goals WHERE id=? AND lease=''
+                AND phase IN ('learn','tool','plan','summarize')""", (goal,)).fetchone()
+            if observed is None:
+                if not row or row["state"] not in ("help", "failed", "unknown"):
+                    raise ValueError("Choose a held local tool assignment.")
+            else:
+                last = row and db.execute("""SELECT receipt FROM checkpoints
+                    WHERE goal=? AND step=? AND phase='tool'""", (goal, row["step"] - 1)).fetchone()
+                if (not last or not observed or row["state"] != "ready" or row["phase"] != "summarize"
+                        or json.loads(last[0]).get("usage_ref") != observed
+                        or agent_store._reservations(db) and db.execute(
+                            "SELECT 1 FROM reserved_goals WHERE goal=?", (goal,)).fetchone()):
+                    raise ValueError("Choose the pending observation on an unreserved local goal.")
             # Older stores could report help after a tool rollback while a
             # model request at the same step was still awaiting a receipt.
             keys = [agent_local._step(self.identity, row).key]
-            if not row["step"] or agent_local.decision_retry(db, row):
+            if agent_local.initial_plan(db, row) or agent_local.decision_retry(db, row):
                 keys.append(agent_local.decision_key(self.identity, goal, row["step"]))
             for key in keys:
                 receipt = agent_inference.receipt(db, self.actor, key)
-                if receipt and receipt["state"] == "unknown":
+                if receipt and (observed is not None or receipt["state"] == "unknown"):
                     raise ValueError("Reconcile the outstanding request before replanning.")
             if row["state"] == "unknown":
                 raise ValueError("Run this goal to recover the receipt before replanning.")
-            db.execute("INSERT INTO checkpoints VALUES(?,?,?,?,?,?)",
-                (goal, row["step"], "replan", encode(row["reason"]), "{}", agent_local.now()))
             arguments = (encode(json.loads(row["arguments"])["input"])
                          if row["phase"] == "learn" else row["arguments"])
+            from . import agent_discovery
+            evidence = {} if observed is None else {"observed": observed}
             if args is not None:
                 agent_store._check(args)
                 arguments = plain(encode(args), 64000)
+            elif selection is None:
+                # Reconsider a worker's choice within the caller's original scope.
+                selection = agent_discovery.selection(db, row, include_decision=observed is None)
+            if selection is not None:
+                from . import source_ref
+                source_ref.resolve(row["brief"], json.loads(arguments), selection)
+                evidence["selection"] = selection
+            db.execute("INSERT INTO checkpoints VALUES(?,?,?,?,?,?)",
+                (goal, row["step"], "replan", encode(row["reason"]), encode(evidence), agent_local.now()))
             db.execute("""UPDATE goals SET tool=?,arguments=?,step=step+1,state='ready',phase='plan',
                           reason='' WHERE id=?""", (plain(tool, 300), arguments, goal))
-            from . import agent_discovery
             agent_discovery.reselect(db, self, goal, shared=shared, contacts=contacts)
             from . import agent_relay
             agent_relay.clear_policy(db, goal)
@@ -305,7 +358,7 @@ class Agent:
             return agent_tools.rollback(db, self.actor, tool_id, version,
                                         now=agent_local.now(), reason=reason)
 
-    def provide(self, goal, text):
+    def provide(self, goal, text, *, selection=None):
         """Supply missing evidence for an unanswered local question."""
         with self.store(write=True) as db:
             if not db.execute("""UPDATE goals SET brief=?,state='ready',reason=''
@@ -315,6 +368,12 @@ class Agent:
                               OR (phase='learn' AND json_extract(arguments,'$.input') IS NULL))))""",
                     (plain(text, 59000), goal)).rowcount:
                 raise ValueError("Choose a question that needs evidence.")
+            if selection is not None:
+                from . import source_ref
+                if db.execute("SELECT phase='answer' FROM goals WHERE id=?", (goal,)).fetchone()[0]:
+                    raise ValueError("Choose a tool or examples to select an input passage.")
+                source_ref.resolve(text, None, selection)
+                _input(db, goal, selection)
             from . import agent_relay
             agent_relay.clear_policy(db, goal)
 
@@ -329,7 +388,7 @@ class Agent:
             # A regular run can follow a failed decision at the same step.
             # Its receipt then owns the retry, even if it is uncertain.
             decision = None
-            if row and not receipt and (not row["step"] or agent_local.decision_retry(db, row)):
+            if row and not receipt and (agent_local.initial_plan(db, row) or agent_local.decision_retry(db, row)):
                 key = agent_local.decision_key(self.identity, goal, row["step"])
                 decision = receipt = agent_inference.receipt(db, self.actor, key)
             if not receipt or receipt["state"] != "failed":
@@ -348,7 +407,7 @@ class Agent:
             return dict(goal=goal, state="ready", **agent_local.route_notice(db, self.actor, goal))
 
     def run(self, *, goal="", route="", effort="", steps=1, decide=False):
-        """Advance one goal. Opt in to a model decision on its first step only."""
+        """Advance one goal. Opt in to a model decision on a new or explicitly replanned goal."""
         if type(decide) is not bool:
             raise ValueError("Choose whether to use a personal decision.")
         if decide:
@@ -380,7 +439,7 @@ class Agent:
                     # A named ordinary run can follow a failed decision at
                     # the same step. Its receipt then owns recovery.
                     retry = agent_local.decision_retry(db, goal)
-                    if ((retry or not goal["step"] and goal["state"] != "ready")
+                    if ((retry or agent_local.initial_plan(db, goal) and goal["state"] != "ready")
                             and not agent_inference.receipt(db, self.actor, goal["request_id"])):
                         key = agent_local.decision_key(self.identity, goal["id"], goal["step"])
                         if retry or goal["state"] == "deciding" or agent_inference.receipt(db, self.actor, key):
@@ -483,7 +542,10 @@ class Agent:
         return operation
 
     def sync(self, *, only=None):
-        """Reconcile queued work. A scoped sync can send only the named selection or message."""
+        """Reconcile queued work. Reserved transfers require the original assignment."""
+        return self._sync(only)
+
+    def _sync(self, only, *, assigned=None):
         from .client_connector import Unavailable, WorkspaceOffline, operation_key
         if only is not None:
             identifier(only)
@@ -518,7 +580,9 @@ class Agent:
                                             reason="Resume and reconnect before transferring."))
                         continue
                     if not withdrawing and not withdrawn:
-                        payload = self._selected(db, item["kind"], item["ref"], item["version"])
+                        observe_only = assigned is None and agent_store.reserved_transfer(db, item)
+                        if not observe_only:
+                            payload = self._selected(db, item["kind"], item["ref"], item["version"])
                 if withdrawing:
                     if not self._withdraw_selected(item):
                         raise Unavailable("Reconnect to confirm the withdrawal.")
@@ -526,8 +590,14 @@ class Agent:
                     continue
                 if withdrawn:
                     result = dict(operation=key, state="withdrawn")
+                elif observe_only:
+                    result = studio.receipt(binding, item)
+                    if not result:
+                        results.append(dict(operation=key, state=item["state"],
+                                            reason="Resume this transfer on the assignment board."))
+                        continue
                 else:
-                    result = studio.send(binding, item, payload)
+                    result = studio.send(binding.during(assigned) if assigned else binding, item, payload)
             except WorkspaceOffline as exc:
                 state = "unknown" if item["state"] == "unknown" else "held"
                 result = dict(operation=key, state=state, reason=str(exc))
@@ -551,7 +621,7 @@ class Agent:
         from . import agent_relay
         if only is None:
             return results + agent_relay.exchange(self)
-        return results if pending else agent_relay.exchange(self, only=only)
+        return results if pending else agent_relay.exchange(self, only=only, assigned=assigned)
 
     def message(self, peer, text, *, kind="message", subject="", operation=""):
         """Select one directed message, question or task. Sync separately."""

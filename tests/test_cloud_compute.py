@@ -198,13 +198,13 @@ class Compute(TestCase):
         self.assertEqual(self.gpu(),{"stop":True})
 
     def test_owned_offer_runs_without_paid_account_and_revoke_rejects_result(self):
-        cloud_resources.heartbeat(self.owner,{"slot":"faucet","offer":True},self.pair)
+        cloud_resources.reporter(self.owner,"heartbeat",self.pair,{"slot":"faucet","offer":True})
         self.choice=CPU
         self.run_agent()
         self.tick()
         self.assertFalse(self.orders)
         def batch(**more):
-            return cloud_resources.owned_batch(self.worker,self.pair,{"slot":"faucet",**more})
+            return cloud_resources.reporter(self.worker,"batch",self.pair,{"slot":"faucet",**more})
         image="sha256:"+"1"*64
         self.assertEqual(batch(image=image),dict(ok=True,job=1,program=CPU["program"]))
         self.assertEqual(batch(),{"ok":True})
@@ -217,9 +217,9 @@ class Compute(TestCase):
 
     def test_offer_withdrawal_stops_new_work_and_late_receipt_preserves_pair(self):
         def offer(value):
-            cloud_resources.heartbeat(self.owner,{"slot":"faucet","offer":value},self.pair)
+            cloud_resources.reporter(self.owner,"heartbeat",self.pair,{"slot":"faucet","offer":value})
         def batch(**more):
-            return cloud_resources.owned_batch(self.worker,self.pair,{"slot":"faucet",**more})
+            return cloud_resources.reporter(self.worker,"batch",self.pair,{"slot":"faucet",**more})
         offer(True)
         self.choice=CPU
         self.run_agent()

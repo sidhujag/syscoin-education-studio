@@ -1,5 +1,4 @@
 """Owner Calendar display for verified guests. Independent of Meet and email authority."""
-from collections import Counter
 from datetime import datetime, timezone
 from hashlib import sha256
 import os
@@ -11,6 +10,7 @@ from zoneinfo import ZoneInfo
 from . import cloud_calendar, cloud_identity, org_invited, org_runtime, org_store
 from . import cloud_calendar_tags as tags
 
+_CHANGE_WINDOW=3600
 SCOPE="https://www.googleapis.com/auth/calendar.events.readonly"
 PROVIDER=re.compile(r"//iam\.googleapis\.com/projects/[1-9][0-9]{0,19}/locations/global/"
                     r"workloadIdentityPools/[a-z0-9-]{4,32}/providers/[a-z0-9-]{4,32}")
@@ -122,14 +122,11 @@ class _Matches(dict):
 def _matches(events, owner, roster, now, *, track=False):
     found=_Matches(roster)
     zone=getattr(events,"zone",None)
-    ids=Counter(e.get("id") for e in events)
     addresses={email:key for email,key in roster.values()}
     resolve=getattr(roster,"match",cloud_identity._email)
-    for event in events:
-        ident=event.get("id")
+    for event in cloud_calendar.occurrences(events):
+        ident=event["id"]
         organizer=event.get("organizer")
-        if not isinstance(ident,str) or not ident or ids[ident]!=1:
-            continue
         owned=isinstance(organizer,dict) and cloud_identity._email(organizer.get("email"))==owner
         # Deleted occurrences can be ID-only. A contradictory organizer or
         # another row for this ID is not evidence of cancellation.
@@ -149,14 +146,12 @@ def _matches(events, owner, roster, now, *, track=False):
         guests=event.get("attendees",[])
         if not isinstance(guests,list) or any(not isinstance(g,dict) for g in guests):
             raise ReaderError("failed")
-        recipients=[resolve(g.get("email")) for g in guests]
-        emails=Counter(recipients)
+        emails=cloud_calendar.guests(guests,resolve)
         tagged=tags.recipients(event,owner,roster)
         if track and "" not in emails:
             # Declined and ambiguous guests are still listed.
             found.guests[ident]=(start,end,{addresses[a] for a in (*emails,*tagged) if a in addresses})
-        accepted=[email for guest,email in zip(guests,recipients) if email in addresses and emails[email]==1
-                  and guest.get("responseStatus") in ("accepted","tentative","needsAction")]
+        accepted=[email for email,guest in emails.items() if guest and email in addresses]
         for recipient in (*accepted,*tagged):
             title="Google Meet" if recipient in tagged else org_invited.display_title(event.get("summary"),"Invitation")
             key=addresses[recipient]
@@ -178,6 +173,10 @@ def _changes(events,previous,current,now):
     watched=previous.get("_watch",{})
     changes=previous.get("_changes",{})
     notify=set()
+    # Restoring all six displayed events says nothing about an omitted
+    # seventh. Keep only its original expiry, even across empty polls.
+    limited={key:end for key,end in previous.get("_changes_limited",{}).items()
+             if key in current and end>now}
     for key in watched.keys()|changes.keys():
         if key not in current:
             continue
@@ -198,7 +197,7 @@ def _changes(events,previous,current,now):
             item=prior.get(token)
             if item:
                 observed=cloud_calendar._time(item["observed"])
-                if now>=observed+3600:
+                if now>=observed+_CHANGE_WINDOW:
                     continue
                 start,end=(cloud_calendar._time(item[k]) for k in ("start","end"))
                 title=item["title"]
@@ -223,10 +222,16 @@ def _changes(events,previous,current,now):
                           change="cancelled" if cancelled else "no longer listed",observed=_stamp(now))
             notices.append((-observed,start,end,title,token,item))
         if notices:
-            keep={token:item for *_,token,item in sorted(notices)[:6]}
+            notices.sort()
+            keep={token:item for *_,token,item in notices[:6]}
             current.setdefault("_changes",{})[key]=keep
+            if len(notices)>6:
+                newest_omitted=-notices[6][0]
+                limited[key]=max(limited.get(key,0),newest_omitted+_CHANGE_WINDOW)
             if any(prior.get(token)!=item for token,item in keep.items()):
                 notify.add(key)
+    if limited:
+        current["_changes_limited"]=limited
     return notify
 
 
@@ -391,11 +396,14 @@ class Reader:
             return {"state":"unavailable"}
         rows=sorted(item for item in matches.get(account[1],()) if item[1]>now)
         local=matches.get("_local",{}).get(account[1],{})
-        changes=list(matches.get("_changes",{}).get(account[1],{}).values())
+        changes=[item for item in matches.get("_changes",{}).get(account[1],{}).values()
+                 if now<cloud_calendar._time(item["observed"])+_CHANGE_WINDOW]
         # Both subscriptions fingerprint the whole authorized projection, without
         # changing the six-row display or including private event identifiers.
         more=dict(total=len(rows),truncated=True) if len(rows)>6 else {}
-        if following and more:
+        if matches.get("_changes_limited",{}).get(account[1],0)>now:
+            more["recent_changes_truncated"]=True
+        if following and len(rows)>6:
             from .agent_store import digest
             more["remaining"]=digest([(start,end,title,local.get(f"{start}/{end}"))
                                       for start,end,title in rows[6:]])

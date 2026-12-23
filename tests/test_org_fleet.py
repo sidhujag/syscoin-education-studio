@@ -183,10 +183,13 @@ class Incidents(TestCase):
         self.sample(50, "", {"cores":1,"load100":4}, revision=2)
         self.assertFalse(self.events(unread=True))
 
-    def test_upgrade_keeps_observations_and_distinguishes_a_later_pending_check(self):
+    def test_reopen_keeps_observations_and_distinguishes_a_later_pending_check(self):
         self.sample(0,"active")
         with store.database(self.path,write=True) as db:
-            db.execute("ALTER TABLE org_server_observations DROP COLUMN sampled")
+            queries = []
+            db.set_trace_callback(queries.append)
+            fleet.install(db)
+            self.assertFalse(any("table_info" in q or "ALTER TABLE" in q for q in queries))
             first=fleet.begin_probe(db,"rpc",1)
             self.assertTrue(fleet.sample(db,"rpc",1,"RPC",NOW+2,{},service="active",probe=first))
             later=fleet.begin_probe(db,"rpc",1)
@@ -200,8 +203,6 @@ class Incidents(TestCase):
         self.watch(150)
         initial = [row["id"] for row in self.events(unread=True)]
         self.assertEqual(len(initial), 2)
-        with store.database(self.path,write=True) as db:
-            db.execute("DROP TABLE IF EXISTS org_server_observations")  # upgrade with both notices open
         store.init(self.path,NOW+150)
         self.sample(40, "active")
         self.watch(41)
@@ -220,19 +221,18 @@ class Incidents(TestCase):
         with store.database(self.path) as db:
             self.assertEqual(fleet.inventory(db,NOW+156)[0]["label"],"Replacement")
 
-    def test_upgrade_retains_legacy_overdue_and_last_failure(self):
+    def test_reopen_retains_overdue_and_last_failure(self):
         self.sample(0, "failed")
+        self.watch(90)
+        service, overdue = self.events(unread=True)
+        self.assertIn("overdue",overdue["title"])
         with store.database(self.path,write=True) as db:
-            old = store.event(db,NOW+90,"infrastructure","infrastructure",
-                              "Testnet RPC · Capacity report overdue",peer="engineering",notify=True)
-            db.execute("ALTER TABLE org_servers DROP COLUMN missing_notice")
             db.execute("ALTER TABLE org_servers ADD COLUMN attempted INTEGER DEFAULT 0")
-            db.execute("UPDATE org_servers SET notice=?,issue='Capacity report overdue',since=?,attempted=?",
-                       (old,NOW+90,NOW+100))
+            db.execute("UPDATE org_servers SET attempted=?", (NOW+100,))
+        store.init(self.path, NOW+120)
         self.watch(120)
         self.watch(121)
-        overdue, service = self.events(unread=True)
-        self.assertEqual(overdue["id"],old)
+        self.assertEqual([r["id"] for r in self.events(unread=True)], [service["id"], overdue["id"]])
         self.assertIn("failed",service["title"])
         with store.database(self.path) as db:
             server, = fleet.inventory(db,NOW+121)

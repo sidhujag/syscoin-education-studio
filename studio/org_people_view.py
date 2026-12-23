@@ -5,7 +5,7 @@ from functools import cached_property
 from itertools import islice
 
 from . import org_chat, org_discussions, org_founder, org_peer_access, org_people
-from . import org_shared_work, org_store as store, org_worklog
+from . import org_portraits, org_shared_work, org_store as store, org_worklog
 
 
 _DENIED = "A current channel invitation is required."
@@ -195,7 +195,10 @@ def overview(db, now, actor, *, before=None):
     channels = [room.summary(heads) for room in rooms.values()]
     channels.sort(key=lambda c:(c["latest"],c["id"]),reverse=True)
     tasks,cursor = _tasks(db,now,rooms,members,before)
-    result = dict(id=actor,name=name,channels=channels,members=list(members.values()),tasks=tasks)
+    org_portraits.members(db, members.values())
+    org_portraits.revisions(db, channels)
+    result = dict(id=actor,name=name,channels=channels,members=list(members.values()),tasks=tasks,
+                  portrait=org_portraits.current(db,actor),owner_portrait=org_portraits.current(db,"owner"))
     if cursor:
         result["before"] = cursor
     return result
@@ -229,5 +232,5 @@ def conversation(db, now, actor, group_id, *, before=None, root=None):
     agents = [row[0] for row in db.execute("""SELECT member_id FROM org_chat_members
               WHERE group_id=? ORDER BY rowid""",(group_id,)) if row[0] in members]
     result["group"] = dict(id=group_id,title=grant["title"],revision=grant["revision"],
-                           members=agents,people=org_people.people(db,group_id))
+                           members=agents,people=org_portraits.people(db,group_id))
     return result

@@ -14,6 +14,7 @@ _SAMPLE_LIMIT = 256
 GRANT_CHANGED = "Provider grant changed before completion."
 CONTEXT_WITHDRAWN = "Personal context was withdrawn."
 NO_ANSWER = "No final answer."
+APP_STATUS = '{"status_only":true}'
 DISCARDED = (GRANT_CHANGED, CONTEXT_WITHDRAWN)
 
 
@@ -86,14 +87,20 @@ def evaluate(db, actor, *, goal, reviewer, check_id, expected):
         if tuple(trial) != claim:
             raise ValueError("The goal's original evaluation cannot be changed or reactivated.")
         return check_id
-    if (row["step"] or row["state"] != "ready" or row["lease"]
+    from .agent_store import fresh
+    if (not fresh(db, row) or row["state"] != "ready" or row["lease"]
             or not db.execute("SELECT 1 FROM originated WHERE goal=?", (goal,)).fetchone()
             or db.execute("""SELECT 1 FROM agent_model_runs WHERE actor=? AND request_id IN (?,?)""",
-                          (actor, _step(person["identity"], row).key, decision_key(person["identity"], goal))).fetchone()):
+                          (actor, _step(person["identity"], row).key,
+                           decision_key(person["identity"], goal, row["step"]))).fetchone()):
         raise ValueError("Pin an independent answer before starting a fresh personal goal.")
     objective = client_expenses.objective_id(row["objective"])
     material = _material(db, row)
-    question = digest(["worker", material, row["phase"], row["arguments"], row["tool"]])
+    fields = ["worker", material, row["phase"], row["arguments"], row["tool"]]
+    if row["step"]:
+        from .agent_discovery import selection
+        fields.append(selection(db, row))
+    question = digest(fields)
     values = (objective, reviewer, question, digest(expected.strip()))
     old = db.execute("""SELECT objective,reviewer,question,expected,withdrawn FROM agent_model_checks
                         WHERE actor=? AND check_id=?""", (actor, identifier(check_id))).fetchone()
@@ -253,20 +260,21 @@ def _worker(db, actor, row, now):
         return attempt
     # A disconnected store can show its personal match on a peer result,
     # but it cannot attest to continued access. Check local tools again.
-    shared_tool = False
+    current_local = True
     for tool, in db.execute("SELECT receipt FROM checkpoints WHERE goal=? AND phase='tool'", (goal,)):
         receipt = json.loads(tool)
         if receipt["tool"].get("shared"):
-            shared_tool = True
+            current_local = False
             continue
         try:
-            agent_tools.result(db, actor, receipt["usage_ref"], now=now)
+            if agent_tools.comparison(db, actor, receipt["usage_ref"], now=now) != "current":
+                current_local = False
         except ValueError:
             return attempt
     passed = attempt.delivered and digest(result["result"].strip()) == check["expected"]
     attempt.personal = "passed" if passed else "failed"
     attempt.check = ((check["question"], check["expected"]), int(passed))
-    attempt.eligible = not shared_tool and (attempt.shared == "not_required" or
+    attempt.eligible = current_local and (attempt.shared == "not_required" or
         (attempt.shared == "verified" and root == approved and passed))
     return attempt
 
@@ -301,7 +309,10 @@ def _mail_turns(rows):
         # It can retain an operation pointer on the resource step.
         delivered = all(r["state"] == "completed" and not r["text"] for r in turn)
         failed = any(r["state"] == "failed" and r["reason"] not in DISCARDED for r in turn)
-        yield turn[0], Attempt([_cost(r) for r in turn], delivered, delivered or failed)
+        # A status-only reply is a delivery. The app couldn't provide a
+        # usable result, so it gives no evidence for choosing between models.
+        eligible = failed or (delivered and turn[0]["proposed"] != APP_STATUS)
+        yield turn[0], Attempt([_cost(r) for r in turn], delivered, eligible)
 
 
 def _mail_reports(db, actor, objective):

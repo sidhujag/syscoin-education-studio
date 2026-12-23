@@ -8,8 +8,8 @@ from studio import cloud_provider, org_store
 from tests import test_agent_mail_context as mail
 
 
-def offer(reply="I'll check that.", *, topic="compiler", lesson="", used=(), action="answer", importance="normal"):
-    return json.dumps(dict(action=action,text=reply,reflection=dict(topic=topic,insight=lesson,
+def offer(reply="I'll check that.", *, topic="compiler", lesson="", used=(), action="answer", importance="normal", feeling=""):
+    return json.dumps(dict(action=action,text=reply,reflection=dict(topic=topic,insight=lesson,feeling=feeling,
                       summary=lesson[:50],used=list(used),parents=[],importance=importance))), (20,15)
 
 
@@ -33,6 +33,67 @@ class OwnerMemory(TestCase):
 
     def packet(self):
         return json.loads(self.model.call_args.args[1])
+
+    def grow(self, editions):
+        """The worker chooses only reminder IDs supplied on this turn."""
+        with self.c.actor.store(write=True) as db:
+            agent_inference.grant(db,self.c.actor.actor,route="llama:test",private=True,calls=20)
+        progress = []
+        for revision, reports in enumerate(editions):
+            lessons = []
+            for description in reports:
+                self.ask(description)
+                lessons.append(f"Access report {revision}, observation {len(lessons)}.")
+                self.model.return_value = offer(topic="Access", lesson=lessons[-1], importance="high")
+                self.wake()
+            self.ask("What's your approach to access now?")
+            def proposal(route, prompt, **options):
+                cards = json.loads(prompt)["your_memory"]["reminders"]
+                numbers = {r["thought"]:r["number"] for r in cards}
+                prior = [r["number"] for r in cards if r.get("aspect")=="identity"]
+                fields = options["schema"]["properties"]["reflection"]["properties"]
+                self.assertIn("identity", fields["aspect"]["enum"])
+                draft = dict(topic="Access", insight=f"My approach after visit {revision}.", summary="",
+                             importance="high", aspect="identity", feeling="", replaces=prior[0] if prior else 0,
+                             used=[], parents=[numbers[x] for x in lessons])
+                return json.dumps(dict(action="answer", text="I can review access.",
+                                       reflection={k:draft[k] for k in fields})), (21,13)
+            self.model.side_effect = proposal
+            self.wake()
+            self.model.side_effect = None
+            active, = [r for r in self.c.actor.reflections(limit=50)
+                       if r.get("aspect")=="identity" and not r["revised"]]
+            progress.append(active)
+        return progress
+
+    def test_reissued_reports_do_not_change_a_disposition_twice(self):
+        reports = ["The west ramp is open.", "The north door still sticks."]
+        first, replay = self.grow([reports, reports[::-1]])
+        self.assertEqual(first["id"], replay["id"])
+
+    def test_signed_experiences_span_more_than_one_page_and_remain_revocable(self):
+        places = ["annex", "library", "garage", "archive"]
+        versions = self.grow([(f"The ramp to the {place} has been inspected.",
+                               f"A new key was issued for the {place}.") for place in places])
+        self.assertEqual([v["insight"] for v in versions], [f"My approach after visit {n}." for n in range(4)])
+        self.assertEqual(len(versions[-1]["events"]), 12)
+        first = versions[0]["events"][0]
+        self.f.owner(body="The access inspection was withdrawn.",reply_to=first)
+        self.model.return_value = offer()
+        self.wake()
+        # A reply may dispute an earlier source, or may reinforce it.
+        # Preserve its identity and show which inferences depend on it.
+        context = self.packet()["your_memory"]
+        cited, = [line for line in context["recent_dialogue"] if line.get("quoted")]
+        self.assertEqual((cited["id"], cited["text"]), (first, "The ramp to the annex has been inspected."))
+        identity, = [r for r in context["reminders"] if r.get("aspect")=="identity"]
+        self.assertEqual(identity["based_on_quote"], first)
+        # A real withdrawal removes the dependent inference on the next wake.
+        source, = [r for r in self.c.actor.reflections(limit=50) if r["events"]==[first]]
+        self.assertGreater(self.c.actor.forget_reflection(source["id"]), 1)
+        self.ask("How do you plan to handle access?")
+        self.wake()
+        self.assertNotIn(versions[-1]["insight"], str(self.packet()))
 
     def teach(self):
         event = self.ask()
@@ -183,6 +244,29 @@ class OwnerMemory(TestCase):
         self.assertEqual([item.get("topic") for item in reminders], [None, "compiler"])
         self.assertEqual([s["id"] for s in reminders[-1]["sources"]], [event])
 
+    def test_earlier_speakers_are_relative_to_the_same_cold_participant(self):
+        self.ask("Several people missed the shuttle last week. What would you try?")
+        idea = "I'd try moving the stop closer to the entrance."
+        self.model.return_value = offer(idea)
+        self.wake()
+        self.ask("We changed the schedule and everyone got there. Does that change your mind?")
+        self.model.return_value = offer("I'd keep the new schedule.")
+        self.wake()
+        turn = self.packet()
+        received = turn["your_memory"]["recent_dialogue"]
+        sent = turn["your_memory"]["your_previous_replies"]
+        self.assertEqual(len(received), 1)
+        self.assertNotIn("entrance", str(received))
+        self.assertLess(received[0]["id"], sent[0]["id"])
+        history = received + sent
+        self.assertEqual([line["speaker"] for line in history], ["owner","you"])
+        self.assertEqual([line["basis"] for line in history],
+                         ["participant statement", "your past words only"])
+        self.assertEqual(list(history[-1])[:2], ["speaker","basis"])
+        self.assertEqual(history[-1]["text"], idea)
+        self.assertNotIn("entrance", turn["message"])
+        self.assertIn("schedule", turn["message"])
+
     def test_first_fresh_case_reopens_signed_original_and_only_the_operator_sees_the_lesson(self):
         first = self.teach()
         c = self.c
@@ -307,6 +391,113 @@ class OwnerMemory(TestCase):
         self.assertNotIn("Invalidated.",str(self.c.actor.reflections()))
         self.assertNotIn("Magnolia.",[i["body"] for i in self.f.history()])
 
+    def test_a_reconsidered_view_waits_for_a_confirmed_private_reply(self):
+        def proposal(position, index):
+            body, usage = offer(reply="Let's compare the evidence.", lesson=position)
+            data = json.loads(body)
+            data["reflection"].update(aspect="view", replaces=index)
+            return json.dumps(data), usage
+
+        self.ask()
+        self.model.return_value = proposal("Wait for a compiler dry run.", 0)
+        self.wake()
+        self.ask("The compiler dry run passed twice.")
+        self.model.return_value = proposal("The compiler now looks ready.", 2)
+        def lose(packet):
+            result = self.p.exchange(packet)
+            if packet["action"] == "deliver":
+                raise TimeoutError
+            return result
+        self.wake("check slot", lose)
+        row, = self.c.actor.reflections()
+        self.assertFalse(row["revised"])
+        self.wake("idle")
+        self.wake("idle")
+        active, = [r for r in self.c.actor.reflections() if not r["revised"]]
+        self.assertEqual(active["replaces"], row["id"])
+        self.assertEqual(len(self.c.requests("deliver")), 2)
+        self.assertEqual(self.model.call_count, 2)
+        self.ask("How do you feel about that compiler release?")
+        self.model.return_value = offer("Ready for review.")
+        self.wake()
+        cards = self.packet()["your_memory"]["reminders"]
+        self.assertEqual([c["thought"] for c in cards if c.get("aspect")], [active["insight"]])
+        self.assertNotIn(active["insight"], str(self.f.history()))
+        self.f.group_question()
+        self.model.return_value = "Let's check the results.", (4,2)
+        self.wake()
+        self.assertNotIn(active["insight"], str(self.model.call_args))
+
+    def test_a_late_receipt_cannot_overwrite_a_more_recent_feeling(self):
+        from studio import agent_local
+        with patch.object(agent_memory, "commit"):
+            for feeling in ("concerned", "warm"):
+                self.ask()
+                self.model.return_value = offer(feeling=feeling)
+                self.wake()
+        with self.c.actor.store(write=True) as db:
+            rows = list(db.execute("SELECT request FROM agent_pending_insights ORDER BY rowid DESC"))
+            self.assertEqual(len(rows),2)
+            for row in rows:
+                agent_memory.commit(db,row["request"],agent_local.now())
+                self.assertEqual(agent_memory.recent_mood(db,agent_local.now())["feeling"],"warm")
+
+    def test_ordinary_replies_leave_the_original_mood_and_its_age_alone(self):
+        def saved():
+            with self.c.actor.store() as db:
+                return tuple(db.execute("SELECT feeling, at, turn FROM agent_delivery_style").fetchone())
+        self.ask("How are you?")
+        self.model.return_value = offer(feeling="warm")
+        self.wake()
+        original = saved()
+        self.assertEqual(original[0], "warm")
+        for question in ("What have you learned?", "Can we talk tomorrow?"):
+            self.ask(question)
+            self.model.return_value = offer()
+            self.wake()
+            self.assertIn('"feeling":"warm"', self.model.call_args.kwargs["instructions"])
+            self.assertEqual(saved(), original)
+
+    def test_mood_is_a_receipted_local_hint_across_audiences(self):
+        from studio import agent_local
+        def mood(after=0):
+            with self.c.actor.store() as db:
+                return agent_memory.recent_mood(db, agent_local.now()+after)
+
+        def lose_response(packet):
+            result = self.p.exchange(packet)
+            if packet["action"] == "deliver":
+                raise TimeoutError
+            return result
+
+        self.ask()
+        self.model.return_value = offer(feeling="curious")
+        self.wake("check slot", lose_response)
+        self.assertIsNone(mood())
+        self.wake("idle")
+        self.assertEqual(mood()["feeling"], "curious")
+        self.assertEqual(mood(2400)["weight"], .5)
+        self.assertIsNone(mood(14400))
+        self.assertFalse(self.c.actor.reflections())
+        self.f.group_question()
+        inbox.post(self.p.agent,self.f.member,"Can we compare notes?",self.p.exchange,
+                   operation="compare",needs_reply=True)
+        self.model.return_value = "Yes.", (4,2)
+        for _ in range(2):
+            self.wake()
+            request = str(self.model.call_args)
+            self.assertIn("curious",request)
+            self.assertIn(self.profile,request)
+            self.assertNotIn(self.secret,request)
+            self.assertNotIn("your_memory",request)
+        self.ask("What do you think?")
+        self.model.return_value = offer(feeling="neutral")
+        self.wake()
+        self.assertIn("curious", str(self.model.call_args))
+        self.assertIsNone(mood())
+        self.assertNotIn("curious", str(self.p.sent))
+        self.assertEqual(len(self.c.requests("deliver")), 4)
+
     def test_lost_delivery_reconciles_without_resending_or_repeating_inference(self):
         self.ask()
         self.model.return_value = offer(lesson="Prefer green Magnolia builds.")
@@ -323,6 +514,24 @@ class OwnerMemory(TestCase):
         self.assertEqual(len(self.c.requests("deliver")),1)
         self.assertEqual(len([p for p in self.c.requests("poll") if "receipt" in p]),1)
         self.assertEqual(self.model.call_count,1)
+
+    def test_draft_ineligible_for_history_is_held_locally_without_starving_later_messages(self):
+        self.teach()
+        delivered = self.c.requests("deliver")
+        self.ask("Is Magnolia still the compiler target?")
+        self.model.return_value = offer("Call the private number.", lesson="Never learn this draft.", used=[2])
+        self.wake("held")
+        self.assertTrue(self.packet()["your_memory"]["reminders"])
+        self.assertEqual(self.c.requests("deliver"), delivered)
+        self.assertNotIn("Never learn this draft", str(self.c.actor.reflections()))
+        self.ask("Tell me about the new layout.")
+        self.model.return_value = offer("The layout is ready for review.")
+        self.wake()
+        self.assertEqual(len(self.c.requests("deliver")), len(delivered)+1)
+        self.assertEqual(self.c.requests("deliver")[-1]["body"], "The layout is ready for review.")
+        self.wake("held")  # The first draft still awaits manual review.
+        self.assertEqual(self.model.call_count,3)
+        self.assertEqual(len(self.c.requests("deliver")),len(delivered)+1)
 
     def test_missing_first_receipt_does_not_starve_a_later_lesson(self):
         from studio import agent_memory_mail

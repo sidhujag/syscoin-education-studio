@@ -6,6 +6,7 @@ from studio import agent_arrival, agent_wasm, org_peer_access, org_peer_tasks, o
 from studio.agent import Agent
 from studio.agent_peers import Client
 from studio.agent_store import encode
+from tests import peer_reviews
 from tests import test_peer_placement as placement
 from tests.test_agent_tools import copy_tool
 from tests.test_org_formation import place
@@ -471,6 +472,8 @@ class Tasks(TestCase):
         tool.pop("tests")
         tool.update(abi=agent_wasm.ABI,runtime="wasmtime=="+agent_wasm.ENGINE)
         ref = self.post(self.dan,dict(recipe(self.key),format="tool",artifact=tool))
+        with self.p.db() as db:
+            peer_reviews.review(db, self.p.now, ref)
         check = evidence(ref,"pass","local")
         self.post(self.bob,check)
         def receipt(client):

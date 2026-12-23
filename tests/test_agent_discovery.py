@@ -4,7 +4,9 @@ import json
 from unittest import TestCase, skipUnless
 from unittest.mock import patch
 
+from tests.tool_signatures import sign_release
 from studio import agent_cloud, agent_decisions, agent_local, agent_models, agent_tools, agent_wasm, org_store
+from studio import source_ref
 from studio.agent import Agent
 from studio.agent_connector import Studio, Unavailable
 from tests import test_agent_decisions as fixture
@@ -39,7 +41,9 @@ class Connected(TestCase):
         self.agent.connect(self.reader, reconcile=False)
 
     def goal(self, **kw):
-        return self.agent.goal(NAME, **dict(dict(tool="auto", args=VALUE, shared=True, exact=True), **kw))
+        if "args" not in kw:
+            kw.update(source_ref.record(VALUE))
+        return self.agent.goal(NAME, **dict(dict(tool="auto", shared=True, exact=True), **kw))
 
     def decision(self, goal):
         return self.agent.run(goal=goal, route=fixture.LLAMA, decide=True)
@@ -124,7 +128,7 @@ class Methods(Connected):
             result = agent_tools.evaluate(db, reviewer, tool["id"], tool["version"], BLIND,
                                           objective=NAME, request_id=key, now=self.now)
             self.assertTrue(result["ok"], result)
-            agent_tools.approve(db, reviewer, tool["id"], tool["version"], now=self.now, reason="Checked.")
+            sign_release(db, reviewer, tool["id"], tool["version"], now=self.now, reason="Checked.")
 
     def native(self, *, approve=True):
         with org_store.database(self.team, write=True) as db:
@@ -155,7 +159,7 @@ class Methods(Connected):
             with self.subTest(title=title):
                 self.assertEqual(self.agent.retrieve(card), card)
                 self.assertNotIn("manifest", card)
-                goal = self.agent.goal(title, tool="auto", args=VALUE, shared=True, exact=True)
+                goal = self.agent.goal(title, tool="auto", **source_ref.record(VALUE), shared=True, exact=True)
                 self.assertEqual(self.agent.run(goal=goal, steps=3)["text"], "driver")
                 tool = self.agent.inspect()["checkpoints"][-2]["receipt"]["tool"]
                 self.assertEqual((tool["operation"], tool["digest"]), (card["operation"], card["digest"]))
@@ -176,7 +180,7 @@ class Methods(Connected):
         self.link(kinds=["read"])
         self.assertTrue(self.agent.search("diagnostics"))
         self.assertEqual(self.agent.run(goal=self.goal())["state"], "help")
-        self.assertFalse(self.agent.inspect()["checkpoints"])
+        self.assertEqual([r["phase"] for r in self.agent.inspect()["checkpoints"]], ["input"] * 3)
 
     def test_selection_precedes_truncation_and_excludes_wrong_type(self):
         tool = self.native()
@@ -223,12 +227,15 @@ class Methods(Connected):
         note = self.agent.remember("Private crate[never].")
         with patch.object(self.reader, "methods", side_effect=AssertionError("Personal material")):
             self.assertEqual(self.agent.run(goal=self.goal(args=None, memories=[note]))["state"], "help")
-            key = self.agent.goal(NAME, examples=fixture.CASES, shared=True, args=VALUE, exact=True)
+            key = self.agent.goal(NAME, examples=fixture.CASES, shared=True, **source_ref.record(VALUE), exact=True)
             self.assertEqual(self.agent.run(goal=key)["method"]["decision"], "author")
             self.assertEqual(self.agent.run(goal=key, steps=3)["text"], "driver")
         with patch.object(self.reader, "use_shared", wraps=self.reader.use_shared) as invoke:
             goal = self.agent.goal(NAME + " confidential brief", args=VALUE, tool="auto",
                                    shared=True, exact=True, memories=[note])
+            self.assertEqual(self.agent.run(goal=goal, steps=3)["state"], "help")
+            invoke.assert_not_called()
+            self.agent.replan(goal, tool=NAME, shared=True, selection=source_ref.locate(VALUE, VALUE))
             self.assertEqual(self.agent.run(goal=goal, steps=3)["text"], "driver")
             self.assertEqual(invoke.call_args.args[2], VALUE)
             self.assertNotIn("never", str(invoke.call_args))
@@ -254,7 +261,7 @@ class Methods(Connected):
         with patch.object(self.reader, "use_shared", side_effect=AssertionError("Equally relevant local tool")):
             first = self.goal()
             self.assertEqual(self.agent.run(goal=first, steps=3)["text"], "driver")
-            self.assertEqual(self.agent.inspect()["checkpoints"][0]["value"]["tool"]["id"], local["id"])
+            self.assertEqual(self.agent.inspect()["checkpoints"][1]["value"]["tool"]["id"], local["id"])
         second = self.goal()
         self.team.rename(self.team.with_suffix(".offline"))
         self.assertEqual(self.agent.run(goal=second, steps=3)["text"], "driver")
@@ -315,7 +322,7 @@ class Methods(Connected):
         local = self.agent.synthesize("Personal parser", fixture.CASES, objective=NAME)
         self.assertTrue(local["ok"])
         shared = self.goal()
-        private = self.agent.goal("Personal parser", tool="auto", args=VALUE, shared=True, exact=True)
+        private = self.agent.goal("Personal parser", tool="auto", **source_ref.record(VALUE), shared=True, exact=True)
         self.agent.message("coordinator", "Keep this in the outbox.")
         fleet = agent_cloud.Fleet(None, None)
         fleet.slot = lambda name: self.agent.path
@@ -351,7 +358,7 @@ class Methods(Connected):
             review = agent_tools.evaluate(db, reviewer, revision["id"], 2, cases,
                                           objective=NAME, request_id="second", now=self.now)
             self.assertTrue(review["ok"], review)
-            agent_tools.approve(db, reviewer, revision["id"], 2, now=self.now, reason="Reviewed again.")
+            sign_release(db, reviewer, revision["id"], 2, now=self.now, reason="Reviewed again.")
         self.reopen()
         with patch.object(self.reader, "use_shared", side_effect=AssertionError("Silent upgrade")):
             self.assertEqual(self.agent.run(goal=goal, steps=2)["state"], "help")
@@ -407,7 +414,11 @@ class Methods(Connected):
         self.native()
         self.agent.synthesize("diagnostics", fixture.CASES, objective=NAME)
         with patch.object(agent_wasm, "run", wraps=agent_wasm.run) as invoke:
-            failed = self.agent.run(goal=self.goal(args="missing"), steps=3)
+            held = self.agent.run(goal=self.goal(args="missing"), steps=3)
+            self.assertEqual(held["state"], "help")
+            invoke.assert_not_called()
+            value = "crate[" + "x" * (agent_wasm.LIMITS["output_bytes"] + 1) + "] @3"
+            failed = self.agent.run(goal=self.goal(**source_ref.record(value)), steps=3)
         self.assertEqual(failed["state"], "failed")
         self.assertTrue(failed["tool_receipt"]["tool"]["shared"])
         self.assertIn("coordinator", failed["contacts"])

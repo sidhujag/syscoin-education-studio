@@ -6,7 +6,7 @@ from .agent_connector import Unavailable, operation_key
 from .agent_store import digest
 
 
-def _transfer(author, learned, objective, goal, demonstrations):
+def _transfer(author, learned, objective, goal, demonstrations, assigned):
     studio, binding = author._studio, author._binding
     op = operation_key(binding, "tool", learned["id"], learned["version"])
     with author.store() as db:
@@ -27,10 +27,12 @@ def _transfer(author, learned, objective, goal, demonstrations):
         studio._check(db, author.identity, "tool", expected=binding)
         if org_expenses.current(db) != objective:
             raise Unavailable("The receiving organization's objective changed.")
+    if not assigned():
+        raise Unavailable("The assignment was withdrawn.")
     if not prior:
         author.share("tool", learned["id"], version=learned["version"])
     if not prior or prior["state"] != "shared":
-        author.sync(only=op)
+        author._sync(op, assigned=assigned)
     return op
 
 
@@ -46,15 +48,12 @@ def _receipt(db, author, op, objective):
     return json.loads(transfer[0])
 
 
-def inspect_candidate(author, reviewers, learned, *, objective, cases, goal, demonstrations):
-    """The host supplies precommitted blind cases. Only the assigned reviewer can promote.
-
-    One workspace transaction covers the holdout measurement, retained regression
-    checks and active pointer. The transfer and review have independent replay keys.
-    """
-    op = _transfer(author, learned, objective, goal, demonstrations)
+def inspect_candidate(author, reviewers, learned, *, objective, cases, goal, demonstrations, assigned):
+    """Run the blinded check once. Publication requires separate management decisions."""
+    op = _transfer(author, learned, objective, goal, demonstrations, assigned)
     studio, binding = author._studio, author._binding
-    # Never acquire a personal slot while holding the shared write lock.
+    # Check the reviewer's private slot before entering the shared transaction.
+    # Only the coordinator's independent assignment snapshot is read inside it.
     with studio._db() as db:
         data = _receipt(db, author, op, objective)
     reviewer = reviewers.get(data["reviewer"])
@@ -65,6 +64,8 @@ def inspect_candidate(author, reviewers, learned, *, objective, cases, goal, dem
         if private.execute("SELECT paused FROM person").fetchone()[0]:
             raise Unavailable("The reviewer is paused.")
     with studio._db(write=True) as db:
+        if not assigned():
+            raise Unavailable("The assignment was withdrawn.")
         if _receipt(db, author, op, objective) != data:
             raise Unavailable("The transfer changed while the reviewer was preparing.")
         reviewer._studio._check(db, reviewer.identity, "review", expected=reviewer._binding)
@@ -72,17 +73,28 @@ def inspect_candidate(author, reviewers, learned, *, objective, cases, goal, dem
         now = studio._now()
         row, _ = agent_tools._version(db, key, version)
         if (row["author"] != binding.actor or row["reviewer"] != who or row["digest"] != learned["digest"]
-                or row["state"] not in ("pending", "approved", "rejected")):
+                or row["state"] not in ("pending", "checked", "approved", "rejected")):
             raise Unavailable("The shared artifact is no longer current.")
-        check = agent_tools.evaluate(db, who, key, version, cases, objective=objective,
-                                     request_id=digest(["blind", op]), now=now)
-        if check["ok"] and row["state"] == "pending":
-            agent_tools.approve(db, who, key, version, now=now,
-                                reason="All independent examples and required regression cases passed.")
-        if check["ok"] and not agent_tools._active(db, key, version, now):
+        if row["state"] == "rejected" and not row["evidence"]:
+            return dict(operation=op, reviewer=who, tool=key, version=version,
+                        passed=False, fresh=[0, 0], retained=[0, 0], usage_ref=None)
+        try:
+            check = agent_tools.evaluate(db, who, key, version, cases, objective=objective,
+                                         request_id=digest(["blind", op]), now=now)
+            current, _ = agent_tools._version(db, key, version)
+            if check["ok"] and current["state"] == "checked":
+                # A cached test result can outlive the proposal or its route.
+                _, remaining = agent_tools._review_status(db, current, now)
+                if not remaining:
+                    raise Unavailable("Recheck the approval request.")
+                return dict(tool=key, version=version, awaiting=remaining[0])
+        except ValueError:
+            raise Unavailable("Recheck the current version and its reporting line.") from None
+        if check["ok"] and current["state"] != "rejected" and not agent_tools._active(db, key, version, now):
             raise Unavailable("A later version has replaced this release.")
         previous = check.get("regression", {})
-        return dict(operation=op, reviewer=who, tool=key, version=version, passed=check["ok"],
-                    fresh=[check["passed"], check["total"]],
+        return dict(operation=op, reviewer=who, tool=key, version=version,
+                    passed=check["ok"] and current["state"] == "approved",
+                    fresh=[0, 0] if check.get("phase") == "transfer" else [check["passed"], check["total"]],
                     retained=[previous.get("passed", 0), previous.get("total", 0)],
                     usage_ref=check["usage_ref"])

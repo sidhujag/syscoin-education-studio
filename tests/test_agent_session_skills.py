@@ -151,8 +151,13 @@ class Personal(TestCase):
             self.assertTrue(receipt["ok"])
             self.assertTrue(agent_tools.discover(db,"coordinator"))
             self.assertEqual(skills.snapshot(db,"coordinator"),[])
-            agent_tools.submit(db,"coordinator",receipt["id"],receipt["version"],now=NOW)
+            with self.assertRaises(ValueError):
+                agent_tools.submit(db,"coordinator",receipt["id"],receipt["version"],now=NOW)
             self.assertEqual(skills.snapshot(db,"coordinator"),[])
+            other = agent_tools.synthesize(db,"protocol","first field",TRAIN,
+                                            objective="example",request_id="staff",now=NOW)
+            agent_tools.submit(db,"protocol",other["id"],other["version"],now=NOW)
+            self.assertEqual(skills.snapshot(db,"protocol"),[])
 
     def test_relevant_tool_survives_catalog_limit_and_withdrawal(self):
         original = self.add()

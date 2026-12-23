@@ -4,7 +4,19 @@ import json
 import re
 
 MODEL = "gpt-live-1.2"
-LENGTH = 30*60
+# An authored caption has no receipt for the last sample. Keep it distinct
+# on the wire so an older consumer can only ignore an unsupported event.
+OUTPUT_DRAFT = "session.output_draft.delta"
+
+
+def voice_draft(text):
+    """Keep the provenance visible even in text-only excerpts."""
+    return "[Voice draft, playback unconfirmed] " + text
+
+
+# The signed transport needs a finite outer bound even when a client
+# disappears. Studio authentication and verified attendance expire sooner.
+LENGTH = 24*60*60
 RECEIPT_GRACE = 8
 KEY = re.compile(r"[A-Za-z0-9_-]{1,180}")
 VOICES = ("marin","ash","stone","shimmer","ballad","quartz","cinder","verse",
@@ -22,6 +34,44 @@ BACKGROUND_CHECKS = 3 + MAX_BACKGROUND // (HINT_BYTES - 3)
 RECALL = b"operator-live-recall"
 MAX_FRAME = 2 * 1024 * 1024
 _UNAVAILABLE = "The operator's Live connection is unavailable."
+
+
+def profiles(raw):
+    """Only immutable rendering options belong in the public identity map."""
+    def unique(items):
+        result = dict(items)
+        if len(result) != len(items):
+            raise ValueError("Duplicate call setting.")
+        return result
+
+    try:
+        values = json.loads(raw, object_pairs_hook=unique)
+        if isinstance(values, dict) and all(
+                name and isinstance(media, dict)
+                and {"avatar_id", "voice_id"} <= media.keys()
+                <= {"avatar_id", "voice_id", "avatar_model", "language_code"}
+                and all(isinstance(v, str) and re.fullmatch(r"[A-Za-z0-9_.-]{1,160}", v)
+                        for v in media.values())
+                for name, media in values.items()):
+            if all(len({row[key] for row in values.values()}) == len(values)
+                   for key in ("avatar_id", "voice_id")):
+                return values
+    except (RecursionError, ValueError, TypeError):
+        pass
+    raise ValueError("Check the configured call identities. Use one distinct face and voice per member.")
+
+
+def persona(actor, *, worker=False):
+    """Resolve the saved media identity. Never accept provider options from a caller."""
+    import os
+    raw = os.getenv("AGENT_ANAM" if worker else "STUDIO_ANAM")
+    return profiles(raw).get(actor) if raw else None
+
+
+def media_id(media):
+    """The signed invitation binds a provider and face/voice pair, never either credential."""
+    from hashlib import sha256
+    return "anam-" + sha256(json.dumps(media, sort_keys=True).encode()).hexdigest()
 
 
 def _decode(raw):
@@ -64,8 +114,8 @@ def sdk(key, *, observe_headers=None):
         yield client.live
 
 
-def _offer(sdp,screen):
-    """Only an explicit screen offer may negotiate one outbound H.264 track."""
+def _offer(sdp,screen,*,camera=False):
+    """The caller can send video only on an explicit screen offer. An agent may have a return track."""
     if not isinstance(sdp,str) or not sdp.startswith("v=0"):
         return False
     # A direction or codec elsewhere in the SDP says nothing about this track.
@@ -78,7 +128,7 @@ def _offer(sdp,screen):
     if not any(section[0].startswith("audio ") for section in sections):
         return False
     video=[section for section in sections if re.match(r"video(?:\s|$)",section[0],re.I)]
-    if not screen:
+    if not screen and not camera:
         return not video
     if len(video)!=1:
         return False
@@ -88,7 +138,8 @@ def _offer(sdp,screen):
             or "RTP" not in fields[2].split("/")[:-1]):
         return False
     directions=[a for a in attributes if a in ("a=sendonly","a=recvonly","a=sendrecv","a=inactive")]
-    if directions!=["a=sendonly"]:
+    direction = ("sendrecv" if screen else "recvonly") if camera else "sendonly"
+    if directions!=["a="+direction]:
         return False
     codecs={}
     for line in attributes:

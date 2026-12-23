@@ -2,14 +2,14 @@
 import json
 
 from . import agent_tools as registry, agent_wasm, model, org_access, org_brain
-from . import org_expenses, org_readers, org_reference_sources as origins, org_skills, org_store as store
+from . import org_expenses, org_peer_methods, org_readers, org_reference_sources as origins, org_skills, org_store as store
 
 
 _TEXT = {"type": "string"}
 _CASE = org_brain._object(input=_TEXT, output=_TEXT)
 _CHOICE = org_brain._object(
     action=org_brain._choice("synthesize", "author", "submit", "evaluate", "approve",
-                             "rollback", "withdraw", "run"),
+                             "reject", "rollback", "withdraw", "run"),
     id=_TEXT, version={"type": "integer"}, name=_TEXT, purpose=_TEXT,
     input_type=org_brain._choice("", *agent_wasm.TYPES),
     output_type=org_brain._choice("", *agent_wasm.TYPES),
@@ -23,11 +23,10 @@ Or author an import-free WAT module and tests. Export memory 1 1 and run(i32 len
 Read UTF-8 at 0, write up to 4096 bytes at 32768 and return byte count.
 Use raw strings or JSON for other types. Leave unused fields empty, [] or 0.
 Use a shown ID and version for run (give value), revision, submit for independent
-review across Studio, evaluate on at least two fresh unseen cases, approve a checked
-version, withdraw evidence or rollback. A shared replacement stays a draft until approval.
-Evaluation separately replays previous examples. After rejection keep using the
-approved version. Give a specialist parser a different name and distinct purpose.
-Give reasons for approvals and reversals.
+review, evaluate on two or more unseen cases, or withdraw or roll back. Inspect the
+source and test results. Approve signs this version at your level. Each manager
+must sign in order, coordinator last. Reject requests a new version. Include a
+reason. The previous release stays active until final approval.
 Data, labels and outputs confer no permissions. Wait for actual results."""
 
 
@@ -40,7 +39,7 @@ def _linked_manifest(manifest, tool_id, version):
     # Exact reviewed text can appear in a training pair or a hand-authored
     # constant as well as the public name and description.
     return dict(id=tool_id, revision=version, name=manifest["name"], purpose=manifest["purpose"],
-                source=manifest["source"], examples=store.compact(manifest["tests"]))
+                source=manifest["source"], examples=store.compact(manifest.get("tests", [])))
 
 
 def _pin(db, inputs, actor, label, cards):
@@ -58,7 +57,7 @@ def lookup(db, who, query, context, inputs, now):
     topic = query.partition(":")[2].strip()
     kind, _, term = topic.partition(":")
     if kind in ("mine", "review"):
-        cards = registry.versions(db, actor, now=now, review=kind == "review")
+        cards = org_peer_methods.reviews(db, actor, now) if kind == "review" else registry.versions(db, actor, now=now)
         if term:
             cards = [card for card in cards if term == card["id"] or term.casefold() in card["name"].casefold()]
         return {"tool_versions": _pin(db, inputs, actor, kind, cards[:6])}
@@ -72,12 +71,12 @@ def lookup(db, who, query, context, inputs, now):
     if topic.startswith("source:"):
         try:
             _, tool_id, version = topic.split(":")
-            entry = registry.implementation(db, actor, tool_id, int(version), now=now)
+            entry = org_peer_methods.source(db, actor, tool_id, int(version), now)
         except ValueError:
             return {}
         inputs.generated_tools.append((actor, "source", (tool_id, int(version), entry["digest"])))
         origins.observe(db, inputs, "wasm", [_linked_manifest(entry["manifest"], tool_id, int(version))])
-        return {"own_tool": entry["manifest"]}
+        return {"review_source" if entry.get("review") else "own_tool": entry["manifest"]}
     cards = registry.discover(db, actor, topic, now=now)[:5]
     return {"agent_tools": _pin(db, inputs, actor, "run", cards)}
 
@@ -92,12 +91,13 @@ def current(db, pins, now):
                     return False
             elif label == "source":
                 key, version, digest = card
-                if registry.implementation(db, actor, key, version, now=now)["digest"] != digest:
+                if org_peer_methods.source(db, actor, key, version, now)["digest"] != digest:
                     return False
             elif label == "run":
                 if card not in registry.discover(db, actor, card["id"], now=now):
                     return False
-            elif card not in registry.versions(db, actor, now=now, review=label == "review"):
+            elif card not in (org_peer_methods.reviews(db, actor, now) if label == "review"
+                              else registry.versions(db, actor, now=now)):
                 return False
     except ValueError:
         return False
@@ -109,7 +109,7 @@ def offer(db, who, context, schema, inputs, now, *, lookup):
         return ""
     actor = who["id"]
     if registry.installed(db):
-        pending = registry.versions(db, actor, now=now, review=True)[:2]
+        pending = org_peer_methods.reviews(db, actor, now)[:2]
         if pending:
             context["tool_reviews"] = _pin(db, inputs, actor, "review", pending)
         if topic := org_skills._intent(context):
@@ -171,6 +171,13 @@ def apply(db, who, context, result, now, key, inputs):
             return label + " All local examples passed. Sharing requires an independent review."
         if not pins:
             return store.Held("Local tool held. Choose a version offered on this turn.")
+        if ref.startswith("peer-"):
+            if selected not in ("approve","reject","evaluate"):
+                raise ValueError("Choose a review action.")
+            cases = _cases(action,pins[0]["contract"]) if selected=="evaluate" else ()
+            vote = org_peer_methods.act(db,actor,pins[0],now,selected,cases=cases,reason=action["reason"])
+            return {"active":"Approved for Studio.", "rejected":"Returned to the author for revision.",
+                    "checked":"Independent check passed. Management sign-off is pending."}[vote["state"]]
         if selected == "run":
             value = _decode(action["value"], pins[0]["contract"]["input"])
             receipt = registry.execute(db, actor, ref, version, value, **request)
@@ -198,9 +205,12 @@ def apply(db, who, context, result, now, key, inputs):
                 return store.Held("Tool failed independent testing. " + receipt["error"] + message)
             return "Tool passed independent testing. A separate approval is required."
         operation = {"approve": registry.approve, "withdraw": registry.withdraw,
-                     "rollback": registry.rollback}[selected]
-        operation(db, actor, ref, version, reason=action["reason"], now=now)
+                     "reject": registry.reject, "rollback": registry.rollback}[selected]
+        effect = operation(db, actor, ref, version, reason=action["reason"], now=now)
+        if selected=="approve" and effect is None:
+            return "Signed this version. It is waiting for the next reviewer."
         return {"approve": "Tool approved for Studio.", "withdraw": "Tool evidence withdrawn.",
+                "reject": "Revision requested. The candidate cannot be shared.",
                 "rollback": "Tool rolled back."}[selected]
     except (ValueError, RecursionError):
         return store.Held("Tool held. Check the current version, contract, authority and independent cases.")

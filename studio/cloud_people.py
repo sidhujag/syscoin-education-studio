@@ -107,9 +107,10 @@ def route(service, user, op, data, member):
 
 def audience(db, page, items):
     """Label people on the owner's authorized page without sharing email."""
+    from . import org_portraits
     group = page["group"]
     if group:
-        people = org_people.people(db, group["id"])
+        people = org_portraits.people(db, group["id"])
         if people:
             group["people"] = people
         ids = {item["member_id"] for item in items}

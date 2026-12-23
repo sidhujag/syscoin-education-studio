@@ -125,10 +125,14 @@ class GenesisFixture(TestCase):
         self.assertEqual(lab.receipt(original)["outcome"],"positive")
         with store.database(lab.path) as db:
             _,context,_=lab.packet(db,jobs.NOW+3)
-            choice=dict(kind="review",title="Check zksys-rpc-v1",evidence_jobs=[original],trial_check="meet_target")
+            choice=dict(kind="review",title="Check zksys-rpc-v1",evidence_jobs=[original],trial_check="meet_target",
+                        minimum_executions=1,benchmark_minimums={rpc.NAME:1})
             with self.assertRaises(store.Conflict):
                 org_evidence.prepare(db,context,choice)
-            self.assertTrue(org_evidence.prepare(db,context,dict(choice,title="Check lookup-v1"))[0])
+            with self.assertRaises(store.Conflict):
+                org_evidence.prepare(db,context,dict(choice,title="Check lookup-v1"))
+            matched=dict(choice,benchmark_minimums={"lookup-v1":1})
+            self.assertTrue(org_evidence.prepare(db,context,matched)[0])
 
     def test_negative_control_through_member_review_and_withdrawal(self):
         lab=receipts.Evidence()
@@ -163,7 +167,7 @@ class GenesisFixture(TestCase):
                 AND body LIKE '%10/16 synthetic RPC cases matched%' AND title LIKE '%negative'""").fetchone()[0],2)
             task=dict(title="Review zksys-rpc-v1",verify="Confirm the negative control misses its target.",
                       targets=[dict(subject="Offline reader",test="Did both runs miss the target?",accept="yes")],
-                      minimum_executions=2,trial_check="miss_target")
+                      minimum_executions=2,trial_check="miss_target",benchmark_minimums={rpc.NAME:2})
             with self.assertRaises(store.Conflict):
                 lab.trial_task(db,ctx,[1,2],**task)
             job=lab.trial_task(db,ctx,[2,3],**task)
@@ -181,7 +185,9 @@ class GenesisFixture(TestCase):
             review,=lab.fixture.offer(db,lab.boss)[0]["quality_inbox"]
             self.assertEqual(review["compute_trials"],trials)
             self.assertFalse(org_evidence.satisfied(dict(review,trial_check="meet_target")))
-            self.assertFalse(org_evidence.satisfied(dict(review,title="Review lookup-v1")))
+            self.assertEqual(review["benchmark_minimums"],{rpc.NAME:2})
+            self.assertTrue(org_evidence.satisfied(dict(review,title="Review lookup-v1")))
+            self.assertFalse(org_evidence.satisfied(dict(review,benchmark_minimums={"lookup-v1":2})))
             vote=quality.vote(job,evidence=[dict(target=1,disposition="yes",quote=finding)])
             self.assertEqual(lab.fixture.review(db,vote),"met")
             self.assertEqual(dict(org_growth._at_work(db,quality.AUTHOR)),{"verified":1})

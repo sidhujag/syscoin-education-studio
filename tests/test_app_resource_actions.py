@@ -17,6 +17,21 @@ class ResourceActions(TestCase):
         self.f.user.expires_at = self.f.now + 200
         self.enterContext(patch.object(cloud_apps, "time", SimpleNamespace(time=lambda: self.f.now)))
 
+    def test_app_request_keeps_the_decimal_identifier_before_routing(self):
+        headers = {"X-Studio-Request": "1", "Origin": self.f.service.config.origin, "content-type": "application/json"}
+        with patch.object(cloud_apps, "portal", return_value={}) as route:
+            for token, status in (("939126185500000128.0", 200), ("9.39126185500000128e17", 200),
+                                  ("735.00000000000001", 400), ("1e1000", 400)):
+                route.reset_mock()
+                raw = '{"action":"call","arguments":{"id":' + token + '}}'
+                response = self.f.http.post("/api/studio?op=apps", headers=headers, content=raw)
+                self.assertEqual(response.status_code, status)
+                if status == 200:
+                    self.assertIs(type(route.call_args.args[-1]["arguments"]["id"]), int)
+                    self.assertEqual(route.call_args.args[-1]["arguments"]["id"], 939126185500000128)
+                else:
+                    route.assert_not_called()
+
     def api(self, action, *, expected=200, **data):
         headers = {"X-Studio-Request": "1", "Origin": self.f.service.config.origin}
         reply = self.f.http.post("/api/studio?op=apps", headers=headers, json=dict(action=action, **data))

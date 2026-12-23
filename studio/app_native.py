@@ -1,5 +1,6 @@
 """Trusted Studio adapters. Describing a tool never runs it."""
 from dataclasses import dataclass, field, replace
+from functools import cached_property
 from secrets import token_hex
 
 from . import agent_apps, agent_arrival, app_mcp
@@ -35,6 +36,25 @@ class Context:
     @property
     def agent(self):
         return self.row is not None and not self.owner and not self.human
+
+    @cached_property
+    def placed(self):
+        from . import org_arrivals
+        return (self.agent and not self.row["sponsor"] and self.actor == self.row["member"]
+                and org_arrivals._state(self.db, self.row) == "placed")
+
+    def same_placement(self):
+        """Check the saved identity again at a private Mail or Meet read."""
+        from .org_apps import placement
+        current = self.placed and placement(self.db, self.actor)
+        return bool(current and current["id"] == self.row["id"] and current["reference"] == self.row["reference"])
+
+    @cached_property
+    def shared(self):
+        # An Apps context lasts one transaction. Never carry roster or grant
+        # decisions over a provider call, a new request, or an answer check.
+        from . import org_peer_resources
+        return org_peer_resources._scope(self.db, self.now, self.actor) if self.placed else None
 
 
 @dataclass(frozen=True)

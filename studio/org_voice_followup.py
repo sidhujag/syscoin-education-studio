@@ -188,7 +188,7 @@ def current_sources(db, call, now, approved):
     try:
         actor = call["actor"]
         ids = [int(key) for key in approved]
-        items = org_agent_history.anchors(db, now, actor, call["dm_cursor"], ids)
+        items = org_agent_history.sources(db, now, actor, call["dm_cursor"], ids)
         return {str(item["id"]):approved[str(item["id"])] for item in items
                 if item["sender"]=="owner" and item["thread"]=="dm:"+actor
                 and approved.get(str(item["id"]))==agent_memory.stamp(item)}
@@ -277,7 +277,7 @@ def _reminders(db, call, now, candidates):
                 or org_dialogue.amended(db,call["actor"],now,row["report"],[row["report"]])):
             continue
         try:
-            anchors = org_agent_history.anchors(db,now,call["actor"],row["message"],ids)
+            anchors = list(org_agent_history.sources(db,now,call["actor"],row["message"],ids))
         except (ValueError, store.Conflict):
             continue
         approved = json.loads(row["sources"])

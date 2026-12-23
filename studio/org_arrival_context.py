@@ -74,10 +74,16 @@ def recall(db, now, who, applicant, msg, ids, *, media=None):
 
 def check_recall(db, now, who, applicant, msg, data, body, *, media=None):
     """Recheck all context, including ordinary lines from this same private DM."""
-    view = recall(db, now, who, applicant, msg, data["recall"], media=media)
-    prior = [item for item in view["items"]
+    from . import agent_history
+
+    def read(group):
+        view = recall(db, now, who, applicant, msg, group, media=media)
+        return view["items"], view["check"]
+
+    items, check = agent_history.reopen(data["recall"], read)
+    prior = [item for item in items
              if item["id"] != msg["id"] or item.get("speech") or item.get("earlier")]
-    if (data["recall_check"] != view["check"]
+    if (data["recall_check"] != check
             or _separate(msg, prior) and not safe_answer(msg, body, history=True)):
         raise store.Conflict("Review the current evidence before answering privately.")
     return prior

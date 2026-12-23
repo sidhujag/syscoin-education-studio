@@ -10,14 +10,14 @@ from unittest import TestCase, skipUnless
 from unittest.mock import patch
 
 from studio.agent import Agent, main
-from studio import agent_inference, agent_local, agent_models, agent_wasm
+from studio import agent_inference, agent_local, agent_models, agent_wasm, source_ref
 from studio.model import StepError
 from tests.test_agent_runtime import QUESTION, EXAMPLES
 from tests.test_agent_tools import copy_tool, module
 
 LOG = "Build start\nBuild failed on source[helper] crate[stdio]\nDone"
-# This generalization passes the original crate examples, but selects the
-# first field on a log with two brackets. Rollback should restore crate only.
+# This reader passes all prior demonstrations, but a row with two
+# matching fields needs a choice before the rollback can interrupt it.
 BROADER = [dict(input="a field[zip] @first", output="zip"),
            dict(input="b source[second]!next", output="second")]
 
@@ -34,13 +34,13 @@ class Recovery(TestCase):
         new = self.a.synthesize("reader", BROADER, objective=QUESTION)
         self.assertTrue(new["ok"], new)
         self.assertEqual(new["version"], 2)
-        return self.a.goal(QUESTION, text=LOG, tool="reader")
+        return self.a.goal(QUESTION, text=LOG, selection=source_ref.locate(LOG, "source[helper]"), tool="reader")
 
     def revert(self):
         self.a.rollback_tool(self.tool["id"], 2, reason="Uses a different field.")
 
     def replan(self, goal):
-        self.a.replan(goal, tool="reader")
+        self.a.replan(goal, tool="reader", selection=source_ref.records(LOG, by_format=True))
         self.assertEqual(Agent(self.a.path).run(goal=goal, steps=3)["text"], "stdio")
 
     def command(self, *args, code=0):
@@ -165,6 +165,17 @@ class Recovery(TestCase):
             self.assertTrue(self.synthesize(code=1)["historical"])
             self.assertEqual(self.synthesize("--request-id", "new"), current)
 
+    def test_variable_field_label_requires_one_candidate_or_a_selection(self):
+        self.assertTrue(self.a.synthesize("reader", BROADER, objective=QUESTION)["ok"])
+        for line in (LOG, LOG.replace("source[helper] crate[stdio]", "crate[stdio] source[helper]")):
+            goal = self.a.goal(QUESTION, text=line, tool="reader", exact=True,
+                               selection=source_ref.records(line, by_format=True))
+            with self.subTest(line=line), patch.object(agent_wasm, "run", side_effect=AssertionError):
+                self.assertEqual(self.a.run(goal=goal, steps=3)["state"], "help")
+                self.assertEqual(Agent(self.a.path).run(goal=goal, steps=3)["state"], "help")
+            self.a.replan(goal, tool="reader", selection=source_ref.locate(line, "source[helper]"))
+            self.assertEqual(Agent(self.a.path).run(goal=goal, steps=3)["text"], "helper")
+
     def test_reversed_before_send_summary_after_restore(self):
         goal = self.revised()
         self.a.run(goal=goal, steps=2)
@@ -211,36 +222,36 @@ class Recovery(TestCase):
 
     def test_failed_plans_cannot_silently_replace_a_learned_version(self):
         p = Agent.create(self.home / "fresh", "Coder")
-        key = p.goal(QUESTION, text=LOG, examples=EXAMPLES)
+        key = p.goal(QUESTION, text=LOG, selection=source_ref.records(LOG, by_format=True), examples=EXAMPLES)
         tool = p.run(goal=key)["method"]
         for _ in range(2):
             with patch.object(agent_models, "complete", side_effect=StepError("declined", usage=(1, 1))):
                 self.assertEqual(p.run(goal=key)["state"], "failed")
             p.retry(key)
-        second = p.goal(QUESTION, text=LOG, examples=BROADER)
+        second = p.goal(QUESTION, text=LOG, selection=source_ref.records(LOG, by_format=True), examples=BROADER)
         self.assertEqual(p.run(goal=second)["method"]["version"], 2)
         p = Agent(p.path)
         with patch.object(agent_models, "complete") as sent:
             self.assertEqual(p.run(goal=key, steps=3)["state"], "help")
             sent.assert_not_called()
-        p.replan(key, tool=tool["name"])
+        p.replan(key, tool=tool["name"], selection=source_ref.locate(LOG, "source[helper]"))
         self.assertEqual(p.run(goal=key, steps=3)["text"], "helper")
 
     def test_no_evidence_or_empty_result_waits_for_real_input(self):
         key = self.a.goal(QUESTION, tool="reader")
         self.assertEqual(self.a.run(goal=key, steps=3)["state"], "help")
-        self.a.provide(key, LOG)
+        self.a.provide(key, LOG, selection=source_ref.records(LOG, by_format=True))
         self.assertEqual(self.a.run(goal=key, steps=3)["text"], "stdio")
-        key = self.a.goal(QUESTION, tool="reader", args="Build failed on crate[]", text=LOG)
+        key = self.a.goal(QUESTION, tool="reader", text=LOG, **source_ref.record("Build failed on crate[]"))
         self.assertEqual(self.a.run(goal=key, steps=3)["state"], "help")
-        self.a.replan(key, tool="reader", args="Build failed on crate[fixed]")
+        self.a.replan(key, tool="reader", **source_ref.record("Build failed on crate[fixed]"))
         self.assertEqual(self.a.run(goal=key, steps=3)["text"], "fixed")
 
     def test_planner_selects_verbatim_input_once_then_returns_to_saved_model(self):
         with self.a.store(write=True) as db:
             agent_inference.grant(db, self.a.actor, route="llama:worker", private=True)
         self.a.prefer("bm25:passages", objective=QUESTION)
-        goal = self.a.goal(QUESTION, text=LOG, tool="reader")
+        goal = self.a.goal(QUESTION, text=LOG, selection=source_ref.records(LOG, by_format=True), tool="reader")
         initial = agent_models.complete
 
         def complete(route, prompt, **kw):
@@ -253,4 +264,4 @@ class Recovery(TestCase):
             result = self.a.run(goal=goal, steps=3, route="llama:worker")
         self.assertEqual([call.args[0] for call in calls.call_args_list], ["llama:worker", "bm25:passages"])
         self.assertEqual(result["text"], "stdio")
-        self.assertEqual(self.a.inspect()["checkpoints"][0]["value"]["plan"], LOG.splitlines()[1])
+        self.assertEqual(self.a.inspect()["checkpoints"][1]["value"]["plan"], LOG.splitlines()[1])

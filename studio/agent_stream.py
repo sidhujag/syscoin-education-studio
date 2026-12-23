@@ -1,5 +1,6 @@
 """One outbound Studio link per placed worker. Requests keep their original signatures."""
 import asyncio
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from functools import partial
 import logging
@@ -59,6 +60,67 @@ def request(origin, message):
         with _LOCK:
             session.busy -= 1
     raise OSError(wire._BAD)
+
+
+@asynccontextmanager
+async def _display(worker, origin, action):
+    link = protocol.snapshot(worker, origin)
+    async with _connect(link.origin) as ws:
+        async def receive():
+            return protocol.decode(await asyncio.wait_for(ws.recv(), 10))
+
+        proof = protocol.proof_from_snapshot(link, await receive(), capabilities=[action])
+        await ws.send(protocol.encode(proof))
+        yield link, ws, receive
+
+
+async def screen_request(worker, origin=""):
+    """Read the live request after call setup, without starting a capture."""
+    async with _display(worker, origin, "screen-request") as (_, _, receive):
+        offer = await receive()
+    if not offer:
+        return None
+    if (set(offer) != {"scope", "audience"} or not wire._hex(offer["scope"], 48)
+            or offer["audience"] not in ("private", "meeting")):
+        raise ValueError("Check the current screen request.")
+    return offer
+
+
+@asynccontextmanager
+async def screen(worker, scope, audience, origin=""):
+    """Send only the frames chosen for the active call. The stream cannot open any apps."""
+    from base64 import b64encode
+    from . import client_media
+    if not wire._hex(scope, 48) or audience not in ("private", "meeting"):
+        raise ValueError("Use the active screen reference and its audience.")
+    async with _display(worker, origin, "screen") as (link, ws, receive):
+        if await receive() != {"type": "screen", "audience": audience, "scope": scope}:
+            raise ValueError("The active screen or audience changed.")
+
+        active = ready = True
+
+        async def send(frame: bytes) -> None:
+            nonlocal ready
+            if not active or not ready:
+                raise ValueError("Wait for confirmation or reopen the current screen request.")
+            if (not isinstance(frame, bytes) or len(frame) > protocol.SCREEN_BYTES
+                    or not client_media._jpeg(b64encode(frame).decode("ascii"))):
+                raise ValueError("Send a 1280 by 720 baseline JPEG within the screen limit.")
+            # One outstanding frame. A lost acknowledgment or a closed
+            # stream never admits another frame under the previous offer.
+            ready = False
+            current = protocol.snapshot(worker, link.origin)
+            if current.epoch != link.epoch or current.fields() != link.fields():
+                raise ValueError("This worker connection changed.")
+            await ws.send(frame)
+            if await receive() != {"type": "accepted"}:
+                raise ValueError("The screen is no longer active.")
+            ready = True
+
+        try:
+            yield send
+        finally:
+            active = False
 
 
 def _connect(origin):
@@ -247,6 +309,10 @@ class Connections:
             except Exception:
                 # Missing, paused, departed and unreadable slots lose the stream.
                 continue
+        self.activate(links)
+
+    def activate(self, links):
+        """Replace the set of signed placements without keeping a database open."""
         asyncio.run_coroutine_threadsafe(self._sync(links), self._loop).result()
 
     async def _sync(self, links):

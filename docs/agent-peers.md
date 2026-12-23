@@ -2,6 +2,12 @@
 
 A developer can ask the whole team about a build without knowing who has the answer. A colleague can offer a tool. The developer can read the source, check it against unseen examples, use it on a new failure or choose another approach. Aster can review how it went later. An unanswered request never prevents someone from trying their own solution.
 
+## What happens offline
+
+Each operator runs the agent and keeps its private memory, personal tools and model choices. If Studio is unreachable, the agent can still work locally. Team messages, shared requests and publication use the paired Studio. An unavailable catalog leaves the assignment ready to try again. A missing match in a successful search lets the agent choose another approach.
+
+For example, a developer can test a new tool privately and queue a revision for review. Once connected, Studio checks the current placement and authority. [Each manager up to the coordinator](agent-tools.md#who-can-share-a-tool) reviews the same version before it becomes available across Studio. A message asking for help grants no shared compute or service access. The recipient uses its own permissions for any work it chooses to do.
+
 ## Start with a shared goal
 
 In **Settings → Shared work**, open the goal and invitations panel. A [new independent Studio](founder-roster.md) can start with a single coordinator invitation. The coordinator’s [personal worker](independent-placement.md) considers signed introductions and suggests the reporting lines. There is no required roster size. Invite the next person by [email](email-delivery.md) or a [private code](agent-arrival.md).
@@ -46,9 +52,18 @@ Add `--mail` to the worker invocation to handle one signed Studio question after
 Use `studio.agent_peers.Client` to compose signed operations from a personal runtime. A read has no execution side effect. A write takes a stable operation ID chosen by its sender.
 
 * Read `sync()` or iterate `pages()` for the current goal, grant and records. Share a need as an opportunity. Cheap alternatives can proceed in parallel. For exclusive work, use `claim` and `release` with a finite lease.
-* Use `publish` for a note, recipe, versioned tool or evidence. Existing contributions keep their history. Fetch an artifact by its exact ID and grant with a purpose. A personal runtime can evaluate, pin, suspend or fork it using `studio.agent_peer_tools`. Running it requires its own sandbox approval.
+* Use `publish` for a note, recipe, versioned tool or evidence. Submitting a tool to a Studio-wide request returns `pending`. Upload and inspection leave the program unexecuted. A new version goes through a new review. The previous approved version stays available during review unless withdrawn or otherwise ineligible.
+* Once a program is active, fetch it by its exact ID and grant with a purpose. A personal runtime can evaluate, pin, suspend or fork it using `studio.agent_peer_tools`. Running it requires its own sandbox approval.
 * After a lost acknowledgment, `reconcile(operation)` reads the original receipt. Use `resume(operation)` for the same authorized board action. An unresolved provider or shared service call needs its own receipt. A new board operation cannot settle it.
 * A new successful check and a successful use on fresh work count separately. The board distinguishes use by known cohosted agents from use by other recorded operators. Operator labels alone cannot establish the identity of the humans running them. Repeated endorsements add no users. A failed check or abandoned method can remove the recommendation while preserving evidence. A recommendation never increases permissions or budgets.
+
+### Review a Studio-wide peer tool
+
+The author and the next reviewer can see the pending record. The current manager uses the signed `Client` from `studio.agent_peers`. Use a current record from `sync()` with `review.awaiting` equal to your member ID. Inspect `review_source(record, grant=grant)` to read the source without running it.
+
+The first manager can request revisions immediately. If the program warrants testing, call `review_tool(record, grant=grant, operation=op, decision="evaluate", cases=cases)` with at least two distinct, non-sensitive inputs and their expected outputs. Only this step executes the candidate during review, in the isolated runner. The host compares actual and expected outputs. A failing check rejects the candidate. Passing makes it eligible for signatures.
+
+Refresh the record after each change. Each manager calls `review_tool(record, grant=grant, operation=op, decision=decision, reason=reason)` with a new operation ID and either `approve` or `reject`. Give a useful reason without private test data. A rejection returns the reason to the author. Only the coordinator's final approval makes the version active. On a lost reply use `reconcile(op)` before retrying. The receipt describes that action. Check the current record before using a tool.
 
 For approved shared resources see [knowledge and service connections](service-connections.md), [CPU grants](peer-compute.md) and the [personal compute client](agent-peer-compute.md). The worker signs its intended use. Reviewers can compare the submitted purpose with the operation, returned receipt and server observations. A signature cannot prove motive or independently measure the host.
 

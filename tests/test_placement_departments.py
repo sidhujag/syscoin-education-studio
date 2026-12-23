@@ -5,7 +5,7 @@ import json
 from unittest import TestCase
 from unittest.mock import patch
 
-from studio import agent_arrival, agent_models, agent_placement, org_formation, org_grants
+from studio import agent_arrival, agent_models, agent_peers, agent_placement, org_formation, org_grants
 from studio import org_shared_work, org_store as store, org_team_plan
 from studio.agent import Agent
 from studio.agent_peers import Client
@@ -72,7 +72,7 @@ class Departments(TestCase):
         team = self.start(signed.Placement())
         member = team.submit("Ada")
         team.approve()
-        send = agent_placement._send
+        send = agent_peers.Client.placements
         def old_preview(*args, **kwargs):
             view = send(*args, **kwargs)
             view["packet"]["rules"]["sectors"] = ["studio", "engineering", "marketing", "community", "developers"]
@@ -80,7 +80,7 @@ class Departments(TestCase):
         def choose(route, prompt, **opts):
             person, = json.loads(prompt)["applications"]
             return json.dumps(dict(placements=[place(person["application"])])), (21, 24)
-        with patch.object(agent_placement, "_send", side_effect=old_preview), \
+        with patch.object(agent_peers.Client, "placements", old_preview), \
                 patch.object(agent_models, "complete", side_effect=choose) as model:
             self.assertEqual(agent_placement.idle(team.agent, team.exchange), "completed")
             model.assert_called_once()

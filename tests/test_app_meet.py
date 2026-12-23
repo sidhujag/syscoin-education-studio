@@ -58,6 +58,27 @@ class Calendar(TestCase):
         f.api.assert_not_called()
         t.service.swarm.org_api_request.assert_not_called()
 
+    def test_history_keeps_current_controls_without_another_calendar_read(self):
+        from unittest.mock import patch
+        f, t = self.f, self.team
+        event = tags.event(self.tag)
+        f.publish([event])
+        f.watch(event)
+        first = f.messages()
+        with t.db() as db:
+            ctx = owner(t.service, db, t.now)
+            change = tools(ctx)["attend"]
+            args = dict(member=tags.ACTOR, reference=first["meet"]["reference"], intent="leave")
+            visit = change.handler(ctx, args).data["meet"]
+        self.assertEqual(visit["state"], "staying out")
+        with patch.object(t.service.swarm, "org_calendar", side_effect=AssertionError("Older page")):
+            past = f.messages(page="&before=42")
+        self.assertEqual(past["meet"], visit)
+        self.assertEqual(past["calendar_tag"], self.tag)
+        self.assertIn("calendar", first)
+        self.assertNotIn("calendar", past)
+        f.api.assert_not_called()
+
     def test_private_read_revoked_while_open(self):
         t, f = self.team, self.f
         f.publish([tags.event(self.tag)])

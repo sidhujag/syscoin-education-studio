@@ -53,6 +53,7 @@ class PeerBuild(TestCase):
         exported = json.dumps(result) + "".join(board)
         self.assertFalse(any(case["output"] in exported for case in facts))
 
+        self.assertEqual(result["review"], dict(simulated_signatures=True, tool_calls=1, executions=2))
         self.assertEqual(build.call_count, 13)
         self.assertEqual(result["hosted_setup"]["model_calls"], 2)
         self.assertEqual(result["hosted_calls_after_placement"], 0)
@@ -77,9 +78,9 @@ class PeerBuild(TestCase):
         total = result["all_personal_attempts"]
         self.assertEqual((total["model_calls"], total["tool_calls"], total["executions"]), (11, 6, 9))
         self.assertEqual((total["reported_micros"], total["unpriced_calls"], total["cost_micros"]), (0, 6, None))
-        self.assertEqual(sandbox.call_count, total["tool_calls"])
+        self.assertEqual(sandbox.call_count, total["tool_calls"] + result["review"]["tool_calls"])
         inputs = [value for c in sandbox.call_args_list for value in c.args[2]]
-        self.assertEqual(len(inputs), total["executions"])
+        self.assertEqual(len(inputs), total["executions"] + result["review"]["executions"])
         self.assertNotIn(checked["cases"][-1]["input"], inputs)
 
     @skipUnless(agent_wasm.engine_path(), "Requires the tools extra.")
@@ -87,6 +88,7 @@ class PeerBuild(TestCase):
         team = self.enterContext(pilot.peer_workspace(postgres=False))
         pilot._arm(team, 0, "maker", [pilot._sample()], share=True,
                    examples=[pilot._sample(), pilot._sample(compound=True)])
+        pilot._review(team, pilot.work.report(team.reopen(0), "maker")["posted"])
         pilot._arm(team, 1, "good", [pilot._sample()], share=True,
                    checks=[pilot._sample(), pilot._sample(compound=True)])
         self.assertTrue(pilot._evidence(team)["recommended"])

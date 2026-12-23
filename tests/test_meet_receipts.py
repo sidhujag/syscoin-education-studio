@@ -1,6 +1,6 @@
 """Offline Meet receipts. Real relay and visit, in-process queues, disposable SQLite only."""
 import asyncio
-from base64 import b64encode
+from base64 import b64decode, b64encode
 from contextlib import asynccontextmanager
 import json
 from pathlib import Path
@@ -27,9 +27,16 @@ class Peer:
     def __init__(self):
         self.frames=[]
         self.done=asyncio.Event()
+        self.received=asyncio.Event()
 
     async def send(self,data):
         self.frames.append(json.loads(data)["data"]["chunk"])
+        self.received.set()
+
+    async def wait_frames(self, count=1):
+        while len(self.frames)<count:
+            self.received.clear()
+            await self.received.wait()
 
     async def __aiter__(self):
         await self.done.wait()
@@ -47,7 +54,16 @@ class Output(IsolatedAsyncioTestCase):
             return {"events":[]}
         floor=meet.Floor()
         peer=Peer()
-        await meet.relay(peer,events(floor),"bot_one","a",floor,save)
+        self.feedback=[]
+        feedback=self.feedback
+        class Live:
+            def __aiter__(self):
+                return events(floor)
+
+            async def send(self,event):
+                feedback.append(event)
+        await meet.relay(peer,Live(),"bot_one","a",floor,save)
+        self.chunks=peer.frames
         return len(peer.frames),[line["text"] for batch in batches for line in batch["lines"]]
 
     async def test_short_replies_cannot_change_a_previous_number(self):
@@ -111,6 +127,10 @@ class Output(IsolatedAsyncioTestCase):
                 yield words("Question",410,600,"input")
             with self.subTest(late=late):
                 self.assertEqual(await self.transcript(events),(0,["Question"]))
+                notice,=self.feedback
+                self.assertEqual(notice["type"],"session.thinking.append")
+                self.assertIn("not sent",notice["content"])
+                self.assertNotIn("Suppressed",notice["content"])
 
     async def test_sent_words_arrive_during_someone_elses_reply(self):
         async def events(floor):
@@ -195,6 +215,796 @@ class Output(IsolatedAsyncioTestCase):
                         meet,"time",Item(monotonic=lambda:clock)):
                     expected=["First","Next?"] if first_wins else ["Next?","Second"]
                     self.assertEqual(await self.transcript(events),(5,expected))
+
+    async def test_withheld_burst_uses_its_first_caption_even_after_thinking_time(self):
+        for next_start,expected in ((1160,(0,["Ready?"])),(1630,(1,["Ready?","New turn."]))):
+            clock=0
+            async def events(floor):
+                nonlocal clock
+                yield words("Ready?",0,200,"input")
+                clock=.95
+                self.assertTrue(floor.claim("b",FRAME))
+                clock=.98
+                yield Item(type="session.output_audio.delta",delta=b64encode(b"\1\2"*4320).decode())
+                yield words("Don't",980,1160)
+                clock=1.63
+                yield Item(type="session.output_audio.delta",delta=FRAME)
+                yield words("New turn." if next_start==1630 else " go.",next_start,next_start+20)
+            with self.subTest(start=next_start),patch.object(meet,"time",Item(monotonic=lambda:clock)):
+                self.assertEqual(await self.transcript(events),expected)
+
+    async def test_unplayed_text_cannot_displace_part_of_a_later_utterance(self):
+        for split in (True,False):
+            clock=0
+            async def events(_):
+                nonlocal clock
+                yield Item(type="session.output_audio.delta",delta=FRAME)
+                yield words("One.",0,20)
+                yield words("Unused.",20,40)
+                clock=1.
+                for _ in range(3):
+                    yield Item(type="session.output_audio.delta",delta=FRAME)
+                if split:
+                    yield words("Two",1000,1020)
+                    yield words(" more.",1020,1060)
+                else:
+                    yield words("Two more.",1000,1060)
+            with self.subTest(split=split),patch.object(meet,"time",Item(monotonic=lambda:clock)):
+                self.assertEqual(await self.transcript(events),(4,["One.","Two more."]))
+
+    async def test_late_caption_stays_with_the_pcm_before_the_interruption(self):
+        async def events(_):
+            yield Item(type="session.output_audio.delta",delta=FRAME)
+            yield words("Wait.",90,250,"input")
+            yield words("Earlier.",10,30)
+            yield words("Orphan.",30,50)
+            yield Item(type="session.output_audio.delta",delta=FRAME)
+            yield words("Later.",320,340)
+        self.assertEqual(await self.transcript(events),(2,["Wait.","Earlier.","Later."]))
+
+    async def test_a_voice_draft_cannot_become_a_peer_caption(self):
+        heard, saved = [], []
+        floor=meet.Floor()
+        floor.listeners["peer"]=heard
+        floor.admitted["peer"]=0
+        def record(batch):
+            saved.extend((line["role"],line["text"]) for line in batch["lines"])
+            return dict(events=[],saved=len(batch["lines"]))
+        async def events():
+            yield Item(type="session.output_audio.delta",delta=FRAME,start_ms=0,end_ms=20)
+            draft=Item(type="session.output_draft.delta",event_id="draft",delta="Proposed.",start_ms=0,end_ms=20)
+            yield draft
+            yield draft
+            yield Item(type=draft.type,event_id="absent",delta="Unplayed.",start_ms=20,end_ms=60)
+            yield Item(type="session.output_audio.delta",delta=FRAME,start_ms=20,end_ms=40)
+            yield words("Confirmed.",20,40)
+        await meet.relay(Peer(),events(),"bot_one","a",floor,record,name="Member")
+        self.assertEqual(saved,[("draft","Proposed."),("assistant","Confirmed.")])
+        self.assertEqual([msg["said"] for msg in heard],["Confirmed."])
+
+    async def test_delayed_offsets_cannot_move_a_frame_across_admission(self):
+        for timed in (False,True):
+            clock=0
+            floor=meet.Floor()
+            heard=[]
+            def packet(start):
+                timecodes=dict(start_ms=start,end_ms=start+20) if timed else {}
+                return Item(type="session.output_audio.delta",delta=FRAME,**timecodes)
+            async def events():
+                nonlocal clock
+                yield packet(900)
+                clock=.55
+                floor.listeners["late"]=heard
+                floor.admitted["late"]=clock
+                clock=.8
+                yield packet(1800)
+                yield words("Earlier.",900,920)
+                yield words("Current.",1800,1820)
+            with self.subTest(timed=timed),patch.object(meet,"time",Item(monotonic=lambda:clock)):
+                await meet.relay(Peer(),events(),"bot_one","a",floor,
+                                 lambda batch:dict(events=[],saved=len(batch["lines"])),name="Member")
+                self.assertEqual([line["said"] for line in heard],["Current."])
+
+    async def test_equal_pcm_duration_with_different_packet_boundaries(self):
+        for size in (6144,1024,512,256):
+            async def events(_):
+                for _ in range(6144//size):
+                    yield Item(type="session.output_audio.delta",delta=b64encode(b"\1\2"*size).decode())
+                yield words("Complete.",0,256)
+                yield words("No samples.",256,257)
+            with self.subTest(size=size):
+                self.assertEqual(await self.transcript(events),(6144//size,["Complete."]))
+
+    async def test_suppressed_tail_and_packet_size_do_not_change_a_fresh_reply(self):
+        for size in (20,80):
+            for late in (True,False):
+                clock=0
+                async def events(floor):
+                    nonlocal clock
+                    self.assertTrue(floor.claim("b",FRAME))
+                    yield Item(type="session.output_audio.delta",delta=FRAME)
+                    yield words("Withheld.",0,20)
+                    clock=.65
+                    yield words("Again?",400,650,"input")
+                    yield Item(type="session.output_audio.delta",delta=FRAME)
+                    clock=1.
+                    for _ in range(800//size):
+                        yield Item(type="session.output_audio.delta",
+                                   delta=b64encode(b"\3\4"*(24*size)).decode())
+                    if late:
+                        yield words("Tail.",20,40)
+                    yield words("Fresh.",1000,1800)
+                with self.subTest(size=size,late=late),patch.object(meet,"time",Item(monotonic=lambda:clock)):
+                    self.assertEqual(await self.transcript(events),(800//size,["Again?","Fresh."]))
+
+    async def test_resume_trims_the_suppressed_samples_even_inside_a_packet(self):
+        stale=b"\5\6"*480
+        fresh=b"\3\4"*(24*800)
+        for size in (len(stale),1600,len(stale+fresh)):
+            async def events(floor):
+                nonlocal clock
+                self.assertTrue(floor.claim("b",FRAME))
+                yield Item(type="session.output_audio.delta",delta=FRAME)
+                yield words("Withheld.",0,20)
+                clock=.65
+                yield words("Again?",400,650,"input")
+                clock=1.
+                samples=stale+fresh
+                for i in range(0,len(samples),size):
+                    yield Item(type="session.output_audio.delta",delta=b64encode(samples[i:i+size]).decode())
+                yield words("Tail.",20,40)
+                yield words("Fresh.",1000,1800)
+            clock=0
+            with self.subTest(packet_bytes=size),patch.object(meet,"time",Item(monotonic=lambda:clock)):
+                _,lines=await self.transcript(events)
+                self.assertEqual(lines,["Again?","Fresh."])
+                self.assertEqual(b"".join(map(b64decode,self.chunks)),fresh)
+
+    async def test_a_late_caption_cannot_release_the_tail_of_a_truncated_reply(self):
+        clock=0
+        async def events(floor):
+            nonlocal clock
+            self.assertTrue(floor.claim("b",FRAME))
+            yield Item(type="session.output_audio.delta",delta=FRAME)
+            yield words("Withheld.",0,20)
+            clock=.65
+            yield words("Again?",400,650,"input")
+            clock=1.
+            for _ in range(60):
+                yield Item(type="session.output_audio.delta",delta=FRAME)
+            yield words("Do not continue.",1000,2200)
+            clock=3.
+            yield Item(type="session.output_audio.delta",delta=FRAME,start_ms=3000,end_ms=3020)
+            yield words("Hello.",3000,3020)
+        with patch.object(meet,"time",Item(monotonic=lambda:clock)):
+            self.assertEqual(await self.transcript(events),(1,["Again?","Hello."]))
+
+    async def test_caption_without_pcm_cannot_borrow_the_next_untimed_burst(self):
+        clock=0
+        async def events(_):
+            nonlocal clock
+            yield Item(type="session.output_audio.delta",delta=FRAME)
+            yield words("One.",0,20)
+            yield words("Unplayed.",20,40)
+            clock=1.
+            yield Item(type="session.output_audio.delta",delta=FRAME)
+            yield words("Two.",1000,1020)
+        with patch.object(meet,"time",Item(monotonic=lambda:clock)):
+            self.assertEqual(await self.transcript(events),(2,["One.","Two."]))
+
+    async def test_incoming_speech_cannot_release_a_stalled_outgoing_fragment(self):
+        for timed in (True,False):
+            for start in (120,850):
+                clock=0
+                def packet(offset):
+                    return Item(type="session.output_audio.delta",delta=FRAME,
+                                **({"start_ms":offset,"end_ms":offset+20} if timed else {}))
+                async def events(floor):
+                    nonlocal clock
+                    self.assertTrue(floor.claim("b",FRAME))
+                    yield packet(100)
+                    yield words("First",100,120)
+                    clock=.5
+                    yield words("Interruption",220,400,"input")
+                    clock=.85
+                    yield packet(start)
+                    yield words("Last",start,start+20)
+                with self.subTest(timed=timed,start=start),patch.object(
+                        meet,"time",Item(monotonic=lambda:clock)):
+                    expected=(1,["Interruption","Last"]) if start==850 else (0,["Interruption"])
+                    self.assertEqual(await self.transcript(events),expected)
+
+    async def test_no_sample_can_back_two_independent_captions(self):
+        for pause in (.23,.83):
+            for missing in (True,False):
+                clock=0
+                async def events(_):
+                    nonlocal clock
+                    yield Item(type="session.output_audio.delta",delta=FRAME)
+                    yield words("First.",0,20)
+                    clock=pause-.10
+                    if missing:
+                        yield words("Missing.",20,40)
+                    clock=pause
+                    yield Item(type="session.output_audio.delta",delta=FRAME)
+                    yield words("Last.",int(pause*1000),int(pause*1000)+20)
+                with self.subTest(pause=pause,missing=missing),patch.object(
+                        meet,"time",Item(monotonic=lambda:clock)):
+                    self.assertEqual(await self.transcript(events),(2,["First.","Last."]))
+
+    async def test_later_timed_caption_keeps_its_untimed_packet_in_a_burst(self):
+        # Transport buffering can deliver two separate replies at once.
+        async def events(_):
+            yield Item(type="session.output_audio.delta",delta=FRAME)
+            yield words("First.",0,20)
+            yield words("Unplayed.",20,40)
+            yield Item(type="session.output_audio.delta",delta=FRAME)
+            yield words("Later.",1000,1020)
+        with patch.object(meet,"time",Item(monotonic=lambda:0)):
+            self.assertEqual(await self.transcript(events),(2,["First.","Later."]))
+
+    async def test_continuation_can_follow_a_stalled_packet_across_both_clocks(self):
+        clock=0
+        async def events(_):
+            nonlocal clock
+            yield Item(type="session.output_audio.delta",delta=FRAME)
+            yield words("Hold",0,20)
+            clock=.8
+            yield Item(type="session.output_audio.delta",delta=FRAME)
+            yield words(" on.",20,40)
+        with patch.object(meet,"time",Item(monotonic=lambda:clock)):
+            self.assertEqual(await self.transcript(events),(2,["Hold on."]))
+
+    async def test_each_burst_has_its_own_lower_bound_even_after_a_question(self):
+        for question in (False, True):
+            clock=0
+            async def events(_):
+                nonlocal clock
+                yield Item(type="session.output_audio.delta",delta=FRAME)
+                clock=1.
+                yield Item(type="session.output_audio.delta",delta=FRAME)
+                if question:
+                    yield words("Again?",1060,1090,"input")
+                yield words("First.",0,20)
+                yield words("Missing.",80,100)
+                yield words("Next.",1000,1020)
+            with self.subTest(question=question),patch.object(meet,"time",Item(monotonic=lambda:clock)):
+                count,lines=await self.transcript(events)
+                self.assertEqual((count,[x for x in lines if x!="Again?"]),(2,["First.","Next."]))
+
+    async def test_end_of_stream_does_not_relabel_already_played_sound(self):
+        clock=0
+        async def events(_):
+            nonlocal clock
+            yield Item(type="session.output_audio.delta",delta=FRAME)
+            yield words("First.",0,20)
+            clock=1.
+            yield Item(type="session.output_audio.delta",delta=FRAME)
+            clock=1.1
+            yield words("Missing.",20,40)
+        with patch.object(meet,"time",Item(monotonic=lambda:clock)):
+            self.assertEqual(await self.transcript(events),(2,["First."]))
+
+    async def test_pause_and_split_packet_preserve_the_whole_phrase(self):
+        clock=0
+        async def events(_):
+            nonlocal clock
+            yield words("Next?",0,150,"input")
+            clock=.3
+            yield words("Both",300,320)
+            clock=.33
+            yield Item(type="session.output_audio.delta",delta=FRAME)
+            clock=.38
+            yield Item(type="session.output_audio.delta",delta=FRAME)
+            yield words(" pieces.",350,390)
+            clock=.4
+            yield Item(type="session.output_audio.delta",delta=FRAME)
+        with patch.object(meet,"time",Item(monotonic=lambda:clock)):
+            self.assertEqual(await self.transcript(events),(3,["Next?","Both pieces."]))
+
+    async def test_later_timestamp_can_disambiguate_a_stalled_reply(self):
+        for question in (False,True):
+            for gap in (0,90):
+                clock=0
+                async def events(_):
+                    nonlocal clock
+                    yield Item(type="session.output_audio.delta",delta=FRAME)
+                    yield words("First.",0,20)
+                    clock=.91
+                    yield Item(type="session.output_audio.delta",delta=FRAME)
+                    if question:
+                        yield words("Who?",950,1010,"input")
+                    yield words("Discarded.",20+gap,40+gap)
+                    yield Item(type="session.usage.updated",usage=Item(seconds=1))
+                    yield words("Last.",910,930)
+                with self.subTest(question=question,gap=gap),patch.object(meet,"time",Item(monotonic=lambda:clock)):
+                    count,lines=await self.transcript(events)
+                    self.assertEqual((count,[x for x in lines if x!="Who?"]),(2,["First.","Last."]))
+
+    async def test_pause_preserves_each_spoken_range_without_spending_silence(self):
+        for gap in (17,53,107):
+            for pcm in (False,True):
+                clock=0
+                async def events(_):
+                    nonlocal clock
+                    yield words("Next?",0,125,"input")
+                    clock=.23
+                    yield words("Keep",230,250)
+                    clock=.28
+                    yield Item(type="session.output_audio.delta",delta=FRAME)
+                    if pcm:
+                        clock+=.02
+                        yield Item(type="session.output_audio.delta",delta=b64encode(bytes(48*gap)).decode())
+                    clock=.3+gap/1000
+                    yield Item(type="session.output_audio.delta",delta=FRAME)
+                    yield words(" both.",250+gap,270+gap)
+                with self.subTest(gap=gap,pcm=pcm),patch.object(meet,"time",Item(monotonic=lambda:clock)):
+                    self.assertEqual(await self.transcript(events),(2,["Next?","Keep both."]))
+
+    async def test_meter_does_not_spend_the_first_packet_after_a_gap_on_earlier_words(self):
+        # The intervening usage report counts time. It does not identify
+        # which reply the new sample belongs to, even when the buffer fills.
+        clock=0
+        async def events(_):
+            nonlocal clock
+            yield Item(type="session.output_audio.delta",delta=FRAME)
+            yield words("First.",0,20)
+            yield words("Unplayed.",20,60)
+            clock=1.
+            for _ in range(2):
+                yield Item(type="session.output_audio.delta",delta=FRAME)
+            yield Item(type="session.usage.updated",usage=Item(seconds=1))
+            yield words("Later.",1000,1040)
+        with patch.object(meet,"time",Item(monotonic=lambda:clock)):
+            self.assertEqual(await self.transcript(events),(3,["First.","Later."]))
+
+    async def test_backlogged_audio_cannot_prove_a_future_caption_across_a_gap(self):
+        async def events(_):
+            yield Item(type="session.output_audio.delta",delta=FRAME)
+            yield words("First.",0,20)
+            yield words("Unplayed.",210,230)
+            yield Item(type="session.output_audio.delta",delta=FRAME)
+            yield words("Next.",20,40)
+        with patch.object(meet,"time",Item(monotonic=lambda:0)):
+            self.assertEqual(await self.transcript(events),(2,["First.","Next."]))
+
+    async def test_leading_delta_waits_for_the_rest_of_the_timed_sentence(self):
+        clock=0
+        async def events(_):
+            nonlocal clock
+            yield words("Which day?",0,170,"input")
+            clock=.20
+            yield words("Only",200,370)
+            clock=.54
+            yield Item(type="session.output_audio.delta",delta=b64encode(b"\\1\\2"*24*170).decode())
+            clock+=.17
+            yield Item(type="session.output_audio.delta",delta=b64encode(b"\\3\\4"*24*280).decode())
+            yield words(" Thursday.",370,650)
+        with patch.object(meet,"time",Item(monotonic=lambda:clock)):
+            self.assertEqual(await self.transcript(events),(2,["Which day?","Only Thursday."]))
+
+    async def test_a_short_second_label_must_not_take_audio_from_the_leading_word(self):
+        async def events(_):
+            nonlocal clock
+            yield words("Ready?",0,190,"input")
+            clock=.30
+            yield words("Never",300,300+first)
+            clock=.67
+            yield Item(type="session.output_audio.delta",delta=b64encode(b"\1\2"*24*cut).decode())
+            yield words(" book.",300+first,720)
+            clock+=cut/1000
+            yield Item(type="session.output_audio.delta",delta=b64encode(b"\3\4"*24*(420-cut)).decode())
+        for first in (60,190,280,350):
+            for cut in (20,180,400):
+                clock=0
+                with self.subTest(first=first,cut=cut), patch.object(meet,"time",Item(monotonic=lambda:clock)):
+                    self.assertEqual(await self.transcript(events),(2,["Ready?","Never book."]))
+
+    async def test_partial_delayed_audio_cannot_skip_to_a_shorter_suffix(self):
+        clock=0
+        async def events(_):
+            nonlocal clock
+            yield words("A",300,520)
+            clock=.67
+            yield Item(type="session.output_audio.delta",delta=b64encode(b"\1\2"*24*200).decode())
+            yield words("B",520,680)
+            yield words("C",680,720)
+        with patch.object(meet,"time",Item(monotonic=lambda:clock)):
+            self.assertEqual(await self.transcript(events),(1,[]))
+
+    async def test_split_caption_cannot_preempt_the_label_of_a_later_burst(self):
+        async def events(_):
+            nonlocal clock
+            yield words("When?", 0, 120, "input")
+            clock = .2
+            yield words("Next", 200, 300)
+            clock = 1.
+            for size in packets:
+                yield Item(type="session.output_audio.delta", delta=b64encode(bytes([1, 2])*24*size).decode())
+                clock += size/1000
+            yield words(" week.", 300, 500)
+            yield Item(type="session.usage.updated", usage=Item(seconds=1))
+            if replacement:
+                yield words("Today.", 1000, 1300)
+        for packets in ((300,), (100, 200), (150, 150)):
+            for replacement in (False, True):
+                clock = 0
+                with self.subTest(packets=packets, replacement=replacement), patch.object(
+                        meet, "time", Item(monotonic=lambda: clock)):
+                    expected = "Today." if replacement else "Next week."
+                    self.assertEqual(await self.transcript(events), (len(packets), ["When?", expected]))
+
+    async def test_an_earlier_transport_delay_cannot_confirm_an_unplayed_continuation(self):
+        def sound(ms):
+            return Item(type="session.output_audio.delta", delta=b64encode(b"\1\2"*24*ms).decode())
+
+        async def events(_):
+            nonlocal clock
+            clock = .53
+            yield sound(310)
+            yield words("First.", 140, 450)
+            clock = .57
+            yield words("Next", 470, 590)
+            clock = 1.
+            yield sound(280)
+            yield words(" week.", 590, 750)
+            yield Item(type="session.usage.updated", usage=Item(seconds=1))
+            if replacement:
+                yield words("Today.", 1000, 1280)
+
+        for replacement in (False, True):
+            clock = 0
+            with self.subTest(replacement=replacement), patch.object(meet, "time", Item(monotonic=lambda:clock)):
+                expected = "Today." if replacement else "Next week."
+                self.assertEqual(await self.transcript(events), (2, ["First.", expected]))
+
+    async def test_a_pause_does_not_anchor_an_older_same_length_caption(self):
+        def sound(ms):
+            return Item(type="session.output_audio.delta", delta=b64encode(b"\1\2"*24*ms).decode())
+
+        async def events(_):
+            nonlocal clock
+            yield words("Which one?", 0, 150, "input")
+            clock = .88
+            yield sound(300)
+            yield words("Monday.", 240, 540)
+            clock += .3 + pause/1000
+            yield sound(400)
+            if replacement:
+                yield words("Tuesday.", 880, 1180)
+            yield words("At midday.", 1180+pause, 1580+pause)
+
+        for pause in (0, 130):
+            for replacement in (False, True):
+                clock = 0
+                with self.subTest(pause=pause, replacement=replacement), patch.object(
+                        meet, "time", Item(monotonic=lambda: clock)):
+                    day = "Tuesday." if replacement else "Monday."
+                    self.assertEqual(await self.transcript(events), (2, ["Which one?", day, "At midday."]))
+
+    async def test_confirmed_audio_cannot_also_back_a_competing_partial_caption(self):
+        def sound(ms):
+            return Item(type="session.output_audio.delta", delta=b64encode(b"\1\2"*24*ms).decode())
+
+        async def events(_):
+            nonlocal clock
+            clock = .56
+            yield sound(480)
+            yield words("Notice.", 180, 660)
+            clock = 1.17
+            yield sound(320)
+            yield words("Up.", 680, 840)
+            yield sound(160)
+            yield words("Go", 1170, 1170+split)
+            yield words(" down.", 1170+split, 1650)
+
+        for split in (300, 320):
+            clock = 0
+            with self.subTest(split=split), patch.object(meet, "time", Item(monotonic=lambda: clock)):
+                self.assertEqual(await self.transcript(events), (3, ["Notice.", "Go down."]))
+
+    async def test_a_packet_cut_cannot_confirm_an_older_caption(self):
+        def sound(ms):
+            return Item(type="session.output_audio.delta", delta=b64encode(b"\1\2"*24*ms).decode())
+
+        async def events(_):
+            nonlocal clock
+            clock = .8
+            yield sound(first)
+            yield words("Earlier.", 180, 380)
+            clock += first/1000
+            yield sound(350-first)
+            if labels == "both":
+                yield words("Latest.", 1000, 1150)
+            elif labels == "whole":
+                yield words("Current.", 800, 1150)
+            elif labels == "split":
+                yield words("Cur", 800, 900)
+                yield words("rent.", 900, 1150)
+
+        cases = {"whole": ["Current."], "split": ["Current."],
+                 "missing": [], "both": ["Earlier.", "Latest."]}
+        for first in (175, 200, 225):
+            for labels, expected in cases.items():
+                clock = 0
+                with self.subTest(first=first, labels=labels), patch.object(meet, "time", Item(monotonic=lambda:clock)):
+                    self.assertEqual(await self.transcript(events), (2, expected))
+
+    async def test_two_delayed_labels_cannot_spend_one_packet_twice(self):
+        clock=0
+        async def events(_):
+            nonlocal clock
+            yield words("Next?",0,140,"input")
+            clock=1.2
+            yield Item(type="session.output_audio.delta",delta=b64encode(b"\\1\\2"*24*280).decode())
+            clock=1.48
+            yield words("Monday.",230,510)
+            yield words("Friday.",1200,1480)
+        with patch.object(meet,"time",Item(monotonic=lambda:clock)):
+            self.assertEqual(await self.transcript(events),(1,["Next?","Friday."]))
+
+    async def test_old_tail_cannot_bridge_silence_into_the_next_burst(self):
+        for interrupted in (True,False):
+            clock=0
+            async def events(_):
+                nonlocal clock
+                yield Item(type="session.output_audio.delta",delta=FRAME)
+                clock=1.
+                yield Item(type="session.output_audio.delta",delta=FRAME)
+                if interrupted:
+                    yield words("Who?",1040,1100,"input")
+                yield words("Ready.",0,17)
+                yield words("Not delivered.",400,420)
+                yield words("Here.",1000,1020)
+            with self.subTest(interrupted=interrupted),patch.object(meet,"time",Item(monotonic=lambda:clock)):
+                before=["Who?"] if interrupted else []
+                self.assertEqual(await self.transcript(events),(2,before+["Ready.","Here."]))
+
+    async def test_new_sentence_cannot_be_assumed_to_continue_during_playout(self):
+        clock=0
+        async def events(_):
+            nonlocal clock
+            yield Item(type="session.output_audio.delta",delta=FRAME)
+            yield words("Done.",0,20)
+            clock=1.
+            yield Item(type="session.output_audio.delta",delta=FRAME)
+            clock+=.005
+            yield words("Unrelated.",20,40)
+        with patch.object(meet,"time",Item(monotonic=lambda:clock)):
+            self.assertEqual(await self.transcript(events),(2,["Done."]))
+
+    async def test_leading_words_survive_a_pause_and_the_next_queued_sentence(self):
+        for delay,ahead in ((0,True),(.1,True),(0,False),(.1,False)):
+            clock=0
+            async def events(_):
+                nonlocal clock
+                yield words("Skip",0,20)
+                for position in (0,.04,.06):
+                    clock=delay+position
+                    yield Item(type="session.output_audio.delta",delta=FRAME)
+                clock=delay+.081
+                if ahead:
+                    yield Item(type="session.output_audio.delta",delta=FRAME)
+                yield words(" this.",40,80)
+                if not ahead:
+                    yield Item(type="session.output_audio.delta",delta=FRAME)
+                yield words("Next.",80,100)
+            with self.subTest(delay=delay,ahead=ahead),patch.object(meet,"time",Item(monotonic=lambda:clock)):
+                self.assertEqual(await self.transcript(events),(4,["Skip this.","Next."]))
+
+    async def test_a_packet_stall_does_not_delete_samples_from_a_single_caption(self):
+        clock=0
+        async def events(_):
+            nonlocal clock
+            yield Item(type="session.output_audio.delta",delta=FRAME)
+            clock=.9
+            yield Item(type="session.output_audio.delta",delta=FRAME)
+            yield words("Complete.",50,90)
+        with patch.object(meet,"time",Item(monotonic=lambda:clock)):
+            self.assertEqual(await self.transcript(events),(2,["Complete."]))
+
+    async def test_unplayed_suffix_does_not_survive_into_the_next_turn(self):
+        async def events(floor):
+            yield words("Start",20,730,"input")
+            yield Item(type="session.output_audio.delta",delta=FRAME)
+            yield words("Unplayed",850,1400)
+            yield words("Again?",1450,1800,"input")
+            for _ in range(28):
+                yield Item(type="session.output_audio.delta",delta=FRAME)
+            yield words("Now",1900,2450)
+        self.assertEqual(await self.transcript(events),(29,["Start","Again?","Now"]))
+
+    async def test_interrupt_then_resume_preserves_each_delivered_sample(self):
+        def packet(mark, duration):
+            return Item(type="session.output_audio.delta", delta=b64encode(bytes([mark])*48*duration).decode())
+        for order in ("all", "each", "interleaved", "replayed", "pause", "ahead"):
+            clock = 0
+            async def events(floor):
+                nonlocal clock
+                yield words("First?", 0, 200, "input")
+                clock = .50
+                self.assertTrue(floor.claim("b", FRAME))
+                clock = .53
+                yield packet(5, 200)
+                yield words("Muted.", 530, 730)
+                clock = 1.07
+                yield words("Again?", 900, 1070, "input")
+                clock = 1.43
+                yield packet(31, 300)
+                if order == "each":
+                    yield words("Do not", 1430, 1730)
+                clock = 1.73
+                gap = 40 if order == "pause" else 0
+                if gap:
+                    yield packet(0, gap)
+                    clock += gap / 1000
+                yield packet(32, 300)
+                if order in ("interleaved", "ahead"):
+                    yield words("Do not", 1430, 1730)
+                if order == "ahead":
+                    yield words(" release yet.", 1730, 2230)
+                if order == "each":
+                    yield words(" release", 1730, 2030)
+                clock += .30
+                yield packet(33, 200)
+                if order == "ahead":
+                    return
+                if order in ("all", "pause", "replayed"):
+                    yield words("Do not", 1430, 1730)
+                if order == "replayed":
+                    yield words("Do not", 1430, 1730)
+                if order != "each":
+                    yield words(" release", 1730+gap, 2030+gap)
+                yield words(" yet.", 2030+gap, 2230+gap)
+            with self.subTest(order=order), patch.object(meet, "time", Item(monotonic=lambda:clock)):
+                _, lines = await self.transcript(events)
+                self.assertEqual(self.chunks, [packet(k, d).delta for k,d in ((31,300),(32,300),(33,200))])
+                self.assertEqual("".join(lines), "First?Again?Do not release yet.")
+
+    async def test_segmenting_the_question_cannot_erase_an_earlier_reply(self):
+        for split in (True,False):
+            clock = 0
+            async def events(_):
+                nonlocal clock
+                yield Item(type="session.output_audio.delta", delta=FRAME)
+                clock = .70
+                if split:
+                    yield words("Why",440,580,"input")
+                    yield words(" now?",580,700,"input")
+                else:
+                    yield words("Why now?",440,700,"input")
+                yield words("Wait.",0,20)
+                clock = 1.06
+                yield Item(type="session.output_audio.delta", delta=FRAME)
+                yield words("Later.",1060,1080)
+            with self.subTest(split=split), patch.object(meet, "time", Item(monotonic=lambda:clock)):
+                frames, lines = await self.transcript(events)
+                self.assertEqual(frames, 2)
+                self.assertEqual(sorted(line.strip() for line in lines if line.strip().endswith(".")), ["Later.", "Wait."])
+
+    async def test_contested_labels_need_both_playout_boundaries(self):
+        # A late packet can have several plausible captions of equal duration.
+        # Check a partial overlap, a gap and a match, then a separate reply.
+        for candidate,expected in ((640,[]),(800,["Second."]),(1170,["First."])):
+            for cut in (80,200,320):
+                clock=0
+                async def events(_):
+                    nonlocal clock
+                    for offset,size in ((0,cut),(cut,320-cut)):
+                        if not size:
+                            continue
+                        clock=(800+offset)/1000
+                        yield Item(type="session.output_audio.delta",delta=b64encode(b"\1\2"*24*size).decode())
+                        if not offset:
+                            yield words("First.",120,440)
+                    clock=1.7
+                    yield Item(type="session.output_audio.delta",delta=FRAME)
+                    yield words("Sec",candidate,candidate+90)
+                    yield words("ond.",candidate+90,candidate+320)
+                    yield words("Done.",1700,1720)
+                with self.subTest(candidate=candidate, cut=cut), patch.object(
+                        meet,"time",Item(monotonic=lambda:clock)):
+                    _,lines=await self.transcript(events)
+                    self.assertEqual(lines,expected+["Done."])
+
+    async def test_disputed_audio_keeps_only_supported_phrases(self):
+        def packet(ms):
+            return Item(type="session.output_audio.delta",delta=b64encode(b"\1\2"*24*ms).decode())
+
+        for size,expected in ((240,[]),(220,["Yellow."])):
+            clock=0
+            async def events(_):
+                nonlocal clock
+                # An earlier, measured network delay cannot identify an
+                # unrelated later phrase when the clock has changed.
+                clock=.25
+                greeting=packet(40)
+                greeting.start_ms,greeting.end_ms=0,40
+                yield greeting
+                yield words("Welcome.",0,40)
+                clock=.89
+                yield packet(240)
+                yield words("Yellow.",100,340)
+                clock=1.4
+                yield packet(360)
+                yield words("Green.",430,430+size)
+                yield words("Call me.",1400,1760)
+            with self.subTest(size=size), patch.object(meet,"time",Item(monotonic=lambda:clock)):
+                self.assertEqual(await self.transcript(events),(3,["Welcome."]+expected+["Call me."]))
+
+    async def test_competing_labels_on_opposite_sides_of_an_audible_word(self):
+        for cut in (80,160,230):
+            clock=0
+            async def events(_):
+                nonlocal clock
+                clock=.83
+                yield Item(type="session.output_audio.delta",delta=b64encode(b"\1\2"*24*320).decode())
+                yield words("Friday.",90,230)
+                clock=1.7
+                yield Item(type="session.output_audio.delta",delta=FRAME)
+                yield words("Sat",830,830+cut)
+                yield words("urday.",830+cut,1150)
+                yield words("Sunday.",1200,1380)
+                yield words("OK.",1700,1720)
+            with self.subTest(cut=cut), patch.object(meet,"time",Item(monotonic=lambda:clock)):
+                self.assertEqual(await self.transcript(events),(2,["Saturday.","OK."]))
+
+    async def test_a_delayed_reply_cannot_prove_an_unsent_caption_of_equal_length(self):
+        clock = 0
+        async def events(_):
+            nonlocal clock
+            yield words("Ready?", 0, 220, "input")
+            clock = .28
+            yield words("Proceed.",280,600)
+            clock = 1.36
+            yield Item(type="session.output_audio.delta", delta=b64encode(b"\1\2"*24*320).decode())
+            # Let the periodic write run between the sound and its transcript.
+            await asyncio.sleep(.26)
+            clock = 1.68
+            yield words("Not yet.",1360,1680)
+        with patch.object(meet, "time", Item(monotonic=lambda:clock)):
+            self.assertEqual(await self.transcript(events), (1, ["Ready?", "Not yet."]))
+
+    async def test_a_later_question_or_close_cannot_validate_an_unheard_caption(self):
+        for question in (False, True):
+            clock = 0
+            async def events(_):
+                nonlocal clock
+                yield words("Ready?",0,220,"input")
+                clock = .28
+                yield words("Proceed.",280,600)
+                clock = 1.36
+                yield Item(type="session.output_audio.delta",delta=b64encode(b"\1\2"*24*320).decode())
+                if question:
+                    clock = 1.78
+                    yield words("Why?",1710,1780,"input")
+                    yield words("Not yet.",1360,1680)
+            with self.subTest(question=question), patch.object(meet, "time", Item(monotonic=lambda:clock)):
+                self.assertEqual(await self.transcript(events),
+                                 (1, ["Ready?", "Why?", "Not yet."] if question else ["Ready?"]))
+
+    async def test_pending_first_caption_needs_its_own_duration(self):
+        for frames in (1,2):
+            async def events(_):
+                yield words("Hello.",850,890)
+                for _ in range(frames):
+                    yield Item(type="session.output_audio.delta",delta=FRAME)
+            with self.subTest(frames=frames):
+                self.assertEqual(await self.transcript(events),(frames,["Hello."] if frames==2 else []))
+
+    async def test_an_interruption_cannot_give_old_pcm_a_new_caption(self):
+        async def events(_):
+            yield Item(type="session.output_audio.delta",delta=FRAME)
+            yield words("Wait.",110,290,"input")
+            yield words("Proceed.",370,390)
+        self.assertEqual(await self.transcript(events),(1,["Wait."]))
+
+    async def test_audio_metadata_cannot_extend_the_recorded_duration(self):
+        async def events(_):
+            yield Item(type="session.output_audio.delta",delta=FRAME,start_ms=300,end_ms=600)
+            yield words("Hold.",300,320)
+            yield words("Proceed.",320,600)
+        self.assertEqual(await self.transcript(events),(1,["Hold."]))
 
     async def test_no_audio_is_not_a_spoken_answer(self):
         async def events(floor):
@@ -281,7 +1091,7 @@ class Departures(IsolatedAsyncioTestCase):
                 stop.set()
 
         events={actor:invite}
-        def poll(stamp):
+        def poll(stamp, *, replies):
             if not events:
                 if stamp<at:
                     return {actor:invite}  # poll started before the simulated edit
@@ -412,7 +1222,7 @@ class Departures(IsolatedAsyncioTestCase):
             await meet.visit(*args)
         with patch.object(cloud_voice,"reserve",reserve):
             async with asyncio.timeout(5):
-                watcher=asyncio.create_task(meet.watch(service,Item(poll=lambda _:{invite.actor:invite}),
+                watcher=asyncio.create_task(meet.watch(service,Item(poll=lambda _, *, replies:{invite.actor:invite}),
                                                      None,None,stop,attend=attend))
                 try:
                     await stop.wait()
@@ -471,7 +1281,7 @@ class ReturnWatch(IsolatedAsyncioTestCase):
                    key_ref,checked_at) VALUES(?,'email','agentmail','member',?,'fixture',?)""",
                    (self.actor,email,self.now))
         self.stop=asyncio.Event()
-        self.calendar=Item(poll=lambda _:{self.actor:self.invite})
+        self.calendar=Item(poll=lambda _, *, replies:{self.actor:self.invite})
         self.visits=[]
         self.leaves=[]
         self.states={}
@@ -554,7 +1364,7 @@ class ReturnWatch(IsolatedAsyncioTestCase):
     async def test_slow_poll_and_health_write_do_not_use_up_the_exit_grace(self):
         clock=[self.now]
         observed=[]
-        def deleted(_):
+        def deleted(_, *, replies):
             clock[0]+=6
             return {}
         def observe(ok):
@@ -562,7 +1372,7 @@ class ReturnWatch(IsolatedAsyncioTestCase):
                 with org_store.database(self.path) as db:
                     observed.append(tuple(db.execute("SELECT live_seconds,usage_final,status FROM org_calls").fetchone()))
                 clock[0]+=2
-                self.calendar.poll=lambda _:{}
+                self.calendar.poll=lambda _, *, replies:{}
         self.service.calendar_checked=observe
         with patch("time.time",side_effect=lambda:clock[0]):
             async with self.worker():
@@ -584,7 +1394,7 @@ class ReturnWatch(IsolatedAsyncioTestCase):
             self.service.calendar_checked=observe
             try:
                 self.assertTrue(await asyncio.to_thread(busy.wait,1))
-                self.calendar.poll=lambda _:{}
+                self.calendar.poll=lambda _, *, replies:{}
                 async with asyncio.timeout(2):
                     while not self.leaves:
                         await asyncio.sleep(.01)

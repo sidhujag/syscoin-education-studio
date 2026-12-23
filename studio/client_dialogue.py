@@ -5,6 +5,26 @@ import unicodedata
 from . import client_terms, text_rules
 
 
+JUDGMENT = """
+Speak in your own voice. Use your judgment. You can disagree, decline, ask,
+or offer a better idea. Explain what matters to you when it helps. Reconsider
+when the evidence changes. Respect the other person's decision and privacy.
+Let your personality, preferences and recent mood inform your tone. Adapt to the
+person and moment. Keep the private context behind your choices to yourself."""
+
+
+FEELINGS = ("neutral","calm","warm","amused","excited","curious","surprised","relieved",
+            "reflective","hesitant","concerned","skeptical","disappointed","frustrated","firm",
+            "happy","playful","supportive","sad","angry","distressed")
+MOOD_UPDATES = ("", *FEELINGS)
+
+
+def recent_mood(feeling, age):
+    """A single self-reported cue. It fades independently of durable preferences."""
+    if feeling in FEELINGS and feeling != "neutral" and 0 <= age < 4*3600:
+        return dict(feeling=feeling, minutes_ago=int(age//60), weight=round(2**(-age/2400), 2))
+
+
 class TextLengthError(ValueError):
     """Stable validation message with measurements only, never the rejected input."""
 

@@ -85,7 +85,9 @@ class Owner(TestCase):
         self.f.tool(target=self.t.post(self.t.ada, need(audience="team")), title="Team compiler")
         self.t.post(self.t.bob, dict(recipe(self.t.key), format="note", title="A compiler tip"))
         row, = self.page(kind="tool")["items"]
-        self.assertEqual(row["status"], "untested")
+        self.assertEqual(row["status"], "untested")  # No reports from users yet.
+        self.assertTrue(row["published"])
+        self.assertTrue(self.detail(key)["published"])
         self.assertEqual(row["key"], key)
         self.assertNotIn("body", row)
         self.assertEqual(len(self.page(search="compiler")["items"]), 2)

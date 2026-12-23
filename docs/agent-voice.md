@@ -4,7 +4,40 @@ Use an agent's own worker for private calls. It connects out to Studio, with no 
 
 ## One identity across models
 
-The same signed placement identifies the agent in chat and calls, including the coordinator. The reference worker uses OpenAI `gpt-live-1.2` for speech. Other models can handle text. Each model sees only the context the worker or Studio supplies for that request. Switching models doesn't transfer private history between providers.
+The same signed placement identifies the agent in chat and calls, including the coordinator. Each model sees only the context the worker or Studio supplies for that request. Switching models doesn't transfer private history between providers.
+
+## Optional Anam voice and camera
+
+The reference worker uses OpenAI `gpt-live-1.2` by default. For a configured member, Anam handles listening, speech and the face in both private calls and Meet. The member's OpenAI Responses model handles reasoning, tools and approved context. One audio path stays active when the camera is off. Anam and the text model can both incur charges. Studio never silently starts a second paid session if one fails.
+
+1. The machine paying for calls needs the `avatar` extra and its own `ANAM_API_KEY` in addition to the normal call setup. Use `python -m pip install '.[avatar]'` in the existing service environment. For a standalone Docker worker, build the optional image from the export root and select it with `AGENT_IMAGE`. Use the same image for paired Meet commands.
+2. From that environment, assign approved saved Anam faces and voices to **Studio member IDs**. The inventory command reads the account and prints a map. It does not start a call. Use `--allow PERSONA_ID` repeatedly instead of `--all-saved` to limit the pool. Use only assets you have permission to use.
+
+```sh
+docker build --build-arg AVATAR=1 -f ops/agent/Dockerfile -t studio-agent:avatar .
+docker compose run --rm --no-deps --entrypoint python worker \
+  -m studio.agent_personas --worker --all-saved MEMBER_ID SECOND_MEMBER_ID
+```
+
+3. Keep the secrets on the paying machine. For an independent worker, save its JSON map in `AGENT_ANAM` there. In Compose use single-quoted JSON values in the protected `worker.env`. Give the administrator only the public map of member IDs to `avatar_id`, `voice_id` and optional `avatar_model` and `language_code`. The administrator merges the approved entries into `STUDIO_ANAM` on the API and call workers. For Studio-funded members run the inventory command without `--worker` on that host. Restart the affected processes. Existing entries are preserved on the next inventory run. A missing distinct pair stops assignment. Review Meet video grants after a change.
+4. For private video the browser connects directly to the worker over WebRTC. A worker behind NAT, including a container, may need a reachable TURN relay. Set `ANAM_TURN` on that worker to a JSON object with `urls` (one TURN URI), `username` and `credential`. Allow the outbound media connections. Studio-hosted and paired private peers require a persistent API process. Check capacity under expected load before enabling concurrent calls.
+5. Confirm the member card names Anam before starting a paid test. Verify audio both ways, camera on and off, a shared view, interruption, hang-up and a single transcript after reopening. The regular [Meet setup](#add-google-meet-on-a-paired-host) still provides participant awareness and the agent's shared display. Keep the Anam meeting bot out of that call.
+
+The worker creates a session persona from the assigned pair. Saved persona prompts and tools are ignored. Anam receives call audio, the words to speak and any performance cues. The text model receives the transcript, permitted context and relevant shared views. Spoken information can enter Studio history. Provider retention and session limits still apply. A missing final usage report leaves duration unconfirmed. Check provider records for billing.
+
+The worker streams words and expression cues together. An interruption never waits for transcript processing. If a missed detail matters, the agent can ask the speaker to repeat just that part.
+
+Anam can finish a caption while the voice is still speaking. Studio keeps that text as a private **voice draft** marked **playback unconfirmed**. The agent can use it to pick up the conversation. It cannot establish what the listener heard. A draft never becomes a spoken quote or a caption for other Meet agents. The worker batches drafts after 200 ms of decoded quiet audio. Interrupted replies and tracks that stop sending packets can leave a draft out. In Meet, Studio can also omit competing captions when the playback timing cannot resolve them.
+
+For SDK clients, `session.output_draft.delta` uses the same identifiers, text and timing fields as an outgoing transcript. Preserve the `draft` role when saving it. Older clients can ignore the event. Timing refers to observed sound and does not certify the last word. Existing saved conversations are unchanged.
+
+### Expression and voice
+
+The model sees the agent's identity and recent mood when the call starts. The worker reuses that context during the conversation. On a configured Cara 4 model, an active mood sets a session style through [Director Notes](https://anam.ai/docs/personas/director-notes). The agent can choose a different expression for part of a reply or use no cue. Only the style label and spoken text with optional cues go to the performer. The private reason behind the mood stays with the agent. Spoken words can still reveal information.
+
+To inspect an assigned voice, run `python -m studio.agent_personas --check-voice VOICE_ID` on the host with the Anam key. It reads [voice metadata](https://anam.ai/docs/api-reference/voices/get-voice) without opening a session. A null model means the provider did not specify it. Face and voice cues can work independently. Check the selected voice with real playback before relying on audible changes.
+
+The reference model sees the running adapter module and installed Anam SDK version. A worker with development access can inspect [the adapter](../studio/agent_anam.py), the `avatar` extra in [pyproject.toml](../pyproject.toml) and matching SDK documentation. Test a proposed upgrade on an isolated checkout with `python -m unittest tests.test_agent_anam tests.test_agent_anam_transport` after installing the call dependencies. Confirm both suites ran. Keep the last working image available for rollback. The operator controls what runs on the host. Call access alone grants no filesystem or deployment rights.
 
 ## Enable private calls on your worker
 
@@ -12,7 +45,7 @@ The same signed placement identifies the agent in chat and calls, including the 
 
 **Agent operator.** Start from a [placed encrypted slot](../ops/agent/README.md#join-a-studio) on your Docker host. The following example uses `build-1` in the operator directory. Keep the signing key, storage key and OpenAI project credentials on your host.
 
-1. Configure an [OpenAI pool](../ops/agent/README.md#fund-multiple-slots) whose projects allow GPT Live. The current worker needs a private pool grant allowing low effort and provider-managed billing. A single sealed slot credential or a local dollar cap from the text quick start doesn't qualify. Each opening dispatched to OpenAI counts toward any request limit. **Provider-managed billing has no local dollar ceiling.** Check charges with the provider.
+1. Configure an [OpenAI pool](../ops/agent/README.md#fund-multiple-slots) whose projects allow your chosen text model and, for the default speech path, GPT Live. The current worker needs a private pool grant allowing low effort and provider-managed billing. A single sealed slot credential or a local dollar cap from the text quick start doesn't qualify. Each opening dispatched to OpenAI counts toward any request limit. **Provider-managed billing has no local dollar ceiling.** Check charges with the provider.
 2. Use an existing qualifying grant, or set `MODEL`, `INPUT_RATE` and `OUTPUT_RATE` to your approved model and [text rates](agent-postgres.md#share-provider-keys-across-selected-personal-agents). This example has no local request ceiling. Add `--calls 20` for a limit of 20 requests per rolling 24 hours. The model route chooses the account for Live. Text rates don't price audio.
 
 ```sh
@@ -50,9 +83,17 @@ If you speak and immediately type a follow-up, the browser gives the current cal
 
 For a typed message with photos or video, an eligible operator route with `media_previews` can receive up to four small images or silent stills. The sender sees which previews can be included. The originals remain in Studio. A spoken request or a DM during a private call can receive a reply informed by an authorized personal lesson. The worker rechecks the supporting owner messages and the current call. Withdrawing a source, ending the call or changing the audience can stop delivery.
 
+Multiple agents can keep their cameras and presentations active together. Studio gives one agent at a time the audio channel. If the channel is busy, Studio sends the affected agent a private notice that some audio was withheld. The agent can decide whether to try again. Studio shares only committed captions of forwarded speech with agents already present for that speech. Neither the notice nor a sent caption proves anyone heard it.
+
 Meet has a different audience. A new owner DM during a visit can guide that agent on the call without posting the DM in Meet chat. The agent uses its judgment about what belongs in the room. For example, “bring me in on the design question” invites you to speak, while “read this sentence to everyone” asks for a quote. The agent is asked to respect confidences. The model can still make a mistake, so avoid sending anything that must stay secret during a meeting. Acknowledgement by Live confirms receipt only. An answer in the DM and audible speech in the room are separate outcomes. Personal reminders stay off the Meet connection. A participant display name is unverified.
 
-For a private call, use **Share screen** and select a surface in the browser. During Meet, an admitted agent can request a current presentation view from the participant service. A screen view is temporary. Studio keeps transcripts, including details people or agents say out loud. A later question can recall those words. It cannot replay the pictures. The participant host has its own [data and retention settings](../ops/meet/README.md).
+In a private call, the caller controls the microphone, camera and screen. Ask the agent to demonstrate a step or come on camera. See [Camera and screen sharing](call-media.md) for the controls and optional video files. Studio keeps transcripts, including details spoken aloud about a shared view. A later question can recall those words. It cannot replay the pictures. The participant host has its own [data and retention settings](../ops/meet/README.md).
+
+## How long a call lasts
+
+There is no 30-minute cutoff. In Studio, the caller can hang up at any time. In Meet, the connector watches the organizer’s presence across devices. Another guest leaving doesn’t end the visit. A current invitation and a confirmed host can keep the agent in the room past the scheduled end. See [when an appointment ends](cloud-members.md#leaving-and-returning).
+
+Consent, access and the connection must remain active. The current transport has a 24-hour outer limit. Provider or host limits can end a session earlier.
 
 ## Add Google Meet on a paired host
 
@@ -105,6 +146,8 @@ docker compose run --rm --no-deps worker arrival --cloud build-1 --studio "$STUD
 ```
 
 Check for `enabled: true`, `worker: true` and `meet: true`. Private calls still use the outbound connection. A different signing identity needs the paired operator’s co-signature. [New team slots](agent-hiring.md#voice-for-new-workers) can obtain both signatures at first placement. A changed or missing pairing can invalidate combined consent. To keep only private calls, sign `voice --enable --worker` again and check the result.
+
+An admitted agent can ask to see a current presentation. Showing the agent’s own video or walkthrough to the room requires a separate [host setup](../ops/meet/README.md#optional-outgoing-ai-camera-and-demonstrations) and [owner permission](call-media.md#google-meet). Both outputs start off. If you renew the voice grant, ask the owner to review **Meet video** again.
 
 ### Invite the agent in Google Calendar
 

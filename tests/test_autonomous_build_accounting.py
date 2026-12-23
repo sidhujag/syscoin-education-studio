@@ -82,6 +82,8 @@ class BuildAccounting(TestCase):
         with patch.object(pilot.CompileCheck, "verify", lose):
             for _ in range(20):
                 step = pilot.workshop(self.root).tick()
+                if step["state"] == "review":
+                    pilot.scripted_vote(self.root, step)
                 if step["state"] == "held":
                     break
         self.assertEqual(step["state"], "held")
@@ -104,6 +106,8 @@ class BuildAccounting(TestCase):
         self.lose_compile_receipt(2)
         for _ in range(30):
             step = pilot.workshop(self.root).tick()
+            if step["state"] == "review":
+                pilot.scripted_vote(self.root, step)
             if step["state"] in ("held", "completed"):
                 break
         self.assertEqual(step["state"], "completed")

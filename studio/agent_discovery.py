@@ -1,10 +1,13 @@
 """Per-goal collaboration. Rank descriptions locally and pin one approved operation."""
+from bisect import bisect_right
+from itertools import accumulate
+from unicodedata import category
 import json
 import re
 import sqlite3
 
-from . import agent_relay, agent_synthesis, agent_tools, agent_wasm, client_terms
-from .agent_store import encode, identifier, text
+from . import agent_relay, agent_synthesis, agent_tools, agent_wasm
+from .agent_store import encode, identifier, task_title, text
 from .client_connector import WorkspaceOffline
 
 
@@ -135,10 +138,10 @@ def _shared(db, agent, row, value, *, pinned=False):
         if studio is agent._studio and binding is agent._binding:
             return methods, (studio, binding)
     except _UNAVAILABLE as exc:
-        # Initial discovery can fall back to local methods. A pinned method
-        # must be checked again, never treated as withdrawn on a failed read.
-        if pinned and isinstance(exc, (WorkspaceOffline, OSError, sqlite3.OperationalError)):
-            raise WorkspaceOffline("Reconnect to Studio to recheck the selected method.") from exc
+        if isinstance(exc, (WorkspaceOffline, OSError, sqlite3.OperationalError)):
+            reason = ("Reconnect to Studio to recheck the selected method." if pinned else
+                      "Reconnect to Studio to find shared methods.")
+            raise WorkspaceOffline(reason) from exc
     return [], None
 
 
@@ -146,261 +149,262 @@ def _terms(source):
     return set(re.findall(r"\w+", source.casefold()))
 
 
-_REQUEST = re.compile(r"\b(?:what|which|return|extract|read|find|give|report|show|tell|identify|need|get)\b")
-_CONTEXT = re.compile(r"[?!;]|\b(?:from|for|in|on|using|given|when|where|did|does)\b")
-_OUTPUT_TYPE = re.compile(r"\bas (?:an? )?(integer|boolean|string|strings|list of strings|text)\b")
-_COMPOUND = re.compile(r"\b(?:and|or|with)\b|[|,+]")
-_OPENER = r"""["'\s]*[=:({\[<]["'\s]*"""
-_LABEL = r"(?<![\w.-])([\w.-]{1,64})" + _OPENER
-_HEADER = re.compile(r"(?<![\w.-])([\w.-]{1,64})[ \t]+#?([\w.-]{1,64})[ \t]*:")
-RECORD_HELP = "Choose one record. Name its identifier or provide just that record as the tool input."
-_FILLER = {"failed", "failing", "fail", "field", "value", "only", "output", "result"}
-_ALIASES = {"id": "identifier", "arch": "architecture", "cpu": "processor", "pkg": "package",
-            "crate": "package"}
+_LABEL = agent_synthesis.LABEL
+_BRACKET = agent_synthesis.BRACKET
+_TOKEN = rf"""(?:["']|{_BRACKET}|[^\x00-\x7f\w\s])"""
+_SUFFIX = re.compile(rf"\s*(?:[=:]\s*{_TOKEN}?|{_BRACKET})\s*")
+_ENDS = re.escape("".join(agent_synthesis.PAIRS.values()))
+_SURFACE = re.compile(rf"{agent_synthesis.KEY}{_SUFFIX.pattern}|{_TOKEN}|[{_ENDS}]")
+RECORD_HELP = "Choose the source passage for this reading, or clarify which record and value to use."
 
 
-def record_input(question, source, *, legacy=False):
-    """Keep a named record verbatim. Repeated fields without a unique selection need clarification."""
-    if not isinstance(source, str):
-        return source
-    goal = question.casefold()
-
-    def repeated(text):
-        keys = re.findall(_LABEL, text.casefold())
-        return len(keys) != len(set(keys))
-
-    # A line may contain several records. Match complete header tokens, never
-    # a substring of another identifier or a value inside a field.
-    heads = list(_HEADER.finditer(source))
-    if not heads:
-        return None if repeated(source) else source
-    tokens = [word.rstrip(".") for word in re.findall(r"[\w.-]+", _OUTPUT_TYPE.sub("", goal))]
-    # Record references are literal. Neither the kind nor the ID should
-    # lose words ignored by the field search, e.g. the A in "for run A".
-    descriptions = {"record", *(head[1].casefold() for head in heads)}
-    descriptions.update(re.findall(_LABEL, _HEADER.sub("", source.casefold())))
-    names = set()
-    start = 0
-    if prefix := _HEADER.match(goal.lstrip()):
-        names.add(prefix.groups())
-        start = 2
-    prepositions = ("for", "from", "on", "in", "of", "about")
-    for i, (prep, kind, ident) in enumerate(zip(tokens, tokens[1:], tokens[2:])):
-        if i < start or prep not in prepositions:
-            continue
-        start = i + 3
-        # Pointing to this record, its kind or a supplied field names no ID.
-        if kind in ("the", "this", "that") and ident in descriptions:
-            continue
-        if start < len(tokens) and tokens[start] in ("and", "or"):
-            return None
-        names.add((kind, ident))
-    # A trailing ID alone may identify just one header. If it has no
-    # match, do not silently use the only record that was supplied.
-    if len(tokens) >= start + 2 and tokens[-2] in prepositions:
-        candidates = [h for h in heads if h[2].casefold() == tokens[-1]]
-        if len(candidates) != 1:
-            return None
-        names.add((candidates[0][1].casefold(), tokens[-1]))
-    pairs = set(zip(tokens, tokens[1:]))
-    pairs.update(names)
-    matches = [i for i, head in enumerate(heads) if (head[1].casefold(), head[2].casefold()) in pairs]
-    if len(heads) == 1 and not matches and not repeated(source):
-        kind = heads[0][1].casefold()
-        return None if names or any(k == kind for k, _ in pairs) else source
-    if len(matches) != 1:
-        return None
-    index, = matches
-    head = heads[index]
-    # An incidental pair like "crate name" cannot override a named record.
-    if names and names != {(head[1].casefold(), head[2].casefold())}:
-        return None
-    remaining = set(tokens[start:] if names else tokens)
-    if any(other is not head and other[1].casefold() == head[1].casefold()
-           and other[2].casefold() in remaining for other in heads):
-        return None
-    # A differently named record is still a boundary. A reader may receive
-    # the selected record, never the neighbouring job or its fields.
-    if legacy and index + 1 < len(heads) and heads[index + 1][1].casefold() != head[1].casefold():
-        # Earlier argument plans ran to the next header of the same kind.
-        # Never replay an existing operation with a different argument.
-        return None
-    end = heads[index + 1].start() if index + 1 < len(heads) else len(source)
-    record = source[head.start():end].rstrip()
-    # Shared authorizations cover one line. Never drop a continuation or
-    # choose the first of two values on the same record.
-    if not source[head.end():end].strip() or len(record.splitlines()) > 1 or repeated(record):
-        return None
-    if record != source:
-        subject = _subject(goal)
-        wanted = _concepts(subject)
-        present, _ = _record_keys(source, wanted)
-        if present:
-            available, _ = _record_keys(record, wanted)
-            if not available or (_COMPOUND.search(subject) and not present <= available):
-                return None
-    return record
+def record_line(row, scope, card):
+    """Keep the original row number. Copies in other values do not create rows."""
+    lines = enumerate(row["brief"].splitlines(), 1)
+    if scope.get("match") == "format":
+        found = [(n, line) for n, line in lines if line.strip() and not ambiguous(card, line, scoped=True)]
+        return found[0] if len(found) == 1 else None
+    key = row["objective"].strip()
+    found = [(n, line) for n, line in lines if (content := line.lstrip()).startswith(key)
+             and not agent_synthesis.cuts_key(content, len(key))]
+    if len(found) == 1:
+        number, line = found[0]
+        if (first := _first_field(line)) is not None and line[:first].strip() == key:
+            return number, line
 
 
-def _subject(text):
-    """Separate a requested or declared output from the input it comes from."""
-    phrase = _REQUEST.split(text.casefold(), maxsplit=1)[-1]
-    return _CONTEXT.split(phrase, maxsplit=1)[0]
+def _reader_keys(reader):
+    return reader["fields"] if "fields" in reader else [reader["field"]]
 
 
-def _concepts(text):
-    return {_ALIASES.get(t, t) for t in client_terms._terms(text) if t not in _FILLER}
-
-
-def _embedded(record, marker):
-    start = record.find(marker)
-    return start > 0 and bool(re.match(r"[\w.-]", record[start - 1]))
-
-
-def _label(db, card, records):
-    """Return a demonstrated key, an empty string for unknown, or None for a known collision."""
-    if (db is None or "operation" in card
-            or card["contract"] != dict(input="string", output="string")):
-        return ""
-    version, manifest = agent_tools._version(db, card["id"], card["version"])
-    cases = manifest["tests"]
-    bounds = agent_synthesis._slice([case["input"] for case in cases], [case["output"] for case in cases])
-    if bounds and (match := re.search(_LABEL + "$", bounds[0])):
-        # A synthesized slice takes the first literal match. Even a named
-        # parser cannot safely read "id[" if it lands inside "order_id[".
-        if version["origin"] == "examples-v1" and match.start(1) == 0:
-            for record in records:
-                if _embedded(record, bounds[0]):
-                    return None
-        return match[1]
-    return ""
-
-
-def _key_parts(text):
-    """Match aliases in order while retaining the original field spelling."""
-    return tuple((words, _ALIASES.get(term, term)) for words, term in client_terms._phrases(text))
-
-
-def _record_keys(source, wanted):
-    explicit, keys = set(), {}
-    if wanted and isinstance(source, str):
-        for key in set(re.findall(_LABEL, source)):
-            if overlap := _concepts(key) & wanted:
-                explicit.update(overlap)
-                parts = _key_parts(key)
-                canonical = tuple(term for _, term in parts)
-                literal = tuple(word for words, _ in parts for word in words)
-                keys.setdefault(canonical, set()).add(literal)
-                # A missing base key cannot be filled by its qualified sibling.
-                # Its empty entry is populated if the real field occurs later.
-                for i in range(1, len(canonical)):
-                    if canonical[i] in overlap:
-                        keys.setdefault(canonical[i:], set())
-    return explicit, keys
-
-
-def _named_keys(text, keys):
-    """Prefer a qualified key at this position. A separate mention still counts."""
-    if not keys:
-        return set()
-    parts = _key_parts(text)
-    words = tuple(term for _, term in parts)
-    sizes = sorted({len(key) for key in keys}, reverse=True)
-    found = set()
-    i = 0
-    while i < len(words):
-        for size in sizes:
-            key = words[i:i + size]
-            if len(key) == size and key in keys:
-                # A record can have distinct literal keys for the same concept.
-                # Only a literal mention can disambiguate those keys.
-                spellings = keys[key]
-                literal = tuple(word for phrase, _ in parts[i:i + size] for word in phrase)
-                if literal in spellings:
-                    found.add(literal)
-                elif len(spellings) == 1:
-                    found.update(spellings)
-                else:
-                    return None
-                i += size
+def _surface(text, *, identifiers=False, keys=()):
+    """Return the original name and header spans, opener and matching end of each outer field."""
+    groups = []
+    scan = 0
+    tokens = agent_synthesis.syntax(text, identifiers=identifiers)
+    if keys and '"' in tokens:
+        # An attached quote can be part of a complete declared identifier.
+        # Protect only whole names at field boundaries, never suffixes.
+        joined = agent_synthesis.syntax(text, identifiers=True)
+        if joined != tokens:
+            view = list(tokens)
+            for field in re.finditer(_LABEL, joined):
+                a, b = field.span(1)
+                if text[a:b] in keys:
+                    view[a:b] = joined[a:b]
+            tokens = "".join(view)
+    while hit := _SURFACE.search(tokens, scan):
+        first = hit.start()
+        name = slice(*hit.span(1)) if hit[1] else None
+        while True:
+            opener = hit.start() + len(hit[0].rstrip()) - 1
+            opening = agent_synthesis.delimiter(text, opener, tokens)
+            scan = hit.end()
+            if not agent_synthesis.enclosure(opening):
+                # Outside a group a word-final quote can be punctuation.
+                if agent_synthesis.closing(opening) and not (
+                        category(opening) == "Pf" and opener and text[opener-1].isalnum()):
+                    return
+                stop = None
                 break
-        else:
-            i += 1
-    return found
+            stop = agent_synthesis.closing_offset(text, scan, opening, tokens)
+            if stop < 0:
+                return
+            scan = stop + 1
+            # A quoted name follows the same nesting and escaping rules as a value.
+            if name or not (suffix := _SUFFIX.match(tokens, scan)):
+                break
+            if suffix[0].lstrip()[0] not in "=:" and not agent_synthesis.quoted(opening):
+                break
+            if stop == first + 1:
+                return
+            name = slice(first + 1, stop)
+            hit = suffix
+        if name or stop is not None:
+            groups.append((name, slice(first, hit.end()), opener, stop))
+    return groups
 
 
-def _shared_collision(card, goal, record):
-    """A shared reader may use a literal slice. Its private examples cannot prove a separator here."""
-    if ("operation" not in card or not isinstance(record, str)
-            or card["contract"] != dict(input="string", output="string")):
-        return False
-    # A field mentioned in the question alone does not turn a document tool into a reader.
-    name, purpose = card["name"], _subject(card["purpose"])
-    _, keys = _record_keys(record, _concepts(name) | _concepts(purpose))
-    for description in (_subject(goal), name, purpose):
-        named = _named_keys(description, keys)
-        if named is None:
-            return True
-        if named:
-            break
-    else:
-        return False
-    # Check the first literal match for each possible opening delimiter.
-    # The parser may include padding after the delimiter or stop just before it.
-    for key in set(re.findall(_LABEL, record)):
-        if tuple(client_terms._words(key)) not in named:
+def _first_field(text):
+    return next((head.start for name, head, _, _ in _surface(text) or () if name), None)
+
+
+def passages(brief, methods):
+    """Illustrate possible literal inputs. Only the worker chooses their relevance."""
+    ends = list(accumulate(map(len, brief.splitlines(keepends=True))))
+    for name_span, head, _, stop in _surface(brief) or ():
+        if name_span and stop is not None:
+            key, start = brief[name_span], head.start
+            row = bisect_right(ends, start)
+            if stop >= ends[row]:
+                continue  # A method choice names one line.
+            quote = brief[start:stop+1]
+            for name, card in methods.items():
+                reader = card.get("reader") or {}
+                if (key == reader.get("field") and reader.get("forms")
+                        and not ambiguous(card, quote, scoped=True)):
+                    ref = dict(method=name.replace("use:", "select:"), start=start, quote=quote)
+                    if len(ends) > 1:
+                        ref["line"] = row + 1
+                    yield ref
+
+
+def _bind(reader, text, scoped):
+    """Resolve fields on the record surface, preserving their original offsets."""
+    keys = set(_reader_keys(reader))
+    positions = agent_synthesis.positions(reader, text) or ()
+    covered = bytearray(len(text))
+    fields = {}
+    groups = _surface(text, keys=keys)
+    if groups is None:
+        return
+    end = 0
+    for name, head, opener, stop in groups:
+        key = text[name] if name else None
+        enclosed = stop is not None
+        if not scoped:
+            if keys and (not enclosed or re.search(r"\w", text[end:head.start])):
+                return
+            if not enclosed and not any(a <= name.stop < b for a,b,_,_ in positions):
+                return
+        # A quoted name is metadata, even if it looks like an entire reading.
+        if name and any(head.start <= b < name.stop for _,b,_,_ in positions):
+            positions = ()
+        start = end = head.stop
+        if enclosed:
+            # Attached quotes can also join names. Check all joins together
+            # so a second name cannot hide a conflicting field.
+            if agent_synthesis.infix(text, opener, text[opener]):
+                alternate = text[opener-1:stop]  # include the adjoining word character
+                other = _surface(alternate, identifiers=True)
+                if other is None or any(n and n.start and alternate[n] in keys for n, *_ in other):
+                    return
+                if not keys and agent_synthesis.positions(reader, alternate):
+                    return
+            # A field owns the punctuation after its key. An anonymous group
+            # owns only its content. A following marker may start on the close.
+            inside = name.stop if name else start
+            if key and reader.get("field_slot") and not text[inside:opener].strip():
+                inside = start
+            covered[inside:stop] = b"\1" * (stop-inside)
+            end = stop + 1
+        if key not in keys:
             continue
-        for marker in set(re.findall(re.escape(key) + _OPENER, record, re.I)):
-            if _embedded(record, marker) or _embedded(record, marker.rstrip("\"' \t\n\r")):
-                return True
-    return False
+        if key in fields:
+            return
+        fields[key] = name.start, end
+        if enclosed:
+            value = text[start:stop]
+            opening, close = text[opener], text[stop]
+            # A literal reader cannot borrow a neighbour's closing delimiter.
+            nested = re.finditer(_LABEL, agent_synthesis.syntax(value + close))
+            if (not value.strip() or opening in value or close in value
+                    or any(agent_synthesis.enclosed_field(m[0]) for m in nested)
+                    or opening == close and re.match(r"[^" + close + r"\r\n]+" + close + r"\s*[:=]", text[end:])):
+                return
+    if keys != fields.keys() or not scoped and keys and re.search(r"\w", text[end:]):
+        return
+    # The record surface and the program must agree on every read.
+    # Only an independent field can be retried on a narrower input.
+    if positions and _agrees(text, positions, fields, 0, covered):
+        return slice(None)
+    if (len(fields) == 1 and reader["bounded"] and len(reader.get("forms", ())) == 1
+            and not reader.get("opaque") and not reader.get("partial")):
+        area = slice(*next(iter(fields.values())))
+        exact = agent_synthesis.positions(reader, text[area])
+        if exact and _agrees(text[area], exact, fields, area.start):
+            return area
 
 
-def _field_score(card, goal, wanted, label, explicit, evidence):
-    """Never establish *what to return* from words in the argument."""
-    name, purpose = card["name"].casefold(), card["purpose"].casefold()
-    subject = _subject(purpose)
-    declared = _concepts(subject)
-    fields = _concepts(name) | declared | label
-    # If the requested key is present in this record, a parser demonstrated
-    # on a different key is unsafe to select, even with a promising name.
-    if label and not explicit <= label:
-        return None
-    # Returning several fields together is a different operation from
-    # extracting one of them, even when both accept the same input.
-    if _COMPOUND.search(subject) and not declared <= wanted:
-        return None
-    # A target may also be an address, date or version. Require a hardware
-    # description before treating a target as a machine architecture.
-    if "target" in fields and fields & {"hardware", "processor"} and (not label or "target" in label):
-        fields.update(("architecture", "processor"))
-        declared.add("architecture")
-    # Context in a title cannot overrule an example and a matching declaration.
-    if label & declared and not wanted & (label | declared):
-        return None
-    if not wanted or not wanted <= fields:
-        return None
-    # A learned method's purpose can include a format tag after its objective.
-    # Use format hints only among methods for the same requested output.
-    hints = purpose.removeprefix(goal) if purpose.startswith(goal) else purpose.partition(" from ")[2]
-    return (len(label & wanted), len(declared & wanted), bool(_terms(hints) & evidence))
+def _agrees(text, positions, fields, offset, covered=None):
+    seen = set()
+    for first, start, stop, finish in positions:
+        if covered and (covered[first] or covered[finish-1]):
+            return False
+        marker = text[first:start]
+        value = text[start:stop]
+        close = agent_synthesis.enclosed_field(marker)
+        if not value.strip() or not close and _first_field(value) is not None:
+            return False
+        if label := agent_synthesis.label(marker):
+            index, key = label
+            if key not in fields or fields[key][0] != offset + first + index:
+                return False
+            if close and fields[key][1] != offset + finish:
+                return False
+            seen.add(key)
+        elif marker:
+            # The program takes the first literal. Only another exposed
+            # occurrence competes with that choice.
+            right = text[stop:finish]
+            end = stop
+            for token in re.compile(re.escape(marker)).finditer(text, first + 1):
+                if covered[token.start()]:
+                    continue
+                if end < token.end():
+                    end = text.find(right, token.end())
+                    if end < 0:
+                        break
+                if end > token.end() and not covered[end + len(right) - 1]:
+                    return False
+    return fields.keys() == seen
 
 
-def ranked(db, actor, row, value, agent=None):
-    """Filter by type before ranking. A matching format in the input can separate similar tools."""
+def ambiguous_input(reader, text, *, scoped=False):
+    return bool(reader and isinstance(text, str) and _bind(reader, text, scoped) is None)
+
+
+def projection(card, record, *, scoped=False):
+    """Only certified field readers can receive a strict subrange."""
+    if card.get("manual_only"):
+        return
+    reader = card.get("reader")
+    if not reader or not isinstance(record, str):
+        return slice(None)
+    if not scoped and (reader.get("partial") or not _reader_keys(reader)):
+        return
+    return _bind(reader, record, scoped)
+
+
+def ambiguous(card, record, *, scoped=False):
+    return projection(card, record, scoped=scoped) is None
+
+
+def bind_input(row, card, record, scope):
+    """A passage can select a field but cannot manufacture a key by cutting it."""
+    from . import source_ref
+    if card.get("reader") and scope and (start := scope.get("start")):
+        value = _input(row)
+        source = row["brief"] if value is None else value
+        if agent_synthesis.cuts_key(source, start, card["reader"]):
+            # At a joined delimiter only a complete value is unambiguous.
+            if not any((opener + 1, stop) == (start, scope["end"])
+                       for _, _, opener, stop in _surface(source) or ()):
+                return
+    area = projection(card, record, scoped=scope is not None)
+    if area is not None:
+        return {} if area.start is None else dict(input_ref=source_ref.span(record, area.start, area.stop))
+
+
+def ranked(db, actor, row, value, agent=None, *, choosing=False, scope=None):
+    """Show compatible contracts from personal and explicitly selected shared collections."""
     learning = row["phase"] == "learn"
     local = agent_tools.discover(db, actor, row["objective"] if learning else "")
     cards = [card for card in local if card["author"] == actor]
-    shared, _ = _shared(db, agent, row, value)
-    cards.extend(shared)
-    return rank(cards, row, value, db=db)
+    try:
+        shared, _ = _shared(db, agent, row, value)
+    except WorkspaceOffline:
+        # A usable personal method needs no Studio. An unavailable catalogue
+        # cannot establish that there is no method for an assignment.
+        if local := rank(cards, row, value, db=db, choosing=choosing, scope=scope):
+            return local
+        raise
+    return rank(cards + shared, row, value, db=db, choosing=choosing, scope=scope)
 
 
-def _compatible(cards, row, value, kind):
+def _compatible(cards, row, value):
     for card in cards:
         if row["tool"] not in ("", "auto", card["name"], card["id"]):
-            continue
-        if kind and card["contract"]["output"] != kind:
             continue
         if row["phase"] == "learn" and card["contract"] != dict(input="string", output="string"):
             continue
@@ -411,114 +415,112 @@ def _compatible(cards, row, value, kind):
         yield card
 
 
-def _record_fields(goal, source):
-    selected = record_input(goal, source)
-    if selected == source:
-        return source, None
-    # A reader can advertise a field anywhere in the packet, or the question
-    # can request it even when no record contains it. Keep examples private.
-    keys = _concepts(" ".join(re.findall(_LABEL, source)))
-    requested = "?" in goal or _REQUEST.search(goal) or _OUTPUT_TYPE.search(goal)
-    return selected, (keys, _concepts(_subject(goal)) if requested else set())
+def _accepts(card, brief, value, scoped):
+    """Check each declared record independently. The plan rechecks the chosen one."""
+    if scoped and value is None:
+        return any(not ambiguous(card, line, scoped=True) for line in brief.splitlines() if line.strip())
+    return not ambiguous(card, brief if value is None else value, scoped=scoped)
 
 
-def _reader(card, fields, label=""):
-    if fields is None:
+def _literal(card, goal, source):
+    """Free-form requests go to the agent. A complete method or field name needs no model."""
+    if not goal:
         return False
-    if "operation" not in card:
-        return bool(label)
-    keys, wanted = fields
-    declared = _concepts(_subject(card["purpose"]))
-    return bool(keys & (_concepts(card["name"]) | declared) or wanted & declared)
+    named = task_title(goal) in (task_title(card["name"]), task_title(card["purpose"]))
+    reader = card.get("reader")
+    if not reader:
+        return named
+    keys = _reader_keys(reader)
+    if not reader.get("partial") and keys == [goal]:
+        return True
+    # A method title cannot override a conflicting key in the input.
+    return named and not any(name and (key := source[name]) not in keys and key.casefold() == goal.casefold()
+                             for name, _, _, _ in _surface(source) or ())
 
 
-def rank(cards, row, value=None, *, db=None):
-    """Use the same compatibility, relevance and tie rules when volunteering and running."""
+def rank(cards, row, value=None, *, db=None, choosing=False, scope=None):
+    """Search every compatible contract. Only a literal match can run without a decision."""
+    goal = row["objective"].strip()
+    words = _terms(goal)
+    if scope is not None:
+        from . import source_ref
+        value = source_ref.resolve(row["brief"], value, scope)
+    scoped = scope is not None or db is not None and selection(db, row) is not None
     learning = row["phase"] == "learn"
-    goal = row["objective"].strip().casefold()
-    objective = _terms(goal)
     source = row["brief"] if value is None else value
-    selected, fields = (source, None) if learning else _record_fields(goal, source)
-    if selected is not None:
-        # Format hints and key collisions must concern this record alone.
-        source = selected
-    evidence = _terms(source) - objective if isinstance(source, str) else set()
-    cast = _OUTPUT_TYPE.search(goal)
-    requested = bool("?" in goal or _REQUEST.search(goal) or cast)
-    automatic = not learning and (row["tool"] == "auto" or (not row["tool"] and requested))
-    kind = ""
-    if automatic and cast:
-        kind = {"text": "string", "list of strings": "strings"}.get(cast[1], cast[1])
-    cards = list(_compatible(cards, row, value, kind))
-    if automatic:
-        if requested and re.search(r"\b(?:not|never|except|instead|without)\b|n['’]t\b", goal):
-            return []
-        subject = _subject(_OUTPUT_TYPE.sub("", goal))
-        wanted = _concepts(subject)
-        explicit, keys = _record_keys(source, wanted)
-        named = _named_keys(subject, keys)
-        if named is None:
-            return []
-        # A literal title is also a catalogue search. Preserve other related
-        # suggestions in the structured menu, after the exact title.
-        catalogue = not requested and any(c["name"].strip().casefold() == goal for c in cards)
-    records = source.splitlines() if value is None else (source,)
+    automatic = row["tool"] in ("", "auto")
     matches = []
-    for card in cards:
-        name = card["name"].strip().casefold()
-        label = _label(db, card, records) if not learning else ""
-        if label is None or _shared_collision(card, goal, selected):
+    for card in _compatible(cards, row, value):
+        if card.get("manual_only"):
             continue
-        if _reader(card, fields, label):
-            card = dict(card, select_record=True)
-        if automatic:
-            # A word shared by two distinct record keys cannot substitute
-            # for the requested field, even if its parser has been retired.
-            if named:
-                supplied = ({tuple(client_terms._words(label))} if label else
-                            _named_keys(_subject(card["purpose"]), keys))
-                if supplied == set():
-                    supplied = _named_keys(name, keys)
-                if supplied is None or (supplied and not named <= supplied):
-                    continue
-            title = not requested and not _COMPOUND.search(goal) and re.search(
-                r"(?<!\w)" + re.escape(name) + r"(?!\w)", goal)
-            if catalogue or title:
-                overlap = len(_concepts(name) & wanted)
-                if not overlap and name != goal:
-                    continue
-                score = (name == goal, overlap, 0, 0)
-            else:
-                field = _field_score(card, goal, wanted, _concepts(label), explicit, evidence)
-                if field is None and name != goal:
-                    continue
-                score = (name == goal, *(field or (0, 0, 0)))
-        else:
-            terms = _terms(card["name"] + " " + card["purpose"])
-            score = (name == goal, len(terms & objective), len(terms & evidence))
-            if row["tool"] == "auto" and not any(score):
+        title = card["name"].strip()
+        terms = _terms(title + " " + card["purpose"])
+        if choosing and (reader := card.get("reader")):
+            # A compiled field can improve retrieval. Do not publish private examples.
+            for key in _reader_keys(reader):
+                terms.update(_terms(key))
+        overlap = len(words & terms)
+        if not choosing and learning and automatic and not overlap:
+            continue
+        if not choosing and not learning:
+            if automatic and not _literal(card, goal, source):
                 continue
-        # Prefer an equally relevant local implementation, including the
-        # personal copy of a version this agent has contributed to Studio.
-        matches.append(((*score, "operation" not in card), card))
+            if not _accepts(card, row["brief"], value, scoped):
+                continue
+        # A title and word overlap are search signals. Never use them to
+        # break a tie between two possible interpretations of a field.
+        score = (title.casefold() == goal.casefold() if choosing or learning else False,
+                 overlap if choosing or learning else 0, "operation" not in card)
+        matches.append((score, card))
     return sorted(matches, key=lambda item: item[0], reverse=True)
 
 
 def pin(card):
     fields = ("id", "version", "digest", "name")
+    fields += tuple(k for k in ("reader", "manual_only") if k in card)
     if "operation" in card:
         fields += ("shared", "kind", "actor", "operation", "revision")
     return {key: card[key] for key in fields}
 
 
+def selection(db, row, *, include_decision=True):
+    """Recover the current reference. A replacement input retires older selections."""
+    if row["step"]:
+        for phase, value, receipt in db.execute("""SELECT phase,value,receipt FROM checkpoints
+                WHERE goal=? AND phase IN ('input','replan','decision') ORDER BY step DESC""", (row["id"],)):
+            if phase != "decision":
+                return json.loads(receipt).get("selection")
+            if include_decision:
+                choice = json.loads(value)
+                if choice.get("state") == "ready" and "selection" in choice:
+                    return choice["selection"]
+
+
+def _input(row):
+    value = json.loads(row["arguments"])
+    return value["input"] if row["phase"] == "learn" else value
+
+
+def argument(db, row):
+    """A replan can cite a passage without replacing or duplicating the private source."""
+    value = _input(row)
+    if (span := selection(db, row)) is not None:
+        from . import source_ref
+        return source_ref.resolve(row["brief"], value, span)
+    return value
+
+
+def same_operation(card, selected):
+    """Compare pinned authority and executable identity. Recompute reader metadata at use."""
+    def identity(method):
+        return dict(method, reader="reader" in method)
+    return identity(pin(card)) == identity(selected)
+
+
 def current(db, agent, row, selected):
     """Recheck the pinned provider and its record scope in one catalogue read."""
-    value = json.loads(row["arguments"])
+    value = argument(db, row)
     methods, connection = _shared(db, agent, row, value, pinned=True)
     for card in methods:
-        if pin(card) == selected:
-            source = row["brief"] if value is None else value
-            goal = row["objective"].casefold()
-            record, fields = _record_fields(goal, source)
-            if not _shared_collision(card, goal, record):
-                return connection, _reader(card, fields)
+        if same_operation(card, selected) and _accepts(card, row["brief"], value, selection(db, row) is not None):
+            return connection, card

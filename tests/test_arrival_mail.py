@@ -335,8 +335,31 @@ class Mail(TestCase):
             self.assertEqual(mail.run_one(self.agent, self.exchange)["state"], "held")
             send.assert_called_once()
         self.assertNotIn("deliver", [r["action"] for r in self.requests])
-        mail.deliver(self.agent, event, "Checked again after restart.", self.exchange)
+        request, = self.messages()
+        mail.deliver(self.agent, event, "Checked again after restart.", self.exchange, source=request["source"])
         self.assertEqual(self.history()[-1]["body"], "Checked again after restart.")
+
+    def test_reply_link_does_not_share_unaddressed_posts_or_restore_held_text(self):
+        room = self.room()
+        unrelated = self.ask(room, "@Mika Soren A different task about Ginkgo.")
+        self.action("group_message", group_id=room, revision=1, body="@Leo Grey Any thoughts?",
+                    reply_to=unrelated)
+        request, = self.messages()
+        self.assertEqual(request.get("reply_to"), unrelated)
+        self.assertNotIn("quote", request)
+        self.assertNotIn("Ginkgo", str(request))
+        mail.deliver(self.agent, request["id"], "", self.exchange)
+        first = self.ask(room, "@Leo Grey Are there enough chairs?")
+        self.messages()
+        mail.deliver(self.agent, first, "", self.exchange)
+        event = self.action("group_message", group_id=room, revision=1, body="@Leo Grey How many?",
+                            reply_to=first)["event_id"]
+        request, = self.messages()
+        self.assertIn("chairs", request["quote"]["text"])
+        with store.database(self.path, write=True) as db:
+            db.execute("INSERT INTO org_held_events VALUES(?,?)", (first, self.now+30))
+        self.assertEqual(self.messages(), [])
+        self.assertRaises(ValueError, mail.deliver, self.agent, event, "Twelve.", self.exchange)
 
     def test_signed_group_worker_and_private_mail_keep_separate_audiences(self):
         room = self.room()
@@ -369,6 +392,37 @@ class Mail(TestCase):
             self.assertLess(db.execute("SELECT seen FROM org_chat_members WHERE group_id=? AND member_id=?",
                                        (room, self.actor)).fetchone()[0], first)
             self.assertEqual(db.execute("SELECT count(*) FROM org_turns").fetchone()[0], 0)
+
+    def test_group_read_retries_without_speaking_or_acknowledging_a_neighbour(self):
+        room = self.room()
+        other = self.ask(room, "@Mika Soren How is it going?")
+        event = self.ask(room, "@Leo Grey Heads up.")
+        message, = self.messages()
+        self.assertTrue(message["can_acknowledge"])
+        self.assertEqual(message["as_member"], {"name": "Leo Grey", "role": "Analyst"})
+
+        def lose(request):
+            self.exchange(request)
+            raise TimeoutError
+
+        self.assertRaises(TimeoutError, mail.deliver, self.agent, event, "", lose)
+        self.reopen()
+        self.assertEqual(mail.deliver(self.agent, event, "", self.exchange)["result"],
+                         {"state": "read", "event": event})
+        self.assertRaises(ValueError, mail.deliver, self.agent, event, "Late answer", self.exchange)
+        self.assertEqual(self.messages(), [])
+        with store.database(self.path) as db:
+            self.assertEqual([r["event"] for r in org_replies.pending(db, self.now)], [other])
+            room_log = org_chat.history(db, self.now, f"group:{room}")
+            self.assertEqual([m["id"] for m in room_log["items"]], [other, event])
+            self.assertFalse(any(m.get("answers") for m in room_log["items"]))
+            self.assertLess(db.execute("SELECT seen FROM org_chat_members WHERE group_id=? AND member_id=?",
+                                       (room, self.actor)).fetchone()[0], other)
+        self.action("remove_group", group_id=room, revision=1, members=[self.actor])
+        self.assertRaises(ValueError, mail.deliver, self.agent, event, "", self.exchange)
+        direct = self.owner()
+        self.assertNotIn("can_acknowledge", self.messages()[0])
+        self.assertRaises(ValueError, mail.deliver, self.agent, direct, "", self.exchange)
 
     def test_group_retry_after_commit_and_removal(self):
         room = self.room()
@@ -405,7 +459,9 @@ class Mail(TestCase):
         self.assertEqual(request["revision"], 2)
         with store.database(self.path) as db:
             self.assertEqual(len(org_chat.history(db, self.now, f"group:{room}")["items"]), 1)
-        mail.deliver(self.agent, event, "For the new audience.", self.exchange)
+        with self.assertRaisesRegex(ValueError, "source"):
+            mail.deliver(self.agent, event, "For the old audience.", self.exchange)
+        mail.deliver(self.agent, event, "For the new audience.", self.exchange, source=request["source"])
         self.assertEqual(self.messages(), [])
 
     def test_group_stop_holds_and_membership_gap(self):

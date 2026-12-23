@@ -190,11 +190,11 @@ class Evidence(TestCase):
             context=self.runs(db)
             for requests in ([],[2],[1,2]):
                 with self.subTest(ids=requests),self.assertRaises(store.Conflict):
-                    self.trial_task(db,context,requests,**TRIAL,minimum_executions=0)
+                    self.trial_task(db,context,requests,**TRIAL,minimum_executions=2,trial_check="equal_output")
             with self.assertRaises(store.Conflict):
-                self.trial_task(db,context,[2,3],minimum_executions=3,verify="Compare these results.")
+                self.trial_task(db,context,[2,3],minimum_executions=3,trial_check="observe",verify="Compare these results.")
             self.assertFalse(db.execute("SELECT 1 FROM org_sessions").fetchone())
-            job=self.trial_task(db,context,[2,3],minimum_executions=2)
+            job=self.trial_task(db,context,[2,3],minimum_executions=2,trial_check="equal_output")
             bad=TRIAL_RESULT.replace("1 and 3","1 and 4")
             self.fixture.finish(db,job,"[1 yes] "+bad,helpers=0)
             claim=trial_vote(job)
@@ -210,7 +210,7 @@ class Evidence(TestCase):
                          "Comprueba dos ejecuciones independientes con el mismo resultado."):
                 for refs in ([],[2]):
                     with self.subTest(criterion=text,ids=refs),self.assertRaises(store.Conflict):
-                        self.trial_task(db,context,refs,**dict(TRIAL,verify=text),minimum_executions=0)
+                        self.trial_task(db,context,refs,**dict(TRIAL,verify=text),minimum_executions=2,trial_check="equal_output")
             public=dict(kind="research",verify="Compare the results of two trials in the public report.")
             self.assertEqual(org_evidence.prepare(db,{},public),(True,[]))
 
@@ -232,26 +232,21 @@ class Evidence(TestCase):
                 self.assertEqual(self.fixture.review(db,vote),"met")
             self.assertEqual(dict(org_growth._at_work(db,f.AUTHOR)),{"verified":2})
 
-    def test_copy_review_does_not_excuse_a_trial_or_an_invented_reference(self):
-        sentence="The script runs 3 checks."
-        task=dict(kind="review",brief="Quote the draft. "+sentence,verify="Use only the supplied copy.")
+    def test_unmarked_text_never_creates_execution_evidence(self):
+        task=dict(kind="review",brief="Quote the draft. The script runs 3 checks.",
+                  verify="Use only the supplied copy.")
         with self.write() as db:
             for change in (dict(minimum_executions=1),dict(trial_check="observe"),
-                           dict(brief="The draft compares two distinct executions."),
-                           dict(brief="Verify the measured executions in the draft."),
-                           dict(brief="Quote the report for run #3."),
-                           dict(verify="Verify the execution results against the supplied copy.")):
+                           dict(minimum_executions=2,trial_check="equal_output")):
                 with self.subTest(change=change),self.assertRaises(store.Conflict):
                     org_evidence.prepare(db,{},dict(task,**change))
-        for claim in ("The script runs 4 checks.","The script runs 3 tests.","The worker runs 3 checks.",
-                      "The script runs #3 checks.","The script runs 3 and 4.",
-                      sentence+" Run# 3 passed.",sentence+" Execution ID: #4 matched.",sentence+" Execution ID4 matched.",
-                      sentence+" Ejecución ３ confirmada.",sentence+" Both executions succeeded.",
-                      sentence+" The measured executions matched."):
-            with self.subTest(claim=claim):
-                self.assertFalse(org_evidence.satisfied(dict(task,result=claim)))
-        self.assertFalse(org_evidence.satisfied(dict(task,result=sentence,brief="No such quote.")))
-        self.assertFalse(org_evidence.satisfied(dict(task,result=sentence,verify="Confirm the results.")))
+            self.assertEqual(org_evidence.prepare(db,{},task),(True,[]))
+            context=self.runs(db)
+            with self.assertRaises(org_evidence.TrialRuleError):
+                org_evidence.prepare(db,context,dict(task,evidence_jobs=[1,3]))
+        for reference in ("Run# 3", "Execution ID: #4", "Execution ID4", "Ejecución #３"):
+            with self.subTest(reference=reference):
+                self.assertFalse(org_evidence.satisfied(dict(task,result=reference+" matched.")))
 
     def test_rephrasing_the_same_executions_never_adds_a_second_milestone(self):
         with self.write() as db:
@@ -279,8 +274,10 @@ class Evidence(TestCase):
             self.assertFalse(org_evidence.satisfied(other))
             for r in other["compute_trials"]:
                 r.update(outcome="negative",value=1.999999,target=2)
+            other["research_scope"]=dict(trial_rule=dict(minimum_executions=2,trial_check="equal_output"))
             for check in ("observe","meet_target","miss_target"):
                 self.assertFalse(org_evidence.satisfied(dict(other,trial_check=check)))
+            del other["research_scope"]
             other["criterion"]="Compare two measured executions."
             self.assertFalse(org_evidence.satisfied(dict(other,trial_check="meet_target")))
             self.assertTrue(org_evidence.satisfied(dict(other,trial_check="miss_target")))
@@ -294,9 +291,9 @@ class Evidence(TestCase):
             context=self.runs(db)
             for refs in ([1,2],[1,1],[True,3],[1,999],["1"]):
                 with self.subTest(refs=refs),self.assertRaises(store.Conflict):
-                    self.trial_task(db,context,refs)
+                    self.trial_task(db,context,refs,minimum_executions=2,trial_check="equal_output")
             self.assertEqual(db.execute("SELECT count(*) FROM org_sessions").fetchone()[0],0)
-            job=self.trial_task(db,context,[2,3])
+            job=self.trial_task(db,context,[2,3],minimum_executions=2,trial_check="equal_output")
             note=db.execute("SELECT note FROM org_compute WHERE id=1").fetchone()[0]
             row=db.execute("SELECT * FROM org_sessions WHERE id=?",(job,)).fetchone()
             task=org_quality.assignment(db,row)
@@ -342,7 +339,7 @@ class Evidence(TestCase):
             actor=store.member(db,f.AUTHOR)
             org_compute.attach(db,actor,now,ctx,schema)
             org_sessions.attach(db,actor,now,ctx,schema)
-            job=self.trial_task(db,ctx,[2,3])
+            job=self.trial_task(db,ctx,[2,3],minimum_executions=2,trial_check="equal_output")
             row=db.execute("SELECT * FROM org_sessions WHERE id=?",(job,)).fetchone()
             trials=org_quality.assignment(db,row)["compute_trials"]
             self.assertEqual([(r["execution_id"],r["target"],r["value"],r["outcome"]) for r in trials],
@@ -362,7 +359,7 @@ class Evidence(TestCase):
     def test_withdrawn_and_changed_trials_block_stage_launch_review_and_advance(self):
         with self.write() as db:
             ctx=self.runs(db)
-            job=self.trial_task(db,ctx,[1,3])
+            job=self.trial_task(db,ctx,[1,3],minimum_executions=2,trial_check="equal_output")
             self.fixture.finish(db,job,'[1 yes] '+TRIAL_RESULT,helpers=0)
             context,_=self.fixture.offer(db,self.boss)
             note=db.execute("SELECT note FROM org_compute WHERE id=1").fetchone()[0]
@@ -370,14 +367,14 @@ class Evidence(TestCase):
             self.assertFalse(org_quality.current(db,context,f.NOW+12))
             self.assertFalse(org_evidence.current(db,job))
             org_knowledge.withdraw(db,note,now=f.NOW+13)
-            self.assertRaises(store.Conflict,self.trial_task,db,ctx,[2,3])
+            self.assertRaises(store.Conflict,self.trial_task,db,ctx,[2,3],minimum_executions=2,trial_check="equal_output")
             self.assertNotIn("quality_inbox",self.fixture.offer(db,self.boss)[0])
             self.assertIsNone(org_reviews._proof(db,f.AUTHOR))
 
     def test_corrected_execution_invalidates_existing_award_but_feedback_does_not(self):
         with self.write() as db:
             ctx=self.runs(db)
-            job=self.trial_task(db,ctx,[2,3])
+            job=self.trial_task(db,ctx,[2,3],minimum_executions=2,trial_check="equal_output")
             self.fixture.finish(db,job,'[1 yes] '+TRIAL_RESULT,helpers=0)
             self.assertEqual(self.fixture.review(db,trial_vote(job)),"met")
             mark=org_reviews._proof(db,f.AUTHOR)

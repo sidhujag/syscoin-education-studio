@@ -12,32 +12,18 @@ def installed(db):
 
 
 def install(db):
+    if installed(db):
+        return
     org_compute.install(db)
-    db.execute("""CREATE TABLE IF NOT EXISTS org_servers(
+    db.execute("""CREATE TABLE org_servers(
         slot TEXT PRIMARY KEY, revision INTEGER, label TEXT, created INTEGER, seen INTEGER DEFAULT 0,
         service TEXT DEFAULT '', metrics TEXT DEFAULT '{}', issue TEXT DEFAULT '', since INTEGER DEFAULT 0,
         notice INTEGER DEFAULT 0, job_mode INTEGER DEFAULT 0, missing_notice INTEGER DEFAULT 0)""")
-    if not db.execute("SELECT 1 FROM pragma_table_info('org_servers') WHERE name='missing_notice'").fetchone():
-        db.execute("ALTER TABLE org_servers ADD COLUMN missing_notice INTEGER DEFAULT 0")
-        # The previous format overwrote health with the delivery gap. Preserve
-        # its existing notification and recover the last measured symptom.
-        for row in db.execute("SELECT * FROM org_servers WHERE issue=?", (_OVERDUE,)).fetchall():
-            issue = _reading(json.loads(row["metrics"]),row["service"],"")
-            db.execute("""UPDATE org_servers SET missing_notice=notice, notice=0, issue=?, since=?
-                          WHERE slot=?""", (issue, row["seen"] if issue else 0, row["slot"]))
-    if not db.execute("SELECT 1 FROM sqlite_master WHERE name='org_server_observations'").fetchone():
-        # Keep the last revision even after removal. A late probe cannot
-        # recreate a disconnected slot or close a newer incident.
-        db.execute("""CREATE TABLE org_server_observations(
-            slot TEXT PRIMARY KEY, revision INTEGER NOT NULL, generation INTEGER NOT NULL DEFAULT 0,
-            checked INTEGER NOT NULL DEFAULT 0, removed INTEGER NOT NULL DEFAULT 0,
-            sampled INTEGER NOT NULL DEFAULT 0)""")
-        db.execute("""INSERT INTO org_server_observations(slot,revision,checked)
-            SELECT s.slot,s.revision,max(s.created,s.seen,coalesce(n.created_at,0),coalesce(g.created_at,0))
-            FROM org_servers s LEFT JOIN org_events n ON s.notice=n.id
-                               LEFT JOIN org_events g ON s.missing_notice=g.id""")
-    elif not db.execute("SELECT 1 FROM pragma_table_info('org_server_observations') WHERE name='sampled'").fetchone():
-        db.execute("ALTER TABLE org_server_observations ADD COLUMN sampled INTEGER NOT NULL DEFAULT 0")
+    # Retain the revision after removal so late probes cannot reopen a slot.
+    db.execute("""CREATE TABLE org_server_observations(
+        slot TEXT PRIMARY KEY, revision INTEGER NOT NULL, generation INTEGER NOT NULL DEFAULT 0,
+        checked INTEGER NOT NULL DEFAULT 0, removed INTEGER NOT NULL DEFAULT 0,
+        sampled INTEGER NOT NULL DEFAULT 0)""")
 
 
 def begin_probe(db, slot, revision):
@@ -190,7 +176,6 @@ def _update(db, now, row, reading=None):
 
 def watch(db, now):
     if installed(db):
-        install(db)
         for row in db.execute("""SELECT s.* FROM org_servers s JOIN org_server_observations o
                                  ON s.slot=o.slot WHERE o.checked<=?""",(now,)).fetchall():
             _update(db, now, row)

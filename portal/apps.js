@@ -1,6 +1,6 @@
 // The shell owns the session and chat. Native controls use the same operations
 // as the headless SDK. Opted-in provider markup stays inside the isolated relay.
-import {node,showProgress} from "./ui.js";
+import {node,showProgress,evidenceLabels} from "./ui.js";
 
 const symbols={
   back:"M15 5l-7 7 7 7",close:"M6 6l12 12M6 18 18 6",
@@ -59,9 +59,7 @@ const findKind={person:"Person",method:"Method",tool:"Tool",guide:"Guide",note:"
 const findKinds={people:["person"],methods:["method"],knowledge:["note","guide","tool"],
   lessons:["solution"],apps:["app"],operations:["operation"]};
 function sourceLabel(item){
-  const evidence={contested:"Disputed",proven:"Used by another operator",checked:"Checked by another operator",
-    local:"Team checks only",untested:"Untested"};
-  return line(findKind[item.kind],item.kind==="solution"?"Unverified":evidence[item.status],
+  return line(findKind[item.kind],item.kind==="solution"?"Unverified":evidenceLabels[item.status],
     item.kind==="operation"?item.name:"",item.app?appSource(item):item.provider||item.byline);
 }
 function status(text=""){
@@ -273,6 +271,16 @@ function resultBody(result,choose){
 
 // Render ordinary object schemas. Omit untouched optional inputs. An enum
 // option's value is its index, so false, 0, null and strings stay distinct.
+// Compare the entered digits with the JSON spelling, allowing equivalent
+// exponents and trailing zeroes. valueAsNumber can round a fraction to an ID.
+function decimalKey(text){
+  const [base,power="0"]=text.toLowerCase().split("e");
+  const [whole,fraction=""]=base.replace(/^-/,"").split(".");
+  const digits=(whole+fraction).replace(/^0+/,"");
+  if(!digits)return "0";
+  const significant=digits.replace(/0+$/,"");
+  return (base.startsWith("-")?"-":"")+significant+"e"+(Number(power)-fraction.length+digits.length-significant.length);
+}
 function field(schema,required,native){
   if(!schema||typeof schema!=="object")return;
   const options=(schema.anyOf||schema.oneOf)?.filter(v=>v.type!=="null");
@@ -311,7 +319,8 @@ function field(schema,required,native){
     const length=Array.from(input.value).length;
     const v=value();
     input.setCustomValidity(length&&kind!=="string"&&!exact(v)&&
-      (!Number.isFinite(v)||unsafe(v)||kind==="integer"&&!Number.isInteger(v))?"Enter a number within the supported range.":
+      (!Number.isFinite(v)||unsafe(v)||kind==="integer"&&!Number.isInteger(v)||
+       decimalKey(input.value)!==decimalKey(String(v)))?"Enter a number within the supported range.":
       kind==="string"&&length&&length<schema.minLength?"Use at least "+schema.minLength+" characters.":
       kind==="string"&&length>schema.maxLength?"Use at most "+schema.maxLength+" characters.":"");
   });
@@ -434,7 +443,7 @@ export function createApps(host){
   const stack=[],drafts=new Map(),calls=new Map(),sends=new Map(),votes=new Map();
   const cards=new Map();
   let session=0,serial=0,pinRead=0,accessRead=0,origin,expanded=false,timer,pruning=false;
-  let discovery=false,reloadSearch,settingsChange=0,checking,closeProvider;
+  let discovery=false,reloadSearch,settingsChange=0,checking,providerView;
   const installs=new Map();
   const current=()=>stack.at(-1);
   const valid=o=>!document.hidden&&(!host.current||host.current(o));
@@ -497,7 +506,13 @@ export function createApps(host){
     const from=stack.pop();
     // A provider view checks its own operation. Its prior page can still
     // hold old preferences, even the opposite value of Enabled.
-    if(from.kind==="provider"&&current()?.app?.id)current().checkReturn=true;
+    if(from.kind==="provider"&&current()?.app?.id){
+      const page=current();
+      page.checkReturn=true;
+      // The operation can finish and release its lock while the catalog
+      // or form reloads. Keep its receipt on this return path only.
+      page.returned=from.submission;
+    }
     paint(true);
   }
   function escape(){
@@ -551,16 +566,30 @@ export function createApps(host){
     if(!live(serial))return;
     if(v.kind==="provider"){
       const token=serial;
-      if(!v.opened){
+      if(!v.opened&&!v.submission){
         if(!main.childElementCount)providerStopped(v,"Open the interactive view again to continue.",true);
         return;
       }
+      if(!v.opened&&!main.childElementCount)
+        main.append(showProgress(hint(""),"Checking access…","Still checking. Your request won’t be sent again."));
       try{
         const check=await host.api({action:"view_check",...v.ref});
-        if(check?.current!==true)throw Error();
+        if(change!==accessRead||!live(token))return;
+        if(check?.current!==true)throw Object.assign(Error(),{status:410});
+        v.verified=change;
+        if(!v.opened)providerReceipt(v);
       }catch(e){
-        if(change===accessRead&&live(token))providerStopped(v,definite(e)?
-          "Access changed. Return to Studio for the current item.":"Couldn’t check access. The view was closed.",!definite(e));
+        if(change!==accessRead||!live(token))return;
+        if(definite(e)){
+          delete v.submission;
+          providerStopped(v,"Access changed. Return to Studio for the current item.");
+        }else if(v.invite&&providerView&&!calls.get(callKey(v.provider,v.tool))?.pending){
+          v.interrupted=change;
+          providerView.suspend();
+        }else if(v.submission){
+          providerStopped(v,"Couldn’t check access. Your request won’t be sent again.");
+          bar.append(button("Try again",()=>refresh()));
+        }else providerStopped(v,"Couldn’t check access. The view was closed.",true);
       }
       return;
     }
@@ -1545,16 +1574,18 @@ export function createApps(host){
         else showReceipt(app,request_id,!retry&&e?.status===409?null:{state:"unconfirmed",fresh:e?.status===428},!!review);
       }
     }
+    function closeInvitation(){
+      run.disabled=true;
+      form.querySelector(".ap-view-link")?.remove();
+    }
     function rejected(e){
       for(const entry of form.elements)entry.disabled=false;
       run.textContent=action;
       note.textContent=app.native&&e.status===428?"Confirm your sign-in in Settings. Your inputs are still here.":message(e);
       // A 409 from the shared read means the conversation closed. A 409
       // after dispatch follows the receipt path above instead.
-      if(invite&&[409,410].includes(e.status)){
-        run.disabled=true;
-        form.querySelector(".ap-view-link")?.remove();
-      }else if(review&&[403,409,428].includes(e.status))run.disabled=true;
+      if(invite&&[409,410].includes(e.status))closeInvitation();
+      else if(review&&[403,409,428].includes(e.status))run.disabled=true;
       recoverFocus(run.disabled?actions.firstElementChild:run);
     }
     // The form now owns progress during an inline run. A single-operation
@@ -1570,7 +1601,9 @@ export function createApps(host){
     }
     if(!run)return;
     bar.append(actions,note);
-    const previous=calls.get(key);
+    const returned=current().returned;
+    delete current().returned;
+    const previous=calls.get(key)??(returned?.key===key&&returned);
     if(previous&&!retry){
       update();
       if(previous.pending)previous.resume=update;
@@ -1588,11 +1621,21 @@ export function createApps(host){
       if(error&&!earlier)return rejected(error);
       const held=calls.get(key)===previous;
       for(const entry of form.elements)entry.disabled=held;
-      if(error){note.textContent="An earlier request was declined. This selection hasn’t been submitted.";return;}
+      if(error||previous.refusal){
+        if(invite&&previous.closed?.event===invite.event&&previous.closed.stamp===invite.stamp){
+          closeInvitation();
+          note.textContent="An earlier request was declined. This form changed. Reopen it from the chat.";
+        }else note.textContent="An earlier request was declined. This selection hasn’t been submitted.";
+        return;
+      }
       if(earlier)note.textContent=!held?"Request finished for the earlier form. ":previous.pending?
         "An earlier request is in progress. ":"An earlier request is unconfirmed. ";
       else note.textContent=!held?"Request finished. ":previous.pending?"A request is in progress. ":"Your last request is unconfirmed. ";
-      note.append(button("Check receipt",()=>showReceipt(app,previous.request_id,null,!!review),"ap-link"));
+      // Back can return here while the interactive view's request is
+      // still in flight. Let its response settle before reading a receipt.
+      const check=button("Check receipt",()=>showReceipt(app,previous.request_id,null,!!review),"ap-link");
+      check.disabled=previous.pending;
+      note.append(check);
       if(held&&!previous.pending&&!app.native)note.append(button("Start a new request",()=>{
         if(!live(token)||calls.get(key)!==previous)return;
         calls.delete(key);draft.clear();paint();
@@ -1725,8 +1768,8 @@ export function createApps(host){
   }
 
   function stopProvider(){
-    closeProvider?.();
-    closeProvider=null;
+    providerView?.close();
+    providerView=null;
     main.classList.remove("ap-view");
   }
   function offerProvider(container,app,entry,target,tool,invite){
@@ -1750,15 +1793,39 @@ export function createApps(host){
     bar.replaceChildren(button("Back to Studio",back));
     if(retry)bar.append(button("Open again",()=>paint()));
   }
+  function providerReceipt(v){
+    const record=v.submission,token=serial;
+    if(!record||record.refusal){
+      providerStopped(v,"Request declined. Check the current form before trying again.");
+      return;
+    }
+    if(bar.querySelector("[data-provider-receipt]"))return;
+    const open=button("Check receipt",()=>{
+      if(live(token)&&!record.pending&&!record.refusal)showReceipt(v.provider,record.request_id,null,true);
+    },"ap-primary");
+    open.dataset.providerReceipt="";
+    const note=status("Check the receipt to see whether this request finished. This won’t run it again.");
+    main.replaceChildren(div("identity",logo(v.provider.name),div("copy",node("strong","",appSource(v.provider)),
+      hint(v.tool.title||label(v.tool.name)))),heading("Private request"),note);
+    bar.replaceChildren(button("Back to Studio",back),open);
+    if(record.pending){
+      open.disabled=true;
+      progressInStatus(note,"Submitting…","Still waiting. Your request won’t be sent again.");
+      record.resume=()=>{
+        if(!live(token)||!bar.contains(open))return;
+        open.remove();
+        providerReceipt(v);
+      };
+    }
+  }
   async function providerPage(v,token){
     const {provider:app,ref,tool,invite}=v,liveView=()=>live(token);
     const key=tool&&callKey(app,tool);
     const receipt=request_id=>showReceipt(app,request_id,null,true);
     const waiting=key&&calls.get(key);
     if(waiting){
-      main.append(status("This operation has an outstanding request."));
-      bar.append(button("Check receipt",()=>receipt(waiting.request_id)));
-      return;
+      v.submission=waiting;
+      return providerReceipt(v);
     }
     v.opened=true;
     try{
@@ -1768,24 +1835,35 @@ export function createApps(host){
       if(!liveView())return;
       if(resource.app!==app.id||resource.revision!==app.revision||!resource.html||
          (tool&&(resource.tool!==tool.name||resource.version!==tool.version)))throw Error();
-      closeProvider=renderer.present({main,bar,resource,tool,source:appSource(app),active:liveView,submit,receipt,exit:back});
+      const recheck=async()=>{
+        await currentAccess(token,true);
+        return liveView()&&v.verified===accessRead;
+      };
+      providerView=renderer.present({main,bar,resource,tool,source:appSource(app),active:liveView,submit,recheck,receipt,exit:back});
     }catch(e){
       if(liveView())providerStopped(v,definite(e)?message(e):
         "Couldn’t open the interactive view. You can still use Studio.",!definite(e));
     }
     async function submit(args){
       if(!tool||!liveView())return;
+      const before=v.interrupted;
       if(invite){
         try{await checkForm(invite);}
-        catch{
-          if(liveView())providerStopped(v,"Check the current form in chat before continuing.");
+        catch(e){
+          if(!liveView())return;
+          if(!definite(e))return {suspended:true};
+          providerStopped(v,"Check the current form in chat before continuing.");
           return;
         }
       }
       if(checking)await currentAccess(token);
       if(!liveView())return;
+      if(v.interrupted!==before)return {suspended:true};
       if(calls.has(key))return {requestId:calls.get(key).request_id};
-      const requestId=id(),record={request_id:requestId,pending:true};
+      const requestId=id(),record={key,request_id:requestId,pending:true};
+      // Tab visibility destroys the frame, but the current opening still
+      // follows this exact operation through a response, refusal or loss.
+      v.submission=record;
       calls.set(key,record);
       try{
         const {item}=await host.api({action:"call",...ref,arguments:args,request_id:requestId});
@@ -1801,6 +1879,7 @@ export function createApps(host){
         if(calls.get(key)!==record)return;
         const refused=definite(e)&&e.status!==409;
         if(refused)calls.delete(key);
+        if(invite&&e.status===410)record.closed={event:invite.event,stamp:invite.stamp};
         settle(record,refused?e:null);
         if(invite&&e.status===410&&liveView()){
           providerStopped(v,message(e));return;

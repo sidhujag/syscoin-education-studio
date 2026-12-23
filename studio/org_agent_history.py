@@ -2,7 +2,7 @@
 from functools import lru_cache
 from itertools import islice
 
-from . import org_chat, org_chat_cleanup, org_continuity, org_dialogue, org_group_sources
+from . import agent_history, org_chat, org_chat_cleanup, org_continuity, org_dialogue, org_group_sources
 from . import org_peer_access, org_peer_dialogue as dialogue, org_people, org_primary, org_review_links
 from . import org_store as store, org_task_threads
 from .agent_store import digest, encode
@@ -313,7 +313,10 @@ def speech(db, now, actor, query, *, question=None, limit=3, live_refs=None):
         live = max((key for key, (start,end,via) in calls.items()
                     if start <= question["at"] <= end and (scope != "previous" or via == "Meet")),
                    default=None)
-    ranked, adjacent = [], {}
+    # Topic filtering for facts can omit a word the owner is asking about
+    # literally. A named conversation can use exact terms as a fallback.
+    direct = org_conversation._terms(query) if scope in ("previous", "studio") or channel else set()
+    ranked, literal, adjacent = [], [], {}
     for row in rows:
         key, name = row["id"], row.get("sender_name", "")
         if (row["room_id"] not in calls or row["at"] < placed or key in stamp.replaced_notes or key in original
@@ -328,6 +331,9 @@ def speech(db, now, actor, query, *, question=None, limit=3, live_refs=None):
                 continue
         score = len(topics & org_episodes._topics(row["text"] + " " + name))
         if topics and not score and key not in matched and row["room_id"] != live:
+            if (direct and (scope != "studio" or row["via"] == "Studio call")
+                    and (overlap := direct & org_conversation._terms(row["text"]))):
+                literal.append((len(overlap),row))
             if question and row["via"] == "Studio call":
                 adjacent[key] = row
             continue
@@ -351,7 +357,7 @@ def speech(db, now, actor, query, *, question=None, limit=3, live_refs=None):
             return True
         return False
 
-    for _, row in sorted(ranked, key=lambda pair: -pair[0]):
+    for _, row in sorted(ranked or literal, key=lambda pair: -pair[0]):
         if include(row):
             if len(result) >= limit:
                 return result
@@ -417,9 +423,15 @@ def _earlier(db, now, params, names, owner_dm, question):
     return lines
 
 
+def sources(db, now, actor, event, ids):
+    """Recheck a signed set of references in this same read transaction."""
+    for group in agent_history.pages(ids):
+        yield from anchors(db, now, actor, event, group)
+
+
 def anchors(db, now, actor, event, ids):
     """Return only current participant history, in the requested source order."""
-    if (not isinstance(ids, list) or not 1 <= len(ids) <= 8
+    if (not isinstance(ids, list) or not 1 <= len(ids) <= agent_history.PAGE
             or any(type(key) is not int or not 1 <= key <= event for key in ids)
             or len(set(ids)) != len(ids)):
         raise ValueError("Choose up to eight distinct messages through the current question.")

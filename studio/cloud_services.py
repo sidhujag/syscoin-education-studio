@@ -40,14 +40,14 @@ def _json(obj):
                       separators=(",", ":")).encode()
 
 
-def _unique(pairs):
-    value = dict(pairs)
-    _require(len(value) == len(pairs))
-    return value
+def loads(raw):
+    """Decode a service document without accepting duplicate keys or non-JSON numbers."""
+    def unique(pairs):
+        value = dict(pairs)
+        _require(len(value) == len(pairs))
+        return value
 
-
-def _loads(raw):
-    return json.loads(raw, object_pairs_hook=_unique, parse_constant=lambda _: _require(False))
+    return json.loads(raw, object_pairs_hook=unique, parse_constant=lambda _: _require(False))
 
 
 def _sign(key, purpose, value):
@@ -197,7 +197,7 @@ def _registry():
     try:
         raw = os.environ.get("CLOUD_SERVICE_CONNECTIONS", "[]")
         _require(len(raw.encode()) <= 65536)
-        rows = _loads(raw)
+        rows = loads(raw)
         _require(type(rows) is list and len({r["name"] for r in rows}) == len(rows) <= 8)
     except _BAD:
         return {}
@@ -466,7 +466,7 @@ def _execute(request, authorized):
         if 400 <= status < 500 and status != 408:
             result.update(outcome="failed", reason="Service declined the request.")
         _require(len(raw) <= 65536)
-        data = _loads(raw.decode("utf-8")) if raw else {}
+        data = loads(raw.decode("utf-8")) if raw else {}
         _require(type(data) is dict)
         cost = row["allow"][op["operation"]].get("spent_field")
         if cost and type(data.get(cost)) is int and 0 <= data[cost] <= _MAX:

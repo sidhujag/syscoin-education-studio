@@ -11,7 +11,7 @@ from threading import Event
 from unittest import TestCase, skipUnless
 from unittest.mock import patch
 
-from studio import agent, agent_inference, agent_local, agent_models
+from studio import agent, agent_inference, agent_local, agent_models, source_ref
 from studio.agent import Agent
 
 
@@ -165,7 +165,7 @@ class Personal(TestCase):
 
     @skipUnless(find_spec("wasmtime"), "Optional tools runtime")
     def test_private_checkpoint_real_tool_and_two_offline_providers(self):
-        key = self.person.goal(QUESTION, text=LOG, tool="crate")
+        key = self.person.goal(QUESTION, text=LOG, selection=source_ref.records(LOG, by_format=True), tool="crate")
         self.assertEqual(self.person.run(goal=key)["state"], "help")
         tool = self.person.synthesize("crate", EXAMPLES, objective=QUESTION)
         self.assertTrue(tool["ok"], tool)
@@ -177,8 +177,9 @@ class Personal(TestCase):
         result = clone.run(goal=key, route="bm25:passages", steps=2)
         self.assertEqual(result["text"], "stdio")
         state = clone.inspect()
-        self.assertEqual([r["phase"] for r in state["checkpoints"]], ["plan", "tool", "summarize"])
-        first, executed, last = state["checkpoints"]
+        self.assertEqual([r["phase"] for r in state["checkpoints"]], ["input", "plan", "tool", "summarize"])
+        supplied, first, executed, last = state["checkpoints"]
+        self.assertEqual(supplied["receipt"]["selection"], source_ref.records(LOG, by_format=True))
         self.assertEqual(first["receipt"]["route"], "local:extractive")
         self.assertEqual(executed["receipt"]["tool"]["digest"], tool["digest"])
         self.assertEqual(executed["value"], "stdio")
@@ -189,7 +190,7 @@ class Personal(TestCase):
     def test_tool_pin_cannot_silently_move_between_steps(self):
         first = self.person.synthesize("crate", EXAMPLES, objective=QUESTION)
         self.assertTrue(first["ok"])
-        key = self.person.goal(QUESTION, text=LOG, tool="crate")
+        key = self.person.goal(QUESTION, text=LOG, selection=source_ref.records(LOG, by_format=True), tool="crate")
         self.assertEqual(self.person.run(goal=key)["next"], "tool")
         second = self.person.synthesize("crate", EXAMPLES, objective=QUESTION, purpose="Read another build log")
         self.assertTrue(second["ok"])
@@ -275,7 +276,7 @@ class Personal(TestCase):
     def test_private_tool_receipt_survives_death_after_execution(self):
         from studio import agent_wasm
         self.person.synthesize("crate", EXAMPLES, objective=QUESTION)
-        key = self.person.goal(QUESTION, text=LOG, tool="crate")
+        key = self.person.goal(QUESTION, text=LOG, selection=source_ref.records(LOG, by_format=True), tool="crate")
         self.assertEqual(self.person.run(goal=key)["next"], "tool")
         with patch.object(agent_local.Personal, "_save", side_effect=OSError("Lost checkpoint")):
             with self.assertRaises(OSError):
@@ -302,5 +303,5 @@ class Personal(TestCase):
             self.assertEqual(agent.main(["--db", str(self.file), "rollback-tool", first["id"],
                                          "--version", "2", "--reason", "Use original tests."]), 0)
         self.assertEqual(json.loads(output.getvalue())["active_version"], 1)
-        goal = self.restore().goal(QUESTION, tool="crate", text=LOG)
+        goal = self.restore().goal(QUESTION, tool="crate", text=LOG, selection=source_ref.records(LOG, by_format=True))
         self.assertEqual(Agent(self.root / "copy.db").run(goal=goal, steps=3)["text"], "stdio")

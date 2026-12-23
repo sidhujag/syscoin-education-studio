@@ -36,7 +36,7 @@ def _order(card):
 
 
 def _candidates(scope, before, *, public):
-    """Order IDs by the same times as _peer. No body or permission comes from this query."""
+    """Bound each visible timestamp. A newer private output can only increase the estimate."""
     # Owner Work also merges projects and other work, so its tie is the
     # complete string key. Participant pages tie on the numeric peer ID.
     key = "e.id" if public else "'peer:'||e.id"
@@ -48,19 +48,19 @@ def _candidates(scope, before, *, public):
     cursor = ""
     if before:
         params["at"], params["key"] = before
-        cursor = "WHERE (updated,sort_key)<(:at,:key)"
+        cursor = "WHERE (earliest,sort_key)<(:at,:key)"
     rows = scope.db.execute(f"""WITH outputs AS (
             SELECT target,max(max(created,changed)) AS stamp FROM org_peer_entries
             WHERE goal=:goal AND kind='contribution' GROUP BY target),
         ranked AS (SELECT e.id,e.actor,e.seat,e.state,{key} AS sort_key,
-            max(e.created,e.changed,{history},coalesce(o.stamp,0)) AS updated
+            max(e.created,e.changed) AS earliest, max(e.created,e.changed,{history},coalesce(o.stamp,0)) AS updated
             FROM org_peer_entries e LEFT JOIN outputs o ON o.target=e.id
             WHERE e.goal=:goal AND e.kind='opportunity' AND e.state IN ('open','claimed','closed') {audience})
-        SELECT id,actor,seat,state FROM ranked {cursor} ORDER BY updated DESC,sort_key DESC""", params)
-    for ref, actor, seat, state in rows:
+        SELECT id,actor,seat,state,updated,sort_key FROM ranked {cursor} ORDER BY updated DESC,sort_key DESC""", params)
+    for ref, actor, seat, state, stamp, sort_key in rows:
         # A transfer invalidates open work, but the owner keeps closed history.
         if state == "closed" or scope.current(actor, seat):
-            yield ref
+            yield ref, (stamp, sort_key)
 
 
 def _visible_projects(db, actor):
@@ -236,12 +236,16 @@ class View:
             # Allow room for duplicates or other held items. Fall back once
             # if filtering would otherwise truncate a page or lose its cursor.
             batch = 2 * (limit + 1)
-            keys = list(islice(_candidates(self._scope, before, public=public), batch))
-            if not keys:
+            candidates = list(islice(_candidates(self._scope, before, public=public), batch))
+            if not candidates:
                 return None, {}
-            board = org_peers.Board(self._scope, opportunities=keys)
+            board = org_peers.Board(self._scope, opportunities=[key for key, _ in candidates])
             items = cards(board)
-            if len(keys) < batch or len(items) > limit:
+            # Only count cards inside this page and ahead of every unseen candidate.
+            # A hidden revision cannot move its older public task past the cursor.
+            boundary = candidates[-1][1]
+            visible = ((c["updated"], key if public else c["key"]) for key, c in items.items())
+            if len(candidates) < batch or sum(boundary <= k and (not before or k < before) for k in visible) > limit:
                 return board, items
         return self.board, cards(self.board)
 

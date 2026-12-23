@@ -45,6 +45,7 @@ class Decisions(workers.Workers):
         self.study(examples=workers.TRAIN)
         self.choose("learn", "try_own", "ask", "share_1")
         self.assertEqual(self.finish(0, "package")["posted"], 2)
+        self.review(2)
 
     def test_method_published_then_tried_with_unrelated_terms(self):
         self.study(examples=workers.TRAIN)
@@ -52,6 +53,7 @@ class Decisions(workers.Workers):
         result = self.finish(0, "package")
         self.assertEqual((result["model_calls"], result["tool_calls"], result["posted"]), (4, 2, 2))
         self.assertEqual(result["answers"], {"0": "package"})
+        self.review(result["posted"])
         self.study(1, "second", name="Retrieve target", checks=workers.BLIND)
         self.choose("try_2", "try_2")
         result = self.finish(1, "second")

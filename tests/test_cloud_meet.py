@@ -40,7 +40,7 @@ class Calendar(TestCase):
         second=event(now,id="another",attendees=first["attendees"][:1])
         invitations=cloud_calendar.invitations([first,second],OWNER,NAMES,now)
         self.assertEqual(list(invitations),["engineering"])
-        self.assertEqual(invitations["engineering"].end,now+1770)
+        self.assertEqual(invitations["engineering"].end,now+3600)
 
     def test_selected_people_and_reused_calendar_series(self):
         now=1800000000
@@ -51,7 +51,10 @@ class Calendar(TestCase):
         meeting["attendees"][1]["responseStatus"]="declined"
         self.assertEqual(list(cloud_calendar.invitations([meeting],OWNER,NAMES,now)),["coordinator"])
         self.assertFalse(cloud_calendar.invitations([meeting],OWNER,NAMES,now-31))
-        self.assertFalse(cloud_calendar.invitations([meeting],OWNER,NAMES,now+1770))
+        for offset in (1770, 1771, 3599):
+            self.assertEqual(cloud_calendar.invitations([meeting],OWNER,NAMES,now+offset),
+                             {"coordinator": selected["coordinator"]})
+        self.assertFalse(cloud_calendar.invitations([meeting],OWNER,NAMES,now+3600))
 
     def test_no_signup_or_link_guessing(self):
         now=1800000000
@@ -214,7 +217,7 @@ class Stream(IsolatedAsyncioTestCase):
                 stop=asyncio.Event()
                 first=replace(self.invite,end=now+original)
                 changed=replace(first,end=now+edited)
-                def poll(_):
+                def poll(_, *, replies):
                     turn=calendar.poll.call_count
                     if turn==3:
                         clock.time.return_value=now+400
@@ -238,7 +241,8 @@ class Stream(IsolatedAsyncioTestCase):
         loop=asyncio.get_running_loop()
         staged=asyncio.Queue()
         input_frame=base64.b64encode(b"\x0b\x07"*480).decode()
-        answer_frame=base64.b64encode(b"\x19\x04"*480).decode()
+        # The full 850–1400 ms caption must have corresponding audio.
+        answer_frame=base64.b64encode(b"\x19\x04"*(24*550)).decode()
         profile=[]
         control=[]
         tools=[]

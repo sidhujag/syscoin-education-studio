@@ -41,11 +41,11 @@ python -B -m studio.agent --db "$work/connected/personal.db" inspect
 python -B -m unittest -v tests.test_independence
 ```
 
-The command checks the archive digest and restores the same identity into a separate continuing store. A local operator authorizes Bina and Mika for tool sharing, discovery, approved use and a directed relay between their Studio identities. Each submits one selected module with its manifest and tests. The operator creates two fresh unseen checks per module after submission. The designated independent reviewer approves only passing versions. Both workers execute the other's approved version against a new input. Private notes and unrelated goals stay local.
+The command checks the archive digest and restores the same identity into a separate continuing store. A local operator authorizes Bina and Mika for tool sharing, discovery, approved use and a directed relay between their Studio identities. Each submits one selected module with its manifest and tests. The operator creates two fresh unseen checks per module after submission. For each passing version the harness simulates separate approvals from the author’s manager through the coordinator. Both workers execute the other's approved version against a new input. Private notes and unrelated goals stay local.
 
 ### Matched comparison
 
-The two comparison copies start from the same archive and identity. Both have the same local models, payer, call allowance, private parser, tool execution limits and empty WebAssembly capability lists. The isolated copy runs while the workspace file is moved away. The second opts into the approved catalog for each goal. Each has a seven-call limit and runs one tool per input.
+The two comparison copies start from the same archive and identity. Both have the same local models, payer, call allowance, private parser, tool execution limits and empty WebAssembly capability lists. The isolated copy runs while the workspace file is moved away. The second opts into the approved catalog for each goal. Each has a seven-call limit and may run one tool per input. If discovery rules out every reader, the agent requests help before spending a model call.
 
 The harness shuffles three cases of each format plus a case with no diagnostic. It saves the hashes of the inputs and expected labels before either worker starts. The answer key stays in the parent process until both exit. Each case uses an ordinary queued goal with `tool="auto"` and `exact=True`. The worker ranks the methods against the objective and supplied log, selects a line with local inference, runs its chosen parser and returns the exact observation. Only the connected copy can also select Mika's reviewed parser. The comparison scores the worker's completed answer. A successful tool attempt alone earns no credit.
 
@@ -54,13 +54,13 @@ Observed on one run, with fresh values generated each time
 | Measurement | Alone | With peer catalog |
 | --- | ---: | ---: |
 | Exact package names | 3/6 | 6/6 |
-| Failed executions on labelled inputs | 3 | 0 |
+| No matching reader on labelled inputs | 3 | 0 |
 | False positives on the missing diagnostic | 0/1 | 0/1 |
-| Model calls and tool runs | 7 each | 7 each |
-| Input and output tokens | 161 and 28 | 161 and 28 |
-| WebAssembly fuel consumed | 5,255 | 5,606 |
+| Model calls and tool runs | 3 each | 6 each |
+| Input and output tokens | 69 and 12 | 138 and 24 |
+| WebAssembly fuel consumed | 2,637 | 5,244 |
 
-Both workers encountered a trap on the missing diagnostic. It counts separately. A second comparison restores fresh copies and leaves summarization enabled under the same 14-call ceiling per copy. Each side still attempted seven tools. The isolated worker made three summary calls for a total of 10 model calls. The connected worker made six for a total of 13. The exact scores stayed at 3/6 and 6/6 respectively.
+Both workers asked for help on the missing diagnostic before running a tool. A second comparison restores fresh copies and leaves summarization enabled under the same 14-call ceiling per copy. The isolated worker ran three tools and made three summary calls for a total of six model calls. The connected worker ran six tools and made six summary calls for a total of twelve model calls. The exact scores stayed at 3/6 and 6/6 respectively.
 
 Local inference reports zero provider charges. WebAssembly runs are unpriced. The matched comparison counts work after setup, excluding training, review and the reciprocal checks. The extra exact answers here used more fuel. Six synthetic labels do not establish general quality, production reliability, savings or a latency improvement.
 

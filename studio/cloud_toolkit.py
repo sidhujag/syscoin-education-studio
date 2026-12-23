@@ -25,10 +25,11 @@ class Access:
     status: Callable[[bool], dict] | None = None
     message: Callable[[str], dict] | None = None
     leave: Callable[[], dict] | None = None
+    present: Callable[[str], dict] | None = None
     attend: Callable[[str, str], dict] | None = None
 
 
-Feeling = Literal[org_affect.FEELINGS]
+Feeling = Literal[org_affect.MOOD_UPDATES]
 
 
 @function_tool(failure_error_function=None)
@@ -41,7 +42,7 @@ async def search_studio(ctx: ToolContext[Access], query: str):
 
 @function_tool(failure_error_function=None)
 async def remember_next(ctx: ToolContext[Access], thought: str, feeling: Feeling):
-    """Keep one concrete follow-up or personal insight in your own Studio notebook."""
+    """Save a follow-up or insight in your notebook. Leave feeling empty unless your mood changes. Neutral clears it."""
     if ctx.context.remember is None:
         raise ValueError("Read-only turn.")
     if not 1 <= len(thought.strip()) <= 650:
@@ -81,6 +82,12 @@ async def meet_attendance(ctx: ToolContext[Access], action: Literal["join","leav
     return ctx.context.attend(action,reference)
 
 
+@function_tool(failure_error_function=None)
+async def present_steps(ctx: ToolContext[Access], deck: str):
+    """Control your camera or screen independently. To draw a view, pass a JSON string with title (80 chars), steps (1-10), each with title (64), text (240), optional visual (steps, flow, code) and items (0-4 strings of 36 chars). Plain text only. To stop screen sharing, send {}. For your own camera use {"camera":true} or {"camera":false} independently."""
+    return ctx.context.present(deck)
+
+
 def schema(tool=search_studio, *, managed=False):
     spec = dict(type="function", name=tool.name, parameters=tool.params_json_schema,
                 description=tool.description)
@@ -109,6 +116,8 @@ def invoke(access, call_id, name, arguments):
         tools[send_studio_message.name] = send_studio_message
     if access.leave is not None:
         tools[leave_call.name] = leave_call
+    if access.present is not None:
+        tools[present_steps.name] = present_steps
     if access.attend is not None:
         tools[meet_attendance.name] = meet_attendance
     tool = tools.get(name) if isinstance(name, str) else None

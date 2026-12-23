@@ -1,7 +1,7 @@
 """Personal approval for the independent founder's signed chart decisions."""
 import json
 
-from . import agent_inference as ai, agent_local, agent_peer_work as work, agent_store
+from . import agent_inference as ai, agent_local, agent_memory, agent_peer_work as work, agent_store
 from . import client_expenses, client_roster
 from .agent_decisions import Choices
 from .agent_initiative import _replay
@@ -9,6 +9,8 @@ from .agent_store import digest, encode, identifier, text
 
 
 class _Chart(Choices):
+    opportunities = "applications"
+
     def grammar(self, prompt, schema):
         # Bind each slot to its applicant. Leave every valid placement
         # available, including a later applicant as a prospective manager.
@@ -56,10 +58,6 @@ def _present(db):
     return db.execute("SELECT 1 FROM sqlite_master WHERE name='peer_placement'").fetchone()
 
 
-def _send(client, action, **fields):
-    return client._send(dict(action=action, **fields), channel="placement")
-
-
 def approve(agent, *, operation, objective, calls, transport=None, allow_paid=False, review=False):
     """Approve intake, optionally including reviews. Explicit calls=None removes the decision limit."""
     identifier(operation)
@@ -69,7 +67,7 @@ def approve(agent, *, operation, objective, calls, transport=None, allow_paid=Fa
         raise ValueError("Choose 1–5000 placement decisions or ongoing approval.")
     client = work._worker(agent, transport)
     terms = dict(standing=True) if review else {}
-    preview = _send(client, "preview", **terms)
+    preview = client.placements(standing=review)
     if preview["goal"] != client_expenses.objective_id(objective):
         raise ValueError("Confirm the shared objective.")
     spec = dict(link=[client.workspace, client.reference], goal=preview["goal"],
@@ -111,14 +109,6 @@ def status(agent, operation, *, stop=False):
         return dict(operation=operation, state=row["state"], calls=row["spent"]+int(bool(receipt)),
                     limit=cfg["calls"], standing=cfg.get("standing", False), last=json.loads(last) if last else {},
                     pending=key, receipt=receipt["state"] if receipt else "")
-
-
-def _request(run, receipt):
-    request = dict(action="apply", operation=run["key"], stamp=run["stamp"],
-                   grant=run["grant"], plan=receipt["proposal"])
-    if "notices" in run:
-        request["standing"] = True
-    return request
 
 
 def _fresh(agent, operation, notices):
@@ -192,22 +182,15 @@ def idle(agent, transport=None):
             return "unknown"
         if receipt["state"] != "completed" or not receipt["proposal"]:
             return finish()
-        saved = _send(client, "receipt", operation=run["key"], checksum=digest(_request(run, receipt)))
-        if saved["committed"]:
-            return finish(saved["result"])
+        saved = client.placement_receipt(run, receipt["proposal"], operation=run["key"])
+        if saved is not None:
+            return finish(saved)
     with agent.store() as db:
         valid = current(db)
     if not valid:
         return finish()
     try:
-        preview = _send(client, "preview", **(dict(standing=True) if cfg.get("standing") else {}))
-        page = preview
-        while "more" in page:
-            start = len(preview["notices"])
-            if page["more"] != start or not page["notices"]:
-                raise ValueError("Check the placement review page.")
-            page = _send(client, "notices", stamp=preview["stamp"], start=start)
-            preview["notices"].extend(page["notices"])
+        preview = client.placements(standing=cfg.get("standing", False))
     except (OSError, ValueError):
         # No fresh chart while sharing is closed. A later wake can still
         # reconcile a prior request, but it must match the original grant.
@@ -240,6 +223,7 @@ def idle(agent, transport=None):
                                         (agent.actor, route["route"])).fetchone()[0]
                 key = "placement-" + digest([agent.identity, operation, row["spent"], preview["stamp"]])
                 run = dict(key=key, epoch=epoch, grant=cfg["grant"], stamp=preview["stamp"],
+                           memory=agent_memory.revision(db),
                            route=route["route"], effort=route["effort"], generation=generation)
                 if cfg.get("standing"):
                     run["notices"] = preview["notices"]
@@ -253,9 +237,10 @@ def idle(agent, transport=None):
             return receipt["state"]
         if receipt["state"] != "completed":
             return finish()
+    # A recovered receipt above survives withdrawal. An unsent plan does not.
     with agent.store() as db:
-        valid = current(db)
+        valid = current(db) and agent_memory.revision(db) == run.get("memory")
     if not valid:
         return finish()
-    result = client._send(_request(run, receipt), channel="placement")
+    result = client.place(run, receipt["proposal"], operation=run["key"])
     return finish(result)

@@ -74,8 +74,10 @@ def _policy(actor, context, examples):
         # Missing capability or requested revision. No implementation or
         # prior tool id is supplied with the training examples.
         return dict(choice, action="synthesize", name=NAME, purpose=PURPOSE, cases=examples)
-    if actor == CHECKER:
+    if context.get("tool_reviews"):
         card, = context["tool_reviews"]
+        if card["awaiting"] != actor:
+            raise ValueError("Wrong reviewer for the current revision.")
         choice.update(id=card["id"], version=card["version"])
         if card["state"] == "pending":
             return dict(choice, action="evaluate", cases=examples)
@@ -191,6 +193,8 @@ def replay(folder, supplied=None):
     # The unseen fixtures are first created/opened after the proposal is frozen.
     run(CHECKER, fixtures.get("holdout"))
     run(CHECKER)
+    run("engineering")
+    run("coordinator")
     original = use("use")
     candidate("revision")
     run(CHECKER, fixtures.get("repeat"))

@@ -1,5 +1,7 @@
 export const $ = id => document.getElementById(id);
 export const text = (id,value) => { $(id).textContent=value; };
+export const evidenceLabels = {contested:"Disputed",proven:"Used by another operator",checked:"Checked by another operator",
+  local:"Team reports only",untested:"No reported checks"};
 // Tie feedback to this particular placeholder. A newer read, a view switch
 // or an error can replace it without an old timer changing the new status.
 export function showProgress(target,initial,slow,{announce=true}={}){

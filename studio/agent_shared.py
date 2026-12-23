@@ -7,6 +7,7 @@ job without creating a new one. No transport holds a personal database lock.
 import json
 
 from . import agent_arrival as wire, agent_peer_compute, agent_peer_work, agent_resources, agent_store
+from . import client_dialogue
 from .agent_store import digest, encode, identifier
 
 
@@ -198,6 +199,47 @@ def _disconnected(agent, row):
     return dict(state="unknown")
 
 
+def _launch_report(job, arguments, data):
+    """Use requested names and only the matching host receipt. Placement happens separately."""
+    unavailable = f"I couldn't confirm the individual outcomes for request {job}. Check before retrying."
+    people = data.get("people")
+    requested = arguments.get("people")
+    if people == [] and data.get("state") == "unavailable":
+        return f"The host couldn't start request {job}. Check its worker settings."
+    if (not isinstance(people, list) or not isinstance(requested, list)
+            or not 1 <= len(people) == len(requested) <= 99):
+        return unavailable
+    statuses = {"queued": "invitation queued", "invited": "invited",
+                "expired": "invitation expired", "unavailable": "unavailable"}
+    lines, positions, seen = [], {}, set()
+    for index, (person, source) in enumerate(zip(people, requested), 1):
+        name = wire.profile(source)["name"]
+        if not isinstance(person, dict) or person.get("name") != name:
+            return unavailable
+        if set(person) == {"name", "application"}:
+            application = person["application"]
+            if type(application) is not int or not 0 < application < 2**63 or application in seen:
+                return unavailable
+            seen.add(application)
+            label = "application recorded"
+            detail = f"application #{application} recorded"
+        elif (set(person) == {"name", "state"} and isinstance(person["state"], str)
+              and person["state"] in statuses):
+            label = detail = statuses[person["state"]]
+        else:
+            return unavailable
+        lines.append(f"{name} — {detail}")
+        positions.setdefault(label, []).append(str(index))
+    report = "\n".join([f"Request {job}", *lines])
+    if (len(report) <= 1200 and client_dialogue._safe(report)
+            and not client_dialogue.confidential(report) and not client_dialogue.REFERENCE.search(report)):
+        return report
+    # Large batches and names resembling private data still get a complete
+    # position-by-position receipt. The ordinary reply screen applies again.
+    return "\n".join([f"Request {job} in the original order",
+                      *(f"{label.capitalize()} — {', '.join(ids)}" for label, ids in positions.items())])
+
+
 def use(agent, transport, entry, purpose, arguments, operation, *, current, owner=False):
     """One authorized action, or collect its receipt. Results are evidence, never instructions."""
     try:
@@ -234,24 +276,39 @@ def use(agent, transport, entry, purpose, arguments, operation, *, current, owne
             return dict(state="succeeded",summary="Invitation queued." if kind=="email" else "Plan saved.")
         if state in ("queued","running","claimed","dispatch","pending"):
             return dict(state="waiting",job=job)
+        launch = kind == "host" and entry["method"] == "launch_workers"
         if kind=="host" and state=="withheld":
-            return dict(state=state,job=job,summary=f"Request {job} succeeded but the answer is unavailable. "
-                        "Check the result with the operator before considering another request.")
+            note = (f"Request {job} succeeded but the answer is unavailable. "
+                    "Check the result with the operator before considering another request.")
+            result = dict(state=state, job=job, summary=note)
+            if launch and owner:
+                result["owner_report"] = note
+            return result
         if state in ("succeeded","completed"):
             data = item.get("response",item.get("output"))
             if data is None:
                 return dict(state="held")
             agent_store._check(data)
             note = f"Request {job} completed."
-            if kind=="host" and entry["method"]=="launch_workers" and isinstance(data, dict):
+            if launch:
+                if not isinstance(data, dict):
+                    return dict(state="held")
                 if data.get("state")=="partial":
                     note = f"Partial result for request {job}. Check each person before taking further action."
                 elif data.get("state")=="expired":
                     note = f"The invitations for request {job} expired without applications."
+                if owner:
+                    return dict(state="succeeded",job=job,summary=note,response=data,
+                                owner_report=_launch_report(job,arguments,data))
             if kind=="cpu":
                 note += " Public result " + data
             return dict(state="succeeded",job=job,summary=note,response=data)
-        return dict(state="unknown" if state=="unknown" else "failed",job=job)
+        status = "unknown" if state == "unknown" else "failed"
+        if launch and owner:
+            note = (f"The outcome of request {job} is unknown." if status == "unknown"
+                    else f"The host reported that request {job} failed.")
+            return dict(state=status, job=job, owner_report=note + " Check the roster before retrying.")
+        return dict(state=status, job=job)
     except wire.Superseded:
         return dict(state="waiting",unconfirmed=True)
     except OSError:

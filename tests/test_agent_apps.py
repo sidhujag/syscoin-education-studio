@@ -118,6 +118,24 @@ class Delivery(TestCase):
         self.open().updates()
         self.assertEqual([m["after"] for m in self.sent], [0, 0, 0])
 
+    def test_private_receipt_rechecks_approval_after_signing_even_on_retry(self):
+        app = dict(id="lab", revision="current")
+        key = agent_apps.request_id()
+        serials = []
+
+        def approval(db):
+            serials.append(agent_arrival._link(db)["serial"])
+            return len(serials) > 1
+
+        client = agent_apps.Client(self.f.agent, self.signed, before_dispatch=approval)
+        self.page = dict(item=dict(state="succeeded", data="private result"))
+        self.assertRaisesRegex(ValueError, "approval", client.receipt, app, key)
+        self.assertFalse(self.sent)
+        self.assertEqual(client.receipt(app, key), self.page["item"])
+        self.assertEqual(len(serials), 2)
+        self.assertEqual(serials[1], serials[0] + 1)
+        self.assertEqual(self.sent, [dict(action="receipt", app="lab", revision="current", request_id=key)])
+
     def test_new_reference_for_same_agent_cannot_inherit_a_connection_or_position(self):
         old = self.open()
         old.ack(old.updates())

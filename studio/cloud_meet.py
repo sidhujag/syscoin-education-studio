@@ -6,9 +6,11 @@ Invited members each have a distinct participant, Live socket and notebook.
 import asyncio
 import contextlib
 from base64 import b64decode, b64encode
+from bisect import bisect_left, bisect_right
 from collections import deque
 from contextlib import asynccontextmanager
 from dataclasses import replace
+from fractions import Fraction
 import json
 import logging
 import os
@@ -17,9 +19,10 @@ import secrets
 import signal
 import time
 
-from . import (cloud_calendar, cloud_live_chat, cloud_live_screen, cloud_presentation, cloud_voice,
+from . import (cloud_calendar, cloud_live_chat, cloud_live_screen, cloud_meet_stage, cloud_presentation, cloud_voice,
                org_attendance, org_invited, org_meet_chat, org_store as store, org_voice_access)
 from .attendee import Attendee, participants
+from . import client_live
 from .client_live import meeting_sdk as sdk
 
 LOG=logging.getLogger(__name__)
@@ -33,15 +36,16 @@ class Lobby:
         if not re.fullmatch(r"(?:wss://[a-zA-Z0-9.-]+|ws://127\.0\.0\.1)(?::\d{1,5})?",origin):
             raise ValueError("Use a private WSS origin or loopback.")
         self.origin=origin
+        self.stage_ready=False
         self.slots={}
 
     @asynccontextmanager
-    async def slot(self):
-        path="/studio-audio/"+secrets.token_urlsafe(32)
+    async def slot(self, *, stage=False):
+        path=("/studio-stage/" if stage else "/studio-audio/")+secrets.token_urlsafe(32)
         connected=asyncio.get_running_loop().create_future()
         self.slots[path]=connected
         try:
-            yield self.origin+path,connected
+            yield (self.origin.replace("wss://","https://") if stage else self.origin)+path,connected
         finally:
             self.slots.pop(path,None)
             if connected.done() and not connected.cancelled():
@@ -113,13 +117,35 @@ def _caption_messages(update):
         yield prefix+store.compact({**update,field:part,"part":f"{i}/{len(parts)}"})
 
 
+class _RoomUpdates:
+    """Bounded per-visit mailbox. Neither audio loop waits for the model."""
+    def __init__(self):
+        self.pending=deque(maxlen=10)
+        self.ready=asyncio.Event()
+
+    def append(self,update):
+        self.pending.append(update)
+        self.ready.set()
+
+    async def receive(self):
+        await self.ready.wait()
+        item=self.pending.popleft()
+        if not self.pending:
+            self.ready.clear()
+        return item
+
+
 class Floor:
     """Shared room state. Track each attendee's window and give one member the floor."""
-    def __init__(self):
+    def __init__(self, recheck=None):
+        self.recheck=recheck
         self.speaker=None
         self.until=0
         self.limits={}
+        # Only the speech clock spans separate appointments on the same link.
+        self.appointments={}
         self.organizers={}
+        self.check_owner={}
         self.reserved=set()
         self.listeners={}
         self.admitted={}
@@ -131,7 +157,8 @@ class Floor:
     def heard(self,actor,name,words,started):
         """Supply the caption of audio suppressed on other Studio tiles, without replaying audio."""
         for listener,inbox in self.listeners.items():
-            if listener!=actor and self.admitted[listener]<=started:
+            if (listener!=actor and self.admitted[listener]<=started
+                    and self.appointments.get(actor)==self.appointments.get(listener)):
                 inbox.append(dict(name=name,said=words.strip()))
 
     def opening(self,actor,quiet_ms):
@@ -162,62 +189,470 @@ class Floor:
 
 
 class _ForwardedAudio:
-    """Per-participant speech windows. Never infer delivery from the current speaker."""
+    """Measure what reached this tile, on the session clock rather than the network clock."""
+    PAUSE_MS=400
+    FRAME_MS=20  # One WebRTC audio frame, independent of the provider packet size.
+
     def __init__(self):
         self.started=time.monotonic()
         self.cursor=0
         self.windows=[]
+        self.sent=0
+        self.prior=None
         self.input_end=0
-        self.muted_until=float("-inf")
+        self.muted=False
+        self.queued_until=self.started
+        self.origin=self.started
+        self.playout=deque()
+        self.unplaced=0
+        self.anchored=False
+        self.suppressed=None
 
-    def play(self,floor,actor,frame,arrived):
-        """Drop the whole competing utterance. A trailing clause can reverse its meaning."""
+    def _resumed(self,start):
+        # Input is evidence of another speaker, never of the start of our
+        # next reply. Only a later output timestamp can establish that.
+        return start>=self.cursor+self.PAUSE_MS or self.cursor<self.input_end<=start
+
+    async def events(self,live):
+        """A packet stall cannot turn the end of a suppressed reply into a new one."""
+        pending=deque()
+        buffered=0
+        lost=0
+        restart=[]
+        at_caption=0
+
+        def keep(limit=0):
+            # Caption boundaries are sample offsets, not packet boundaries.
+            nonlocal buffered
+            while pending and buffered>limit:
+                packet,pcm=pending.popleft()
+                count=min(buffered-limit,len(pcm))
+                buffered-=count
+                if count<len(pcm):
+                    pending.appendleft((packet,pcm[count:]))
+
+        def speech():
+            return sum((part.end_ms-part.start_ms)*48 for part in restart)
+
+        def covered():
+            # Some transports omit quiet frames between captions.
+            return restart and (speech()==buffered or
+                at_caption<=(restart[-1].end_ms-restart[0].start_ms)*48<=buffered)
+
+        def resume():
+            # After a question an unlabeled prefix can still be the tail of
+            # the interrupted reply. Resolve the *range* of the new speech,
+            # independent of how it was divided into packets or captions.
+            nonlocal lost
+            start=restart[0].start_ms
+            duration=(restart[-1].end_ms-start)*48
+            if self.cursor<self.input_end:
+                keep(duration + buffered - at_caption)
+            if lost and duration>buffered:
+                self.cursor=restart[-1].end_ms
+            elif pending and duration>0:
+                self.cursor=start
+                self.muted=False
+                # When quiet frames were omitted, advance the source clock
+                # at the exact sample separating the two caption intervals.
+                if buffered==speech()<duration:
+                    parts=iter(restart)
+                    remaining=0
+                    for packet,pcm in pending:
+                        while pcm:
+                            if not remaining:
+                                part=next(parts)
+                                remaining=(part.end_ms-part.start_ms)*48
+                            size=min(len(pcm),remaining)
+                            yield packet,pcm[:size],part.end_ms-Fraction(remaining,48)
+                            pcm,remaining=pcm[size:],remaining-size
+                else:
+                    for packet,pcm in pending:
+                        yield packet,pcm,self.cursor if buffered>=duration else None
+            keep()
+            lost=0
+            for part in restart:
+                yield part,None,None
+            restart.clear()
+
+        received=set()
+        async for event in live:
+            if event.type in ("session.input_transcript.delta","session.output_transcript.delta",client_live.OUTPUT_DRAFT):
+                if not event.delta or event.event_id in received:
+                    continue
+                received.add(event.event_id)
+            if restart:
+                # A pause inside a buffered utterance is part of its audio.
+                # The turn-taking delay is not a limit on a speaker's pauses.
+                if (event.type=="session.output_transcript.delta"
+                        and event.start_ms>=restart[-1].end_ms
+                        and (event.start_ms-restart[0].start_ms)*48<=buffered):
+                    restart.append(event)
+                    if len(restart)>=32 or covered():
+                        for item in resume():
+                            yield item
+                    continue
+                # Untimed packets can arrive between two labels for the
+                # original buffer. Only its prefix can belong to the old turn.
+                continuation=(event.type=="session.output_audio.delta" and getattr(event,"start_ms",None) is None
+                              and buffered+len(event.delta)*3//4<=48000)
+                if not continuation and event.type!="session.usage.updated":
+                    for item in resume():
+                        yield item
+            if self.muted:
+                if event.type=="session.input_transcript.delta":
+                    keep()
+                    lost=0
+                elif event.type=="session.output_audio.delta":
+                    start=getattr(event,"start_ms",None)
+                    if start is not None:
+                        keep()
+                        lost=0
+                        self.muted=not self._resumed(start)
+                    elif pending or self.cursor<self.input_end or time.monotonic()>=self.queued_until+self.PAUSE_MS/1000:
+                        # Primary audio carries no timestamps. At a possible
+                        # restart wait briefly for a caption proving a gap on
+                        # the source clock. Retain at most one second of PCM.
+                        pcm=b64decode(event.delta,validate=True)
+                        if pcm and len(pcm)%2==0:
+                            pending.append((event,pcm))
+                            buffered+=len(pcm)
+                            lost+=max(0,buffered-48000)
+                            keep(48000)
+                            if covered():
+                                for item in resume():
+                                    yield item
+                        continue
+                elif event.type=="session.output_transcript.delta":
+                    # The first caption locates even withheld PCM. A thinking
+                    # pause before that audio is not a pause inside it.
+                    if self.suppressed is not None and event.start_ms>=self.suppressed:
+                        self.cursor+=event.start_ms-self.suppressed
+                        self.suppressed=None
+                    duration=(event.end_ms-event.start_ms)*48
+                    if pending and self._resumed(event.start_ms):
+                        at_caption=buffered
+                        restart.append(event)
+                        if self.cursor>=self.input_end or duration>=buffered:
+                            for item in resume():
+                                yield item
+                        continue
+                    elif event.end_ms>self.cursor:
+                        # A delayed label for the muted prefix accounts for
+                        # only its own samples, not an entire later response.
+                        keep(buffered-max(0,duration-lost))
+                        lost=max(0,lost-duration)
+                        self.cursor=event.end_ms
+            yield event,None,None
+        if restart:
+            for item in resume():
+                yield item
+
+    def play(self,floor,actor,frame):
         if not frame or not any(frame):
             return False
-        if arrived<self.muted_until+.4 or not floor.claim_frame(actor,frame):
-            self.muted_until=max(arrived,self.muted_until)+len(frame)/48000
-            return False
-        return True
-
-    def heard(self,event):
-        # Input and output transcripts share the Live session clock. An
-        # intervening question separates replies even when PCM arrives late.
-        self.input_end=max(self.input_end,event.end_ms)
-
-    def record(self,event,size,sent,arrived):
-        start,end=getattr(event,"start_ms",None),getattr(event,"end_ms",None)
-        timed=start is not None and end is not None
-        if not timed:
-            # Primary PCM is untimed. Prefer a session boundary, otherwise
-            # estimate from arrival and queued 24 kHz mono PCM16 duration.
-            start=self.cursor
-            if self.input_end>self.cursor:
-                start=self.input_end
-            elif self.cursor:
-                start=max(self.cursor,int((arrived-self.started)*1000))
-            end=start+size/48
-        self.cursor=end
-        if self.windows and self.windows[-1][1] is None:
-            if sent and not timed:
-                return
-            self.windows[-1][1]=start
-        if sent:
-            # Timestamped chunks prove only their own range. An untimed run
-            # remains open until the first suppressed chunk of this stream.
-            until=end if timed else None
-            if self.windows and self.windows[-1][1]==start:
-                self.windows[-1][1]=until
-            else:
-                self.windows.append([start,until])
-
-    def includes(self,event):
-        if event.end_ms<=event.start_ms:
-            return False
-        for start,end in reversed(self.windows):
-            if start<=event.start_ms:
-                return end is None or event.end_ms<=end
+        if not self.muted and floor.claim_frame(actor,frame):
+            return True
+        if not self.muted:
+            floor.listeners[actor].append(
+                "The meeting audio channel was busy. Some of your speech was not sent.")
+            self.suppressed=max(self.input_end,self.cursor)
+        self.muted=True
         return False
 
+    def heard(self,start,end):
+        self.input_end=max(self.input_end,end)
+        if self.input_end>self.cursor:
+            # A late caption can still label sound sent before the question.
+            # None of those samples can belong to an answer after the question.
+            if self.unplaced:
+                self.prior=(self.cursor-self.unplaced,start,self.sent-self.unplaced,self.unplaced,
+                            self.playout)
+                self.playout=deque()
+            self.unplaced=0
+            self.anchored=False
+
+    def _locate(self,start,end,offset):
+        # A silence advances the source clock without changing the order
+        # of delivered samples. Keep that mapping through delayed captions.
+        if self.windows:
+            a,b,at=self.windows[-1]
+            if b==start and at+b-a==offset:
+                self.windows[-1]=(a,end,at)
+                return
+        self.windows.append((start,end,offset))
+
+    def position(self,start):
+        for left,right,offset in self.windows:
+            if left<=start<right:
+                return offset+start-left
+        return None
+
+    def record(self,event,size,sent,arrived,anchor,*,silent=False):
+        # A packet may contain a fractional millisecond of 24 kHz mono.
+        # Combining packets must neither create nor lose a sample.
+        duration=Fraction(size,48)
+        start,end=getattr(event,"start_ms",None),getattr(event,"end_ms",None)
+        if anchor is not None:
+            start,end=anchor,anchor+duration
+        timed=start is not None and end is not None
+        if self.anchored and not self.unplaced:
+            # The last settled sample relates the provider clock to actual
+            # playout, including transport delay. A stall cannot update it.
+            self.origin=max(self.started,self.queued_until-float(self.cursor)/1000)
+        if not sent or arrived>self.queued_until:
+            self.anchored=False
+        onset=max(arrived,self.queued_until)
+        if sent and not timed:
+            if not self.unplaced:
+                self.playout.clear()
+            if not self.playout or arrived>self.queued_until:
+                self.playout.append((self.sent,onset))
+        self.queued_until=onset+duration/1000
+        if timed or not self.muted:
+            self.suppressed=None
+        if silent and not timed and self.unplaced:
+            # A quiet packet consumes playout time, but neither supplies
+            # spoken samples nor revokes the samples before the pause.
+            return False
+        if timed or not sent:
+            self.unplaced=0
+        if timed:
+            end=min(end,start+duration)
+            if sent:
+                self._locate(start,end,self.sent)
+                self.anchored=True
+        else:
+            end=max(self.cursor,self.input_end)+duration
+            if sent:
+                self.unplaced+=duration
+        self.cursor=max(self.cursor,end)
+        if sent:
+            self.sent+=duration
+        return timed
+
+    def _precedes(self,end,offset,bursts,*,provisional=False):
+        # Never use a previous burst's arrival to validate a later one.
+        while len(bursts)>1 and bursts[1][0]<=offset:
+            bursts.popleft()
+        # A previous burst's delay can support a late label at settlement,
+        # but cannot prove it while another label may still arrive.
+        origin=self.started if provisional and not self.anchored else self.origin
+        if not bursts:
+            return False
+        at, onset = bursts[0]
+        return at <= offset and onset + float(offset-at)/1000 >= origin + end/1000
+
+    def precedes_audio(self,end,*,provisional=False):
+        return self.unplaced>0 and self._precedes(end,self.sent-self.unplaced,self.playout,provisional=provisional)
+
+    def _placement(self,left,start,end,offset,remaining,bursts):
+        """Map the full range, including a possible unused tail before a pause."""
+        length=end-start
+        if start<left or length>remaining:
+            return
+        if self.windows and start>left:
+            for at,onset in bursts:
+                if at<=offset:
+                    continue
+                if at>=offset+length:
+                    break
+                # After a break, leftover samples cannot carry a caption
+                # across a burst that started after the entire caption.
+                if onset>=self.origin+end/1000:
+                    return
+                if at-offset<=min(start-left,remaining-length):
+                    remaining-=at-offset
+                    left+=at-offset
+                    offset=at
+        return offset
+
+    def covers(self,start,end):
+        """Inspect already forwarded ranges without claiming any samples."""
+        return any(left<=start<end<=right for left,right,_ in reversed(self.windows))
+
+    def includes(self,start,end,reserve=0,*,settled=False):
+        """Only samples sent to this room can cover words on the source clock."""
+        if end<=start:
+            return False
+        if self.covers(start,end):
+            return True
+        if self.prior:
+            left,limit,offset,remaining,bursts=self.prior
+            at=self._placement(left,start,end,offset,remaining,bursts)
+            if at is not None and end<=limit and not self._precedes(end,at,bursts):
+                self._locate(start,end,at)
+                after=at+end-start
+                self.prior=(end,limit,after,offset+remaining-after,bursts)
+                return True
+        # Primary audio has no timestamp. One caption can cover many packets
+        # and one packet can cover many words. A pause can move unused samples
+        # forward, never change a committed interval or create more samples.
+        # If an untimed packet and its label are far apart, wait for
+        # adjacent labels before committing a possibly older response.
+        if not settled and self.precedes_audio(end,provisional=True):
+            return False
+        at=self._placement(self.cursor-self.unplaced,start,end,self.sent-self.unplaced,
+                           self.unplaced-reserve,self.playout)
+        if at is None:
+            return False
+        self._locate(start,end,at)
+        self.unplaced=self.sent-at-(end-start)
+        self.cursor=end+self.unplaced
+        self.anchored=True
+        return True
+
+    def _match_phrases(self,ranges):
+        """Keep only placements shared by all complete accounts of the audio."""
+        # A caption may be split anywhere inside a word. A gap between
+        # captions, unlike a packet cut, can separate independent phrases.
+        phrases=[]
+        for left,right in ranges:
+            if phrases and phrases[-1][1]==left:
+                left=phrases.pop()[0]
+            phrases.append((left,right))
+
+        # Map both edges of a proposed sample span onto the room clock.
+        # The end belongs to the preceding burst if a pause starts there.
+        offsets,onsets=zip(*self.playout)
+        def played(at,search):
+            i=search(offsets,at)-1
+            return (onsets[i]-self.started)*1000+float(at-offsets[i])
+
+        # A delayed word can account for sound. Only agreement at both
+        # boundaries to within one playout frame can displace a rival.
+        # For each reachable offset keep only the placements shared by
+        # every equally supported path to it. Never break a tie by order.
+        possible={self.sent-self.unplaced:(0,set())}
+        for left,right in phrases:
+            for at,(covered,known) in sorted(possible.items()):
+                end=at+right-left
+                if end>self.sent:
+                    continue
+                first,last=played(at,bisect_right),played(end,bisect_left)
+                if left>=last:
+                    continue  # The sound was over before this caption began.
+                if max(abs(first-left),abs(last-right))<min(self.FRAME_MS,right-left):
+                    covered+=right-left
+                best,common=possible.get(end,(-1,None))
+                if covered>=best:
+                    placed=known|{(left,right,at)}
+                    possible[end]=(covered,placed if covered>best else placed & common)
+        if self.sent in possible:
+            return sorted(possible[self.sent][1])
+
+    def resolve(self, waiting, following, contiguous, *, finishing_phrase=False):
+        """Only spend the unplaced samples once their captions are supported."""
+        if not waiting:
+            return
+        pending=[(event.start_ms,event.end_ms) for event,_,_ in waiting]
+        ranges=pending+([following] if following else [])
+        start=ranges[0][0]
+        offset=self.sent-self.unplaced
+        # A label can arrive on either side of its packet. Across a pause,
+        # count just the durations of the words. Do not spend silence as speech.
+        ordered=all(left<right for left,right in ranges) and all(
+            prev[1]<=part[0] for prev,part in zip(ranges,ranges[1:]))
+        duration=sum(right-left for left,right in ranges)
+        compatible=ordered and start>=self.cursor-self.unplaced
+        complete=compatible and duration==self.unplaced
+        # After a stall a touching label may also be a cancelled continuation.
+        # Keep the samples available for a better timestamp until the stream ends.
+        continuation=False
+        if finishing_phrase and self.windows and waiting[0][2]<self.queued_until:
+            a,b,at=self.windows[-1]
+            continuation=b==start and at+b-a==offset
+        spans_audio=following is not None or waiting[-1][1]>offset
+        leading=waiting[0][1]<=offset and (spans_audio or not self.precedes_audio(ranges[-1][1]))
+        delayed=compatible and self.precedes_audio(pending[0][1],provisional=True)
+        corroborated=False
+        if delayed:
+            if following:
+                return
+            # Only a complete sequence can displace a possible earlier label.
+            # Reserve the final continuous phrase in full. A packet boundary
+            # is never evidence of a pause or of a completed word.
+            last=len(ranges)-1
+            while last and ranges[last-1][1]==ranges[last][0]:
+                last-=1
+            remaining=self.unplaced-(ranges[-1][1]-ranges[last][0])
+            if duration>self.unplaced:
+                if contiguous:
+                    return
+                agreed=self._match_phrases(ranges)
+                if agreed is not None:
+                    # Retire disputed samples too. A subsequent caption
+                    # cannot reuse them or turn a guess into a receipt.
+                    for left,right,at in agreed:
+                        self._locate(left,right,at)
+                    self.unplaced=0
+                    self.anchored=False
+                    if agreed:
+                        left,right,at=agreed[-1]
+                        self.anchored=at+right-left==self.sent
+                        self.cursor=right+self.sent-(at+right-left)
+                    for left,right in pending:
+                        yield any(a<=left and right<=b for a,b,_ in agreed)
+                    return
+            # The end of the last phrase must reach the first sample left
+            # for it. This comparison is independent of how PCM was chunked.
+            ready=complete and not self.precedes_audio(ranges[-1][1]-remaining,provisional=True)
+            if not ready and contiguous:
+                return
+            corroborated=waiting[0][1]<self.sent and not self.precedes_audio(ranges[-1][1])
+        elif following and compatible and duration<self.unplaced and waiting[0][1]<=offset:
+            return
+        if complete and (continuation or leading or corroborated):
+            # The leading label and the matching total establish the whole
+            # sequence. Resolve it atomically, independent of packet cuts.
+            for left,right in ranges:
+                self._locate(left,right,offset)
+                offset+=right-left
+            self.unplaced=0
+            self.cursor=ranges[-1][1]
+            self.anchored=True
+            for span in pending:
+                yield span in ranges
+            return
+        reserve=0
+        if following and following[0]>=self.cursor-self.unplaced:
+            duration=following[1]-following[0]
+            if 0<duration<=self.unplaced:
+                reserve=duration
+        index=0
+        while index<len(pending):
+            # Account for adjacent captions as one interval. If the
+            # beginning is uncertain, a shorter suffix cannot spend its audio.
+            start,end=pending[index]
+            stop=index+1
+            while stop<len(pending) and pending[stop][0]==pending[stop-1][1]:
+                stop+=1
+            tail=pending[stop-1][1]
+            linked=following and tail==following[0]
+            if linked:
+                tail=following[1]
+            contested=stop<len(pending) or bool(following and not linked)
+            uncertain=(self.precedes_audio(end,provisional=contested)
+                       and (self.precedes_audio(tail,provisional=contested) or tail-start>self.unplaced))
+            if uncertain and (contiguous or linked):
+                return
+            if contiguous:
+                if self.anchored or self.windows:
+                    if start!=self.cursor-self.unplaced:
+                        return
+                elif tail-start!=self.unplaced:
+                    return
+            skip=uncertain or (following and not self.anchored and tail<following[0])
+            separate=0 if linked else reserve
+            for left,right in pending[index:stop]:
+                if skip:
+                    yield False
+                    continue
+                accepted=self.includes(left,right,separate,settled=True)
+                if not accepted and not separate and right>self.cursor:
+                    return
+                yield accepted
+            index=stop
 
 async def _finish(action):
     """A second cancellation must not tear down a bounded receipt drain."""
@@ -242,8 +677,8 @@ async def _first(*actions):
 
 
 async def relay(socket,live,bot,actor,floor,record,*,confirmed=None,name=None,captions=None,boundary=None,
-                on_exit=None,screens=None,guidance=None):
-    """Forward audio immediately. Database and tool I/O run off the media path."""
+                on_exit=None,screens=None,guidance=None,stage=None,permitted=None):
+    """Check each direction at the forwarding boundary. Receipt writes run separately."""
     queue=asyncio.Queue(maxsize=32)
     forwarded=_ForwardedAudio()
     # A caption can arrive after its audio, even after departure. Bind each
@@ -259,9 +694,23 @@ async def relay(socket,live,bot,actor,floor,record,*,confirmed=None,name=None,ca
     last_output=None
     last_input=None
     announced=False
-    inbox=floor.listeners[actor]=deque(maxlen=10)
+    inbox=floor.listeners[actor]=_RoomUpdates()
     floor.admitted[actor]=forwarded.started
     quiet_ms=0
+
+    async def may_send():
+        if not draining and not leaving.is_set() and permitted and not await asyncio.to_thread(permitted):
+            leaving.set()
+        return not draining and not leaving.is_set()
+
+    async def forward(event):
+        # An idle listener can receive new information before its next
+        # heartbeat. Check that listener at the last handoff, for every source.
+        if not await may_send():
+            return False
+        await live.send(event)
+        return True
+
     async def input_audio():
         nonlocal quiet_ms
         async for raw in socket:
@@ -279,7 +728,8 @@ async def relay(socket,live,bot,actor,floor,record,*,confirmed=None,name=None,ca
                     floor.opened=True
                 else:
                     quiet_ms+=len(samples)/24
-            await live.send({"type":"session.input_audio.append","audio":chunk})
+            if not await forward({"type":"session.input_audio.append","audio":chunk}):
+                return
 
     def playback(batch):
         # Freeze eligibility before storage can yield to a room change. An
@@ -287,8 +737,9 @@ async def relay(socket,live,bot,actor,floor,record,*,confirmed=None,name=None,ca
         if name:
             for index,line in enumerate(batch):
                 if line["role"]=="assistant" and line["to"]<=played_end:
+                    position=forwarded.position(line["from"])
                     for offset,stamp in reversed(audiences):
-                        if offset<=line["from"]:
+                        if position is not None and offset<=position:
                             yield index,min(stamp,forwarded.started+line["from"]/1000)
                             break
 
@@ -298,9 +749,10 @@ async def relay(socket,live,bot,actor,floor,record,*,confirmed=None,name=None,ca
         # sentence. Keep just the unfinished tail until the next delta or
         # a brief pause, including a decimal point split across packets.
         tail=None
-        if (lines and lines[-1]["role"]=="user" and not draining and not force and not tools
-                and not usage.get("terminal") and time.monotonic()-last_input<2.25
-                and not _SENTENCE_END.search(lines[-1]["text"])):
+        if (lines and not draining and not force and not tools
+                and not usage.get("terminal") and not _SENTENCE_END.search(lines[-1]["text"])
+                and (time.monotonic()-last_input<2.25 if lines[-1]["role"]=="user"
+                     else waiting or time.monotonic()<forwarded.queued_until)):
             tail=lines.pop()
         batch=[r for r in lines if r["text"].strip()]
         lines.clear()
@@ -315,10 +767,14 @@ async def relay(socket,live,bot,actor,floor,record,*,confirmed=None,name=None,ca
             queue.put_nowait((dict(lines=batch,tools=tools or [],**usage),tuple(playback(batch))))
 
     async def send_caption(update):
-        for content in _caption_messages(update):
+        for content in ((update,) if isinstance(update,str) else _caption_messages(update)):
             if draining:
                 return
-            await live.send(dict(type="session.thinking.append",delegation_id=None,content=content))
+            await forward(dict(type="session.thinking.append",delegation_id=None,content=content))
+
+    async def room_updates():
+        while True:
+            await send_caption(await inbox.receive())
 
     async def checkpoint():
         # Let a concurrent DM see finished speech before the next heartbeat.
@@ -327,6 +783,7 @@ async def relay(socket,live,bot,actor,floor,record,*,confirmed=None,name=None,ca
         while True:
             await sentence.wait()
             await asyncio.sleep(.2)
+            settle(contiguous=True)
             sentence.clear()
             if (not draining and lines and queue.empty() and _SENTENCE_END.search(lines[-1]["text"])
                     and all(row["role"]=="user" or row["to"]<=played_end for row in lines)):
@@ -338,79 +795,127 @@ async def relay(socket,live,bot,actor,floor,record,*,confirmed=None,name=None,ca
             await asyncio.sleep(2)
             if not draining:
                 if opener:=floor.opening(actor,quiet_ms):
-                    await live.send(opener)
-                while inbox and not draining:
-                    await send_caption(inbox.popleft())
+                    await forward(opener)
+            settle(contiguous=True)
             if time.monotonic()>=pulse:
                 pulse=time.monotonic()+12
                 submit(responses=[])
             else:
                 submit()
 
+    def append(event,role):
+        """Private drafts stay separate from lines eligible for room playback."""
+        part=lines[-1] if lines else None
+        if (not part or role=="draft" or part["role"]!=role or len(part["text"])+len(event.delta)>1800
+                or event.start_ms<part["from"] or event.start_ms-part["to"]>900
+                # Keep completed sentences independent if the next
+                # caption crosses a newly shortened meeting cutoff.
+                or (role=="assistant" and event.start_ms>=part["to"]
+                    and part["text"].rstrip().endswith((".","?","!","。","？","！"))
+                    and not (part["text"].endswith(".") and event.delta[0].isdigit()))
+                # Preserve every pause, including a short reply and a split
+                # decimal. Only speaker evidence can bridge a pause later.
+                or (role=="user" and (event.start_ms!=part["to"]
+                        or part["text"].rstrip().endswith((".","?","!","。","？","！"))
+                        or re.search(r"\d,$",part["text"]) and event.delta[0].isdigit()))):
+            if len(lines)>=12:
+                submit(force=True)
+            part=cloud_live_chat.Segment({"id":event.event_id,"role":role,"text":"",
+                                          "from":event.start_ms,"to":event.end_ms})
+            lines.append(part)
+        elif role=="user" and boundary:
+            # Two Live deltas can share a timestamp. Retain the real offset,
+            # without treating a token boundary as a new speaker.
+            boundary(part["id"],len(part["text"].lstrip()),event.start_ms)
+        part["text"]+=event.delta
+        part["to"]=max(part["to"],event.end_ms)
+        part.observed(bot,actor)
+        if _SENTENCE_END.search(part["text"]):
+            sentence.set()
+
+    # Transcripts may lead their PCM. Keep at most one short stream of
+    # pending deltas. Never attach a previous turn's words to later audio.
+    waiting=deque(maxlen=32)
+
+    def settle(following=None,*,contiguous=False,final=False):
+        nonlocal played_end
+        if contiguous and draining:
+            return
+        unfinished=(final and lines and lines[-1]["role"]=="assistant"
+                    and not _SENTENCE_END.search(lines[-1]["text"]))
+        for accepted in forwarded.resolve(waiting,following,contiguous,finishing_phrase=unfinished):
+            caption,_,_=waiting.popleft()
+            if accepted:
+                played_end=max(played_end,caption.end_ms)
+                append(caption,"assistant")
+
     async def output_audio():
         nonlocal clean_close,last_output,announced,last_input,played_end
-        async for event in live:
+        async for event,pcm,anchor in forwarded.events(live):
             if guidance:
                 guidance.observe(event)
-            if event.type=="session.output_audio.delta":
+            if event.type=="session.output_video.delta":
+                # The stage pairs images only with its own current visit/grant.
+                if stage and not draining and not leaving.is_set():
+                    stage.image(event.delta)
+            elif event.type=="session.output_audio.delta":
                 arrived=time.monotonic()
-                frame=b64decode(event.delta,validate=True)
-                sent=not draining and forwarded.play(floor,actor,frame,arrived)
+                frame=pcm if pcm is not None else b64decode(event.delta,validate=True)
+                allowed=await may_send()
+                sent=allowed and forwarded.play(floor,actor,frame)
+                silent=allowed and not sent and not forwarded.muted and not any(frame)
                 if sent:
+                    until=floor.until
+                    chunk=event.delta if pcm is None else b64encode(frame).decode()
                     await socket.send(json.dumps(dict(bot_id=bot,trigger="realtime_audio.bot_output",
-                        data=dict(chunk=event.delta,sample_rate=24000)),separators=(",",":")))
+                        data=dict(chunk=chunk,sample_rate=24000)),separators=(",",":")))
                     last_output=time.monotonic()
+                    if stage:
+                        stage.played(until,frame)
                     if not announced and not queue.full():
                         queue.put_nowait((dict(lines=[],tools=[],speaking=True),()))
                         announced=True
-                forwarded.record(event,len(frame),sent,arrived)
+                position=forwarded.sent
+                timed=forwarded.record(event,len(frame),sent,arrived,anchor,silent=silent)
                 if sent:
                     if not audiences or any(t>audiences[-1][1] for t in floor.admitted.values()):
-                        start=getattr(event,"start_ms",None)
-                        if start is None:
-                            start=int(forwarded.cursor-len(frame)/48)
-                        # Repeated offsets cannot admit a new listener to
-                        # earlier words still pending a storage receipt.
-                        audiences.append((max(start,played_end),arrived))
+                        # Bind admission to the first sample sent after join.
+                        # A later caption may move its session timestamp.
+                        audiences.append((position,arrived))
                     played_end=max(played_end,forwarded.cursor)
+                    if timed:
+                        settle()
+                    elif waiting:
+                        sentence.set()
+                elif not silent:
+                    waiting.clear()
+            elif event.type==client_live.OUTPUT_DRAFT:
+                # This member's private context only. Never use a draft to
+                # establish delivery, reopen the floor or inform a peer.
+                if not draining and forwarded.covers(event.start_ms,event.end_ms):
+                    append(event,"draft")
             elif event.type in ("session.input_transcript.delta","session.output_transcript.delta"):
-                if event.event_id in seen or not event.delta:
-                    continue
-                seen.add(event.event_id)
                 role="user" if event.type=="session.input_transcript.delta" else "assistant"
+                if not draining:
+                    settle((event.start_ms,event.end_ms) if role=="assistant" else None)
                 if role=="user":
+                    waiting.clear()
                     last_input=time.monotonic()
                     floor.opened=True
-                    forwarded.heard(event)
-                elif not forwarded.includes(event) or (draining and event.end_ms>played_end):
+                    forwarded.heard(event.start_ms,event.end_ms)
+                    if stage:
+                        stage.listening()
+                elif (waiting
+                      or not forwarded.includes(event.start_ms,event.end_ms) or (draining and event.end_ms>played_end)):
+                    if not draining and not forwarded.muted and (
+                            waiting or event.end_ms>max(forwarded.cursor,forwarded.input_end)
+                            or forwarded.precedes_audio(event.end_ms,provisional=True)):
+                        waiting.append((event,forwarded.sent,time.monotonic()))
+                        sentence.set()
                     continue
-                part=lines[-1] if lines else None
-                if (not part or part["role"]!=role or len(part["text"])+len(event.delta)>1800
-                        or event.start_ms<part["from"] or event.start_ms-part["to"]>900
-                        # Keep completed sentences independent if the next
-                        # caption crosses a newly shortened meeting cutoff.
-                        or (role=="assistant" and event.start_ms>=part["to"]
-                            and part["text"].rstrip().endswith((".","?","!","。","？","！"))
-                            and not (part["text"].endswith(".") and event.delta[0].isdigit()))
-                        # Preserve every pause, including a short reply and a split
-                        # decimal. Only speaker evidence can bridge a pause later.
-                        or (role=="user" and (event.start_ms!=part["to"]
-                                or part["text"].rstrip().endswith((".","?","!","。","？","！"))
-                                or re.search(r"\d,$",part["text"]) and event.delta[0].isdigit()))):
-                    if len(lines)>=12:
-                        submit(force=True)
-                    part=cloud_live_chat.Segment({"id":event.event_id,"role":role,"text":"",
-                                                  "from":event.start_ms,"to":event.end_ms})
-                    lines.append(part)
-                elif role=="user" and boundary:
-                    # Two Live deltas can share a timestamp. Retain the real offset,
-                    # without treating a token boundary as a new speaker.
-                    boundary(part["id"],len(part["text"].lstrip()),event.start_ms)
-                part["text"]+=event.delta
-                part["to"]=max(part["to"],event.end_ms)
-                part.observed(bot,actor)
-                if _SENTENCE_END.search(part["text"]):
-                    sentence.set()
+                else:
+                    played_end=max(played_end,event.end_ms)
+                append(event,role)
             elif event.type=="response.event" and event.event.get("type")=="response.output_item.done":
                 item=event.event["item"]
                 if not draining and item["type"]=="function_call" and item["call_id"] not in seen:
@@ -429,6 +934,8 @@ async def relay(socket,live,bot,actor,floor,record,*,confirmed=None,name=None,ca
                         cached=(usage.get("input_tokens_details") or {}).get("cached_tokens"))])
             elif event.type in ("session.usage.updated","session.closed"):
                 final=event.type=="session.closed"
+                if not draining:
+                    settle(contiguous=not final,final=final)
                 seconds=getattr(getattr(event,"usage",None),"seconds",None)
                 if seconds is not None:
                     submit(seconds=seconds,terminal=final)
@@ -442,6 +949,8 @@ async def relay(socket,live,bot,actor,floor,record,*,confirmed=None,name=None,ca
                         getattr(detail,"code",None)=="responses_validation_failed"):
                     continue
                 raise RuntimeError("Live could not continue the conversation.")
+        if not draining:
+            settle(final=True)
 
     def share_saved(lines,played,result):
         if not played:
@@ -472,16 +981,20 @@ async def relay(socket,live,bot,actor,floor,record,*,confirmed=None,name=None,ca
                     draining=True
                     leaving.set()
                     continue
+                if stage and not draining and "agent_camera" in result:
+                    stage.show_camera(result["agent_camera"],result["agent_camera_id"],result.get("agent_gesture"))
+                if stage and not draining and "presentation" in result:
+                    stage.show(result["presentation"], result["presentation_id"])
                 for event in result["events"]:
                     if draining:
                         break
-                    await live.send(event)
+                    await forward(event)
                 if view and not draining:
                     # The picture goes straight to the already-open Responses delegation.
                     # Neither pixels nor their data URLs enter the workspace or retries.
                     answer=await screens.answer(view)
                     if not draining and not screens.ended:
-                        await live.send(answer)
+                        await forward(answer)
                     del answer
                     # Leave can arrive while refreshing the roster or sending the tool item.
                     # Drain the original receipt without starting a fresh delegated response.
@@ -490,21 +1003,27 @@ async def relay(socket,live,bot,actor,floor,record,*,confirmed=None,name=None,ca
                         leaving.set()
                         continue
                     if not draining:
-                        await live.send(dict(type="response.create"))
+                        await forward(dict(type="response.create"))
                 for key,content in result.get("progress",{}).items():
                     if not draining and progress.get(key)!=content:
                         progress[key]=content
-                        await live.send(dict(type="session.thinking.append",delegation_id=None,content=content))
+                        await forward(dict(type="session.thinking.append",delegation_id=None,content=content))
             finally:
                 queue.task_done()
 
     async def identify():
         while True:
-            await asyncio.sleep(2)
             for update in await captions():
                 await send_caption(update)
-            if screens and not draining and (content:=screens.notice()):
-                await live.send(dict(type="session.thinking.append",delegation_id=None,content=content))
+            await asyncio.sleep(2)
+
+    async def presentations():
+        # Signal a change in available screens, not each slide or frame.
+        while True:
+            if not draining and (content:=screens.notice()):
+                await send_caption(content)
+            await screens.source.changed.wait()
+            screens.source.changed.clear()
 
     async def drain():
         try:
@@ -536,9 +1055,11 @@ async def relay(socket,live,bot,actor,floor,record,*,confirmed=None,name=None,ca
 
     recorder=asyncio.create_task(persist())
     reader=asyncio.create_task(output_audio())
-    sources=[asyncio.create_task(fn()) for fn in (input_audio,heartbeat,checkpoint,leaving.wait)]
+    sources=[asyncio.create_task(fn()) for fn in (input_audio,heartbeat,checkpoint,room_updates,leaving.wait)]
     if captions:
         sources.append(asyncio.create_task(identify()))
+        if screens:
+            sources.append(asyncio.create_task(presentations()))
     if guidance:
         sources.append(asyncio.create_task(guidance.run(live,lambda:not draining)))
     disruption=False
@@ -561,6 +1082,8 @@ async def relay(socket,live,bot,actor,floor,record,*,confirmed=None,name=None,ca
         floor.admitted.pop(actor,None)
         for task in sources:
             task.cancel()
+        if stage:
+            stage.stop()
         if on_exit:
             on_exit(disruption)
         await _finish(drain())
@@ -599,16 +1122,18 @@ def _leave(api,bot,disruption):
     return dropped,api.leave(bot)=="ended"
 
 
+def _access(service,ticket,chat=False):
+    with store.database(service.swarm.db_path) as db:
+        now=int(time.time())
+        deployment=getattr(getattr(service,"config",None),"deployment","")
+        return (org_attendance.allowed(db,ticket,now) and org_voice_access.connected(db,ticket,deployment),
+                chat and org_meet_chat.pending(db,ticket,now))
+
+
 async def _control(service,ticket,ready=None):
     """Listen for a privacy stop even in the lobby or during a quiet call."""
-    def active():
-        with store.database(service.swarm.db_path) as db:
-            now=int(time.time())
-            deployment=getattr(getattr(service,"config",None),"deployment","")
-            return (org_attendance.allowed(db,ticket,now) and org_voice_access.connected(db,ticket,deployment),
-                    ready is not None and org_meet_chat.pending(db,ticket,now))
     while True:
-        allowed,pending=await asyncio.to_thread(active)
+        allowed,pending=await asyncio.to_thread(_access,service,ticket,ready is not None)
         if not allowed:
             return
         if pending:
@@ -646,14 +1171,7 @@ def _can_view(service,api,invite,bot,authorize):
         authorize()
     revision=service.vault.metadata()["revision"]
     with store.database(service.swarm.db_path) as db:
-        now=int(time.time())
-        call,_=cloud_voice.current(db,service,invite.ticket,now,revision=revision)
-        cloud_calendar.verify(db,invite.actor,invite.address,config=service.config)
-        allowed=(call["channel"]=="Meet" and call["actor"]==invite.actor and call["room"]==invite.room
-            and org_attendance.allowed(db,invite.ticket,now)
-            and db.execute("""SELECT 1 FROM org_attendance WHERE ticket=? AND bot=? AND binding=?
-                              AND actor=? AND room=?""",
-                           (invite.ticket,bot,invite.binding,invite.actor,invite.room)).fetchone() is not None)
+        allowed=cloud_meet_stage.current_visit(db,service,invite,bot,revision) is not None
     if allowed and status is None:
         raise cloud_live_screen.StatusUnavailable
     return allowed
@@ -674,13 +1192,18 @@ async def visit(service, api, lobby, invite, floor, *, connect=sdk, authorize=No
     normal=False
     opened=False
     confirmed=asyncio.Event()
+    organizer_left=asyncio.Event()
+    # The connector must have a finite cleanup horizon if the watcher dies.
+    # An active visit still needs the checked, shorter attendance lease each second.
+    maximum=invite.start+cloud_voice.LENGTH if api.supports_roster else invite.end
+    maximum=max(invite.end,maximum)
     departure=None
     def leave(disruption):
         nonlocal departure
         if bot and not departure:
             departure=asyncio.create_task(asyncio.to_thread(_leave,api,bot,disruption))
     claim=asyncio.create_task(asyncio.to_thread(cloud_voice.reserve,service,invite.actor,invite.ticket,
-                                              room=invite.room,expiry=invite.end,invitation=invite))
+                                              room=invite.room,expiry=maximum,invitation=invite))
     try:
         await asyncio.shield(claim)
     except asyncio.CancelledError as exc:
@@ -698,17 +1221,19 @@ async def visit(service, api, lobby, invite, floor, *, connect=sdk, authorize=No
         track=api.supports_roster
         video=track and api.supports_presentations
         slot=lobby.slot() if video else contextlib.nullcontext()
-        async with lobby.slot() as (address,connected),slot as incoming:
-            remaining=floor.limits.get(invite.ticket,invite.end)-int(time.time())
-            if remaining<=0:
+        async with (lobby.slot() as (address,connected),slot as incoming,
+                    cloud_meet_stage.open_stage(api,lobby,invite) as stage):
+            remaining=floor.limits.get(invite.ticket,maximum)-int(time.time())
+            if remaining<=0 or time.time()>=invite.end:
                 return
             def create_bot():
                 if authorize:
                     authorize()
                 # Recheck Leave and mark possible dispatch only after the host check.
-                name=_name(service,invite)
+                name=_name(service,invite,stage=stage)
+                output={"stage":stage.url} if stage and (stage.camera or stage.present) else {}
                 ref=api.create(ticket=invite.ticket,link=invite.link,name=name,remaining=remaining,
-                               audio=address,presentation=incoming[0] if incoming else None)
+                               audio=address,presentation=incoming[0] if incoming else None,**output)
                 if not api.owns(ref):
                     raise ValueError("Missing participant ID.")
                 return ref,name
@@ -745,6 +1270,9 @@ async def visit(service, api, lobby, invite, floor, *, connect=sdk, authorize=No
                     if key!=identity:
                         raise store.Conflict("The operator binding changed.")
                     session=cloud_operator_live.meeting(key,authorize=authorize)
+                elif connect is sdk and (profile_media:=client_live.persona(invite.actor)):
+                    from . import agent_anam
+                    session=agent_anam.connect(key,profile_media)
                 else:
                     session=connect(key)
                 async with session as live:
@@ -755,6 +1283,8 @@ async def visit(service, api, lobby, invite, floor, *, connect=sdk, authorize=No
                                                     **({"expected":key} if operator else {}))
                     if incoming:
                         cloud_live_screen.offer(profile)
+                    if stage and (not operator or live.displays):
+                        stage.offer(profile)
                     remote=None
                     try:
                         async with asyncio.timeout(10):
@@ -775,13 +1305,16 @@ async def visit(service, api, lobby, invite, floor, *, connect=sdk, authorize=No
                         else:
                             await _finish(_close_start(live,service,invite.ticket,remote))
                         raise
+                    if stage and (stage.camera or stage.present):
+                        stage.start(service,bot,name,authorize)
                     revisions=0
                     def record(batch):
                         nonlocal revisions
                         if track:
                             speakers.spacing(batch["lines"])
                         terminal=batch.pop("terminal",False)
-                        result=cloud_voice.process(service,invite.ticket,batch,meeting=True,terminal=terminal)
+                        result=cloud_voice.process(service,invite.ticket,batch,meeting=True,terminal=terminal,
+                                                   **({"stage_ready":stage.permitted} if stage else {}))
                         if result.get("saved") and any(line["role"]=="user" for line in batch["lines"]):
                             revisions+=1
                         return result
@@ -789,17 +1322,48 @@ async def visit(service, api, lobby, invite, floor, *, connect=sdk, authorize=No
                         floor.opened=True
                     if track:
                         from .cloud_captions import Captions
+                        from .cloud_meet_presence import Attendance
+                        owner=Attendance()
                         speakers=Captions(api,bot,int(time.time()*1000))
                         guidance.organizer=lambda:(speakers.present(floor.organizer(invite))
                             if speakers.watermark and 0<=time.time()*1000-speakers.watermark<5000 else "")
                     reconciled=0
                     presentation=cloud_presentation.Presentation(bot) if incoming else None
                     poll=asyncio.Lock()
+                    evidence_lock=asyncio.Lock()
+                    async def check_owner(*, fresh=False):
+                        async with evidence_lock:
+                            owner.update(speakers.events,floor.organizer(invite))
+                            if owner.left:
+                                # Close the authority for tools and speech while
+                                # the relay is still able to drain final usage.
+                                try:
+                                    await asyncio.to_thread(_host_departed,service,invite.ticket)
+                                finally:
+                                    organizer_left.set()
+                                return
+                            if owner.checked is not None and not owner.confirmed:
+                                await asyncio.to_thread(_observed_host,service,invite.ticket,None)
+                                owner.checked=None
+                            # A recent, unambiguous host is needed to run over.
+                            # No writes during the rest of an ordinary meeting.
+                            clock=time.time()
+                            if (fresh and owner.confirmed and maximum>invite.end and int(clock)+org_attendance.FRESH>invite.end
+                                    and 0<=clock*1000-speakers.watermark<5000
+                                    and (owner.checked is None or clock-owner.checked>=7)):
+                                await asyncio.to_thread(_observed_host,service,invite.ticket,int(clock))
+                                # The first eligible observation may come after
+                                # the last scheduled poll. Only the watcher can
+                                # revalidate the invitation and renew admission.
+                                if owner.checked is None and floor.recheck is not None:
+                                    floor.recheck.set()
+                                owner.checked=clock
                     async def refresh():
                         async with poll:
                             evidence=await asyncio.to_thread(speakers.fetch,int(time.time()*1000))
                             speakers.ingest(*evidence)
-                            if presentation:
+                            await check_owner(fresh=True)
+                            if presentation and not owner.left:
                                 presentation.roster(speakers.events.values())
                     async def identify():
                         nonlocal reconciled
@@ -823,20 +1387,24 @@ async def visit(service, api, lobby, invite, floor, *, connect=sdk, authorize=No
                         screens=cloud_live_screen.Screens(presentation,refresh,
                             lambda:_can_view(service,api,invite,bot,authorize))
                         stream=asyncio.create_task(_watch_screen(presentation,incoming[1]))
+                    if track:
+                        floor.check_owner[invite.ticket]=check_owner
                     try:
                         await relay(socket,live,bot,invite.actor,floor,record,confirmed=confirmed,
                                     name=name,captions=identify if track else None,
                                     boundary=speakers.boundary if track else None,on_exit=leave,screens=screens,
-                                    guidance=guidance)
+                                    guidance=guidance,stage=stage,permitted=lambda:_access(service,invite.ticket)[0])
                     finally:
+                        floor.check_owner.pop(invite.ticket,None)
                         if stream:
                             stream.cancel()
                             presentation.clear()
                             await asyncio.gather(stream,return_exceptions=True)
-            deadline=asyncio.timeout(max(.01,invite.end-time.time()))
+            deadline=asyncio.timeout(max(.01,maximum-time.time()))
             try:
                 async with deadline:
-                    await _first(_status(api,bot,joined),media(),_control(service,invite.ticket,guidance.ready))
+                    await _first(_status(api,bot,joined),media(),_control(service,invite.ticket,guidance.ready),
+                                 organizer_left.wait())
             except TimeoutError:
                 if not deadline.expired():
                     raise
@@ -864,7 +1432,7 @@ async def visit(service, api, lobby, invite, floor, *, connect=sdk, authorize=No
         await _finish(settle())
 
 
-def _name(service,invite):
+def _name(service,invite,*,stage=None):
     with store.database(service.swarm.db_path,write=True) as db:
         cloud_calendar.verify(db,invite.actor,invite.address,config=service.config)
         now=int(time.time())
@@ -874,6 +1442,8 @@ def _name(service,invite):
         if not db.execute("""UPDATE org_attendance SET bot='?' WHERE ticket=?
                          AND state='active' AND bot=''""",(invite.ticket,)).rowcount:
             raise store.Conflict("This visit is already pending or has ended.")
+        if stage:
+            stage.permission(db)
         return store.member(db,invite.actor)["name"]
 
 
@@ -949,12 +1519,12 @@ def _poll(service,calendar,api,now,running):
                     id INTEGER PRIMARY KEY CHECK(id=1), generation INTEGER NOT NULL)""")
         generation=db.execute("""INSERT INTO org_calendar_poll VALUES(1,1)
                     ON CONFLICT(id) DO UPDATE SET generation=generation+1 RETURNING generation""").fetchone()[0]
+        following=org_attendance.following(db,now)
     _reconcile(service,api,now,running)
     error=None
     replies=[]
     try:
-        events=(calendar.poll(now,replies=replies) if isinstance(calendar,cloud_calendar.Calendar)
-                else calendar.poll(now))
+        events=calendar.poll(now,replies=replies,**({"following":following} if following else {}))
         if time.time()-now>=org_attendance.FRESH:
             raise store.Conflict("The calendar check took too long.")
     except Exception as exc:
@@ -966,7 +1536,7 @@ def _poll(service,calendar,api,now,running):
             # A superseded read may neither authorize admission nor tear down
             # another watcher's confirmed connection. Use only persisted limits.
             retained=_Retained()
-            for ticket in running if isinstance(running,dict) else ():
+            for ticket in running:
                 if org_attendance.installed(db) and org_attendance.allowed(db,ticket,stamp):
                     row=db.execute("SELECT expires FROM org_attendance WHERE ticket=?",(ticket,)).fetchone()
                     if row:
@@ -975,23 +1545,28 @@ def _poll(service,calendar,api,now,running):
             return retained
         # A slow Calendar response must not backdate a departure into the
         # receipt grace period. Explicit owner holds still have their own cutoff.
-        if events:
-            from . import org_arrival_mail
-            external=org_arrival_mail.external(db).intersection(events)
-            if external:
-                config=getattr(service,"config",None)
-                current=cloud_calendar.contacts(db,config=config)
-                events={actor:i for actor,i in events.items() if actor not in external or
-                        (current.get(actor)==i.address and org_voice_access.funding(db,actor,service,meeting=True))}
-        choices=org_attendance.sync(db,events,stamp)
+        choices=org_attendance.sync(db,cloud_calendar.approved(db,service,events),stamp)
         org_invited.sync(db,getattr(getattr(service,"config",None),"owner",None),
                          generation,now,stamp,() if error else replies)
         # Never schedule an active ticket belonging to a different watcher.
-        selected={a:i for a,i in choices.items() if i.ticket in running or not db.execute(
-            "SELECT 1 FROM org_calls WHERE ticket=?",(i.ticket,)).fetchone()}
+        for actor,invite in list(choices.items()):
+            if invite.ticket not in running and db.execute(
+                    "SELECT 1 FROM org_calls WHERE ticket=?",(invite.ticket,)).fetchone():
+                del choices[actor]
     if error is not None:
         raise error
-    return selected
+    return choices
+
+
+def _host_departed(service,ticket):
+    with store.database(service.swarm.db_path,write=True) as db:
+        if org_attendance.allowed(db,ticket,int(time.time())):
+            org_attendance.leaving(db,ticket,int(time.time()))
+
+
+def _observed_host(service,ticket,now):
+    with store.database(service.swarm.db_path,write=True) as db:
+        org_attendance.observe_host(db,ticket,now)
 
 
 def _observed(service,ok):
@@ -1008,6 +1583,7 @@ async def watch(service,calendar,api,lobby,stop,*,interval=20,attend=visit,
                 capacity=None,observe=_observed,openings=None):
     running={}
     observation=None
+    recheck=asyncio.Event()
     floors={}
     finished={}
     shortened={}
@@ -1016,6 +1592,7 @@ async def watch(service,calendar,api,lobby,stop,*,interval=20,attend=visit,
             task.cancel(reason)
     try:
         while not stop.is_set():
+            recheck.clear()
             now=int(time.time())
             verified=True
             try:
@@ -1028,27 +1605,39 @@ async def watch(service,calendar,api,lobby,stop,*,interval=20,attend=visit,
             departing=[]
             for actor,(invite,task) in tuple(running.items()):
                 current=events.get(actor)
-                # A duration edit alone can shorten the current authorization.
-                # Never extend the original window or wait for the next poll to leave.
+                # A change to a shorter event or cancellation still takes
+                # effect immediately. Only a live, rechecked host can extend it.
                 same=current and replace(current,end=invite.end)==invite
                 if same:
                     # Labels are ephemeral and may change without a new ticket.
                     # A superseded poll carries no fresh identity information.
-                    floors[invite.room].organizers[invite.ticket]=(
-                        "" if isinstance(events,_Retained) else current.organizer)
-                if same and current.end<invite.end and not task.done():
-                    invite=current
-                    running[actor]=(invite,task)
-                    floor=floors[invite.room]
-                    floor.limits[invite.ticket]=invite.end
+                    floor=floors[invite.physical]
+                    name="" if isinstance(events,_Retained) else current.organizer
+                    if name!=floor.organizer(invite):
+                        floor.organizers[invite.ticket]=name
+                        # Recheck the existing roster immediately, even while
+                        # another request for participants is in flight.
+                        if check:=floor.check_owner.get(invite.ticket):
+                            await check()
+                scheduled=invite.scheduled or invite.end
+                if (same and not task.done() and (current.end<invite.end
+                        or current.scheduled==scheduled and current.end>invite.end)):
+                    # A rechecked host can restore a renewal before expiry.
+                    # Replace the timer. Only a Calendar cut to the original
+                    # appointment also reduces the hard limit.
                     if timer:=shortened.pop(actor,None):
                         timer.cancel()
-                    shortened[actor]=asyncio.get_running_loop().call_later(
-                        max(0,invite.end-time.time()),depart,task,_DEPART)
-                    if invite.ticket in floor.reserved:
-                        await asyncio.to_thread(cloud_voice.shorten,service,invite.ticket,invite.end)
+                    if current.end<invite.end:
+                        shortened[actor]=asyncio.get_running_loop().call_later(
+                            max(0,current.end-time.time()),depart,task,_DEPART)
+                    invite=current
+                    running[actor]=(invite,task)
+                    if invite.end<scheduled:
+                        floor.limits[invite.ticket]=invite.end
+                        if invite.ticket in floor.reserved:
+                            await asyncio.to_thread(cloud_voice.shorten,service,invite.ticket,invite.end)
                 if task.done() or not same or time.time()>=invite.end:
-                    floors[invite.room].organizers.pop(invite.ticket,None)
+                    floors[invite.physical].organizers.pop(invite.ticket,None)
                     if timer:=shortened.pop(actor,None):
                         timer.cancel()
                     depart(task,_DEPART if verified else None)
@@ -1063,21 +1652,28 @@ async def watch(service,calendar,api,lobby,stop,*,interval=20,attend=visit,
                         finished.pop(running[actor][0].ticket,None)
                     if isinstance(outcome,Exception):
                         LOG.warning("A voice call was interrupted. Return requires a separate decision.")
-                    del running[actor]
+                    ended,_=running.pop(actor)
+                    floors[ended.physical].appointments.pop(actor,None)
             waiting=[(a,i) for a,i in events.items() if a not in running and i.ticket not in finished]
-            if capacity is not None:
-                waiting=waiting[:max(0,capacity-len(running))]
-            if waiting and openings and not stop.is_set():
-                # Remote departure can outlast the local visit. Check once per
-                # poll and keep overflow unclaimed until the next fresh read.
-                waiting=waiting[:await openings(tuple(i.ticket for i,_ in running.values()))]
+            if waiting:
+                # Count the old ticket until its requested return is eligible.
+                # A remote departure between polls must not free that seat twice.
+                seats={i.ticket for i,_ in running.values()}
+                if isinstance(events, org_attendance.Admissions):
+                    seats.update(events.returning)
+                available=len(waiting) if capacity is None else max(0,capacity-len(seats))
+                if available and openings and not stop.is_set():
+                    available=min(available,await openings(tuple(sorted(seats))))
+                waiting.sort(key=lambda pair: not pair[1].attempt)
+                waiting=waiting[:available]
             for actor,invite in waiting:
                 if stop.is_set():
                     break
-                floor=floors.setdefault(invite.room,Floor())
+                floor=floors.setdefault(invite.physical,Floor(recheck))
+                floor.appointments[actor]=invite.room
                 running[actor]=(invite,asyncio.create_task(attend(service,api,lobby,invite,floor)))
             finished={k:v for k,v in finished.items() if v>now}
-            floors={e.room:floors[e.room] for e,_ in running.values()}
+            floors={e.physical:floors[e.physical] for e,_ in running.values()}
             # A health write is optional and can block. Depart and save final
             # usage before attempting it, including on Calendar failure.
             if (not isinstance(events,_Retained) and hasattr(service,"calendar_checked")
@@ -1085,15 +1681,15 @@ async def watch(service,calendar,api,lobby,stop,*,interval=20,attend=visit,
                 # Keep at most one health write outstanding. The next Calendar
                 # poll must still be able to withdraw a guest while it waits.
                 observation=asyncio.create_task(asyncio.to_thread(observe,service,verified))
-            halted=asyncio.create_task(stop.wait())
+            wake=[asyncio.create_task(e.wait()) for e in (stop,recheck)]
             try:
-                # A finished connection can have a pending transfer. Refresh
-                # Calendar on departure instead of sleeping a full poll cycle.
-                await asyncio.wait([halted,*(t for _,t in running.values())],
+                # Renewals and transfers both need a fresh Calendar decision.
+                await asyncio.wait([*wake,*(t for _,t in running.values())],
                                    timeout=interval,return_when=asyncio.FIRST_COMPLETED)
             finally:
-                halted.cancel()
-                await asyncio.gather(halted,return_exceptions=True)
+                for task in wake:
+                    task.cancel()
+                await asyncio.gather(*wake,return_exceptions=True)
     finally:
         if observation and not observation.done():
             observation.cancel()

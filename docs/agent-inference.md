@@ -59,7 +59,7 @@ g = a.goal("Summarize the failure", text="Build 2 failed. Retry with a clean cac
 print(a.run(goal=g, route="llama:studio-cpu"))
 ```
 
-The server must return the exact configured model alias, a completed assistant message and prompt and completion token counts. This adapter uses the local chat completions endpoint, text only and low effort. It never sends a hosted key to the server. Treat any process listening on the approved port as a recipient of the selected data.
+The server must return the exact configured model alias, a completed assistant message and prompt and completion token counts. This text-only adapter sends chat completions requests without a hosted key or a reasoning setting. Studio records `low` as the only supported effort label for `llama:` routes. The local server controls the model’s actual reasoning effort. When comparing runs, record the model file, quantization, server settings and timeout alongside the Studio receipt. Treat any process listening on the approved port as a recipient of the selected data.
 
 For a paid personal model, pin a credential by environment variable name on that device. The example below only grants access. Supply the actual model, approved payer, price ceilings and limits from the resource owner. A future selection can cause a bill.
 
@@ -160,6 +160,8 @@ a.withdraw_evaluation("build-2")
 Only a checkpointed final answer counts as delivery. The original route receives the costs of its tool work and continuation, including a failed summary. `ai.deliveries` lists every attempt on the goal with its receipts and price gaps. In `ai.measurements`, `attempts`, `completed` and `charges` describe the full activity in the comparison window. `ranked_attempts` and `ranked_completed` describe the sample used for route selection. Within that sample, `checked` and `passed` count independent checks. `ai.request_measurements` summarizes the latest 256 raw model requests separately.
 
 For each model at that effort and task, one blind input and expected answer count once. The first eligible observation stands across duplicate goals and check IDs. A failed attempt keeps its place when a retry is queued, refused, unresolved or wrong. A matching, checkpointed success on the original goal replaces the failed observation once. The comparison includes the cost and elapsed time of every eligible attempt on that same goal, model, effort and task. For example, a billed failure of 40 microdollars followed by a successful retry of 10 counts as one delivery costing 50.
+
+When Studio confirms delivery of a message about a failed or unconfirmed app request, the worker records the delivery and all inference charges. A status message alone earns no credit in model comparisons. The worker keeps only a status flag after delivery and discards the private app inputs.
 
 A queued peer question keeps its charge while waiting. It receives no grade and does not affect delivery rate. A response discarded because the grant changed or the owner withdrew private context also stays in the expense history without affecting model comparisons. Retiring a check or its source tool removes its influence on quality, delivery rate, cost and latency comparisons. It leaves the expense ledger intact. A model choosing its next route sees only this eligible sample in `delivered_results`.
 

@@ -37,6 +37,7 @@ class Captions:
         self.captions={}
         self.events={}
         self.watermark=None
+        self.transcript_watermark=None
         self.labels={}
         self.edges={}
         self.cuts=defaultdict(list)
@@ -45,13 +46,14 @@ class Captions:
 
     def fetch(self,now):
         """Fetch with overlap. Always rebuild the route on the original bot, even when paged."""
-        since=None if self.watermark is None else datetime.fromtimestamp(
-            (self.watermark-15000)/1000,tz=timezone.utc).isoformat()
-        rows,events=self.api.observations(self.bot,since)
+        def cursor(at):
+            return None if at is None else datetime.fromtimestamp(
+                (at-15000)/1000,tz=timezone.utc).isoformat()
+        rows,events=self.api.updates(self.bot,cursor(self.watermark),cursor(self.transcript_watermark))
         return rows,events,now
 
     def ingest(self,rows,events,now):
-        for row in rows:
+        for row in rows or ():
             uid,at=row.get("speaker_uuid"),row.get("timestamp_ms")
             if not isinstance(uid,str) or not uid or type(at)!=int:
                 continue
@@ -67,6 +69,8 @@ class Captions:
                 self.changed=True
                 if key[2]=="speech_start":
                     self.speech=True
+        if rows is not None:
+            self.transcript_watermark=now
         self.watermark=now
 
     def boundary(self,key,offset,at):

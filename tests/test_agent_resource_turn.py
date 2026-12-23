@@ -24,6 +24,14 @@ class Resources(TestCase):
         self.result = "I checked the result."
         self.requests = []
         self.calls = []
+        # Trace both decision prompts and the local signed report. model.call_count
+        # counts only inference, so a receipt must not consume another call.
+        from studio import agent_resource_turn
+        confirmed = agent_resource_turn._confirmed
+        def record(outcome):
+            self.calls.append(dict(receipt=outcome, local=True))
+            return confirmed(outcome)
+        self.enterContext(patch.object(agent_resource_turn, "_confirmed", record))
         self.placement = None
         self.read = ""
         self.selector = ""
@@ -140,7 +148,9 @@ class Resources(TestCase):
         self.assertIn("application", person)
         self.assertEqual(expired, {"name":team.OTHER["name"],"state":"expired"})
         self.assertEqual(self.wake(), "idle")
-        self.assertEqual(self.answers(), [self.result])
+        self.assertEqual(self.answers(), [f"Request {receipt['job']}\n{person['name']} — application "
+                                          f"#{person['application']} recorded\n{expired['name']} — invitation expired"])
+        self.assertEqual(self.model.call_count, 2)
         self.assertEqual(len(self.calls), 3)
 
     def test_pre_upgrade_success_without_an_answer_is_reported_as_withheld(self):
@@ -161,9 +171,126 @@ class Resources(TestCase):
         self.assertEqual(receipt["state"],"withheld")
         self.assertIn("succeeded",receipt["summary"])
         self.assertNotIn("response",receipt)
+        self.assertEqual(self.model.call_count, 2)
+        self.assertEqual(self.answers(), [receipt["summary"]])
         self.assertEqual(self.wake(),"idle")
         with self.f.db() as db:
             self.assertEqual(db.execute("SELECT count(*) FROM org_arrivals WHERE state='submitted'").fetchone()[0],1)
+
+    def test_failed_launch_never_promises_that_a_worker_joined(self):
+        from studio import org_arrivals, org_formation
+        self.h.second_host()
+        self.h.sweep()
+        self.method = "launch_workers"
+        self.args = {"people": [hosts.PROFILE, team.OTHER]}
+        self.result = "Both workers joined the team."
+        self.ask("Invite both reviewers.")
+        self.assertEqual(self.wake(), "ready")
+        self.assertEqual(self.wake(), "waiting")
+        def lose(packet):
+            if packet["data"].get("action") == "fulfill":
+                raise TimeoutError
+            return self.h.send(packet)
+        lose.studio_origin = self.h.cfg.origin
+        self.assertEqual(self.h.sweep(send=lose), "held")
+        with self.f.db() as db:
+            for _ in range(org_formation._MAX_ACTIVE - 3):
+                org_arrivals.invite(db, team.NOW, batch=self.f.batch)
+        self.assertEqual(self.h.sweep(), "failed")
+        self.assertEqual(self.wake(), "completed")
+        self.assertEqual(self.wake(), "idle")
+        self.assertEqual(self.model.call_count, 2)
+        reply, = self.answers()
+        self.assertIn("failed", reply)
+        self.assertNotIn("joined", reply)
+
+    def test_lost_access_after_host_launch_cannot_fabricate_a_success(self):
+        self.h.second_host()
+        self.h.sweep()
+        self.method = "launch_workers"
+        self.args = {"people": [hosts.PROFILE, team.OTHER]}
+        self.result = "Both workers joined the team."
+        self.ask("Invite both reviewers.")
+        self.assertEqual(self.wake(), "ready")
+        self.assertEqual(self.wake(), "waiting")
+        self.assertEqual(self.h.sweep(), "completed")
+        self.h.cfg = self.f.load(parent="provider", audience=[])
+        self.h.sweep()
+        self.assertEqual(self.wake(), "completed")
+        self.assertEqual(self.wake(), "idle")
+        self.assertEqual(self.model.call_count, 2)
+        reply, = self.answers()
+        self.assertIn("couldn't confirm", reply)
+        self.assertNotIn("joined", reply)
+        self.assertNotIn("application #", reply)
+        self.assertEqual(sum(r["data"].get("action") == "host_request" for r in self.f.sent), 1)
+
+    def test_changed_outcome_after_interrupted_delivery_frees_the_next_message(self):
+        from studio.agent_store import digest
+        self.h.second_host()
+        self.h.sweep()
+        self.method = "launch_workers"
+        self.args = {"people": [hosts.PROFILE, team.OTHER]}
+        event = self.ask("Invite both reviewers.")
+        self.assertEqual([self.wake(), self.wake(), self.h.sweep()], ["ready", "waiting", "completed"])
+        attempts = []
+
+        def interrupt(packet):
+            if packet["action"] == "deliver":
+                attempts.append(packet["data"])
+                raise TimeoutError("reply lost")
+            return self.h.send(packet)
+
+        interrupt.studio_origin = self.h.cfg.origin
+        self.assertEqual(self.wake(send=interrupt), "check slot")
+        original, = attempts
+        self.assertIn("application #", original["body"])
+        self.h.cfg = self.f.load(parent="provider", audience=[])
+        self.h.sweep()
+        self.assertEqual(self.wake(), "held")
+        self.ask("Which month follows March?")
+        self.model.side_effect = None
+        self.model.return_value = json.dumps(dict(action="answer", text="April.")), (38, 4)
+        self.assertEqual(self.wake(), "completed")
+        self.assertEqual(self.answers(), ["April."])
+        self.assertEqual(self.model.call_count, 3)
+        self.assertEqual(sum(r["data"].get("action") == "host_request" for r in self.f.sent), 1)
+        with self.f.agent.store() as db:
+            row = db.execute("SELECT checksum,reply FROM arrival_outgoing WHERE event=?", (event,)).fetchone()
+            self.assertEqual(tuple(row), (digest(original), None))
+
+    def test_queued_invitations_and_screened_names_reach_owner_once_without_reinference(self):
+        self.h.second_host()
+        self.h.cfg = self.f.load(team.EMAIL, parent=self.h.cfg.parent, max_agents=2,
+                                 audience=list(self.h.cfg.audience))
+        self.assertEqual(self.h.sweep(), "idle")
+        self.method = "launch_workers"
+        self.args = {"people": [dict(hosts.PROFILE, name="Faith Lane"), dict(team.OTHER, name="Pin Chen")]}
+        self.ask("Invite both reviewers and tell me what happened.")
+        self.assertEqual(self.wake(), "ready")
+        self.assertEqual(self.wake(), "waiting")
+        self.assertEqual(self.h.sweep(), "completed")
+        self.assertEqual(self.wake(), "completed")
+        self.assertEqual(self.wake(), "idle")
+        self.assertEqual(self.model.call_count, 2)
+        reply, = self.answers()
+        self.assertIn("Invitation queued — 1, 2", reply)
+        self.assertNotIn("Faith Lane", reply)
+        self.assertNotIn("Pin Chen", reply)
+
+    def test_launch_report_includes_late_positions_and_never_uses_unmatched_host_text(self):
+        from studio.agent_shared import _launch_report
+        people = [dict(hosts.PROFILE, name=f"Team member {n}") for n in range(1, 100)]
+        data = dict(people=[dict(name=p["name"], application=i) for i, p in enumerate(people, 1)])
+        data["people"][-1] = dict(name=people[-1]["name"], state="expired")
+        text = _launch_report(4, dict(people=people), data)
+        self.assertLessEqual(len(text), 1200)
+        self.assertIn("Invitation expired — 99", text)
+        self.assertIn(", ".join(map(str, range(1, 99))), text)
+        data["people"].reverse()
+        self.assertIn("couldn't confirm", _launch_report(4, dict(people=people), data))
+        data["people"] = [dict(name=people[0]["name"], state="Both people joined.")]
+        self.assertNotIn("joined", _launch_report(4, dict(people=people[:1]), data))
 
     def test_read_then_discover_then_act_keeps_private_input_out_of_the_request(self):
         self.h.sweep()
@@ -311,7 +438,9 @@ class Resources(TestCase):
         self.assertEqual(h.sweep(),"idle")
         self.assertEqual(agent_hiring.run_team(h.fleet,h.cfg,transport=h.send),["placed"]*len(people))
         self.assertEqual(len(self.calls),4)
-        self.assertEqual(self.answers(),[self.result])
+        self.assertEqual(self.model.call_count,3)
+        for person in people:
+            self.assertIn(person["name"] + " — application #", self.answers()[0])
         with f.db() as db:
             data = list(db.execute("SELECT * FROM org_members WHERE active AND id!='coordinator'"))
             self.assertEqual(len(data),len(people))

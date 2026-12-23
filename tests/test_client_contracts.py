@@ -6,7 +6,7 @@ from unittest import TestCase
 
 from studio import client_botsinbox, client_invites, client_mail, client_peer_numeric, client_roster
 from studio import cloud_email_invites, cloud_identity, org_botsinbox, org_compute, org_email_invites, org_formation
-from studio import org_mail, org_peer_numeric, org_roster, org_team_plan
+from studio import org_mail, org_peer_compute, org_roster, org_team_plan
 
 
 class SharedContracts(TestCase):
@@ -20,8 +20,9 @@ class SharedContracts(TestCase):
         self.assertIs(org_roster._name_key, client_roster._name_key)
         self.assertIs(org_formation._schema, client_roster.placement_schema)
         self.assertIs(org_team_plan.schema, client_roster.department_schema)
-        self.assertIs(org_compute._result_number, client_peer_numeric._result_number)
-        self.assertIs(org_peer_numeric.program, client_peer_numeric.program)
+        self.assertIs(org_compute.numeric.output, client_peer_numeric.output)
+        self.assertIs(org_peer_compute.numeric.program, client_peer_numeric.program)
+        self.assertIs(org_peer_compute.numeric.output, client_peer_numeric.output)
 
     def test_address_for_delivery_retains_case_while_sign_in_normalizes_it(self):
         address = "Team+Example@EXAMPLE.invalid"

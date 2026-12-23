@@ -6,6 +6,7 @@ from unittest import TestCase
 from unittest.mock import patch
 
 from studio import agent_inference as ai, agent_local, agent_models, agent_outcomes, client_expenses, model
+from studio import source_ref
 from studio.agent import Agent
 from studio.agent_cooperation import Challenge, Problem
 from studio.agent_mission import Mission, Offer
@@ -94,7 +95,7 @@ class Retry(TestCase):
     @decisions.ENGINE
     def test_failed_continuation_stays_with_planner_when_summary_retried(self):
         method = self.a.synthesize("reader", decisions.CASES, objective=QUESTION)
-        goal = self.a.goal(QUESTION, text=decisions.LOG, tool="reader", args=decisions.LOG,
+        goal = self.a.goal(QUESTION, text=decisions.LOG, tool="reader", **source_ref.record(decisions.LOG),
                            evaluation=dict(CHECK, expected="stdio"))
         self.assertEqual(self.a.run(goal=goal, route=FIRST, steps=2)["state"], "ready")
         with patch.object(agent_models, "complete", side_effect=model.StepError("Declined", usage=(2, 1))):

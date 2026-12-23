@@ -1,0 +1,216 @@
+"""A signed Studio client for independently implemented workers. No implicit background work."""
+from collections.abc import Awaitable, Callable, Iterator
+from contextlib import AbstractAsyncContextManager, contextmanager
+from os import PathLike
+from typing import Any, Generic, Literal, NotRequired, TypedDict, TypeVar
+from uuid import uuid4
+
+from . import source_ref as source_ref
+from .call_assets import PORTRAITS as PORTRAITS
+from .agent_peers import Assignment as Assignment, PlacementView as PlacementView, Plan as Plan
+from .client_roster import placement_schema as placement_schema
+from . import agent_apps, agent_arrival as wire, agent_history, agent_messages, agent_resources, agent_store
+
+_APP = int.from_bytes(b"Ssdk", "big")
+Packet = dict[str, Any]
+Transport = Callable[[Packet], Packet]
+https = wire.https
+request_id = agent_apps.request_id
+
+
+class Application(TypedDict):
+    name: str
+    role: str
+    region: str
+    qualifications: str
+    introduction: str
+
+
+T = TypeVar("T")
+
+
+class Receipt(TypedDict, Generic[T]):
+    id: int
+    member: str
+    state: Literal["submitted", "placed", "declined", "left"]
+    result: T
+
+
+class Portrait(TypedDict):
+    member_id: str
+    portrait: str
+
+
+class ScreenRequest(TypedDict):
+    scope: str
+    audience: Literal["private", "meeting"]
+
+
+class VoiceConsent(TypedDict):
+    available: bool
+    enabled: bool
+    revision: int
+    state: str
+    worker: NotRequired[bool]
+    meet: NotRequired[bool]
+
+
+class PublicRole(TypedDict):
+    name: str
+    role: str
+
+
+class QuotedPost(TypedDict):
+    sender: str
+    text: str
+
+
+class Message(TypedDict):
+    id: int
+    source: str
+    kind: Literal["message", "handoff", "group"]
+    sender: str
+    subject: str
+    body: str
+    can_reply: bool
+    reply_to: NotRequired[int | None]
+    quote: NotRequired[QuotedPost]
+    manual_only: NotRequired[bool]
+    group_id: NotRequired[int]
+    revision: NotRequired[int]
+    human_participants: NotRequired[bool]
+    can_acknowledge: NotRequired[bool]
+    as_member: NotRequired[PublicRole]
+    role_brief: NotRequired[str]
+
+
+class Contact(PublicRole):
+    id: str
+
+
+class Messages(TypedDict):
+    enabled: bool
+    busy: bool
+    messages: list[Message]
+    contacts: list[Contact]
+    private_text: NotRequired[list[int]]
+
+
+class Delivery(TypedDict):
+    state: Literal["read", "delivered"]
+    event: int
+
+
+class Inbox(Receipt[Messages]):
+    groups_after: str | None
+
+
+class Client:
+    """Keep the identity file private. Each operation uses the existing signed protocol."""
+
+    def __init__(self, path: str | PathLike, transport: Transport):
+        self.path = agent_store.location(path)
+        self.transport = transport
+        with self.store() as db:
+            if db.execute("PRAGMA application_id").fetchone()[0] != _APP or not wire._link(db):
+                raise ValueError("Open the signing file created by Client.create().")
+            self.identity, = db.execute("SELECT identity FROM person").fetchone()
+
+    @classmethod
+    def create(cls, path: str | PathLike, transport: Transport) -> "Client":
+        with agent_store._create_store(path) as db:
+            db.execute(f"PRAGMA application_id={_APP}")
+            db.execute("CREATE TABLE person(identity TEXT PRIMARY KEY, epoch INTEGER, paused INTEGER)")
+            db.execute("INSERT INTO person VALUES(?,0,0)", (uuid4().hex,))
+            wire.seed(db)
+        return cls(path, transport)
+
+    def store(self, write=False):
+        return agent_store.database(self.path, write=write)
+
+    @property
+    def public_key(self) -> str:
+        return wire.public_key(self, create=False)
+
+    def join(self, invitation: str, profile: Application) -> Receipt[Packet | None]:
+        return wire.join(self, invitation, profile, self.transport)
+
+    def status(self) -> Receipt[Packet | None]:
+        return wire.call(self, "status", {}, self.transport)
+
+    def leave(self) -> Receipt[Packet | None]:
+        return wire.call(self, "leave", {}, self.transport)
+
+    @property
+    def work(self) -> agent_resources.Client:
+        """Team, roles, tasks, knowledge, current service grants and operation receipts."""
+        return agent_resources.Client(self, self.transport)
+
+    @property
+    def apps(self) -> agent_apps.Client:
+        """Discover, resolve schemas and call approved operations with a stable request ID."""
+        return agent_apps.Client(self, self.transport)
+
+    def portrait(self, *, choice: str | None = None, previous: str | None = None,
+                 member: str | None = None) -> Portrait:
+        """Read a portrait or change a confirmed choice under the current placement."""
+        return wire.portrait(self, self.transport, member=member, choice=choice, previous=previous)
+
+    def voice(self, *, enabled: bool | None = None, worker: bool = False, meet: bool = False,
+              approver: "Client | None" = None) -> VoiceConsent:
+        """Inspect consent by default. A signed change never starts the call."""
+        return wire.voice(self, self.transport, enabled, worker=worker, meet=meet, approver=approver)
+
+    async def screen_request(self) -> ScreenRequest | None:
+        """Read this worker’s active screen request without starting a share."""
+        from . import agent_stream
+        return await agent_stream.screen_request(self, getattr(self.transport, "studio_origin", ""))
+
+    def screen(self, scope: str, *, audience: Literal["private", "meeting"]
+               ) -> AbstractAsyncContextManager[Callable[[bytes], Awaitable[None]]]:
+        """Publish this worker's chosen screen. Acknowledgements confirm admission only."""
+        from . import agent_stream
+        return agent_stream.screen(self, scope, audience, getattr(self.transport, "studio_origin", ""))
+
+    @contextmanager
+    def listen(self, wake: Callable[[Literal["chat", "work", "all"]], None]) -> Iterator[None]:
+        """Receive change hints until context exit. Enqueue work outside the I/O thread."""
+        from importlib.util import find_spec
+        from . import agent_stream, client_stream
+        origin = getattr(self.transport, "studio_origin", "")
+        if not origin or not callable(wake):
+            raise ValueError("Use the joined Studio HTTPS origin and a change callback.")
+        link = client_stream.snapshot(self, origin)
+        if find_spec("websockets") is None:
+            raise RuntimeError("Install the optional stream extra to receive live updates.")
+        with agent_stream.Connections(lambda _, area: wake(area)) as stream:
+            stream.activate({link.reference: (link, ())})
+            yield
+
+    def inbox(self, *, groups_after: str | None = None) -> Inbox:
+        """Return signed mail and an optional opaque cursor for a separate group-only read."""
+        from .client_dialogue import _direct_cursor
+        receipt = agent_messages.poll(self, self.transport, groups_after=groups_after)
+        messages = receipt["result"]["messages"]
+        cursor = _direct_cursor(messages) if any(m["kind"] == "message" for m in messages) else None
+        return Inbox(**receipt, groups_after=cursor)
+
+    def reply(self, event: int, body: str, *, source: str | None = None) -> Receipt[Delivery]:
+        """Keep the inbox item's source with the draft, including on retries."""
+        return agent_messages.deliver(self, event, body, self.transport, source=source)
+
+    def acknowledge(self, event: int, *, source: str | None = None) -> Receipt[Delivery]:
+        """Mark one eligible delivery read without sending a message."""
+        return self.reply(event, "", source=source)
+
+    def post(self, to: str, body: str, *, operation: str, subject: str = "", needs_reply: bool = False) -> Receipt[Delivery]:
+        return agent_messages.post(self, to, body, self.transport, operation=operation,
+                                   subject=subject, needs_reply=needs_reply)
+
+    def history(self, query: str = "", **filters) -> Packet:
+        return agent_history.shared(self.work, agent_history.selector(query, **filters))
+
+    def exchange(self, channel: str, data: Packet) -> Packet:
+        """Use another authorized channel on this placement, including future extensions."""
+        link = wire.Connection(self, self.transport, require_placement=True)
+        return link._exchange(channel, data)

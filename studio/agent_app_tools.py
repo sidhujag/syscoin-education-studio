@@ -2,7 +2,7 @@
 from dataclasses import dataclass
 import json
 
-from . import agent_store, client_dialogue, model
+from . import agent_store, client_dialogue, client_json, model
 from .agent_decisions import Choices
 from .agent_store import digest, encode
 from .client_dialogue import mail_text
@@ -78,7 +78,7 @@ def readable(tool):
 def arguments(text, schema):
     from .client_provider import _unique
     try:
-        args = json.loads(text, object_pairs_hook=_unique)
+        args = json.loads(text, object_pairs_hook=_unique, parse_float=client_json.number)
         if not isinstance(args, dict) or len(encode(args).encode()) > 22000:
             raise ValueError
         agent_store._check(args)
@@ -87,15 +87,21 @@ def arguments(text, schema):
         if not set(schema.get("required", ())) <= args.keys():
             raise ValueError
         props = schema.get("properties", {})
-        if schema.get("additionalProperties") is False and args.keys() - props.keys():
+        # Patterned keys are evaluated by Studio's full schema validator.
+        # Avoid running provider-supplied regular expressions in the agent.
+        if (schema.get("additionalProperties") is False and not schema.get("patternProperties")
+                and args.keys() - props.keys()):
             raise ValueError
         for name, value in args.items():
             spec = props.get(name, {})
+            if (isinstance(spec, dict) and spec.get("type") == "integer"
+                    and isinstance(value, float) and value.is_integer()):
+                value = int(value)  # JSON Schema accepts 735.0. Preserve the original arguments.
             if (isinstance(spec, dict) and isinstance(spec.get("type"), str)
                     and not model._matches(value, {k: spec[k] for k in ("type", "enum") if k in spec})):
                 raise ValueError
         return args
-    except (TypeError, ValueError, RecursionError):
+    except (ArithmeticError, TypeError, ValueError, RecursionError):
         raise ValueError("Check the selected operation inputs.") from None
 
 

@@ -1,6 +1,6 @@
 """Private Studio briefs. The existing project board is the history of record.
 
-The owner chooses an outcome. Aster assigns one lead at a time and reviews each
+The owner chooses an outcome. The coordinator assigns one lead at a time and reviews each
 submission. A brief never creates a Studio run, schedules a desk or authorizes
 delivery. All mutations share the organization transaction and receipt.
 """
@@ -99,7 +99,7 @@ def evidence_issue(db, now, row):
 
 
 def _record_local(db, now, row):
-    """Record Aster's decision only. No owner update, permission, notification or export."""
+    """Record the coordinator's decision only. No owner update, permission, notification or export."""
     if (row["phase"]!="owner" or row["status"]!="done" or row["last_author"]!="coordinator"
             or row["updated_at"]>now or row["work_id"]!=(row["marketing_work"] or row["engineering_work"])):
         return 0
@@ -213,7 +213,7 @@ def create(db, now, data, direct_marketing=False):
         raise store.Conflict(_UNAVAILABLE)
     if db.execute("""SELECT 1 FROM org_projects WHERE manager_id='coordinator'
                   AND title=? COLLATE NOCASE""", (title,)).fetchone():
-        raise store.Conflict("Aster already has a project with that title. Open it or choose another title.")
+        raise store.Conflict("The coordinator already has a project with that title. Open it or choose another title.")
     # The owner has already chosen the destination of a verified PR.
     # Start that team even when Aster is busy speaking in a meeting.
     lead = _heads(db).get("marketing") if direct_marketing and track=="marketing" else None
@@ -223,7 +223,7 @@ def create(db, now, data, direct_marketing=False):
     db.execute("""INSERT INTO org_briefs_workflow(project_id,track,phase)
                   VALUES(?,?,?)""", (key,track,"marketing" if lead else "plan"))
     if lead:
-        _notify(db,now,key,"owner",lead,"Prepare the requested drafts and return them to Aster for review.")
+        _notify(db,now,key,"owner",lead,"Prepare the requested drafts and return them to the coordinator for review.")
     else:
         _notify(db,now,key,"owner","coordinator","Choose the first lead for this Studio brief.")
     return {"project_id":key}
@@ -241,7 +241,7 @@ def owner_review(db, now, data):
         raise store.Conflict("Check the local clock and refresh the brief.")
     if decision == "accept":
         if row["phase"] != "owner" or row["status"] != "done" or evidence_issue(db,now,row):
-            raise store.Conflict("Aster must review the current work before you can accept it.")
+            raise store.Conflict("The coordinator must review the current work before you can accept it.")
         phase, body = "accepted", "Owner accepted this work for local use."
     elif decision == "archive":
         phase, body = "archived", "Owner closed this brief. Previous work remains in the project history."
@@ -404,7 +404,7 @@ def advance(db, who, now, decision, work_id, row, context):
         db.execute(f"UPDATE org_briefs_workflow SET {column}=? WHERE project_id=?", (work_id,key))
         _notify(db,now,key,actor,"coordinator","Review the attached submission.",work_id)
     elif actor == "coordinator" and status == "active" and lead == row["lead_id"]:
-        _notify(db,now,key,actor,lead,"Aster requested a revision. See the latest project update.",row["work_id"])
+        _notify(db,now,key,actor,lead,"The coordinator requested a revision. See the latest project update.",row["work_id"])
     elif actor == "coordinator" and status in ("blocked","paused"):
         db.execute("UPDATE org_events SET unread=0 WHERE id=?", (row["assignment_id"],))
     return key
@@ -417,11 +417,11 @@ Keep the limitations, dates and network scope of the evidence you cite.
 For a studio.briefs entry follow its stage using a project update with the exact project_id in id,
 a concrete decision in body, and no change to title. Any issue blocks a change. Do not change accepted,
 archived or owner items. Apply the owner's feedback using previous drafts as references, never as new submissions.
-Aster: for plan use status active and lead_id from heads for next_team. On check_engineering or
+As coordinator, for plan use status active and lead_id from heads for next_team. On check_engineering or
 check_marketing inspect the attached work. To accept, set active and the next_team lead if one remains,
 otherwise done with unchanged lead. To request revision set active with the same team's lead. You can
 also pause or block it. Never supply your own deliverable on these reviews. Leave owner decisions to the owner.
-A local_accepted brief is ready for private use under Aster's review. Do not request that approval again.
+A local_accepted brief is ready for private use after coordinator review. Do not request that approval again.
 Only the owner can separately sign off for export or editions. No brief approval authorizes publication.
 Assigned lead: on your active engineering or marketing stage, ask specialists for input as needed.
 Submit your own deliverable together with an update (attach_work=-1, empty status and lead_id).
@@ -429,7 +429,7 @@ For progress without submission use attach_work=0. Engineering should give
 reproducible evidence and remaining uncertainty. Marketing should create an accurate, reviewable local
 draft drawing on the technical findings, never an announcement that something shipped. Respect any
 platforms the owner specifies. Otherwise choose channels and formats for the intended audience. You may report
-progress without a deliverable. An actual submission returns to Aster automatically. Do not forward it twice.
+progress without a deliverable. An actual submission returns to the coordinator automatically. Do not forward it twice.
 """
 
 

@@ -410,6 +410,44 @@ class Live(TestCase):
             self.assertEqual([(l["role"],l["text"]) for l in org_spoken.history(db,self.actor,self.now)],
                              [("assistant","Gold"),("user","Blue")])
 
+    def test_anam_takes_only_the_current_style_for_private_and_shared_calls(self):
+        from tests.anam_local import MEDIA
+        self.start()
+        self.commands(tools=[call("remember_next",thought="Private trip detail.",feeling="warm")])
+        self.end()
+        with store.database(self.path) as db, patch.object(cloud_voice.client_live,"persona",return_value=MEDIA):
+            who = store.member(db,self.actor)
+            for shared in (False, True):
+                config = cloud_voice.setup(db,who,self.now+5,"local",shared=shared)
+                self.assertEqual(config.get("delivery"),"warm")
+                if shared:
+                    self.assertNotIn("Private trip detail",str(config))
+                later = cloud_voice.setup(db,who,self.now+14405,"local",shared=shared)
+                self.assertNotIn("delivery",later)
+
+    def test_saving_a_note_and_requesting_work_leave_the_current_mood_alone(self):
+        from studio import org_affect
+        self.start()
+
+        def mood():
+            with store.database(self.path) as db:
+                person = {}
+                org_affect.attach(db, self.actor, self.now+5, person)
+                return person.get("recent_mood",{}).get("feeling")
+
+        for i, (feeling, expected) in enumerate((("warm","warm"), ("","warm"), ("neutral",None))):
+            note = call("remember_next", thought=f"Check the next draft {i}.", feeling=feeling)
+            note["call_id"] += str(i)
+            self.assertTrue(self.tool_output(note)["saved"])
+            self.assertEqual(mood(), expected)
+            if i == 1:
+                work = call("studio_work", request="Check the invitation.")
+                first = self.tool_output(work)
+                self.assertEqual(self.tool_output(work), first)
+                self.assertNotIn("feeling", first)
+                self.assertEqual(mood(), expected)
+        self.end()
+
     def test_promises_during_an_existing_turn_survive_restart_until_actually_seen(self):
         self.start()
         self.f.start(24)
@@ -840,6 +878,20 @@ class Live(TestCase):
         for event in result["events"][:2]:
             self.assertIn("error",json.loads(event["item"]["output"]))
         self.assertEqual(self.f.rows(self.f.owner,"SELECT count(*) FROM org_voice_tools"),[(0,)])
+
+    def test_quiet_private_call_stays_on_the_original_session_past_thirty_minutes(self):
+        self.start()
+        start,expires=self.f.rows(self.f.owner,"SELECT start,expires FROM org_calls")[0]
+        self.assertGreater(expires,start+3601)
+        for offset in (1799,1800,1801,3601):
+            with patch.object(cloud_voice.time,"time",return_value=start+offset):
+                self.assertEqual(self.commands(seconds=offset),{"events":[],"saved":0})
+        self.assertEqual(len(self.sent),1)
+        self.end()
+        self.assertEqual(self.f.rows(self.f.owner,"SELECT status,live_seconds FROM org_calls"),
+                         [("ended",3601)])
+        with self.assertRaises(store.Conflict):
+            self.commands(seconds=3602)
 
     def test_final_capture_can_arrive_at_expiry_without_new_conversation(self):
         self.start()

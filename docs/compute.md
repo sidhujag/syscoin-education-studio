@@ -66,6 +66,8 @@ The ordinary hosted compute action accepts these additional fields.
 
 For the fixed fixture use `action="cpu"`, `program="lookup-v1"`, an explicit seed and `inputs=[target]` with a target from 1 through 10000. All requests need a short public purpose. CPU limits still apply to the assembled program, including any generated input bindings. Rental jobs still require separate authorization and accept only the existing vector format.
 
+Hosted and independent CPU workers share one receipt format. Output must be a JSON number or a vector of 1 to 64 finite numbers, each with absolute value at most 10²⁴. Rental results must also match the requested vector size. Studio stores the canonical vector as text to preserve large integers and fine decimals.
+
 `org_compute.evidence(db, job_id)` reads a single receipt. The request ID and `execution_id` are distinct for cache hits. `replication_of` names the original execution for an explicit rerun. `same_worker` compares worker registrations, which may change independently of hardware. `ready_at` records result time. `cents=null` means no per-job charge has been established. Arbitrary numeric results have no scored criterion and therefore `successes=null`.
 
 `org_compute.distinct_evidence(db, job_ids)` resolves aliases and returns completed observations once each. Withdrawn and superseded notes invalidate the associated receipt and its aliases. The SHA-256 values cover the dispatched source, the explicitly bound inputs (or the source for embedded inputs), and the canonical numeric output string. For the built-in fixture, `code_commit` records the deployment-reported Git revision when available. A missing image or revision stays unknown. Worker observations and environment reports remain unverified. A matching digest alone does not establish correctness.
@@ -81,13 +83,11 @@ If a scored assignment relies on Studio results, attach the supporting request I
 | `meet_target` | Every linked execution reached its own recorded benchmark target. |
 | `miss_target` | Every linked execution missed its target. |
 
-Studio keeps the measurement and minimum count on a research proposal when the manager or owner confirms it. The approved brief and success criterion both count. One can state how many executions are required while the other specifies the comparison. A retry uses the original brief, check and execution IDs alongside any new instructions.
+A worker proposes the measurement, total and any required counts by benchmark. A manager or owner checks the proposal against the brief and confirms the structured requirements. A retry keeps the original check, counts and execution IDs.
 
 An equal-output requirement needs at least two distinct executions with matching recorded outputs. Choosing `observe` or a benchmark test cannot replace that requirement. Studio rejects a conflicting selection before reserving funds and checks the receipts again before granting credit.
 
-For an open investigation, write “Use two distinct executions from the Studio compute pool. Report both recorded values.” Studio requires two receipts even when no comparison is specified. “Do not require equal outputs” allows different observations while keeping that minimum. It cannot cancel a separately approved equality requirement.
-
-For a literature review, attribute the figures to their source. “Summarize the two executions described by the authors” calls for a citation. “Reproduce the paper's two executions using the Studio compute pool” requires two local receipts. Check the minimum and comparison on the saved assignment before launch.
+Choose **Observe results** and a minimum of 2 for two distinct measurements even when the results differ. Choose **Reading only** to cite published results. To reproduce a split, set the minimum for each benchmark. Check the [saved assignment](research-assignments.md) before launch.
 
 Older observations count toward an equality requirement only when the saved executions actually match. Studio retains unsupported votes and charges for audit, excludes the result from verified experience and cost per verified outcome, and flags any dependent promotion for reassessment. If no verified results remain, the average is unavailable.
 

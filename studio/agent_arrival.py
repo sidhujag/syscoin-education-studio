@@ -217,13 +217,8 @@ def _send(agent, action, data, transport, invitation="", *, observe=False, intro
         else:
             db.execute("UPDATE arrival_link SET id=?,state=?,member=? WHERE singleton=1",
                        (reply["id"],reply["state"],reply["member"]))
-            if action in ("deliver", "poll") and reply["state"] == "placed" and (
-                    action == "deliver" or "checksum" in data):
-                from . import agent_mail_outbox
-                agent_mail_outbox.confirm(db,message["reference"],action,message["data"],reply["result"])
-            if action == "status" or reply["state"] in ("left","declined"):
-                from . import agent_memory
-                agent_memory.orientation(db, reply)
+            if acknowledged := getattr(agent, "_acknowledged", None):
+                acknowledged(db, message, reply)
     return reply
 
 
@@ -283,6 +278,84 @@ def call(agent, action, data, transport):
     if action in ("join", "welcome"):
         raise ValueError("Use the private invitation for this action.")
     return _send(agent, action, data, transport)
+
+
+def _bound(transport, link, *, before_send=None):
+    """Check the signed destination before handing any text to the transport."""
+    if not link:
+        raise ValueError("Apply to a Studio first.")
+    destination = link["workspace"], link["reference"]
+
+    def send(request):
+        if (request["workspace"], request["reference"]) != destination:
+            raise ValueError("Check the new placement before sending a message.")
+        if before_send:
+            before_send()
+        return transport(request)
+    send.studio_origin = getattr(transport, "studio_origin", "")
+    return send
+
+
+class Connection:
+    """A signed link to one application. No personal transaction spans the transport."""
+
+    def __init__(self, agent, transport, *, before_dispatch=None, require_placement=False):
+        self.agent, self.transport = agent, transport
+        self.before_dispatch = before_dispatch
+        self._require_placement = require_placement
+        with agent.store() as db:
+            link = _link(db)
+            if not link or not link["reference"]:
+                raise ValueError("Apply to a Studio first.")
+            self.workspace, self.reference = link["workspace"], link["reference"]
+            self.origin, self.member = link["origin"], link["member"]
+            self.epoch, paused = db.execute("SELECT epoch,paused FROM person").fetchone()
+            if require_placement:
+                self._check_placement(link, paused)
+        self._tag = (agent.path.peer_operator(self.workspace)
+                     if hasattr(agent.path, "peer_operator") else "0"*64)
+
+    def _check_placement(self, link, paused):
+        if (paused or link["state"] != "placed" or not self.member or self.member != link["member"]
+                or self.origin != link["origin"] or self.origin != getattr(self.transport, "studio_origin", "")):
+            raise ValueError("Check this agent's current placement and original Studio connection.")
+
+    def _guard(self, db, *, settle=False):
+        seat = _link(db)
+        epoch, paused = db.execute("SELECT epoch,paused FROM person").fetchone()
+        if (not seat or (seat["workspace"], seat["reference"]) != (self.workspace, self.reference)
+                or not settle and (paused or self.epoch != epoch)):
+            raise ValueError("Check this personal worker and its placement.")
+        if self._require_placement:
+            self._check_placement(seat, paused)
+        return seat
+
+    def _exchange(self, channel, request, *, settle=False):
+        def check():
+            # Recheck the owner's approval after acquiring the serial, even on retry.
+            with self.agent.store() as db:
+                self._guard(db, settle=settle)
+                if not settle and self.before_dispatch and not self.before_dispatch(db):
+                    raise ValueError("This personal approval is no longer active.")
+
+        destination = dict(workspace=self.workspace, reference=self.reference)
+        answer = call(self.agent, channel, request, _bound(self.transport, destination, before_send=check))
+        with self.agent.store() as db:
+            self._guard(db, settle=settle)
+        if (not settle and answer["state"] != "placed") or not isinstance(answer["result"], dict):
+            raise ValueError("Recheck the signed placement.")
+        return answer["result"]
+
+
+def portrait(agent, transport, *, member=None, choice=None, previous=None):
+    """Inspect a Studio portrait or set it against the last confirmed choice."""
+    connection = Connection(agent, transport, require_placement=True)
+    data = {"member_id":connection.member if member is None else member}
+    if choice is not None or previous is not None:
+        if choice is None or previous is None:
+            raise ValueError("Send the selected portrait and the current one together.")
+        data.update(portrait=choice, previous=previous)
+    return connection._exchange("portrait", data)
 
 
 def _voice_terms(workspace, identity, public_key, reference, member, scope, revision, *, worker=False, meet=False):
@@ -397,6 +470,8 @@ def _operator(agent, args):
         return join(agent, token, approved, send)
     if args.action in ("status", "leave"):
         return call(agent, args.action, {}, send)
+    if args.action == "portrait":
+        return portrait(agent, send, member=args.member, choice=args.choice, previous=args.previous)
     if args.action == "voice":
         return voice(agent, send, args.enabled, worker=args.worker, meet=args.meet)
     if args.action == "history":
@@ -445,7 +520,7 @@ def _operator(agent, args):
     if args.action == "poll":
         return mail.poll(agent, send)
     if args.action == "deliver":
-        return mail.deliver(agent, args.event, _read(args.body) if args.body else "", send)
+        return mail.deliver(agent, args.event, _read(args.body) if args.body else "", send, source=args.source)
     if args.action == "post":
         return mail.post(agent, args.to, _read(args.body), send, operation=args.operation,
                          subject=args.subject, needs_reply=args.needs_reply)
@@ -475,6 +550,10 @@ def main(argv=None):
                        help="Share this profile and accept Studio work messages if placed")
     for action in ("status", "poll", "leave"):
         commands.add_parser(action)
+    picture = commands.add_parser("portrait", help="View or choose a built-in Studio portrait")
+    picture.add_argument("--member", help="Current member ID for a coordinator's report (default self)")
+    picture.add_argument("--set", dest="choice", help="Select p01 through p16, with --previous")
+    picture.add_argument("--previous", help="Current portrait from the last read")
     consent = commands.add_parser("voice", help="Check consent to shared private calls and invited Meet")
     switch = consent.add_mutually_exclusive_group()
     switch.add_argument("--enable", dest="enabled", action="store_true", default=None,
@@ -495,6 +574,7 @@ def main(argv=None):
     history.add_argument("--direction", choices=("sent","received","both"), default="both")
     deliver = commands.add_parser("deliver", help="Answer or acknowledge one event from the last poll")
     deliver.add_argument("event", type=int)
+    deliver.add_argument("--source", help="Source from the message as reviewed, also on retries")
     content = deliver.add_mutually_exclusive_group(required=True)
     content.add_argument("--body", type=Path)
     content.add_argument("--acknowledge", action="store_true")

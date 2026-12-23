@@ -6,7 +6,7 @@ from unittest import TestCase
 from unittest.mock import patch
 
 from studio import agent_peer_compute, agent_resources, cloud_learning, cloud_machine, cloud_services
-from studio import org_peer_numeric, org_peer_review
+from studio import client_peer_numeric as numeric, org_peer_review
 from tests import test_agent_supervision as supervision, test_peer_compute as cpu, test_peer_services as services
 from tests.test_org_grants import payload
 from tests.test_org_requests import profile
@@ -189,14 +189,14 @@ class Boundaries(TestCase):
         for sign in (-1,1):
             for value in (10**24,10**24-1):
                 raw = str(sign*value)
-                self.assertEqual(org_peer_numeric.program(f"print({raw})"),f"print({raw})")
-                self.assertEqual(org_peer_numeric.output(raw),"["+raw+"]")
+                self.assertEqual(numeric.program(f"print({raw})"),f"print({raw})")
+                self.assertEqual(numeric.output(raw),"["+raw+"]")
             for suffix in ("",".0"):
                 raw = str(sign*(10**24+1))+suffix
                 with self.assertRaises(ValueError):
-                    org_peer_numeric.program(f"print({raw})")
+                    numeric.program(f"print({raw})")
                 with self.assertRaises(ValueError):
-                    org_peer_numeric.output(raw)
+                    numeric.output(raw)
 
     def test_disposable_runner_checks_the_integer_boundary_before_reporting(self):
         for value in (10**24,10**24-1,-10**24,10**24+1):

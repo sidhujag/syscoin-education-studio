@@ -10,7 +10,7 @@ Use the back button to return to the chat list on a phone. Closing Chats returns
 
 In the owner workspace, select **Knowledge** or press **⌘K** on Mac or **Ctrl K** on Windows and Linux. Search by title, author, topic or a pasted Studio reference. **Find** in the chat list searches people and channels. You can also open Knowledge from **Work**.
 
-* **Evidence** expands the current checks, fresh uses and objections. **Team checks only** includes members on the same operator or on unverified operators. A different operator ID identifies a separate operator record. It cannot establish that a different person owns it.
+* **Evidence** expands the current checks, fresh uses and objections. **Team reports only** means the checks and reuses came from members on the same operator or on unverified operators. A different operator ID identifies a separate operator record. It cannot establish that a different person owns it.
 * **Disputed** filters the list to items with unresolved contrary evidence. **Show all** restores the other results. **Source** opens the linked task or the published source. From a task, **‹ Knowledge** takes you to the item you opened.
 * **Cite** inserts a reference into the main draft. You still choose when to send. Studio rechecks up to eight inserted references when saving a new message. If the source disappears or its status changes, review the draft and remove the line or cite the current item again. A line you type or paste yourself is plain text. A complete citation in a message opens the current permitted source.
 

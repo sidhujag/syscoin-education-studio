@@ -193,7 +193,8 @@ class Worker(TestCase):
         self.assertNotIn("Violet",request)
         fields = packet["text"]["format"]["schema"]["properties"]
         self.assertEqual(set(fields),{"action","text"})
-        self.assertEqual(fields["action"]["enum"],["answer"])
+        # read acknowledges this post silently. It cannot fetch private data.
+        self.assertEqual(fields["action"]["enum"],["answer","read"])
         sent, = w.requests("deliver")
         self.assertEqual(set(sent),{"event","source","body"})
         self.assertEqual(sent["event"],event)

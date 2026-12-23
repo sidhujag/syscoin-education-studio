@@ -51,7 +51,7 @@ class Volunteer:
             routes.append((score, route == first["route"], route, first["effort"], passed, checked))
         return sorted(routes, reverse=True)
 
-    def volunteer(self, *, objective, case, need, jobs, teachers, brief=""):
+    def volunteer(self, *, objective, case, need, jobs, teachers, brief="", selection=None, practiced_by=()):
         member = self.member
         mine = [r for r in jobs if r["member"] == member]
         attempts = [r for r in mine if r["need"] == need]
@@ -73,7 +73,7 @@ class Volunteer:
             shared = []
         words = set(objective.casefold().split())
         matches = agent_discovery.rank(local + shared, dict(phase="plan", tool="auto",
-                                                           objective=objective, brief=brief))
+                                                           objective=objective, brief=brief), scope=selection)
         found = matches and (len(matches) == 1 or matches[0][0] != matches[1][0])
         tried = {row["method"] for row in attempts}
         # Check this volunteer's own demonstrations first. Practice itself
@@ -89,6 +89,12 @@ class Volunteer:
                     return Offer(member, need, method, 0, "Ask a qualified contact before spending a call.")
                 # Let the volunteer answer before duplicating their work.
                 return
+            # One request covers the assignment. Wait only for its own need
+            # and others where that same contact furnished a checked method.
+            if any(j["method"].startswith("ask:") and (
+                    j.get("trace", {}).get("peer") in practiced_by or
+                    j["need"] == need and not agent._binding.can_use_methods) for j in mine):
+                return
         action = "practice" if can_practice else "apply" if found else "answer"
         with agent.store() as db:
             routes = self._routes(db, objective, "answer" if action == "answer" else "plan")
@@ -96,4 +102,5 @@ class Volunteer:
             method = f"{action}:{effort}:{route}"
             if method not in tried:
                 return Offer(member, need, method, 1,
-                             f"{action} · {passed}/{checked} eligible checks for this worker at {effort} effort.")
+                             f"{action} · {passed}/{checked} eligible checks for this worker at {effort} effort.",
+                             fallback=not (can_practice or found))

@@ -155,6 +155,16 @@ class NumericTrials(TestCase):
         self.assertEqual(result,self.receipt(ident)["output"])
         self.assertEqual(self.receipt(alias)["artifact_sha256"],sha256(result.encode()).hexdigest())
 
+    def test_receipt_integer_boundary_matches_the_independent_runner(self):
+        job=self.request(1)
+        self.assertEqual(self.exchange()["job"],job)
+        for integer in (10**24+1, -(10**24+1)):
+            with self.assertRaises(ValueError):
+                self.exchange(job=job,output=str(integer))
+        exact=store.compact([10**24, -(10**24-1)])
+        self.assertEqual(self.exchange(job=job,output=exact),{"ok":True})
+        self.assertEqual(self.receipt(job)["output"],exact)
+
     def test_complete_validated_vector_in_dashboard_member_memory_and_reuse(self):
         vector=[1.2345678901234567e-12]*64
         first=self.request(1,program="print([1.2345678901234567e-12]*64)")
@@ -333,14 +343,19 @@ class NumericTrials(TestCase):
             self.assertEqual(row["environment"]["python"].split(".")[0],"3")
             self.assertEqual(row["successes"],int(row["value"]>=row["target"]))
 
-    def test_legacy_schema_read_before_upgrade_and_no_phantom_worker(self):
+    def test_reopen_retains_receipts_and_never_invents_an_execution(self):
         self.finish(self.request(1))
         self.request(2,NOW+2)
+        before = self.receipt(2)
         with store.database(self.path,write=True) as db:
-            db.execute("UPDATE org_compute SET finished=?,started=0 WHERE id=2",(NOW+20*3600,))
-            for column in pool._FIELDS:
-                db.execute(f"ALTER TABLE org_compute DROP COLUMN {column}")
-            db.execute("ALTER TABLE org_rentals DROP COLUMN image")
+            queries = []
+            db.set_trace_callback(queries.append)
+            pool.install(db)
+            pool.install(db)
+            self.assertFalse(any(q.startswith(("PRAGMA", "ALTER", "UPDATE")) for q in queries))
+        self.assertEqual(self.receipt(2), before)
+        with store.database(self.path,write=True) as db:
+            db.execute("UPDATE org_compute SET execution_id=NULL,finished=?,started=0 WHERE id=2",(NOW+20*3600,))
         old=self.receipt(2)
         self.assertTrue(old["reused"])
         self.assertIsNone(old["execution_id"])

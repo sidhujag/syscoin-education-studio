@@ -8,6 +8,7 @@ from tempfile import TemporaryDirectory
 from unittest import TestCase, skipUnless
 from unittest.mock import patch
 
+from studio import source_ref
 from studio.agent import Agent, main
 
 
@@ -23,7 +24,7 @@ class Practice(TestCase):
         self.enterContext(patch("socket.socket.connect", side_effect=AssertionError("no network")))
 
     def task(self, examples=None, text="Failed package crate[stdio]."):
-        return self.agent.goal(self.objective, text=text, examples=examples or self.first)
+        return self.agent.goal(self.objective, text=text, selection=source_ref.records(text, by_format=True), examples=examples or self.first)
 
     def test_learns_reuses_and_preserves_exact_method_after_restart_and_restore(self):
         goal = self.task()
@@ -35,12 +36,58 @@ class Practice(TestCase):
             self.assertEqual(a.run(goal=goal, steps=3)["text"], "stdio")
             self.assertEqual(len(a.recall("package")), 1)
             snapshots = a.inspect()["checkpoints"]
-            self.assertEqual([c["phase"] for c in snapshots], ["learn", "plan", "tool", "summarize"])
-            self.assertEqual(snapshots[2]["receipt"]["tool"]["digest"], trial["digest"])
+            self.assertEqual([c["phase"] for c in snapshots], ["input", "learn", "plan", "tool", "summarize"])
+            self.assertEqual(snapshots[3]["receipt"]["tool"]["digest"], trial["digest"])
         other = self.task(text="Failed package crate[other].")
         self.assertEqual(self.agent.run(goal=other)["method"]["decision"], "reuse")
         self.assertEqual(self.agent.run(goal=other, steps=3)["text"], "other")
         self.assertEqual(len(self.agent.inspect()["tools"]), 1)
+
+    def test_a_method_that_passes_the_examples_must_keep_the_demonstrated_selector(self):
+        # A variable label and a fixed label happen to agree on both inputs.
+        prior = self.agent.synthesize("Slices", self.changed, objective=self.objective, purpose=self.objective)
+        self.assertTrue(prior["ok"])
+        goal = self.task(text="item[other]")
+        learned = self.agent.run(goal=goal)["method"]
+        self.assertNotEqual(learned["id"], prior["id"])
+        self.assertEqual(Agent(self.agent.path).run(goal=goal, steps=3)["state"], "help")
+        for text in ("crate[current] item[other]", "item[other] crate[current]"):
+            next_goal = self.task(text=text)
+            actual = Agent(self.agent.path)
+            self.assertEqual(actual.run(goal=next_goal)["method"]["decision"], "reuse")
+            self.assertEqual(actual.run(goal=next_goal, steps=3)["text"], "current")
+
+    def test_an_inconclusive_lesson_cannot_borrow_a_broader_reader(self):
+        old = self.agent.synthesize("Slots", self.changed, objective=self.objective, purpose=self.objective)
+        self.assertTrue(old["ok"])
+        uncertain = [dict(self.first[0], input=self.first[0]["input"]+" zip"), self.first[1]]
+        goals = [self.task(uncertain, text) for text in ("item[other]", "item[other] crate[right]")]
+        for task in goals:
+            self.assertEqual(self.agent.run(goal=task, steps=4)["state"], "help")
+        narrow = self.agent.synthesize("Named", self.first, objective=self.objective, purpose=self.objective)
+        self.assertTrue(narrow["ok"])
+        for task, expected in zip(goals, (None, "right")):
+            self.agent.replan(task, tool=narrow["id"])
+            result = Agent(self.agent.path).run(goal=task, steps=4)
+            self.assertEqual(result.get("text"), expected)
+            self.assertEqual(result["state"], "help" if expected is None else "completed")
+
+    def test_passing_the_examples_is_insufficient_for_an_unverified_method(self):
+        from studio import agent_synthesis, agent_tools
+        # The old reader can replay both examples but implements only a suffix.
+        legacy = agent_synthesis.proposal("Parcel", self.first, purpose=self.objective)
+        legacy["source"] = agent_synthesis._compile([("rate[", "]")])
+        with patch.object(agent_synthesis, "proposal", return_value=legacy):
+            old = self.agent.synthesize("Parcel", self.first, objective=self.objective)
+        self.assertTrue(old["ok"])
+        with self.agent.store() as db:
+            card, = agent_tools.discover(db, self.agent.actor, self.objective)
+        self.assertTrue(card["manual_only"])
+        goal = self.task()
+        current = self.agent.run(goal=goal)["method"]
+        self.assertEqual(current["decision"], "author")
+        self.assertNotEqual(current["id"], old["id"])
+        self.assertEqual(Agent(self.agent.path).run(goal=goal, steps=3)["text"], "stdio")
 
     def test_disagreement_causes_revision_and_superseded_trial_cannot_silently_run_it(self):
         prior = self.task()
@@ -80,7 +127,8 @@ class Practice(TestCase):
         file = self.root / "labels.json"
         file.write_text(json.dumps(self.first))
         args = ["--db", str(self.agent.path), "goal", self.objective, "--examples", str(file),
-                "--args", json.dumps("Failed package crate[core].")]
+                "--args", json.dumps("Failed package crate[core]."),
+                "--selection", json.dumps(source_ref.record("Failed package crate[core].")["selection"])]
         with redirect_stdout(StringIO()):
             self.assertEqual(main(args), 0)
         self.agent.pause()

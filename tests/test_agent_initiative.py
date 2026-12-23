@@ -110,6 +110,42 @@ class Initiative(TestCase):
         for agent in self.w.agents:
             self.assertEqual(agent.inspect()["goals"], [])
 
+    def test_only_existing_public_topics_can_connect_a_habit_to_an_opportunity(self):
+        self.grant()
+        self.grant(1)
+        worker = self.w.reopen(1)
+        worker.memory(enabled=True)
+        private = "Discuss the Jasper file with its owner only."
+        goal = worker.goal("Documentation", text=private)
+        self.answer(dict(text="Reviewed.", reflection=dict(topic="Documentation Jasper",
+                         insight=private, importance="normal", aspect="habit")))
+        self.assertEqual(worker.run(goal=goal, route=LOCAL)["state"], "completed")
+        self.approve()
+        self.approve(1)
+        self.answer(NEED)
+        self.assertEqual(self.wake(), "ready")
+        self.assertNotIn("familiar_topics", self.wire()[0])
+        self.answer(SKIP)
+        self.assertEqual(self.wake(1), "ready")
+        self.assertEqual(self.status(1)["last"], "skip")
+        self.assertEqual(self.wire()[0]["familiar_topics"], [dict(aspect="habit", related=["documentation"])])
+        self.assertNotIn("jasper", str(self.local.request.call_args).lower())
+        self.assertEqual(self.local.request.call_count, 3)
+        visible = self.a.sync()["records"]
+        self.assertEqual(len(visible), 1)
+        self.assertNotIn("familiar_topics", str(visible))
+        self.assertNotIn("Jasper", str(visible))
+
+    def test_changing_profile_before_publication_retires_the_draft(self):
+        self.grant()
+        self.w.reopen(0).memory(enabled=True, profile="I share preliminary findings.")
+        self.approve()
+        self.answer(NEED, during=lambda: self.w.reopen(0).memory(profile="I confirm results first."))
+        self.wake()
+        self.assertEqual(self.a.sync()["records"], [])
+        self.assertEqual(self.status()["calls"], 1)
+        self.assertEqual(self.local.request.call_count, 1)
+
     def test_private_notes_credentials_and_team_messages_never_enter_a_decision(self):
         private = "Documentation target belongs to Lab Amethyst."
         agent = self.w.reopen(0)

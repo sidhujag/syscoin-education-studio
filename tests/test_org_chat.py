@@ -64,6 +64,21 @@ class Chats(TestCase):
         self.assertEqual(chat[-1]["reply"]["id"],sent)
         self.assertFalse(self.items("dm:spanish-examples"))
 
+    def test_group_invitation_allows_a_deliberate_read_and_a_later_reply(self):
+        f=self.f
+        f.update("UPDATE org_minds SET next_at=?",f.now+86400)
+        key=self.send("create_group",title="Workshop",members=["community","community-spanish","spanish-examples"])["group_id"]
+        for answer in ("","I can join later."):
+            event=self.send("group_message",group_id=key,revision=1,body="@kiko Checking in.")["event_id"]
+            f.restart()
+            self.assertTrue(f.tick(after=5,report="Private reasoning.",group_reply=answer))
+            self.assertTrue(f.sent[-1]["group_request"]["can_acknowledge"])
+            self.assertEqual(f.sent[-1]["group_request"]["posts"],[event])
+            f.restart()
+            self.assertFalse(f.tick(after=5))
+            replies=[m["body"] for m in self.items("group:"+str(key)) if m["member_id"]!="owner"]
+            self.assertEqual(replies,[answer] if answer else [])
+
     def test_undelivered_handoff_corrects_group_answer_and_drops_its_proposed_memory(self):
         f=self.f
         f.update("UPDATE org_minds SET next_at=?",f.now+86400)

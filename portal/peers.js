@@ -1,23 +1,25 @@
-import { $, node, showProgress } from "./ui.js";
+import { $, node, showProgress, evidenceLabels } from "./ui.js";
 import { dollars } from "./learning.js";
 
 const stamp=at=>new Date(at*1000).toLocaleString();
 const results={pass:"Check passed",fail:"Check failed",used:"Used",rejected:"Rejected",stopped:"Stopped using"};
 const methods={tool:"Tool",recipe:"Recipe",note:"Note"};
-const states={open:"Open",claimed:"Claimed",closed:"Closed",withdrawn:"Withdrawn",superseded:"Superseded",held:"Held"};
+const states={open:"Open",claimed:"Claimed",closed:"Closed",pending:"Awaiting independent tests",checked:"Tests passed",rejected:"Changes requested",withdrawn:"Withdrawn",superseded:"Superseded",held:"Held"};
 const count=(n,label)=>n+" "+label+(n===1?"":"s");
 
 function record(item,library){
   const method=item.kind==="contribution",evidence=item.kind==="evidence",need=item.kind==="opportunity";
   const kind=method?methods[item.format]:evidence?results[item.result]:need?"Opportunity":"Update";
   const label=item.state==="claimed"&&item.claimant_name?"Claimed by "+item.claimant_name:
-    states[item.state]||(method&&item.state==="active"?item.contested?"Disputed":
-    item.recommended&&item.uses?"Recommended · Reused by another operator":item.local_uses?"Team reuse only":
-    item.checks?"Checked by another operator":item.local_checks?"Team checks only":"Untested":"");
+    states[item.state]||(method&&item.state==="active"?item.contested?evidenceLabels.contested:
+    item.uses?(item.recommended?"Recommended · ":"")+evidenceLabels.proven:
+    item.checks?evidenceLabels.checked:item.local_checks?evidenceLabels.local:item.published?"Tests passed":evidenceLabels.untested:"");
   const entry=node("details","learn-item"),head=node("summary");
   head.append(node("strong","",item.title));
   const line=["#"+item.id,item.name,kind,label,item.target&&"On #"+item.target];
-  if(method)line.push((item.local_checks>item.checks||item.local_uses>item.uses)?
+  if(item.review){
+    line.push(count(item.review.reviews_left,"approval")+" left");
+  }else if(method&&item.published!==false)line.push((item.local_checks>item.checks||item.local_uses>item.uses)?
     count(item.local_checks,"check")+" · "+count(item.local_uses,"reuse")+" including team":
     count(item.checks,"validator")+" · "+count(item.uses,"user"));
   if(evidence)line.push(item.independent?"Independent":"Not independent");
@@ -28,7 +30,12 @@ function record(item,library){
   function fact(name,value){
     if(value)facts.append(node("dt","",name),node("dd","",value));
   }
-  fact("Shared",stamp(item.created)+" · "+(item.audience==="team"?"Team only":"Studio"));
+  if(item.published!=null){
+    fact("Submitted",stamp(item.created));
+    fact("Publication",!item.published?"Unpublished":item.state==="active"?"Available in Studio":"Previously published in Studio");
+    if(item.review)fact("Next",!item.review.evaluation?"Independent testing":
+      item.review.reviews_left===1?"Coordinator’s final decision":"Manager review");
+  }else fact("Shared",stamp(item.created)+" · "+(item.audience==="team"?"Team only":"Studio"));
   if(need){
     fact("Expected evidence",item.expected);
     if(item.budget_micros!=null)fact("Proposed budget",dollars(item.budget_micros));
@@ -215,7 +222,7 @@ export function peerPanel({api,owner,library}){
       attentionOnly=flagged;
       goal=data.goal;pages=path;next=data.before;
       status.textContent=(data.enabled?"":"Stopped · ")+"As of "+stamp(data.now);
-      totals.textContent=[open+" open",active+" active",checked+" checked",count(uses,"use")].join(" · ");
+      totals.textContent=[open+" open",active+" active",checked+" checked by peers",count(uses,"use")].join(" · ");
       if(attention||flagged){
         const label=attention+(attention===1?" needs":" need")+" attention";
         const toggle=node("button",flagged?"quiet":"peer-flag",flagged?"Show all records":label);

@@ -3,15 +3,13 @@
 The model can request work, reuse a receipt, or reprioritize its subtree. Only
 the dispatcher sees hosts and billing. All transitions use the workspace writer.
 """
-from decimal import Decimal
 from hashlib import sha256
 from typing import NamedTuple
 import json
 import os
 import re
 
-from . import cloud_tensor, org_benchmark, org_rpc_benchmark, org_store as store
-from .client_peer_numeric import _result_number
+from . import client_peer_numeric as numeric, cloud_tensor, org_benchmark, org_rpc_benchmark, org_store as store
 
 
 def installed(db):
@@ -23,29 +21,9 @@ _FIXTURES={org_benchmark.NAME:org_benchmark, org_rpc_benchmark.NAME:org_rpc_benc
 
 MEASUREMENTS={name:(fixture.METRIC,fixture.UNIT) for name,fixture in _FIXTURES.items()}
 
-# Older workspaces are readable before their first write. A legacy completion
-# with no worker is a cache hit with no reliable execution ID or finish time.
-_FIELDS = {"execution_id":"INTEGER", "fresh":"INTEGER NOT NULL DEFAULT 0", "seed":"INTEGER",
-           "inputs":"TEXT NOT NULL DEFAULT '[]'", "benchmark":"TEXT NOT NULL DEFAULT ''",
-           "replication_of":"INTEGER", "image":"TEXT NOT NULL DEFAULT ''","code_commit":"TEXT"}
-
 
 def install(db):
     if installed(db):
-        if "runpod_key" not in policy(db).keys():
-            db.execute("ALTER TABLE org_compute_policy ADD COLUMN runpod_key INTEGER DEFAULT 0")
-            db.execute("ALTER TABLE org_compute_policy ADD COLUMN runpod_limit TEXT DEFAULT ''")
-            db.execute("ALTER TABLE org_rentals ADD COLUMN provider TEXT DEFAULT 'clore'")
-            db.execute("ALTER TABLE org_rentals ADD COLUMN reference TEXT DEFAULT ''")
-            db.execute("ALTER TABLE org_rentals ADD COLUMN device TEXT DEFAULT 'gpu'")
-        present={column[1] for column in db.execute("PRAGMA table_info(org_compute)")}
-        for name,definition in _FIELDS.items():
-            if name not in present:
-                db.execute(f"ALTER TABLE org_compute ADD COLUMN {name} {definition}")
-        if "execution_id" not in present:
-            db.execute("UPDATE org_compute SET execution_id=id WHERE worker!=''")
-        if not any(col[1]=="image" for col in db.execute("PRAGMA table_info(org_rentals)")):
-            db.execute("ALTER TABLE org_rentals ADD COLUMN image TEXT NOT NULL DEFAULT ''")
         return
     for statement in (
         """CREATE TABLE org_compute_policy(id INTEGER PRIMARY KEY, revision INTEGER DEFAULT 0,
@@ -58,8 +36,10 @@ def install(db):
               epoch INTEGER, policy INTEGER, created INTEGER, device TEXT, purpose TEXT, program TEXT,
               fingerprint TEXT, state TEXT, priority INTEGER DEFAULT 0, worker TEXT DEFAULT '',
               started INTEGER DEFAULT 0, deadline INTEGER DEFAULT 0, finished INTEGER DEFAULT 0,
-              output TEXT DEFAULT '', feedback TEXT DEFAULT '', note INTEGER DEFAULT 0, """
-              + ", ".join(f"{name} {definition}" for name,definition in _FIELDS.items()) + ")",
+              output TEXT DEFAULT '', feedback TEXT DEFAULT '', note INTEGER DEFAULT 0,
+              execution_id INTEGER, fresh INTEGER NOT NULL DEFAULT 0, seed INTEGER,
+              inputs TEXT NOT NULL DEFAULT '[]', benchmark TEXT NOT NULL DEFAULT '',
+              replication_of INTEGER, image TEXT NOT NULL DEFAULT '', code_commit TEXT)""",
         "CREATE INDEX org_batch_schedule ON org_compute(state, device, priority, id)",
         "CREATE INDEX org_batch_hash ON org_compute(fingerprint, id)",
         """CREATE TABLE org_rentals(id INTEGER PRIMARY KEY, policy INTEGER, epoch INTEGER, job INTEGER,
@@ -85,13 +65,12 @@ def _available(db,row):
 
 
 def _receipt(db,row):
-    row=dict(row)
     if not _available(db,row):
         return None
     receipt = {field:row[field] for field in
                ("id","actor","device","purpose","state","created","started","finished","feedback","priority")}
     reused=row["state"]=="completed" and not row["worker"]
-    execution=row["id"] if row["worker"] else row.get("execution_id")
+    execution=row["id"] if row["worker"] else row["execution_id"]
     origin=row
     if reused and not execution:
         receipt.update(started=None,finished=None)
@@ -99,13 +78,13 @@ def _receipt(db,row):
         original=db.execute("SELECT * FROM org_compute WHERE id=? AND worker!=''",(execution,)).fetchone()
         if not original or not _available(db,original):
             return None
-        origin=dict(original)
-    inputs=json.loads(origin.get("inputs","[]"))
-    seed=origin.get("seed")
-    benchmark=origin.get("benchmark","")
+        origin=original
+    inputs=json.loads(origin["inputs"])
+    seed=origin["seed"]
+    benchmark=origin["benchmark"]
     device=origin["device"]
     environment=dict(device=device,runner="vector-float32" if device in RENTED else "offline-python",
-                     image=origin.get("image") or None)
+                     image=origin["image"] or None)
     if device in RENTED:
         seeds=[step[2] for step in json.loads(origin["program"]) if step[0] in ("normal","uniform")]
         receipt["seeds"]=seeds
@@ -116,13 +95,13 @@ def _receipt(db,row):
     code=sha256(origin["program"].encode()).hexdigest()
     bound=store.compact([benchmark,seed,inputs]) if device=="cpu" and (inputs or seed is not None) else ""
     receipt.update(execution_id=execution,execution_actor=origin["actor"] if execution else None,
-                   reused=reused,fresh=bool(row.get("fresh")),replication_of=origin.get("replication_of"),
+                   reused=reused,fresh=bool(row["fresh"]),replication_of=origin["replication_of"],
                    seed=seed,inputs=inputs,benchmark=benchmark,environment=environment,
-                   code_sha256=code,code_commit=origin.get("code_commit"),
+                   code_sha256=code,code_commit=origin["code_commit"],
                    input_sha256=sha256(bound.encode()).hexdigest() if bound else code,
                    ready_at=receipt["finished"] or None,cents=None,artifact_sha256=None,
                    metric="numeric result",unit="number",outcome="unscored",samples=0,successes=None)
-    if origin.get("replication_of") and origin["worker"]:
+    if origin["replication_of"] and origin["worker"]:
         previous=db.execute("SELECT worker FROM org_compute WHERE id=?",(origin["replication_of"],)).fetchone()
         receipt["same_worker"]=bool(previous and previous[0]==origin["worker"])
     if benchmark==org_benchmark.NAME:
@@ -173,18 +152,17 @@ def overview(db, now):
     if not installed(db):
         return dict(revision=0,enabled=False,hosts=0,currency="",allowance="",issue="",jobs=[],leases=[])
     plan = policy(db)
-    extended="runpod_key" in plan.keys()
     jobs=_receipts(db,db.execute("SELECT * FROM org_compute ORDER BY id DESC LIMIT 20"))
     # Browser JSON decoders round integers outside the safe range. Only the
     # owner projection uses decimal strings. The worker and digest keep numbers.
     for job in jobs:
         job["inputs"]=[str(n) if type(n) is int and abs(n)>=2**53 else n for n in job["inputs"]]
-    details="provider,reference,device," if extended else "'clore' AS provider,'gpu' AS device,"
-    return dict(runpod=bool(extended and plan["runpod_key"]),runpod_limit=plan["runpod_limit"] if extended else "",
+    return dict(runpod=bool(plan["runpod_key"]),runpod_limit=plan["runpod_limit"],
                 revision=plan["revision"],enabled=bool(plan["clore_key"]),hosts=_machines(db,now),
                 currency=plan["currency"],allowance=plan["allowance"],issue=plan["issue"],
                 jobs=jobs,
-                leases=[dict(row) for row in db.execute(f"""SELECT {details}id,job,machine,amount,currency,daily,started,
+                leases=[dict(row) for row in db.execute("""SELECT provider,reference,device,id,job,machine,amount,
+                    currency,daily,started,
                     until,last_seen,CASE WHEN until<=? THEN 'window ended' ELSE state END AS state
                     FROM org_rentals ORDER BY id DESC LIMIT 10""",(now,))])
 
@@ -210,7 +188,7 @@ def attach(db,who,now,context,schema):
     from . import org_brain,org_fleet
     servers=org_fleet.inventory(db,now)
     plan = policy(db)
-    pod = "runpod_key" in plan.keys() and bool(plan["runpod_key"])
+    pod = bool(plan["runpod_key"])
     gpu = bool(plan["clore_key"]) or pod
     cpu = bool(_machines(db,now))
     own = db.execute("SELECT * FROM org_compute WHERE actor=? ORDER BY id DESC LIMIT 3",(who["id"],)).fetchall()
@@ -426,7 +404,7 @@ def admit(db, who, key, now, context, choice):
         return Receipt("existing","This request already has a job. No new run started.")
     # A worker may not have polled since a deadline or withdrawal. Only join a
     # job still eligible in this same transaction, including after a restart.
-    expire(db,now)
+    _expire(db,now,ctl,plan["revision"])
     prior=db.execute("""SELECT * FROM org_compute WHERE fingerprint=? AND
         state IN ('running','queued') AND epoch=? ORDER BY id DESC LIMIT 1""",
         (digest,ctl["epoch"])).fetchone()
@@ -462,8 +440,10 @@ def expire(db,now):
     if not installed(db):
         return
     install(db)
-    ctl=store.settings(db)
-    rev=policy(db)["revision"]
+    _expire(db,now,store.settings(db),policy(db)["revision"])
+
+
+def _expire(db,now,ctl,rev):
     stale=db.execute("""SELECT * FROM org_compute WHERE
         (state='queued' AND (created<=? OR epoch!=? OR policy!=? OR ?=0 OR
           NOT EXISTS(SELECT 1 FROM org_members WHERE id=actor AND active=1)
@@ -502,16 +482,8 @@ def exchange(db,now,worker,device,data,*,accept=True,image=""):
             return {"ok":True,"expired":True}
         output=data["output"]
         if output!="failed":
-            numbers=json.loads(output,parse_float=_result_number)
-            if not isinstance(numbers,list):
-                numbers=[numbers]
-            if (not 1<=len(numbers)<=64 or not all(type(n) is Decimal or cloud_tensor.number(n) for n in numbers)
-                    or (device in RENTED and len(numbers)!=cloud_tensor.validate(json.loads(job["program"])))):
-                raise ValueError("Expected finite numeric results.")
-            # Only validated JSON numbers reach this canonical numeric vector.
-            output="["+",".join(map(str,numbers))+"]"
-            if len(output)>2200:
-                raise ValueError("Invalid result.")
+            size=cloud_tensor.validate(json.loads(job["program"])) if device in RENTED else None
+            output=numeric.output(output,expected_size=size)
         if job["state"]=="running":
             _finish(db,job,now,"failed" if output=="failed" else "completed",output)
         elif job["output"]!=output:

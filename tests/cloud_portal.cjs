@@ -22,8 +22,8 @@ before(async()=>{browser=await chromium.launch({executablePath:process.env.CHROM
   args:["--use-fake-device-for-media-stream"]});});
 after(()=>browser?.close());
 
-async function portal(t,{role="owner",width=1150,timezoneId}={}){
-  const p=await browser.newPage({viewport:{width,height:760},isMobile:width<500,hasTouch:width<500,
+async function portal(t,{role="owner",width=1150,timezoneId,engine=browser}={}){
+  const p=await engine.newPage({viewport:{width,height:760},isMobile:width<500,hasTouch:width<500,
     offline:true,serviceWorkers:"block",timezoneId});
   p.setDefaultTimeout(4000);
   await p.clock.install({time:new Date(now*1000)});
@@ -58,7 +58,7 @@ async function portal(t,{role="owner",width=1150,timezoneId}={}){
       }
       assert.equal(url.origin,origin);
       if(url.pathname!=="/api/studio"){
-        assert.match(url.pathname,/^\/(index\.html|signin\.html|app\.js|worklog\.js|chat-nav\.js|chat-size\.js|knowledge\.css|knowledge\.js|participants\.js|participants\.css|thread-files\.js|peer-compute\.js|chat\.js|oversight\.js|hosting\.js|public\.js|research\.js|community\.js|inbox\.js|learning\.js|peers\.js|media\.js|groups\.js|ui\.js|access\.js|work\.js|storyboard\.js|voice\.js|resources\.js|engineering\.js|signin\.js|style\.css|syscoin\.svg)?$/);
+        assert.match(url.pathname,/^\/(index\.html|signin\.html|app\.js|worklog\.js|chat-nav\.js|chat-size\.js|knowledge\.css|knowledge\.js|participants\.js|participants\.css|thread-files\.js|peer-compute\.js|chat\.js|oversight\.js|hosting\.js|public\.js|research\.js|community\.js|inbox\.js|learning\.js|peers\.js|media\.js|groups\.js|ui\.js|access\.js|work\.js|storyboard\.js|voice\.js|portraits\.js|portraits\.css|portrait-image\.js|p01\.png|team\.png|call-media\.js|call-media\.css|stage\.js|stage\.css|presence\.js|resources\.js|engineering\.js|signin\.js|style\.css|syscoin\.svg)?$/);
         const rules=headers.filter(rule=>new RegExp("^"+rule.source+"$").test(url.pathname));
         return route.fulfill({path:path.join(__dirname,"../portal",url.pathname==="/"?"index.html":url.pathname),
           headers:Object.fromEntries(rules.flatMap(rule=>rule.headers.map(h=>[h.key,h.value])))});
@@ -109,7 +109,7 @@ async function portal(t,{role="owner",width=1150,timezoneId}={}){
       assert.ok(Object.hasOwn(handlers,op),"Unexpected op "+op);
       const reply=await handlers[op](read?member:body,url.searchParams.get("before"),url.searchParams.get("job"),url.searchParams);
       if(reply==="drop")return route.abort();
-      return route.fulfill({json:reply.error?{error:reply.error,code:reply.code}:reply,status:reply.error?reply.status:200});
+      return route.fulfill({json:reply.error?{error:reply.error,code:reply.code,field:reply.field}:reply,status:reply.error?reply.status:200});
     }catch(e){errors.push(e.message);return route.abort();}
   });
   async function open(page="/",{host=false}={}){
@@ -2636,7 +2636,9 @@ async function liveCall(t,width=390,pending=false,independent=false,configuratio
   };
   await open();
   await p.click('[data-member="coordinator"]');
-  assert.match(await p.getAttribute("#call","title"),/Paid OpenAI Live.*transcript/);
+  const tooltip=await p.getAttribute("#call","title");
+  assert.match(tooltip,/OpenAI Live.*transcript/);
+  assert.doesNotMatch(tooltip,/paid|price|cost|[$¢]/i);
   assert.equal(await p.evaluate(()=>audioTrace.peers),0);
   await p.click("#call");
   return fixture;
@@ -2911,6 +2913,20 @@ test("Independent voice · operator funding works without a hosted model or key"
   assert.ok(posts.every(r=>r.op==="voice"));
 });
 
+test("Private call status · an invalid media setup leaves text available",async t=>{
+  const {p,posts,handlers}=await liveCall(t,320,true,true);
+  await p.waitForFunction(()=>window.allowMic!==undefined);
+  await p.fill("#draft","Keep the text");
+  handlers.messages=member=>({member,voice:true,voice_provider:"unavailable",items:[]});
+  await p.clock.fastForward(4100);
+  await p.waitForSelector("#sector:has-text('Text only')");
+  await p.evaluate(()=>window.allowMic());await p.waitForFunction(()=>audioTrace.stops===1);
+  assert.ok(await p.isHidden("#call"));assert.deepEqual(posts,[]);
+  assert.equal(await p.inputValue("#draft"),"Keep the text");
+  await p.click("#profile-toggle");
+  assert.match(await p.innerText("#member-voice-note"),/Calls unavailable/);
+});
+
 test("Independent voice · late microphone permission cannot outlive a grant",async t=>{
   const {p,posts,handlers}=await liveCall(t,390,true,true);
   await p.waitForFunction(()=>window.allowMic!==undefined);
@@ -2935,14 +2951,24 @@ test("Closing the member before microphone consent cannot make a paid call",asyn
 
 // Native offers, answers and senders in an offline page. Synthetic media and a
 // local Live channel let the test time permissions, sessions and disconnects.
-async function screenCall(t,{width=390,mode=""}={}){
-  const fixture=await portal(t,{width});
+let cameraBrowser;
+after(()=>cameraBrowser?.close());
+async function screenCall(t,{width=390,mode="",motion,duration=1800}={}){
+  if(mode.startsWith("camera"))cameraBrowser??=await chromium.launch({executablePath:process.env.CHROME_PATH,
+    args:["--use-fake-device-for-media-stream","--use-fake-ui-for-media-stream"]});
+  const fixture=await portal(t,{width,engine:mode.startsWith("camera")?cameraBrowser:browser});
   const {p,handlers,open,user,posts}=fixture;
   if(mode==="loopback"){
     // As in the audio-only peer test below, allow local RTP packets only.
     // All HTTP stays intercepted and neither peer has any ICE servers.
     await p.context().grantPermissions(["microphone"],{origin});
     await p.context().setOffline(false);
+  }
+  if(mode.startsWith("camera")){
+    // Chromium is launched with fake devices. No camera is opened until the
+    // second, explicitly video-only request in these fixtures.
+    handlers.snapshot().members[0].portrait="p01";
+    await p.context().grantPermissions(["camera"],{origin});
   }
   user.voice=true;
   await p.addInitScript(mode=>{
@@ -2957,7 +2983,21 @@ async function screenCall(t,{width=390,mode=""}={}){
       }
       return probe.mic=mic.stream;
     }};
-    if(mode!=="no picker")devices.getDisplayMedia=async request=>{
+    if(mode.startsWith("camera")){
+      const media=navigator.mediaDevices,audio=devices.getUserMedia;
+      probe.cameras=[];
+      devices.getSupportedConstraints=()=>media.getSupportedConstraints();
+      devices.getUserMedia=async request=>{
+        if(!request.video)return audio(request);
+        probe.requests.push(request);
+        if(probe.mode==="deny camera")throw new DOMException("Declined","NotAllowedError");
+        if(probe.mode==="wait camera")await new Promise(done=>probe.allowCamera=done);
+        const stream=await media.getUserMedia(request);
+        probe.cameras.push(stream.getVideoTracks()[0]);
+        return stream;
+      };
+    }
+    if(!["no picker","camera only"].includes(mode))devices.getDisplayMedia=async request=>{
       probe.picks.push({request,active:navigator.userActivation.isActive});
       if(probe.mode==="deny")throw new DOMException("Declined","NotAllowedError");
       if(probe.mode==="wait")await new Promise(resolve=>{probe.allow=resolve;});
@@ -2965,6 +3005,9 @@ async function screenCall(t,{width=390,mode=""}={}){
       const ctx=canvas.getContext("2d"),stream=canvas.captureStream(10);
       const track=stream.getVideoTracks()[0];
       probe.tracks.push(track);
+      if(mode==="camera"){
+        ctx.fillStyle="#ff00ff";ctx.fillRect(0,0,300,150);
+      }
       if(mode==="loopback"){
         let n=0;
         const paint=setInterval(()=>{
@@ -3041,7 +3084,7 @@ async function screenCall(t,{width=390,mode=""}={}){
     probe.audio=()=>probe.mic.getAudioTracks()[0];
   },mode);
   handlers.voice=async body=>body.action==="start"?
-    mode==="lost answer"?"drop":{sdp:await p.evaluate(sdp=>probe.answer(sdp),body.sdp),expires:now+1800}:
+    mode==="lost answer"?"drop":{sdp:await p.evaluate(sdp=>probe.answer(sdp),body.sdp),expires:now+duration,motion}:
     body.action==="end"?{ended:true}:{events:[]};
   await open();
   await p.click('[data-member="coordinator"]');
@@ -3078,6 +3121,41 @@ async function screenCall(t,{width=390,mode=""}={}){
   return {...fixture,share,failed};
 }
 
+for(const width of [320,1180])test("Private call · keeps the same caller past half an hour at "+width,async t=>{
+  const {p,posts}=await screenCall(t,{width,duration:3540});
+  const calls=action=>posts.filter(r=>r.op==="voice"&&r.body.action===action);
+  const until=async seconds=>{
+    const ms=(now+seconds)*1000-await p.evaluate(()=>Date.now());
+    assert.ok(ms>0);
+    await p.clock.fastForward(ms);
+  };
+  await until(1799);
+  await p.evaluate(()=>probe.connection("disconnected"));
+  await p.clock.fastForward(6700);
+  await p.evaluate(()=>probe.connection("connected"));
+  await until(3000);
+  assert.equal(await p.evaluate(()=>probe.audio().readyState),"live");
+  assert.equal(await p.isVisible("#hangup"),true);
+  assert.deepEqual([calls("start").length,calls("end").length],[1,0]);
+  const ended=p.waitForResponse(r=>r.url().includes("op=voice")&&r.request().postDataJSON().action==="end");
+  await p.click("#hangup");
+  assert.equal(await p.evaluate(()=>probe.audio().readyState),"ended");
+  await p.clock.fastForward(2000);
+  await ended;
+  await p.clock.fastForward(8000);
+  assert.equal(calls("end").length,1);
+  assert.equal(calls("end")[0].body.ticket,calls("start")[0].body.ticket);
+  assert.equal(calls("start").length,1);
+});
+
+test("Private call · a short authorized expiry still ends a longer conversation",async t=>{
+  const {p,posts}=await screenCall(t,{duration:90});
+  await p.clock.fastForward(92000);
+  await p.waitForSelector("#call-status:has-text('session ended')");
+  assert.equal(await p.evaluate(()=>probe.audio().readyState),"ended");
+  assert.equal(posts.filter(r=>r.op==="voice"&&r.body.action==="start").length,1);
+});
+
 test("Private screen · absent in Meet and in a group conversation",async t=>{
   const {p,open,user,handlers,posts}=await portal(t,{width:320});
   user.voice=user.briefing=true;
@@ -3097,7 +3175,7 @@ test("Private screen · absent in Meet and in a group conversation",async t=>{
 for(const width of [320,1180])test("Private screen · explicit sharing, mute, stop and re-share at "+width,async t=>{
   const {p,share,posts}=await screenCall(t,{width});
   await share.waitFor();
-  assert.match(await p.innerText("#screen-status"),/OpenAI.*7¢/);
+  assert.equal(await p.textContent("#screen-status"),"");
   await p.fill("#draft","Question for later");
   await p.clock.fastForward(4200);
   assert.equal(await p.evaluate(()=>probe.picks.length),0);
@@ -3172,9 +3250,10 @@ for(const mode of ["no picker","no H264","VP8 offer","VP8 answer","inactive","re
 test("Private screen · stays off with "+mode,async t=>{
   const {p,share,posts,failed}=await screenCall(t,{mode});
   await p.clock.fastForward(5000);
-  assert.ok(await share.isHidden());
-  assert.deepEqual(await p.evaluate(()=>[probe.offers.length,probe.picks.length,probe.audio().readyState]),
-    [mode==="VP8 offer"?2:1,0,failed?"ended":"live"]);
+  assert.ok(await share.isHidden()&&await p.isHidden("#share-camera"));
+  assert.deepEqual(await p.evaluate(()=>[probe.offers.length,probe.requests.length,probe.picks.length,probe.audio().readyState]),
+    [mode==="VP8 offer"?2:1,1,0,failed?"ended":"live"]);
+  if(!failed)assert.deepEqual(await checkCallBar(p),["Mute","End call"]);
   if(["VP8 answer","inactive","rejected"].includes(mode))
     assert.match(await p.innerText("#screen-status"),/unavailable.*audio only/);
   assert.equal(posts.filter(item=>item.body.action==="start").length,1);
@@ -3409,6 +3488,53 @@ test("The private phone button mutes immediately and accepts only final events o
   assert.deepEqual(last.tools,[]);
   assert.equal(last.seconds,13);
   assert.equal(commands[2].confirmed,true);
+});
+
+for(const [failure,expected] of [
+  ["duration","Call ended. Final usage unconfirmed."],
+  ["update","Call ended. The last words may not have saved."],
+  ["end","Call ended. Studio could not confirm the final update."],
+  ["none","Call ended."]
+])test("Private call status survives a message refresh during hang-up · "+failure,async t=>{
+  const {p,handlers,posts}=await liveCall(t);
+  await p.waitForSelector("#mute");
+  const request=Promise.withResolvers(),release=Promise.withResolvers();
+  handlers.messages=async member=>{
+    request.resolve();await release.promise;
+    return {member,items:[{member_id:member,body:"Refresh received",created_at:now}]};
+  };
+  await p.clock.fastForward(4100);
+  await request.promise;
+  await p.click("#hangup");
+  release.resolve();
+  await p.waitForSelector('#messages :text("Refresh received")');
+  const reply=handlers.voice;
+  handlers.voice=body=>body.action===failure?{status:409,error:"Could not save"}:reply(body);
+  if(failure==="duration")await p.clock.fastForward(1600);
+  else await p.evaluate(()=>{
+    emitLive({type:"session.input_transcript.delta",event_id:"last",delta:"Last detail.",start_ms:250,end_ms:690});
+    emitLive({type:"session.closed",usage:{seconds:8}});
+  });
+  await p.waitForSelector("#call:enabled");
+  assert.equal(await p.textContent("#call-status"),expected);
+  const calls=posts.filter(r=>r.op==="voice").map(r=>r.body);
+  assert.equal(calls.filter(c=>c.action==="end").length,1);
+  assert.equal(calls.at(-1).ticket,calls[0].ticket);
+  assert.equal(calls.at(-1).confirmed,["none","end"].includes(failure));
+  assert.equal(await p.evaluate(()=>audioTrace.stops),1);
+});
+
+test("The previous call's receipt cannot overwrite another conversation",async t=>{
+  const {p,posts}=await liveCall(t);
+  await p.waitForSelector("#mute");
+  await p.click("#hangup");
+  await p.click("#close");
+  await p.click('[data-member="eng"]');
+  await p.waitForSelector("#call:enabled");
+  await p.clock.fastForward(1750);
+  await p.waitForFunction(()=>audioTrace.closed);
+  assert.equal(await p.textContent("#call-status"),"");
+  assert.equal(posts.filter(r=>r.op==="voice"&&r.body.action==="start").length,1);
 });
 
 test("A recoverable Live command error keeps the call and unconfirmed final duration distinct",async t=>{
@@ -7621,6 +7747,103 @@ function memberChoices(member,revision=0,voice="",recall=6){
   return {member,revision,voice,recall,default_voice:member==="eng"?"marin":"shimmer",
     voices:["marin","shimmer","ash","cedar"]};
 }
+async function guidanceChat(t,width,independent=true){
+  const page=await portal(t,{width}),{p,open,handlers}=page;
+  const scope={current:{member:"eng",assignment:"assignment-1",revision:0,text:""}};
+  const snapshot=handlers.snapshot;
+  handlers.snapshot=()=>{const data=snapshot();data.members[1].independent=independent;return data;};
+  handlers.messages=member=>({member,role_brief:scope.current,
+    ...(!independent?{preferences:memberChoices(member)}:{}),
+    items:[{id:4,member_id:member,body:"Note from "+member,created_at:now}]});
+  handlers["role-brief"]=b=>({role_brief:scope.current={...b,revision:b.revision+1}});
+  await open();await p.click("#branches button");await p.waitForSelector("#messages article");
+  assert.ok(await p.isHidden("#role-brief"));
+  await p.click("#profile-toggle");await p.click("#member-guidance summary");
+  return {...page,scope};
+}
+for(const width of [320,1180])test("Role guidance · save and clear leave a quoted draft and the operator's choices intact "+width,async t=>{
+  const {p,scope,posts}=await guidanceChat(t,width,width===320);
+  const old=scope.current;
+  assert.equal(await p.isHidden("#member-preferences"),width===320);
+  assert.ok(await p.isDisabled("#role-save"));
+  await p.click("#messages .reply-action");await p.fill("#draft","This stays here.");
+  await p.fill("#role-brief","  Check who is waiting.  ");
+  await p.clock.fastForward(3800);
+  assert.equal(await p.inputValue("#role-brief"),"  Check who is waiting.  ");
+  assert.equal(posts.length,0);
+  await p.click("#role-save");await p.waitForSelector("#role-note:text-is('Saved.')");
+  assert.ok(await p.isDisabled("#role-save"));
+  assert.equal(await p.inputValue("#role-brief"),"Check who is waiting.");
+  await p.fill("#role-brief","");await p.click("#role-save:text-is('Clear guidance')");
+  await p.waitForSelector("#role-note:text-is('Guidance cleared.')");
+  assert.deepEqual(posts,[{op:"role-brief",body:{...old,text:"Check who is waiting."}},
+    {op:"role-brief",body:{...old,revision:1}}]);
+  assert.equal(await p.inputValue("#draft"),"This stays here.");
+  assert.match(await p.innerText("#quote"),/Note from eng/);
+  assert.ok(await p.locator("#person-more").evaluate(b=>b.scrollWidth<=b.clientWidth));
+});
+for(const commit of [false,true])test("Role guidance · lost save response "+(commit?"after":"before")+" write",async t=>{
+  const {p,handlers,posts,scope}=await guidanceChat(t,390);
+  const save=handlers["role-brief"];
+  handlers["role-brief"]=body=>{if(commit)save(body);return "drop";};
+  await p.fill("#role-brief","Ask once.");await p.click("#role-save");
+  await p.waitForSelector("#role-note:has-text('unconfirmed')");
+  await p.clock.fastForward(4100);
+  if(commit){
+    await p.waitForSelector("#role-note:text-is('Saved.')");
+    assert.ok(await p.isDisabled("#role-save"));
+    assert.equal(posts.length,1);
+  }else{
+    assert.equal(posts.length,1);
+    assert.equal(await p.inputValue("#role-brief"),"Ask once.");
+    handlers["role-brief"]=save;
+    await p.click("#role-save");await p.waitForSelector("#role-note:text-is('Saved.')");
+    assert.deepEqual(posts[0],posts[1]);
+  }
+  assert.equal(scope.current.revision,1);
+});
+test("Role guidance · new edits survive a delayed response and an older read",async t=>{
+  const {p,handlers,posts}=await guidanceChat(t,390);
+  const ack=Promise.withResolvers(),sent=Promise.withResolvers();
+  handlers["role-brief"]=body=>{sent.resolve(body);return ack.promise;};
+  await p.fill("#role-brief","First.");await p.click("#role-save");
+  const first=await sent.promise;
+  await p.fill("#role-brief","Ask the team.");
+  await p.locator("#role-brief").evaluate(el=>el.setSelectionRange(4,7,"backward"));
+  assert.ok(await p.isDisabled("#role-save"));
+  ack.resolve({role_brief:{...first,revision:1}});
+  await p.waitForSelector("#role-note:has-text('Earlier draft saved')");
+  await p.clock.fastForward(4100);await p.keyboard.type("our");
+  assert.equal(await p.inputValue("#role-brief"),"Ask our team.");
+  await p.click("#role-reset");
+  assert.equal(await p.inputValue("#role-brief"),"First.");
+  assert.equal(posts.length,1);
+});
+test("Role guidance · compare a concurrent edit before replacing it, discard on reassignment",async t=>{
+  const {p,handlers,scope,posts}=await guidanceChat(t,320);
+  const save=handlers["role-brief"];
+  await p.fill("#role-brief","Mine");
+  handlers["role-brief"]=()=>{scope.current={...scope.current,revision:1,text:"Current."};
+    return {status:409,error:"Changed."};};
+  await p.click("#role-save");await p.waitForSelector("#role-note:has-text('changed')");
+  await p.clock.fastForward(4100);
+  await p.waitForSelector("#role-current:text-is('Current.')");
+  assert.equal(await p.inputValue("#role-brief"),"Mine");
+  assert.ok(await p.isDisabled("#role-save"));
+  await p.click("#role-keep");
+  handlers["role-brief"]=save;
+  await p.click("#role-save");await p.waitForSelector("#role-note:text-is('Saved.')");
+  assert.equal(scope.current.text,"Mine");assert.equal(scope.current.revision,2);
+  await p.fill("#role-brief","Previous assignment.");
+  scope.current={...scope.current,assignment:"assignment-2",text:""};
+  await p.clock.fastForward(4100);
+  await p.waitForFunction(()=>!document.querySelector("#member-guidance").open);
+  await p.click("#member-guidance summary");
+  assert.equal(await p.inputValue("#role-brief"),"");
+  assert.ok(await p.isDisabled("#role-save"));
+  assert.equal(posts.length,2);
+});
+
 async function preferenceChat(t,width=390){
   const page=await portal(t,{width}),{p,open,handlers}=page;
   const choices={eng:memberChoices("eng"),"dev-1":memberChoices("dev-1")};
@@ -8560,6 +8783,7 @@ for(const width of [320,1180])test("Research assignment keeps its subjects and v
   await form.locator('[name="title"]').fill("Client comparison");
   await form.locator('[name="brief"]').fill("Compare all clients.");
   await form.locator('[name="criterion"]').fill("Report method support.");
+  await form.getByLabel("Compute evidence").selectOption("none");
   await form.locator('[name="subjects"]').fill("Red\nＲＥＤ");
   await form.getByRole("button",{name:"Assign research"}).click();
   assert.equal(posts.length,0);
@@ -8573,7 +8797,7 @@ for(const width of [320,1180])test("Research assignment keeps its subjects and v
   assert.deepEqual(posts[0],posts[1]);
   assert.deepEqual(posts[0],{op:"research-scope",body:{version:7,request_id:posts[0].body.request_id,
     member_id:"dev-1",decision:"assign",title:"Client comparison",brief:"Compare all clients.",
-    criterion:"Report method support.",subjects:["Red","Blue","Green","Amber"]}});
+    criterion:"Report method support.",trial_rule:null,subjects:["Red","Blue","Green","Amber"]}});
   await p.getByRole("button",{name:"Amend scope"}).click();
   await form.locator('[name="subjects"]').fill("Blue");
   await form.locator('[name="brief"]').fill("Check Blue only.");
@@ -8583,7 +8807,7 @@ for(const width of [320,1180])test("Research assignment keeps its subjects and v
   await p.getByText(/Required subjects · Blue/).waitFor();
   assert.deepEqual(posts[2].body,{version:7,request_id:posts[2].body.request_id,
     member_id:"dev-1",decision:"amend",scope_id:7,scope_revision:1,brief:"Check Blue only.",
-    criterion:"Report method support.",subjects:["Blue"],reason:"One client per assignment."});
+    criterion:"Report method support.",trial_rule:null,subjects:["Blue"],reason:"One client per assignment."});
   assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
 });
 
@@ -8612,11 +8836,252 @@ async function reviewActions(p,dialog){
   }
 }
 
+for(const width of [320,1180])test("Research assignment · review missing terms on the original version at "+width,async t=>{
+  const {p,user,open,handlers,posts}=await portal(t,{width});
+  user.briefing=true;
+  const item={decision:"verify",trial_rule:{trial_check:"observe",minimum_executions:1},job:47,scope_id:4,scope_revision:3,author:"dev-1",title:"Measure reliability",
+    brief:"Compare both systems",criterion:"Three runs of each must meet the target.",subjects:["Performance"]};
+  let verified=false;
+  handlers.briefing=()=>({items:[],threads:[],retired:[],research:verified?[]:[item],benchmarks:["sample one","sample two"]});
+  handlers["research-scope"]=body=>{
+    verified=true;
+    return {ok:true,scope_id:4,scope_revision:3,job:47,decision:"verify",accepted:width===320};
+  };
+  await open("/#activity");
+  const board=p.locator("#research-scopes"),form=p.locator("dialog[open] form");
+  await board.locator("summary").click();
+  assert.equal(await board.getByText("Amend scope").count(),0);
+  await board.getByText("Review earlier evidence").click();
+  await form.getByText(item.brief).waitFor();
+  const type=form.getByLabel("Compute evidence");
+  assert.equal(await type.locator("option[value=none]").count(),0);
+  await type.selectOption("meet_target");
+  await form.getByLabel("sample one").selectOption("3");
+  await form.getByLabel("sample two").selectOption("3");
+  await form.getByLabel("Reason for this decision").fill("Original approval.");
+  await form.getByRole("button",{name:"Confirm original terms"}).click();
+  await form.getByText(width===320?/saved receipts meet/:/remains uncredited/).waitFor();
+  await form.getByRole("button",{name:"Done"}).click();
+  const [request]=posts.filter(r=>r.op==="research-scope");
+  assert.equal(request.body.scope_revision,3);
+  assert.equal(request.body.job,47);
+  assert.deepEqual(request.body.trial_rule,{trial_check:"meet_target",minimum_executions:6,
+    benchmark_minimums:{"sample one":3,"sample two":3}});
+  await board.getByText("Review earlier evidence").waitFor({state:"detached"});
+});
+
+for(const width of [320,1180])test("Research assignment · explicit evidence, recovery and amendment at "+width,async t=>{
+  const {p,user,open,handlers,posts}=await portal(t,{width});
+  user.briefing=true;
+  const benchmarks=["experiment-one","other experiment"];
+  let item;
+  handlers.briefing=()=>({items:[],threads:[],retired:[],research:item?[item]:[],benchmarks});
+  handlers["research-preview"]=body=>{
+    const {benchmark_minimums,...rule}=body.trial_rule;
+    return {trial_rule:rule,trial_approved:true,benchmark_minimums};
+  };
+  handlers["research-scope"]=body=>{
+    const {benchmark_minimums,...rule}=body.trial_rule;
+    item={...body,author:"dev-1",scope_id:12,scope_revision:1,trial_rule:rule,benchmark_minimums,trial_approved:true,
+          reviewer:"owner"};
+    return {ok:true,scope_id:12,scope_revision:1,decision:body.decision};
+  };
+  await open("/#activity");
+  const board=p.locator("#research-scopes"),form=p.locator("dialog[open] form");
+  await board.locator("summary").click();await board.getByText("Assign public research").click();
+  await form.getByLabel("Researcher").selectOption("dev-1");
+  await form.getByLabel("Assignment title").fill("Independent comparison");
+  await form.getByLabel("Public brief").fill("Use an appropriate local comparison.");
+  await form.getByLabel("Success criterion").fill("All measurements must pass.");
+  await form.getByLabel("Required subjects").fill("Methods");
+  const check=form.getByRole("button",{name:"Check required runs"});
+  const counts=benchmarks.map(name=>form.getByLabel(name,{exact:true}));
+  await form.getByLabel("Compute evidence").selectOption("meet_target");
+  await check.click();
+  await form.getByText(/Set runs by benchmark/).waitFor();
+  assert.ok(await counts[0].evaluate(el=>document.activeElement===el));
+  assert.equal(posts.length,0);
+  await counts[0].selectOption("3");
+  await counts[1].selectOption("1");
+  assert.equal(await form.getByLabel("Minimum distinct runs").inputValue(),"4");
+  await check.click();
+  await form.getByText(/experiment-one × 3, other experiment × 1/).waitFor();
+  const approval={trial_check:"meet_target",minimum_executions:4,benchmark_minimums:{"experiment-one":3,"other experiment":1}};
+  assert.deepEqual(posts[0].body.trial_rule,approval);
+  const subjects=form.getByLabel("Required subjects");
+  const notice=form.getByText(/distinct subjects/);
+  await subjects.fill("Methods\nMETHODS");
+  await form.getByRole("button",{name:"Assign research"}).click();
+  await notice.waitFor();
+  await activeReviewField(subjects);
+  assert.equal(posts.length,1);
+  await subjects.fill("Methods\nResults");
+  assert.equal(await notice.isVisible(),false);
+  await check.click();
+  await form.getByText(/experiment-one × 3, other experiment × 1/).waitFor();
+  assert.equal(await notice.isVisible(),false);
+  await form.getByRole("button",{name:"Assign research"}).click();
+  await board.getByRole("button",{name:"Amend scope"}).click();
+  assert.deepEqual(posts.find(r=>r.op==="research-scope").body.trial_rule,approval);
+  assert.equal(await counts[0].inputValue(),"3");
+  assert.equal(await counts[1].inputValue(),"1");
+  await form.getByLabel("Success criterion").fill("Any four measurements must pass.");
+  await form.getByLabel("Any eligible benchmark").check();
+  assert.ok(await counts[0].isDisabled());
+  await form.getByText(/No minimum applies to an individual benchmark/).waitFor();
+  assert.equal(await form.getByText(/Only selected benchmarks/).count(),0);
+  await check.click();
+  await form.locator('[role="status"]').getByText(/Minimum distinct executions/).waitFor();
+  assert.deepEqual(posts.at(-1).body.trial_rule,{...approval,benchmark_minimums:{}});
+  await form.locator('[role="status"]').getByText("Any eligible benchmark counts toward the total.").waitFor();
+  await form.getByLabel("Any eligible benchmark",{exact:true}).uncheck();
+  await form.getByText(/Only selected benchmarks/).waitFor();
+  assert.equal(await counts[0].inputValue(),"3");
+  assert.equal(await counts[1].inputValue(),"1");
+});
+
+for(const width of [320,1180])test("Research assignment · check required runs without approving anything at "+width,async t=>{
+  const {p,user,open,handlers,posts}=await portal(t,{width});
+  user.briefing=true;
+  let item,release;
+  const rule={trial_check:"meet_target",minimum_executions:4};
+  const split={"lookup-v1":3,"zksys-rpc-v1":1};
+  handlers.briefing=()=>({items:[],threads:[],benchmarks:Object.keys(split),retired:[],research:item?[item]:[]});
+  handlers["research-preview"]=async body=>{
+    if(body.trial_rule?.minimum_executions<4)
+      return {status:400,code:"trial_rule",field:"minimum_executions",error:"Choose at least 4 distinct runs to meet this assignment."};
+    if(body.brief==="First draft")await new Promise(resolve=>{release=resolve;});
+    if(body.brief==="Account changed")return {status:403,error:"Owner permission required."};
+    return {trial_rule:rule,trial_approved:true,benchmark_minimums:body.trial_rule.benchmark_minimums};
+  };
+  handlers["research-scope"]=body=>{
+    item={...body,author:"dev-1",scope_id:12,scope_revision:1,trial_rule:rule,benchmark_minimums:split,
+      reviewer:"owner",trial_approved:true,waiting:"Waiting for the managed session allowance."};
+    return {ok:true,scope_id:12,scope_revision:1,decision:body.decision};
+  };
+  await open("/#activity");
+  const board=p.locator("#research-scopes"),form=p.locator("dialog[open] form");
+  await board.locator("summary").click();await board.getByText("Assign public research").click();
+  await form.getByLabel("Researcher").selectOption("dev-1");
+  await form.getByLabel("Assignment title").fill("Compare");
+  const brief=form.getByLabel("Public brief"),criterion=form.getByLabel("Success criterion");
+  await brief.fill("First draft");
+  await criterion.fill("All runs must meet their targets.");
+  const chooseRuns=async(a,b)=>{
+    await form.getByLabel("lookup-v1",{exact:true}).selectOption(String(a));
+    await form.getByLabel("zksys-rpc-v1",{exact:true}).selectOption(String(b));
+  };
+  await form.getByLabel("Compute evidence").selectOption("meet_target");
+  await chooseRuns(3,1);
+  const check=form.getByRole("button",{name:"Check required runs"});
+  const breakdown=form.getByText(/Required runs by benchmark/);
+  assert.equal(posts.length,0);
+  await check.click();
+  await form.getByText("Checking…").waitFor();
+  const busy=form.getByRole("button",{name:"Checking…"});
+  assert.equal(await busy.getAttribute("aria-disabled"),"true");
+  assert.ok(await busy.evaluate(el=>el===document.activeElement));
+  await p.keyboard.press("Enter");
+  assert.equal(posts.length,1);
+  await brief.fill("Run three trials of lookup-v1 and one of zksys-rpc-v1.");
+  release();
+  await check.waitFor();
+  await check.click();
+  await breakdown.waitFor();
+  assert.match(await breakdown.innerText(),/lookup-v1 × 3, zksys-rpc-v1 × 1/);
+  assert.deepEqual(posts.map(r=>r.op),["research-preview","research-preview"]);
+  assert.deepEqual(Object.keys(posts[1].body).sort(),["brief","criterion","decision","title","trial_rule"]);
+  await form.getByLabel("Minimum distinct runs").selectOption("3");
+  await breakdown.waitFor({state:"hidden"});
+  await check.click();
+  await form.getByText(/Choose at least 4/).waitFor();
+  const count=form.getByLabel("Minimum distinct runs");
+  assert.ok(await count.evaluate(el=>el===document.activeElement));
+  await criterion.fill("All runs must meet their targets. Include a summary.");
+  assert.equal(await form.getByText(/Choose at least 4/).isVisible(),false);
+  assert.deepEqual(posts.map(r=>r.op),["research-preview","research-preview","research-preview"]);
+  await count.selectOption("4");
+  const agreed=await brief.inputValue();
+  await brief.fill("Account changed");
+  await check.press("Enter");
+  const denied=form.getByText(/Only the owner can check/);
+  await denied.waitFor();
+  assert.ok(await check.evaluate(el=>el===document.activeElement));
+  await brief.fill("One additional run");
+  await chooseRuns(2,1);
+  assert.equal(await denied.isVisible(),false);
+  await check.press("Enter");
+  const extra=form.getByText("To reach 4 total, add 1 more run on either benchmark.");
+  await extra.waitFor();
+  await chooseRuns(3,1);
+  await brief.fill(agreed);
+  assert.equal(await extra.isVisible(),false);
+  await form.getByLabel("Required subjects").fill("Benchmarks");
+  await check.click();
+  await breakdown.waitFor();
+  await reviewActions(p,p.locator(".research-editor"));
+  await form.getByRole("button",{name:"Assign research"}).click();
+  await board.getByText("Amend scope").click();
+  await chooseRuns(2,2);
+  await criterion.fill("Run two trials of each benchmark locally.");
+  await form.getByLabel("Reason").fill("Private review note");
+  await check.click();
+  await form.getByText(/lookup-v1 × 2, zksys-rpc-v1 × 2/).waitFor();
+  const last=posts.at(-1);
+  assert.equal(last.op,"research-preview");
+  assert.equal(last.body.scope_revision,1);
+  for(const key of ["reason","subjects","request_id","title"])assert.ok(!(key in last.body));
+  assert.ok(await form.evaluate(el=>el.scrollWidth<=el.clientWidth));
+  await form.getByRole("button",{name:"Cancel"}).click();
+  assert.equal(posts.filter(r=>r.op==="research-scope").length,1);
+});
+
+for(const width of [320,1180])test("Research assignment · stale edit stays readable until the board reloads at "+width,async t=>{
+  const {p,user,open,handlers,posts}=await portal(t,{width});
+  user.briefing=true;
+  const item={trial_rule:null,scope_id:15,scope_revision:1,author:"dev-1",decision:"assign",title:"Check the reports",
+    brief:"Read the reports.",criterion:"Compare the dates.",subjects:["Published results"],reviewer:"owner"};
+  const latest={...item,criterion:"Compare the dates and totals.",scope_revision:2};
+  let changed=false,release;
+  const later=new Promise(resolve=>{release=resolve;});
+  handlers.briefing=async()=>{
+    if(changed)await later;
+    return {items:[],threads:[],retired:[],research:[changed?latest:item]};
+  };
+  handlers["research-preview"]=()=>{
+    changed=true;
+    return {status:409,error:"Reopen the latest assignment."};
+  };
+  await open("/#activity");
+  const board=p.locator("#research-scopes"),form=p.locator("dialog[open] form");
+  await board.locator("summary").click();
+  const amend=board.getByRole("button",{name:"Amend scope"});
+  await amend.click();
+  const criterion=form.getByLabel("Success criterion");
+  await criterion.fill("Compare their samples.");
+  await form.getByRole("button",{name:"Check required runs"}).click();
+  await form.getByText(/The assignment changed/).waitFor();
+  assert.equal(await criterion.inputValue(),"Compare their samples.");
+  assert.ok(await form.getByRole("button",{name:"Save new version"}).isDisabled());
+  await criterion.fill("A change for my next draft.");
+  await form.getByText(/The assignment changed/).waitFor();
+  await form.getByRole("button",{name:"Cancel"}).click();
+  await board.getByRole("button",{name:"Refresh assignments"}).waitFor();
+  assert.equal(await amend.count(),0);
+  release();
+  await board.getByText(/#15 v2/).waitFor();
+  await amend.click();
+  assert.equal(await criterion.inputValue(),latest.criterion);
+  await form.getByRole("button",{name:"Cancel"}).click();
+  assert.deepEqual(posts.map(r=>r.op),["research-preview"]);
+});
+
 for(const width of [320,1180])test("Research assignment · clarify evidence, retry and keep the target on edit at "+width,async t=>{
   const {p,user,open,handlers,posts}=await portal(t,{width});
   user.briefing=true;
   let item;
-  handlers.briefing=()=>({items:[],threads:[],retired:[],research:item?[item]:[]});
+  handlers.briefing=()=>({items:[],threads:[],benchmarks:["Sample"],measurements:{Sample:{metric:"latency",unit:"ms"}},
+    retired:[],research:item?[item]:[]});
   handlers["research-scope"]=body=>{
     if(posts.length===1)return {status:400,code:"trial_rule",error:"Choose a compute check for this brief."};
     if(posts.length===2)return "drop";
@@ -8639,18 +9104,32 @@ for(const width of [320,1180])test("Research assignment · clarify evidence, ret
   await form.getByLabel("Required subjects").fill("Drift");
   const send=form.getByRole("button",{name:"Assign research"});
   await send.click();
+  assert.equal(posts.length,0);
+  assert.ok(await mode.evaluate(el=>el===document.activeElement));
+  await mode.selectOption("none");
+  await send.click();
   await form.getByText("Choose a compute check for this brief.").waitFor();
-  assert.equal("trial_rule" in posts[0].body,false);
+  assert.equal(posts[0].body.trial_rule,null);
   assert.equal(await form.getByLabel("Public brief").inputValue(),"Measure the difference on fresh runs.");
   assert.ok(await mode.isEnabled());
   await mode.selectOption("equal_output");
   assert.equal(await count.inputValue(),"2");
+  await form.getByLabel("Sample",{exact:true}).selectOption("4");
+  assert.equal(await count.inputValue(),"4");
+  await form.getByLabel("Any eligible benchmark").check();
+  assert.equal(await count.inputValue(),"4");
   assert.ok(await count.locator('option[value="1"]').isDisabled());
   await mode.selectOption("target");
   await count.selectOption("3");
   await send.click();
   assert.equal(posts.length,1);
   await comparison.selectOption("lte");
+  await form.getByText(/All runs must share a metric and unit/).waitFor();
+  const any=form.getByLabel("Any eligible benchmark");
+  await any.uncheck();
+  await form.getByLabel("Sample",{exact:true}).selectOption("3");
+  await form.getByText(/Measures latency \(ms\)/).waitFor();
+  await any.check();
   await target.fill("0.50000000000000001");await send.click();
   assert.equal(posts.length,1);
   assert.match(await target.evaluate(el=>el.validationMessage),/rounding/);
@@ -8665,7 +9144,7 @@ for(const width of [320,1180])test("Research assignment · clarify evidence, ret
   await form.getByRole("button",{name:"Check save"}).click();
   await board.getByText(/Minimum distinct executions · 3 · .*≤ -0\.125/).waitFor();
   await board.getByText(/Waiting for the managed session allowance/).waitFor();
-  const rule={trial_check:"target",minimum_executions:3,comparator:"lte",target:-0.125};
+  const rule={trial_check:"target",minimum_executions:3,comparator:"lte",target:-0.125,benchmark_minimums:{}};
   assert.equal(posts.length,3);
   assert.deepEqual(posts[1],posts[2]);
   assert.notEqual(posts[1].body.request_id,posts[0].body.request_id);
@@ -8711,7 +9190,7 @@ for(const width of [320,1180])test("Research amendment · an inferred observatio
   let item={scope_id:1,scope_revision:1,author:"dev-1",decision:"assign",reviewer:"owner",
     title:"Compare samples",brief:"Collect two fresh runs.",criterion:"Report the measured values.",
     subjects:["Replication"],trial_rule:{trial_check:"observe",minimum_executions:2}};
-  handlers.briefing=()=>({items:[],threads:[],retired:[],research:[item]});
+  handlers.briefing=()=>({items:[],threads:[],benchmarks:["Sample"],retired:[],research:[item]});
   handlers["research-scope"]=body=>{
     if(posts.length===1)return {status:400,code:"trial_rule",error:"Choose a check for the revised criterion."};
     if(posts.length===2)return "drop";
@@ -8730,8 +9209,13 @@ for(const width of [320,1180])test("Research amendment · an inferred observatio
   await form.getByLabel("Reason").fill("Set a lower bound.");
   const save=form.getByRole("button",{name:"Save new version"});
   await save.click();
+  assert.equal(posts.length,0);
+  assert.ok(await mode.evaluate(el=>el===document.activeElement));
+  await mode.selectOption("observe");
+  await form.getByLabel("Any eligible benchmark").check();
+  await save.click();
   await form.getByText("Choose a check for the revised criterion.").waitFor();
-  assert.equal("trial_rule" in posts[0].body,false);
+  assert.deepEqual(posts[0].body.trial_rule,{trial_check:"observe",minimum_executions:2,benchmark_minimums:{}});
   assert.equal(await form.getByLabel("Success criterion").inputValue(),criterion);
   assert.equal(await form.getByLabel("Reason").inputValue(),"Set a lower bound.");
   assert.ok(await mode.evaluate(el=>el===document.activeElement));
@@ -8749,7 +9233,7 @@ for(const width of [320,1180])test("Research amendment · an inferred observatio
   assert.deepEqual(posts[1],posts[2]);
   assert.notEqual(posts[0].body.request_id,posts[1].body.request_id);
   assert.deepEqual(posts[1].body,{...posts[0].body,request_id:posts[1].body.request_id,
-    trial_rule:{trial_check:"target",minimum_executions:2,comparator:"gt",target:0.75}});
+    trial_rule:{trial_check:"target",minimum_executions:2,comparator:"gt",target:0.75,benchmark_minimums:{}}});
 });
 
 test("Research amendment · explicitly choosing the inferred check records and retains it",async t=>{
@@ -8758,7 +9242,7 @@ test("Research amendment · explicitly choosing the inferred check records and r
   const rule={trial_check:"observe",minimum_executions:3};
   let item={scope_id:3,scope_revision:1,author:"dev-1",decision:"assign",title:"Check figures",
     subjects:["Drift"],brief:"Collect three runs.",criterion:"List the results.",trial_rule:rule};
-  handlers.briefing=()=>({items:[],threads:[],retired:[],research:[item]});
+  handlers.briefing=()=>({items:[],threads:[],benchmarks:["Sample"],retired:[],research:[item]});
   handlers["research-scope"]=body=>{
     item={...item,...body,trial_approved:!!body.trial_rule,scope_revision:body.scope_revision+1};
     return {ok:true,scope_id:3,scope_revision:item.scope_revision,decision:"amend"};
@@ -8768,16 +9252,17 @@ test("Research amendment · explicitly choosing the inferred check records and r
   await board.locator("summary").click();await board.getByText("Amend scope").click();
   const mode=form.getByLabel("Compute evidence"),save=form.getByRole("button",{name:"Save new version"});
   await mode.selectOption("observe");
+  await form.getByLabel("Any eligible benchmark").check();
   assert.equal(await form.getByLabel("Minimum distinct runs").inputValue(),"3");
   await form.getByLabel("Reason").fill("I accept different results.");
   await save.click();await board.getByText(/#3 v2/).waitFor();
-  assert.deepEqual(posts[0].body.trial_rule,rule);
+  assert.deepEqual(posts[0].body.trial_rule,{...rule,benchmark_minimums:{}});
   await board.getByText("Amend scope").click();
   assert.equal(await mode.inputValue(),"observe");
   await form.getByLabel("Success criterion").fill("Report all results with units.");
   await form.getByLabel("Reason").fill("Clarify the report.");
   await save.click();await board.getByText(/#3 v3/).waitFor();
-  assert.deepEqual(posts[1].body.trial_rule,rule);
+  assert.deepEqual(posts[1].body.trial_rule,{...rule,benchmark_minimums:{}});
 });
 
 test("Research amendment · an obsolete target stays out and a denied retry stops",async t=>{
@@ -8787,7 +9272,7 @@ test("Research amendment · an obsolete target stays out and a denied retry stop
     subjects:["Drift"],brief:"Collect two runs.",criterion:"Measure the change.",
     trial_rule_error:"Review the old target.",trial_rule:{trial_check:"target",minimum_executions:2,
       comparator:"gt",target:12}};
-  handlers.briefing=()=>({items:[],threads:[],retired:[],research:[item]});
+  handlers.briefing=()=>({items:[],threads:[],benchmarks:["Sample"],retired:[],research:[item]});
   handlers["research-scope"]=()=>posts.length===1?"drop":{status:403,error:"Owner only."};
   await open("/#activity");
   const board=p.locator("#research-scopes"),form=p.locator(".research-editor");
@@ -8798,12 +9283,13 @@ test("Research amendment · an obsolete target stays out and a denied retry stop
   await mode.selectOption("target");
   assert.equal(await form.getByLabel("Comparator").inputValue(),"");
   assert.equal(await form.getByLabel("Target",{exact:true}).inputValue(),"");
-  await mode.selectOption("");
+  await mode.selectOption("observe");
+  await form.getByLabel("Any eligible benchmark").check();
   await form.getByLabel("Success criterion").fill("Report each measurement.");
   await form.getByLabel("Reason").fill("Follow the revised criterion.");
   await form.getByRole("button",{name:"Save new version"}).click();
   await form.getByText(/Save unconfirmed/).waitFor();
-  assert.equal("trial_rule" in posts[0].body,false);
+  assert.deepEqual(posts[0].body.trial_rule,{trial_check:"observe",minimum_executions:2,benchmark_minimums:{}});
   await form.getByRole("button",{name:"Check save"}).click();
   await form.getByText(/Only the owner can edit research/).waitFor();
   assert.ok(await form.locator("[type=submit]").isDisabled());
@@ -8825,7 +9311,7 @@ test("Research assignment · amend a held requirement without carrying a target 
   const items=[{id:19,title:"Earlier result",lead_id:"dev-1",category:"Task",status:"completed",updated_at:now,
     spent:7,quality:{status:"unscored"},research_scope:{scope_id:7,scope_revision:2,subjects:item.subjects,
       reviewer:"owner",trial_rule_error:holding,trial_rule:{trial_check:"observe",minimum_executions:1}}}];
-  handlers.briefing=()=>({items,threads:[],retired:[],research:[item]});
+  handlers.briefing=()=>({items,threads:[],benchmarks:["Sample"],retired:[],research:[item]});
   handlers["research-scope"]=body=>{
     item={...item,...body,reviewer:"owner",scope_revision:4,trial_rule_error:undefined};
     return {ok:true,scope_id:9,scope_revision:4,decision:body.decision};
@@ -8842,13 +9328,14 @@ test("Research assignment · amend a held requirement without carrying a target 
   await form.getByLabel("Comparator").selectOption("gte");
   await form.getByLabel("Target",{exact:true}).fill("0");
   await mode.selectOption("observe");
+  await form.getByLabel("Any eligible benchmark").check();
   await form.getByLabel("Minimum distinct runs").selectOption("2");
   assert.ok(await form.getByLabel("Target",{exact:true}).isHidden());
   await form.getByLabel("Reason").fill("Allow negative findings.");
   await form.getByRole("button",{name:"Save new version"}).click();
   await board.getByText(/#9 v4/).waitFor();
   await board.getByText(/Minimum distinct executions · 2 · Report the observed results/).waitFor();
-  assert.deepEqual(posts[0].body.trial_rule,{trial_check:"observe",minimum_executions:2});
+  assert.deepEqual(posts[0].body.trial_rule,{trial_check:"observe",minimum_executions:2,benchmark_minimums:{}});
   assert.doesNotMatch(await board.innerText(),/Clarify how/);
   const task=p.locator("#initiatives article");
   await task.locator("summary").click();
@@ -8863,7 +9350,7 @@ test("Research proposal · strengthen observations, then explicitly reset only w
   let item={scope_id:8,scope_revision:1,author:"dev-1",decision:"propose",title:"Check public data",
     subjects:["Backlog"],brief:"Review the published figures.",criterion:"Report remaining work.",
     trial_rule:{minimum_executions:2,trial_check:"observe"}};
-  handlers.briefing=()=>({items:[],threads:[],retired:[],research:[item]});
+  handlers.briefing=()=>({items:[],threads:[],benchmarks:["Sample"],retired:[],research:[item]});
   handlers["research-scope"]=body=>{
     item={...item,...body,reviewer:"owner",trial_approved:!!body.trial_rule,scope_revision:body.scope_revision+1};
     return {ok:true,scope_id:8,scope_revision:item.scope_revision,decision:body.decision};
@@ -8877,15 +9364,17 @@ test("Research proposal · strengthen observations, then explicitly reset only w
   await form.getByLabel("Target",{exact:true}).fill("0");
   await form.getByLabel("Reason").fill("Confirm an empty backlog.");
   const confirm=form.getByRole("button",{name:"Confirm subjects"});
+  await form.getByLabel("Any eligible benchmark").check();
   await minimum.selectOption("1");await confirm.click();
   await form.getByText(/Use Amend scope to change/).waitFor();assert.equal(posts.length,0);
   await minimum.selectOption("8");await confirm.click();
   await board.getByText(/Owner selected · Minimum distinct executions · 8 · Every value = 0/).waitFor();
-  assert.deepEqual(posts[0].body.trial_rule,{trial_check:"target",minimum_executions:8,comparator:"eq",target:0});
+  assert.deepEqual(posts[0].body.trial_rule,{trial_check:"target",minimum_executions:8,comparator:"eq",target:0,benchmark_minimums:{}});
   await board.getByText("Amend scope").click();
-  await mode.selectOption("");await form.getByLabel("Reason").fill("Reading only.");
+  await mode.selectOption("none");await form.getByLabel("Reason").fill("Reading only.");
   const save=form.getByRole("button",{name:"Save new version"});
   await save.click();await form.getByText(/Update the success criterion/).waitFor();
+  assert.equal(await form.getByLabel("Success criterion").evaluate(el=>el===document.activeElement),true);
   assert.equal(posts.length,1);
   await form.getByLabel("Success criterion").fill("Cite the published figures.");
   await save.click();await board.getByText(/No compute runs required/).waitFor();
@@ -8905,7 +9394,7 @@ test("Research proposal review, stale version and task credit remain distinct",a
     quality:credit===null?{status:"unscored"}:{status:"met",credit},
     research_scope:credit===null?null:{scope_id:i+1,scope_revision:2,subjects,reviewer:"eng"}
   }));
-  handlers.briefing=()=>({items,threads:[],retired:[],research:[assignment]});
+  handlers.briefing=()=>({items,threads:[],benchmarks:["Sample"],retired:[],research:[assignment]});
   handlers["research-scope"]=body=>{
     assignment={...assignment,scope_revision:assignment.scope_revision+1,reviewer:"owner",
       decision:"confirm",subjects,reason:"All clients independently checked."};
@@ -8918,6 +9407,7 @@ test("Research proposal review, stale version and task credit remain distinct",a
   await p.getByRole("button",{name:"Review subjects"}).click();
   await p.locator("dialog[open]").getByText(/All outputs must match/).waitFor();
   const form=p.locator("dialog[open] form");
+  await form.getByLabel("Any eligible benchmark").check();
   await form.locator('[name="subjects"]').fill("Blue");
   await form.locator('[name="reason"]').fill("Include all four.");
   await form.getByRole("button",{name:"Confirm subjects"}).click();
@@ -8927,7 +9417,8 @@ test("Research proposal review, stale version and task credit remain distinct",a
   await form.getByRole("button",{name:"Confirm subjects"}).click();
   await p.getByText(/Required subjects · Red, Blue, Green, Amber/).waitFor();
   assert.deepEqual(posts[0].body,{member_id:"dev-1",decision:"confirm",request_id:posts[0].body.request_id,
-    version:7,scope_id:9,scope_revision:1,subjects,reason:"Include all four."});
+    version:7,scope_id:9,scope_revision:1,subjects,reason:"Include all four.",
+    trial_rule:{minimum_executions:2,trial_check:"equal_output",benchmark_minimums:{}}});
   await p.getByRole("button",{name:"Close assignment"}).click();
   await form.locator('[name="reason"]').fill("This tab is stale.");
   await form.getByRole("button",{name:"Close assignment"}).click();
@@ -8956,7 +9447,9 @@ function inspectionReceipt(member,route="lab:local-one"){
     decisions:[{kind:"tool",tool:"12345678",version:2,action:"rollback",at:now-4}],
     tools:[{id:"12345678",name:"Parser",version:2,state:"rolled_back",tested:3,passed:3,restored:1,
       independent:{tested:2,passed:2},regression:{tested:5,passed:5}},
-      {id:"12345678",name:"Parser",version:1,state:"approved",shared:true}],
+      {id:"12345678",name:"Parser",version:1,state:"approved",shared:true},
+      {id:"abcdefgh",name:"Clip",version:3,state:"checked",awaiting:"manager-9",reviewer_name:"Jess Lane",reviews_left:2},
+      {id:"23456789",name:"Search",version:2,state:"checked",awaiting:"coordinator",reviewer_name:"Aster",reviews_left:1}],
     permissions:[{id:4,action:"service_read",team:true,status:"active",calls_left:2,
       max_micros:1,remaining_micros:5,expires_at:now+86400}],
     usage:[{kind:"tasks",attempts:2,unknown:0,outcomes:1,negative:1,reported_micros:1250000,per_outcome_micros:1250000},
@@ -8982,6 +9475,7 @@ for(const width of [320,1180])test("Member inspection · owner only, explicit re
   assert.ok(shown.includes("These checks can guide this member’s model choice. Personal checks alone earn no shared credit."));
   assert.ok(shown.includes("Independent checks · lab:local-one · low effort · Owner messages · 0/1"));
   for(const value of ["23 in / 8 out","Price unknown","$0.00","Saved voice ash","local:alternate","child","Next turn override.",
+    "Next review by Jess Lane","2 sign-offs left","Final review by Aster",
     "Rolled back tool 12345678 v2","Restored v1","Shared now","Independent 2/2","Previous cases 5/5","Read from a service",
     "$0.000001 per call","$1.25 per outcome","1 negative","3 of 8","1 unpriced",
     "Shared cost split unknown · $0.05 reported"])assert.ok(shown.includes(value),value);
@@ -12576,7 +13070,8 @@ for(const width of [320,390,880,1320]){
     }
     const action=label=>row.getByRole("button",{name:label,exact:true}).click();
     await action("Evidence");await row.getByText("Restored the original balance.").waitFor();
-    assert.match(await row.innerText(),/Team checks only/);
+    assert.match(await row.innerText(),/Team reports only/);
+    assert.match(await row.innerText(),/1 check · 1 reuse/);
     await action("Evidence");item.status="contested";await action("Evidence");
     await p.waitForSelector("#knowledge-issues:has-text('1 disputed')");
     assert.match(await row.innerText(),/Disputed/);
@@ -14546,4 +15041,668 @@ for(const width of [320,1180])test("Member standing · older repairs and explici
   await review.getByText(/Repair credit remains on hold/).waitFor();
   assert.deepEqual(posts.map(({body:b})=>[b.work,b.revision,b.version]),[[17,4,7]]);
   assert.equal(await p.inputValue("#draft"),"Keep this draft.");
+});
+
+async function callShot(p,label){
+  if(process.env.STUDIO_TEST_SHOTS)await p.locator("#detail").screenshot({
+    path:path.join(process.env.STUDIO_TEST_SHOTS,label+".png"),animations:"disabled"});
+}
+
+// Do not let Playwright scroll a covered control into view before measuring.
+async function checkCallBar(p){
+  const bar=await p.locator("#call-tools").evaluate(el=>{
+    const buttons=[...el.querySelectorAll("button")].filter(b=>b.getClientRects().length);
+    const status=[...document.querySelectorAll("#call-status,#screen-status:not(:empty)")];
+    const targets=[...buttons,...status,document.getElementById("draft"),document.getElementById("post")];
+    return {
+      blocked:targets.filter(b=>{
+        const r=b.getBoundingClientRect();
+        return !b.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));
+      }).map(b=>b.id),
+      small:buttons.filter(b=>b.offsetWidth<44||b.offsetHeight<44).map(b=>b.id),
+      names:buttons.map(b=>b.getAttribute("aria-label")),
+      tooltips:buttons.map(b=>b.title),
+      icons:buttons.filter(b=>b.querySelector('svg[aria-hidden="true"]')).length
+    };
+  });
+  assert.deepEqual(bar.blocked,[]);
+  assert.deepEqual(bar.small,[]);
+  assert.deepEqual(bar.tooltips,bar.names);
+  assert.equal(bar.icons,bar.names.length);
+  assert.doesNotMatch(await p.innerText("#call-bar"),/paid|price|cost|[$¢]/i);
+  assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+  return bar.names;
+}
+
+// Wait through dispatch and rendering even for receipts expected to be ignored.
+async function callUpdate(p,responseId){
+  const reply=p.waitForResponse(r=>r.url().endsWith("op=voice")&&r.request().postDataJSON().action==="update");
+  if(responseId)await p.evaluate(id=>probe.channel.onmessage({data:JSON.stringify({
+    type:"response.event",event:{type:"response.completed",response:{id}}
+  })}),responseId);
+  else await p.clock.fastForward(12500);
+  await (await reply).finished();
+  await p.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+}
+
+for(const width of [320,1180])test("Private video · human camera and screen share a single sender at "+width,async t=>{
+  const {p,share,posts}=await screenCall(t,{width,mode:"camera"});
+  const camera=p.locator("#share-camera");
+  await camera.waitFor();
+  assert.equal(await p.textContent("#screen-status"),"");
+  assert.equal(posts.find(post=>post.body.action==="start").body.demos,true);
+  assert.deepEqual(await p.evaluate(()=>[probe.video(),probe.requests.length,probe.picks.length]),[null,1,0]);
+  await callShot(p,"audio-"+width);
+  await p.fill("#draft","Message for later");
+  await camera.press("Enter");
+  await p.waitForFunction(()=>probe.video()===probe.cameras[0]&&document.querySelector(".call-preview video")?.videoWidth);
+  assert.deepEqual(await p.evaluate(()=>[probe.requests[1].audio,!!probe.requests[1].video,probe.audio().enabled]),[false,true,true]);
+  await share.click();
+  await p.waitForFunction(()=>{
+    const mixed=probe.video()?.canvas;
+    if(mixed?.width!==1280)return false;
+    const ctx=mixed.getContext("2d");
+    // Full display in the left column, changing synthetic camera on the right.
+    const [r,g,b]=ctx.getImageData(460,355,1,1).data;
+    return r>230&&g<30&&b>230&&ctx.getImageData(1040,300,165,120).data
+      .some((c,i)=>i%4!==3&&c>100);
+  });
+  assert.deepEqual(await p.evaluate(()=>[probe.picks.length,probe.requests.length,probe.offers.length]),[1,2,1]);
+  await p.click("#mute");
+  assert.deepEqual(await p.evaluate(()=>[probe.audio().enabled,probe.video().enabled]),[false,true]);
+  await callShot(p,"sharing-"+width);
+  assert.deepEqual(await checkCallBar(p),["Unmute","Stop camera","Stop sharing","End call"]);
+  await p.evaluate(()=>{probe.oldMix=probe.video();});
+  await camera.click();
+  await p.waitForFunction(()=>probe.video()===probe.tracks[0]&&probe.cameras[0].readyState==="ended"&&probe.oldMix.readyState==="ended");
+  assert.ok(await p.isHidden(".call-preview"));
+  await camera.click();
+  await p.waitForFunction(()=>probe.cameras.length===2&&probe.video()?.canvas?.width===1280);
+  await share.click();
+  await p.waitForFunction(()=>probe.video()===probe.cameras[1]&&probe.tracks[0].readyState==="ended");
+  await p.evaluate(()=>probe.connection("disconnected"));
+  assert.equal(await p.evaluate(()=>probe.cameras[1].readyState),"ended");
+  await p.evaluate(()=>probe.connection("connected"));
+  await p.clock.fastForward(13000);
+  assert.deepEqual(await p.evaluate(()=>[probe.video(),probe.requests.length,probe.picks.length]),[null,3,1]);
+  assert.equal(await p.inputValue("#draft"),"Message for later");
+  assert.equal(posts.filter(item=>item.body.action==="start").length,1);
+  for(const {op,body} of posts.slice(1)){
+    assert.equal(op,"voice");
+    assert.doesNotMatch(body.payload,/screen|camera|video|image|base64/i);
+  }
+});
+
+test("Private video · camera without display picker, denial, manual retry and browser stop",async t=>{
+  const {p,share,posts}=await screenCall(t,{mode:"camera only"});
+  const camera=p.locator("#share-camera");
+  await camera.waitFor();
+  assert.ok(await share.isHidden());
+  await p.evaluate(()=>probe.mode="deny camera");
+  await camera.click();
+  await p.locator("#screen-status").filter({hasText:/Camera not shared/}).waitFor();
+  assert.deepEqual(await p.evaluate(()=>[probe.cameras.length,probe.requests.length,probe.video(),probe.audio().readyState]),[0,2,null,"live"]);
+  await p.evaluate(()=>probe.mode="");
+  await camera.click();
+  await p.waitForFunction(()=>probe.video()===probe.cameras[0]);
+  await p.evaluate(()=>{const t=probe.video();t.stop();t.dispatchEvent(new Event("ended"));});
+  await p.waitForFunction(()=>probe.video()===null);
+  assert.equal(await camera.getAttribute("aria-pressed"),"false");
+  assert.ok(await camera.isEnabled());
+  assert.equal(posts.length,1);
+});
+
+test("Private video · a late camera permission cannot cross hangup into a new call",async t=>{
+  const {p}=await screenCall(t,{mode:"camera"});
+  await p.evaluate(()=>probe.mode="wait camera");
+  await p.click("#share-camera");
+  await p.waitForFunction(()=>!!probe.allowCamera);
+  await p.click("#hangup");
+  await p.evaluate(()=>{probe.emit("session.closed");probe.ready=false;});
+  await p.click("#call:enabled");
+  await p.waitForFunction(()=>probe.ready);
+  await p.evaluate(()=>{probe.emit("session.started");probe.allowCamera();});
+  await p.waitForFunction(()=>probe.cameras[0]?.readyState==="ended");
+  assert.deepEqual(await p.evaluate(()=>[probe.video(),probe.audio().readyState,probe.replaced.filter(Boolean)]),[null,"live",[]]);
+  assert.equal(await p.locator("#call-controls").count(),1);
+  assert.equal(await p.getAttribute("#share-camera","aria-pressed"),"false");
+});
+
+for(const width of [320,1180])test("Private video · follow once, stop and reopen without taking over the caller’s devices at "+width,async t=>{
+  const {p,handlers,posts}=await screenCall(t,{width,mode:"camera"});
+  const more=p.locator("#call-more"),stage=p.locator(".stage-toggle");
+  const activate=button=>width===320?button.tap():button.press("Enter");
+  assert.deepEqual(await checkCallBar(p),["Mute","Share camera","Share screen","End call"]);
+  assert.ok(await more.isHidden()&&await p.isHidden("#call-presentation"));
+  assert.deepEqual(await p.evaluate(()=>[probe.video(),probe.requests.length,probe.picks.length]),[null,1,0]);
+  const deck={title:"Planting herbs",steps:[{title:"Prepare the pot",text:"Leave space for drainage.",items:["Soil","Basil"]},
+    {title:"Water",text:"Water the soil lightly."}]};
+  let offer={presentation:deck,presentation_id:"deck-1"};
+  handlers.voice=body=>body.action==="update"?{events:[],...offer}:{};
+  await p.fill("#draft","Still writing.");
+  await p.keyboard.press("ArrowLeft");
+  await callUpdate(p);
+  await p.waitForSelector(".stage-player");
+  assert.deepEqual(await p.evaluate(()=>[document.activeElement.id,document.activeElement.selectionStart]),["draft",13]);
+  await p.keyboard.type(" here");
+  await callShot(p,"stage-"+width);
+  assert.deepEqual(await checkCallBar(p),["Mute","Share camera","Share screen","More call options","End call"]);
+  assert.equal(await p.locator("#call-presentation button, #call-tools input[type=file]").count(),0);
+  assert.match(await p.getAttribute(".stage-player canvas","aria-label"),/Prepare the pot/);
+  await activate(more);
+  assert.equal(await more.getAttribute("aria-expanded"),"true");
+  assert.ok(await p.isHidden("#agent-camera")&&await p.isHidden(".call-room"));
+  assert.ok(await stage.evaluate(e=>e===document.activeElement));
+  await p.keyboard.press("Escape");
+  assert.equal(await more.getAttribute("aria-expanded"),"false");
+  assert.equal(await p.evaluate(()=>document.activeElement.id),"call-more");
+  await activate(more);
+  await activate(p.getByRole("button",{name:/Hide Aster.s screen/}));
+  assert.ok(await p.isHidden("#call-presentation"));
+  assert.equal(await p.evaluate(()=>document.activeElement.id),"call-more");
+  await callUpdate(p,"repeat");
+  assert.ok(await p.isHidden("#call-presentation"));
+  offer={presentation:{...deck,title:"More herbs"},presentation_id:"deck-2"};
+  await callUpdate(p,"replacement");
+  assert.ok(await p.isHidden("#call-presentation"));
+  await activate(more);
+  await callShot(p,"reopen-"+width);
+  await activate(p.getByRole("button",{name:/Show Aster.s screen/}));
+  assert.ok(await p.isVisible(".stage-player")&&await p.isHidden("#call-controls"));
+  assert.match(await p.getAttribute(".stage-player canvas","aria-label"),/More herbs/);
+  assert.equal(await p.inputValue("#draft"),"Still writing here.");
+  assert.deepEqual(await p.evaluate(()=>[probe.video(),probe.requests.length,probe.picks.length,probe.sent.length]),[null,1,0,0]);
+  assert.equal(posts.filter(item=>item.body.action==="start").length,1);
+  assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+  await p.click("#hangup");
+  assert.equal(await p.locator("#call-media").count(),0);
+});
+
+for(const [width,height] of [[320,568],[390,844],[568,320],[740,360],[844,390],[1180,740]])
+test("Private video · a changing screen fits without taking the draft or hiding a camera at "+width,async t=>{
+  const motion={portrait:"p01",articulation:"/motion/p01-articulation.webm"};
+  const {p,handlers}=await screenCall(t,{width,mode:"camera",motion});
+  await p.route(origin+motion.articulation,route=>
+    route.fulfill({contentType:"video/webm",path:path.join(__dirname,"../portal",motion.articulation)}));
+  await p.setViewportSize({width,height});
+  const show=async(target,label)=>{
+    const state=await p.locator(target).evaluate(el=>{
+      const {x,y,width,height}=el.getBoundingClientRect();
+      // The local preview's own “You” caption overlays the video in the bottom corner.
+      const owner=el.closest(".call-preview")||el;
+      const visible=[.08,.5,.92].every(f=>owner.contains(document.elementFromPoint(x+width/2,y+height*f)));
+      return {x,y,width,height,visible};
+    });
+    assert.ok(state.height>=20&&state.visible,label+" "+target+" "+JSON.stringify(state));
+  };
+  let offer,version=0;
+  handlers.voice=body=>body.action==="update"?{events:[],...offer}:{};
+  const update=async data=>{
+    offer=data;
+    await callUpdate(p,"v"+(++version));
+  };
+  await update({agent_camera_id:"camera1",agent_camera:true});
+  await p.locator(".call-room canvas").waitFor();
+  await p.locator("#share-camera").click();
+  await p.waitForFunction(()=>probe.video()===probe.cameras[0]&&document.querySelector(".call-preview video")?.videoWidth);
+  await p.locator("#call-more").click();
+  await callShot(p,"room-both-"+width);
+  for(const item of [".call-room canvas",".call-preview video","#hangup"])await show(item,"options");
+  await p.keyboard.press("Escape");
+  await p.fill("#draft","Still typing");
+  const revise=async amount=>update({presentation_id:"sheet"+amount,presentation:{
+    title:"Two years of growth",steps:[
+    {title:"After one year",text:"Add 10% to the starting balance.",items:["$"+amount+" × 1.10 = $"+amount*11/10,"The interest also earns interest."]},
+    {title:"After year two",text:"Apply the same rate to the updated balance.",items:["$"+amount*11/10+" × 1.10 = $"+amount*121/100]}]}});
+  await revise(100);
+  await p.locator(".stage-player canvas").waitFor({state:"attached"});
+  await p.locator("#call-presentation").evaluate(el=>el.scrollTop=el.scrollHeight);
+  await revise(200);
+  const read=async (n,tag)=>{
+    await callShot(p,"sheet-"+width+"-"+tag);
+    assert.equal(await p.evaluate(()=>document.activeElement.id),"draft");
+    const painted=await p.isVisible(".stage-player canvas");
+    const el=painted?".stage-player canvas":".stage-text li:first-child";
+    assert.match(painted?await p.getAttribute(el,"aria-label"):await p.innerText(el),new RegExp(n));
+    await show(el,tag);
+    await show("#hangup",tag);
+    for(const item of [".call-room canvas",".call-preview video"])await show(item,tag);
+  };
+  await read(220,"revised");
+  // Let the decoder run alongside the presentation clock. A simulated
+  // eight-second jump also simulates a camera with no incoming frames.
+  await p.waitForFunction(()=>document.querySelector(".stage-player canvas")
+    ?.getAttribute("aria-label").includes("242"),null,{timeout:12000});
+  await read(242,"later");
+  assert.equal(await p.inputValue("#draft"),"Still typing");
+  await update({presentation_id:"stop",presentation:null});
+  assert.ok(await p.isHidden("#call-presentation"));
+  assert.deepEqual(await p.evaluate(()=>[probe.video()?.readyState,probe.requests.length,probe.picks.length]),["live",2,0]);
+  await p.click("#hangup");
+});
+
+test("Private video · a rejected second source leaves the original display live",async t=>{
+  const {p,share,posts}=await screenCall(t,{mode:"camera"});
+  await share.click();
+  await p.waitForFunction(()=>probe.video()===probe.tracks[0]);
+  await p.evaluate(()=>probe.mode="lost sender");
+  await p.click("#share-camera");
+  await p.waitForFunction(()=>probe.cameras[0]?.readyState==="ended");
+  assert.match(await p.innerText("#screen-status"),/combine views/);
+  assert.deepEqual(await p.evaluate(()=>[probe.video()===probe.tracks[0],probe.video().readyState,probe.sent.length]),[true,"live",1]);
+  await p.evaluate(()=>probe.mode="camera");
+  await p.click("#share-camera");
+  await p.waitForFunction(()=>probe.video()?.canvas?.width===1280);
+  await p.evaluate(()=>{probe.mix=probe.video();probe.mix.stop();probe.mix.dispatchEvent(new Event("ended"));});
+  await p.waitForFunction(()=>probe.video()===null);
+  assert.ok(await p.evaluate(()=>[...probe.cameras,...probe.tracks].every(t=>t.readyState==="ended")));
+  assert.equal(await p.evaluate(()=>probe.audio().readyState),"live");
+  assert.equal(posts.filter(item=>item.body.action==="start").length,1);
+});
+
+for(const [width,height] of [[320,760],[390,844],[844,390],[1180,760]]){
+  test("Private video · retry the teacher view alongside a lesson at "+width,async t=>{
+    const motion={portrait:"p01",articulation:"/motion/p01-articulation.webm"};
+    const {p,handlers,posts}=await screenCall(t,{width,mode:"camera",motion});
+    await p.setViewportSize({width,height});
+    let reads=0;
+    await p.route(origin+motion.articulation,route=>++reads===1?
+      route.fulfill({status:404,body:"Unavailable"}):
+      route.fulfill({contentType:"video/webm",path:path.join(__dirname,"../portal",motion.articulation)}));
+    const deck={title:"Studio",steps:[{title:"Camera",text:"Look at the preview."}]};
+    const signal={agent_camera_id:"start",agent_camera:true,presentation_id:"lesson",presentation:deck};
+    handlers.voice=body=>body.action==="update"?{events:[],...signal}:{};
+    await p.fill("#draft","Keep this question");
+    await callUpdate(p,"first");
+    await p.waitForSelector("#retry-video");
+    assert.equal(await p.evaluate(()=>document.activeElement.id),"draft");
+    assert.match(await p.innerText(".call-feedback"),/video is unavailable/);
+    await callUpdate(p,"same");
+    assert.equal(reads,1);
+    await p.click("#retry-video");
+    await p.waitForSelector(".call-room canvas");
+    assert.equal(reads,2);
+    assert.ok(await p.isHidden(".call-feedback"));
+    assert.deepEqual(await p.evaluate(()=>[probe.video(),probe.requests.length,probe.audio().readyState]),[null,1,"live"]);
+    await p.click("#share-camera");
+    await p.waitForFunction(()=>document.querySelector(".call-preview video")?.videoWidth);
+    for(const item of [".call-room canvas",".call-preview video",".stage-player .stage-text,.stage-player canvas","#hangup"]){
+      const visible=await p.locator(item).evaluateAll(nodes=>nodes.some(node=>{
+        const r=node.getBoundingClientRect();
+        return r.height>0&&node.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));
+      }));
+      assert.ok(visible,item);
+    }
+    assert.equal(await p.inputValue("#draft"),"Keep this question");
+    assert.equal(posts.filter(r=>r.body.action==="start").length,1);
+    await p.click("#hangup");
+    assert.equal(await p.locator("#retry-video").count(),0);
+  });
+}
+
+test("Private video · a worker movement cannot undo a local hide or restart an ended camera",async t=>{
+  const motion={portrait:"p01",articulation:"/motion/p01-articulation.webm"};
+  const {p,handlers,posts}=await screenCall(t,{width:390,mode:"camera",motion});
+  const view=p.locator(".call-room canvas");
+  const reads=[];
+  await p.route(origin+motion.articulation,route=>{
+    reads.push(route.request().url());
+    return route.fulfill({contentType:"video/webm",path:require("path").join(__dirname,"../portal",motion.articulation)});
+  });
+  let signal;
+  handlers.voice=body=>body.action==="update"?{events:[],...signal}:{};
+  async function send(id,on,gesture){
+    signal={agent_camera_id:id,agent_camera:on,agent_gesture:gesture};
+    await callUpdate(p,"turn-"+posts.length);
+  }
+  await p.evaluate(()=>{
+    const ctx=CanvasRenderingContext2D.prototype,draw=ctx.drawImage;
+    window.moves=[];
+    ctx.drawImage=function(image,...args){
+      draw.call(this,image,...args);
+      if(image.videoHeight===512){
+        const take=Math.floor(Math.round(image.currentTime*24)/64);
+        if(take!==moves.at(-1))moves.push(take);
+      }
+    };
+  });
+  const devices=()=>p.evaluate(()=>[probe.requests.length,probe.picks.length,probe.video(),probe.sent.length]);
+  const before=await devices();
+  await send("orphan",undefined,5);
+  assert.equal(await view.count(),0);
+  await send("on",true,6);
+  await view.waitFor();
+  await p.waitForFunction(()=>moves.length>=2,null,{timeout:7000});
+  assert.deepEqual(await p.evaluate(()=>moves.slice(0,2)),[0,6]);
+  await p.tap("#call-more");
+  await p.getByRole("button",{name:/Hide .* video/}).tap();
+  assert.ok(await view.isHidden());
+  await send("next",true,2);
+  await send("on",true,6);
+  assert.ok(await view.isHidden());
+  await p.tap("#call-more");
+  await p.getByRole("button",{name:/Show .* video/}).tap();
+  await p.waitForFunction(()=>moves.length>=3,null,{timeout:7000});
+  assert.deepEqual(await p.evaluate(()=>moves.slice(0,3)),[0,6,2]);
+  await p.waitForFunction(()=>moves.length>=4,null,{timeout:7000});
+  assert.notEqual(await p.evaluate(()=>moves[3]),2);
+  await send("off",false);
+  await send("next",true,2);
+  assert.equal(await view.count(),0);
+  assert.equal(reads.length,1);
+  assert.deepEqual(await devices(),before);
+});
+
+test("Private video · a motion source is not an invitation to show it or capture the caller",async t=>{
+  const motion={portrait:"p01",listening:"/motion/p01-listening.webm",speaking:"/motion/p01-speaking.webm"};
+  const {p,handlers,posts}=await screenCall(t,{width:390,mode:"camera",motion});
+  const view=p.locator(".call-room canvas");
+  assert.equal(await view.count(),0);
+  // The page's ordinary asset interceptor rejects any premature motion request.
+  // Serve a synthetic two-frame loop and verify the decoded changes on screen.
+  const bytes=await p.evaluate(async()=>{
+    const {video}=await import("./storyboard.js");
+    const frames=["blue","green"].map((color,i)=>({start_ms:i*400,end_ms:(i+1)*400,
+      svg:'<svg width="1280" height="720" xmlns="http://www.w3.org/2000/svg">'+
+        '<rect width="1280" height="720" fill="'+color+'"/></svg>'}));
+    return [...new Uint8Array(await (await video({frames,duration_ms:800},()=>true,()=>{})).arrayBuffer())];
+  });
+  const reads=[];
+  for(const src of [motion.listening,motion.speaking])await p.route(origin+src,route=>{
+    reads.push(src);
+    return route.fulfill({contentType:"video/webm",body:Buffer.from(bytes)});
+  });
+  let signal;
+  handlers.voice=body=>body.action==="update"?{events:[],...signal}:{};
+  async function camera(id,on){
+    signal={agent_camera_id:id,agent_camera:on};
+    await callUpdate(p,"turn-"+posts.length);
+  }
+  await p.fill("#draft","One more question");
+  await camera("cam1",true);
+  await view.waitFor();
+  for(const channel of [2,1])await p.waitForFunction(channel=>{
+    const pixel=document.querySelector(".call-room canvas").getContext("2d").getImageData(640,360,1,1).data;
+    return pixel[channel]>100&&pixel[3-channel]<30;
+  },channel);
+  assert.equal(await p.evaluate(()=>document.activeElement.id),"draft");
+  await callShot(p,"motion-390");
+  await checkCallBar(p);
+  await p.tap("#call-more");
+  await p.getByRole("button",{name:/Hide Aster.s video/}).tap();
+  assert.ok(await view.isHidden());
+  await camera("cam1",true);
+  assert.ok(await view.isHidden());
+  await p.tap("#call-more");
+  await p.getByRole("button",{name:/Show Aster.s video/}).tap();
+  assert.ok(await view.isVisible());
+  await p.locator("#call-more").press("Enter");
+  assert.equal(await p.evaluate(()=>document.activeElement.id),"agent-camera");
+  await camera("off1",false);
+  assert.ok(await p.isHidden("#call-more")&&await p.isHidden("#call-controls"));
+  assert.equal(await p.evaluate(()=>document.activeElement.id),"mute");
+  assert.equal(await p.evaluate(()=>probe.audio().readyState),"live");
+  await camera("cam1",true);
+  assert.equal(await view.count(),0);
+  assert.deepEqual(reads.sort(),[motion.listening,motion.speaking]);
+  assert.equal(await p.inputValue("#draft"),"One more question");
+  assert.deepEqual(await p.evaluate(()=>[probe.requests.length,probe.picks.length,probe.video(),probe.sent.length]),[1,0,null,0]);
+});
+
+for(const [width,height] of [[320,432],[390,844],[1180,540]])test("Private video · call controls while sharing and typing at "+width+"×"+height,async t=>{
+  const {p,share,handlers,posts}=await screenCall(t,{width,mode:"camera"});
+  await p.setViewportSize({width,height});
+  await p.evaluate(()=>probe.mode="wait");
+  if(width<500)await share.tap();else await share.press("Space");
+  await p.waitForFunction(()=>!!probe.allow);
+  await p.clock.fastForward(2300);
+  assert.ok(await share.isDisabled());
+  await checkCallBar(p);
+  await p.evaluate(()=>{probe.mode="";probe.allow();});
+  await p.waitForFunction(()=>probe.video()===probe.tracks[0]);
+  await p.fill("#draft","I have another question");
+  const deck={title:"Fundamentals",steps:[{title:"Get started",text:"Pick a topic.",items:["Open the first chapter."]}]};
+  let attempts=0;
+  handlers.voice=body=>body.action!=="update"?{}:
+    ++attempts===1?"drop":{events:[],presentation:deck,presentation_id:"intro"};
+  await callUpdate(p);
+  await p.waitForSelector(".stage-player");
+  assert.equal(attempts,2);
+  assert.deepEqual(posts[2],posts[1]);
+  await callShot(p,"typing-"+width+"x"+height);
+  assert.deepEqual(await checkCallBar(p),["Mute","Share camera","Stop sharing","More call options","End call"]);
+  if(width<=390){
+    await p.evaluate(height=>{
+      Object.defineProperties(visualViewport,{height:{configurable:true,value:height},offsetTop:{configurable:true,value:36}});
+      visualViewport.dispatchEvent(new Event("resize"));
+    },width===320?328:384);
+    await p.waitForSelector("#detail.keyboard");
+    await p.waitForFunction(()=>{
+      const line=document.querySelector(".stage-text li.current")?.getBoundingClientRect();
+      const box=document.querySelector("#call-presentation").getBoundingClientRect();
+      return line?.height>0 && line.top>=Math.floor(box.top) && line.bottom<=Math.ceil(box.bottom);
+    });
+    await callShot(p,"typing-keyboard-"+width);
+    await checkCallBar(p);
+    await p.evaluate(()=>{
+      delete visualViewport.height;delete visualViewport.offsetTop;
+      visualViewport.dispatchEvent(new Event("resize"));
+    });
+  }
+  assert.match(await p.innerText("#screen-status"),/Sharing with Aster/);
+  assert.equal(await p.evaluate(()=>document.activeElement.id),"draft");
+  await p.keyboard.press("?");
+  await p.press("#call-more","Enter");
+  await callShot(p,"sharing-more-"+width);
+  await checkCallBar(p);
+  await p.keyboard.press("Escape");
+  assert.equal(await p.evaluate(()=>document.activeElement.id),"call-more");
+  await p.evaluate(()=>probe.connection("disconnected"));
+  assert.equal(await p.evaluate(()=>probe.tracks[0].readyState),"ended");
+  await p.clock.fastForward(8100);
+  await p.waitForSelector("#call-status:has-text('disconnected')");
+  assert.ok(await p.isHidden("#call-tools")&&await p.isHidden("#call-presentation"));
+  assert.equal(await p.inputValue("#draft"),"I have another question?");
+  assert.deepEqual(await p.evaluate(()=>[probe.requests.length,probe.picks.length,probe.audio().readyState]),[1,1,"ended"]);
+  assert.equal(posts.filter(row=>row.body.action==="start").length,1);
+});
+
+test("Private video · presentation receipts do not replay a stopped demonstration",async t=>{
+  const {p,handlers,posts}=await screenCall(t,{width:320,mode:"camera"});
+  const deck={title:"Shelving",steps:[{title:"Books",text:"Arrange alphabetically."}]};
+  let response;
+  handlers.voice=body=>body.action==="update"?{events:[],...response}:{};
+  async function receipt(id,value){
+    response={presentation_id:id,presentation:value};
+    await callUpdate(p,"turn-"+posts.length);
+  }
+  await receipt("deck-1",deck);
+  await p.waitForSelector(".stage-player");
+  await receipt("stop-1",null);
+  await p.waitForSelector("#call-presentation",{state:"hidden"});
+  await receipt("deck-1",deck);
+  assert.ok(await p.isHidden("#call-presentation"));
+  await receipt("deck-2",{...deck,title:"New shelf"});
+  await p.waitForSelector(".stage-player");
+  assert.match(await p.getAttribute(".stage-player canvas","aria-label"),/New shelf/);
+  await receipt("stop-1",null);
+  await receipt("deck-1",deck);
+  await receipt("stop-1",null);
+  assert.ok(await p.isVisible(".stage-player"));
+  assert.equal(await p.locator("#call-presentation button").count(),0);
+  await p.setViewportSize({width:320,height:432});
+  await callShot(p,"stage-short");
+  await checkCallBar(p);
+  await p.tap("#call-more");
+  await p.getByRole("button",{name:/Hide Aster.s screen/}).tap();
+  assert.equal(await p.evaluate(()=>document.activeElement.id),"call-more");
+  assert.equal(await p.evaluate(()=>probe.video()),null);
+  assert.ok(posts.slice(1).every(({op,body})=>op==="voice"&&body.action==="update"&&!JSON.parse(body.payload).tools.length));
+});
+
+async function meetProfile(t,{width=390,independent=false}={}){
+  const page=await portal(t,{width}),{p,user,handlers,open}=page;
+  user.voice=true;
+  const lead=handlers.snapshot().members.find(m=>m.id==="eng");
+  Object.assign(lead,{portrait:"p02",independent});
+  handlers.messages=member=>({member,items:[],...(independent?{voice:true}:{preferences:memberChoices(member)})});
+  const settings={revision:0,binding:"a".repeat(64),portrait:"p02",camera:false,present:false};
+  handlers.voice=data=>{
+    assert.equal(data.action,"visuals");
+    if("revision" in data){
+      assert.equal(data.revision,settings.revision);
+      assert.equal(data.binding,settings.binding);
+      settings.revision++;settings.camera=data.camera;settings.present=data.present;
+    }
+    return settings;
+  };
+  await open();await p.click("#branches button");await p.click("#profile-toggle");
+  await p.waitForSelector("#meet-video summary");
+  return {...page,lead,settings};
+}
+
+for(const width of [320,1180])test("Meet video · only deliberate saves change the two outputs at "+width,async t=>{
+  const {p,posts}=await meetProfile(t,{width,independent:width===320});
+  await p.fill("#draft","Keep my DM");await p.clock.fastForward(4100);
+  assert.deepEqual(posts,[]);
+  if(width===320)await p.tap("#meet-video summary");
+  else await p.locator("#meet-video summary").press("Enter");
+  const camera=p.getByRole("checkbox",{name:"Camera",exact:true});
+  const present=p.getByRole("checkbox",{name:"Share screen",exact:true});
+  await camera.waitFor();
+  await callShot(p,"meet-settings-open-"+width);
+  assert.ok(await p.locator("#meet-video").evaluate(el=>{
+    const panel=el.parentElement.getBoundingClientRect(),box=el.getBoundingClientRect();
+    return box.top>=panel.top&&box.bottom<=panel.bottom;
+  }));
+  assert.ok(!await camera.isChecked()&&!await present.isChecked()&&await p.isDisabled("#meet-video-save"));
+  await camera.press("Space");
+  await p.clock.fastForward(4100);
+  const read={action:"visuals",member:"eng"};
+  assert.deepEqual(posts,[{op:"voice",body:read}]);
+  await p.locator("#meet-video-save").press("Enter");
+  await p.waitForSelector("#meet-video-status:text-is('Saved.')");
+  await callShot(p,"meet-video-"+width);
+  await present.check();await camera.uncheck();await p.click("#meet-video-save");
+  await p.waitForSelector("#meet-video-status:text-is('Saved.')");
+  assert.deepEqual(posts,[{op:"voice",body:read},
+    {op:"voice",body:{...read,binding:"a".repeat(64),revision:0,camera:true,present:false}},
+    {op:"voice",body:{...read,binding:"a".repeat(64),revision:1,camera:false,present:true}}]);
+  assert.equal(await p.inputValue("#draft"),"Keep my DM");
+  assert.ok(await p.locator("#person-more").evaluate(el=>el.scrollWidth<=el.clientWidth));
+});
+
+for(const committed of [false,true])test("Meet video · lost save reply, committed="+committed,async t=>{
+  const {p,handlers,posts}=await meetProfile(t);
+  const apply=handlers.voice;
+  await p.click("#meet-video summary");
+  await p.check("#meet-present");
+  handlers.voice=body=>{
+    if("revision" in body){
+      if(committed)apply(body);
+      return "drop";
+    }
+    return committed?apply(body):{error:"Unavailable",status:503};
+  };
+  await p.click("#meet-video-save");
+  if(committed)await p.waitForSelector("#meet-video-status:text-is('Confirmed.')");
+  else{
+    await p.waitForSelector("#meet-video-retry");
+    assert.ok(await p.isHidden("#meet-video-options"));
+    handlers.voice=apply;
+    await p.click("#meet-video-retry");
+  }
+  await p.waitForSelector("#meet-present");
+  assert.equal(await p.isChecked("#meet-present"),committed);
+  assert.ok(await p.isDisabled("#meet-video-save"));
+  assert.deepEqual(posts.map(x=>x.body.revision),committed?[undefined,0,undefined]:[undefined,0,undefined,undefined]);
+});
+
+test("Meet video · a late read for another member cannot grant either output",async t=>{
+  const {p,handlers,posts,settings}=await meetProfile(t);
+  const old=Promise.withResolvers(),began=Promise.withResolvers();
+  handlers.voice=data=>{
+    if(data.member==="eng"){began.resolve();return old.promise;}
+    return {...settings,revision:3,binding:"b".repeat(64),present:true};
+  };
+  await p.click("#meet-video summary");await began.promise;
+  await p.click("#reports button");await p.click("#profile-toggle");
+  await p.click("#meet-video summary");await p.waitForSelector("#meet-present:checked");
+  const late=p.waitForResponse(r=>r.url().endsWith("op=voice"));
+  old.resolve({...settings,camera:true});await late;
+  await p.clock.fastForward(4100);
+  assert.equal(await p.textContent("#person"),"Alex Reed");
+  assert.ok(await p.isChecked("#meet-present")&&!await p.isChecked("#meet-camera"));
+  assert.deepEqual(posts.map(({body})=>body),["eng","dev-1"].map(member=>({action:"visuals",member})));
+});
+
+test("Meet video · opening a waiting save again reads only after settlement",async t=>{
+  const {p,handlers,posts}=await meetProfile(t);
+  const release=Promise.withResolvers(),began=Promise.withResolvers(),apply=handlers.voice;
+  handlers.voice=async data=>{
+    if("revision" in data){began.resolve();await release.promise;}
+    return apply(data);
+  };
+  await p.click("#meet-video summary");await p.check("#meet-camera");
+  await p.click("#meet-video-save");await began.promise;
+  assert.ok(await p.isDisabled("#meet-video-save"));
+  await p.click("#side-close");await p.click("#profile-toggle");
+  await p.click("#meet-video summary");await p.waitForSelector("#meet-video-status:has-text('Loading')");
+  assert.ok(await p.isHidden("#meet-video-options"));
+  await p.fill("#draft","Writing");release.resolve();
+  await p.waitForSelector("#meet-camera:checked");
+  assert.equal(await p.evaluate(()=>document.activeElement.id),"draft");
+  assert.deepEqual(posts.map(x=>x.body.revision),[undefined,0,undefined]);
+});
+
+test("Meet video · a conflict replaces a stale choice and refusal never grants",async t=>{
+  const {p,settings,handlers,posts}=await meetProfile(t,{independent:true});
+  const apply=handlers.voice;
+  await p.click("#meet-video summary");await p.check("#meet-present");
+  Object.assign(settings,{camera:true,binding:"b".repeat(64),revision:2});
+  let status=409;
+  handlers.voice=data=>"revision" in data?{error:"Denied",status}:apply(data);
+  await p.click("#meet-video-save");await p.waitForSelector("#meet-video-status:has-text('changed')");
+  await callShot(p,"meet-video-conflict");
+  assert.ok(await p.isChecked("#meet-camera")&&!await p.isChecked("#meet-present"));
+  assert.ok(await p.isDisabled("#meet-video-save"));
+  status=400;
+  await p.check("#meet-present");await p.click("#meet-video-save");
+  await p.waitForSelector("#meet-video-status:has-text('permission')");
+  assert.ok(!await p.isChecked("#meet-present"));
+  status=428;
+  await p.check("#meet-present");await p.click("#meet-video-save");
+  await p.waitForSelector("#meet-video-confirm");
+  await callShot(p,"meet-video-confirm");
+  handlers.voice=apply;
+  await p.uncheck("#meet-camera");await p.click("#meet-video-save");
+  await p.waitForSelector("#meet-video-status:text-is('Saved.')");
+  assert.ok(!settings.camera&&!settings.present&&await p.isHidden("#meet-video-confirm"));
+  assert.deepEqual(posts.map(x=>x.body.revision),[undefined,0,undefined,2,2,2]);
+});
+
+test("Meet video · changed portrait or voice permission closes edits, both can still turn off",async t=>{
+  const {p,lead,handlers,posts,settings}=await meetProfile(t,{independent:true});
+  await p.click("#meet-video summary");await p.check("#meet-present");
+  lead.portrait=settings.portrait="p03";
+  await p.clock.fastForward(4100);await p.waitForSelector("#meet-video:not([open])");
+  await p.click("#meet-video summary");await p.waitForSelector("#meet-present");
+  assert.ok(!await p.isChecked("#meet-present"));
+  settings.camera=settings.present=true;
+  handlers.messages=member=>({member,voice:false,items:[]});
+  await p.clock.fastForward(4100);await p.waitForSelector("#meet-video:not([open])");
+  await p.click("#meet-video summary");await p.waitForSelector("#meet-camera:checked");
+  await p.uncheck("#meet-camera");assert.ok(await p.isDisabled("#meet-video-save"));
+  await p.uncheck("#meet-present");await p.click("#meet-video-save");
+  await p.waitForSelector("#meet-video-status:text-is('Saved.')");
+  assert.ok(await p.isDisabled("#meet-camera")&&await p.isDisabled("#meet-present"));
+  assert.deepEqual(posts.map(x=>x.body.revision),[undefined,undefined,undefined,0]);
+});
+
+test("Meet video · viewers cannot open or load an agent’s settings",async t=>{
+  const {p,open,user,posts}=await portal(t,{role:"viewer",width:320});
+  user.voice=true;
+  await open();await p.click("#branches button");await p.waitForSelector("#person-more");
+  assert.ok(await p.isHidden("#meet-video"));
+  assert.deepEqual(posts,[]);
 });

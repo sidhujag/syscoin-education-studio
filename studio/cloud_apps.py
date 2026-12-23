@@ -1,5 +1,5 @@
 """Browser and independent worker entry points for the same Apps actions."""
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
 import time
 
@@ -154,17 +154,15 @@ class _Session:
         self.question = self.approval = None
 
     def attach(self, db, now, hub):
-        if not self.service.apps.native:
-            return hub.principal(db, now, self.actor)[0]
-        row = None
-        if self.fields:
-            row = placement(db, self.actor)
-            if (not row or row["reference"] != self.fields["reference"]
-                    or org_arrivals._state(db, row) != "placed"):
-                return None
+        row = placement(db, self.actor) if self.fields else None
         ctx = app_native.Context(db, now, self.actor, self.service, row,
                                  getattr(self.service.config, "deployment", ""))
-        return hub.attach(ctx, self.service.apps.native)
+        if self.fields and (not ctx.placed or row["reference"] != self.fields["reference"]):
+            return None
+        # Directory search uses the authenticated context even on installations
+        # with only external providers. Keep their existing service grant.
+        local = hub.attach(ctx, self.service.apps.native)
+        return local if hub.native else hub.principal(db, now, self.actor)[0]
 
     def menu(self, db, now, hub, page):
         """Narrow only a DM worker's page. No remote catalog calls or extra schemas."""
@@ -286,19 +284,9 @@ class _Session:
             return None
 
 
-@contextmanager
-def _controls(session, app):
-    if not app or not app.controls or session.actor != "owner":
-        yield
-        return
-    with session.service.pool.connection() as pg:
-        pg.execute("SELECT pg_advisory_xact_lock(hashtext(current_schema()),hashtext('studio_controls'))")
-        session.controls = True
-        yield
-
-
 def portal(service, token, user, data):
     from . import cloud_people
+    from .pg_store import controls
     actor = "owner" if user.role == "owner" else cloud_people.actor(user, service)
     def active():
         return service.identity.validate(token) == user and int(time.time()) < user.expires_at
@@ -310,7 +298,9 @@ def portal(service, token, user, data):
         call = service.apps.native.get(data["app"])
     write = bool(call) or data.get("action") in (
         "preferences", "share", "vote", "acknowledge", "install_change", "cancel_pending")
-    with _controls(session, call), store.database(service.swarm.db_path, write=write) as db:
+    session.controls = bool(call and call.controls and actor == "owner")
+    lock = controls(service.pool) if session.controls else nullcontext()
+    with lock, store.database(service.swarm.db_path, write=write) as db:
         if not active():
             raise PermissionError()
         result = session.begin(db, data)

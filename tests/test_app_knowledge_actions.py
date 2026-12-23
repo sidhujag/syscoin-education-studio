@@ -6,6 +6,7 @@ from unittest.mock import patch
 from studio import agent_apps, agent_models, agent_peers, agent_wasm, app_knowledge
 from studio import org_apps, org_knowledge, org_library_view, org_peer_resources, org_peers, org_store
 from studio.agent_store import digest, encode
+from tests import peer_reviews
 from tests import test_studio_apps
 from tests.test_agent_peer_tools import echo
 from tests.test_peer_records import need, recipe
@@ -22,6 +23,7 @@ class KnowledgeActions(TestCase):
         self.app = dict(app=self.profile["id"], revision=self.profile["revision"])
         self.owner_tools = {t["name"]: t for t in self.api("tools")["items"]}
         self.worker_tools = {t["name"]: t for t in self.client.tools(self.profile)["items"]}
+        self.runner = agent_wasm.run
         for module, name in ((agent_models, "complete"), (org_peers.Board, "fetch"), (agent_wasm, "run")):
             self.enterContext(patch.object(module, name, side_effect=AssertionError("Read only")))
 
@@ -120,7 +122,9 @@ class KnowledgeActions(TestCase):
         target = board.publish(need(), grant=grant, operation="orchard")["id"]
         method = dict(recipe(target), title="Orchard")
         board.publish(method, grant=grant, operation="recipe")
-        board.publish(dict(method, format="tool", artifact=echo()), grant=grant, operation="tool")
+        sent = board.publish(dict(method, format="tool", artifact=echo()), grant=grant, operation="tool")
+        with self.p.db() as db, patch.object(agent_wasm, "run", self.runner):
+            peer_reviews.review(db, self.p.now, sent["id"])
         with self.p.db() as db:
             knowledge = org_peer_resources.token(db, self.p.now, self.client.member, "knowledge")
         board.publish(dict(kind="lesson", title="Orchard", body="Inspect the final row."),

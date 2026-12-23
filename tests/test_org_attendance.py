@@ -433,7 +433,7 @@ class Attendance(TestCase):
         ticket=self.join()
         self.events[ACTOR]=replace(self.events[ACTOR],end=self.f.now+6)
         self.f.now+=4
-        cloud_meet._poll(self.service,SimpleNamespace(poll=lambda _:self.events),None,self.f.now,set())
+        cloud_meet._poll(self.service,SimpleNamespace(poll=lambda _, *, replies:self.events),None,self.f.now,set())
         self.f.now+=3
         lines=[dict(id="before",role="assistant",text="Goodbye.",**{"from":5800,"to":5999}),
                dict(id="after",role="assistant",text="Late.",**{"from":6000,"to":6080})]
@@ -441,12 +441,28 @@ class Attendance(TestCase):
         self.assertEqual(result["accepted"],[0])
         self.assertEqual(self.f.one("SELECT expires FROM org_calls WHERE ticket=?",ticket)[0],self.f.now-1)
 
+    def test_repeated_poll_and_owner_action_leave_the_current_schema_alone(self):
+        visit = self.view()
+        self.f.restart()
+        with self.db(True) as db:
+            statements = []
+            db.set_trace_callback(statements.append)
+            try:
+                self.assertIn(ACTOR, attendance.sync(db, self.events, self.f.now))
+                result = attendance.request(db, ACTOR, self.f.now, visit["reference"], "leave", owner=True)
+            finally:
+                db.set_trace_callback(None)
+        self.assertTrue(result["accepted"])
+        self.assertEqual(self.view()["state"], "staying out")
+        self.assertFalse(any(sql.startswith(("CREATE", "ALTER", "INSERT INTO org_attendance"))
+                             for sql in statements), statements)
+
     def test_calendar_poll_order_including_empty_result_and_replacement(self):
         from studio import cloud_meet
         now=self.f.now
         before=self.sync()
-        def poll(stamp):
-            cloud_meet._poll(self.service,SimpleNamespace(poll=lambda _:{}),None,stamp,set())
+        def poll(stamp, *, replies):
+            cloud_meet._poll(self.service,SimpleNamespace(poll=lambda _, *, replies:{}),None,stamp,set())
             return before
         self.assertFalse(cloud_meet._poll(self.service,SimpleNamespace(poll=poll),None,now,set()))
         self.assertIsNone(self.view())
@@ -460,7 +476,7 @@ class Attendance(TestCase):
         cloud_meet._name(self.service,pending[PEER])
         self.f.restart()
         self.f.now+=355
-        events=cloud_meet._poll(self.service,SimpleNamespace(poll=lambda _:self.events),None,self.f.now,set())
+        events=cloud_meet._poll(self.service,SimpleNamespace(poll=lambda _, *, replies:self.events),None,self.f.now,set())
         self.assertEqual(list(events),[ACTOR])
         self.assertNotEqual(events[ACTOR].ticket,pending[ACTOR].ticket)
         with self.assertRaises(store.Conflict):

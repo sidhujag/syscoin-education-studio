@@ -277,7 +277,13 @@ class VercelHTTP(TestCase):
         self.login()
         lead = API+"messages&member=engineering"
         url = API+"role-brief"
+        # The schedule includes the read time. Deliberately cross a second
+        # while checking that the edit leaves every schedule field intact.
+        read_at = int(time.time())
+        clock = self.enterContext(patch.object(cloud, "time", wraps=time))
+        clock.time.return_value = read_at
         first = self.client.get(DM).json()
+        self.assertEqual(first["schedule"]["at"], read_at)
         old = first["role_brief"]
         self.assertEqual(old, dict(member="coordinator", revision=0, assignment=old["assignment"], text=""))
         self.assertTrue(old["assignment"])
@@ -295,9 +301,11 @@ class VercelHTTP(TestCase):
         expected = dict(change, revision=1)
         self.assertEqual(self.client.post(url, json=change).json(), {"role_brief":expected})
         self.assertEqual(came_back.post(url, json=change).status_code, 409)
+        clock.time.return_value = read_at + 1
         now = came_back.get(DM).json()
         self.assertEqual(now["role_brief"], expected)
-        for key in ("preferences", "items", "schedule"):
+        self.assertEqual(now["schedule"], dict(first["schedule"], at=read_at + 1))
+        for key in ("preferences", "items"):
             self.assertEqual(now[key], first[key])
         self.assertEqual(came_back.get(lead).json()["role_brief"], other)
         self.assertEqual(came_back.post(url, json=expected).json(), {"role_brief":expected})

@@ -6,6 +6,7 @@ from studio import agent_wasm, org_formation, org_peer_methods as review, org_st
 from studio.agent_peers import Client
 from tests.peer_workspace import peer_workspace
 from tests.test_agent_peer_tools import echo
+from tests.test_agent_tools import module
 from tests.test_org_formation import current
 from tests.test_peer_records import HTTPStatusError, need, recipe, records
 
@@ -71,7 +72,6 @@ class PeerReview(TestCase):
                 self.assertEqual(action["state"],"active" if i==len(self.line)-1 else "checked")
         self.assertEqual(self.b.fetch(self.key,grant=self.gb)["artifact"],echo())
         original = self.key
-        from tests.test_agent_tools import module
         revised = dict(echo(), source=module("(i32.const 0)"))
         self.key = self.a.publish(dict(self.item,replaces=original,artifact=revised),
                                   grant=self.ga,operation="replace")["id"]
@@ -80,6 +80,18 @@ class PeerReview(TestCase):
             self.assertEqual(state["state"],"rejected")
         self.assertEqual(records(self.a.sync())[self.key]["reason"],"Explain the limitations.")
         self.assertEqual(self.b.fetch(original,grant=self.gb)["artifact"],echo())
+        self.denied()
+
+    def test_withdrawing_an_unpublished_program_keeps_it_private_and_preserves_the_task(self):
+        self.start()
+        task = records(self.a.sync())[self.root]["task"]
+        self.a.task(self.root,"volunteer",member="",body="I can help.",operation="help",
+                    stamp=task["stamp"],grant=self.ga)
+        before = records(self.a.sync())[self.root]["task"]
+        self.assertIn("update", before["offers"])
+        self.a.withdraw(self.key, grant=self.ga, operation="drop", reason="Rework the examples.")
+        self.assertNotIn(self.key,records(self.b.sync()))
+        self.assertEqual(records(self.a.sync())[self.root]["task"],before)
         self.denied()
 
     def test_signed_manager_can_recover_a_check_but_cannot_publish_alone(self):
@@ -139,6 +151,20 @@ class PeerReview(TestCase):
                 last = step(member,"approve")
             self.assertIn("Approved",last)
         self.assertEqual(self.b.fetch(self.key,grant=self.gb)["artifact"],echo())
+        candidate = dict(self.item,replaces=self.key,artifact=dict(echo(),source=module("(i32.const 0)")))
+        second = self.a.publish(candidate, grant=self.ga, operation="revise")["id"]
+        first = self.line[0]
+        with self.w.db() as db:
+            card, = [row for row in review.reviews(db,first,self.w.now) if row["id"]==review.key(second)]
+        self.a.withdraw(self.key, grant=self.ga, operation="retire", reason="The input format changed.")
+        self.assertEqual(records(self.b.sync())[self.key]["state"],"withdrawn")
+        self.assertEqual(records(self.a.sync())[second]["state"],"held")
+        with self.w.db(write=True) as db, patch.object(agent_wasm,"run",side_effect=AssertionError("Stale review")):
+            self.assertNotIn(card["id"],[row["id"] for row in review.reviews(db,first,self.w.now)])
+            with self.assertRaises((ValueError,org_store.Conflict)):
+                review.act(db,first,card,self.w.now,"evaluate",cases=CASES)
+        self.a.withdraw(second,grant=self.ga,operation="cancel")
+        self.assertNotIn(second,records(self.b.sync()))
 
     def test_failed_check_never_advances(self):
         self.start()

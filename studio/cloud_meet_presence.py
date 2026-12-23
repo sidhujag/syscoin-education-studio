@@ -24,11 +24,10 @@ class Attendance:
     def update(self, events, organizer):
         if self.left:
             return
-        # A label that never matched a host is only a hint. Reconcile a
-        # correction against the full roster, even after a departure. Once
-        # resolved, a new label cannot transfer this visit to someone else.
-        unresolved = self.device is None and not self.ambiguous
-        if (not self.label or unresolved) and (label := _name(organizer)):
+        # Reconcile a corrected organizer against the full roster until we
+        # resolve a unique host. A new label cannot transfer that identity.
+        label = _name(organizer)
+        if label and label != self.label and (not self.label or self.device is None):
             self.label = label
             self.device = self.account = None
             self.ambiguous = False

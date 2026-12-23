@@ -65,6 +65,7 @@ class Board:
         self.records, self.details, self.circles, self.claims = {}, {}, {}, {}
         self.feedback, self._validations = {}, {}
         self._stale_authors = set()
+        self._drafts = set()
         if not access.installed(scope.db):
             return
         # Work summaries need whole branches, including superseded versions.
@@ -124,14 +125,21 @@ class Board:
                 state = "held"
             review = None
             if d.get("format")=="tool" and row["audience"]=="studio":
+                if state in ("pending","checked") and "replaces" in d:
+                    previous = self.records.get(d["replaces"])
+                    if not previous or previous["state"]!="active":
+                        state = "held"
                 if state in ("pending","checked","active"):
                     try:
                         review = methods.status(scope.db,item,author,d,state)
                     except ValueError:
                         state = "held"
-                if (row["state"] in ("pending","checked","rejected") and not scope.owner
-                        and scope.actor!=author and (not review or review["awaiting"]!=scope.actor)):
-                    continue
+                # Publication changes the shared history. A private review
+                # or its cancellation must not change anyone's assignment.
+                if state!="active" and not methods.published(scope.db,item,d):
+                    if not (scope.owner or scope.actor==author or review and review["awaiting"]==scope.actor):
+                        continue
+                    self._drafts.add(item)
             claimant, until = "", 0
             if state=="open" and row["claimant"] and row["until"]>scope.now and scope.enabled:
                 seat = scope.seat(row["claimant"])
@@ -420,7 +428,8 @@ class Board:
             db.execute("DELETE FROM org_peer_claims WHERE entry=?",(entry,))
             return dict(id=entry,state="open")
         _only(request,common,("reason",))
-        if target["actor"]!=actor or target["state"] not in ("open","active","claimed","closed","pending","checked"):
+        cancellable = entry in self._drafts and target["state"] in ("pending","checked","held")
+        if target["actor"]!=actor or not (cancellable or target["state"] in ("open","active","claimed","closed")):
             raise store.Conflict("This is not your current shared work.")
         if action=="close" and target["state"] not in ("open","claimed"):
             raise ValueError("Choose an open opportunity.")

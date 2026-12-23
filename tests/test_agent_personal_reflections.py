@@ -117,10 +117,13 @@ class Reflections(TestCase):
     def test_reflowing_an_old_task_is_not_a_new_experience(self):
         self._assert_replayed_experience_ignored("Inspect the logs.", title="Long\n   Reed")
 
-    def _assert_replayed_experience_ignored(self, brief, title="Reed"):
+    def test_line_endings_do_not_make_a_report_new_evidence(self):
+        self._assert_replayed_experience_ignored("Check.\r\nReport.", original="Check.\nReport.")
+
+    def _assert_replayed_experience_ignored(self, brief, title="Reed", original="Inspect the logs."):
         self.worker.memory(profile=PROFILE)
         for topic in (" ".join(title.split()), "Rush"):
-            self.turn(topic, lesson(topic, "I checked the samples.", importance="high"))
+            self.turn(topic, lesson(topic, "I checked the samples.", importance="high"), brief=original)
         first = "I like to look at a sample first."
         self.turn("Reed Rush", lesson("Style", first, importance="high", aspect="identity", parents=[1,2]))
         self.turn("Bark", lesson("Bark", "I checked the records.", importance="high"))

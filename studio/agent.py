@@ -542,7 +542,10 @@ class Agent:
         return operation
 
     def sync(self, *, only=None):
-        """Reconcile queued work. A scoped sync can send only the named selection or message."""
+        """Reconcile queued work. Reserved transfers require the original assignment."""
+        return self._sync(only)
+
+    def _sync(self, only, *, assigned=None):
         from .client_connector import Unavailable, WorkspaceOffline, operation_key
         if only is not None:
             identifier(only)
@@ -577,6 +580,10 @@ class Agent:
                                             reason="Resume and reconnect before transferring."))
                         continue
                     if not withdrawing and not withdrawn:
+                        if assigned is None and agent_store.reserved_transfer(db, item):
+                            results.append(dict(operation=key, state=item["state"],
+                                                reason="Resume this transfer on the assignment board."))
+                            continue
                         payload = self._selected(db, item["kind"], item["ref"], item["version"])
                 if withdrawing:
                     if not self._withdraw_selected(item):
@@ -586,6 +593,8 @@ class Agent:
                 if withdrawn:
                     result = dict(operation=key, state="withdrawn")
                 else:
+                    if assigned is not None and not assigned():
+                        raise Unavailable("The assignment was withdrawn.")
                     result = studio.send(binding, item, payload)
             except WorkspaceOffline as exc:
                 state = "unknown" if item["state"] == "unknown" else "held"
@@ -610,7 +619,7 @@ class Agent:
         from . import agent_relay
         if only is None:
             return results + agent_relay.exchange(self)
-        return results if pending else agent_relay.exchange(self, only=only)
+        return results if pending else agent_relay.exchange(self, only=only, assigned=assigned)
 
     def message(self, peer, text, *, kind="message", subject="", operation=""):
         """Select one directed message, question or task. Sync separately."""

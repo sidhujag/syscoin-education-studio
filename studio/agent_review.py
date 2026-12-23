@@ -6,7 +6,7 @@ from .agent_connector import Unavailable, operation_key
 from .agent_store import digest
 
 
-def _transfer(author, learned, objective, goal, demonstrations):
+def _transfer(author, learned, objective, goal, demonstrations, assigned):
     studio, binding = author._studio, author._binding
     op = operation_key(binding, "tool", learned["id"], learned["version"])
     with author.store() as db:
@@ -27,10 +27,12 @@ def _transfer(author, learned, objective, goal, demonstrations):
         studio._check(db, author.identity, "tool", expected=binding)
         if org_expenses.current(db) != objective:
             raise Unavailable("The receiving organization's objective changed.")
+    if not assigned():
+        raise Unavailable("The assignment was withdrawn.")
     if not prior:
         author.share("tool", learned["id"], version=learned["version"])
     if not prior or prior["state"] != "shared":
-        author.sync(only=op)
+        author._sync(op, assigned=assigned)
     return op
 
 
@@ -46,9 +48,9 @@ def _receipt(db, author, op, objective):
     return json.loads(transfer[0])
 
 
-def inspect_candidate(author, reviewers, learned, *, objective, cases, goal, demonstrations):
+def inspect_candidate(author, reviewers, learned, *, objective, cases, goal, demonstrations, assigned):
     """Run the blinded check once. Publication requires separate management decisions."""
-    op = _transfer(author, learned, objective, goal, demonstrations)
+    op = _transfer(author, learned, objective, goal, demonstrations, assigned)
     studio, binding = author._studio, author._binding
     # Never acquire a personal slot while holding the shared write lock.
     with studio._db() as db:
@@ -60,6 +62,8 @@ def inspect_candidate(author, reviewers, learned, *, objective, cases, goal, dem
     with reviewer.store() as private:
         if private.execute("SELECT paused FROM person").fetchone()[0]:
             raise Unavailable("The reviewer is paused.")
+    if not assigned():
+        raise Unavailable("The assignment was withdrawn.")
     with studio._db(write=True) as db:
         if _receipt(db, author, op, objective) != data:
             raise Unavailable("The transfer changed while the reviewer was preparing.")
@@ -73,15 +77,18 @@ def inspect_candidate(author, reviewers, learned, *, objective, cases, goal, dem
         if row["state"] == "rejected" and not row["evidence"]:
             return dict(operation=op, reviewer=who, tool=key, version=version,
                         passed=False, fresh=[0, 0], retained=[0, 0], usage_ref=None)
-        check = agent_tools.evaluate(db, who, key, version, cases, objective=objective,
-                                     request_id=digest(["blind", op]), now=now)
-        current, _ = agent_tools._version(db, key, version)
-        if check["ok"] and current["state"] == "checked":
-            proof = agent_tools._proof(db, current, now)
-            remaining = agent_tools._remaining(db, current, proof)
-            if not proof or not remaining:
-                raise Unavailable("Recheck the approval request.")
-            return dict(tool=key, version=version, awaiting=remaining[0])
+        try:
+            check = agent_tools.evaluate(db, who, key, version, cases, objective=objective,
+                                         request_id=digest(["blind", op]), now=now)
+            current, _ = agent_tools._version(db, key, version)
+            if check["ok"] and current["state"] == "checked":
+                # A cached test result can outlive the proposal or its route.
+                _, remaining = agent_tools._review_status(db, current, now)
+                if not remaining:
+                    raise Unavailable("Recheck the approval request.")
+                return dict(tool=key, version=version, awaiting=remaining[0])
+        except ValueError:
+            raise Unavailable("Recheck the current version and its reporting line.") from None
         if check["ok"] and current["state"] != "rejected" and not agent_tools._active(db, key, version, now):
             raise Unavailable("A later version has replaced this release.")
         previous = check.get("regression", {})

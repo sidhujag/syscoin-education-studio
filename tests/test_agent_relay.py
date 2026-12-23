@@ -169,6 +169,40 @@ class Relay(TestCase):
         self.a.sync()
         self.assertEqual([e["text"] for e in self.a.inbox()], ["Draft pending."])
 
+    def test_an_unclassified_legacy_outbox_needs_a_deliberate_send(self):
+        prior = self.a.message("auxpow", BRIEF, kind="question")
+        with self.a.store(write=True) as db:
+            db.execute("ALTER TABLE relay_out DROP COLUMN reserved")
+        restored, _ = self.copies(self.a)
+        for source in (self.a, restored):
+            source.connect(self.writer)
+            self.assertEqual(source.outbox()[0]["state"], "held")
+        self.b.sync()
+        self.assertFalse(self.b.inbox())
+        fresh = self.a.message("auxpow", "Current personal note.")
+        self.a.sync()
+        self.b.sync()
+        self.assertEqual([e["operation"] for e in self.b.inbox()], [fresh])
+        self.a.sync(only=prior)
+        self.assertEqual(self.a.outbox()[0]["state"], "held")
+        self.a.review_message(prior)
+        self.a.sync(only=prior)
+        restored.sync()
+        self.b.sync()
+        self.assertCountEqual([e["operation"] for e in self.b.inbox()], [fresh, prior])
+
+    def test_selecting_an_offline_reply_upgrades_the_queue_before_connect(self):
+        question = self.a.message("auxpow", BRIEF, kind="question")
+        self.a.sync()
+        self.b.sync()
+        with self.b.store(write=True) as db:
+            db.execute("ALTER TABLE relay_out DROP COLUMN reserved")
+        cold = Agent(self.b.path)
+        reply = cold.reply(question, ANSWER)
+        cold.connect(self.reader)
+        self.a.sync()
+        self.assertEqual([r["operation"] for r in self.a.inbox()], [reply])
+
     def test_stale_destination_and_explicit_review(self):
         op = self.a.message("auxpow", BRIEF, kind="task")
         self.reader.bump(self.b)

@@ -240,16 +240,25 @@ class _ForwardedAudio:
             elif pending and duration>0:
                 self.cursor=start
                 self.muted=False
-                yield from pending
+                # The caption interval anchors the retained samples. Keep
+                # that clock even across silence, which is never sent.
+                for packet,pcm in pending:
+                    yield packet,pcm,self.cursor if buffered>=duration else None
             keep()
             lost=0
             for part in restart:
-                yield part,None
+                yield part,None,None
             restart.clear()
 
+        received=set()
         async for event in live:
+            if event.type in ("session.input_transcript.delta","session.output_transcript.delta"):
+                if not event.delta or event.event_id in received:
+                    continue
+                received.add(event.event_id)
             if restart:
-                if event.type=="session.output_transcript.delta" and event.start_ms==restart[-1].end_ms:
+                if (event.type=="session.output_transcript.delta"
+                        and 0<=event.start_ms-restart[-1].end_ms<self.PAUSE_MS):
                     restart.append(event)
                     if len(restart)>=32 or (event.end_ms-restart[0].start_ms)*48>=at_caption:
                         for item in resume():
@@ -303,7 +312,7 @@ class _ForwardedAudio:
                         keep(buffered-max(0,duration-lost))
                         lost=max(0,lost-duration)
                         self.cursor=event.end_ms
-            yield event,None
+            yield event,None,None
         if restart:
             for item in resume():
                 yield item
@@ -346,12 +355,14 @@ class _ForwardedAudio:
                 return offset+start-left
         return None
 
-    def record(self,event,size,sent,arrived):
-        start,end=getattr(event,"start_ms",None),getattr(event,"end_ms",None)
-        timed=start is not None and end is not None
+    def record(self,event,size,sent,arrived,anchor):
         # A packet may contain a fractional millisecond of 24 kHz mono.
         # Combining packets must neither create nor lose a sample.
         duration=Fraction(size,48)
+        start,end=getattr(event,"start_ms",None),getattr(event,"end_ms",None)
+        if anchor is not None:
+            start,end=anchor,anchor+duration
+        timed=start is not None and end is not None
         if not sent or arrived>self.queued_until:
             self.anchored=False
         self.queued_until=max(arrived,self.queued_until)+duration/1000
@@ -597,12 +608,17 @@ async def relay(socket,live,bot,actor,floor,record,*,confirmed=None,name=None,ca
                 reserve=duration
         while waiting:
             caption=waiting[0]
+            if (not forwarded.anchored and forwarded.unplaced
+                    and forwarded.queued_until-forwarded.unplaced/1000>=forwarded.started+caption.end_ms/1000):
+                # This leading label had already ended before the earliest
+                # unplaced packet. A new question or hang-up adds no proof.
+                waiting.popleft()
+                continue
             if contiguous:
                 if forwarded.anchored:
                     if caption.start_ms!=forwarded.cursor-forwarded.unplaced:
                         break
-                elif (forwarded.windows or caption.end_ms-caption.start_ms!=forwarded.unplaced
-                      or forwarded.queued_until-forwarded.unplaced/1000>=forwarded.started+caption.end_ms/1000):
+                elif forwarded.windows or caption.end_ms-caption.start_ms!=forwarded.unplaced:
                     # Duration alone cannot place a leading label in a later
                     # burst. Wait for a new source timestamp to resolve it.
                     break
@@ -620,7 +636,7 @@ async def relay(socket,live,bot,actor,floor,record,*,confirmed=None,name=None,ca
 
     async def output_audio():
         nonlocal clean_close,last_output,announced,last_input,played_end
-        async for event,pcm in forwarded.events(live):
+        async for event,pcm,anchor in forwarded.events(live):
             if guidance:
                 guidance.observe(event)
             if event.type=="session.output_audio.delta":
@@ -639,7 +655,7 @@ async def relay(socket,live,bot,actor,floor,record,*,confirmed=None,name=None,ca
                         queue.put_nowait((dict(lines=[],tools=[],speaking=True),()))
                         announced=True
                 position=forwarded.sent
-                timed=forwarded.record(event,len(frame),sent,arrived)
+                timed=forwarded.record(event,len(frame),sent,arrived,anchor)
                 if sent:
                     if not audiences or any(t>audiences[-1][1] for t in floor.admitted.values()):
                         # Bind admission to the first sample sent after join.
@@ -653,9 +669,6 @@ async def relay(socket,live,bot,actor,floor,record,*,confirmed=None,name=None,ca
                 else:
                     waiting.clear()
             elif event.type in ("session.input_transcript.delta","session.output_transcript.delta"):
-                if event.event_id in seen or not event.delta:
-                    continue
-                seen.add(event.event_id)
                 role="user" if event.type=="session.input_transcript.delta" else "assistant"
                 if not draining:
                     settle(event if role=="assistant" else None)

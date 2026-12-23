@@ -28,7 +28,7 @@ def attach(board, *, opportunities=None):
     """One read for the entire board. The parent already enforced its audience."""
     board.task_log, board.outputs = defaultdict(list), defaultdict(list)
     for entry in board.records.values():
-        if entry["kind"]=="contribution":
+        if entry["kind"]=="contribution" and entry["id"] not in board._drafts:
             board.outputs[entry["target"]].append(entry)
     scope = board.scope
     if access.installed(scope.db,"org_peer_task_events"):

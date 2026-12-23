@@ -446,17 +446,26 @@ def _remaining(db, row, proof):
     return org_skills.portable_reviews(db, row, proof)
 
 
-def _independent(db, row, actor, now):
-    _actor(db, actor)
+def _review_status(db, row, now):
+    """Use the same live proposal and evidence for the inbox, author and decision."""
     _actor(db, row["author"])
-    if (not _supported(db, row, now) or actor == row["author"] or row["reviewer"] != _reviewer(db, row)
-            or row["shared"] != row["fallback"] or not _current_proposal(db, row, now)):
-        raise ValueError("This review is no longer current.")
+    if (not _supported(db, row, now) or row["shared"] != row["fallback"]
+            or not _current_proposal(db, row, now)):
+        return None, ()
+    if row["reviewer"] != _reviewer(db, row):
+        raise ValueError("A fresh review is required on the current reporting line.")
     proof = _proof(db, row, now) if row["state"] == "checked" else None
     if row["state"] != "pending" and not proof:
-        raise ValueError("Choose a current independent review.")
-    pending = _remaining(db, row, proof)
-    if not pending or actor != pending[0]:
+        return None, ()
+    return proof, _remaining(db, row, proof)
+
+
+def _independent(db, row, actor, now):
+    _actor(db, actor)
+    proof, pending = _review_status(db, row, now)
+    if not pending:
+        raise ValueError("This review is no longer current.")
+    if actor == row["author"] or actor != pending[0]:
         raise ValueError("Only the next reviewer can decide this version.")
     return proof, pending
 
@@ -733,7 +742,7 @@ def versions(db, actor, *, review=False, now=None):
             if not _supported(db, row, now):
                 continue
             if review:
-                _independent(db, row, actor, now)
+                _, pending = _independent(db, row, actor, now)
         except ValueError:
             continue
         check = json.loads(row["validation"])
@@ -744,9 +753,12 @@ def versions(db, actor, *, review=False, now=None):
                     personal=bool(scope) and row["personal"] == row["version"], created=row["created"])
         if row["state"] in ("pending", "checked"):
             try:
-                pending = _remaining(db, row, _proof(db, row, now) if row["evidence"] else None)
+                if not review:
+                    _, pending = _review_status(db, row, now)
                 if pending:
                     card.update(awaiting=pending[0], reviews_left=len(pending))
+                else:
+                    card["review_closed"] = True
             except ValueError:
                 card["review_changed"] = True
         elif row["state"] == "rejected":

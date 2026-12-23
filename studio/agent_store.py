@@ -94,6 +94,15 @@ def _reservations(db):
     return db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='reserved_goals'").fetchone()
 
 
+def reserved_transfer(db, item):
+    """Management of a reserved goal extends to the program it produced."""
+    return (item["kind"] == "tool" and _reservations(db) and db.execute("""
+        SELECT 1 FROM checkpoints JOIN reserved_goals USING (goal)
+        WHERE phase='learn' AND json_extract(value,'$.decision')='author'
+        AND json_extract(value,'$.id')=? AND json_extract(value,'$.version')=? LIMIT 1""",
+        (item["ref"], item["version"])).fetchone() is not None)
+
+
 def restrict_inference(db, goal):
     """Keep every future model step of this goal on the built-in CPU routes."""
     db.execute("""CREATE TABLE IF NOT EXISTS local_goals(

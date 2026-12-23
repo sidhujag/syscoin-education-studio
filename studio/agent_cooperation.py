@@ -8,7 +8,7 @@ from dataclasses import asdict, dataclass
 import json
 import sqlite3
 
-from . import agent_inference, agent_local, agent_outcomes, agent_practice, agent_review, agent_tools, org_expenses
+from . import agent_inference, agent_local, agent_outcomes, agent_practice, agent_relay, agent_review, agent_tools, org_expenses
 from .agent_connector import Unavailable
 from .agent_mission import Mission
 from .agent_store import digest, identifier, text
@@ -58,9 +58,9 @@ def _delivery(agent, goal):
                 learned=learned, steps=list(steps))
 
 
-def _deliver(person, other, request, parent=""):
+def _deliver(person, other, request, assigned, parent=""):
     """A committed relay write and an inbox read are separate receipts."""
-    person.sync(only=request)
+    person._sync(request, assigned=assigned)
     if not any(r["operation"] == request and r["state"] in ("delivered", "received", "answered")
                for r in person.outbox()):
         raise Unavailable("Check the sender's original delivery receipt.")
@@ -70,11 +70,11 @@ def _deliver(person, other, request, parent=""):
         raise Unavailable("Check the original peer delivery.")
 
 
-def _asked(person, other, operation):
+def _asked(person, other, operation, assigned):
     """Select and transfer only the request. A private log is never the question."""
-    request = person.message(other._binding.actor, "Can you share a checked method for our assignment?",
-                             kind="question", operation=operation)
-    _deliver(person, other, request)
+    request = agent_relay.queue(person, other._binding.actor, "Can you share a checked method for our assignment?",
+                                kind="question", operation=operation, reserved=True)
+    _deliver(person, other, request, assigned)
     return dict(request=request, peer=other._binding.actor, calls=[])
 
 
@@ -154,7 +154,7 @@ class Challenge:
                 offers.append(offer)
         return offers
 
-    def _respond(self, member, case, jobs, *, shared):
+    def _respond(self, member, case, jobs, assigned, *, shared):
         for job in jobs:
             trace = job.get("trace", {})
             if trace.get("peer") != member or self.tasks[job["need"]][0] != case:
@@ -166,11 +166,12 @@ class Challenge:
             try:
                 # The relay checks the original reply checksum on replay.
                 # Never send a different draft already queued by this person.
-                answer = author.reply(request, "A reviewed method is available for our assignment." if shared
-                                      else "I have no new reviewed method to share for this assignment.")
+                body = ("A reviewed method is available for our assignment." if shared
+                        else "I have no new reviewed method to share for this assignment.")
+                answer = agent_relay.queue(author, "", body, kind="reply", parent=request, reserved=True)
             except ValueError:
                 raise Unavailable("A separate answer owns the original question.") from None
-            _deliver(author, self.people[job["member"]].agent, answer, request)
+            _deliver(author, self.people[job["member"]].agent, answer, assigned, request)
 
     def _step(self, job, jobs):
         case, member = self.tasks[job["need"]]
@@ -178,14 +179,23 @@ class Challenge:
         agent, problem = person.agent, self.problems[case]
         operation = job["operation"]
         method, _, choice = job["method"].partition(":")
+        goal = job.get("goal")
+
+        def assigned(_db=None, _row=None):
+            active = self.board.inspect()["active"]
+            if not active or active["operation"] != operation or active.get("goal") != goal:
+                raise Unavailable("The assignment is no longer current.")
+            return "withdrawal" not in active
+
+        if not goal and not assigned():
+            return dict(state="held", operation=operation, reason="The assignment was withdrawn.")
         if method == "ask":
             peer = self.people[choice].agent
             if choice not in agent.contacts():
                 raise Unavailable("The chosen contact is no longer eligible.")
-            return _asked(agent, peer, operation), "inconclusive", "A peer received a request for a method."
+            return _asked(agent, peer, operation, assigned), "inconclusive", "A peer received a request for a method."
 
         effort, route = choice.split(":", 1)
-        goal = job.get("goal")
         if not goal:
             goal = agent.goal(self.objective, text=problem.brief, operation=operation,
                 selection=problem.selection if method != "answer" else None,
@@ -204,14 +214,8 @@ class Challenge:
                     "SELECT 1 FROM originated WHERE goal=?", (goal,)).fetchone()):
                 raise Unavailable("Reconcile the outstanding work on its original device.")
         if state in ("ready", "routing", "route_check") or (state == "held" and phase == "tool"):
-            if "withdrawal" in job:
+            if not assigned():
                 return dict(state="held", operation=operation, goal=goal, reason="The assignment was withdrawn.")
-
-            def assigned(_db, _row):
-                # The coordinator can withdraw while the catalogue read is in flight.
-                active = self.board.inspect()["active"]
-                return bool(active and active["operation"] == operation and active.get("goal") == goal
-                            and "withdrawal" not in active)
 
             # Keep the route fence through practice and the first inference.
             # A lost shared tool response reuses its exact operation key.
@@ -221,11 +225,18 @@ class Challenge:
         if state not in ("completed", "failed", "help"):
             return dict(state=state, operation=operation, goal=goal)
         trace = _delivery(agent, goal)
+        # A complete local result may still be waiting for a handoff. Keep
+        # its incurred costs, but cancellation ends authority for new work.
+        stopped = trace, "inconclusive", "The assignment was withdrawn."
+        if not assigned():
+            return stopped
         learned = trace["learned"]
         if learned and learned["decision"] == "author":
             review = agent_review.inspect_candidate(agent, {k: p.agent for k, p in self.people.items()},
                       learned, objective=org_expenses.objective_id(self.objective), cases=problem.holdouts,
-                      goal=goal, demonstrations=digest(person.examples[case]))
+                      goal=goal, demonstrations=digest(person.examples[case]), assigned=assigned)
+            if not assigned():
+                return stopped
             if "awaiting" in review:
                 return dict(state="review", operation=operation, **review)
             trace["review"] = review
@@ -237,10 +248,10 @@ class Challenge:
                                   (learned["id"], agent.actor, learned["version"])).fetchone():
                         agent_tools.rollback(db, agent.actor, learned["id"], learned["version"],
                                              reason="The shared candidate was rejected.", now=agent_local.now())
-                self._respond(member, case, jobs, shared=False)
+                self._respond(member, case, jobs, assigned, shared=False)
                 return trace, "rejected", "The independent reviewer rejected the candidate."
         if method == "practice":
-            self._respond(member, case, jobs, shared="review" in trace)
+            self._respond(member, case, jobs, assigned, shared="review" in trace)
         matched = (trace["state"] == "completed" and trace["answer"].strip() == problem.expected.strip()
                    and any(x["passed"] for x in trace["attempts"]))
         if matched and self.witness:

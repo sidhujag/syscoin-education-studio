@@ -27,9 +27,11 @@ function group(label,rows,empty){
 }
 function version(t){
   const scope=t.scope==="review"?"For review":t.shared?"Shared now":t.personal?"Personal use":"Inactive";
-  const approval=t.state==="approved"&&!t.shared?"Previously approved":state[t.state];
+  const approval=t.review_changed||t.review_closed?"Review closed":
+    t.state==="approved"&&!t.shared?"Previously approved":state[t.state];
   return line(t.name+" · v"+t.version,approval,scope,
     t.review_changed&&"Reporting line changed. Submit a new revision",
+    t.review_closed&&"Check the latest version",
     t.awaiting&&(t.reviews_left===1?"Final review by ":"Next review by ")+(t.reviewer_name||t.awaiting),
     t.reviews_left>1&&t.reviews_left+" sign-offs left",
     t.tested!=null&&"Author tests "+t.passed+"/"+t.tested,

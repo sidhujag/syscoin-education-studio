@@ -440,7 +440,7 @@ def _origin(card):
 def _experience(*items):
     # Compare presentation-independent text only here. Keep original sources,
     # signatures and request identities byte for byte.
-    return digest([x.strip() if isinstance(x, str) else x for x in items])
+    return digest(["\n".join(x.splitlines()).strip() if isinstance(x, str) else x for x in items])
 
 
 def _observed(card, reports):

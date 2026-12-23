@@ -75,7 +75,7 @@ def _tools(db, actor, now):
         for row in rows:
             item = {k: row[k] for k in ("id", "version", "name", "state", "tested", "passed", "shared") if k in row}
             item["scope"] = "review" if reviewing else "author"
-            for key in ("awaiting", "reviews_left", "review_changed"):
+            for key in ("awaiting", "reviews_left", "review_changed", "review_closed"):
                 if key in row:
                     item[key] = row[key]
             if "awaiting" in row:

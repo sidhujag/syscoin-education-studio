@@ -14,6 +14,13 @@ def submit(db, entry, author, data):
     org_tool_review.start(db, "peer", entry, data["version"], author, digest(data))
 
 
+def published(db, entry, data):
+    """Only a recorded final release makes an inactive submission public history."""
+    return agent_tools.installed(db) and db.execute("""SELECT 1 FROM agent_tool_decisions
+        WHERE tool=? AND version=? AND digest=? AND actor='coordinator' AND decision='approve'""",
+        (key(entry), data.get("version"), digest(data))).fetchone() is not None
+
+
 def status(db, entry, author, data, state):
     """A post has a different immutable ID for every version, including forks."""
     if not data.get("artifact_digest") or not agent_tools.installed(db):

@@ -294,6 +294,61 @@ class Cooperation(TestCase):
         with author.store() as db:
             self.assertFalse(agent_inference.deliveries(db, author.actor, first["trace"]["goal"])[0]["checked"])
 
+    def test_withdrawn_assignment_cannot_restart_a_pending_transfer(self):
+        c = charter(self.home, create=True, include_update=False)
+        for state in ("inconclusive", "ready", "ready"):
+            self.assertEqual(c.tick()["state"], state)
+        with patch.object(Studio, "send", side_effect=TimeoutError("Offline")) as send:
+            self.assertEqual(c.tick()["state"], "held")
+            send.assert_called_once()
+        active = c.board.inspect()["active"]
+        c.board.withdraw(active["operation"], "Test cancelled.")
+        with patch.object(Studio, "send", side_effect=AssertionError("Cancelled delivery")):
+            cold = charter(self.home, include_update=False)
+            self.assertIn(cold.tick()["state"], ("withdrawn", "held"))
+            cold.people[active["member"]].agent.sync()
+
+    def test_reconnecting_a_worker_does_not_send_an_interrupted_assignment_reply(self):
+        c = charter(self.home, create=True, include_update=False)
+        for _ in range(6):
+            event = c.tick()
+            if event["state"] == "review":
+                break
+        self.assertEqual(event["state"], "review")
+        sign(c, event)
+        with patch("studio.agent_relay.send", side_effect=OSError("Connection dropped")) as send:
+            self.assertEqual(c.tick()["state"], "held")
+            send.assert_called_once()
+        c.board.withdraw(c.board.inspect()["active"]["operation"], "Test cancelled.")
+        c = charter(self.home, include_update=False)
+        c.tick()
+        author, reader = (c.people[name].agent for name in PEOPLE)
+        blocked, = author.outbox()
+        note = author.message(reader.actor, "Unrelated note.")
+        author.sync()
+        author.sync(only=blocked["operation"])
+        reader.sync()
+        self.assertEqual([row["operation"] for row in reader.inbox()], [note])
+        self.assertEqual({row["operation"]: row["state"] for row in author.outbox()},
+                         {note: "delivered", blocked["operation"]: "unknown"})
+
+    def test_withdrawal_after_upload_stops_the_queued_evaluation(self):
+        c = charter(self.home, create=True, include_update=False)
+        for state in ("inconclusive", "ready", "ready"):
+            self.assertEqual(c.tick()["state"], state)
+        active = c.board.inspect()["active"]
+        send = Studio.send
+
+        def delivered(*args, **kwargs):
+            result = send(*args, **kwargs)
+            c.board.withdraw(active["operation"], "Cancelled after delivery.")
+            return result
+
+        with patch.object(Studio, "send", delivered), patch.object(agent_review.agent_tools, "evaluate") as run:
+            self.assertEqual(c.tick()["state"], "held")
+            cold = charter(self.home, include_update=False)
+            self.assertIn(cold.tick()["state"], ("withdrawn", "held"))
+            run.assert_not_called()
     def test_only_authorized_reviewer_can_switch_shared_version(self):
         charter(self.home, create=True, grants={"protocol": ["read", "use", "relay"]})
         report = advance(lambda: charter(self.home), stop="held")

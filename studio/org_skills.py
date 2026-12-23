@@ -170,7 +170,12 @@ def _awaiting(db, row):
 
 
 def _available(db,who,row):
-    if row["active"]!=row["revision"] or row["state"]!="approved":
+    return row["active"]==row["revision"] and _approved_for(db,who,row)
+
+
+def _approved_for(db,who,row):
+    """An inactive predecessor must still qualify for use before restoration."""
+    if row["state"]!="approved":
         return False
     if row["studio"]:
         reviewer = _reviewer(db,row)
@@ -356,7 +361,7 @@ def _verified(db, row, *, reviewer=None):
 
 def adopt(db, actor, now, id, revision, decision, reason):
     """Explicit manager approval or rollback of a pinned, independently tested revision."""
-    _member(db,actor)
+    who = _member(db,actor)
     row = _version(db,id,revision)
     requested = row["studio"]
     if decision!="withdraw_studio" or actor!=row["author"]:
@@ -370,7 +375,7 @@ def adopt(db, actor, now, id, revision, decision, reason):
         restore = row["parent"]
         if restore:
             previous = _version(db,id,restore)
-            if previous["state"]!="approved" or not _verified(db,previous):
+            if not _approved_for(db,who,previous):
                 restore = 0
         db.execute("UPDATE org_skills SET active=? WHERE id=?",(restore,id))
         _close(db,row,"rolled_back")

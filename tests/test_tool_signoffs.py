@@ -3,7 +3,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase
 
-from studio import agent_tools as tools, org_skills as skills, org_store as store
+from studio import agent_tools as tools, org_skills as skills, org_store as store, org_tool_review
 from tests.test_agent_tools import NOW, TRAIN, BLIND
 from tests.test_org_skills import apply, PROPOSE
 
@@ -78,6 +78,20 @@ class Signatures(TestCase):
             with self.assertRaises(ValueError):
                 tools.approve(db, self.route[1], key, 3, now=NOW, reason="Missing new sign-off")
 
+    def test_author_and_reviewer_agree_which_version_can_be_signed(self):
+        with self.write() as db:
+            key = self.prepare(db)
+            tools.approve(db, self.route[0], key, 1, now=NOW, reason="Verified")
+            self.prepare(db, 2)
+            newest, old = tools.versions(db, self.author, now=NOW)
+            self.assertNotIn("awaiting",old)
+            self.assertTrue(old["review_closed"])
+            self.assertNotIn("review_changed", old)
+            self.assertEqual(newest["awaiting"],self.route[0])
+            self.assertFalse(tools.versions(db, self.route[1], review=True, now=NOW))
+            self.assertEqual([v["version"] for v in tools.versions(
+                db, self.route[0], review=True, now=NOW)], [2])
+
     def test_an_ancestor_change_holds_approval_and_use_even_if_tester_unchanged(self):
         for completed in (False,True):
             with self.subTest(completed=completed), self.write() as db:
@@ -87,6 +101,7 @@ class Signatures(TestCase):
                 db.execute("UPDATE org_members SET parent_id='engineering' WHERE id=?", (self.route[1],))
                 self.assertFalse(self.shared(db))
                 if not completed:
+                    self.assertTrue(tools.versions(db, self.author, now=NOW)[0]["review_changed"])
                     with self.assertRaises(ValueError):
                         tools.approve(db,self.route[1],key,1,now=NOW,reason="Stale")
                     tools.withdraw(db,self.author,key,1,now=NOW,reason="Replacement")
@@ -110,6 +125,23 @@ class Signatures(TestCase):
                 skills.adopt(db,actor,NOW,1,1,"promote_studio","Reviewed")
         with self.write() as db:
             self.assertTrue(skills.discover(db, "marketing", PROPOSE["intent"], NOW))
+
+    def test_rollback_cannot_reactivate_a_calculation_missing_a_signature(self):
+        with self.write() as db:
+            for revision in (1, 2):
+                if revision == 2:
+                    db.execute("UPDATE org_members SET parent_id='engineering' WHERE id=?", (self.route[1],))
+                proposal = dict(PROPOSE,action="propose_studio",id=revision-1,revision=revision-1)
+                self.assertIn("awaits", apply(db,self.author,**proposal))
+                self.assertIn("passed", apply(db,self.route[0],action="test",id=1,revision=revision,
+                                             example=[3,10,7],expected=7))
+                for manager in org_tool_review.path(db, self.author):
+                    skills.adopt(db,manager,NOW,1,revision,"promote_studio","Verified")
+                self.assertTrue(skills.discover(db,"marketing",PROPOSE["intent"],NOW))
+            reply = skills.adopt(db,self.route[0],NOW,1,2,"rollback","Review again")
+            self.assertIn("disabled",reply)
+        with self.write() as db:
+            self.assertEqual(db.execute("SELECT active FROM org_skills WHERE id=1").fetchone()[0], 0)
 
     def connect(self, actor, *rights):
         from studio.agent import Agent

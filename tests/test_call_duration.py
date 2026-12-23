@@ -45,6 +45,13 @@ class Owner(TestCase):
         self.assertEqual(self.report(edge("guest","Visitor",kind="update",at=1210,host=True),
                                      edge("lead",kind="leave",at=1220), organizer="Visitor"), (False,True))
 
+    def test_new_organizer_can_resolve_an_ambiguous_name_but_departure_alone_cannot(self):
+        self.assertEqual(self.report(edge("p",host=True), edge("q",host=True),
+                                     edge("r","Chair",host=True)), (False,False))
+        self.assertEqual(self.report(edge("q",kind="leave",at=1120)), (False,False))
+        self.assertEqual(self.report(organizer="Chair"), (True,False))
+        self.assertEqual(self.report(edge("r",kind="leave",at=1130)), (False,True))
+
     def test_a_corrected_name_can_confirm_a_departure_already_in_the_roster(self):
         self.assertEqual(self.report(edge("lead",host=True), edge("guest","Observer"),
                                      organizer="Unmatched"), (False,False))

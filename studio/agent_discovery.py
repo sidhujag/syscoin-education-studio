@@ -1,12 +1,13 @@
 """Per-goal collaboration. Rank descriptions locally and pin one approved operation."""
 from bisect import bisect_right
 from itertools import accumulate
+from unicodedata import category
 import json
 import re
 import sqlite3
 
 from . import agent_relay, agent_synthesis, agent_tools, agent_wasm
-from .agent_store import encode, identifier, text
+from .agent_store import encode, identifier, task_title, text
 from .client_connector import WorkspaceOffline
 
 
@@ -176,11 +177,11 @@ def _reader_keys(reader):
     return reader["fields"] if "fields" in reader else [reader["field"]]
 
 
-def _surface(text):
+def _surface(text, *, identifiers=False):
     """Return the original name and header spans, opener and matching end of each outer field."""
     groups = []
     scan = 0
-    tokens = agent_synthesis.syntax(text)
+    tokens = agent_synthesis.syntax(text, identifiers=identifiers)
     while hit := _SURFACE.search(tokens, scan):
         first = hit.start()
         name = slice(*hit.span(1)) if hit[1] else None
@@ -189,7 +190,9 @@ def _surface(text):
             opening = agent_synthesis.delimiter(text, opener, tokens)
             scan = hit.end()
             if not agent_synthesis.enclosure(opening):
-                if agent_synthesis.closing(opening):
+                # Outside a group a word-final quote can be punctuation.
+                if agent_synthesis.closing(opening) and not (
+                        category(opening) == "Pf" and opener and text[opener-1].isalnum()):
                     return
                 stop = None
                 break
@@ -258,12 +261,11 @@ def _bind(reader, text, scoped):
             positions = ()
         start = end = head.stop
         if enclosed:
-            # Attached quotation and a join within a name can have the
-            # same spelling. Removing the mate exposes the joined reading.
-            # It must not disclose a competing field that the first hid.
+            # Attached quotes can also join names. Check all joins together
+            # so a second name cannot hide a conflicting field.
             if agent_synthesis.infix(text, opener, text[opener]):
                 alternate = text[opener-1:stop]  # include the adjoining word character
-                other = _surface(alternate)
+                other = _surface(alternate, identifiers=True)
                 if other is None or any(n and n.start and alternate[n] in keys for n, *_ in other):
                     return
                 if not keys and agent_synthesis.positions(reader, alternate):
@@ -413,7 +415,7 @@ def _literal(card, goal, source):
     """Free-form requests go to the agent. A complete method or field name needs no model."""
     if not goal:
         return False
-    named = goal in (card["name"].strip(), card["purpose"].strip())
+    named = task_title(goal) in (task_title(card["name"]), task_title(card["purpose"]))
     reader = card.get("reader")
     if not reader:
         return named

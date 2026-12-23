@@ -182,6 +182,18 @@ class Records(TestCase):
             task = self.agent.goal("Target", tool="Target", exact=True, **source_ref.record(paired))
             self.assertEqual(self.agent.run(goal=task, steps=3).get("text"), "gold")
 
+    def test_adjacent_identifiers_cannot_conceal_a_second_value(self):
+        for count in (1, 2, 4):
+            joined = "item‘code[old] " * count
+            end = "authors’ comments " * count
+            with self.subTest(count=count):
+                text = "target[x] " + joined + "target[y] " + end
+                task = self.agent.goal("Target", tool="auto", exact=True, **source_ref.record(text))
+                with patch.object(agent_tools, "execute", side_effect=AssertionError("Ambiguous record")):
+                    self.assertEqual(self.agent.run(goal=task, steps=3)["state"], "help")
+                self.agent.replan(task, tool="Target", selection=source_ref.locate(text, "target[y]"))
+                self.assertEqual(Agent(self.agent.path).run(goal=task, steps=3)["text"], "y")
+
     def test_row_names_use_the_same_boundary_as_field_names(self):
         label = "Row E"
         for suffix in ("\u0301", "‿8", "–8", "\u200d7", "7", "'K", "’K", ""):

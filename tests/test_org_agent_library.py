@@ -7,6 +7,7 @@ from studio import agent_arrival, agent_history, agent_wasm, org_agent_library a
 from studio import org_peer_resources as resources, org_peers, org_primary, org_semantic, org_shared_work
 from studio import org_store as store
 from studio.agent_store import digest, encode
+from tests import peer_reviews
 from tests import test_arrival_context as context, test_arrival_mail as legacy, test_peer_records as peers
 from tests.test_agent_tools import copy_tool
 from tests.test_org_semantic import Vectors
@@ -34,6 +35,7 @@ class Library(TestCase):
         self.p, self.t, self.actor = f.p, f.t, f.b
         self.p.service.swarm.org_index = org_semantic.Index(Vectors())
         self.ada = f.ada.sync()["actor"]
+        self.runner = agent_wasm.run
         self.enterContext(patch.object(agent_wasm, "run", side_effect=AssertionError("No tool execution")))
         self.enterContext(patch.object(org_peers.Board, "fetch", side_effect=AssertionError("No artifact")))
 
@@ -42,7 +44,10 @@ class Library(TestCase):
         return knowledge.remember(db, now=self.p.now, body=body, **dict(fields, **kw))
 
     def tool(self, *, target=None, author=None, **kw):
-        return self.t.post(author or self.f.ada, method(target or self.t.key, **kw))
+        ref = self.t.post(author or self.f.ada, method(target or self.t.key, **kw))
+        with self.p.db() as db, patch.object(agent_wasm, "run", self.runner):
+            peer_reviews.review(db, self.p.now, ref)
+        return ref
 
     def page(self, query="Compiler", *, actor=None, **options):
         def authorize(action, table, *args):
@@ -397,6 +402,8 @@ class Credit(TestCase):
         a, b = f.a.sync(), f.b.sync()
         target = f.a.publish(need(), grant=a["grant"], operation="ask")["id"]
         ref = f.a.publish(method(target), grant=a["grant"], operation="method")["id"]
+        with f.w.db(write=True) as db:
+            peer_reviews.review(db, f.w.now, ref)
         passed = evidence(ref, "pass", "sample")
         key = f.b.publish(passed, grant=b["grant"], operation="check")["id"]
         f.b.publish(evidence(ref, "used", "fresh", validation=passed["receipt"]),

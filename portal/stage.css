@@ -6,6 +6,7 @@
 .studio-stage .stage-viewport button[aria-pressed=true]{width:max(1280px,160%);height:auto;aspect-ratio:16/9;cursor:zoom-out}
 .stage-player{max-height:100%;height:100%}
 .stage-notice{display:block;color:var(--mint)}
+.stage-retry{margin-top:8px;min-height:44px}
 @container (min-width:540px){.stage-player .stage-text{display:none}}
 @container (width<540px){.stage-player canvas{display:none}}
 .stage-text{padding:12px;border-radius:10px;line-height:1.35;background:linear-gradient(120deg,#142e27,#0b191b)}

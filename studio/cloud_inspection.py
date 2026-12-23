@@ -7,7 +7,7 @@ import re
 
 from . import agent_tools, cloud_learning, org_capacity, org_decisions, org_dispatch, org_grants
 from . import org_enrollment_signup, org_expenses, org_outcome_costs, org_pods, org_reviews
-from . import org_routes, org_runtime, org_sessions, org_store
+from . import org_peer_methods, org_routes, org_runtime, org_sessions, org_store
 
 
 def _inference(db, swarm, actor, now):
@@ -56,7 +56,7 @@ def _decisions(db, actor):
     if agent_tools.installed(db):
         decisions.extend(dict(row) for row in db.execute("""SELECT created at,'tool' kind,decision action,
             substr(tool,1,8) tool,version FROM agent_tool_decisions WHERE actor=?
-            AND decision IN ('submit','checked','rejected','approve','rollback','withdraw')
+            AND decision IN ('submit','checked','rejected','reject','endorse','approve','rollback','withdraw')
             ORDER BY id DESC LIMIT 6""", (actor,)))
     if org_reviews.installed(db):
         decisions.extend(dict(row) for row in db.execute("""SELECT at,'assessment' kind,outcome action
@@ -70,10 +70,16 @@ def _tools(db, actor, now):
     cards = []
     if not agent_tools.installed(db):
         return cards
-    for reviewing in (False, True):
-        for row in agent_tools.versions(db, actor, review=reviewing, now=now):
-            item = {k: row[k] for k in ("id", "version", "name", "state", "tested", "passed", "shared")}
+    for reviewing, rows in ((False, agent_tools.versions(db, actor, now=now)),
+                            (True, org_peer_methods.reviews(db, actor, now))):
+        for row in rows:
+            item = {k: row[k] for k in ("id", "version", "name", "state", "tested", "passed", "shared") if k in row}
             item["scope"] = "review" if reviewing else "author"
+            for key in ("awaiting", "reviews_left", "review_changed"):
+                if key in row:
+                    item[key] = row[key]
+            if "awaiting" in row:
+                item["reviewer_name"] = org_store.member(db, row["awaiting"])["name"]
             item["personal"] = not reviewing and row["personal"]
             if trial := row.get("evaluation"):
                 item["independent"] = dict(passed=trial["passed"], tested=trial["total"])
@@ -187,7 +193,7 @@ def _attention(db, actor, now, view):
         elif status == "pending":
             yield "Inbox verification pending. Complete verification in Resources."
     if any(t["scope"] == "review" for t in view["tools"]):
-        yield "A tool needs review. Ask this member to check new examples before approving it."
+        yield "A tool needs review. Check its implementation and test results before signing off."
     requests = sum(item["lead_id"] == actor for item in org_decisions.owner_requests(db, now))
     if requests:
         yield f"Owner decisions · {requests}. Open Work to review and answer."

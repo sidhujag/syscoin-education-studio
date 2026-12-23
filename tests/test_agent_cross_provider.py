@@ -220,6 +220,13 @@ class CrossProvider(TestCase):
         self.assertEqual([s["text"] for s in result["result"]["speech"]], [SPOKEN_REPLY])
         self.assertEqual(self.speech("Which logs were discussed?"), [SPOKEN_REPLY, SPOKEN])
 
+    def test_explicit_call_reference_can_find_a_word_that_usually_describes_the_channel(self):
+        self.open()
+        self.finish(calls.line("Which action?"), dict(calls.line("I chose to send it.",500),role="assistant"))
+        self.assertIn("I chose to send it.", self.speech("Did we discuss send in the Studio call?"))
+        self.withdraw_reply()
+        self.assertNotIn("I chose to send it.", self.speech("Did we discuss send in the Studio call?"))
+
     def test_a_long_pause_does_not_link_unrelated_remarks(self):
         self.open()
         self.finish(calls.line(SPOKEN), dict(calls.line(SPOKEN_REPLY, 1301), role="assistant"))

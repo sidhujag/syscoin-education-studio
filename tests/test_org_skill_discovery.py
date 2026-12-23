@@ -149,11 +149,11 @@ class Discovery(TestCase):
         self.assertEqual(self.f.one("SELECT sum(charged) FROM org_turns")[0],2)
 
     def test_lookup_shows_only_redacted_authorized_cross_team_operation(self):
-        from tests.test_org_shared_skills import SHARE, CHECK, APPROVE
+        from tests.test_org_shared_skills import SHARE, CHECK, APPROVE, release
         with store.database(self.f.path,write=True) as db:
             self.assertIn("awaits",examples.apply(db,"operations",**SHARE))
-            for choice in (CHECK,APPROVE):
-                self.assertNotIn("held",examples.apply(db,"engineering-team",**dict(choice,id=2)))
+            self.assertIn("passed",examples.apply(db,"engineering-team",**dict(CHECK,id=2)))
+            self.assertIn("approved",release(db,**dict(APPROVE,id=2)))
         self.p.lookup = "@guides:word counts"
         self.run_skill(ident=2)
         self.p.turn("marketing",question="Any areas to explore?")

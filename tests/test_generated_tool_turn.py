@@ -7,6 +7,7 @@ from unittest import TestCase
 from unittest.mock import patch
 
 from scripts import replay_agent_tools as demo
+from tests.tool_signatures import sign_release
 from studio import agent_tools, agent_wasm, org_store as store
 from tests import test_cloud_context as hosted, test_agent_tools as fixtures
 
@@ -43,7 +44,7 @@ class Hosted(TestCase):
             return base(dict(result, agent_tool=choose(self.p.packets[-1])), **kwargs)
         self.enterContext(patch.object(hosted.wire, "response", reply))
 
-    def release(self):
+    def release(self, *, publish=True):
         def request(name):
             return dict(objective="local-test", now=self.f.now, request_id=name)
         with store.database(self.f.path, write=True) as db:
@@ -52,7 +53,8 @@ class Hosted(TestCase):
             key = result["id"]
             agent_tools.submit(db, "auxpow", key, 1, now=self.f.now)
             agent_tools.evaluate(db, "protocol", key, 1, fixtures.BLIND, **request("test"))
-            agent_tools.approve(db, "protocol", key, 1, now=self.f.now, reason="Both tests passed.")
+            if publish:
+                sign_release(db, "protocol", key, 1, now=self.f.now, reason="Both tests passed.")
             return key
 
     def lookup(self, query="@tools:diagnostics"):
@@ -100,6 +102,35 @@ class Hosted(TestCase):
         self.assertEqual(tuple(row), ("marketing", key, 1))
         self.assertEqual(self.f.one("SELECT sum(charged) FROM org_turns")[0], 2)
         self.assertTrue(self.f.rows("SELECT 1 FROM org_events WHERE member_id='marketing' AND body LIKE '%new value%'"))
+
+    def test_upstream_manager_inspects_source_and_requests_revision(self):
+        from studio import org_generated_tools as generated, org_lineage
+        key = self.release(publish=False)
+        query = "@tools:source:" + key + ":1"
+        pins = org_lineage.Inputs()
+        with store.database(self.f.path) as db:
+            for other in ("marketing", "engineering", "coordinator"):
+                self.assertFalse(generated.lookup(db, store.member(db, other), query, {}, pins, self.f.now))
+            review = generated.lookup(db, store.member(db, "protocol"), query, {}, pins, self.f.now)
+            self.assertIn("source", review["review_source"])
+            self.assertNotIn("tests", review["review_source"])
+            self.assertTrue(generated.current(db, pins.generated_tools, self.f.now))
+
+        self.p.lookup = query
+        votes = iter(("approve", "reject"))
+        self.respond(lambda _: action(next(votes), id=key, version=1, reason="Clarify the return type."))
+        self.p.turn("protocol", question="Review the exact program.")
+        with store.database(self.f.path) as db:
+            self.assertFalse(generated.current(db, pins.generated_tools, self.f.now))
+            self.assertFalse(agent_tools.discover(db, "marketing"))
+            card, = agent_tools.versions(db, "engineering", review=True)
+            self.assertEqual(card["reviews_left"], 2)
+        self.p.turn("engineering", question="Review this candidate.")
+        with store.database(self.f.path) as db:
+            own, = agent_tools.versions(db, "auxpow")
+            self.assertEqual((own["state"], own["revision_request"]), ("rejected", "Clarify the return type."))
+            self.assertFalse(agent_tools.versions(db, "coordinator", review=True))
+            self.assertFalse(agent_tools.discover(db, "marketing"))
 
     def test_no_unoffered_or_cross_member_source_access(self):
         key = self.release()
@@ -152,10 +183,10 @@ class Demonstration(TestCase):
         report = demo.replay(location)
         original, negative = report["evaluations"]
         self.assertEqual((original["passed"], negative["passed"], negative["baseline"]["passed"]), (2, 0, 2))
-        for idx in (4, 8):
+        for idx in (6, 10):
             self.assertNotEqual(report["trace"][idx]["worker_pid"], report["author_pid"])
         self.assertEqual([step["action"] for step in report["trace"]],
-                         ["synthesize", "submit", "evaluate", "approve", "run",
+                         ["synthesize", "submit", "evaluate", "approve", "approve", "approve", "run",
                           "synthesize", "submit", "evaluate", "run"])
         artifacts = [json.loads((location / f"generated-v{i}.json").read_text()) for i in (1, 2)]
         self.assertNotEqual(artifacts[0]["manifest"]["source"], artifacts[1]["manifest"]["source"])
@@ -189,7 +220,7 @@ class Evidence(TestCase):
             agent_tools.submit(db, "auxpow", key, 1, now=now)
             agent_tools.evaluate(db, "protocol", key, 1, fixtures.BLIND, objective="local",
                                  request_id="test", now=now)
-            agent_tools.approve(db, "protocol", key, 1, now=now, reason="Both cases matched.")
+            sign_release(db, "protocol", key, 1, now=now, reason="Both cases matched.")
             release, = agent_tools.discover(db, "marketing")
             self.assertNotIn(reviews.FACT, str(release))
         evidence.t.withdraw(evidence.note)
@@ -218,7 +249,7 @@ class Evidence(TestCase):
             agent_tools.submit(db, "auxpow", key, 1, now=now)
             agent_tools.evaluate(db, "protocol", key, 1, fixtures.BLIND,
                                  objective="example", request_id="independent", now=now)
-            agent_tools.approve(db, "protocol", key, 1, now=now, reason="Matches.")
+            sign_release(db, "protocol", key, 1, now=now, reason="Matches.")
             visible = org_generated_tools.lookup(db, store.member(db, "marketing"), "@tools:red", {}, inputs, now)
             self.assertIn(reviews.FACT, str(visible))
             self.assertTrue(inputs.current(db, now))
@@ -249,8 +280,9 @@ class Evidence(TestCase):
         packet = evidence.turn(reviewer, "Check the tool for Red v12 compatibility.", agent_tool=action("evaluate",
                                  id=key, version=1, cases=cases))
         self.assertIn(reviews.FACT, str(packet))
-        evidence.turn(reviewer, "Approve it", agent_tool=action("approve", id=key, version=1,
-                        reason="The two independent tests passed."))
+        for manager in (reviewer, "engineering", "coordinator"):
+            evidence.turn(manager, "Review the candidate", agent_tool=action("approve", id=key, version=1,
+                            reason="The two independent tests passed."))
         with store.database(evidence.f.path) as db:
             release, = agent_tools.discover(db, "marketing")
             self.assertNotIn(reviews.FACT, str(release))

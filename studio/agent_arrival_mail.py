@@ -198,7 +198,7 @@ def _next(db, reference, messages, mail_tools, fallback, deferred, decide=False)
 
 def _plain_bound(objective, material, note):
     """Use the same private prefix as the selected generative reply."""
-    prompt = note + " ".join(objective.split()) + "\n" + material
+    prompt = note + agent_store.task_title(objective) + "\n" + material
     return agent_inference._bound(prompt, "", None)
 
 

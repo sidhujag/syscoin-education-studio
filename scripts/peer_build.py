@@ -2,7 +2,7 @@
 
 Run python -m scripts.peer_build with STUDIO_TEST_PG_URL set to a disposable
 loopback server, or add --offline to use the in-memory block adapter. Requires
-the tools extra, GNU make and cc. Only the two formation turns are simulated.
+the tools extra, GNU make and cc. Formation and management decisions are simulated.
 """
 import argparse
 import json
@@ -11,6 +11,7 @@ from time import perf_counter_ns
 
 from scripts.autonomous_build import _build, _sample
 from studio import agent_peer_work as work, agent_peers, org_expenses
+from tests import peer_reviews
 from tests.peer_workspace import peer_workspace
 
 
@@ -79,6 +80,14 @@ def _arm(team, worker, operation, cases, *, share, examples=None, checks=None):
     return summary, attempts
 
 
+def _review(team, ref):
+    """Synthetic managers, fresh public checks, independent of both personal budgets."""
+    examples = [_sample(), _sample(compound=True)]
+    with team.db(write=True) as db:
+        peer_reviews.review(db, team.now, ref, examples)
+    return dict(simulated_signatures=True, tool_calls=1, executions=len(examples))
+
+
 def _hosted(team):
     with team.db() as db:
         return dict(db.execute("""SELECT count(*) turns, sum(t.charged) model_calls,
@@ -127,6 +136,7 @@ def run(*, postgres=True):
         setup = _hosted(team)
         alone, local = _arm(team, 1, "alone", cases, share=False, checks=blind)
         author, creation = _arm(team, 0, "author", author_case, share=True, examples=examples)
+        review = _review(team, work.report(team.reopen(0), "author")["posted"])
         unchecked, visible = _arm(team, 1, "visible", cases, share=True)
         shared, checked = _arm(team, 1, "checked", cases, share=True, checks=blind)
         evidence = _evidence(team)
@@ -146,7 +156,7 @@ def run(*, postgres=True):
     return dict(storage="postgres" if postgres else "offline-blocks", limits_per_approval=LIMITS,
                 hosted_setup=setup, hosted_calls_after_placement=final["model_calls"] - setup["model_calls"],
                 reader=dict(alone=alone, visible_without_checks=unchecked, validated=shared),
-                author=author, method=lifecycle, evidence=evidence, author_plus_validated=joint,
+                author=author, review=review, method=lifecycle, evidence=evidence, author_plus_validated=joint,
                 all_personal_attempts=_cost(local + creation + visible + checked),
                 timing="Each approval ends at completion or first wait. Waiting work is stopped before continuing. "
                        "Elapsed covers approval and cold worker polls. Wasm receipt time includes compile and IPC. "

@@ -213,6 +213,8 @@ class _ForwardedAudio:
         pending=deque()
         buffered=0
         lost=0
+        restart=[]
+        at_caption=0
 
         def keep(limit=0):
             # Caption boundaries are sample offsets, not packet boundaries.
@@ -224,7 +226,42 @@ class _ForwardedAudio:
                 if count<len(pcm):
                     pending.appendleft((packet,pcm[count:]))
 
+        def resume():
+            # After a question an unlabeled prefix can still be the tail of
+            # the interrupted reply. Resolve the *range* of the new speech,
+            # independent of how it was divided into packets or captions.
+            nonlocal lost
+            start=restart[0].start_ms
+            duration=(restart[-1].end_ms-start)*48
+            if self.cursor<self.input_end:
+                keep(duration + buffered - at_caption)
+            if lost and duration>buffered:
+                self.cursor=restart[-1].end_ms
+            elif pending and duration>0:
+                self.cursor=start
+                self.muted=False
+                yield from pending
+            keep()
+            lost=0
+            for part in restart:
+                yield part,None
+            restart.clear()
+
         async for event in live:
+            if restart:
+                if event.type=="session.output_transcript.delta" and event.start_ms==restart[-1].end_ms:
+                    restart.append(event)
+                    if len(restart)>=32 or (event.end_ms-restart[0].start_ms)*48>=at_caption:
+                        for item in resume():
+                            yield item
+                    continue
+                # Untimed packets can arrive between two labels for the
+                # original buffer. Only its prefix can belong to the old turn.
+                continuation=(event.type=="session.output_audio.delta" and getattr(event,"start_ms",None) is None
+                              and buffered+len(event.delta)*3//4<=48000)
+                if not continuation and event.type!="session.usage.updated":
+                    for item in resume():
+                        yield item
             if self.muted:
                 if event.type=="session.input_transcript.delta":
                     keep()
@@ -254,22 +291,12 @@ class _ForwardedAudio:
                         self.suppressed=None
                     duration=(event.end_ms-event.start_ms)*48
                     if pending and self._resumed(event.start_ms):
-                        # After an interruption we buffered across the
-                        # question. Exclude the unconfirmed leading samples.
-                        # After silence alone the queue already begins at
-                        # the restart, even if the first word is shorter.
-                        if self.cursor<self.input_end:
-                            keep(duration)
-                        if lost and duration>buffered:
-                            # Don't release a sentence missing its beginning.
-                            self.cursor=event.end_ms
-                        elif pending and duration>0:
-                            self.cursor=event.start_ms
-                            self.muted=False
-                            for packet in pending:
-                                yield packet
-                        keep()
-                        lost=0
+                        at_caption=buffered
+                        restart.append(event)
+                        if self.cursor>=self.input_end or duration>=buffered:
+                            for item in resume():
+                                yield item
+                        continue
                     elif event.end_ms>self.cursor:
                         # A delayed label for the muted prefix accounts for
                         # only its own samples, not an entire later response.
@@ -277,6 +304,9 @@ class _ForwardedAudio:
                         lost=max(0,lost-duration)
                         self.cursor=event.end_ms
             yield event,None
+        if restart:
+            for item in resume():
+                yield item
 
     def play(self,floor,actor,frame):
         if not frame or not any(frame):
@@ -295,7 +325,8 @@ class _ForwardedAudio:
         if self.input_end>self.cursor:
             # A late caption can still label sound sent before the question.
             # None of those samples can belong to an answer after the question.
-            self.prior=(self.cursor-self.unplaced,event.start_ms,self.sent-self.unplaced,self.unplaced)
+            if self.unplaced:
+                self.prior=(self.cursor-self.unplaced,event.start_ms,self.sent-self.unplaced,self.unplaced)
             self.unplaced=0
             self.anchored=False
 
@@ -570,7 +601,10 @@ async def relay(socket,live,bot,actor,floor,record,*,confirmed=None,name=None,ca
                 if forwarded.anchored:
                     if caption.start_ms!=forwarded.cursor-forwarded.unplaced:
                         break
-                elif forwarded.windows or caption.end_ms-caption.start_ms!=forwarded.unplaced:
+                elif (forwarded.windows or caption.end_ms-caption.start_ms!=forwarded.unplaced
+                      or forwarded.queued_until-forwarded.unplaced/1000>=forwarded.started+caption.end_ms/1000):
+                    # Duration alone cannot place a leading label in a later
+                    # burst. Wait for a new source timestamp to resolve it.
                     break
             if following and not forwarded.anchored and caption.end_ms<following.start_ms:
                 # Do not bridge a break in both the source and delivery

@@ -7,6 +7,7 @@ from threading import Event
 from unittest import TestCase, skipUnless
 from unittest.mock import patch
 
+from tests.tool_signatures import sign_release
 from studio import agent_tools, org_expenses, org_store
 from studio.agent import Agent
 from studio.agent_connector import Studio, Unavailable
@@ -389,22 +390,95 @@ class Connector(TestCase):
                 "SELECT count(*) FROM agent_tool_decisions WHERE decision='withdraw'").fetchone()[0], 1)
 
     @skipUnless(find_spec("wasmtime"), "Optional tools runtime")
+    def test_transferred_program_needs_an_explicit_check_before_signing(self):
+        created = self.a.synthesize("crate", EXAMPLES, objective=QUESTION)
+        self.a.share("tool", created["id"], version=created["version"])
+        lead = Agent.create(self.root / "lead", "Mika")
+        manager = Studio(self.workspace, "protocol", clock=lambda: self.now)
+        manager.authorize(lead, kinds=["tool_signoff"], expires=NOW+500)
+        session = manager.session(lead.identity)
+        cases = [dict(input="b crate[ivy] -", output="ivy"), dict(input="b crate[birch].", output="birch")]
+        request = dict(cases=cases, operation="transfer-test", objective=QUESTION)
+        with patch.object(agent_tools.wasm, "run", side_effect=AssertionError("No execution authorized")):
+            self.a.sync()
+            offered, = manager.tool_reviews(session)
+            self.assertEqual(offered["state"], "pending")
+            self.assertIsNone(offered["tested"])
+            self.assertNotIn("tests", manager.review_source(session, offered)["manifest"])
+            with self.assertRaises(Unavailable):
+                manager.evaluate_tool(session, offered, **request)
+            with self.assertRaises(ValueError):
+                manager.decide_tool(session, offered, decision="approve", reason="No independent testing")
+        manager.authorize(lead, kinds=["review", "tool_signoff"], expires=NOW+500)
+        session = manager.session(lead.identity)
+        checked = manager.evaluate_tool(session, offered, **request)
+        self.assertTrue(checked["ok"])
+        self.assertEqual(manager.tool_decision(session, offered["id"], offered["version"])["decision"], "checked")
+        with self.assertRaises(Unavailable):
+            manager.evaluate_tool(session, offered, **request)
+        with org_store.database(self.workspace) as db:
+            runs = db.execute("SELECT actor,phase FROM agent_tool_runs").fetchall()
+            self.assertCountEqual([tuple(r) for r in runs], [("protocol","transfer"), ("protocol","review")])
+        current, = manager.tool_reviews(session)
+        with self.a.store() as private:
+            sent = agent_tools.publish(private, self.a.actor, created["id"], created["version"])
+        self.assertEqual(current["passed"], len(sent["manifest"]["tests"]))
+        self.assertEqual(manager.decide_tool(session,current,decision="reject",reason="Clarify supported input."),
+                         "rejected")
+        self.assertFalse(manager.tool_reviews(session))
+        self.assertFalse(self.b.search("crate"))
+
+    @skipUnless(find_spec("wasmtime"), "Optional tools runtime")
+    def test_failed_transfer_stops_before_the_fresh_cases(self):
+        created = self.a.synthesize("crate", EXAMPLES, objective=QUESTION)
+        self.a.share("tool", created["id"], version=created["version"])
+        self.a.sync()
+        lead = Agent.create(self.root / "lead", "Mika")
+        manager = Studio(self.workspace, "protocol", clock=lambda: self.now)
+        manager.authorize(lead, kinds=["review", "tool_signoff"], expires=NOW+500)
+        session = manager.session(lead.identity)
+        offered, = manager.tool_reviews(session)
+        cases = [dict(input="c crate[loam].", output="loam"), dict(input="d crate[sand].", output="sand")]
+        real = agent_tools.wasm.run
+
+        def failed_retest(source, contract, values):
+            response = real(source, contract, values)
+            response["cases"][0] = {"error": "Submitted example failed."}
+            return response
+
+        with patch.object(agent_tools.wasm, "run", side_effect=failed_retest) as ran:
+            result = manager.evaluate_tool(session, offered, cases=cases,
+                                           operation="failed-retest", objective=QUESTION)
+        ran.assert_called_once()
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["phase"], "transfer")
+        self.assertFalse(manager.tool_reviews(session))
+        self.assertEqual(manager.tool_decision(session, offered["id"], offered["version"])["decision"], "rejected")
+        with org_store.database(self.workspace) as db:
+            self.assertEqual([r[0] for r in db.execute("SELECT phase FROM agent_tool_runs")], ["transfer"])
+            self.assertIsNone(db.execute("SELECT 1 FROM agent_tool_holdouts").fetchone())
+        self.assertFalse(self.b.search("crate"))
+
+    @skipUnless(find_spec("wasmtime"), "Optional tools runtime")
     def test_scoped_tool_review_discovery_and_withdrawal(self):
         tool = self.a.synthesize("crate", EXAMPLES, objective=QUESTION)
         op = self.a.share("tool", tool["id"], version=tool["version"])
         first, second = self.copies()
-        receipt, = first.connect(self.host)
-        self.assertEqual(second.connect(self.host), [receipt])
+        with patch.object(agent_tools.wasm, "run", side_effect=AssertionError("Receipt ran the transfer")):
+            receipt, = first.connect(self.host)
+            self.assertEqual(second.connect(self.host), [receipt])
         self.assertEqual(receipt["reviewer"], "protocol")
         self.assertEqual(self.b.search("crate"), [])
         tid, version = receipt["id"], receipt["version"]
         with org_store.database(self.workspace, write=True) as db:
             self.assertEqual(db.execute("SELECT count(*) FROM agent_tool_versions").fetchone()[0], 1)
+            self.assertEqual(db.execute("SELECT count(*) FROM agent_tool_runs").fetchone()[0], 0)
+            self.assertEqual(agent_tools.discover(db, "auxpow", "crate", now=NOW), [])
             reviewed = agent_tools.evaluate(db, "protocol", tid, version,
                      [dict(input="c crate[log].rs", output="log"), dict(input="d crate[min] zz", output="min")],
                      objective=QUESTION, request_id="check", now=NOW)
             self.assertTrue(reviewed["ok"])
-            agent_tools.approve(db, "protocol", tid, version, now=NOW, reason="Verified separately.")
+            sign_release(db, "protocol", tid, version, now=NOW, reason="Verified separately.")
         reopened = Agent(self.b.path)
         reopened.connect(self.reader)
         item, = reopened.search("crate")

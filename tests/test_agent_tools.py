@@ -9,6 +9,7 @@ from tempfile import TemporaryDirectory
 from unittest import TestCase
 from unittest.mock import patch
 
+from tests.tool_signatures import sign_release
 from studio import agent_synthesis, agent_tools as tools, agent_wasm as wasm, org_store as store
 
 
@@ -312,7 +313,7 @@ class Registry(TestCase):
                 tools.submit(db, "auxpow", key, 1, reviewer="marketing", now=NOW)
             self.assertEqual(tools.submit(db, "auxpow", key, 1, now=NOW), "protocol")
             tools.evaluate(db, "protocol", key, 1, BLIND, **self.request("review"))
-            tools.approve(db, "protocol", key, 1, now=NOW, reason="Checked.")
+            sign_release(db, "protocol", key, 1, now=NOW, reason="Checked.")
         with store.database(path, write=True) as db:
             self.assertTrue(tools.discover(db, "marketing", shared_only=True))
             self.assertEqual(tools.export_state(db, "auxpow")["versions"], [])
@@ -353,7 +354,7 @@ class Registry(TestCase):
         with store.database(path, write=True) as db:
             self.assertTrue(tools.versions(db, "protocol", review=True, now=NOW))
             tools.evaluate(db, "protocol", remote, 1, BLIND, **self.request("check"))
-            tools.approve(db, "protocol", remote, 1, now=NOW, reason="Verified.")
+            sign_release(db, "protocol", remote, 1, now=NOW, reason="Verified.")
             self.assertTrue(tools.discover(db, "marketing", now=NOW))
             self.assertFalse(tools.discover(db, "marketing", now=NOW+10))
             with self.assertRaises(ValueError):

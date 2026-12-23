@@ -54,8 +54,8 @@ class Delivery(TestCase):
             self.assertEqual(db.execute("SELECT count(*) FROM org_portable_relay").fetchone()[0], 2)
             self.assertEqual(db.execute("SELECT count(*) FROM agent_tool_decisions WHERE decision='approve'")
                              .fetchone()[0], 1)
-            self.assertCountEqual([r[0] for r in db.execute("SELECT phase FROM agent_tool_runs")],
-                                  ["author", "review", "run"])
+            self.assertCountEqual([tuple(r) for r in db.execute("SELECT actor,phase FROM agent_tool_runs")],
+                                  [("protocol", "transfer"), ("protocol", "review"), ("protocol", "run")])
             ref, = db.execute("SELECT ref FROM agent_tool_runs WHERE phase='run'").fetchone()
         with reader.store() as db:
             self.assertEqual(db.execute("SELECT count(*) FROM org_cost_usage WHERE usage_ref=?", (ref,))

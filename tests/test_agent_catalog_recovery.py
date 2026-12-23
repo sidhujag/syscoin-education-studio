@@ -136,7 +136,9 @@ class Recovery(TestCase):
             if (job and job["method"].startswith("apply:") and job.get("goal") and any(
                     r["id"] == job["goal"] and r["phase"] == "summarize" for r in worker.inspect()["goals"])):
                 break
-            trial.tick()
+            event = trial.tick()
+            if event["state"] == "review":
+                cooperation.sign(trial, event)
         else:
             self.fail("Missing shared checkpoint")
         before = worker.inspect()["checkpoints"]

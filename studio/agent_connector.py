@@ -16,7 +16,7 @@ from .client_connector import Unavailable, WorkspaceOffline, operation_key
 from .agent_store import database, digest, encode, identifier, text
 
 
-_KINDS = {"memory", "result", "tool", "read", "use", "publication", "relay", "review"}
+_KINDS = {"memory", "result", "tool", "read", "use", "publication", "relay", "review", "tool_signoff"}
 _SCHEMA = (
     """CREATE TABLE IF NOT EXISTS org_portable_space (
         singleton INTEGER PRIMARY KEY CHECK(singleton=1), id TEXT NOT NULL)""",
@@ -239,6 +239,58 @@ class Studio:
             if origin != "transfer":
                 yield dict(card, operation=source, actor=card["author"], kind="tool", revision=card["version"])
 
+    def tool_reviews(self, binding):
+        """Return just the versions waiting for this manager, without private cases."""
+        with self._db() as db:
+            self._check(db, binding.identity, "tool_signoff", expected=binding)
+            return agent_tools.versions(db, self.actor, review=True, now=self._now())
+
+    def _pending_tool(self, db, binding, card):
+        self._check(db, binding.identity, "tool_signoff", expected=binding)
+        now = self._now()
+        for current in agent_tools.versions(db, self.actor, review=True, now=now):
+            if current == card:
+                return current["id"], current["version"], now
+        raise Unavailable("Refresh the review before deciding this version.")
+
+    def review_source(self, binding, card):
+        """Inspect the exact submitted program. This neither runs it nor grants access."""
+        with self._db() as db:
+            key, version, now = self._pending_tool(db, binding, card)
+            return agent_tools.implementation(db, self.actor, key, version, now=now)
+
+    def evaluate_tool(self, binding, card, *, cases, operation, objective):
+        """Run the submitted and independent cases under the first reviewer's authority."""
+        with self._db(write=True) as db:
+            key, version, now = self._pending_tool(db, binding, card)
+            self._check(db, binding.identity, "review", expected=binding)
+            return agent_tools.evaluate(db, self.actor, key, version, cases,
+                                        objective=objective, request_id=identifier(operation), now=now)
+
+    def decide_tool(self, binding, card, *, decision, reason):
+        """Sign the reviewed version or return it to its author for revision."""
+        with self._db(write=True) as db:
+            key, version, now = self._pending_tool(db, binding, card)
+            if decision == "reject":
+                agent_tools.reject(db, self.actor, key, version, now=now, reason=reason)
+                return "rejected"
+            if decision != "approve":
+                raise ValueError("Choose approve or reject.")
+            released = agent_tools.approve(db, self.actor, key, version, now=now, reason=reason)
+            return "published" if released else "endorsed"
+
+    def tool_decision(self, binding, key, version):
+        """Recover this manager's receipt after a lost reply, even after the queue moves on."""
+        with self._db() as db:
+            self._check(db, binding.identity, "tool_signoff", expected=binding)
+            if not agent_tools.installed(db):
+                return None
+            row = db.execute("""SELECT tool, version, digest, actor, decision, created
+                FROM agent_tool_decisions WHERE actor=? AND tool=? AND version=?
+                AND decision IN ('checked','rejected','endorse','approve','reject') ORDER BY id DESC LIMIT 1""",
+                (self.actor, key, version)).fetchone()
+            return dict(row) if row else None
+
     def methods(self, binding):
         """Fetch approved, executable descriptions without sending any personal query or input."""
         with self._db() as db:
@@ -366,7 +418,7 @@ class Studio:
                     result = agent_tools.import_candidate(db, self.actor, payload["tool"],
                                       objective=objective, request_id=operation, now=now)
                     metadata = {k: result[k] for k in ("id", "version", "digest")}
-                    if result["ok"]:
+                    if result.get("deferred") or result["ok"]:
                         metadata["review"] = "pending"
                         metadata["reviewer"] = agent_tools.submit(db, self.actor, result["id"],
                                                                   result["version"], now=now)

@@ -3,6 +3,7 @@ import json
 from unittest import TestCase
 from unittest.mock import patch
 
+from tests.tool_signatures import sign_release
 from studio import agent_decisions, agent_discovery, agent_local, agent_models, agent_tools, agent_wasm, org_store
 from studio import agent_synthesis, source_ref
 from studio.agent import Agent
@@ -360,6 +361,18 @@ class Records(TestCase):
                 key = self.agent.goal("target", tool="auto", exact=True, **source_ref.record(body))
                 self.assertEqual(self.agent.run(goal=key, steps=3).get("text"), "new")
 
+    def test_a_join_in_a_name_cannot_hide_a_separate_competing_field(self):
+        for left, right in ("‘’", "“”", "«»"):
+            for gap in (" ", "\r\n"):
+                data = f"target[A] m{left}target[B] target[C]{gap}editors{right} notes"
+                with self.subTest(data=data):
+                    key = self.agent.goal("target", tool="auto", exact=True, **source_ref.record(data))
+                    with patch.object(agent_tools, "execute", side_effect=AssertionError("Ambiguous input")):
+                        self.assertEqual(self.agent.run(goal=key, steps=3)["state"], "help")
+                    key = self.agent.goal("target", tool="auto", exact=True, args=data,
+                                          selection=source_ref.locate(data, "target[C]"))
+                    self.assertEqual(self.agent.run(goal=key, steps=3)["text"], "C")
+
     def test_quoted_data_cannot_hide_a_second_value_or_create_a_surface_field(self):
         for body in ("owner[O'Neil] target[A] supplier[D'Arcy] target[B]",
                      'memo="other="inside" target[A]"', '"target[A]"', "(target[A])", '“target[A]”',
@@ -665,7 +678,7 @@ class Providers(TestCase):
             result = agent_tools.evaluate(db, reviewer, *pair, examples("star", "planet"),
                                           objective=shared.NAME, request_id="second-review", now=t.now)
             self.assertTrue(result["ok"])
-            agent_tools.approve(db, reviewer, *pair, now=t.now, reason="Independent tests passed.")
+            sign_release(db, reviewer, *pair, now=t.now, reason="Independent tests passed.")
         goal = self.goal()
         with t.agent.store() as db:
             row = db.execute("SELECT * FROM goals WHERE id=?", (goal,)).fetchone()
@@ -754,7 +767,7 @@ class Providers(TestCase):
             result = agent_tools.evaluate(db, reviewer, *pair, blind, objective="echo",
                                           request_id="all-review", now=t.now)
             self.assertTrue(result["ok"])
-            agent_tools.approve(db, reviewer, *pair, now=t.now, reason="Independent tests passed.")
+            sign_release(db, reviewer, *pair, now=t.now, reason="Independent tests passed.")
         packet = "run 22: crate[other].\nrun 23: crate[driver]"
         goal = t.agent.goal("Return the full report about run 23.", args=packet,
                             tool="echo", shared=True, exact=True, contacts={})
@@ -825,7 +838,7 @@ class PortableReader(shared.Connected):
             result = agent_tools.evaluate(db, reviewer, *pair, samples("riscv", "mips"),
                                           objective="Architecture", request_id="check", now=self.now)
             self.assertTrue(result["ok"])
-            agent_tools.approve(db, reviewer, *pair, now=self.now, reason="Fresh tests passed.")
+            sign_release(db, reviewer, *pair, now=self.now, reason="Fresh tests passed.")
 
     def test_verified_field_with_unrelated_title_survives_transfer_and_restart(self):
         card, = self.agent.search("Architecture")
@@ -878,7 +891,7 @@ class FormattedReaders(shared.Connected):
                 checked = agent_tools.evaluate(db, reviewer, *pair, samples("ccc", "ddd"),
                                                objective=title, request_id="review", now=self.now)
                 self.assertTrue(checked["ok"])
-                agent_tools.approve(db, reviewer, *pair, now=self.now, reason="Checked.")
+                sign_release(db, reviewer, *pair, now=self.now, reason="Checked.")
         else:
             result = self.agent.synthesize(title, samples("aaa", "bbb"), objective=title, purpose=purpose)
             self.assertTrue(result["ok"])
@@ -1088,7 +1101,7 @@ class FormattedReaders(shared.Connected):
                            dict(input=f"{label}[riscv]", output="riscv")]
             self.assertTrue(agent_tools.evaluate(db, reviewer, *pair, independent, objective="Architecture",
                                                 request_id="review", now=self.now)["ok"])
-            agent_tools.approve(db, reviewer, *pair, now=self.now, reason="Fresh tests passed.")
+            sign_release(db, reviewer, *pair, now=self.now, reason="Fresh tests passed.")
         released, = self.agent.search("Architecture")
         self.assertTrue(released["manual_only"])
         row = f"build 8: prior_successful_build_architecture_id[east] {label}[west]."
@@ -1134,7 +1147,7 @@ class QualifiedFields(shared.Connected):
             checked = agent_tools.evaluate(db, reviewer, *pair, examples("riscv", "mips"),
                                            objective="Target", request_id="review", now=self.now)
             self.assertTrue(checked["ok"])
-            agent_tools.approve(db, reviewer, *pair, now=self.now, reason="Checked.")
+            sign_release(db, reviewer, *pair, now=self.now, reason="Checked.")
         self.shared_id = tool["id"]
 
     def test_qualified_sibling_cannot_answer_for_either_provider_after_reopen(self):

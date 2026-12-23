@@ -1,0 +1,150 @@
+"""A live reporting line owns publication of Studio-wide peer tools."""
+from unittest import TestCase
+from unittest.mock import patch
+
+from studio import agent_wasm, org_formation, org_peer_methods as review, org_store, org_tool_review
+from studio.agent_peers import Client
+from tests.peer_workspace import peer_workspace
+from tests.test_agent_peer_tools import echo
+from tests.test_org_formation import current
+from tests.test_peer_records import HTTPStatusError, need, recipe, records
+
+
+CASES = [dict(input=s, output=s) for s in ("A checked value.", "A second example.")]
+
+
+class PeerReview(TestCase):
+    def start(self, signed=False):
+        w = self.w = self.enterContext(peer_workspace(postgres=False))
+        if signed:
+            w.now += 1
+            with w.db(write=True) as db:
+                plan = current(org_formation.packet(db, "", w.now, reorganize=True))
+                child, lead = (plan[name] for name in w.names)
+                lead.update(rank="manager")
+                child.update(sector=lead["sector"], manager=lead["application"])
+                org_formation.apply(db, "", w.now, dict(placements=list(plan.values())), reorganize=True)
+        self.a, self.b = (Client(agent,w.transport) for agent in w.agents)
+        self.ga, self.gb = self.a.sync()["grant"], self.b.sync()["grant"]
+        self.root = self.a.publish(need(),grant=self.ga,operation="root")["id"]
+        self.item = dict(recipe(self.root),format="tool",artifact=echo())
+        with w.db() as db:
+            self.line = org_tool_review.path(db,w.members[0])
+        with patch.object(agent_wasm,"run",side_effect=AssertionError("No code at upload")):
+            receipt = self.a.publish(self.item,grant=self.ga,operation="submit")
+        self.assertEqual(receipt["state"],"pending")
+        self.key = receipt["id"]
+
+    def offer(self, db, member):
+        return next(row for row in review.reviews(db,member,self.w.now)
+                    if row["id"]==review.key(self.key))
+
+    def denied(self):
+        with self.assertRaises(HTTPStatusError):
+            self.b.fetch(self.key,grant=self.gb)
+
+    def test_check_and_sign_in_sequence(self):
+        self.start()
+        self.assertNotIn(self.key,records(self.b.sync()))
+        self.denied()
+        self.assertGreaterEqual(len(self.line),2)
+        with self.w.db(write=True) as db:
+            first = self.line[0]
+            card = self.offer(db,first)
+            self.assertEqual(card["awaiting"],first)
+            with patch.object(agent_wasm,"run",side_effect=AssertionError("Inspection is read only")):
+                read = review.source(db,first,card["id"],1,self.w.now)
+            self.assertEqual(read["manifest"],echo())
+            with self.assertRaises((ValueError,org_store.Conflict)):
+                review.act(db,first,card,self.w.now,"approve",reason="Skipped test")
+            with self.assertRaises((ValueError,org_store.Conflict)):
+                review.act(db,self.line[-1],card,self.w.now,"evaluate",cases=CASES)
+            self.assertEqual(review.act(db,first,card,self.w.now,"evaluate",cases=CASES)["state"],"checked")
+            with self.assertRaises((ValueError,org_store.Conflict)):
+                review.act(db,first,card,self.w.now,"approve",reason="Old offer")
+        for i,manager in enumerate(self.line):
+            self.denied()
+            with self.w.db(write=True) as db:
+                card = self.offer(db,manager)
+                self.assertEqual(card["evaluation"]["passed"],2)
+                action = review.act(db,manager,card,self.w.now,"approve",reason="Source and results agree.")
+                self.assertEqual(action["state"],"active" if i==len(self.line)-1 else "checked")
+        self.assertEqual(self.b.fetch(self.key,grant=self.gb)["artifact"],echo())
+        original = self.key
+        from tests.test_agent_tools import module
+        revised = dict(echo(), source=module("(i32.const 0)"))
+        self.key = self.a.publish(dict(self.item,replaces=original,artifact=revised),
+                                  grant=self.ga,operation="replace")["id"]
+        with self.w.db(write=True) as db:
+            state = review.act(db,first,self.offer(db,first),self.w.now,"reject",reason="Explain the limitations.")
+            self.assertEqual(state["state"],"rejected")
+        self.assertEqual(records(self.a.sync())[self.key]["reason"],"Explain the limitations.")
+        self.assertEqual(self.b.fetch(original,grant=self.gb)["artifact"],echo())
+        self.denied()
+
+    def test_signed_manager_can_recover_a_check_but_cannot_publish_alone(self):
+        self.start(signed=True)
+        self.assertEqual(self.w.members[1],self.line[0])
+        self.denied()
+        card = records(self.b.sync())[self.key]
+        self.assertEqual(self.b.review_source(card,grant=self.gb)["artifact"],echo())
+        with self.assertRaises(HTTPStatusError):
+            self.a.review_source(card,grant=self.ga)
+        def drop(packet):
+            self.w.transport(packet)
+            raise TimeoutError("Reply lost after check")
+        broken = Client(self.w.agents[1],drop)
+        with self.assertRaises(TimeoutError):
+            broken.review_tool(card,grant=self.gb,operation="check",decision="evaluate",cases=CASES)
+        self.assertEqual(self.b.resume("check")["state"],"checked")
+        with self.assertRaises(HTTPStatusError):
+            self.b.review_tool(card,grant=self.gb,operation="stale",decision="approve",reason="Old offer")
+        card = records(self.b.sync())[self.key]
+        self.assertEqual(self.b.review_tool(card,grant=self.gb,operation="sign",
+            decision="approve",reason="Appropriate for release.")["state"],"checked")
+        self.denied()
+        with self.w.db() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM agent_tool_runs WHERE phase='peer_review'").fetchone()[0],1)
+            self.assertEqual(self.offer(db,self.line[1])["awaiting"],self.line[1])
+
+    def test_hosted_review_queue_exposes_only_current_manager_and_exact_version(self):
+        from studio import cloud_inspection, org_generated_tools as tools, org_lineage
+        from tests.test_generated_tool_turn import action
+
+        self.start()
+        with self.w.db(write=True) as db:
+            ident = review.key(self.key)
+            def step(member, choice):
+                who = org_store.member(db,member)
+                inputs = org_lineage.Inputs()
+                search = tools.lookup(db, who, "@tools:review", {}, inputs, self.w.now)
+                card, = [r for r in search["tool_versions"] if r["id"] == ident]
+                rows = cloud_inspection._tools(db,member,self.w.now)
+                visible, = [r for r in rows if r["id"] == ident]
+                self.assertEqual(visible["awaiting"],member)
+                self.assertNotIn("source",visible)
+                source = tools.lookup(db,who,"@tools:source:" + ident + ":1",{},inputs,self.w.now)
+                self.assertEqual(source["review_source"],echo())
+                self.assertTrue(tools.current(db,inputs.generated_tools,self.w.now))
+                values = action(choice,id=ident,version=1,reason="Inspected the proposed function.",
+                                cases=CASES if choice=="evaluate" else [])
+                text = tools.apply(db,who,{},dict(agent_tool=values),self.w.now,17,inputs)
+                self.assertIsInstance(text,str)
+                self.assertFalse(tools.current(db,inputs.generated_tools,self.w.now))
+                return text
+
+            self.assertFalse(any(c["id"]==ident for c in review.reviews(db,self.line[-1],self.w.now)))
+            step(self.line[0],"evaluate")
+            for member in self.line:
+                last = step(member,"approve")
+            self.assertIn("Approved",last)
+        self.assertEqual(self.b.fetch(self.key,grant=self.gb)["artifact"],echo())
+
+    def test_failed_check_never_advances(self):
+        self.start()
+        with self.w.db(write=True) as db:
+            first = self.line[0]
+            check = review.act(db,first,self.offer(db,first),self.w.now,"evaluate",
+                               cases=[CASES[0],dict(CASES[1],output="Another result")])
+            self.assertEqual(check["state"],"rejected")
+        self.denied()

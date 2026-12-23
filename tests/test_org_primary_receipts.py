@@ -3,6 +3,7 @@ from dataclasses import replace
 import subprocess
 from unittest import TestCase
 
+from tests.tool_signatures import sign_release
 from studio import agent_tools, org_primary, org_store as store
 from tests import test_agent_tools as examples, test_generated_tool_turn as generated
 from tests import test_org_primary as hosted
@@ -83,7 +84,7 @@ class Receipts(TestCase):
                                          purpose="Locate diagnostics", **request("release"))["id"]
             agent_tools.submit(db, "auxpow", key, 1, now=now)
             agent_tools.evaluate(db, "protocol", key, 1, examples.BLIND, **request("evaluate"))
-            agent_tools.approve(db, "protocol", key, 1, now=now, reason="Verified on independent inputs.")
+            sign_release(db, "protocol", key, 1, now=now, reason="Verified on independent inputs.")
             answer = api.END["report"]
             if source == "run":
                 h.answer = dict(api.END, agent_tool=generated.action(

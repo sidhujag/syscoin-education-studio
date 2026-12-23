@@ -148,7 +148,7 @@ def _links(root):
 
 
 def _review(workspace, transfer, tag):
-    from studio import org_store
+    from studio import org_roster, org_store
     _check(transfer.get("review") == "pending", "The candidate did not reach independent review.")
     # Holdouts are created after submission and never sent to the author.
     cases = [_case(tag, lane) for lane in "DE"]
@@ -157,8 +157,10 @@ def _review(workspace, transfer, tag):
         observed = agent_tools.evaluate(db, reviewer, tool, version, cases, objective=OBJECTIVE,
                            request_id="independent:" + tool, now=_now())
         if observed["ok"]:
-            agent_tools.approve(db, reviewer, tool, version, now=_now(),
-                                reason="All fresh unseen logs matched their labels.")
+            # The demo scripts each separate decision in its fixed synthetic roster.
+            for manager in org_roster._lineage(db, reviewer):
+                agent_tools.approve(db, manager["id"], tool, version, now=_now(),
+                                    reason="All fresh unseen logs matched their labels.")
     return dict(transfer=transfer, checks=cases, observed=observed)
 
 

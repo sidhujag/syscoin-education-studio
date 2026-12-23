@@ -4,6 +4,7 @@ import json
 from unittest import TestCase, skipUnless
 from unittest.mock import patch
 
+from tests.tool_signatures import sign_release
 from studio import agent_cloud, agent_decisions, agent_local, agent_models, agent_tools, agent_wasm, org_store
 from studio import source_ref
 from studio.agent import Agent
@@ -127,7 +128,7 @@ class Methods(Connected):
             result = agent_tools.evaluate(db, reviewer, tool["id"], tool["version"], BLIND,
                                           objective=NAME, request_id=key, now=self.now)
             self.assertTrue(result["ok"], result)
-            agent_tools.approve(db, reviewer, tool["id"], tool["version"], now=self.now, reason="Checked.")
+            sign_release(db, reviewer, tool["id"], tool["version"], now=self.now, reason="Checked.")
 
     def native(self, *, approve=True):
         with org_store.database(self.team, write=True) as db:
@@ -357,7 +358,7 @@ class Methods(Connected):
             review = agent_tools.evaluate(db, reviewer, revision["id"], 2, cases,
                                           objective=NAME, request_id="second", now=self.now)
             self.assertTrue(review["ok"], review)
-            agent_tools.approve(db, reviewer, revision["id"], 2, now=self.now, reason="Reviewed again.")
+            sign_release(db, reviewer, revision["id"], 2, now=self.now, reason="Reviewed again.")
         self.reopen()
         with patch.object(self.reader, "use_shared", side_effect=AssertionError("Silent upgrade")):
             self.assertEqual(self.agent.run(goal=goal, steps=2)["state"], "help")

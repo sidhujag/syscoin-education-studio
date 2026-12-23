@@ -2,7 +2,7 @@
 import json
 
 from . import agent_synthesis, agent_tools, agent_wasm
-from .agent_store import digest, encode
+from .agent_store import digest, encode, task_title
 
 
 def assignment(examples, value):
@@ -40,7 +40,7 @@ def _match(db, actor, row, examples, objective, request, now, preferred):
             return dict(ok=True, decision="reuse", id=tool["id"], version=tool["version"],
                         digest=tool["digest"], checked=checked, passed=len(examples))
     name = "method-" + objective.split(":")[-1][:16]
-    purpose = " ".join(row["objective"].split())[:220]
+    purpose = task_title(row["objective"])[:220]
     method = agent_tools.synthesize(db, actor, name, examples, purpose=purpose, objective=objective,
                                     request_id=request, now=now)
     return dict(method, decision="author", checked=checked)

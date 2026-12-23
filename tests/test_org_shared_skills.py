@@ -16,10 +16,16 @@ WITHDRAW = dict(APPROVE,action="withdraw_studio",reason="No longer a general pur
 TOPIC = "Compare public source word counts and find the largest adjacent gap."
 
 
+def release(db, tester="engineering-team", now=NOW, **options):
+    for manager in (tester,"engineering"):
+        assert "endorsed" in apply(db,manager,now=now,**options)
+    return apply(db,"coordinator",now=now,**options)
+
+
 def approved(db, *, proposal=SHARE, check=CHECK):
     assert "awaits" in apply(db,"operations",**proposal)
     assert "passed" in apply(db,"engineering-team",**check)
-    assert "approved" in apply(db,"engineering-team",**APPROVE)
+    assert "approved" in release(db,**APPROVE)
 
 
 def packet(db,actor):
@@ -45,8 +51,11 @@ class SharedSkills(TestCase):
         offer, = f.sent[-1]["skill_review"]
         self.assertEqual((offer["scope"],offer["author"],offer["checks"]),("studio","operations",[]))
         f.restart()
-        self.assertTrue(f.tick(after=20,skill=action(**APPROVE)))
-        self.assertEqual(f.sent[-1]["skill_review"][0]["decision"],"promote_studio or reject")
+        for left in (3,2,1):
+            self.assertTrue(f.tick(after=20,skill=action(**APPROVE)))
+            card, = f.sent[-1]["skill_review"]
+            self.assertEqual(card["decision"],"promote_studio or reject")
+            self.assertEqual(card["reviews_left"],left)
         f.ask("marketing",TOPIC)
         self.assertTrue(f.tick(after=20,skill=action(action="run",id=1,revision=1,refs=PUBLIC)))
         card, = f.sent[-1]["skills"]
@@ -65,7 +74,7 @@ class SharedSkills(TestCase):
         self.assertEqual(f.sent[-1]["economy"]["uses"][0]["trial_id"],trial["trial_id"])
         with store.database(f.path) as db:
             proof = eco.receipt(db,f.now,1)
-            self.assertEqual((proof["user"],proof["author"],proof["reviewer"]),("marketing","operations","engineering-team"))
+            self.assertEqual((proof["user"],proof["author"],proof["reviewer"]),("marketing","operations","coordinator"))
             self.assertEqual((proof["passed"],proof["checks"],proof["earned"],proof["cents"]),(6,6,True,None))
             self.assertEqual(eco.summary(db,"operations",f.now)["reputation"],1)
             self.assertFalse(eco.recent(db,"operations",f.now))
@@ -82,11 +91,15 @@ class SharedSkills(TestCase):
         with store.database(f.path) as db:
             self.assertEqual(eco.preferred(db,f.now,["auxpow","operations"],1),"operations")
             self.assertIsNone(eco.preferred(db,f.now,["auxpow","operations"],0))
-        self.assertTrue(f.tick(after=901))
+        # Two additional real reviews use the last slots in the first hour.
+        self.assertFalse(f.tick(after=901))
+        self.assertEqual(f.usage()["recent"],8)
+        self.assertTrue(f.tick(after=2700))
         self.assertEqual([p["you"]["id"] for p in f.sent],["operations","engineering-team","engineering-team",
-                                                          "marketing","marketing","coordinator","operations"])
+                                                          "engineering","coordinator","marketing","marketing",
+                                                          "coordinator","operations"])
         self.assertEqual(f.one("SELECT count(*) FROM org_priority_debits")[0],1)
-        self.assertEqual(f.one("SELECT count(*) FROM org_turns WHERE status='completed' AND charged=1")[0],7)
+        self.assertEqual(f.one("SELECT count(*) FROM org_turns WHERE status='completed' AND charged=1")[0],9)
         self.assertTrue(f.tick(after=10))
         self.assertEqual(f.sent[-1]["you"]["id"],"auxpow")
         self.assertEqual(f.one("SELECT count(*) FROM org_priority_debits")[0],1)
@@ -135,7 +148,7 @@ class SharedSkills(TestCase):
             self.assertIn("held",apply(db,"engineering-team",**dict(APPROVE,action="promote")))
             self.assertIn("held",apply(db,"marketing",**APPROVE))
             self.assertFalse(skills.discover(db,"marketing",TOPIC,NOW))
-            self.assertIn("approved",apply(db,"engineering-team",**APPROVE))
+            self.assertIn("approved",release(db,**APPROVE))
             sectors = set()
             for member,sector in db.execute("SELECT id,sector FROM org_members WHERE sector!='engineering'"):
                 sectors.add(sector)
@@ -168,7 +181,7 @@ class SharedSkills(TestCase):
             proposal=dict(SHARE,id=1,revision=1,intent="Measure spacing in the updated tutorial.")
             self.assertIn("awaits",apply(db,"operations",now=NOW+1,**proposal))
             self.assertIn("passed",apply(db,"engineering-team",now=NOW+2,**dict(CHECK,revision=2)))
-            self.assertIn("approved",apply(db,"engineering-team",now=NOW+3,**dict(APPROVE,revision=2)))
+            self.assertIn("approved",release(db,now=NOW+3,**dict(APPROVE,revision=2)))
         self.f.restart()
         with store.database(self.f.path,write=True) as db:
             self.assertEqual(eco.receipt(db,NOW+4,initial["id"])["status"],"invalidated")
@@ -192,7 +205,7 @@ class SharedSkills(TestCase):
             self.assertIn("awaits",apply(db,"operations",now=NOW+1,
                           **dict(SHARE,id=1,revision=1,intent="Compare adjacent guide lengths.")))
             self.assertIn("passed",apply(db,"engineering-team",now=NOW+2,**dict(CHECK,revision=2)))
-            self.assertIn("approved",apply(db,"engineering-team",now=NOW+3,**dict(APPROVE,revision=2)))
+            self.assertIn("approved",release(db,now=NOW+3,**dict(APPROVE,revision=2)))
             skills.adopt(db,"engineering-team",NOW+4,1,2,"rollback","Restore the prior version.")
             restored=eco.receipt(db,NOW+5,initial["id"])
             self.assertTrue(restored["earned"] and restored["available"])
@@ -284,7 +297,7 @@ class SharedSkills(TestCase):
             self.assertFalse(eco.summary(db,"operations",NOW)["earned"])
             self.assertIn("awaits",apply(db,"auxpow",**dict(SHARE,name="new_alias")))
             self.assertIn("passed",apply(db,"protocol",**dict(CHECK,id=2)))
-            self.assertIn("approved",apply(db,"protocol",**dict(APPROVE,id=2)))
+            self.assertIn("approved",release(db,"protocol",**dict(APPROVE,id=2)))
             trial = run(db,1,"visual")
             clone = run(db,2,"visual")
             context = packet(db,"visual")

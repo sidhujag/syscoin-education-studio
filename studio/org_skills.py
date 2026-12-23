@@ -11,7 +11,7 @@ import time
 from statistics import median
 
 from . import org_skill_ops as ops, org_store as store
-from . import org_reference_sources as origins
+from . import org_reference_sources as origins, org_tool_review
 
 _SCHEMA = (
     """CREATE TABLE IF NOT EXISTS org_skills(
@@ -64,6 +64,19 @@ def install(db):
     # Do not start a transaction or implicitly commit the caller's turn.
     for sql in _SCHEMA:
         db.execute(sql)
+
+
+def submit_portable(db, row):
+    """Keep Studio authority and roster lookups on the host side of the registry."""
+    org_tool_review.start(db, "wasm", row["id"], row["version"], row["author"], row["digest"])
+
+
+def portable_reviews(db, row, proof):
+    votes = db.execute("""SELECT actor FROM agent_tool_decisions WHERE tool=? AND version=?
+        AND digest=? AND evidence=? AND fallback=? AND decision IN ('endorse','approve') ORDER BY id""",
+        (row["id"], row["version"], row["digest"], proof or "", row["fallback"]))
+    return org_tool_review.remaining(db, "wasm", row["id"], row["version"],
+                                     row["author"], row["digest"], votes)
 
 
 def portable_supported(db, row, now):
@@ -138,13 +151,36 @@ def _participants(db,row,reviewer):
         return False
 
 
+def _remaining(db, row):
+    votes = db.execute("""SELECT actor FROM org_skill_decisions WHERE skill=? AND revision=?
+        AND digest=? AND decision IN ('endorse','promote_studio') ORDER BY id""",
+        (row["id"],row["revision"],row["digest"]))
+    return org_tool_review.remaining(db, "skill", row["id"], row["revision"],
+                                     row["author"], row["digest"], votes)
+
+
+def _awaiting(db, row):
+    if not row["studio"]:
+        return _reviewer(db,row)
+    try:
+        pending = _remaining(db,row)
+    except ValueError:
+        return None
+    return pending[0] if pending else None
+
+
 def _available(db,who,row):
     if row["active"]!=row["revision"] or row["state"]!="approved":
         return False
     if row["studio"]:
         reviewer = _reviewer(db,row)
+        try:
+            if _remaining(db,row):
+                return False
+        except ValueError:
+            return False
         return ((who["sector"]==row["sector"] or not _decision(db,row,"withdraw_studio"))
-                and _participants(db,row,reviewer) and _decision(db,row,"promote_studio",reviewer)
+                and _participants(db,row,reviewer) and _decision(db,row,"promote_studio","coordinator")
                 and _verified(db,row,reviewer=reviewer))
     return _allowed(db,who,row) and _verified(db,row)
 
@@ -224,6 +260,8 @@ def _example(action,field):
 
 def _propose(db, who, now, action, context):
     actor = who["id"]
+    if action["action"]=="propose_studio":
+        org_tool_review.path(db,actor)
     name = store.clean(action["name"],48,"tool name")
     intent = store.clean(action["intent"],120,"tool intent")
     if not re.fullmatch("[a-z][a-z0-9_]{2,47}",name) or not re.fullmatch(r"[\w ,.-]+",intent):
@@ -257,6 +295,7 @@ def _propose(db, who, now, action, context):
     origins.bind(db,"skill",ident,revision,citations)
     row = _version(db,ident,revision)
     if action["action"]=="propose_studio":
+        org_tool_review.start(db, "skill", ident, revision, actor, digest)
         db.execute("""INSERT INTO org_skill_decisions(skill,revision,actor,decision,reason,digest,created)
                     VALUES(?,?,?,'propose_studio','Requested Studio use.',?,?)""",
                    (ident,revision,actor,digest,now))
@@ -272,7 +311,8 @@ def _close(db,row,state):
 
 
 def _review(db, actor, row):
-    if actor == row["author"] or _reviewer(db,row) != actor:
+    reviewer = _awaiting(db,row) if row["state"] in _REVIEW else _reviewer(db,row)
+    if actor == row["author"] or reviewer != actor:
         raise ValueError("Only the independent current reviewer can make this decision.")
 
 
@@ -280,7 +320,7 @@ def _test(db, who, now, row, action):
     actor = who["id"]
     _review(db,actor,row)
     if (row["state"] not in _REVIEW or row["parent"]!=row["active"]
-            or row["studio"] and not _participants(db,row,actor)):
+            or row["studio"] and (row["state"]!="pending" or not _participants(db,row,actor))):
         raise ValueError("Choose a pending version.")
     values, expected = _example(action,row["field"])
     prior = db.execute("""SELECT actor,inputs FROM org_skill_trials WHERE skill=? AND revision=?
@@ -343,10 +383,17 @@ def adopt(db, actor, now, id, revision, decision, reason):
         outcome = "rejected"
     elif (decision==("promote_studio" if requested else "promote") and row["state"]=="checked"
           and row["parent"]==row["active"] and (not requested or _participants(db,row,actor))
-          and _verified(db,row,reviewer=actor)):
-        db.execute("UPDATE org_skills SET active=? WHERE id=?",(revision,id))
-        _close(db,row,"approved")
-        outcome = "approved for Studio use" if requested else "approved for team use"
+          and _verified(db,row,reviewer=_reviewer(db,row))):
+        pending = _remaining(db,row) if requested else ()
+        if len(pending)>1:
+            decision = "endorse"
+            outcome = f"endorsed. Next review by {pending[1]}"
+            db.execute("UPDATE org_skill_versions SET offers=0,due=? WHERE skill=? AND revision=?",
+                       (now,id,revision))
+        else:
+            db.execute("UPDATE org_skills SET active=? WHERE id=?",(revision,id))
+            _close(db,row,"approved")
+            outcome = "approved for Studio use" if requested else "approved for team use"
     else:
         raise ValueError("This decision lacks a current independent check or the version changed.")
     if decision in ("promote","promote_studio","rollback"):
@@ -547,7 +594,7 @@ def due(db, now):
     if not installed(db):
         return set()
     return {reviewer for r in db.execute(_JOIN+" WHERE v.state IN ('pending','checked')")
-            if (reviewer:=_reviewer(db,r)) and (not r["studio"] or _participants(db,r,reviewer)) and
+            if (reviewer:=_awaiting(db,r)) and (not r["studio"] or _participants(db,r,reviewer)) and
             (r["last_reviewer"]!=reviewer or r["due"]<=now and r["offers"]<3)}
 
 
@@ -613,7 +660,7 @@ def lookup_cards(db,actor,choices):
 
 
 def _review_card(db, actor, row):
-    if row["state"] not in _REVIEW or actor!=_reviewer(db,row):
+    if row["state"] not in _REVIEW or actor!=_awaiting(db,row):
         return None
     shared = row["studio"]
     if shared and not _participants(db,row,actor):
@@ -622,13 +669,25 @@ def _review_card(db, actor, row):
              for t in db.execute("""SELECT phase,inputs,expected,observed,elapsed_ns,ok,baseline
                 FROM org_skill_trials WHERE skill=? AND revision=? AND actor IN (?,?)
                 AND phase!='run' ORDER BY id""",(row["id"],row["revision"],actor if shared else row["author"],actor))]
-    choice = ("promote_studio" if shared else "promote") if _verified(db,row,reviewer=actor) else "test"
-    return dict(_show(db,row,shared=shared),checks=tests,author=row["author"],decision=choice+" or reject")
+    checked = _verified(db,row,reviewer=_reviewer(db,row))
+    choice = ("promote_studio" if shared else "promote") if checked else "test"
+    card = dict(_show(db,row,shared=shared),checks=tests,author=row["author"],decision=choice+" or reject")
+    if shared:
+        card.update(reviews_left=len(_remaining(db,row)), independent_check=checked)
+    return card
 
 
 def _own_card(db, who, version):
     card = dict(id=version["id"],name=_show(db,version)["name"],revision=version["revision"],status=version["state"])
     if version["studio"]:
+        if version["state"] in _REVIEW:
+            card["awaiting"] = _awaiting(db,version)
+        if version["state"]=="rejected":
+            request = db.execute("""SELECT reason FROM org_skill_decisions
+                WHERE skill=? AND revision=? AND decision='reject' ORDER BY id DESC LIMIT 1""",
+                (version["id"],version["revision"])).fetchone()
+            if request:
+                card["revision_request"] = request[0]
         card["sharing"] = ("withdrawn" if _decision(db,version,"withdraw_studio") else
             "studio" if _available(db,who,version) else "requested" if version["state"] in _REVIEW else "inactive")
     return card
@@ -693,7 +752,7 @@ def offer(db, who, context, schema, now, *, defer=False):
         "synthetic input measurements and expected result. Use ID and revision 0 for new or your latest to revise. "
         "Default propose and promote are for your team. For a reusable calculation across teams choose "
         "propose_studio. Only the typed operations travel. Test independently on different values, then "
-        "promote_studio to approve that version. Reject or roll back with reason. Author or current reviewer "
+        "promote_studio to sign this revision. Each manager signs in turn, coordinator last. Reject for changes with a reason. Author or current reviewer "
         "can withdraw_studio by ID and revision with reason. Keep measurements private. "
         "Timing is median pipeline ns. A run proves execution only. "
         "Use null for an unused skill or economy choice.")

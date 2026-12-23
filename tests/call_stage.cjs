@@ -275,6 +275,32 @@ test("Showing a replacement joins its timeline even on a full-file response",asy
   assert.equal(reads,2);
 });
 
+for(const [width,status] of [[320,503],[1180,206]]){
+  test("Retry a failed screen on the current timeline at "+width,async t=>{
+    const p=await mount(t,width);
+    const file="/clips/team-portraits.webm",body=readFileSync(path.join(__dirname,"../portal",file));
+    let reads=0;
+    await p.route(site+file,route=>route.fulfill({status:++reads===2?200:status,contentType:"video/webm",body}));
+    await p.clock.install();
+    await p.evaluate(()=>player.offer({clip:"team-portraits"}));
+    const retry=button(p,"Retry screen");
+    await retry.waitFor();
+    await shot(p,"retry-"+width);
+    await p.clock.fastForward(2400);
+    assert.equal(reads,1);
+    await retry.press("Enter");
+    await p.waitForFunction(()=>document.querySelector("video")?.readyState>=2);
+    assert.ok(await p.locator("video").evaluate(v=>v.muted&&v.currentTime>=2.35&&v.parentNode===document.activeElement));
+    assert.equal(reads,2);
+    await p.evaluate(()=>player.offer({clip:"team-portraits"}));
+    await retry.waitFor();
+    await retry.evaluate(b=>{window.priorRetry=b;});
+    await p.evaluate(d=>{player.offer(d);priorRetry.click();},deck);
+    assert.equal(await p.locator(".stage-player").count(),1);
+    assert.equal(reads,3);
+  });
+}
+
 test("A stalled or overlong clip cannot persist or overwrite a newer screen",async t=>{
   const p=await mount(t);
   let release;

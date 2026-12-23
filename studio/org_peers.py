@@ -6,7 +6,7 @@ an artifact, or permission to execute as a retry receipt.
 """
 import json
 
-from . import org_peer_access as access, org_peer_tasks, org_store as store
+from . import org_peer_access as access, org_peer_methods as methods, org_peer_tasks, org_store as store, org_tool_review
 from .agent_store import digest, encode, identifier
 
 
@@ -119,9 +119,19 @@ class Board:
             d = self.details[item] = json.loads(row["details"])
             if kind=="opportunity" and not present:
                 self._stale_authors.add(item)
-            if state in ("active","open") and (not present or target and
+            if state in ("active","open","pending","checked") and (not present or target and
                     (not parent or parent["state"] in ("withdrawn","held","superseded"))):
                 state = "held"
+            review = None
+            if d.get("format")=="tool" and row["audience"]=="studio":
+                if state in ("pending","checked","active"):
+                    try:
+                        review = methods.status(scope.db,item,author,d,state)
+                    except ValueError:
+                        state = "held"
+                if (row["state"] in ("pending","checked","rejected") and not scope.owner
+                        and scope.actor!=author and (not review or review["awaiting"]!=scope.actor)):
+                    continue
             claimant, until = "", 0
             if state=="open" and row["claimant"] and row["until"]>scope.now and scope.enabled:
                 seat = scope.seat(row["claimant"])
@@ -142,6 +152,8 @@ class Board:
                 fingerprint=d.get("fingerprint",""), result=d.get("result",""),
                 source=d.get("source",""), format=d.get("format",""), recommended=False,
                 replaces=d.get("replaces",0), fork=d.get("fork",0), version=d.get("version",1))
+            if review:
+                self.records[item]["review"] = review
             if oversight:
                 self.records[item]["oversight"] = True
         for record in self.records.values():
@@ -260,9 +272,7 @@ class Board:
         result = dict(record=record)
         if record["format"]=="tool":
             result["validation"] = self._validations.get(key,"")
-            source = self.scope.db.execute("SELECT artifact FROM org_peer_artifacts WHERE entry=?",
-                                           (key,)).fetchone()
-            result["artifact"] = json.loads(source[0])
+            result["artifact"] = methods.artifact(self,key)
         return result
 
     def _contribution(self, data, target, item):
@@ -356,6 +366,11 @@ class Board:
             state = "open"
         elif kind=="contribution" and parent:
             self._contribution(data,parent,item)
+            if data["format"]=="tool" and audience=="studio":
+                org_tool_review.path(self.scope.db,actor)
+                data.setdefault("version",1)
+                data.update(artifact_digest=digest(item["artifact"]),contract=item["artifact"]["contract"])
+                state = "pending"
         elif kind=="evidence" and parent:
             self._evidence(data,parent,item)
         elif kind=="record":
@@ -372,7 +387,9 @@ class Board:
             db.execute("INSERT INTO org_peer_proofs VALUES(?,?)",(data["receipt"],entry))
         if "artifact" in item:
             db.execute("INSERT INTO org_peer_artifacts VALUES(?,?)",(entry,encode(item["artifact"])))
-        if "replaces" in data:
+        if state=="pending":
+            methods.submit(db,entry,actor,data)
+        elif "replaces" in data:
             db.execute("""UPDATE org_peer_entries SET state='superseded', changed=? WHERE id=?""",
                        (self.scope.now,data["replaces"]))
         if kind=="contribution" and parent["exclusive"]:
@@ -403,7 +420,7 @@ class Board:
             db.execute("DELETE FROM org_peer_claims WHERE entry=?",(entry,))
             return dict(id=entry,state="open")
         _only(request,common,("reason",))
-        if target["actor"]!=actor or target["state"] not in ("open","active","claimed","closed"):
+        if target["actor"]!=actor or target["state"] not in ("open","active","claimed","closed","pending","checked"):
             raise store.Conflict("This is not your current shared work.")
         if action=="close" and target["state"] not in ("open","claimed"):
             raise ValueError("Choose an open opportunity.")
@@ -477,6 +494,12 @@ def _write(scope, principal, data, *, signed=False):
                 and (item.get("kind")=="evidence" or item.get("format")=="tool")):
             raise ValueError("Use the method's personal runner for this receipt.")
         result = Board(scope).add(item)
+    elif signed and data.get("action")=="review_tool":
+        base = ("action","grant","operation","target","stamp","decision")
+        value = data.get("decision")
+        _only(data,(*base,"cases" if value=="evaluate" else "reason"))
+        result = methods.decide(Board(scope),_id(data["target"]),_hash(data["stamp"]),value,
+                                cases=data.get("cases"),reason=data.get("reason"))
     elif data.get("action")=="task":
         _only(data,("action","grant","operation","target","step","stamp","body"),("member",))
         result = org_peer_tasks.apply(Board(scope),data)
@@ -536,6 +559,19 @@ def exchange(db, now, row, request, state, *, signed=None):
         if data["grant"]!=scope.grant:
             raise store.Conflict("Check the current seat before reading.")
         return org_peer_tasks.history(Board(scope),data["target"],data.get("before",0))
+    if action in ("review_source","review_tool"):
+        if data.get("grant")!=scope.grant or not signed or signed["data"]!=request:
+            raise store.Conflict("Refresh your signed review request.")
+        if scope.direction and not row["sponsor"]:
+            from . import org_peer_resources
+            if not org_peer_resources._token(db,scope,"tools"):
+                raise store.Conflict("Current method access is required for review.")
+        if action=="review_source":
+            _only(data,("action","grant","target","stamp","purpose"))
+            result = methods.inspect(Board(scope),_id(data["target"]),_hash(data["stamp"]))
+            if scope.direction and not row["sponsor"]:
+                org_peer_resources.tools(db,scope,signed,data["purpose"],result)
+            return result
     if action=="fetch":
         _only(data,("action","grant","target"),("purpose","operation"))
         if "operation" in data:
@@ -558,6 +594,6 @@ def exchange(db, now, row, request, state, *, signed=None):
                 raise store.Conflict("Sign this method request.")
             org_peer_resources.tools(db,scope,signed,data.get("purpose"),result)
         return result
-    if action not in ("publish","claim","release","close","withdraw","task"):
+    if action not in ("publish","claim","release","close","withdraw","task","review_tool"):
         raise ValueError("Choose a peer operation.")
     return _write(scope,principal,data,signed=True)

@@ -9,6 +9,7 @@ import time
 from unittest import TestCase, skipUnless
 from unittest.mock import patch
 
+from tests.tool_signatures import sign_release
 from studio import agent_inference, agent_review, org_expenses, org_store
 from studio.agent import Agent
 from studio.agent_connector import Studio
@@ -62,12 +63,21 @@ def charter(root, *, create=False, workspace=None, slots=None, grants=None,
                                  Volunteer(agents["protocol"], caps[1])], limit=limit, witness=witness)
 
 
+def sign(study, event):
+    studio = study.people[event["awaiting"]].agent._studio
+    with studio._db(write=True) as db:
+        sign_release(db, event["awaiting"], event["tool"], event["version"],
+                     now=studio._now(), reason="Independent tests passed.")
+
+
 def advance(open_again, *, stop="completed"):
     for _ in range(60):
         study = open_again()
         event = study.tick()
         if event["state"] == stop:
             return study.board.inspect()
+        if event["state"] == "review":
+            sign(study, event)
         if event["state"] in ("paused", "held", "completed"):
             raise AssertionError(event)
     raise AssertionError("No terminal event within the agreed call ceiling.")
@@ -214,6 +224,11 @@ class Cooperation(TestCase):
                 self.assertEqual(replacement.run(decide=decide)["state"], "idle")
             self.assertEqual(snapshot(replacement), before)
             c = charter(self.home, include_update=False)
+        pending = c.tick()
+        self.assertEqual(pending["state"], "review")
+        cold = charter(self.home, include_update=False)
+        self.assertEqual(cold.tick(), pending)
+        sign(cold, pending)
         self.assertEqual(c.tick()["state"], "verified")
 
     def test_a_reused_private_implementation_is_never_transferred(self):
@@ -308,6 +323,9 @@ class Cooperation(TestCase):
         with patch.object(agent_review, "inspect_candidate", lose):
             advance(reopen, stop="held")
         c = reopen()
+        waiting = c.tick()
+        self.assertEqual(waiting["state"], "review")
+        sign(c, waiting)
         real = c.board.finish
         def finish(*args, **kwargs):
             real(*args, **kwargs)

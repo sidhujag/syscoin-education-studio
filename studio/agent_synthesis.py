@@ -35,7 +35,7 @@ def syntax(text, *, identifiers=False):
     escaped = False
     for i, c in enumerate(text):
         normal = normalize("NFKC", c)
-        joined = _infix(text, i, normal)
+        joined = infix(text, i, normal)
         # An identifier cut depends only on its neighbours. When reading
         # fields, a paired quote can also open an attached value, but its
         # mate must belong to the same enclosing group.
@@ -79,7 +79,7 @@ def cuts_key(text, start, reader=None):
     return 0 < start < len(text) and re.fullmatch(part + r"{2}", syntax(text, identifiers=True)[start-1:start+1]) is not None
 
 
-def _infix(text, i, c):
+def infix(text, i, c):
     """A quote between word characters joins a token in every view of the source."""
     if len(c) != 1 or c not in ("'", '"') and category(c) not in ("Pi", "Pf"):
         return False

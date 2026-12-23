@@ -3,6 +3,7 @@ import json
 from unittest import TestCase
 from unittest.mock import patch
 
+from tests.tool_signatures import sign_release
 from studio import agent_tools, cloud_inspection, cloud_learning, org_dispatch, org_grants
 from studio import org_decisions, org_enrollment_signup, org_store as store
 from tests import test_agent_tools as tools, test_cloud_portal_requests as web
@@ -97,12 +98,15 @@ class ReadOnlyProfile(TestCase):
                 self.assertEqual(agent_tools.submit(db, "auxpow", key, v, now=tools.NOW), "protocol")
             assigned = self.read(swarm, "protocol")
             self.assertEqual(assigned["tools"][0]["scope"], "review")
+            check = assigned["tools"][0]
+            self.assertEqual((check["awaiting"], check["reviews_left"]), ("protocol", 3))
+            self.assertTrue(check["reviewer_name"])
             self.assertIn("review", str(assigned["attention"]))
             self.assertFalse(any(item["version"] == v for item in self.read(swarm, "marketing")["tools"]))
             with store.database(swarm.db_path, write=True) as db:
                 blind = [dict(c, input=str(v)+c["input"]) for c in tools.BLIND]
                 self.assertTrue(agent_tools.evaluate(db, "protocol", key, v, blind, **step(f"check-{v}"))["ok"])
-                agent_tools.approve(db, "protocol", key, v, now=tools.NOW, reason="Private approval text.")
+                sign_release(db, "protocol", key, v, now=tools.NOW, reason="Private approval text.")
         with store.database(swarm.db_path, write=True) as db:
             self.assertEqual(agent_tools.rollback(db, "protocol", key, 2, now=tools.NOW, reason="Private rollback."), 1)
         store.init(swarm.db_path, tools.NOW + 1)

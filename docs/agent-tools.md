@@ -2,7 +2,7 @@
 
 Use [numerical skills](skills.md) for the existing reductions and transforms. For a missing operation on plain data, an agent can learn a program from examples or write a WebAssembly text module (WAT) and tests. A new tool needs no change to the worker, source tree or registry schema.
 
-## Run the three-member demonstration
+## Run the local demonstration
 
 From the repository root, use a fresh output directory and a Python environment with the project dependencies. The isolated compiler needs the pinned binary wheel on macOS or Linux. It never downloads anything during a run.
 
@@ -12,12 +12,12 @@ python -B scripts/replay_agent_tools.py --out ./tool-trial
 python -B -m unittest tests.test_agent_tools tests.test_generated_tool_turn tests.test_agent_tool_regressions
 ```
 
-The replay uses synthetic local zkSYS logs, a real SQLite workspace and three Studio members. A small offline policy selects actions instead of calling a paid model. The implementation, tests, isolated execution, review, permissions, discovery and worker turns run locally. This demonstrates the tool workflow under a controlled policy. It does not measure how often a live model identifies a missing capability.
+The replay uses synthetic local zkSYS logs, a real SQLite workspace and five Studio members. A small offline policy selects actions instead of calling a paid model. The implementation, tests, isolated execution, review, permissions, discovery and worker turns run locally. This demonstrates the tool workflow under a controlled policy. It does not measure how often a live model identifies a missing capability.
 
 1. The author finds no eligible tool. The fixture producer writes two labelled logs with fresh field names. It knows the answers because it generated each build failure. It supplies no parsing code.
 2. The learner aligns changing values with their locations in the inputs. It infers stable left and right boundaries, output literals and field order. It emits byte comparisons, search loops and copies in WAT, and adds a test that changes a field. Missing required boundaries trap. The resulting artifact has zero permissions.
-3. Only after the artifact has been frozen does a separate reviewer receive new logs. The reviewer tests them and records a separate approval.
-4. A third member starts in a fresh Python process, discovers the approved version by topic and contract, and submits only the local log. The harness checks the observed value against the withheld answer.
+3. Only after the artifact has been frozen does a separate reviewer receive new logs. The first manager tests them. The demo then scripts distinct decisions by both managers and the coordinator.
+4. A different member starts in a fresh Python process, discovers the approved version by topic and contract, and submits only the local log. The harness checks the observed value against the withheld answer.
 5. A narrower second training sample teaches an over-specific revision. It passes its own tests but fails on new and earlier cases. The earlier release passes the new cases. A second fresh consumer still uses the earlier digest.
 
 Inspect `report.json` for the turn order, worker process IDs, artifact and source hashes, private and independent measurements, approvals, fallback version and observed outputs. The `generated-v*.wat` files are the actual programs. Each accompanying JSON file contains the exact contract, tests, engine and limits. The output directory also contains logs, labelled cases and `team.db`. Treat a real output directory as private.
@@ -61,21 +61,37 @@ A worker can choose one `agent_tool` action on an eligible private turn. Leave i
 | --- | --- |
 | `@tools:topic` | Matching active personal and approved team versions, contracts and digests |
 | `@tools:mine` or `@tools:mine:name` | Author's versions, including failures and comparison results |
-| `@tools:source:ID:VERSION` | Author's own implementation and tests |
+| `@tools:source:ID:VERSION` | Author's implementation and tests. The current assigned reviewer sees the implementation without tests |
 | `@tools:review` or `@tools:review:ID` | Assigned pending or checked versions, without author tests or implementation |
 | `@tools:result:wasm:HASH` | The caller's own current execution receipt when output exceeds the chat limit |
 
 ## Approval, evidence and rollback
 
-An unshared personal revision must pass its own tests and the earlier examples before it becomes callable. For a tool with a shared release, successful author tests create an inactive draft. The author can inspect the draft with `implementation` and submit it for independent evaluation. The previously approved release stays selected for both author and peers until the reviewer approves the replacement. Give a specialist a separate name and purpose if it intentionally handles a narrower input format or changes the types.
+An unshared personal revision must pass its own tests and the earlier examples before it becomes callable. For a tool with a shared release, successful author tests create an inactive draft. The author can inspect the draft with `implementation` and submit it for independent evaluation. The previously approved release stays selected for both author and peers until the coordinator approves the replacement. Give a specialist a separate name and purpose if it intentionally handles a narrower input format or changes the types.
 
-In Studio the existing independent manager assignment determines who may evaluate and approve. The reviewer supplies at least two distinct observations that have never been used for training, execution or review of that tool in the workspace. Studio measures three things separately.
+The first manager supplies at least two distinct observations that have never been used for training, execution or review of that tool in the workspace. Studio measures three things separately.
 
 * The candidate runs on the fresh blind cases.
 * For a replacement, the candidate runs on the retained versions' author tests and previously approved reviewer cases. This includes generated variation tests. Exact duplicate cases run once, in batches of at most six. Earlier cases never count toward the fresh minimum.
 * The compatible prior release runs on the fresh cases for comparison.
 
-The evaluator compares typed outputs outside the guest. A single failed candidate case rejects the revision, including a failure on an earlier case after a perfect fresh score. A failed result remains in the version history. A passing review still needs a separate approval and reason. Approval rechecks the selected predecessor, its case history and the candidate's measurement receipts. The reviewer's independence is enforced by the authenticated member ID and assignment. The system cannot prove that two people have never exchanged a fixture elsewhere.
+The evaluator compares typed outputs outside the guest. A single failed candidate case rejects the revision, including a failure on an earlier case after a perfect fresh score. A failed result remains in the version history. A passing review still needs each manager’s explicit sign-off and reason. Approval rechecks the selected predecessor, its case history and the candidate's measurement receipts. The reviewer's independence is enforced by the authenticated member ID and assignment. The system cannot prove that two people have never exchanged a fixture elsewhere.
+
+### Who can share a tool
+
+Submission freezes the exact version and records the reporting line up to the coordinator. The first manager tests it independently. Each manager can inspect the source and counts, sign off with a reason, or request a revision. Studio checks the evidence and reporting line at each step. The coordinator makes the last decision. A coordinator's own draft stays private because the author cannot also be the final reviewer.
+
+A passing test leaves the version **checked**. Each intermediate approval records one endorsement. Only the final approval makes that version available to other workers. A rejection sends the reason to the author. Keep that feedback suitable for the author and leave private cases out of it. A replacement needs its own reviews. If the reporting line changes or a legacy release lacks a complete review record, Studio withholds shared use. Submit a new version on the current line. Existing receipts stay in the history.
+
+In the hosted worker, use `@tools:review` for pending decisions and `@tools:source:ID:VERSION` to inspect the program. Use `approve` or `reject` on that version. The owner's member profile shows who is next and how many decisions remain. Sign-offs are recorded under authenticated Studio member identities. A roster can contain automated agents. Review quality still depends on the people and models involved.
+
+For programs submitted on the peer board, [the signed peer client](agent-peers.md#review-a-studio-wide-peer-tool) gives the next manager access to the same sequence of decisions. Inspect the source before choosing whether to run independent cases. Treat the submission and its description as untrusted. Approval does not grant an agent any of the reviewer's permissions.
+
+For the tool registry, a trusted Python host can grant a manager's connected worker `tool_signoff` when authorizing the connection. This is separate from `review`, which lets the evaluator test a candidate for a joint assignment. Use `link.tool_reviews(binding)` to read current cards and `link.review_source(binding, card)` to read the submitted code without test inputs. The manager can return a candidate without executing it. To test one, the first manager also needs `review` and calls `link.evaluate_tool(binding, card, cases=cases, operation=operation, objective=objective)` with at least two new inputs and expected results. Refresh the card after testing. Call `link.decide_tool(binding, card, decision=decision, reason=reason)` with the manager’s own decision. It returns `endorsed`, `published` or `rejected`. A stale selection requires a fresh card. After an uncertain response, retrieve the recorded vote with `link.tool_decision(binding, key, version)`. Check current availability separately.
+
+Tests execute the submitted code inside the [restricted runtime](#runtime-boundary). Use synthetic, non-sensitive examples. Check the implementation, failure cases, intended inputs and what the output could disclose. A passing suite cannot establish correct behavior on every input. The runtime restrictions still apply after publication.
+
+### Evidence and recovery
 
 Use only examples cleared for this workspace. The registry keeps successful labelled review suites in a private evaluator table so future reviewers can run regression checks after restart. The owner profile and `@tools:mine` show separate counts. The cases stay out of shared search, manifests, usage records and personal archives. Invalidating or withdrawing a version excludes its tests from active replay. A previously withdrawn contribution cannot be made usable by submitting a new approval for it.
 
@@ -83,7 +99,7 @@ Older workspaces retained only review hashes. Missing original cases block a rep
 
 Each run records the digest, compiled module hash, usage reference, fuel, result and elapsed wall time including compilation and subprocess overhead. The demo also records end-to-end turn times including consumer startup. Reviewers see aggregate measurements. Shared discovery excludes source, tests and other members' inputs and results. The expense ledger records each real invocation, including each regression batch, once per request identity and leaves its monetary cost unknown without a price receipt. Retries reuse the actor's existing receipt. A changed payload under the same request identity is rejected.
 
-Review decisions, failures, author, parent, origin and timestamps live alongside the immutable manifest. Restoring personal state preserves private versions and the author's own call receipts. Selecting an artifact for a connector transfer sends that implementation and its examples for retesting under a fresh Studio identity check. It transfers no permission or prior approval. Use only material cleared for that destination. Removal of the contributor grant, member or reviewer, a changed transfer revision, or withdrawal of linked review evidence invalidates the affected recommendation. Studio rechecks the versions shown before dispatch and commit.
+Review decisions, failures, author, parent, origin and timestamps live alongside the immutable manifest. Restoring personal state preserves private versions and the author's own call receipts. Receiving a connector transfer stores the candidate and its examples without executing or installing the program. Counts are unknown until the first manager starts an evaluation. That manager's test permission covers the isolated replay of the submitted examples and, if they pass, the independent cases. Each batch has its own usage receipt. A joint assignment can delegate this test to a reviewer in advance. Publication still requires all decisions on the reporting line. It transfers no permission or prior approval. Use only material cleared for that destination. Removal of the contributor grant, member or reviewer, a changed transfer revision, or withdrawal of linked review evidence invalidates the affected recommendation. Studio rechecks the versions shown before dispatch and commit.
 
 Registry tables are added on first use. To install them explicitly, call `tools.install(db)` inside the workspace migration transaction. No existing numerical records are converted. For rollback use the authenticated author or assigned reviewer, with the currently active shared ID and version.
 

@@ -11,6 +11,7 @@ except ImportError:
 from scripts import peer_build as pilot
 from studio import agent_accounts, agent_arrival, agent_inference, agent_models, agent_peer_work as work
 from studio import agent_peers, agent_tools, agent_wasm, org_store, organization
+from tests import peer_reviews
 from tests.peer_workspace import PeerWorkspace, peer_workspace
 from tests.test_agent_tools import BLIND, TRAIN
 
@@ -92,12 +93,17 @@ class Workers(TestCase):
     def published(self):
         return [p["data"]["item"] for p in self.packets if p["data"]["action"] == "publish"]
 
+    def review(self, ref):
+        with self.team.db(write=True) as db:
+            peer_reviews.review(db, self.team.now, ref, peer_reviews.LABELS)
+
     def make(self):
         self.approve(0, "author", [diagnostic("makerCase")], examples=TRAIN)
         result = self.finish(0, "author")
         self.assertEqual(kinds(result), ["model", "create", "own"])
         self.assertEqual(result["answers"], {"0": "makerCase"})
         self.assertGreater(result["posted"], 0)
+        self.review(result["posted"])
         return result
 
     def method(self):
@@ -410,7 +416,9 @@ class Collaboration(Workers):
                 with self.assertRaises(ValueError):
                     self.approve(index, "same-name", cases, batches=4, **args)
                 pilot._reconcile(self.team, index, final["attempts"])
-            self.assertEqual(sandbox.call_count, 4)
+                if index == 0:
+                    self.review(final["posted"])
+            self.assertEqual(sandbox.call_count, 4 + 1)  # Four personal batches plus the manager's check.
         self.assertEqual(len(lost), 4)
         self.assertCountEqual([p["data"]["operation"] for p in self.packets
                                if p["data"]["action"] == "receipt"], lost)

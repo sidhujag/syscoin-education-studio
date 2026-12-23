@@ -47,11 +47,7 @@ def _receipt(db, author, op, objective):
 
 
 def inspect_candidate(author, reviewers, learned, *, objective, cases, goal, demonstrations):
-    """The host supplies precommitted blind cases. Only the assigned reviewer can promote.
-
-    One workspace transaction covers the holdout measurement, retained regression
-    checks and active pointer. The transfer and review have independent replay keys.
-    """
+    """Run the blinded check once. Publication requires separate management decisions."""
     op = _transfer(author, learned, objective, goal, demonstrations)
     studio, binding = author._studio, author._binding
     # Never acquire a personal slot while holding the shared write lock.
@@ -72,17 +68,25 @@ def inspect_candidate(author, reviewers, learned, *, objective, cases, goal, dem
         now = studio._now()
         row, _ = agent_tools._version(db, key, version)
         if (row["author"] != binding.actor or row["reviewer"] != who or row["digest"] != learned["digest"]
-                or row["state"] not in ("pending", "approved", "rejected")):
+                or row["state"] not in ("pending", "checked", "approved", "rejected")):
             raise Unavailable("The shared artifact is no longer current.")
+        if row["state"] == "rejected" and not row["evidence"]:
+            return dict(operation=op, reviewer=who, tool=key, version=version,
+                        passed=False, fresh=[0, 0], retained=[0, 0], usage_ref=None)
         check = agent_tools.evaluate(db, who, key, version, cases, objective=objective,
                                      request_id=digest(["blind", op]), now=now)
-        if check["ok"] and row["state"] == "pending":
-            agent_tools.approve(db, who, key, version, now=now,
-                                reason="All independent examples and required regression cases passed.")
-        if check["ok"] and not agent_tools._active(db, key, version, now):
+        current, _ = agent_tools._version(db, key, version)
+        if check["ok"] and current["state"] == "checked":
+            proof = agent_tools._proof(db, current, now)
+            remaining = agent_tools._remaining(db, current, proof)
+            if not proof or not remaining:
+                raise Unavailable("Recheck the approval request.")
+            return dict(tool=key, version=version, awaiting=remaining[0])
+        if check["ok"] and current["state"] != "rejected" and not agent_tools._active(db, key, version, now):
             raise Unavailable("A later version has replaced this release.")
         previous = check.get("regression", {})
-        return dict(operation=op, reviewer=who, tool=key, version=version, passed=check["ok"],
-                    fresh=[check["passed"], check["total"]],
+        return dict(operation=op, reviewer=who, tool=key, version=version,
+                    passed=check["ok"] and current["state"] == "approved",
+                    fresh=[0, 0] if check.get("phase") == "transfer" else [check["passed"], check["total"]],
                     retained=[previous.get("passed", 0), previous.get("total", 0)],
                     usage_ref=check["usage_ref"])

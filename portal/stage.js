@@ -236,9 +236,20 @@ export function createStage(container,{controls,name,onChange,readScreen}){
       }
       function failed(){
         if(release!==close)return;
+        const focus=container.contains(document.activeElement);
         close();
         release=null;
-        container.replaceChildren(element("span","stage-notice",name+"’s screen is unavailable."));
+        const notice=element("span","stage-notice",name+"’s screen is unavailable.");
+        const retry=element("button","stage-retry","Retry screen");
+        notice.setAttribute("role","status");
+        retry.type="button";
+        retry.onclick=()=>{
+          if(disposed||hidden||current!==source||!container.contains(retry))return;
+          render();
+          container.querySelector(".stage-viewport button")?.focus({preventScroll:true});
+        };
+        container.replaceChildren(notice,retry);
+        if(focus)retry.focus({preventScroll:true});
       }
       const timer=setTimeout(failed,CLIP_TIMEOUT);
       release=close;

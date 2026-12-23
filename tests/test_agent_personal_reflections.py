@@ -114,14 +114,17 @@ class Reflections(TestCase):
     def test_padding_cannot_make_a_previous_report_new_to_an_identity(self):
         self._assert_replayed_experience_ignored("  Inspect the logs.\r\n")
 
-    def _assert_replayed_experience_ignored(self, brief):
+    def test_reflowing_an_old_task_is_not_a_new_experience(self):
+        self._assert_replayed_experience_ignored("Inspect the logs.", title="Long\n   Reed")
+
+    def _assert_replayed_experience_ignored(self, brief, title="Reed"):
         self.worker.memory(profile=PROFILE)
-        for topic in ("Reed", "Rush"):
+        for topic in (" ".join(title.split()), "Rush"):
             self.turn(topic, lesson(topic, "I checked the samples.", importance="high"))
         first = "I like to look at a sample first."
         self.turn("Reed Rush", lesson("Style", first, importance="high", aspect="identity", parents=[1,2]))
         self.turn("Bark", lesson("Bark", "I checked the records.", importance="high"))
-        self.turn("Reed", lesson("Reed", "I prefer a summary.", importance="high"), brief=brief)
+        self.turn(title, lesson("Reed", "I prefer a summary.", importance="high"), brief=brief)
         self.turn("Reed Bark", lesson("Style", "I like to read the notes first.",
                                       importance="high", aspect="identity", replaces=1, parents=[2,3]))
         views = [r["insight"] for r in self.worker.reflections() if r.get("aspect") == "identity"]

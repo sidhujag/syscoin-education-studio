@@ -67,7 +67,8 @@ def _approval(db,row):
     decision = db.execute("""SELECT actor FROM org_skill_decisions WHERE skill=? AND revision=?
                            AND digest=? AND decision IN ('promote','promote_studio') ORDER BY id DESC LIMIT 1""",
                           (row["id"],row["revision"],row["digest"])).fetchone()
-    if not decision or not skills._verified(db,row,reviewer=decision[0]):
+    tester = skills._reviewer(db,row) if row["studio"] else decision and decision[0]
+    if not decision or not skills._verified(db,row,reviewer=tester):
         raise ValueError("This skill lacks its independent approval.")
     return skills._member(db,decision[0])["id"]
 
@@ -79,7 +80,9 @@ def _use(db,actor,trial_id):
         raise ValueError("Choose your current independent use of an approved skill.")
     version = skills._executable(db,actor,trial["id"],trial["revision"])
     reviewer = _approval(db,version)
-    if actor in (version["author"],reviewer) or db.execute("""SELECT 1 FROM org_skill_trials
+    if actor in (version["author"],reviewer) or db.execute("""SELECT 1 FROM org_skill_decisions
+            WHERE skill=? AND revision=? AND decision='endorse' AND actor=?""",
+            (version["id"],version["revision"],actor)).fetchone() or db.execute("""SELECT 1 FROM org_skill_trials
             WHERE skill=? AND revision=? AND phase='review' AND actor=?""",
             (version["id"],version["revision"],actor)).fetchone():
         raise ValueError("The author and approving reviewer cannot endorse their own work.")

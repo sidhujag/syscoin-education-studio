@@ -24,9 +24,11 @@ class Attendance:
     def update(self, events, organizer):
         if self.left:
             return
-        # Resolve once against the full roster when Calendar first supplies
-        # a label. Subsequent chair changes cannot transfer the visit.
-        if not self.label and (label := _name(organizer)):
+        # A label that never matched a host is only a hint. Reconcile a
+        # correction against the full roster, even after a departure. Once
+        # resolved, a new label cannot transfer this visit to someone else.
+        unresolved = self.device is None and not self.ambiguous
+        if (not self.label or unresolved) and (label := _name(organizer)):
             self.label = label
             self.device = self.account = None
             self.ambiguous = False

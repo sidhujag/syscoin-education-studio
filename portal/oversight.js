@@ -8,7 +8,8 @@ const state={active:"Granted",daily_limit:"Daily limit reached",budget_limit:"Bu
   unavailable:"Target unavailable",private:"Private",pending:"Awaiting review",checked:"Awaiting approval",
   rejected:"Rejected",approved:"Approved",rolled_back:"Rolled back",withdrawn:"Withdrawn",failed:"Tests failed"};
 const decision={next:"Next turn",objective:"Objective",measured:"Based on checks",submit:"Submitted",
-  checked:"Checked",rejected:"Rejected",approve:"Approved",rollback:"Rolled back",withdraw:"Withdrew"};
+  checked:"Checked",rejected:"Tests failed",reject:"Requested changes",endorse:"Signed off",
+  approve:"Approved for Studio",rollback:"Rolled back",withdraw:"Withdrew"};
 const stamp=t=>new Date(t*1000).toLocaleString();
 const money=n=>n==null?"Price unknown":dollars(n);
 
@@ -28,6 +29,9 @@ function version(t){
   const scope=t.scope==="review"?"For review":t.shared?"Shared now":t.personal?"Personal use":"Inactive";
   const approval=t.state==="approved"&&!t.shared?"Previously approved":state[t.state];
   return line(t.name+" · v"+t.version,approval,scope,
+    t.review_changed&&"Reporting line changed. Submit a new revision",
+    t.awaiting&&(t.reviews_left===1?"Final review by ":"Next review by ")+(t.reviewer_name||t.awaiting),
+    t.reviews_left>1&&t.reviews_left+" sign-offs left",
     t.tested!=null&&"Author tests "+t.passed+"/"+t.tested,
     t.independent&&"Independent "+t.independent.passed+"/"+t.independent.tested,
     t.regression&&(t.regression.tested?"Previous cases "+t.regression.passed+"/"+t.regression.tested:

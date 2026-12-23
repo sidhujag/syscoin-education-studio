@@ -66,6 +66,11 @@ def text(value, maximum, *, empty=False):
     return value
 
 
+def task_title(objective):
+    """Display the task as one line. Keep the recorded objective and evidence intact."""
+    return " ".join(objective.split())
+
+
 def identifier(value):
     if not isinstance(value, str) or not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._:-]{0,99}", value):
         raise ValueError("Use a short, stable agent or operation ID.")

@@ -8,6 +8,7 @@ from studio import agent_resources, agent_wasm, app_knowledge as app, org_apps, 
 from studio import org_peer_resources as resources, org_peers, org_shared_work, org_store as store
 from studio.agent_store import digest, encode
 from studio.app_native import Context
+from tests import peer_reviews
 from tests.peer_workspace import peer_workspace
 from tests.test_agent_peer_tools import BLIND, TRAIN, USE, echo
 from tests.test_peer_records import evidence, need, recipe
@@ -68,7 +69,11 @@ class Knowledge(TestCase):
             return db.execute(f"SELECT count(*) FROM {table}").fetchone()[0]
 
     def publish(self, item, request="publish-000000001"):
-        return self.call(0, "publish_method", request, grant=self.grants[0], item=item)
+        result = self.call(0, "publish_method", request, grant=self.grants[0], item=item)
+        if item.get("format") == "tool":
+            with self.w.db(write=True) as db:
+                peer_reviews.review(db, self.w.now, result["id"])
+        return result
 
     def acquire(self, target, request="acquire-000000001", purpose="Check a build label."):
         return self.call(1, "acquire_tool", request, grant=self.grants[1], target=target, purpose=purpose)
@@ -309,6 +314,8 @@ class Knowledge(TestCase):
             artifact = agent_peer_tools.share(db, author.actor, learned["id"], learned["version"], now=self.w.now)
         item = dict(recipe(self.target), title="Build tag", format="tool", artifact=artifact)
         target = self.invoke(0, "publish_method", item=item, grant=self.grants[0])["data"]["id"]
+        with self.w.db(write=True) as db:
+            peer_reviews.review(db, self.w.now, target, peer_reviews.LABELS)
         selected, = self.invoke(1, "search", query="Build tag")["data"]["tools"]
         self.assertEqual(selected["id"], target)
         public = dict(grant=self.grants[1], target=target, purpose="Check a build label.")
@@ -403,6 +410,8 @@ class Knowledge(TestCase):
         artifact["source"] = artifact["source"][:-1] + "(;" + "a" * 22_000 + ";))"
         row = dict(recipe(self.target), format="tool", artifact=artifact)
         target = self.a.publish(row, grant=self.grants[0], operation="legacy")["id"]
+        with self.w.db(write=True) as db:
+            peer_reviews.review(db, self.w.now, target)
         with patch.object(agent_wasm, "run", side_effect=AssertionError("Never execute on transfer")):
             self.assertRaises(store.Conflict, self.acquire, target)
             original = self.b.fetch(target, grant=self.grants[1], purpose="Check the method.")

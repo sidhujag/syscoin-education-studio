@@ -9386,7 +9386,9 @@ function inspectionReceipt(member,route="lab:local-one"){
     decisions:[{kind:"tool",tool:"12345678",version:2,action:"rollback",at:now-4}],
     tools:[{id:"12345678",name:"Parser",version:2,state:"rolled_back",tested:3,passed:3,restored:1,
       independent:{tested:2,passed:2},regression:{tested:5,passed:5}},
-      {id:"12345678",name:"Parser",version:1,state:"approved",shared:true}],
+      {id:"12345678",name:"Parser",version:1,state:"approved",shared:true},
+      {id:"abcdefgh",name:"Clip",version:3,state:"checked",awaiting:"manager-9",reviewer_name:"Jess Lane",reviews_left:2},
+      {id:"23456789",name:"Search",version:2,state:"checked",awaiting:"coordinator",reviewer_name:"Aster",reviews_left:1}],
     permissions:[{id:4,action:"service_read",team:true,status:"active",calls_left:2,
       max_micros:1,remaining_micros:5,expires_at:now+86400}],
     usage:[{kind:"tasks",attempts:2,unknown:0,outcomes:1,negative:1,reported_micros:1250000,per_outcome_micros:1250000},
@@ -9412,6 +9414,7 @@ for(const width of [320,1180])test("Member inspection · owner only, explicit re
   assert.ok(shown.includes("These checks can guide this member’s model choice. Personal checks alone earn no shared credit."));
   assert.ok(shown.includes("Independent checks · lab:local-one · low effort · Owner messages · 0/1"));
   for(const value of ["23 in / 8 out","Price unknown","$0.00","Saved voice ash","local:alternate","child","Next turn override.",
+    "Next review by Jess Lane","2 sign-offs left","Final review by Aster",
     "Rolled back tool 12345678 v2","Restored v1","Shared now","Independent 2/2","Previous cases 5/5","Read from a service",
     "$0.000001 per call","$1.25 per outcome","1 negative","3 of 8","1 unpriced",
     "Shared cost split unknown · $0.05 reported"])assert.ok(shown.includes(value),value);

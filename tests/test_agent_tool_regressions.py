@@ -265,6 +265,8 @@ class HostedReplacement(TestCase):
             worker(demo.CHECKER, fresh)
             if training is TRAIN:
                 worker(demo.CHECKER)
+                worker("engineering")
+                worker("coordinator")
             worker(demo.USER, [dict(input=item["input"])])
         org_store.init(path, NOW + 200)
         with org_store.database(path) as db:

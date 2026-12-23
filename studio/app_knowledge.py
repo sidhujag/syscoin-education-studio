@@ -202,6 +202,8 @@ def _board(name, c, args):
         return _reply("Public tool retrieved. Check it locally before use.", result)
     if command == "claim" and org_peers.Board(scope).claims.get(result["id"]) != result["lease"]:
         return _reply("The original reservation ended.", dict(id=result["id"], state="ended"))
+    if name == "publish_method" and result["state"] == "pending":
+        return _reply(f"Tool #{result['id']} submitted. Each manager must sign before the coordinator can publish it.", result)
     if name == "report_evidence":
         return _reply("Signed evidence recorded. Reopen the method for its current standing.", result)
     return _reply(f"Receipt for #{result['id']} · {result['state']} at commit.", result)
@@ -280,7 +282,7 @@ def offer(c):
                  dict(target=_ID, seconds=dict(type="integer", minimum=1, maximum=3600)), ("target",))
     yield action("release", "Release a reservation", "Return your current reservation to the open board.",
                  dict(target=_ID, lease=_HASH), ("target", "lease"))
-    yield action("publish_method", "Publish a method", "Share a recipe or public tool with the whole Studio for one open request.",
+    yield action("publish_method", "Submit a method", "Share a recipe or send a tool for review on one open Studio request.",
                  dict(item=_METHOD), ("item",))
     yield action("report_evidence", "Report evidence", "Share a check, fresh use or objection with blinded case and receipt digests.",
                  dict(item=_EVIDENCE), ("item",))

@@ -41,7 +41,7 @@ python -B -m studio.agent --db "$work/connected/personal.db" inspect
 python -B -m unittest -v tests.test_independence
 ```
 
-The command checks the archive digest and restores the same identity into a separate continuing store. A local operator authorizes Bina and Mika for tool sharing, discovery, approved use and a directed relay between their Studio identities. Each submits one selected module with its manifest and tests. The operator creates two fresh unseen checks per module after submission. The designated independent reviewer approves only passing versions. Both workers execute the other's approved version against a new input. Private notes and unrelated goals stay local.
+The command checks the archive digest and restores the same identity into a separate continuing store. A local operator authorizes Bina and Mika for tool sharing, discovery, approved use and a directed relay between their Studio identities. Each submits one selected module with its manifest and tests. The operator creates two fresh unseen checks per module after submission. For each passing version the harness simulates separate approvals from the author’s manager through the coordinator. Both workers execute the other's approved version against a new input. Private notes and unrelated goals stay local.
 
 ### Matched comparison
 

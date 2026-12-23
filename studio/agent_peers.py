@@ -134,6 +134,17 @@ class Client(arrival.Connection):
         """A fresh, current-version check. Never execute on receipt."""
         return self._send(dict(action="fetch",grant=grant,target=target,purpose=purpose))
 
+    def review_source(self, card, *, grant, purpose="Inspect a submission awaiting my decision."):
+        """Read the exact pending public program without loading or running it."""
+        return self._send(dict(action="review_source", grant=grant, target=card["id"],
+                               stamp=digest(card["review"]), purpose=purpose))
+
+    def review_tool(self, card, *, grant, operation, decision, cases=None, reason=""):
+        """One manager action. Only evaluate runs the candidate on supplied public examples."""
+        fields = dict(cases=cases) if decision=="evaluate" else dict(reason=reason)
+        return self.write(dict(action="review_tool", grant=grant, operation=operation,
+                               target=card["id"], stamp=digest(card["review"]), decision=decision, **fields))
+
     def task_history(self, target, *, grant, before=0):
         return self._send(dict(action="task_history",target=target,grant=grant,before=before))
 
@@ -182,7 +193,7 @@ class Client(arrival.Connection):
 
     def write(self, request):
         if not isinstance(request,dict) or request.get("action") not in (
-                "publish","withdraw","claim","release","close","task") or "operator" in request:
+                "publish","withdraw","claim","release","close","task","review_tool") or "operator" in request:
             raise ValueError("Use a supported peer write.")
         operation = identifier(request.get("operation"))
         payload = arrival._packet(request)

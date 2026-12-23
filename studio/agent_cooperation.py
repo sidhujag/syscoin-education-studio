@@ -226,6 +226,8 @@ class Challenge:
             review = agent_review.inspect_candidate(agent, {k: p.agent for k, p in self.people.items()},
                       learned, objective=org_expenses.objective_id(self.objective), cases=problem.holdouts,
                       goal=goal, demonstrations=digest(person.examples[case]))
+            if "awaiting" in review:
+                return dict(state="review", operation=operation, **review)
             trace["review"] = review
             if not review["passed"]:
                 # Don't supersede the working personal method either. Repeating
@@ -234,7 +236,7 @@ class Challenge:
                     if db.execute("SELECT 1 FROM agent_tools WHERE id=? AND author=? AND personal=?",
                                   (learned["id"], agent.actor, learned["version"])).fetchone():
                         agent_tools.rollback(db, agent.actor, learned["id"], learned["version"],
-                                             reason="Independent cases failed.", now=agent_local.now())
+                                             reason="The shared candidate was rejected.", now=agent_local.now())
                 self._respond(member, case, jobs, shared=False)
                 return trace, "rejected", "The independent reviewer rejected the candidate."
         if method == "practice":

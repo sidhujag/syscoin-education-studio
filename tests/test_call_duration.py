@@ -37,6 +37,21 @@ class Owner(TestCase):
         self.assertEqual(self.report(edge("other","Chair",at=1300,host=True),
                                      edge("owner",kind="leave",at=1320),organizer="Chair"), (False,True))
 
+    def test_updated_invitation_can_resolve_a_never_matched_owner(self):
+        host = dict(edge("lead",host=True),participant_user_uuid="alice")
+        self.assertEqual(self.report(host, edge("guest","Visitor"),organizer="Short name"), (False,False))
+        self.assertEqual(self.report(organizer="Different label"), (False,False))
+        self.assertEqual(self.report(), (True,False))
+        self.assertEqual(self.report(edge("guest","Visitor",kind="update",at=1210,host=True),
+                                     edge("lead",kind="leave",at=1220), organizer="Visitor"), (False,True))
+
+    def test_a_corrected_name_can_confirm_a_departure_already_in_the_roster(self):
+        self.assertEqual(self.report(edge("lead",host=True), edge("guest","Observer"),
+                                     organizer="Unmatched"), (False,False))
+        self.assertEqual(self.report(edge("lead",kind="leave",at=1400),
+                                     organizer="Unmatched"), (False,False))
+        self.assertEqual(self.report(), (False,True))
+
     def test_same_person_changes_device_and_different_person_retains_name(self):
         phone=dict(edge("p",host=True),participant_user_uuid="host")
         self.assertEqual(self.report(phone), (True, False))

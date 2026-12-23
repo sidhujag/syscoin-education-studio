@@ -7,7 +7,7 @@ from uuid import uuid4
 from . import agent_discovery, agent_inference, agent_models, agent_tools, client_expenses, source_ref
 from .client_connector import WorkspaceOffline
 from .agent_core import Step, Turn
-from .agent_store import database, digest, encode, local_only, next_goal, text
+from .agent_store import database, digest, encode, local_only, next_goal, text, task_title
 
 
 def now():
@@ -127,7 +127,7 @@ def require_route(db, goal, key):
 
 
 def _prompt(db, row):
-    lines = [" ".join(row["objective"].split())]
+    lines = [task_title(row["objective"])]
     if row["phase"] == "summarize":
         # A separately metered route sees only the requested operation's
         # observation. Never silently forward the full earlier transcript.

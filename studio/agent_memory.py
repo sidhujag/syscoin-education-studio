@@ -12,7 +12,7 @@ import re
 import time
 
 from . import agent_history, agent_recall, client_terms
-from .agent_store import digest, encode, identifier, placement, text
+from .agent_store import digest, encode, identifier, placement, text, task_title
 
 DAY = 86400
 CAPACITY = 128
@@ -722,7 +722,7 @@ def personal(db, goal, now):
     # Only fingerprint sources already verified by _ranked. Keep these private.
     keys = {k for c in cards for k in c["origins"].get("work", ())}
     if keys:
-        reports = {k:_experience(request, body) for k, request, body in db.execute(
+        reports = {k:_experience(task_title(request), body) for k, request, body in db.execute(
             "SELECT id,objective,brief FROM goals WHERE id IN (SELECT value FROM json_each(?))",
             (encode(sorted(keys)),))}
         cards = [_observed(c, reports) if c["origins"].get("work") else c for c in cards]

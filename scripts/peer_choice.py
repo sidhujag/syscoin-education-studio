@@ -8,7 +8,7 @@ import json
 import os
 import time
 
-from scripts.peer_build import _sample, _verify, _cost, _hosted, _reconcile, TOPIC
+from scripts.peer_build import _review, _sample, _verify, _cost, _hosted, _reconcile, TOPIC
 from studio import agent_inference, agent_peers, agent_peer_work as work
 from tests.peer_workspace import peer_workspace
 
@@ -18,7 +18,7 @@ GOAL = ("Produce a reusable build diagnostic for missing packages to help other 
 LIMITS = dict(calls=8, batches=6)
 
 
-def _arm(team, assignments, *, share):
+def _arm(team, assignments, *, share, reviews=None):
     """Tick all participants alike, ending when everyone stops or reaches the same idle state."""
     start = time.perf_counter_ns()
     for i, (operation, cases, examples, checks) in assignments.items():
@@ -37,6 +37,11 @@ def _arm(team, assignments, *, share):
             states[i] = team.fleet(i).tick(["worker"], peers=peers)["worker"]
             polls[i] += 1
             elapsed[i] += time.perf_counter_ns() - began
+            if reviews is not None and states[i] == "completed":
+                # This isolated exercise simulates reviewers. Personal workers never sign for them.
+                posted = work.report(team.reopen(i), assignments[i][0])["posted"]
+                if posted:
+                    reviews.append(_review(team, posted))
             if states[i] not in ("ready", "waiting", "held", "completed", "unknown"):
                 raise RuntimeError(f"Unexpected worker state {states[i]}.")
         if "ready" not in states.values():
@@ -79,8 +84,9 @@ def run(model, port, *, postgres=True):
                                       calls=LIMITS["calls"] * (1 + i))
             agent.prefer(route)
         solo, solo_ns = _arm(team, {1: ("solo", reader, None, checks)}, share=False)
+        reviews = []
         joint, joint_ns = _arm(team, {0: ("shared", author, examples, None),
-                                     1: ("shared", reader, None, checks)}, share=True)
+                                     1: ("shared", reader, None, checks)}, share=True, reviews=reviews)
         board = agent_peers.Client(team.reopen(1), team.transport).sync()["records"]
         records = [{k: row[k] for k in ("id", "kind", "checks", "uses", "result", "recommended")}
                    for row in reversed(board)]
@@ -96,7 +102,7 @@ def run(model, port, *, postgres=True):
     return dict(model=route, storage="postgres" if postgres else "offline-blocks", limits=LIMITS,
                 hosted_calls_after_placement=0, solo=solo[1], solo_ns=solo_ns, creator=joint[0],
                 reader=joint[1], together=_cost(creation + adoption), together_ns=joint_ns,
-                stages=lifecycle, evidence=records)
+                stages=lifecycle, reviews=reviews, evidence=records)
 
 
 if __name__ == "__main__":

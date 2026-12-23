@@ -258,6 +258,16 @@ def _bind(reader, text, scoped):
             positions = ()
         start = end = head.stop
         if enclosed:
+            # Attached quotation and a join within a name can have the
+            # same spelling. Removing the mate exposes the joined reading.
+            # It must not disclose a competing field that the first hid.
+            if agent_synthesis.infix(text, opener, text[opener]):
+                alternate = text[opener-1:stop]  # include the adjoining word character
+                other = _surface(alternate)
+                if other is None or any(n and n.start and alternate[n] in keys for n, *_ in other):
+                    return
+                if not keys and agent_synthesis.positions(reader, alternate):
+                    return
             # A field owns the punctuation after its key. An anonymous group
             # owns only its content. A following marker may start on the close.
             inside = name.stop if name else start

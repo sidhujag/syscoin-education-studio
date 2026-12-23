@@ -245,11 +245,12 @@ def _planned_input(db, row, step, agent):
 
 
 class Personal:
-    def __init__(self, agent, row, lease, route, effort, selection=None, answer_note=""):
+    def __init__(self, agent, row, lease, route, effort, selection=None, answer_note="", assigned=None):
         self.agent, self.goal, self.lease = agent, row["id"], lease
         self.objective = client_expenses.objective_id(row["objective"])
         self.route, self.effort = route, effort
         self.selection = selection
+        self.assigned = assigned
         self.answer_note = answer_note
         self.candidate = None
         self.reply = None
@@ -419,6 +420,8 @@ class Personal:
             # The workspace owns the receipt. A lost acknowledgement or a
             # stopped worker reuses this same operation after reconnecting.
             studio, binding = connection
+            if self.assigned:
+                binding = binding.during(self.assigned)
             try:
                 record = studio.use_shared(binding, tool, value, objective_ref=self.objective, operation=step.key,
                                            **proof)
@@ -489,7 +492,7 @@ class Personal:
                         **route_notice(db, self.agent.actor, self.goal))
 
 
-def run(agent, *, goal, route, effort, steps, selection=None, answer_note=""):
+def run(agent, *, goal, route, effort, steps, selection=None, answer_note="", assigned=None):
     if type(steps) is not int or steps < 1:
         raise ValueError("Choose a positive number of steps.")
     lease = uuid4().hex
@@ -562,7 +565,7 @@ def run(agent, *, goal, route, effort, steps, selection=None, answer_note=""):
             routing(db, row["id"])
         resume_tool = row["phase"] == "tool" and agent_relay.recovering(db, row["id"])
         db.execute("UPDATE goals SET lease=?,deadline=? WHERE id=?", (lease, now() + 300, row["id"]))
-    driver = Personal(agent, row, lease, route, effort, selection, answer_note)
+    driver = Personal(agent, row, lease, route, effort, selection, answer_note, assigned)
     turn = Turn(_step(agent.identity, row))
     try:
         if resume_tool:

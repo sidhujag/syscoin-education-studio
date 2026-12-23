@@ -177,11 +177,22 @@ def _reader_keys(reader):
     return reader["fields"] if "fields" in reader else [reader["field"]]
 
 
-def _surface(text, *, identifiers=False):
+def _surface(text, *, identifiers=False, keys=()):
     """Return the original name and header spans, opener and matching end of each outer field."""
     groups = []
     scan = 0
     tokens = agent_synthesis.syntax(text, identifiers=identifiers)
+    if keys and '"' in tokens:
+        # An attached quote can be part of a complete declared identifier.
+        # Protect only whole names at field boundaries, never suffixes.
+        joined = agent_synthesis.syntax(text, identifiers=True)
+        if joined != tokens:
+            view = list(tokens)
+            for field in re.finditer(_LABEL, joined):
+                a, b = field.span(1)
+                if text[a:b] in keys:
+                    view[a:b] = joined[a:b]
+            tokens = "".join(view)
     while hit := _SURFACE.search(tokens, scan):
         first = hit.start()
         name = slice(*hit.span(1)) if hit[1] else None
@@ -244,7 +255,7 @@ def _bind(reader, text, scoped):
     positions = agent_synthesis.positions(reader, text) or ()
     covered = bytearray(len(text))
     fields = {}
-    groups = _surface(text)
+    groups = _surface(text, keys=keys)
     if groups is None:
         return
     end = 0

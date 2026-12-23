@@ -160,6 +160,8 @@ class Board:
                 fingerprint=d.get("fingerprint",""), result=d.get("result",""),
                 source=d.get("source",""), format=d.get("format",""), recommended=False,
                 replaces=d.get("replaces",0), fork=d.get("fork",0), version=d.get("version",1))
+            if d.get("format")=="tool" and row["audience"]=="studio":
+                self.records[item]["published"] = item not in self._drafts
             if review:
                 self.records[item]["review"] = review
             if oversight:

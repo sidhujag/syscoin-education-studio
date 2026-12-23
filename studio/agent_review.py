@@ -52,7 +52,8 @@ def inspect_candidate(author, reviewers, learned, *, objective, cases, goal, dem
     """Run the blinded check once. Publication requires separate management decisions."""
     op = _transfer(author, learned, objective, goal, demonstrations, assigned)
     studio, binding = author._studio, author._binding
-    # Never acquire a personal slot while holding the shared write lock.
+    # Check the reviewer's private slot before entering the shared transaction.
+    # Only the coordinator's independent assignment snapshot is read inside it.
     with studio._db() as db:
         data = _receipt(db, author, op, objective)
     reviewer = reviewers.get(data["reviewer"])
@@ -62,9 +63,9 @@ def inspect_candidate(author, reviewers, learned, *, objective, cases, goal, dem
     with reviewer.store() as private:
         if private.execute("SELECT paused FROM person").fetchone()[0]:
             raise Unavailable("The reviewer is paused.")
-    if not assigned():
-        raise Unavailable("The assignment was withdrawn.")
     with studio._db(write=True) as db:
+        if not assigned():
+            raise Unavailable("The assignment was withdrawn.")
         if _receipt(db, author, op, objective) != data:
             raise Unavailable("The transfer changed while the reviewer was preparing.")
         reviewer._studio._check(db, reviewer.identity, "review", expected=reviewer._binding)

@@ -82,6 +82,26 @@ class PeerReview(TestCase):
         self.assertEqual(self.b.fetch(original,grant=self.gb)["artifact"],echo())
         self.denied()
 
+    def test_publication_follows_updates_even_when_another_contribution_arrived_first(self):
+        self.start()
+        self.assertFalse(records(self.a.sync())[self.key]["published"])
+        def task(step):
+            snapshot = records(self.a.sync())[self.root]["task"]
+            self.a.task(self.root,step,member="",body="I am working on it.",operation=step,
+                        stamp=snapshot["stamp"],grant=self.ga)
+        task("volunteer")
+        self.b.publish(dict(recipe(self.root),format="note"), grant=self.gb, operation="note")
+        task("update")
+        with self.w.db(write=True) as db:
+            first = self.line[0]
+            review.act(db,first,self.offer(db,first),self.w.now,"evaluate",cases=CASES)
+            for manager in self.line:
+                review.act(db,manager,self.offer(db,manager),self.w.now,"approve",reason="Reviewed.")
+        board = records(self.a.sync())
+        self.assertTrue(board[self.key]["published"])
+        delivered = next(r for r in board[self.root]["task"]["commitments"] if r["member"]==self.w.members[0])
+        self.assertEqual((delivered["state"],delivered["output"]),("submitted",self.key))
+
     def test_withdrawing_an_unpublished_program_keeps_it_private_and_preserves_the_task(self):
         self.start()
         task = records(self.a.sync())[self.root]["task"]

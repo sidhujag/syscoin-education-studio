@@ -1,7 +1,7 @@
 """Admission of Studio-wide peer programs. Posting and reading never run code."""
 import json
 
-from . import agent_peer_tools, agent_tools, agent_wasm, org_tool_review, org_store as store
+from . import agent_peer_tools, agent_tools, agent_wasm, org_peer_tasks, org_tool_review, org_store as store
 from .agent_store import digest
 
 
@@ -158,6 +158,7 @@ def decide(board, entry, stamp, decision, *, cases=(), reason=""):
         if "replaces" in data:
             old = board.get(data["replaces"],kind="contribution")
             db.execute("UPDATE org_peer_entries SET state='superseded',changed=? WHERE id=?",(now,old["id"]))
+        org_peer_tasks.release(db,entry,now)
     agent_tools._log(db,card,actor,now,decision,reason,evidence=proof)
     db.execute("UPDATE org_peer_entries SET state=?,reason=?,changed=? WHERE id=?",
                (state,reason if state=="rejected" else "",now,entry))

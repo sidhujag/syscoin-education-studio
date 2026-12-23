@@ -199,6 +199,7 @@ class _ForwardedAudio:
         self.input_end=0
         self.muted=False
         self.queued_until=self.started
+        self.unplaced_at=self.started
         self.unplaced=0
         self.anchored=False
         self.suppressed=None
@@ -257,8 +258,11 @@ class _ForwardedAudio:
                     continue
                 received.add(event.event_id)
             if restart:
+                # A pause inside a buffered utterance is part of its audio.
+                # The turn-taking delay is not a limit on a speaker's pauses.
                 if (event.type=="session.output_transcript.delta"
-                        and 0<=event.start_ms-restart[-1].end_ms<self.PAUSE_MS):
+                        and event.start_ms>=restart[-1].end_ms
+                        and (event.end_ms-restart[0].start_ms)*48<=buffered):
                     restart.append(event)
                     if len(restart)>=32 or (event.end_ms-restart[0].start_ms)*48>=at_caption:
                         for item in resume():
@@ -365,6 +369,10 @@ class _ForwardedAudio:
         timed=start is not None and end is not None
         if not sent or arrived>self.queued_until:
             self.anchored=False
+        if not self.unplaced:
+            # A transport stall can delay the tail of a caption, never
+            # the first packet that has already reached the room.
+            self.unplaced_at=max(arrived,self.queued_until)
         self.queued_until=max(arrived,self.queued_until)+duration/1000
         if timed or not self.muted:
             self.suppressed=None
@@ -384,7 +392,12 @@ class _ForwardedAudio:
             self.sent+=duration
         return timed
 
-    def includes(self,event,reserve=0):
+    def precedes_audio(self,event):
+        """True when the entire label predates the unanchored playback queue."""
+        return (not self.anchored and self.unplaced>0
+                and self.unplaced_at>=self.started+event.end_ms/1000)
+
+    def includes(self,event,reserve=0,*,settled=False):
         """Only samples sent to this room can cover words on the source clock."""
         start,end=event.start_ms,event.end_ms
         if end<=start:
@@ -401,10 +414,15 @@ class _ForwardedAudio:
         # Primary audio has no timestamp. One caption can cover many packets
         # and one packet can cover many words. A pause can move unused samples
         # forward, never change a committed interval or create more samples.
+        # If an untimed packet and its label are far apart, wait for
+        # adjacent labels before committing a possibly older response.
+        if not settled and self.precedes_audio(event):
+            return False
         if start<self.cursor-self.unplaced or end-start+reserve>self.unplaced:
             return False
         self._locate(start,end,self.sent-self.unplaced)
         self.unplaced-=end-start
+        self.unplaced_at+=(end-start)/1000
         self.cursor=end+self.unplaced
         self.anchored=True
         return True
@@ -607,13 +625,16 @@ async def relay(socket,live,bot,actor,floor,record,*,confirmed=None,name=None,ca
             if 0<duration<=forwarded.unplaced:
                 reserve=duration
         while waiting:
-            caption=waiting[0]
-            if (not forwarded.anchored and forwarded.unplaced
-                    and forwarded.queued_until-forwarded.unplaced/1000>=forwarded.started+caption.end_ms/1000):
-                # This leading label had already ended before the earliest
-                # unplaced packet. A new question or hang-up adds no proof.
-                waiting.popleft()
-                continue
+            caption,leading=waiting[0]
+            if leading and forwarded.precedes_audio(caption):
+                # A delayed packet can still carry the beginning of a
+                # continuous caption. Require enough PCM for both parts.
+                if contiguous:
+                    break
+                if not (reserve and caption.end_ms==following.start_ms
+                        and caption.end_ms-caption.start_ms+reserve<=forwarded.unplaced):
+                    waiting.popleft()
+                    continue
             if contiguous:
                 if forwarded.anchored:
                     if caption.start_ms!=forwarded.cursor-forwarded.unplaced:
@@ -627,7 +648,7 @@ async def relay(socket,live,bot,actor,floor,record,*,confirmed=None,name=None,ca
                 # clocks with credits from the later burst.
                 waiting.popleft()
                 continue
-            if forwarded.includes(caption,reserve):
+            if forwarded.includes(caption,reserve,settled=True):
                 played_end=max(played_end,caption.end_ms)
                 append(caption,"assistant")
             elif not reserve and caption.end_ms>forwarded.cursor:
@@ -664,7 +685,7 @@ async def relay(socket,live,bot,actor,floor,record,*,confirmed=None,name=None,ca
                     played_end=max(played_end,forwarded.cursor)
                     if timed:
                         settle()
-                    elif waiting and _SENTENCE_END.search(waiting[-1].delta):
+                    elif waiting and _SENTENCE_END.search(waiting[-1][0].delta):
                         sentence.set()
                 else:
                     waiting.clear()
@@ -680,8 +701,9 @@ async def relay(socket,live,bot,actor,floor,record,*,confirmed=None,name=None,ca
                     if stage:
                         stage.listening()
                 elif not forwarded.includes(event) or (draining and event.end_ms>played_end):
-                    if not draining and not forwarded.muted and event.end_ms>forwarded.cursor:
-                        waiting.append(event)
+                    if not draining and not forwarded.muted and (
+                            event.end_ms>forwarded.cursor or forwarded.precedes_audio(event)):
+                        waiting.append((event,event.end_ms-event.start_ms>forwarded.unplaced))
                         if _SENTENCE_END.search(event.delta):
                             sentence.set()
                     continue

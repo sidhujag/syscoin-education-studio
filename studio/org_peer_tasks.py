@@ -19,6 +19,16 @@ def _install(db):
     db.execute("CREATE INDEX IF NOT EXISTS org_peer_task ON org_peer_task_events(target,id)")
 
 
+def release(db, output, now):
+    """Place a reviewed delivery at publication, even if its draft predates a task update."""
+    _install(db)
+    db.execute("""INSERT INTO org_peer_task_events(
+            target,actor,seat,name,at,step,member,recipient,body,through,output,submission,reservation)
+        SELECT target,actor,seat,name,?,'release','','','',
+               (SELECT MAX(id) FROM org_peer_entries),id,0,''
+        FROM org_peer_entries WHERE id=?""",(now,output))
+
+
 def _event(row):
     return {field:row[field] for field in
             ("id","target","actor","name","at","step","member","body","output","submission")}
@@ -40,6 +50,8 @@ def attach(board, *, opportunities=None):
         for row in scope.db.execute(f"""SELECT t.* FROM org_peer_task_events t
                 JOIN org_peer_entries e ON e.id=t.target WHERE e.goal=:goal {branch} ORDER BY t.id""",
                 params):
+            if row["step"]=="release" and row["output"] not in board.records:
+                continue
             if row["target"] in board.records:
                 board.task_log[row["target"]].append(row)
     for entry in board.records.values():
@@ -50,13 +62,19 @@ def attach(board, *, opportunities=None):
 def _timeline(events, outputs):
     # Contribution IDs and task IDs are separate. The high water mark on each
     # action orders same-second deliveries, including work predating this log.
-    outputs = iter(outputs)
+    published = {row["output"] for row in events if row["step"]=="release"}
+    delayed = {row["id"]:row for row in outputs if row["id"] in published}
+    outputs = (row for row in outputs if row["id"] not in published)
     current = next(outputs,None)
     for row in events:
         while current and current["id"]<=row["through"]:
             yield current
             current = next(outputs,None)
-        yield row
+        if row["step"]=="release":
+            if row["output"] in delayed:
+                yield dict(delayed[row["output"]], created=row["at"])
+        else:
+            yield row
     if current:
         yield current
     yield from outputs
@@ -242,7 +260,8 @@ def summary(board,key):
 def history(board,key,before=0):
     task = summary(board,key)
     before = store.integer(before,0,2**63-1,"event")
-    rows = [row for row in reversed(board.task_log[key]) if not before or row["id"]<before]
+    rows = [row for row in reversed(board.task_log[key])
+            if row["step"]!="release" and (not before or row["id"]<before)]
     events = [_event(row) for row in rows[:16]]
     return dict(target=key,task=task,events=events,before=events[-1]["id"] if len(rows)>16 else 0,
                 people=board.people([board.records[key]]))

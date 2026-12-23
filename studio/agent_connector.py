@@ -4,8 +4,9 @@ Construct on the trusted side of the workspace boundary. A portable ID,
 archive, operation key or model response never authenticates a member.
 No vendor credential is passed to a client or stored in a transfer.
 """
+from collections.abc import Callable
 from contextlib import contextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 import json
 import re
 import time
@@ -49,6 +50,11 @@ class Binding:
     revision: int
     relay: bool = field(default=False, compare=False)
     peers: tuple = field(default=(), compare=False)
+    _current: Callable[[], bool] | None = field(default=None, compare=False, repr=False)
+
+    def during(self, assigned):
+        """Restrict one call on the trusted host. Never change the connected session."""
+        return replace(self, _current=assigned)
 
 
 def _live(db, actor, identity, now):
@@ -144,13 +150,16 @@ class Studio:
         binding = Binding(space, self.actor, identity, row["revision"], "relay" in json.loads(row["kinds"]))
         if expected and binding != expected:
             raise Unavailable("The Studio revision changed. Reconnect and review this selection.")
+        # Recheck after acquiring the workspace transaction. A queued write
+        # can outlive the assignment that initiated it.
+        if expected and expected._current is not None and not expected._current():
+            raise Unavailable("The assignment was withdrawn.")
         return binding
 
     def session(self, identity):
         with self._db() as db:
             binding = self._check(db, identity)
             if binding.relay:
-                from dataclasses import replace
                 from . import org_agent_relay
                 binding = replace(binding, peers=org_agent_relay.contacts(db, self.actor, self._now()))
             return binding
@@ -378,6 +387,25 @@ class Studio:
                        (operation,))
             return True
 
+    def _prior(self, db, binding, item):
+        self._check(db, binding.identity, item["kind"], expected=binding)
+        row = db.execute("SELECT * FROM org_portable_operations WHERE operation=?",
+                         (item["operation"],)).fetchone()
+        if row and (row["actor"], row["identity"], row["kind"], row["digest"]) != (
+                self.actor, binding.identity, item["kind"], item["digest"]):
+            raise Unavailable("This operation is already bound to different material.")
+        return row
+
+    def receipt(self, binding, item):
+        """Observe the original transfer without submitting it or refreshing a grant."""
+        if (binding.workspace != item["workspace"] or item["operation"] !=
+                operation_key(binding, item["kind"], item["ref"], item["version"])):
+            raise Unavailable("Reconnect to the original workspace for this selection.")
+        with self._db() as db:
+            row = self._prior(db, binding, item)
+            if row and row["state"] != "unknown" and row["revision"] == item["revision"] == binding.revision:
+                return _receipt(row)
+
     def send(self, binding, item, payload):
         """Publish a selected item once. Only approved external writes leave the transaction."""
         operation, kind = item["operation"], item["kind"]
@@ -386,12 +414,8 @@ class Studio:
                 or operation != operation_key(binding, kind, item["ref"], item["version"])):
             raise Unavailable("The selected item or workspace changed. Review the selection.")
         with self._db(write=True) as db:
-            self._check(db, binding.identity, kind, expected=binding)
-            prior = db.execute("SELECT * FROM org_portable_operations WHERE operation=?", (operation,)).fetchone()
+            prior = self._prior(db, binding, item)
             if prior:
-                if (prior["actor"], prior["identity"], prior["kind"], prior["digest"]) != (
-                        self.actor, binding.identity, kind, item["digest"]):
-                    raise Unavailable("This operation is already bound to different material.")
                 if prior["state"] != "unknown":
                     if prior["state"] == "withdrawn":
                         return dict(operation=operation, state="withdrawn")

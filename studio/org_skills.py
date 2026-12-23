@@ -170,11 +170,15 @@ def _awaiting(db, row):
 
 
 def _available(db,who,row):
-    return row["active"]==row["revision"] and _approved_for(db,who,row)
+    if row["active"]!=row["revision"] or not _approved(db,row):
+        return False
+    if row["studio"]:
+        return who["sector"]==row["sector"] or not _decision(db,row,"withdraw_studio")
+    return _allowed(db,who,row)
 
 
-def _approved_for(db,who,row):
-    """An inactive predecessor must still qualify for use before restoration."""
+def _approved(db,row):
+    """Restoration depends on the original approval, independent of the operator's audience."""
     if row["state"]!="approved":
         return False
     if row["studio"]:
@@ -184,10 +188,9 @@ def _approved_for(db,who,row):
                 return False
         except ValueError:
             return False
-        return ((who["sector"]==row["sector"] or not _decision(db,row,"withdraw_studio"))
-                and _participants(db,row,reviewer) and _decision(db,row,"promote_studio","coordinator")
+        return (_participants(db,row,reviewer) and _decision(db,row,"promote_studio","coordinator")
                 and _verified(db,row,reviewer=reviewer))
-    return _allowed(db,who,row) and _verified(db,row)
+    return _verified(db,row)
 
 
 def _show(db,row, *, shared=False):
@@ -361,7 +364,7 @@ def _verified(db, row, *, reviewer=None):
 
 def adopt(db, actor, now, id, revision, decision, reason):
     """Explicit manager approval or rollback of a pinned, independently tested revision."""
-    who = _member(db,actor)
+    _member(db,actor)
     row = _version(db,id,revision)
     requested = row["studio"]
     if decision!="withdraw_studio" or actor!=row["author"]:
@@ -375,7 +378,7 @@ def adopt(db, actor, now, id, revision, decision, reason):
         restore = row["parent"]
         if restore:
             previous = _version(db,id,restore)
-            if not _approved_for(db,who,previous):
+            if not _approved(db,previous):
                 restore = 0
         db.execute("UPDATE org_skills SET active=? WHERE id=?",(restore,id))
         _close(db,row,"rolled_back")

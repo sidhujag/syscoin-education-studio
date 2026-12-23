@@ -182,6 +182,23 @@ class Records(TestCase):
             task = self.agent.goal("Target", tool="Target", exact=True, **source_ref.record(paired))
             self.assertEqual(self.agent.run(goal=task, steps=3).get("text"), "gold")
 
+    def test_declared_name_with_an_internal_quote_keeps_its_identity(self):
+        for i,(left,right) in enumerate(("‘’","“”","«»")):
+            field = "north"+left+"wing"
+            samples = [dict(input=f"p {field}[R5]!",output="R5"), dict(input=f"q:{field}[S8].",output="S8")]
+            title = f"Wing {i}"
+            self.assertTrue(self.agent.synthesize(title,samples,objective=field)["ok"])
+            for a,b in (("S1","T2"),("T2","S1")):
+                text = f"{field}[{a}] {field}[{b}] members{right} log"
+                goal = self.agent.goal(field, tool=title, exact=True, **source_ref.record(text))
+                with patch.object(agent_tools,"execute",side_effect=AssertionError("Conflicting entries")):
+                    self.assertEqual(self.agent.run(goal=goal,steps=3)["state"], "help")
+                self.agent.replan(goal,tool=title,selection=source_ref.locate(text,f"{field}[{b}]"))
+                self.assertEqual(self.agent.run(goal=goal,steps=3)["text"], b)
+            unique = f'{field}[T2] members{right} log'
+            goal = self.agent.goal(field, tool=title, exact=True, **source_ref.record(unique))
+            self.assertEqual(self.agent.run(goal=goal,steps=3)["text"], "T2")
+
     def test_adjacent_identifiers_cannot_conceal_a_second_value(self):
         for count in (1, 2, 4):
             joined = "item‘code[old] " * count

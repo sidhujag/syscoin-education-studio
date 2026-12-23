@@ -231,16 +231,21 @@ class Performance:
         if not packet.data["speaking"] or now - self.spoke > .15:
             self.jaw = None
             return image
-        # Smooth the articulation weights, never the picture. All positions
-        # come from this frame, even across head motion and changes of take.
+        # Ease the opening of the jaw. Favor the recorded shapes closest to
+        # that opening, so teeth and facial hair travel with the lip contour.
         if self.jaw is None:
-            self.jaw = [1., 0., 0., 0., 0.]
+            self.opening = 0.
             self.tick = now - 1/24
-        keep = math.exp(-min(.05, max(0., now - self.tick)) / .055)
+        keep = math.exp(-min(.05, max(0., now - self.tick)) / .05)
         self.tick = now
-        pose = level or (4 if now - self.spoke < .05 else 0)
-        for i in range(5):
-            self.jaw[i] = keep * self.jaw[i] + (1-keep) * (i == pose)
+        # The release view has a small opening before the mouth settles.
+        opening = level or (1 if now - self.spoke < .05 else 0)
+        self.opening = keep * self.opening + (1-keep) * opening
+        weights = [max(.001, abs(i-self.opening))**-3 for i in range(4)]
+        total = sum(weights)
+        self.jaw = [w/total for w in weights] + [0.]
+        if not level:
+            self.jaw[4], self.jaw[1] = self.jaw[1], 0.
         # The outer gutter is the same skin in each aligned crop.
         target = image[128:252,250:398]
         total = self.jaw[0]

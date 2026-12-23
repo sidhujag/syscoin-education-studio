@@ -126,6 +126,23 @@ class Signatures(TestCase):
         with self.write() as db:
             self.assertTrue(skills.discover(db, "marketing", PROPOSE["intent"], NOW))
 
+    def test_rollback_restores_a_team_calculation_without_restoring_wider_access(self):
+        with self.write() as db:
+            author = "engineering"
+            manager, = org_tool_review.path(db, author)
+            for revision, scope in ((1, "_studio"), (2, "")):
+                proposal = dict(PROPOSE, action="propose"+scope, id=revision-1, revision=revision-1)
+                self.assertIn("awaits", apply(db,author,**proposal))
+                self.assertIn("passed", apply(db,manager,action="test",id=1,revision=revision,
+                                             example=[3,10,7],expected=7))
+                skills.adopt(db,manager,NOW,1,revision,"promote"+scope,"Verified")
+                if revision == 1:
+                    skills.adopt(db,author,NOW,1,1,"withdraw_studio","Keep for our team.")
+            reply = skills.adopt(db,manager,NOW,1,2,"rollback","Use the original method.")
+            self.assertIn("rolled back to v1", reply)
+            self.assertTrue(skills.discover(db,"rpc",PROPOSE["intent"],NOW))
+            self.assertFalse(skills.discover(db,"marketing",PROPOSE["intent"],NOW))
+
     def test_rollback_cannot_reactivate_a_calculation_missing_a_signature(self):
         with self.write() as db:
             for revision in (1, 2):

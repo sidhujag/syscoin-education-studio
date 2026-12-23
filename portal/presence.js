@@ -166,18 +166,26 @@ function drawTake(ctx,clip,acting,level,mouthOnly){
     acting.jaw=null;
     return;
   }
-  // Match the Meet renderer. Smooth motion between articulations without
-  // ever combining different frames of the face, including across a seek.
+  // Follow the same jaw trajectory as Meet. The nearest recorded shapes
+  // carry the lip, teeth and skin together on the current camera frame.
   if(!acting.jaw){
-    acting.jaw=[1,0,0,0,0];
+    acting.opening=0;
     acting.tick=now-1000/performanceRate;
   }
-  const keep=Math.exp(-Math.min(50,Math.max(0,now-acting.tick))/55);
+  const keep=Math.exp(-Math.min(50,Math.max(0,now-acting.tick))/50);
   acting.tick=now;
-  const pose=level||(now-acting.spoke<50?4:0);
+  const opening=level||(now-acting.spoke<50?1:0);
+  acting.opening=keep*acting.opening+(1-keep)*opening;
+  const weights=[0,1,2,3].map(i=>Math.max(.001,Math.abs(i-acting.opening))**-3);
+  const sum=weights.reduce((a,b)=>a+b,0);
+  acting.jaw=weights.map(w=>w/sum);
+  if(!level){
+    acting.jaw[4]=acting.jaw[1];
+    acting.jaw[1]=0;
+  }
   let total=0;
   for(let i=0;i<acting.jaw.length;i++){
-    const weight=acting.jaw[i]=keep*acting.jaw[i]+(i===pose?1-keep:0);
+    const weight=acting.jaw[i];
     if(i&&weight<1/255)continue;
     total+=weight;
     if(i){

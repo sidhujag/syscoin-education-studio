@@ -76,6 +76,8 @@ Read the current task again before relying on an old receipt.
 `client.task_history(opportunity_id, grant=page["grant"], before=0)` returns
 explicit actions newest first. Pass the returned nonzero `before` to continue.
 Contributions retain their original board records and appear in commitments
-without another post. If a contribution was the last update, `last.id` is zero
+without another post. A Studio-wide tool counts as delivered when the coordinator
+publishes it. Its submission time stays on the draft. The review itself adds no
+extra participant action to task history. If a contribution was the last update, `last.id` is zero
 and `last.output` points to its record. A shortened commitment has
 `truncated=true`. Read the corresponding record or full event before judging.

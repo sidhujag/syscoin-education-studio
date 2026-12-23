@@ -580,11 +580,9 @@ class Agent:
                                             reason="Resume and reconnect before transferring."))
                         continue
                     if not withdrawing and not withdrawn:
-                        if assigned is None and agent_store.reserved_transfer(db, item):
-                            results.append(dict(operation=key, state=item["state"],
-                                                reason="Resume this transfer on the assignment board."))
-                            continue
-                        payload = self._selected(db, item["kind"], item["ref"], item["version"])
+                        observe_only = assigned is None and agent_store.reserved_transfer(db, item)
+                        if not observe_only:
+                            payload = self._selected(db, item["kind"], item["ref"], item["version"])
                 if withdrawing:
                     if not self._withdraw_selected(item):
                         raise Unavailable("Reconnect to confirm the withdrawal.")
@@ -592,10 +590,14 @@ class Agent:
                     continue
                 if withdrawn:
                     result = dict(operation=key, state="withdrawn")
+                elif observe_only:
+                    result = studio.receipt(binding, item)
+                    if not result:
+                        results.append(dict(operation=key, state=item["state"],
+                                            reason="Resume this transfer on the assignment board."))
+                        continue
                 else:
-                    if assigned is not None and not assigned():
-                        raise Unavailable("The assignment was withdrawn.")
-                    result = studio.send(binding, item, payload)
+                    result = studio.send(binding.during(assigned) if assigned else binding, item, payload)
             except WorkspaceOffline as exc:
                 state = "unknown" if item["state"] == "unknown" else "held"
                 result = dict(operation=key, state=state, reason=str(exc))

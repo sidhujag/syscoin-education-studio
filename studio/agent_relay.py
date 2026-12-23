@@ -249,7 +249,7 @@ def exchange(agent, *, only=None, assigned=None):
         if not studio or db.execute("SELECT paused FROM person").fetchone()[0]:
             return [dict(operation=r["operation"], state=r["state"], reason="Resume and reconnect to Studio.")
                     for r in queue]
-    changes = {}
+    changes, deferred = {}, set()
     with agent.store(write=True) as db:
         if not binding.relay:
             db.execute("UPDATE relay_out SET state='held',reason='Request current relay permission.' "
@@ -277,10 +277,13 @@ def exchange(agent, *, only=None, assigned=None):
             # A reconnect may reconcile a receipt. Only the original board
             # can authorize another send for a reserved assignment.
             if item["reserved"] is None:
+                # Legacy drafts require a decision to send. They may still
+                # have an exact matching receipt from before the upgrade.
+                deferred.add(op)
                 raise ValueError("Recheck the original selection before sending this older draft.")
             if item["reserved"] and (only is None or assigned is None or not assigned()):
                 continue
-            send(studio, binding, item)
+            send(studio, binding.during(assigned) if assigned else binding, item)
             state, reason = "delivered", ""
         except ValueError as exc:
             state, reason = "held", str(exc)
@@ -320,7 +323,7 @@ def exchange(agent, *, only=None, assigned=None):
             pending = [entry for entry in pending if entry["operation"] in wanted]
             items = {op: entry for op, entry in items.items() if op in wanted}
         for op, entry in items.items():
-            if (changes.get(op, {}).get("state") in ("unknown", "held")
+            if (op not in deferred and changes.get(op, {}).get("state") in ("unknown", "held")
                     and entry["state"] not in ("answered", "declined")):
                 continue
             if entry["sender"] == binding.actor:

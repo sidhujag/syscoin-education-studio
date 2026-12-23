@@ -450,6 +450,34 @@ class Output(IsolatedAsyncioTestCase):
         with patch.object(meet,"time",Item(monotonic=lambda:0)):
             self.assertEqual(await self.transcript(events),(2,["First.","Next."]))
 
+    async def test_leading_delta_waits_for_the_rest_of_the_timed_sentence(self):
+        clock=0
+        async def events(_):
+            nonlocal clock
+            yield words("Which day?",0,170,"input")
+            clock=.20
+            yield words("Only",200,370)
+            clock=.54
+            yield Item(type="session.output_audio.delta",delta=b64encode(b"\\1\\2"*24*170).decode())
+            clock+=.17
+            yield Item(type="session.output_audio.delta",delta=b64encode(b"\\3\\4"*24*280).decode())
+            yield words(" Thursday.",370,650)
+        with patch.object(meet,"time",Item(monotonic=lambda:clock)):
+            self.assertEqual(await self.transcript(events),(2,["Which day?","Only Thursday."]))
+
+    async def test_two_delayed_labels_cannot_spend_one_packet_twice(self):
+        clock=0
+        async def events(_):
+            nonlocal clock
+            yield words("Next?",0,140,"input")
+            clock=1.2
+            yield Item(type="session.output_audio.delta",delta=b64encode(b"\\1\\2"*24*280).decode())
+            clock=1.48
+            yield words("Monday.",230,510)
+            yield words("Friday.",1200,1480)
+        with patch.object(meet,"time",Item(monotonic=lambda:clock)):
+            self.assertEqual(await self.transcript(events),(1,["Next?","Friday."]))
+
     async def test_a_packet_stall_does_not_delete_samples_from_a_single_caption(self):
         clock=0
         async def events(_):

@@ -332,6 +332,39 @@ class Cooperation(TestCase):
         self.assertEqual({row["operation"]: row["state"] for row in author.outbox()},
                          {note: "delivered", blocked["operation"]: "unknown"})
 
+    def test_cancelled_question_no_longer_accepts_an_assignment_reply(self):
+        challenge = charter(self.home, create=True, include_update=False)
+        for _ in range(6):
+            event = challenge.tick()
+            if event["state"] == "review":
+                break
+        sign(challenge, event)
+        question, author = challenge.board.inspect()["jobs"]
+        self.assertNotEqual(question["member"], author["member"])
+        challenge.board.withdraw(question["operation"], "Question withdrawn.")
+        cold = charter(self.home, include_update=False)
+        with patch("studio.agent_relay.send", side_effect=AssertionError("Answer after withdrawal")):
+            self.assertEqual(cold.tick()["state"], "verified")
+            self.assertEqual(cold.people[author["member"]].agent.outbox(), [])
+
+    def test_lost_assignment_upload_can_be_confirmed_without_authorizing_a_new_send(self):
+        challenge = charter(self.home, create=True, include_update=False)
+        for state in ("inconclusive", "ready", "ready"):
+            self.assertEqual(challenge.tick()["state"], state)
+        job = challenge.board.inspect()["active"]
+        send = Studio.send
+        def interrupt(*args):
+            send(*args)
+            raise TimeoutError("Reply lost after the write")
+        with patch.object(Studio, "send", interrupt):
+            # The independent review can read the committed copy while
+            # the author's outgoing queue still lacks the acknowledgement.
+            self.assertEqual(challenge.tick()["state"], "review")
+        challenge.board.withdraw(job["operation"], "No further work.")
+        author = charter(self.home, include_update=False).people[job["member"]].agent
+        with patch.object(Studio, "send", side_effect=AssertionError("Transfer repeated")):
+            self.assertIn("shared", [receipt["state"] for receipt in author.sync()])
+
     def test_withdrawal_after_upload_stops_the_queued_evaluation(self):
         c = charter(self.home, create=True, include_update=False)
         for state in ("inconclusive", "ready", "ready"):

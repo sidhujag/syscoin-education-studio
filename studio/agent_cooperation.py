@@ -159,6 +159,12 @@ class Challenge:
             trace = job.get("trace", {})
             if trace.get("peer") != member or self.tasks[job["need"]][0] != case:
                 continue
+
+            def requested(prior=job["operation"]):
+                return assigned(prior=prior)
+
+            if not requested():
+                continue
             author = self.people[member].agent
             request = trace["request"]
             if not any(r["operation"] == request for r in author.inbox()):
@@ -171,7 +177,7 @@ class Challenge:
                 answer = agent_relay.queue(author, "", body, kind="reply", parent=request, reserved=True)
             except ValueError:
                 raise Unavailable("A separate answer owns the original question.") from None
-            _deliver(author, self.people[job["member"]].agent, answer, assigned, request)
+            _deliver(author, self.people[job["member"]].agent, answer, requested, request)
 
     def _step(self, job, jobs):
         case, member = self.tasks[job["need"]]
@@ -181,11 +187,13 @@ class Challenge:
         method, _, choice = job["method"].partition(":")
         goal = job.get("goal")
 
-        def assigned(_db=None, _row=None):
-            active = self.board.inspect()["active"]
+        def assigned(_db=None, _row=None, *, prior=None):
+            plan = self.board.inspect()
+            active = plan["active"]
             if not active or active["operation"] != operation or active.get("goal") != goal:
                 raise Unavailable("The assignment is no longer current.")
-            return "withdrawal" not in active
+            return ("withdrawal" not in active
+                    and (prior is None or "withdrawal" not in Mission._find(plan, prior)))
 
         if not goal and not assigned():
             return dict(state="held", operation=operation, reason="The assignment was withdrawn.")
@@ -221,7 +229,7 @@ class Challenge:
             # A lost shared tool response reuses its exact operation key.
             state = agent_local.run(agent, goal=goal, steps=2 if phase == "learn" else 1,
                                     route=route, effort=effort,
-                                    selection=assigned if method == "apply" else None)["state"]
+                                    assigned=assigned, selection=assigned if method == "apply" else None)["state"]
         if state not in ("completed", "failed", "help"):
             return dict(state=state, operation=operation, goal=goal)
         trace = _delivery(agent, goal)
@@ -255,6 +263,8 @@ class Challenge:
         matched = (trace["state"] == "completed" and trace["answer"].strip() == problem.expected.strip()
                    and any(x["passed"] for x in trace["attempts"]))
         if matched and self.witness:
+            if not assigned():
+                return stopped
             # The adapter owns its test and must replay the same attempt safely.
             proof = self.witness.verify(case, trace["answer"], operation=operation)
             trace["witness"] = dict(version=self.witness.version, proof=digest(proof))

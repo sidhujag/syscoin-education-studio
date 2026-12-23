@@ -19,16 +19,22 @@ class Offer:
     reason: str
     uses: tuple = ()
     decline: bool = False
+    fallback: bool = False
 
     def __post_init__(self):
         for field in (self.member, self.need, self.method, *self.uses):
             identifier(field)
-        if type(self.peak) is not int or self.peak < 0 or type(self.decline) is not bool:
+        if type(self.peak) is not int or self.peak < 0:
             raise ValueError("Choose an upper bound on calls per rolling day.")
+        if type(self.decline) is not bool or type(self.fallback) is not bool:
+            raise ValueError("Set decline and fallback to true or false.")
         text(self.reason, 500)
 
     def record(self):
-        return json.loads(encode(asdict(self)))
+        record = asdict(self)
+        if not self.fallback:
+            del record["fallback"]
+        return json.loads(encode(record))
 
 
 def _tally(plan):
@@ -127,7 +133,9 @@ class Mission:
         prior = [j for j in history if (j["member"], j["need"], j["method"]) ==
                  (offer.member, offer.need, offer.method) and j["state"] != "withdrawn"]
         quality = sum({"verified": 1, "rejected": -1}.get(j["state"], 0) for j in prior)
-        return (-quality, offer.peak, offer.need, offer.member, offer.method)
+        # Across the shared budget, equally proven, equally priced work
+        # takes precedence over a fallback, regardless of task names.
+        return (-quality, offer.peak, offer.fallback, offer.need, offer.member, offer.method)
 
     def select(self, offers, *, version):
         """Reserve exactly one alternative. An offer is never a permission."""

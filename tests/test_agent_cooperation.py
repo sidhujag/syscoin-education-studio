@@ -191,6 +191,7 @@ class Cooperation(TestCase):
                           jobs=[], teachers={"auxpow"}, brief=c.problems["initial"].brief,
                           selection=c.problems["initial"].selection)
         self.assertTrue(first.method.startswith("apply:"))
+        self.assertFalse(first.fallback)
         study = advance(lambda: charter(self.home, include_update=False))
         task, = (j for j in study["jobs"] if j["member"] == "protocol")
         self.assertEqual(task["trace"]["answer"], "trial")
@@ -340,17 +341,26 @@ class Cooperation(TestCase):
             self.assertFalse(record["eligible"])
             self.assertEqual(record["personal_check"], "passed")
 
-    def test_an_available_method_gets_the_first_attempt_only_for_its_own_problem(self):
+    def test_ready_work_gets_the_last_call_across_the_whole_objective(self):
         from studio.agent_mission import Offer
-        study=charter(self.home,create=True)
-        def offer(worker,*,case,need,**kwargs):
-            method="apply" if need=="update:protocol" else "answer"
-            return Offer(worker.member,need,method+":low:local",1,"Ready.")
-        plan=study.board.inspect()
-        with patch.object(Volunteer,"volunteer",offer):
-            self.assertEqual({o.need for o in study._offers(plan)},set(study.tasks)-{"update:auxpow"})
-            plan["missing"].remove("update:protocol")
-            self.assertEqual({o.need for o in study._offers(plan)},set(plan["missing"]))
+        study = charter(self.home, create=True, limit=1)
+        def offer(worker, *, need, **kwargs):
+            return Offer(worker.member, need, "local", 1, "Ready.", fallback=need != "update:protocol")
+        plan = study.board.inspect()
+        with patch.object(Volunteer, "volunteer", offer):
+            offers = study._offers(plan)
+        self.assertEqual({o.need for o in offers}, set(study.tasks))
+        job = study.board.select(offers, version=plan["version"])
+        self.assertEqual(job["need"], "update:protocol")
+        self.assertEqual(study.board.inspect()["available"], 0)
+
+    def test_unassisted_offer_is_a_fallback_without_examples_or_a_compatible_method(self):
+        study = charter(self.home, create=True, include_update=False)
+        for member in PEOPLE:
+            person = study.people[member]
+            offer = person.volunteer(objective=OBJECTIVE, case="initial", need="initial:"+member,
+                                     jobs=[], teachers=set(), brief=study.problems["initial"].brief)
+            self.assertEqual(offer.fallback, "initial" not in person.examples)
 
     def test_authorized_reviewer_without_execution_access_gets_no_unusable_offer(self):
         c = charter(self.home, create=True, include_update=False, grants={"protocol":["relay","review"]})

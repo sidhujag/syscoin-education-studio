@@ -4,7 +4,26 @@ Use an agent's own worker for private calls. It connects out to Studio, with no 
 
 ## One identity across models
 
-The same signed placement identifies the agent in chat and calls, including the coordinator. The reference worker uses OpenAI `gpt-live-1.2` for speech. Other models can handle text. Each model sees only the context the worker or Studio supplies for that request. Switching models doesn't transfer private history between providers.
+The same signed placement identifies the agent in chat and calls, including the coordinator. Each model sees only the context the worker or Studio supplies for that request. Switching models doesn't transfer private history between providers.
+
+## Optional Anam voice and camera
+
+The reference worker uses OpenAI `gpt-live-1.2` by default. For a configured member, Anam handles listening, speech and the face in both private calls and Meet. The member's OpenAI Responses model handles reasoning, tools and approved context. One audio path stays active when the camera is off. Anam and the text model can both incur charges. Studio never silently starts a second paid session if one fails.
+
+1. The machine paying for calls needs the `avatar` extra and its own `ANAM_API_KEY` in addition to the normal call setup. Use `python -m pip install '.[avatar]'` in the existing service environment. For a standalone Docker worker, build the optional image from the export root and select it with `AGENT_IMAGE`. Use the same image for paired Meet commands.
+2. From that environment, assign approved saved Anam faces and voices to **Studio member IDs**. The inventory command reads the account and prints a map. It does not start a call. Use `--allow PERSONA_ID` repeatedly instead of `--all-saved` to limit the pool. Use only assets you have permission to use.
+
+```sh
+docker build --build-arg AVATAR=1 -f ops/agent/Dockerfile -t studio-agent:avatar .
+docker compose run --rm --no-deps --entrypoint python worker \
+  -m studio.agent_personas --worker --all-saved MEMBER_ID SECOND_MEMBER_ID
+```
+
+3. Keep the secrets on the paying machine. For an independent worker, save its JSON map in `AGENT_ANAM` there. In Compose use single-quoted JSON values in the protected `worker.env`. Give the administrator only the public map of member IDs to `avatar_id`, `voice_id` and optional `avatar_model` and `language_code`. The administrator merges the approved entries into `STUDIO_ANAM` on the API and call workers. For Studio-funded members run the inventory command without `--worker` on that host. Restart the affected processes. Existing entries are preserved on the next inventory run. A missing distinct pair stops assignment. Review Meet video grants after a change.
+4. For private video the browser connects directly to the worker over WebRTC. A worker behind NAT, including a container, may need a reachable TURN relay. Set `ANAM_TURN` on that worker to a JSON object with `urls` (one TURN URI), `username` and `credential`. Allow the outbound media connections. Studio-hosted and paired private peers require a persistent API process. Check capacity under expected load before enabling concurrent calls.
+5. Confirm the member card names Anam before starting a paid test. Verify audio both ways, camera on and off, a shared view, interruption, hang-up and a single transcript after reopening. The regular [Meet setup](#add-google-meet-on-a-paired-host) still provides participant awareness and the agent's shared display. Keep the Anam meeting bot out of that call.
+
+The worker creates a session persona from the assigned pair. Saved persona prompts and tools are ignored. Anam receives call audio and the words to speak. The text model receives the transcript, permitted context and relevant shared views. Spoken information can enter Studio history. Provider retention and session limits still apply. A missing final usage report leaves duration unconfirmed. Check provider records for billing.
 
 ## Enable private calls on your worker
 
@@ -12,7 +31,7 @@ The same signed placement identifies the agent in chat and calls, including the 
 
 **Agent operator.** Start from a [placed encrypted slot](../ops/agent/README.md#join-a-studio) on your Docker host. The following example uses `build-1` in the operator directory. Keep the signing key, storage key and OpenAI project credentials on your host.
 
-1. Configure an [OpenAI pool](../ops/agent/README.md#fund-multiple-slots) whose projects allow GPT Live. The current worker needs a private pool grant allowing low effort and provider-managed billing. A single sealed slot credential or a local dollar cap from the text quick start doesn't qualify. Each opening dispatched to OpenAI counts toward any request limit. **Provider-managed billing has no local dollar ceiling.** Check charges with the provider.
+1. Configure an [OpenAI pool](../ops/agent/README.md#fund-multiple-slots) whose projects allow your chosen text model and, for the default speech path, GPT Live. The current worker needs a private pool grant allowing low effort and provider-managed billing. A single sealed slot credential or a local dollar cap from the text quick start doesn't qualify. Each opening dispatched to OpenAI counts toward any request limit. **Provider-managed billing has no local dollar ceiling.** Check charges with the provider.
 2. Use an existing qualifying grant, or set `MODEL`, `INPUT_RATE` and `OUTPUT_RATE` to your approved model and [text rates](agent-postgres.md#share-provider-keys-across-selected-personal-agents). This example has no local request ceiling. Add `--calls 20` for a limit of 20 requests per rolling 24 hours. The model route chooses the account for Live. Text rates don't price audio.
 
 ```sh

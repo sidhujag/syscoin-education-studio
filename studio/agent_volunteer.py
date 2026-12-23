@@ -51,7 +51,7 @@ class Volunteer:
             routes.append((score, route == first["route"], route, first["effort"], passed, checked))
         return sorted(routes, reverse=True)
 
-    def volunteer(self, *, objective, case, need, jobs, teachers, brief="", selection=None):
+    def volunteer(self, *, objective, case, need, jobs, teachers, brief="", selection=None, practiced_by=()):
         member = self.member
         mine = [r for r in jobs if r["member"] == member]
         attempts = [r for r in mine if r["need"] == need]
@@ -89,8 +89,11 @@ class Volunteer:
                     return Offer(member, need, method, 0, "Ask a qualified contact before spending a call.")
                 # Let the volunteer answer before duplicating their work.
                 return
-            # Losing access to a requested method isn't a decision to buy a guess.
-            if not agent._binding.can_use_methods and any(m.startswith("ask:") for m in tried):
+            # One request covers the assignment. Wait only for its own need
+            # and others where that same contact furnished a checked method.
+            if any(j["method"].startswith("ask:") and (
+                    j.get("trace", {}).get("peer") in practiced_by or
+                    j["need"] == need and not agent._binding.can_use_methods) for j in mine):
                 return
         action = "practice" if can_practice else "apply" if found else "answer"
         with agent.store() as db:

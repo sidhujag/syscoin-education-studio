@@ -2,14 +2,15 @@ import { $, text, citation } from "./ui.js";
 import { callMedia, canShareVideo, callButton } from "./call-media.js";
 
 // Require H.264 on the actual negotiated video m-line, not just a browser codec list.
-function videoSection(sdp,answer=false){
+function videoSection(sdp,answer=false,avatar=false,sharing=true){
   const sections=(sdp||"").split(/\r?\n(?=m=)/).filter(s=>s.startsWith("m=video "));
   if(sections.length!==1)return false;
   const [media,...attributes]=sections[0].split(/\r?\n/);
   const [_,port,proto,...payloads]=media.split(/\s+/);
   const dirs=attributes.filter(a=>/^a=(sendonly|recvonly|sendrecv|inactive)$/.test(a));
   if(!(Number(port)>0)||!proto?.includes("RTP/")||dirs.length!==1||
-      !(answer?["a=recvonly","a=sendrecv"]:["a=sendonly"]).includes(dirs[0]))return false;
+      !(avatar?[sharing?"a=sendrecv":answer?"a=sendonly":"a=recvonly"]:
+        answer?["a=recvonly","a=sendrecv"]:["a=sendonly"]).includes(dirs[0]))return false;
   return attributes.some(a=>payloads.includes(a.match(/^a=rtpmap:(\d+)\s+H264\/90000$/i)?.[1]));
 }
 
@@ -313,17 +314,20 @@ export function voicePanel(api,speaker=()=>{},sessionEnd=()=>Infinity,messageSav
     peer.addTrack(track,c.mic);
     let display;
     try{
-      if(wantScreen){
-        const transceiver=peer.addTransceiver("video",{direction:"sendonly"});
-        display=transceiver.sender;
-        if(!display?.replaceTrack)throw new Error();
+      if(wantScreen||c.avatar){
+        const direction=c.avatar?(wantScreen?"sendrecv":"recvonly"):"sendonly";
+        const transceiver=peer.addTransceiver("video",{direction});
+        if(wantScreen){
+          display=transceiver.sender;
+          if(!display?.replaceTrack)throw new Error();
+        }
         const codecs=window.RTCRtpSender?.getCapabilities?.("video")?.codecs;
         if(codecs&&transceiver.setCodecPreferences)
           transceiver.setCodecPreferences(codecs.filter(codec=>codec.mimeType.toLowerCase()==="video/h264"));
       }
       const events=peer.createDataChannel("oai-events");
       await peer.setLocalDescription(await peer.createOffer());
-      if(display&&!videoSection(peer.localDescription.sdp))throw new Error();
+      if((display||c.avatar)&&!videoSection(peer.localDescription.sdp,false,c.avatar,wantScreen))throw new Error();
       return {peer,events,display};
     }catch(e){
       peer.close();
@@ -335,7 +339,7 @@ export function voicePanel(api,speaker=()=>{},sessionEnd=()=>Infinity,messageSav
   async function open(remaining){
     if(active||!member)return;
     clearSources();
-    const c=active={member,ticket:crypto.randomUUID(),audio:new Audio(),words:[],receipts:[],sources:new Set(),
+    const c=active={member,avatar:!!member.avatar,ticket:crypto.randomUUID(),audio:new Audio(),words:[],receipts:[],sources:new Set(),
                     seen:new Set(),progress:new Map(),queue:Promise.resolve()};
     const limit=remaining<3630?" · About "+Math.floor((remaining-30)/60)+" min before sign-in expires":"";
     view(c);status("Waiting for microphone access…"+limit);
@@ -350,7 +354,11 @@ export function voicePanel(api,speaker=()=>{},sessionEnd=()=>Infinity,messageSav
       const {peer,events,display}=await negotiate(c,track,canShareVideo());
       if(c!==active||!$("detail").open)return;
       peer.ontrack=e=>{
-        if(c!==active||e.track?.kind==="video")return;
+        if(c!==active)return;
+        if(e.track?.kind==="video"){
+          if(c.avatar)c.video=new MediaStream([e.track]);
+          return;
+        }
         c.audio.srcObject=e.streams[0]||new MediaStream([e.track]);
         watchAudio(c);
         c.audio.play().catch(()=>{if(c===active)$("hear").hidden=false;});
@@ -382,7 +390,7 @@ export function voicePanel(api,speaker=()=>{},sessionEnd=()=>Infinity,messageSav
       await peer.setRemoteDescription({type:"answer",sdp:res.sdp});
       if(c!==active)return;
       if(display){
-        if(videoSection(res.sdp,true))c.display=display;
+        if(videoSection(res.sdp,true,c.avatar))c.display=display;
         else c.screenNote="Video sharing unavailable. This call is audio only.";
       }
       c.portrait=portrait(c.member.id)??c.member.portrait;
@@ -406,6 +414,7 @@ export function voicePanel(api,speaker=()=>{},sessionEnd=()=>Infinity,messageSav
         e.status===428?"Your Studio session is ending.":
         e.status===401?"Session expired. Sign in to call again.":
         e.status===409?"That member is already on a call or the settings changed.":
+        c.avatar?"Couldn’t connect. Check this agent’s Anam settings and call relay.":
         c.member.independent?"Couldn’t connect. Check this agent’s voice service.":
         "Couldn’t connect. Check your API key and Live model access.");
     }
@@ -449,7 +458,10 @@ export function voicePanel(api,speaker=()=>{},sessionEnd=()=>Infinity,messageSav
       member=person;
       view(active);
       $("call-bar").hidden=!person;
-      if(person)caller.setAttribute("aria-label","Call "+person.name);
+      if(person){
+        caller.setAttribute("aria-label","Call "+person.name);
+        caller.title="Private call with "+(person.avatar?"Anam":"OpenAI Live")+" · Studio saves the transcript.";
+      }
     }
   };
 }

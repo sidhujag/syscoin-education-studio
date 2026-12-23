@@ -102,6 +102,7 @@ class Stage:
         self.task = self.deck = self.request = None
         self.sequence = self.camera_order = 0
         self.visible = False
+        self.latest = None
         self.camera_request = self.gesture = None
 
     def permission(self, db):
@@ -125,7 +126,7 @@ class Stage:
         self.ack_until = self.attending_until = 0
         self.articulated = False
         self.levels.clear()
-        self.deck = None
+        self.deck = self.latest = None
         if self.task:
             self.task.cancel()
 
@@ -186,9 +187,18 @@ class Stage:
         return [[round((clock + at) * 1000), level] for at, level in self.levels
                 if at < now + .5 and clock + at < expires]
 
+    def image(self, data):
+        """The newest frame belongs only to this visible camera and this grant."""
+        if self.visible and self.camera:
+            from . import client_media
+            with contextlib.suppress(ValueError):
+                if isinstance(data, str) and len(data) <= 245760 and client_media._jpeg(data):
+                    self.latest = (time.monotonic(), data)
+
     def show_camera(self, visible, request, gesture=None):
         if request != self.camera_request and (not visible or self.camera and self.ready):
             self.camera_request = request
+            self.latest = None
             self.gesture = gesture if visible else None
             self.camera_order += 1
             if self.visible != visible:
@@ -244,8 +254,9 @@ class Stage:
                 self.articulated = bool(motion and "articulation" in motion)
                 if not self.articulated:
                     self.levels.clear()
-                packet = dict(name=name, portrait=self.portrait if motion else "", camera_order=self.camera_order,
-                              motion="articulation" if self.articulated else bool(motion),
+                live = bool(motion and "stream" in motion)
+                packet = dict(name=name, portrait=self.portrait if motion and not live else "", camera_order=self.camera_order,
+                              motion="stream" if live else "articulation" if self.articulated else bool(motion),
                               sequence=number, deck=deck, expires=int(expires * 1000))
                 sharing = deck == {"screen": True}
                 if sharing:
@@ -264,6 +275,9 @@ class Stage:
                 # Use the same authorized snapshot between polls, with its
                 # original deadline. A changed deck must pass a new check.
                 while True:
+                    if live:
+                        packet["camera"] = (self.latest[1] if self.latest and
+                                            time.monotonic()-self.latest[0] < .5 else None)
                     packet["speaking"] = time.monotonic() < self.play_until
                     if self.articulated:
                         packet["levels"] = self._upcoming(expires)
@@ -275,11 +289,12 @@ class Stage:
                             return
                     self.ack_until = time.monotonic() + min(2, expires - time.time()) if status == "rendered" else 0
                     delay = self.play_until-time.monotonic() if packet["speaking"] else 1
-                    rapid = self.articulated and packet["speaking"]
+                    rapid = live or self.articulated and packet["speaking"]
                     if sharing:
                         delay = min(.2,delay)
                     with contextlib.suppress(TimeoutError):
-                        await asyncio.wait_for(self.changed.wait(), .05 if rapid else min(1, max(.05, delay)))
+                        await asyncio.wait_for(self.changed.wait(), 1/25 if live else
+                                               .05 if rapid else min(1, max(.05, delay)))
                     if not rapid or self.changed.is_set() or time.time() >= min(start+(.2 if sharing else 1), expires):
                         break
         except Exception:

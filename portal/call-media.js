@@ -162,7 +162,7 @@ function composite(screen,camera){
   return {track,stop(){clearInterval(timer);track.stop();}};
 }
 
-function sharing({display,member,events,screenNote},preview){
+function sharing({display,member,events,screenNote,avatar},preview){
   const screen=$("share-screen"),camera=button("share-camera","Share camera");
   const group=$("call-screen"),status=$("screen-status");
   group.prepend(camera);
@@ -203,6 +203,7 @@ function sharing({display,member,events,screenNote},preview){
     if(!force&&content===lastNotice)return;
     lastNotice=content;
     try{
+      if(avatar)events.send(JSON.stringify({type:"session.input_video",active:!!(video||displayed)}));
       events.send(JSON.stringify({type:"session.thinking.append",delegation_id:null,
         event_id:"screen-"+crypto.randomUUID(),content:content+" Do not announce this update."}));
     }catch{} // A context hint must not block media teardown.
@@ -420,6 +421,22 @@ export function callMedia(call,readScreen){
     room.replaceChildren();room.hidden=true;
     camera.textContent=(hiddenByCaller?"Show ":"Hide ")+member.name+"’s video";
     if(!enabled){videoOption(false);return;}
+    if(call.avatar){
+      if(!motion?.stream||!call.video)return unavailable(false);
+      const player=node("video");
+      player.setAttribute("aria-label",member.name+"’s video");
+      player.autoplay=player.muted=player.playsInline=true;
+      current={stop(){
+        player.onplaying=player.onerror=null;
+        player.pause();player.srcObject=null;
+      }};
+      player.onplaying=()=>{room.hidden=hiddenByCaller;videoOption(true);};
+      player.onerror=()=>{current?.stop();unavailable(true);};
+      player.srcObject=call.video;
+      room.append(player);
+      player.play().catch(()=>player.onerror?.());
+      return;
+    }
     if(!image||motion?.portrait!==portrait)return unavailable(false);
     current=createPresence({portrait,image,source:motion,audio:call.audio,onChange(state){
       if(state==="stopped")return;
@@ -442,14 +459,14 @@ export function callMedia(call,readScreen){
       if(typeof id!=="string"||seen.has(id)||typeof value!=="boolean")return;
       seen.add(id);
       if(value!==!!current||!feedback.hidden)video(value);
-      current?.gesture(gesture);
+      current?.gesture?.(gesture);
     },
     connected:capture.connected,
     resume:capture.resume,
-    listening(){current?.listening();},
+    listening(){current?.listening?.();},
     speaking(value){
       talking=value;
-      current?.speaking(value);
+      current?.speaking?.(value);
     },
     offer(id,deck){
       if(typeof id==="string"&&!seen.has(id)&&stage.offer(deck,id))seen.add(id);

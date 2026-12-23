@@ -33,7 +33,7 @@
   overflow-y:auto;overscroll-behavior:contain;scrollbar-width:thin;scroll-padding-block:6px}
 #call-presentation{min-width:0;flex:1;align-self:flex-start}
 .call-room,.call-preview{position:relative;flex:1;min-width:0;border-radius:12px;overflow:hidden;background:#0b1412}
-.call-room canvas,.call-preview video{display:block;max-height:min(34dvh,310px);width:100%;object-fit:contain}
+.call-room :is(canvas,video),.call-preview video{display:block;max-height:min(34dvh,310px);width:100%;object-fit:contain}
 .call-preview video{transform:scaleX(-1);max-height:min(18dvh,142px)}
 .call-preview::after{position:absolute;bottom:5px;left:5px;padding:2px 5px;background:#091511d9;color:white;
   font-weight:500;font-size:11px;border-radius:5px;content:"You"}
@@ -66,7 +66,7 @@
   #call-visual:has(#call-presentation:not([hidden])) :is(.call-room,.call-preview){
     width:fit-content;max-width:100%;grid-row:1
   }
-  #call-visual:has(#call-presentation:not([hidden])) :is(.call-room canvas,.call-preview video){
+  #call-visual:has(#call-presentation:not([hidden])) :is(.call-room :is(canvas,video),.call-preview video){
     height:min(10cqh,106px);width:auto;max-width:100%;margin:auto
   }
   #call-visual:not(:has(.call-room:not([hidden])+.call-preview:not([hidden]))) :is(.call-room,.call-preview){
@@ -114,7 +114,7 @@
   #call-visual:has(#call-presentation:not([hidden])) :is(.call-room,.call-preview){
     flex:auto;max-width:none
   }
-  #call-visual :is(.call-room canvas,.call-preview video){height:100%;min-height:0;max-height:100%}
+  #call-visual :is(.call-room :is(canvas,video),.call-preview video){height:100%;min-height:0;max-height:100%}
 }
 
 #meet-video{margin-top:6px;font-size:14px}

@@ -137,7 +137,9 @@ def _authorization(db, agent, cfg, record, child):
     row, keys = _source(db, agent, cfg)
     instructions = _private(db) if record["channel"] == "Studio call" else ""
     _require(not any(key in instructions for key in keys))
-    pin = digest([who, epoch, row["generation"], client_live.MODEL, instructions])
+    media = client_live.persona(record["member"], worker=True)
+    voice = client_live.media_id(media) if media else client_live.MODEL
+    pin = digest([who, epoch, row["generation"], voice, instructions])
     return row, keys, pin, instructions
 
 
@@ -171,6 +173,10 @@ class Grant:
     _plan: agent_memory.Context | None = None
     _verified: agent_memory.Context | None = None
     _connection: client_stream.Snapshot | None = None
+
+    @property
+    def media(self):
+        return client_live.persona(self._record["member"], worker=True)
 
     @property
     def references(self):
@@ -372,7 +378,8 @@ def reserve(fleet, cfg, record, *, packet=None, binding=None):
         db.execute("""INSERT INTO agent_live_calls(ticket,request,binding,seat,approval,channel,
                        model,expires,state) VALUES(?,?,?,?,?,?,?,?,'ready')""",
                    (ticket, request, digest(record), digest(_seat(db, agent)), pin, channel,
-                    client_live.MODEL, record["expires"]))
+                    (client_live.media_id(media) if (media:=client_live.persona(record["member"],worker=True))
+                     else client_live.MODEL), record["expires"]))
     return Grant(key, row["route"].partition(":")[2], instructions,
                  "private" if channel == "Studio call" else "meet", ticket, agent, parent, cfg, record, plan,
                  _connection=connection)

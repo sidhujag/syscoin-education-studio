@@ -147,9 +147,11 @@ class Challenge:
                 continue
             teachers = {o.member for o in offers if o.method.startswith("practice:")
                         and self.tasks[o.need][0] == case}
+            practiced_by = {job["member"] for job in plan["jobs"] if self.tasks[job["need"]][0] == case
+                            and job["state"] == "verified" and job["method"].startswith("practice:")}
             offer = self.people[member].volunteer(objective=self.objective, case=case,
                 brief=self.problems[case].brief, selection=self.problems[case].selection,
-                need=need, jobs=plan["jobs"], teachers=teachers)
+                need=need, jobs=plan["jobs"], teachers=teachers, practiced_by=practiced_by)
             if offer:
                 offers.append(offer)
         return offers

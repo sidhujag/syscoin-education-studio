@@ -435,6 +435,53 @@ class Output(IsolatedAsyncioTestCase):
         with patch.object(meet,"time",Item(monotonic=lambda:clock)):
             self.assertEqual(await self.transcript(events),(2,["Hold on."]))
 
+    async def test_each_burst_has_its_own_lower_bound_even_after_a_question(self):
+        for question in (False, True):
+            clock=0
+            async def events(_):
+                nonlocal clock
+                yield Item(type="session.output_audio.delta",delta=FRAME)
+                clock=1.
+                yield Item(type="session.output_audio.delta",delta=FRAME)
+                if question:
+                    yield words("Again?",1060,1090,"input")
+                yield words("First.",0,20)
+                yield words("Missing.",80,100)
+                yield words("Next.",1000,1020)
+            with self.subTest(question=question),patch.object(meet,"time",Item(monotonic=lambda:clock)):
+                count,lines=await self.transcript(events)
+                self.assertEqual((count,[x for x in lines if x!="Again?"]),(2,["First.","Next."]))
+
+    async def test_end_of_stream_does_not_relabel_already_played_sound(self):
+        clock=0
+        async def events(_):
+            nonlocal clock
+            yield Item(type="session.output_audio.delta",delta=FRAME)
+            yield words("First.",0,20)
+            clock=1.
+            yield Item(type="session.output_audio.delta",delta=FRAME)
+            clock=1.1
+            yield words("Missing.",20,40)
+        with patch.object(meet,"time",Item(monotonic=lambda:clock)):
+            self.assertEqual(await self.transcript(events),(2,["First."]))
+
+    async def test_pause_and_split_packet_preserve_the_whole_phrase(self):
+        clock=0
+        async def events(_):
+            nonlocal clock
+            yield words("Next?",0,150,"input")
+            clock=.3
+            yield words("Both",300,320)
+            clock=.33
+            yield Item(type="session.output_audio.delta",delta=FRAME)
+            clock=.38
+            yield Item(type="session.output_audio.delta",delta=FRAME)
+            yield words(" pieces.",350,390)
+            clock=.4
+            yield Item(type="session.output_audio.delta",delta=FRAME)
+        with patch.object(meet,"time",Item(monotonic=lambda:clock)):
+            self.assertEqual(await self.transcript(events),(3,["Next?","Both pieces."]))
+
     async def test_later_timestamp_can_disambiguate_a_stalled_reply(self):
         for question in (False,True):
             for gap in (0,90):

@@ -21,6 +21,7 @@ import time
 from . import (cloud_calendar, cloud_live_chat, cloud_live_screen, cloud_meet_stage, cloud_presentation, cloud_voice,
                org_attendance, org_invited, org_meet_chat, org_store as store, org_voice_access)
 from .attendee import Attendee, participants
+from . import client_live
 from .client_live import meeting_sdk as sdk
 
 LOG=logging.getLogger(__name__)
@@ -199,7 +200,7 @@ class _ForwardedAudio:
         self.input_end=0
         self.muted=False
         self.queued_until=self.started
-        self.unplaced_at=self.started
+        self.playout=deque()
         self.unplaced=0
         self.anchored=False
         self.suppressed=None
@@ -227,10 +228,13 @@ class _ForwardedAudio:
                 if count<len(pcm):
                     pending.appendleft((packet,pcm[count:]))
 
+        def speech():
+            return sum((part.end_ms-part.start_ms)*48 for part in restart)
+
         def covered():
-            # A later label can extend beyond the audio in hand. Wait until
-            # both streams account for the buffer present at the first label.
-            return restart and at_caption<=(restart[-1].end_ms-restart[0].start_ms)*48<=buffered
+            # Some transports omit quiet frames between captions.
+            return restart and (speech()==buffered or
+                at_caption<=(restart[-1].end_ms-restart[0].start_ms)*48<=buffered)
 
         def resume():
             # After a question an unlabeled prefix can still be the tail of
@@ -246,10 +250,22 @@ class _ForwardedAudio:
             elif pending and duration>0:
                 self.cursor=start
                 self.muted=False
-                # The caption interval anchors the retained samples. Keep
-                # that clock even across silence, which is never sent.
-                for packet,pcm in pending:
-                    yield packet,pcm,self.cursor if buffered>=duration else None
+                # When quiet frames were omitted, advance the source clock
+                # at the exact sample separating the two caption intervals.
+                if buffered==speech()<duration:
+                    parts=iter(restart)
+                    remaining=0
+                    for packet,pcm in pending:
+                        while pcm:
+                            if not remaining:
+                                part=next(parts)
+                                remaining=(part.end_ms-part.start_ms)*48
+                            size=min(len(pcm),remaining)
+                            yield packet,pcm[:size],part.end_ms-Fraction(remaining,48)
+                            pcm,remaining=pcm[size:],remaining-size
+                else:
+                    for packet,pcm in pending:
+                        yield packet,pcm,self.cursor if buffered>=duration else None
             keep()
             lost=0
             for part in restart:
@@ -348,7 +364,8 @@ class _ForwardedAudio:
             # None of those samples can belong to an answer after the question.
             if self.unplaced:
                 self.prior=(self.cursor-self.unplaced,start,self.sent-self.unplaced,self.unplaced,
-                            None if self.anchored else self.unplaced_at)
+                            self.playout)
+                self.playout=deque()
             self.unplaced=0
             self.anchored=False
 
@@ -378,11 +395,13 @@ class _ForwardedAudio:
         timed=start is not None and end is not None
         if not sent or arrived>self.queued_until:
             self.anchored=False
-        if not self.unplaced:
-            # A transport stall can delay the tail of a caption, never
-            # the first packet that has already reached the room.
-            self.unplaced_at=max(arrived,self.queued_until)
-        self.queued_until=max(arrived,self.queued_until)+duration/1000
+        onset=max(arrived,self.queued_until)
+        if sent and not timed:
+            if not self.unplaced:
+                self.playout.clear()
+            if not self.playout or arrived>self.queued_until:
+                self.playout.append((self.sent,onset))
+        self.queued_until=onset+duration/1000
         if timed or not self.muted:
             self.suppressed=None
         if silent and not timed and self.unplaced:
@@ -405,10 +424,14 @@ class _ForwardedAudio:
             self.sent+=duration
         return timed
 
+    def _precedes(self,end,offset,bursts):
+        # Never use a previous burst's arrival to validate a later one.
+        while len(bursts)>1 and bursts[1][0]<=offset:
+            bursts.popleft()
+        return bursts and bursts[0][0]==offset and bursts[0][1]>=self.started+end/1000
+
     def precedes_audio(self,end):
-        """True when the entire label predates the unanchored playback queue."""
-        return (not self.anchored and self.unplaced>0
-                and self.unplaced_at>=self.started+end/1000)
+        return self.unplaced>0 and self._precedes(end,self.sent-self.unplaced,self.playout)
 
     def includes(self,start,end,reserve=0,*,settled=False):
         """Only samples sent to this room can cover words on the source clock."""
@@ -418,11 +441,11 @@ class _ForwardedAudio:
             if left<=start and end<=right:
                 return True
         if self.prior:
-            left,limit,offset,remaining,earliest=self.prior
+            left,limit,offset,remaining,bursts=self.prior
             if (left<=start and end<=limit and end-start<=remaining
-                    and (earliest is None or earliest<self.started+end/1000)):
+                    and not self._precedes(end,offset,bursts)):
                 self._locate(start,end,offset)
-                self.prior=(end,limit,offset+end-start,remaining-(end-start),None)
+                self.prior=(end,limit,offset+end-start,remaining-(end-start),bursts)
                 return True
         # Primary audio has no timestamp. One caption can cover many packets
         # and one packet can cover many words. A pause can move unused samples
@@ -435,7 +458,6 @@ class _ForwardedAudio:
             return False
         self._locate(start,end,self.sent-self.unplaced)
         self.unplaced-=end-start
-        self.unplaced_at+=(end-start)/1000
         self.cursor=end+self.unplaced
         self.anchored=True
         return True
@@ -444,7 +466,7 @@ class _ForwardedAudio:
         """Only spend the unplaced samples once their captions are supported."""
         if not waiting:
             return
-        pending=[(event.start_ms,event.end_ms) for event,_ in waiting]
+        pending=[(event.start_ms,event.end_ms) for event,_,_ in waiting]
         ranges=pending+([following] if following else [])
         start=ranges[0][0]
         offset=self.sent-self.unplaced
@@ -452,20 +474,30 @@ class _ForwardedAudio:
         # count just the durations of the words. Do not spend silence as speech.
         ordered=all(left<right for left,right in ranges) and all(
             prev[1]<=part[0] for prev,part in zip(ranges,ranges[1:]))
-        complete=(ordered and start>=self.cursor-self.unplaced
-                  and sum(right-left for left,right in ranges)==self.unplaced)
+        duration=sum(right-left for left,right in ranges)
+        compatible=ordered and start>=self.cursor-self.unplaced
+        complete=compatible and duration==self.unplaced
         # After a stall a touching label may also be a cancelled continuation.
         # Keep the samples available for a better timestamp until the stream ends.
         continuation=False
-        if final and self.windows and waiting[0][1]>=self.sent:
+        if final and self.windows and waiting[0][2]<self.queued_until:
             a,b,at=self.windows[-1]
             continuation=b==start and at+b-a==offset
         # Two captions that both arrived after one burst cannot establish
         # a pause within that burst. Its leading label must precede its audio.
         leading=waiting[0][1]<=offset and not self.precedes_audio(ranges[-1][1])
+        # Keep a leading caption with its unfinished sequence. A packet
+        # boundary cannot tell us whether a later label replaces that prefix.
+        if (following and compatible and duration>self.unplaced and waiting[0][1]<=offset
+                and self.precedes_audio(pending[0][1])):
+            return
         if complete and (continuation or (leading and not contiguous)):
             for left,right in pending:
                 yield self.includes(left,right,settled=True)
+            if following:
+                # The adjacent ranges were resolved as a unit. The caller
+                # will find this last range on the established timeline.
+                self.includes(*following,settled=True)
             return
         reserve=0
         if following and following[0]>=self.cursor-self.unplaced:
@@ -693,7 +725,7 @@ async def relay(socket,live,bot,actor,floor,record,*,confirmed=None,name=None,ca
         if contiguous and draining:
             return
         for accepted in forwarded.resolve(waiting,following,contiguous,final=final):
-            caption,_=waiting.popleft()
+            caption,_,_=waiting.popleft()
             if accepted:
                 played_end=max(played_end,caption.end_ms)
                 append(caption,"assistant")
@@ -703,7 +735,11 @@ async def relay(socket,live,bot,actor,floor,record,*,confirmed=None,name=None,ca
         async for event,pcm,anchor in forwarded.events(live):
             if guidance:
                 guidance.observe(event)
-            if event.type=="session.output_audio.delta":
+            if event.type=="session.output_video.delta":
+                # The stage pairs images only with its own current visit/grant.
+                if stage and not draining and not leaving.is_set():
+                    stage.image(event.delta)
+            elif event.type=="session.output_audio.delta":
                 arrived=time.monotonic()
                 frame=pcm if pcm is not None else b64decode(event.delta,validate=True)
                 allowed=await may_send()
@@ -745,11 +781,12 @@ async def relay(socket,live,bot,actor,floor,record,*,confirmed=None,name=None,ca
                     forwarded.heard(event.start_ms,event.end_ms)
                     if stage:
                         stage.listening()
-                elif ((waiting and waiting[-1][0].end_ms==event.start_ms)
+                elif (waiting
                       or not forwarded.includes(event.start_ms,event.end_ms) or (draining and event.end_ms>played_end)):
                     if not draining and not forwarded.muted and (
-                            event.end_ms>forwarded.cursor or forwarded.precedes_audio(event.end_ms)):
-                        waiting.append((event,forwarded.sent))
+                            waiting or event.end_ms>max(forwarded.cursor,forwarded.input_end)
+                            or forwarded.precedes_audio(event.end_ms)):
+                        waiting.append((event,forwarded.sent,time.monotonic()))
                         sentence.set()
                     continue
                 else:
@@ -1109,6 +1146,9 @@ async def visit(service, api, lobby, invite, floor, *, connect=sdk, authorize=No
                     if key!=identity:
                         raise store.Conflict("The operator binding changed.")
                     session=cloud_operator_live.meeting(key,authorize=authorize)
+                elif connect is sdk and (profile_media:=client_live.persona(invite.actor)):
+                    from . import agent_anam
+                    session=agent_anam.connect(key,profile_media)
                 else:
                     session=connect(key)
                 async with session as live:

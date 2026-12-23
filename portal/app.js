@@ -1566,8 +1566,10 @@ function memberStatus(){
     "\n"+p.assignment.title:"View tasks and discussions");
   if(!owner()||retired||memberDetails?.member!==p.id)return clearSchedule();
   calendarTag(p.independent?memberDetails.calendarTag:"");
-  $("member-voice-note").hidden=!p.independent;
-  text("member-voice-note",!p.independent?"":memberDetails.sharedVoice?
+  $("member-voice-note").hidden=!p.independent&&!memberDetails.avatar;
+  text("member-voice-note",memberDetails.avatar&&voiceAllowed()?
+    "Anam handles call audio and the agent’s video. Studio saves the transcript. Calls can incur charges.":
+    !p.independent?"":memberDetails.sharedVoice?
     "Calls use paid OpenAI voice. Studio saves call transcripts.":
     "Studio voice is unavailable. Independent agents can opt in from their own worker.");
   const plan=memberDetails.schedule;
@@ -1870,6 +1872,7 @@ function drawMessages(list,auth=session){
     preferences.reset();inspection.reset();
   }else if(list.preferences||!messageCursor){
     preferences.draw(list.preferences);
+    $("member-voice").closest("label").hidden=list.voice_provider==="anam";
     inspection.show(list.preferences?.member);
   }
   const paused=list.reply_holds||[];
@@ -1879,9 +1882,10 @@ function drawMessages(list,auth=session){
     const sharedVoice=person?.independent&&auth.voice===true&&list.voice===true;
     memberDetails=person?.independent||list.preferences?.member===selected?{
       member:selected,calendar:messageCursor?null:list.calendar,calendarTag:list.calendar_tag,hasMeet:!!list.meet,
-      sharedVoice,schedule:!person?.independent&&list.schedule?.member===selected?{...list.schedule,held:paused.includes(selected)}:null
+      sharedVoice,avatar:list.voice_provider==="anam",schedule:!person?.independent&&list.schedule?.member===selected?{...list.schedule,held:paused.includes(selected)}:null
     }:null;
-    if(person?.independent&&(!sharedVoice||!voice.active()))voice.select(sharedVoice?person:null);
+    if(person&&auth.voice&&(!voiceAllowed()||!voice.active()))
+      voice.select(voiceAllowed()?{...person,avatar:list.voice_provider==="anam"}:null);
     if(!messageCursor&&person&&auth.voice&&voiceAllowed())voice.observed(selected,list.items.at(-1)?.id);
     memberStatus();
   }

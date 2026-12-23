@@ -277,10 +277,10 @@ async def meeting(identity, *, authorize=None, channel=None):
         yield _Stream(identity,receive,send,nonce,authorize,displays=hello.get("displays") is True)
 
 
-async def _private(identity,profile,sdp,*,channel=None):
+async def _private(identity,profile,sdp,*,channel=None,connected=None):
     stream = None
     try:
-        async with asyncio.timeout(18):
+        async with asyncio.timeout(18) as opening:
             async with (meeting(identity,channel=channel) if channel is not None else meeting(identity)) as stream:
                 # The internal offer crosses only the Studio mailbox. Select
                 # tools before signing so a voice-only installation can answer.
@@ -330,8 +330,15 @@ async def _private(identity,profile,sdp,*,channel=None):
                         or not result["id"].strip() or not isinstance(result.get("sdp"),str)
                         or not result["sdp"].startswith("v=0")):
                     raise RuntimeError(_UNAVAILABLE)
-                return SimpleNamespace(transport=SimpleNamespace(type="webrtc",sdp=result["sdp"]),
-                                       session=SimpleNamespace(id=result["id"]),owner_sources=owner_sources)
+                answer = SimpleNamespace(transport=SimpleNamespace(type="webrtc",sdp=result["sdp"]),
+                                         session=SimpleNamespace(id=result["id"]),owner_sources=owner_sources)
+                if connected:
+                    # A paired operator hosting its own peer needs this
+                    # command to remain alive until the peer disconnects.
+                    opening.reschedule(None)
+                    connected(answer)
+                    await stream.read()
+                return answer
     except Refused:
         raise
     except Exception:

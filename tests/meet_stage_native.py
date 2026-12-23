@@ -181,6 +181,19 @@ class Frames(unittest.TestCase):
         with self.assertRaises(ValueError):
             display.Packet.accept(state(deck=deck(),frame=jpeg(40)))
 
+    def test_camera_stream_is_independent_of_the_shared_screen(self):
+        p = None
+        for shade in (170, 103, None, 190):
+            p = display.Packet.accept(state(motion="stream", camera=jpeg(shade) if shade else None,
+                                            deck={"screen":True},frame=jpeg(49)), p)
+            out = self.output.render(p)
+            self.assertAlmostEqual(float(out[350,540,:3].mean()),49,delta=3)
+            self.assertAlmostEqual(float(out[350,1190,:3].mean()),shade or 49,delta=3)
+        for invalid in (state(motion="stream"),state(camera=jpeg(100)),
+                        state(motion="stream",camera="x"*250000)):
+            with self.assertRaises(ValueError):
+                display.Packet.accept(invalid)
+
     def test_slide_progress_stop_and_camera_only(self):
         p = display.Packet.accept(state(deck=deck(),motion="articulation",portrait="p01"))
         image = self.output.render(p)
@@ -471,7 +484,7 @@ async def exercise():
     summary('clean')
 
 
-async def simultaneous_publishers():
+async def simultaneous_publishers(*, streams=False):
     """Two simultaneous outbound tracks, observed on separate decoding peers."""
     from aiortc.mediastreams import MediaStreamError
     clock = time.monotonic
@@ -519,6 +532,10 @@ async def simultaneous_publishers():
 
     orders = [[0,0], [0,0]]
     def packets(i, cam, show):
+        if streams:
+            return state(name=("Juniper","Sage")[i], camera_order=orders[i][0], sequence=orders[i][1],
+                         **(dict(motion="stream",camera=jpeg((26,220)[i])) if cam else {}),
+                         **(dict(deck={"screen":True},frame=jpeg((80,141)[i])) if show else {}))
         return state(name=("Juniper","Sage")[i], portrait=("p01","p03")[i] if cam else "",
                      motion="articulation" if cam else False, camera_order=orders[i][0],
                      sequence=orders[i][1], deck={"clip":("paper","markers")[i]} if show else None)
@@ -603,3 +620,4 @@ if __name__ == "__main__":
             pattern(ROOT/"clips/paper.webm",(80,)*4, 300)
             pattern(ROOT/"clips/markers.webm",(141,)*4, 300)
             asyncio.run(simultaneous_publishers())
+            asyncio.run(simultaneous_publishers(streams=True))

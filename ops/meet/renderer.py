@@ -20,7 +20,7 @@ async def connect(url):
     from websockets.asyncio.client import connect as open_socket
     tls = ssl.create_default_context(cafile="/studio/leaf.pem")
     return await open_socket(url.replace("https:", "wss:", 1), ssl=tls, open_timeout=5,
-                             close_timeout=1, max_size=262144, max_queue=2)
+                             close_timeout=1, max_size=524288, max_queue=2)
 
 
 def video_track(display, root):
@@ -59,6 +59,7 @@ def video_track(display, root):
                     and packet.data["portrait"]==active.data["portrait"]
                     and packet.data["name"]==active.data["name"]
                     and packet.data["deck"]==active.data["deck"]
+                    and bool(packet.data.get("camera"))==bool(active.data.get("camera"))
                     and bool(packet.data.get("frame"))==bool(active.data.get("frame")))
 
         def blank(self):

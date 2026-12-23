@@ -1,0 +1,199 @@
+"""Exercise the local Anam adapter without a microphone, provider accounts or a paid session."""
+import asyncio
+from base64 import b64decode
+from importlib.util import find_spec
+import json
+from types import SimpleNamespace as NS
+import unittest
+from unittest.mock import Mock, patch
+
+from studio import agent_anam, agent_live_sdk, client_live, client_media
+from tests.anam_local import MEDIA, Session, profile, text_client, tool, until
+
+AVAILABLE = all(find_spec(name) for name in ("anam", "av", "aiortc", "openai", "webrtcvad", "PIL"))
+
+
+@unittest.skipUnless(AVAILABLE, "Install the optional call media dependencies")
+class Conversation(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.session = Session()
+        self.replies, self.requests = [], []
+        self.text = await self.enterAsyncContext(text_client(self.replies, self.requests))
+        self.live = agent_anam.Conversation(self.text, self.session.client, MEDIA)
+        self.addAsyncCleanup(self.live.close)
+
+    async def start(self):
+        await self.live.send(dict(type="session.start", session=profile()))
+        self.assertEqual((await self.live.recv()).session.id, self.session.session_id)
+        self.assertFalse(self.session.client.connect_async.call_args.args[0].enable_session_replay)
+
+    async def hear(self, value="Is anyone there?", key="first"):
+        await self.session.data("userSpeechStarted")
+        await self.session.data("userSpeechEnded")
+        await self.session.words(key, value)
+
+    async def wait_for(self, kind):
+        async with asyncio.timeout(3):
+            while (packet := await self.live.recv()).type != kind:
+                self.assertNotEqual(packet.type,"session.closed")
+            return packet
+
+    async def test_text_stream_and_final_words_are_distinct(self):
+        await self.start()
+        self.replies.append(["I", " can hear you."])
+        await self.hear()
+        await self.session.words("first","Is anyone there?")
+        inbound = await self.wait_for("session.input_transcript.delta")
+        self.assertEqual(inbound.delta, "Is anyone there?")
+        self.assertRegex(inbound.event_id, client_live.KEY)
+        result = await self.wait_for("response.event")
+        self.assertEqual(result.event["response"]["usage"]["input_tokens"],84)
+        self.assertEqual(len(self.requests),1)
+        self.assertFalse(self.requests[0]["store"])
+        self.assertEqual(self.requests[0]["input"],[dict(role="user",content=inbound.delta)])
+        self.assertIn("A private preference",self.requests[0]["instructions"])
+        talk, = self.session.speech
+        self.assertEqual(talk.sent, ["I", " can hear you."])
+        self.assertTrue(talk.done.is_set())
+        self.assertTrue(self.live.queue.empty())
+        self.session.tone()
+        first = await self.wait_for("session.output_audio.delta")
+        self.assertEqual(len(b64decode(first.delta)), 960)
+        await until(lambda: self.live.said)
+        await self.session.words("answer","I can hear you.", role="persona")
+        await self.session.words("answer","I can hear you.", role="persona")
+        delivered = await self.wait_for("session.output_transcript.delta")
+        self.assertEqual(delivered.delta, "I can hear you.")
+        self.assertGreater(delivered.end_ms, delivered.start_ms)
+        self.assertTrue(self.live.queue.empty())
+
+    async def test_new_speaker_invalidates_previous_draft_and_duplicate(self):
+        await self.start()
+        self.replies.extend([["old"],["current"]])
+        await self.hear()
+        await self.wait_for("response.event")
+        self.session.tone()
+        await until(lambda: self.live.said)
+        await self.session.data("speechText",message_id="one",role="persona",content="ol",content_index=0)
+        await self.hear("Please stop.", "second")
+        await self.wait_for("response.event")
+        self.session.tone()
+        await until(lambda: self.live.said)
+        await self.session.data("speechText", message_id="one", role="persona", content="d",
+                                content_index=1, end_of_speech=True)
+        await self.session.words("two","current",role="persona")
+        self.assertEqual((await self.wait_for("session.output_transcript.delta")).delta, "current")
+        self.assertNotIn("old", str(self.live.history))
+
+    async def test_one_interrupt_then_audio_resumes(self):
+        await self.start()
+        self.replies.append(["Will stop"])
+        await self.hear()
+        await self.wait_for("response.event")
+        self.session.tone()
+        await until(lambda: self.live.said)
+        data = b"\x00\x23"*480
+        with patch.object(self.live.near.detector, "is_speech", return_value=True):
+            await self.live.input(data[:430])
+            await self.live.input(data[430:])
+            self.session.interrupt.assert_not_called()
+            for _ in range(6):
+                await self.live.input(data)
+        self.session.interrupt.assert_awaited_once()
+        await self.session.words("answer","Will stop",role="persona", interrupted=True)
+        self.assertNotIn("Will stop", str(self.live.history))
+        self.assertEqual((await self.session.mic.get())[1],dict(sample_rate=24000,num_channels=1))
+
+    async def test_camera_start_and_stop_use_approved_call_result(self):
+        await self.start()
+        self.replies.extend([[tool()], ["Hello."], [tool("t1",False)],["Off."]])
+        self.session.frame()
+        await until(self.session.picture.empty)
+        self.assertTrue(self.live.queue.empty())
+        for i, active in enumerate((True, False)):
+            await self.hear("Can we change the view?",str(i))
+            while True:
+                event = (await self.wait_for("response.event")).event
+                if event["type"]=="response.output_item.done":
+                    break
+            self.assertEqual(event["item"]["call_id"],f"t{i}")
+            self.assertIs(self.live.camera,not active)
+            await self.live.send(dict(type="response.item.create",item=dict(type="function_call_output",
+                call_id=f"t{i}", output=json.dumps(dict(visual="camera",visual_order=i+1)))))
+            await self.live.send(dict(type="response.create"))
+            await until(lambda: len(self.session.speech)==i+1)
+            self.assertIs(self.live.camera,active)
+            self.session.frame(i+1)
+            await until(self.session.picture.empty)
+            if active:
+                frame = await self.wait_for("session.output_video.delta")
+                self.assertTrue(client_media._jpeg(frame.delta))
+        self.assertEqual(self.session.client.connect_async.await_count,1)
+        self.assertEqual(len(self.requests),4)
+
+    async def test_relay_orders_usage_before_tool_and_rejects_unrequested_results(self):
+        await self.start()
+        outputs = asyncio.Queue()
+        requests = asyncio.Queue()
+        grant = NS(api_key="not-in-frames",current=lambda:True,context="meet",media=MEDIA,settle=Mock())
+        relay = agent_live_sdk._Relay(grant,self.live,outputs.put,{"present_steps"},self.session.session_id)
+        self.replies.extend([[tool()],["Continuing by audio."]])
+        async with asyncio.timeout(5):
+            runner = asyncio.create_task(relay.pump(requests.get))
+            try:
+                await self.hear()
+                self.assertEqual((await outputs.get())["type"],"session.input_transcript.delta")
+                while (await outputs.get()).get("event",{}).get("type")!="response.output_item.done":
+                    pass
+                grant.settle.assert_called_once()
+                await requests.put(dict(type="response.item.create",item=dict(type="function_call_output",
+                    call_id="t0",output='{"error":"Unavailable"}')))
+                await requests.put(dict(type="response.create"))
+                await until(lambda: len(self.requests)==2)
+                self.assertFalse(self.live.camera)
+                await requests.put(dict(type="session.close"))
+                await runner
+                self.assertTrue(relay.draining)
+            finally:
+                runner.cancel()
+                await asyncio.gather(runner,return_exceptions=True)
+
+    async def test_final_duration_is_bound_to_the_session_after_close(self):
+        await self.start()
+        self.live.duration=Mock(return_value=56)
+        await self.live.send(dict(type="session.close"))
+        self.session.client.close.assert_awaited_once()
+        self.live.duration.assert_called_once_with(self.session.session_id)
+        self.assertEqual((await self.live.recv()).usage.seconds,56)
+        await self.live.close()
+        self.session.client.close.assert_awaited_once()
+
+    async def test_late_whole_utterance_does_not_use_new_audio(self):
+        await self.start()
+        self.replies.extend([["First."],["Second."]])
+        for i in range(2):
+            await self.hear("Which?",str(i))
+            await self.wait_for("response.event")
+            self.session.tone()
+            await until(lambda:self.live.said)
+        for i, value in enumerate(("First.","Second.")):
+            await self.session.words(str(i),value,role="persona",
+                                     utterance_id=self.session.speech[i].correlation_id)
+        self.assertEqual((await self.wait_for("session.output_transcript.delta")).delta,"Second.")
+
+    async def test_wrong_binding_does_not_contact_either_provider(self):
+        config=profile()
+        config["audio"]["output"]["voice"]=client_live.media_id(dict(MEDIA,voice_id="replacement"))
+        with self.assertRaises(ValueError):
+            await self.live.send(dict(type="session.start",session=config))
+        self.session.client.connect_async.assert_not_called()
+        self.assertFalse(self.requests)
+
+    async def test_close_suppresses_late_speech_and_has_no_invented_invoice(self):
+        await self.start()
+        await self.live.send(dict(type="session.close"))
+        await self.session.words("gone","One last thing")
+        event=await self.live.recv()
+        self.assertEqual((event.type,event.reason),("session.closed","close_requested"))
+        self.assertFalse(hasattr(event,"usage"))
+        self.assertFalse(self.requests)

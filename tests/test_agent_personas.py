@@ -1,0 +1,84 @@
+"""No network. Stable media selection and provider receipt identity."""
+from contextlib import redirect_stdout
+from io import StringIO
+import json
+import os
+import unittest
+from unittest.mock import patch
+
+from studio import agent_personas as personas, client_live
+
+
+def pair(name, face, voice, **tags):
+    return dict(id=name, systemPrompt="private", tools=["secret"],
+                avatar=dict(id=face, displayName=tags.get("display",face), activeVersion="cara-4.1-express"),
+                voice=dict(id=voice, provider="test", providerVoiceId=tags.get("voice_ref",voice)))
+
+
+class Personas(unittest.TestCase):
+    def test_persistent_and_no_copy_of_provider_prompt(self):
+        inventory=[pair("p1","f1","v1"),pair("p2","f2","v2"),pair("p3","f3","v3")]
+        slots=personas.assign(["c","a"],inventory)
+        current=personas.assign(["b","a","c"],reversed(inventory),saved=slots)
+        self.assertEqual(personas.assign(["a","c"],reversed(inventory)), slots)
+        self.assertEqual({k:current[k] for k in slots}, slots)
+        for key in ("avatar_id","voice_id"):
+            self.assertEqual(3,len({row[key] for row in current.values()}))
+        self.assertNotIn("private",str(current))
+        self.assertNotIn("secret",str(current))
+        with patch.dict(os.environ,STUDIO_ANAM=json.dumps(current),AGENT_ANAM=json.dumps(slots)):
+            self.assertIsNone(client_live.persona("b",worker=True))
+            self.assertEqual(client_live.persona("c",worker=True),client_live.persona("c"))
+            self.assertNotEqual(client_live.media_id(current["b"]),client_live.media_id(current["c"]))
+
+    def test_alternate_outfit_and_same_voice_are_not_distinct_people(self):
+        base=pair("p1","f1","v1")
+        for other in (pair("p2","f2","v2",display="F1"),pair("p2","f2","v2",voice_ref="v1")):
+            with self.assertRaisesRegex(ValueError,"Not enough"):
+                personas.assign(["a","b"],[other,base])
+        saved=personas.assign(["a"],[base])
+        with self.assertRaisesRegex(ValueError,"missing"):
+            personas.assign(["b"],[pair("p2","f2","v2")],saved=saved)
+        self.assertEqual(saved,personas.assign(["a"],[base]))
+
+    def test_approved_pairs_have_a_unique_matching(self):
+        inventory=[pair("1","f1","v1"),pair("2","f1","v2"),pair("3","f2","v1")]
+        selected=personas.assign(["a","b"],inventory)
+        self.assertEqual({(item["avatar_id"],item["voice_id"]) for item in selected.values()},
+                         {("f1","v2"),("f2","v1")})
+        with self.assertRaisesRegex(ValueError,"Not enough"):
+            personas.assign(["a","b"],inventory,allowed=["1","2"])
+
+    def test_catalog_is_read_only_and_paged_and_selection_happens_locally(self):
+        def read(route,page):
+            self.assertEqual(route,"personas")
+            return dict(data=[pair(str(page),"face"+str(page),"voice"+str(page))],
+                        meta=dict(currentPage=page,lastPage=2,next="https://invalid.invalid"))
+        output=StringIO()
+        with patch.object(personas,"_read",side_effect=read) as request, patch.dict(os.environ,STUDIO_ANAM=""), \
+             patch("sys.argv",["agent_personas","local-participant","--allow","2"]),redirect_stdout(output):
+            personas.main()
+        self.assertEqual(request.call_count,2)
+        selected=client_live.profiles(output.getvalue())
+        self.assertEqual(selected["local-participant"]["voice_id"],"voice2")
+        self.assertNotIn("local-participant",str(request.call_args_list))
+
+    def test_no_silent_duplicates_or_injected_provider_settings(self):
+        media=dict(avatar_id="first",voice_id="second")
+        for raw in ('{"agent":{},"agent":{}}',json.dumps(dict(a=media,b=media)),
+                    json.dumps(dict(a=dict(media,system_prompt="unwanted"))),
+                    json.dumps(dict(a=dict(media,voice_id="")))):
+            with self.assertRaises(ValueError):
+                client_live.profiles(raw)
+
+    def test_ended_session_must_match(self):
+        base=dict(id="current",sessionLengthMs=74123,endTime="2026-01-01T12:00:00Z")
+        with patch.object(personas,"_read",return_value=base) as read:
+            self.assertIsNone(personas.duration("../"))
+            read.assert_not_called()
+            self.assertEqual(personas.duration("current"),74)
+            read.assert_called_once_with("sessions/current")
+            for wrong in (dict(endTime=None),dict(sessionLengthMs=None),dict(sessionLengthMs=True),
+                          dict(sessionLengthMs=-1),dict(id="other")):
+                read.return_value=dict(base,**wrong)
+                self.assertIsNone(personas.duration("current"))

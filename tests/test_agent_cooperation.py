@@ -348,6 +348,16 @@ class Cooperation(TestCase):
         self.assertIn("read and use", c.tick()["reason"])
         self.assertEqual([j["calls"] for j in plan["jobs"] if j["member"]=="protocol"], [0])
 
+    def test_wait_for_an_already_contacted_teacher_only_on_their_work(self):
+        c = charter(self.home, create=True, grants={"protocol":["relay","read"]})
+        worker = c.people["protocol"]
+        prior = dict(member="protocol", need="initial:protocol", method="ask:auxpow",
+                     peak=0, state="verified", trace={"peer":"auxpow"})
+        request = dict(objective=OBJECTIVE, case="update", need="update:protocol",
+                       teachers=set(), jobs=[prior])
+        self.assertIsNone(worker.volunteer(**request, practiced_by={"auxpow"}))
+        self.assertTrue(worker.volunteer(**request, practiced_by=set()).method.startswith("answer:"))
+
     def test_retiring_the_tool_at_reply_prevents_the_announcement(self):
         c = charter(self.home, create=True, include_update=False)
         for _ in range(6):

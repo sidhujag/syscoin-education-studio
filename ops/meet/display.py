@@ -118,8 +118,11 @@ class Packet:
         if (not _number(data["expires"]) or not _number(heard) or heard >= data["expires"]
                 or not all(map(_number, order))
                 or not paint._text(data["name"],128) or type(data["speaking"]) is not bool
-                or (type(motion) is not bool and motion != "articulation")
-                or (not re.fullmatch(FACE,portrait) if motion else portrait != "")):
+                or (type(motion) is not bool and motion not in ("articulation", "stream"))
+                or (not re.fullmatch(FACE,portrait) if motion and motion!="stream" else portrait != "")
+                or (motion=="stream") != ("camera" in data)
+                or ("camera" in data and data["camera"] is not None and
+                    (not isinstance(data["camera"], str) or len(data["camera"])>245760))):
             raise ValueError()
         remaining = data["expires"] / 1000 - time.time()
         if not 0 < remaining <= 6:
@@ -288,7 +291,7 @@ class Display:
             self.cameras.clear()
             self.face = key
             self.performance = None
-            if key[1]:
+            if key[1] and key[1] != "stream":
                 names = ("articulation",) if key[1]=="articulation" else ("listening","speaking")
                 for state in names:
                     path = self.root / "motion" / f"{key[0]}-{state}.webm"
@@ -296,6 +299,8 @@ class Display:
                     self.cameras.append(clip)
                     if state == "articulation" and (clip.next.width, clip.next.height) == (640, 512):
                         self.performance = Performance(clip, now)
+        if key[1] == "stream":
+            return self._image(data["camera"]) if data["camera"] else None
         if not self.cameras:
             return
         if self.performance:
@@ -307,6 +312,14 @@ class Display:
         h,w = np.array(grid.shape[:2])//2
         row,column = divmod(packet.level(),2)
         return grid[row*h:(row+1)*h,column*w:(column+1)*w]
+
+    @staticmethod
+    def _image(frame):
+        # Checked 1280x720 baseline JPEG. No files or network on behalf of a worker.
+        data = np.frombuffer(b64decode(frame, validate=True), np.uint8)
+        pixels = cv2.imdecode(data, cv2.IMREAD_COLOR) if data.size else None
+        if pixels is not None and pixels.shape == (720, 1280, 3):
+            return cv2.cvtColor(pixels, cv2.COLOR_BGR2BGRA)
 
     def _presentation(self, packet, now):
         deck = packet.data["deck"]
@@ -323,14 +336,7 @@ class Display:
                 self.slide = None
                 return
             if not self.slide or self.slide[0] != frame:
-                # A single baseline JPEG, already checked by the publisher.
-                # Decode in memory, never open a URL or a file on the worker's behalf.
-                data = np.frombuffer(b64decode(frame, validate=True), np.uint8)
-                pixels = cv2.imdecode(data, cv2.IMREAD_COLOR) if data.size else None
-                if pixels is None or pixels.shape != (720, 1280, 3):
-                    self.slide = None
-                    return
-                self.slide = frame, cv2.cvtColor(pixels, cv2.COLOR_BGR2BGRA)
+                self.slide = frame, self._image(frame)
             return self.slide[1]
         seconds = max(0,now-packet.deck_start)
         if not deck or seconds >= 80:

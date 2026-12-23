@@ -9,7 +9,7 @@ import time
 
 from . import (cloud_memory, cloud_sponsor, cloud_tools, org_attendance, org_continuity, org_recall, org_episodes, org_lineage,
                org_meet_memory, org_readers, org_sessions, org_spoken, org_store as store)
-from . import call_media, org_pods, org_voice_access
+from . import call_media, client_live, org_pods, org_voice_access
 from .client_live import LENGTH, MODEL, _offer, sdk
 
 FINAL_RECEIPT_GRACE = org_attendance.RECEIPT_GRACE
@@ -265,9 +265,11 @@ def setup(db, who, now, model, *, shared=False, swarm=None, screen=False):
                        "Status covers your commitments in this meeting. Do not request private reports or server access.")
     backend=dict(model=model,instructions=instructions,parallel_tool_calls=False,reasoning=dict(effort="low"),
                  tools=tools)
-    config=dict(model=MODEL,store=False,speech_eagerness="low" if shared else "medium",
+    media = client_live.persona(actor)
+    voice = client_live.media_id(media) if media else org_pods.settings(db,actor).speaker
+    config=dict(model="anam" if media else MODEL,store=False,speech_eagerness="low" if shared else "medium",
                 instructions=guide,input=items,
-                audio={"output":{"voice":org_pods.settings(db,actor).speaker}},
+                audio={"output":{"voice":voice}},
                 delegation=dict(type="responses",responses=backend,acknowledgement_delay_ms=600))
     if shared:
         config["audio"]["format"]={"type":"audio/pcm","rate":24000}
@@ -480,7 +482,8 @@ def start(service,data,*,session_end=None):
     if set(data)!=fields or data["confirm"] is not True:
         raise ValueError("Confirm call first.")
     sdp,ticket=data["sdp"],data["ticket"]
-    if not _offer(sdp,screen):
+    media=client_live.persona(data["member"])
+    if not _offer(sdp,screen,camera=bool(media)):
         raise ValueError("Use an audio offer with send-only H.264 for screen sharing." if screen
                          else "An audio offer is required.")
     config,_=reserve(service,data["member"],ticket,screen=screen,
@@ -490,7 +493,7 @@ def start(service,data,*,session_end=None):
         if data.get("demos"):
             from . import org_arrival_mail, org_portraits
             with store.database(service.swarm.db_path) as db:
-                motion=call_media.motion(org_portraits.current(db,data["member"]))
+                motion=call_media.camera_source(data["member"],org_portraits.current(db,data["member"]))
                 worker=data["member"] in org_arrival_mail.external(db)
         key=credential(service,ticket)
         operator=operator_binding(key)
@@ -499,8 +502,13 @@ def start(service,data,*,session_end=None):
                 config["_display"]=dict(camera=bool(motion))
             else:
                 call_media.offer(config,camera=bool(motion),worker=worker)
-        with nullcontext() if operator else sdk(key) as client:
-            if operator:
+        with nullcontext() if operator or media else sdk(key) as client:
+            if media:
+                from . import cloud_avatar, cloud_operator_live
+                preflight(service,ticket,admitted=True,**({"expected":key} if operator else {}))
+                creating=True
+                reply=cloud_avatar.private(service,ticket,key,media,config,sdp)
+            elif operator:
                 from . import cloud_operator_live
                 preflight(service,ticket,admitted=True,expected=key)
                 creating=True

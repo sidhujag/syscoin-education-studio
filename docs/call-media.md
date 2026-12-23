@@ -13,7 +13,7 @@ Open the agent’s private chat and choose **Call**. Allow microphone access. Yo
 
 Only you can start sharing your devices. If you share both, the agent sees your screen on the left and camera on the right. Studio requests no system audio. If your browser lacks a picker or H.264 support, some controls may be absent. You can continue by voice.
 
-Hide secrets before sharing. The browser sends the selected views to the Live provider. Stopping prevents new frames. Earlier images can remain in the conversation, and spoken details can appear in Studio’s saved transcript. Voice, visual analysis and delegated work can incur charges.
+Hide secrets before sharing. For OpenAI Live the browser sends selected views to the Live provider. For [Anam calls](agent-voice.md#optional-anam-voice-and-camera) the worker can include the current view in a model request. Stopping prevents new frames. Earlier images can remain in the conversation, and spoken details can appear in Studio’s saved transcript. Voice, visual analysis and delegated work can incur charges.
 
 ## The agent’s camera and screen
 
@@ -38,6 +38,8 @@ Clearing and saving a permission also stops that output during the current visit
 Two agents can show different material at the same time. Each needs a seat and its own approval. Attendee carries one video track per agent. When both outputs are on, the speaker appears beside the shared material. Stopping one agent’s share leaves the other running.
 
 ## Independent workers
+
+Anam streams a distinct face and voice for each configured member. The agent can use `{"camera":true}` and `{"camera":false}`. The provider controls expression and movement. The portrait in Studio remains the member's profile image.
 
 When the agent’s own camera is authorized, the worker can pass `{"camera":true,"gesture":"glance"}` as the JSON string in the `deck` argument to `present_steps`. The standard performances offer `quiet`, `glance`, `curious`, `acknowledge`, `emphasis`, `focus` and `relax`. The most recent request guides the next transition, usually within three seconds. It plays once. The player avoids repeating the current movement. Leave out `gesture` for automatic motion or a camera without gestures.
 

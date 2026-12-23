@@ -429,14 +429,20 @@ class _ForwardedAudio:
             self.sent+=duration
         return timed
 
-    def _precedes(self,end,offset,bursts):
+    def _precedes(self,end,offset,bursts,*,provisional=False):
         # Never use a previous burst's arrival to validate a later one.
         while len(bursts)>1 and bursts[1][0]<=offset:
             bursts.popleft()
-        return bursts and bursts[0][0]==offset and bursts[0][1]>=self.origin+end/1000
+        # A previous burst's delay can support a late label at settlement,
+        # but cannot prove it while another label may still arrive.
+        origin=self.started if provisional and not self.anchored else self.origin
+        if not bursts:
+            return False
+        at, onset = bursts[0]
+        return at <= offset and onset + float(offset-at)/1000 >= origin + end/1000
 
-    def precedes_audio(self,end):
-        return self.unplaced>0 and self._precedes(end,self.sent-self.unplaced,self.playout)
+    def precedes_audio(self,end,*,provisional=False):
+        return self.unplaced>0 and self._precedes(end,self.sent-self.unplaced,self.playout,provisional=provisional)
 
     def _placement(self,left,start,end,offset,remaining,bursts):
         """Map the full range, including a possible unused tail before a pause."""
@@ -479,7 +485,7 @@ class _ForwardedAudio:
         # forward, never change a committed interval or create more samples.
         # If an untimed packet and its label are far apart, wait for
         # adjacent labels before committing a possibly older response.
-        if not settled and self.precedes_audio(end):
+        if not settled and self.precedes_audio(end,provisional=True):
             return False
         at=self._placement(self.cursor-self.unplaced,start,end,self.sent-self.unplaced,
                            self.unplaced-reserve,self.playout)
@@ -515,14 +521,15 @@ class _ForwardedAudio:
         # Splitting a caption across the arrival of untimed audio cannot
         # prove which turn was played. If the entire sequence predates
         # the burst, keep it provisional until another label or turn end.
-        if complete and (following or contiguous) and self.precedes_audio(ranges[-1][1]):
+        if complete and (following or contiguous) and self.precedes_audio(ranges[-1][1],provisional=True):
             return
         spans_audio=following is not None or waiting[-1][1]>offset
         leading=waiting[0][1]<=offset and (spans_audio or not self.precedes_audio(ranges[-1][1]))
         # Keep a leading caption with its unfinished sequence. A packet
         # boundary cannot tell us whether a later label replaces that prefix.
-        if (following and compatible and waiting[0][1]<=offset and
-                (duration<self.unplaced or duration>self.unplaced and self.precedes_audio(pending[0][1]))):
+        if (following and compatible and
+                (duration<self.unplaced and waiting[0][1]<=offset or
+                 duration>self.unplaced and self.precedes_audio(pending[0][1]))):
             return
         if complete and (continuation or leading):
             # The leading label and the matching total establish the whole
@@ -553,7 +560,13 @@ class _ForwardedAudio:
             linked=following and tail==following[0]
             if linked:
                 tail=following[1]
-            uncertain=self.precedes_audio(end) and (self.precedes_audio(tail) or tail-start>self.unplaced)
+            # A complete late range can end exactly at a now-closed burst.
+            # Preserve that prefix before matching the following burst.
+            boundary=self.sent-self.unplaced+tail-start
+            closed=boundary<self.sent and waiting[0][1]==boundary
+            contested=stop<len(pending) or bool(following and not linked)
+            uncertain=(not closed and self.precedes_audio(end,provisional=contested)
+                       and (self.precedes_audio(tail,provisional=contested) or tail-start>self.unplaced))
             if uncertain and (contiguous or linked):
                 return
             if contiguous:
@@ -562,7 +575,7 @@ class _ForwardedAudio:
                         return
                 elif tail-start!=self.unplaced:
                     return
-            skip=uncertain or (following and not self.anchored and tail<following[0])
+            skip=uncertain or (following and not closed and not self.anchored and tail<following[0])
             separate=0 if linked else reserve
             for left,right in pending[index:stop]:
                 if skip:
@@ -824,7 +837,7 @@ async def relay(socket,live,bot,actor,floor,record,*,confirmed=None,name=None,ca
                       or not forwarded.includes(event.start_ms,event.end_ms) or (draining and event.end_ms>played_end)):
                     if not draining and not forwarded.muted and (
                             waiting or event.end_ms>max(forwarded.cursor,forwarded.input_end)
-                            or forwarded.precedes_audio(event.end_ms)):
+                            or forwarded.precedes_audio(event.end_ms,provisional=True)):
                         waiting.append((event,forwarded.sent,time.monotonic()))
                         sentence.set()
                     continue

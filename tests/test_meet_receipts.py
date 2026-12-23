@@ -614,6 +614,30 @@ class Output(IsolatedAsyncioTestCase):
                     expected = "Today." if replacement else "Next week."
                     self.assertEqual(await self.transcript(events), (len(packets), ["When?", expected]))
 
+    async def test_an_earlier_transport_delay_cannot_confirm_an_unplayed_continuation(self):
+        def sound(ms):
+            return Item(type="session.output_audio.delta", delta=b64encode(b"\1\2"*24*ms).decode())
+
+        async def events(_):
+            nonlocal clock
+            clock = .53
+            yield sound(310)
+            yield words("First.", 140, 450)
+            clock = .57
+            yield words("Next", 470, 590)
+            clock = 1.
+            yield sound(280)
+            yield words(" week.", 590, 750)
+            yield Item(type="session.usage.updated", usage=Item(seconds=1))
+            if replacement:
+                yield words("Today.", 1000, 1280)
+
+        for replacement in (False, True):
+            clock = 0
+            with self.subTest(replacement=replacement), patch.object(meet, "time", Item(monotonic=lambda:clock)):
+                expected = "Today." if replacement else "Next week."
+                self.assertEqual(await self.transcript(events), (2, ["First.", expected]))
+
     async def test_two_delayed_labels_cannot_spend_one_packet_twice(self):
         clock=0
         async def events(_):

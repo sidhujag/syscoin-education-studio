@@ -276,6 +276,43 @@ class Conversation(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.wait_for("session.output_transcript.delta")).delta, "All done")
         self.assertIsNone(self.live.playback)
 
+    async def test_cut_off_speech_stays_out_of_the_next_request_in_either_event_order(self):
+        self.enterContext(patch.object(agent_anam, "pcm", lambda track: track))
+        self.enterContext(patch.object(self.live.far, "active", side_effect=any))
+        await self.start()
+        for i, order in enumerate(("before", "after", "unsent", "stale")):
+            with self.subTest(order=order):
+                text = f"Reply {i}"
+                self.replies.extend([[text], []])
+                await self.hear(key=f"q-{i}")
+                await self.wait_for("response.event")
+                talk = self.session.speech[-1].correlation_id
+                await self.session.words(f"early-{i}", text, role="persona", utterance_id=talk)
+                self.session.sound.put_nowait((b"x"*960, i))
+                await self.wait_for("session.output_audio.delta")
+                interrupt = self.session.client._handle_talk_stream_interrupted
+                if order == "before":
+                    await interrupt(talk)
+                await self.session.data("userSpeechStarted")
+                if order == "after":
+                    await interrupt(talk)
+                elif order == "stale":
+                    await interrupt("other")
+                elif order == "unsent":
+                    self.session.sound.put_nowait((b"y"*960, i+.02))
+                    await until(self.session.sound.empty)
+                await self.session.data("userSpeechEnded")
+                await self.session.words(f"again-{i}", "Can you repeat that?")
+                captions = []
+                while (event := await self.live.recv()).type != "response.event":
+                    self.assertNotEqual(event.type, "session.closed")
+                    if event.type == "session.output_transcript.delta":
+                        captions.append(event.delta)
+                expected = [text] if order == "stale" else []
+                self.assertEqual(captions, expected)
+                self.assertEqual([r["content"] for r in self.requests[-1]["input"]
+                                  if r.get("role") == "assistant"], expected)
+
     async def test_wrong_binding_does_not_contact_either_provider(self):
         config=profile()
         config["audio"]["output"]["voice"]=client_live.media_id(dict(MEDIA,voice_id="replacement"))

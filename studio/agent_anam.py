@@ -157,11 +157,13 @@ class Conversation:
         if self.shutdown and not self.shutdown.done():
             self.shutdown.cancel()
 
-    def _cancel(self):
+    def _cancel(self, *, keep_pending=False):
         self.turn += 1
         if self.reply and not self.reply.done():
             self.reply.cancel()
-        self.stream = self.playback = self.said = self.caption = self.image = None
+        self.stream = self.playback = self.image = None
+        if not (keep_pending and self.caption and self.said):
+            self.said = self.caption = None
         self.spoken = []
 
     async def _settle(self, caption):
@@ -177,16 +179,17 @@ class Conversation:
 
     async def _delivered(self):
         if self.reply and self.caption and self.said:
-            key, text = self.caption
+            _, key, text = self.caption
             start, end = self.said
             self.stream = self.said = self.caption = None
             self.history.append([dict(role="assistant", content=text)])
             await self.queue.put(_caption("output", key, text, start, end))
 
     async def _speaking(self, *args):
-        await self._delivered()
+        # Stop playback now. The provider can report the same interruption
+        # before or after this signal, so the caller's onset proves no text.
         self.heard = self.onset if self.onset is not None else self._ms()
-        self._cancel()
+        self._cancel(keep_pending=True)
 
     async def _ended(self, *args):
         self.ended = self._ms()
@@ -194,6 +197,8 @@ class Conversation:
     async def _interrupted(self, key):
         if self.playback and self.playback == key:
             self._cancel()
+        elif self.caption and self.caption[0] == key:
+            self.said = self.caption = None
 
     async def _message(self, msg):
         import anam
@@ -223,7 +228,7 @@ class Conversation:
             if msg.interrupted:
                 self.stream = self.playback = self.said = self.caption = None
                 return
-            self.caption = msg.id, value
+            self.caption = self.playback, msg.id, value
             self._task(self._settle(self.caption))
 
     def answer(self):
@@ -365,11 +370,9 @@ class Conversation:
             if self.onset is None:
                 self.onset = max(0, self._ms() - len(data) // 48 - 20)
             if self.playback and not self.cut:
-                if not self.far.rise:
-                    await self._delivered()
-                    if not self.stream:
-                        self.playback = None
-                        return
+                if not self.far.rise and (not self.stream or self.caption and self.said):
+                    self._cancel(keep_pending=True)
+                    return
                 self.cut = True
                 self._cancel()
                 await self.session.interrupt()
@@ -388,6 +391,10 @@ class Conversation:
             end = start + len(data) // 48
             talking = self.far.active(data)
             if self.cut or not self.playback:
+                # Audible frames withheld from the receiver invalidate an
+                # unsettled completion even if the interrupt event was lost.
+                if self.caption and talking and any(data):
+                    self.said = self.caption = None
                 self.cut = self.cut and talking
                 if self.speaker:
                     self.speaker.audio(bytes(len(data)), start)

@@ -73,7 +73,7 @@ class Conversation:
         self.duration = duration
         self.queue = asyncio.Queue(maxsize=128)
         self.speaker = speaker  # The private WebRTC peer, or None for Meet.
-        self.session = self.config = self.reply = self.stream = None
+        self.session = self.config = self.reply = self.stream = self.playback = None
         self.heard = self.said = self.cut = None
         self.camera = self.closing = False
         self.ready = asyncio.Event()
@@ -161,12 +161,21 @@ class Conversation:
         self.turn += 1
         if self.reply and not self.reply.done():
             self.reply.cancel()
-        self.stream = self.said = self.caption = self.image = None
+        self.stream = self.playback = self.said = self.caption = self.image = None
         self.spoken = []
 
+    async def _settle(self, caption):
+        # Text and RTP arrive independently. Allow the voiced interval to
+        # settle even on a track that stops sending frames during silence.
+        # Only the transcript waits. This timer never gates playback.
+        while self.caption is caption:
+            observed = self.said
+            await asyncio.sleep(.2)
+            if observed and observed is self.said and self.caption is caption:
+                await self._delivered()
+                return
+
     async def _delivered(self):
-        # A final label may arrive before its audio. Keep passing frames
-        # through until the utterance has sound and reaches a boundary.
         if self.reply and self.caption and self.said:
             key, text = self.caption
             start, end = self.said
@@ -183,7 +192,7 @@ class Conversation:
         self.ended = self._ms()
 
     async def _interrupted(self, key):
-        if self.stream and self.stream.correlation_id == key:
+        if self.playback and self.playback == key:
             self._cancel()
 
     async def _message(self, msg):
@@ -212,10 +221,10 @@ class Conversation:
             elif value.split() != "".join(self.spoken).split():
                 return
             if msg.interrupted:
-                self.stream = self.said = self.caption = None
+                self.stream = self.playback = self.said = self.caption = None
                 return
             self.caption = msg.id, value
-            await self._delivered()
+            self._task(self._settle(self.caption))
 
     def answer(self):
         if self.reply and not self.reply.done():
@@ -261,6 +270,7 @@ class Conversation:
                 if event.type == "response.output_text.delta" and event.delta:
                     if not talk:
                         self.stream = talk = self.session.create_talk_stream(correlation_id=str(uuid.uuid4()))
+                        self.playback = talk.correlation_id
                         self.said = self.caption = None
                         self.spoken = [event.delta]
                         await talk.send(event.delta, utterance_id=talk.correlation_id)
@@ -354,7 +364,12 @@ class Conversation:
         if self.near.active(data):
             if self.onset is None:
                 self.onset = max(0, self._ms() - len(data) // 48 - 20)
-            if self.stream and not self.cut:
+            if self.playback and not self.cut:
+                if not self.far.rise:
+                    await self._delivered()
+                    if not self.stream:
+                        self.playback = None
+                        return
                 self.cut = True
                 self._cancel()
                 await self.session.interrupt()
@@ -372,14 +387,12 @@ class Conversation:
             start = max(0, round(1000 * pts) + offset) if pts is not None else now
             end = start + len(data) // 48
             talking = self.far.active(data)
-            if self.cut or not self.stream:
+            if self.cut or not self.playback:
                 self.cut = self.cut and talking
                 if self.speaker:
                     self.speaker.audio(bytes(len(data)), start)
                 continue
-            if not talking and self.caption:
-                await self._delivered()
-            if talking or self.said:
+            if talking and self.stream:
                 self.said = (self.said[0] if self.said else start, end)
             if self.speaker:
                 self.speaker.audio(data, start)

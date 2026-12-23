@@ -512,9 +512,11 @@ class _ForwardedAudio:
         if finishing_phrase and self.windows and waiting[0][2]<self.queued_until:
             a,b,at=self.windows[-1]
             continuation=b==start and at+b-a==offset
-        # A sequence straddling the audio can establish its own delay,
-        # even when that delay is longer than the utterance. A single
-        # earlier label cannot do that on its own.
+        # Splitting a caption across the arrival of untimed audio cannot
+        # prove which turn was played. If the entire sequence predates
+        # the burst, keep it provisional until another label or turn end.
+        if complete and (following or contiguous) and self.precedes_audio(ranges[-1][1]):
+            return
         spans_audio=following is not None or waiting[-1][1]>offset
         leading=waiting[0][1]<=offset and (spans_audio or not self.precedes_audio(ranges[-1][1]))
         # Keep a leading caption with its unfinished sequence. A packet

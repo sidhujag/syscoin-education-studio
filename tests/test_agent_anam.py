@@ -209,6 +209,73 @@ class Conversation(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(delivered.delta,"Ready.")
         self.assertGreater(delivered.end_ms-delivered.start_ms,20)
 
+    async def test_label_position_does_not_cut_audio_or_shorten_the_recorded_interval(self):
+        self.enterContext(patch.object(agent_anam, "pcm", lambda track: track))
+        self.enterContext(patch.object(self.live.far, "active", side_effect=any))
+        await self.start()
+        frames = [bytes([i])*960 for i in range(1, 8)]
+        for split in range(len(frames)+1):
+            with self.subTest(split=split):
+                text = f"Reply {split}"
+                self.replies.append([text])
+                await self.hear(key=f"ask-{split}")
+                await self.wait_for("response.event")
+                identity = {} if split % 2 else dict(utterance_id=self.session.speech[-1].correlation_id)
+                for i in range(len(frames)+1):
+                    if split == i:
+                        await self.session.words(f"answer-{split}", text, role="persona", **identity)
+                    if i < len(frames):
+                        self.session.sound.put_nowait((frames[i], split + i*.02))
+                        await until(self.session.sound.empty)
+                await self.session.data("userSpeechStarted")
+                for expected in frames:
+                    packet = await self.live.recv()
+                    self.assertEqual(packet.type, "session.output_audio.delta")
+                    self.assertEqual(b64decode(packet.delta), expected)
+                caption = await self.live.recv()
+                self.assertEqual(caption.delta, text)
+                self.assertEqual(caption.end_ms - caption.start_ms, 20*len(frames))
+                self.assertTrue(self.live.queue.empty())
+
+    async def test_later_media_survives_caption_settlement_until_explicit_interruption(self):
+        self.enterContext(patch.object(agent_anam, "pcm", lambda track: track))
+        self.enterContext(patch.object(self.live.far, "active", side_effect=any))
+        await self.start()
+        self.replies.append(["A reply"])
+        await self.hear()
+        await self.wait_for("response.event")
+        talk = self.session.speech[-1].correlation_id
+        self.session.sound.put_nowait((b"x"*960, 0))
+        await self.wait_for("session.output_audio.delta")
+        await self.session.words("id", "A reply", role="persona", utterance_id=talk)
+        self.session.sound.put_nowait((bytes(960), .02))
+        await self.wait_for("session.output_transcript.delta")
+        self.session.sound.put_nowait((b"y"*960, .5))
+        self.assertEqual(b64decode((await self.wait_for("session.output_audio.delta")).delta), b"y"*960)
+        await self.live._interrupted(talk)
+        self.session.sound.put_nowait((b"z"*960, .52))
+        await until(self.session.sound.empty)
+        self.assertTrue(self.live.queue.empty())
+        self.assertEqual(sum(batch[0]["role"] == "assistant" for batch in self.live.history), 1)
+
+    async def test_new_mic_activity_after_silence_preserves_the_finished_reply(self):
+        self.enterContext(patch.object(agent_anam, "pcm", lambda track: track))
+        self.enterContext(patch.object(self.live.far, "active", side_effect=any))
+        await self.start()
+        self.replies.append(["All done"])
+        await self.hear()
+        await self.wait_for("response.event")
+        self.session.sound.put_nowait((b"x"*960, 0))
+        await self.wait_for("session.output_audio.delta")
+        await self.session.words("finished", "All done", role="persona")
+        self.session.sound.put_nowait((bytes(960), .02))
+        await until(self.session.sound.empty)
+        with patch.object(self.live.near, "active", return_value=True):
+            await self.live.input(b"m"*960)
+        self.session.interrupt.assert_not_called()
+        self.assertEqual((await self.wait_for("session.output_transcript.delta")).delta, "All done")
+        self.assertIsNone(self.live.playback)
+
     async def test_wrong_binding_does_not_contact_either_provider(self):
         config=profile()
         config["audio"]["output"]["voice"]=client_live.media_id(dict(MEDIA,voice_id="replacement"))

@@ -592,6 +592,28 @@ class Output(IsolatedAsyncioTestCase):
         with patch.object(meet,"time",Item(monotonic=lambda:clock)):
             self.assertEqual(await self.transcript(events),(1,[]))
 
+    async def test_split_caption_cannot_preempt_the_label_of_a_later_burst(self):
+        async def events(_):
+            nonlocal clock
+            yield words("When?", 0, 120, "input")
+            clock = .2
+            yield words("Next", 200, 300)
+            clock = 1.
+            for size in packets:
+                yield Item(type="session.output_audio.delta", delta=b64encode(bytes([1, 2])*24*size).decode())
+                clock += size/1000
+            yield words(" week.", 300, 500)
+            yield Item(type="session.usage.updated", usage=Item(seconds=1))
+            if replacement:
+                yield words("Today.", 1000, 1300)
+        for packets in ((300,), (100, 200), (150, 150)):
+            for replacement in (False, True):
+                clock = 0
+                with self.subTest(packets=packets, replacement=replacement), patch.object(
+                        meet, "time", Item(monotonic=lambda: clock)):
+                    expected = "Today." if replacement else "Next week."
+                    self.assertEqual(await self.transcript(events), (len(packets), ["When?", expected]))
+
     async def test_two_delayed_labels_cannot_spend_one_packet_twice(self):
         clock=0
         async def events(_):

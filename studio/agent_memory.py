@@ -11,7 +11,7 @@ import math
 import re
 import time
 
-from . import agent_history, agent_recall, client_terms
+from . import agent_history, agent_recall, client_dialogue, client_terms
 from .agent_store import digest, encode, identifier, placement, text, task_title
 
 DAY = 86400
@@ -615,10 +615,29 @@ def room_profile(db):
     return cfg["profile"] if cfg else ""
 
 
+def recent_mood(db, now):
+    """Only the local agent's latest delivery cue, scoped to the current seat."""
+    if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='agent_delivery_style'").fetchone():
+        row = db.execute("""SELECT d.feeling, d.at, d.seat FROM agent_delivery_style d
+            JOIN agent_mind m ON m.revision=d.revision AND m.enabled=1""").fetchone()
+        if row and row["seat"] == owner(db):
+            return client_dialogue.recent_mood(row["feeling"], now-row["at"])
+
+
+def delivery_hint(db, now):
+    mood = recent_mood(db, now)
+    return "\nYour recent mood (context only) " + encode(mood) + "\n" if mood else ""
+
+
+def public_style(db, message):
+    """Peer and group replies can use only the shareable working profile."""
+    if message["kind"] != "message" or message.get("sender") != "owner":
+        return room_profile(db)
+
+
 def room_stamp(db, message):
-    """Bind only the public style used for a group turn."""
-    if message["kind"] == "group" and (profile := room_profile(db)):
-        return digest(profile)
+    if style := public_style(db, message):
+        return digest(style)
 
 
 def profile(db, now, opportunities):
@@ -856,6 +875,8 @@ def stage(db, request, frame, draft, *, app_lookup=False):
     candidate = frame.candidate(draft)
     context = dict(scope=frame.scope, revision=frame.revision, draft=candidate,
                    recall=frame.recall, check=frame.check)
+    if isinstance(draft, dict) and draft.get("feeling") in client_dialogue.FEELINGS:
+        context["delivery"] = [draft["feeling"], owner(db)]
     if views := frame.perspectives():
         context["perspectives"] = views
     if frame.event and app_lookup:
@@ -941,5 +962,17 @@ def commit(db, request, now, *, accepted=True):
     if (accepted and cfg and cfg["revision"] == data["revision"]
             and data["scope"] in ("personal", owner(db))
             and perspectives_current(db, data["scope"], data.get("perspectives"))):
+        if delivery := data.get("delivery"):
+            # Keep only a category. A recovered receipt cannot revive an
+            # expired feeling or overtake a newer observation.
+            db.execute("""CREATE TABLE IF NOT EXISTS agent_delivery_style(
+                id INTEGER PRIMARY KEY CHECK(id=1), feeling TEXT, seat TEXT,
+                revision INTEGER, at INTEGER, turn INTEGER)""")
+            db.execute("""INSERT INTO agent_delivery_style
+                SELECT 1,?,?,?,r.started,r.rowid FROM agent_model_runs r JOIN person USING(actor)
+                WHERE request_id=? AND r.state='completed'
+                ON CONFLICT(id) DO UPDATE SET feeling=excluded.feeling, seat=excluded.seat,
+                revision=excluded.revision, at=excluded.at, turn=excluded.turn
+                WHERE excluded.turn>turn""", (*delivery, data["revision"], request))
         _remember(db, digest(["reflection", request]), data["scope"], data["draft"], now)
         compact(db, now)

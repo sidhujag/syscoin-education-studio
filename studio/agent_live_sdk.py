@@ -111,6 +111,10 @@ def _profile(grant,packet,meet):
     names = _tools(backend["tools"],meet)
     _require(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,99}",grant.model))
     config = dict(config,delegation=dict(delegate,responses=dict(backend,model=grant.model)))
+    if mood := getattr(grant, "mood", None):
+        config["instructions"] += "\nYour recent mood (context only) " + agent_store.encode(mood)
+        if media:
+            config["delivery"] = mood["feeling"]
     if not meet:
         sdp = packet["sdp"]
         _require(any(client_live._offer(sdp,screen,camera=bool(media)) for screen in (False,True)))

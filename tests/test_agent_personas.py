@@ -63,6 +63,15 @@ class Personas(unittest.TestCase):
         self.assertEqual(selected["local-participant"]["voice_id"],"voice2")
         self.assertNotIn("local-participant",str(request.call_args_list))
 
+    def test_voice_lookup_needs_no_roster_or_session_and_exposes_only_model_metadata(self):
+        voice = dict(id="call-voice", provider="example", providerModelId=None, providerVoiceId="private")
+        output = StringIO()
+        with patch.object(personas,"_read",return_value=voice) as read, \
+             patch("sys.argv",["agent_personas","--check-voice",voice["id"]]), redirect_stdout(output):
+            personas.main()
+        read.assert_called_once_with("voices/call-voice")
+        self.assertEqual(json.loads(output.getvalue()),dict(provider="example",providerModelId=None))
+
     def test_no_silent_duplicates_or_injected_provider_settings(self):
         media=dict(avatar_id="first",voice_id="second")
         for raw in ('{"agent":{},"agent":{}}',json.dumps(dict(a=media,b=media)),

@@ -101,12 +101,26 @@ def assign(members, inventory, *, saved=None, allowed=None):
 
 def main():
     parser = argparse.ArgumentParser(description="Prepare call identities without starting a session.")
-    parser.add_argument("members", nargs="+", help="Studio member IDs")
+    parser.add_argument("members", nargs="*", help="Studio member IDs")
     scope = parser.add_mutually_exclusive_group(required=True)
+    scope.add_argument("--check-voice", metavar="ID", help="Show the provider and model of one Anam voice.")
     scope.add_argument("--allow", action="append", help="An approved persona ID. Repeat for each pair.")
     scope.add_argument("--all-saved", action="store_true", help="Allow all saved personas on this account.")
     parser.add_argument("--worker", action="store_true", help="Extend AGENT_ANAM instead of STUDIO_ANAM")
     args = parser.parse_args()
+    if args.check_voice is not None:
+        if args.members or args.worker or not client_live.KEY.fullmatch(args.check_voice):
+            parser.error("Supply only --check-voice and an Anam voice ID.")
+        try:
+            voice = _read("voices/" + args.check_voice)
+            if voice["id"] != args.check_voice:
+                parser.error("The returned voice does not match.")
+            print(json.dumps({key: voice.get(key) for key in ("provider", "providerModelId")}))
+        except Exception:
+            parser.error("Check the Anam API key, voice access and network.")
+        return
+    if not args.members:
+        parser.error("Select at least one Studio member.")
     try:
         previous = client_live.profiles(os.getenv("AGENT_ANAM" if args.worker else "STUDIO_ANAM") or "{}")
         result = assign(args.members, available(), saved=previous, allowed=args.allow)

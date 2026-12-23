@@ -173,6 +173,7 @@ class Grant:
     _plan: agent_memory.Context | None = None
     _verified: agent_memory.Context | None = None
     _connection: client_stream.Snapshot | None = None
+    mood: dict | None = None
 
     @property
     def media(self):
@@ -359,6 +360,7 @@ def reserve(fleet, cfg, record, *, packet=None, binding=None):
             _require(name == slot and client_stream.snapshot_from_db(db) == connection)
         row, keys, pin, instructions = _authorization(db, agent, cfg, record, agent is not parent)
         now = int(time.time())
+        mood = agent_memory.recent_mood(db, now)
         _require(now < record["expires"] <= now + client_live.LENGTH)
         pools.install(db)
         _remaining(db, row, now)
@@ -382,7 +384,7 @@ def reserve(fleet, cfg, record, *, packet=None, binding=None):
                      else client_live.MODEL), record["expires"]))
     return Grant(key, row["route"].partition(":")[2], instructions,
                  "private" if channel == "Studio call" else "meet", ticket, agent, parent, cfg, record, plan,
-                 _connection=connection)
+                 _connection=connection, mood=mood)
 
 
 def _record(db, actor, call, now, *, refused=False):

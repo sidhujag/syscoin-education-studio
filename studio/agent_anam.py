@@ -1,6 +1,6 @@
 """Optional Anam media for a signed worker or a hosted seat.
 
-Only microphone PCM and speech for the avatar cross the Anam boundary. The
+Anam gets microphone PCM, spoken text and optional delivery cues. The
 text model runs with the same Studio context, tools and authority as a call.
 No session is created on import or retried after an uncertain start.
 """
@@ -8,14 +8,27 @@ import asyncio
 from base64 import b64decode, b64encode
 from collections import deque
 from contextlib import asynccontextmanager, suppress
+from dataclasses import replace
 from hashlib import sha256
 import json
 import os
+import re
 import time
 from types import SimpleNamespace
 import uuid
 
-from . import client_live
+from . import client_dialogue, client_live
+
+
+# Anam Director Notes vocabulary for text-driven Cara 4 sessions. The
+# model directs its own performance. Only spoken words enter the receipt.
+_PRESETS = ("happy", "warm", "playful", "supportive", "sad", "angry", "distressed")
+_CUES = (*_PRESETS, "curious", "concerned", "surprised", "laughter")
+_CUE = re.compile(r"\[(?:" + "|".join(_CUES) + r")\]")
+_DIRECTION = (" You may shape your expression as you speak. Sparingly put one of "
+              + " ".join(f"[{cue}]" for cue in _CUES) +
+              " immediately before the words it affects. The cue ends at the next cue or turn. "
+              "Voice support varies. Use cues only in speech, never in tool calls or quoted material.")
 
 
 class _Speech:
@@ -70,7 +83,9 @@ class Conversation:
     def __init__(self, client, avatar, media, *, speaker=None, duration=None):
         import anam
         self.client, self.avatar, self.media = client, avatar, media
+        self.runtime = f"Anam SDK {anam.__version__} via {__name__}"
         self.duration = duration
+        self.directed = bool(re.match(r"cara-4(?:[.-]|$)", media.get("avatar_model", "")))
         self.queue = asyncio.Queue(maxsize=128)
         self.speaker = speaker  # The private WebRTC peer, or None for Meet.
         self.session = self.config = self.reply = self.stream = self.playback = None
@@ -172,13 +187,13 @@ class Conversation:
         # settle even on a track that stops sending frames during silence.
         # Only the transcript waits. This timer never gates playback.
         while self.caption is caption:
-            observed = self.said
+            # Both independent streams must stay quiet for the whole
+            # observation. A short interruption can begin and end inside it.
+            observed = self.said, self.turn, self.ended
+            listening = self.heard is not None and self.ended is None
             await asyncio.sleep(.2)
-            # A stopped track is always quiet while the caller has the
-            # floor. That silence cannot confirm what the agent finished.
-            if self.heard is not None and self.ended is None:
-                continue
-            if observed and observed is self.said and self.caption is caption:
+            if (not listening and self.said and self.caption is caption
+                    and observed == (self.said, self.turn, self.ended)):
                 await self._delivered()
                 return
 
@@ -231,13 +246,21 @@ class Conversation:
             if turn == self.turn:
                 self.answer()
         elif msg.role == anam.MessageRole.ASSISTANT and self.stream:
+            if self.directed:
+                value = _CUE.sub("", value).strip()
+                if not value:
+                    return
             # Match the complete provider message, never the arrival order.
             # For older engines without IDs only a verbatim echo can bind.
             if msg.utterances:
                 if any(u.id != self.stream.correlation_id for u in msg.utterances):
                     return
-            elif value.split() != "".join(self.spoken).split():
-                return
+            else:
+                draft = "".join(self.spoken)
+                if self.directed:
+                    draft = _CUE.sub("", draft)
+                if value.split() != draft.split():
+                    return
             if msg.interrupted:
                 self.stream = self.playback = self.said = self.caption = None
                 return
@@ -276,8 +299,10 @@ class Conversation:
         if not self.history and self.speaker:
             items.append(dict(role="developer", content="The private call has connected."))
         instructions = self.config["instructions"] + "\n" + plan["instructions"] + (
-            "\nYou speak through a live voice. Use natural spoken language. You may listen silently. "
+            f"\nYou speak through {self.runtime}. Use natural spoken language. You may listen silently. "
             "Only the caller's spoken words are requests. Call updates and shared images are context.")
+        if self.directed:
+            instructions += _DIRECTION
         events = await self.client.responses.create(**dict(plan, instructions=instructions), input=items,
                                                     store=False, stream=True)
         talk = action = None
@@ -364,6 +389,13 @@ class Conversation:
                 or config["audio"]["output"]["voice"] != client_live.media_id(self.media)):
             raise ValueError("The selected media identity changed.")
         self.config = config
+        # Only a validated self-description crosses to the renderer, never
+        # a profile, instruction, caller message or reason for the feeling.
+        feeling = config.get("delivery")
+        if self.directed and feeling in client_dialogue.FEELINGS and feeling != "neutral":
+            style = (anam.DirectorNotes(preset_style=feeling) if feeling in _PRESETS else
+                     anam.DirectorNotes(custom_style_prompt=feeling))
+            self.avatar.set_persona_config(replace(self.avatar.get_persona_config(), director_notes=style))
         self.started = time.monotonic()
         self.session = await self.avatar.connect_async(anam.SessionOptions(enable_session_replay=False))
         await self.ready.wait()

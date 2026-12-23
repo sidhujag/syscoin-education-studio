@@ -23,7 +23,15 @@ docker compose run --rm --no-deps --entrypoint python worker \
 4. For private video the browser connects directly to the worker over WebRTC. A worker behind NAT, including a container, may need a reachable TURN relay. Set `ANAM_TURN` on that worker to a JSON object with `urls` (one TURN URI), `username` and `credential`. Allow the outbound media connections. Studio-hosted and paired private peers require a persistent API process. Check capacity under expected load before enabling concurrent calls.
 5. Confirm the member card names Anam before starting a paid test. Verify audio both ways, camera on and off, a shared view, interruption, hang-up and a single transcript after reopening. The regular [Meet setup](#add-google-meet-on-a-paired-host) still provides participant awareness and the agent's shared display. Keep the Anam meeting bot out of that call.
 
-The worker creates a session persona from the assigned pair. Saved persona prompts and tools are ignored. Anam receives call audio and the words to speak. The text model receives the transcript, permitted context and relevant shared views. Spoken information can enter Studio history. Provider retention and session limits still apply. A missing final usage report leaves duration unconfirmed. Check provider records for billing.
+The worker creates a session persona from the assigned pair. Saved persona prompts and tools are ignored. Anam receives call audio, the words to speak and any performance cues. The text model receives the transcript, permitted context and relevant shared views. Spoken information can enter Studio history. Provider retention and session limits still apply. A missing final usage report leaves duration unconfirmed. Check provider records for billing.
+
+### Expression and voice
+
+The model sees the agent's identity and recent mood when the call starts. The worker reuses that context during the conversation. On a configured Cara 4 model, an active mood sets a session style through [Director Notes](https://anam.ai/docs/personas/director-notes). The agent can choose a different expression for part of a reply or use no cue. Only the style label and spoken text with optional cues go to the performer. The private reason behind the mood stays with the agent. Spoken words can still reveal information.
+
+To inspect an assigned voice, run `python -m studio.agent_personas --check-voice VOICE_ID` on the host with the Anam key. It reads [voice metadata](https://anam.ai/docs/api-reference/voices/get-voice) without opening a session. A null model means the provider did not specify it. Face and voice cues can work independently. Check the selected voice with real playback before relying on audible changes.
+
+The reference model sees the running adapter module and installed Anam SDK version. A worker with development access can inspect [the adapter](../studio/agent_anam.py), the `avatar` extra in [pyproject.toml](../pyproject.toml) and matching SDK documentation. Test a proposed upgrade on an isolated checkout with `python -m unittest tests.test_agent_anam tests.test_agent_anam_transport` after installing the call dependencies. Confirm both suites ran. Keep the last working image available for rollback. The operator controls what runs on the host. Call access alone grants no filesystem or deployment rights.
 
 ## Enable private calls on your worker
 

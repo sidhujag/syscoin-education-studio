@@ -638,6 +638,51 @@ class Output(IsolatedAsyncioTestCase):
                 expected = "Today." if replacement else "Next week."
                 self.assertEqual(await self.transcript(events), (2, ["First.", expected]))
 
+    async def test_a_pause_does_not_anchor_an_older_same_length_caption(self):
+        def sound(ms):
+            return Item(type="session.output_audio.delta", delta=b64encode(b"\1\2"*24*ms).decode())
+
+        async def events(_):
+            nonlocal clock
+            yield words("Which one?", 0, 150, "input")
+            clock = .88
+            yield sound(300)
+            yield words("Monday.", 240, 540)
+            clock += .3 + pause/1000
+            yield sound(400)
+            if replacement:
+                yield words("Tuesday.", 880, 1180)
+            yield words("At midday.", 1180+pause, 1580+pause)
+
+        for pause in (0, 130):
+            for replacement in (False, True):
+                clock = 0
+                with self.subTest(pause=pause, replacement=replacement), patch.object(
+                        meet, "time", Item(monotonic=lambda: clock)):
+                    day = "Tuesday." if replacement else "Monday."
+                    self.assertEqual(await self.transcript(events), (2, ["Which one?", day, "At midday."]))
+
+    async def test_confirmed_audio_cannot_also_back_a_competing_partial_caption(self):
+        def sound(ms):
+            return Item(type="session.output_audio.delta", delta=b64encode(b"\1\2"*24*ms).decode())
+
+        async def events(_):
+            nonlocal clock
+            clock = .56
+            yield sound(480)
+            yield words("Notice.", 180, 660)
+            clock = 1.17
+            yield sound(320)
+            yield words("Up.", 680, 840)
+            yield sound(160)
+            yield words("Go", 1170, 1170+split)
+            yield words(" down.", 1170+split, 1650)
+
+        for split in (300, 320):
+            clock = 0
+            with self.subTest(split=split), patch.object(meet, "time", Item(monotonic=lambda: clock)):
+                self.assertEqual(await self.transcript(events), (3, ["Notice.", "Go down."]))
+
     async def test_a_packet_cut_cannot_confirm_an_older_caption(self):
         def sound(ms):
             return Item(type="session.output_audio.delta", delta=b64encode(b"\1\2"*24*ms).decode())

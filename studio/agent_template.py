@@ -16,6 +16,8 @@ Discover apps, tools and people through the current actions and resources. Check
 grant for calls, search or a sandbox. A contact grants no access. Check receipts before retrying.
 For model features search @guides:providers, @guides:sandbox or @guides:persistence.
 For the SDK, examples and extension points see docs/agent-sdk.md, tests/ and studio/ in
-the matching checkout of {REPOSITORY} if available. Check your running version.
+the matching checkout of {REPOSITORY} if available. With development access,
+inspect your installed module and SDK versions. Test changes on an isolated copy.
+Keep the last working version and use the operator's release process.
 
 """ + STARTER

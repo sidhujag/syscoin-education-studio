@@ -523,6 +523,8 @@ class _ForwardedAudio:
         delayed=compatible and self.precedes_audio(pending[0][1],provisional=True)
         corroborated=False
         if delayed:
+            if following:
+                return
             # Only a complete sequence can displace a possible earlier label.
             # Reserve the final continuous phrase in full. A packet boundary
             # is never evidence of a pause or of a completed word.
@@ -531,21 +533,27 @@ class _ForwardedAudio:
                 last-=1
             remaining=self.unplaced-(ranges[-1][1]-ranges[last][0])
             if duration>self.unplaced:
-                if following or contiguous:
+                if contiguous:
                     return
-                prefix=0
-                used=0
-                while prefix<last and used<remaining:
-                    left,right=ranges[prefix]
-                    used+=right-left
-                    prefix+=1
-                if used==remaining and (not prefix or ranges[prefix-1][1]<ranges[prefix][0]):
-                    ranges=ranges[:prefix]+ranges[last:]
-                    complete=True
+                # Extra labels can be ahead of, or between, the played
+                # words. Discard only a whole unsupported stretch. Keep the
+                # latest complete account of the samples across pauses.
+                excess=duration-self.unplaced
+                first=used=0
+                for stop in range(1,last+1):
+                    used+=ranges[stop-1][1]-ranges[stop-1][0]
+                    while used>excess:
+                        used-=ranges[first][1]-ranges[first][0]
+                        first+=1
+                    if (used==excess and (not first or ranges[first-1][1]<ranges[first][0])
+                            and ranges[stop-1][1]<ranges[stop][0]):
+                        ranges=ranges[:first]+ranges[stop:]
+                        complete=True
+                        break
             # The end of the last phrase must reach the first sample left
             # for it. This comparison is independent of how PCM was chunked.
             ready=complete and not self.precedes_audio(ranges[-1][1]-remaining,provisional=True)
-            if not ready and (following or contiguous):
+            if not ready and contiguous:
                 return
             corroborated=(ready and duration>self.unplaced or
                           waiting[0][1]<self.sent and not self.precedes_audio(ranges[-1][1]))

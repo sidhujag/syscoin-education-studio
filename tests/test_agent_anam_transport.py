@@ -95,6 +95,20 @@ class SignedMedia(unittest.IsolatedAsyncioTestCase):
         await self.ledger()
         self.peer.client.close.assert_awaited_once()
 
+    async def test_local_expression_reaches_the_performer_without_sharing_private_notes(self):
+        self.worker.agent.memory(enabled=True,profile="Quiet lavender reflections.")
+        mood = dict(feeling="distressed", minutes_ago=1, weight=.98)
+        with patch("studio.agent_memory.recent_mood", return_value=mood):
+            self.assertEqual((await self.open())["type"],"session.started")
+        persona = self.peer.client.get_persona_config().to_dict()
+        self.assertEqual(persona["directorNotes"],{"presetStyle":"distressed"})
+        self.assertIn("distressed",self.live.config["instructions"])
+        self.assertNotIn("lavender",str(self.live.config))
+        self.assertNotIn("lavender",str(persona))
+        await self.commands.put(dict(type="session.close"))
+        await self.ledger()
+        self.assertNotIn("distressed",str(self.external))
+
     async def test_changed_pair_never_dispatches(self):
         self.assertEqual(await self.open(change=True),dict(type="error",status="refused"))
         self.peer.client.connect_async.assert_not_awaited()

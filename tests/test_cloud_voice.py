@@ -410,6 +410,21 @@ class Live(TestCase):
             self.assertEqual([(l["role"],l["text"]) for l in org_spoken.history(db,self.actor,self.now)],
                              [("assistant","Gold"),("user","Blue")])
 
+    def test_anam_takes_only_the_current_style_for_private_and_shared_calls(self):
+        from tests.anam_local import MEDIA
+        self.start()
+        self.commands(tools=[call("remember_next",thought="Private trip detail.",feeling="warm")])
+        self.end()
+        with store.database(self.path) as db, patch.object(cloud_voice.client_live,"persona",return_value=MEDIA):
+            who = store.member(db,self.actor)
+            for shared in (False, True):
+                config = cloud_voice.setup(db,who,self.now+5,"local",shared=shared)
+                self.assertEqual(config.get("delivery"),"warm")
+                if shared:
+                    self.assertNotIn("Private trip detail",str(config))
+                later = cloud_voice.setup(db,who,self.now+14405,"local",shared=shared)
+                self.assertNotIn("delivery",later)
+
     def test_promises_during_an_existing_turn_survive_restart_until_actually_seen(self):
         self.start()
         self.f.start(24)

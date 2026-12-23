@@ -67,6 +67,40 @@ class Conversation(unittest.IsolatedAsyncioTestCase):
         self.assertGreater(delivered.end_ms, delivered.start_ms)
         self.assertTrue(self.live.queue.empty())
 
+    async def test_a_style_outside_the_presets_keeps_the_same_face_and_voice(self):
+        config = dict(profile(),delivery="reflective")
+        before = self.session.client.get_persona_config().to_dict()
+        await self.live.send(dict(type="session.start",session=config))
+        await self.live.recv()
+        self.assertEqual(self.session.client.get_persona_config().to_dict(),
+                         dict(before,directorNotes={"customStylePrompt":"reflective"}))
+
+    async def test_delivery_is_separate_from_the_callers_words_and_confirmed_speech(self):
+        config = dict(profile(), delivery="warm")
+        await self.live.send(dict(type="session.start", session=config))
+        await self.live.recv()
+        persona = self.session.client.get_persona_config().to_dict()
+        self.assertEqual(persona["directorNotes"], {"presetStyle":"warm"})
+        self.assertNotIn("private preference",str(persona))
+        self.replies.extend([["[cur","ious] Which one? ", "[warm] I'm here."], []])
+        await self.hear("I marked it [warm].")
+        await self.wait_for("response.event")
+        import anam
+        self.assertIn(anam.__version__,self.requests[0]["instructions"])
+        self.assertIn(agent_anam.__name__,self.requests[0]["instructions"])
+        self.assertIn("[curious]",self.requests[0]["instructions"])
+        speech = "Which one? I'm here."
+        self.assertEqual("".join(self.session.speech[0].sent),"[curious] Which one? [warm] I'm here.")
+        self.session.tone()
+        await until(lambda: self.live.said)
+        await self.session.words("answer",speech,role="persona")
+        delivered = await self.wait_for("session.output_transcript.delta")
+        self.assertEqual(delivered.delta,speech)
+        await self.hear("Yes.",key="next")
+        await self.wait_for("response.event")
+        self.assertEqual([r["content"] for r in self.requests[1]["input"]],
+                         ["I marked it [warm].", speech, "Yes."])
+
     async def test_new_speaker_invalidates_previous_draft_and_duplicate(self):
         await self.start()
         self.replies.extend([["old"],["current"]])
@@ -320,7 +354,7 @@ class Conversation(unittest.IsolatedAsyncioTestCase):
         self.enterContext(patch.object(agent_anam, "pcm", lambda track: track))
         self.enterContext(patch.object(self.live.far, "active", side_effect=any))
         await self.start()
-        for i, order in enumerate(("caller talking", "caller finished", "withheld audio")):
+        for i, order in enumerate(("caller talking", "caller finished", "withheld audio", "short interruption")):
             with self.subTest(order=order):
                 self.replies.extend([["Interrupted."], []])
                 await self.hear(key=f"question-{i}")
@@ -330,10 +364,12 @@ class Conversation(unittest.IsolatedAsyncioTestCase):
                 await self.wait_for("session.output_audio.delta")
                 await self.session.words(f"possible-{i}", "Interrupted.", role="persona", utterance_id=key)
                 await self.session.data("userSpeechStarted")
-                if order == "caller finished":
+                if order in ("caller finished", "short interruption"):
+                    if order == "short interruption":
+                        await asyncio.sleep(.13)
                     await self.session.data("userSpeechEnded")
                     final = asyncio.create_task(self.session.words(f"short-{i}", "Wait."))
-                    await asyncio.sleep(0)
+                    await asyncio.sleep(.12 if order == "short interruption" else 0)
                     await self.session.client._handle_talk_stream_interrupted(key)
                     await final
                 else:

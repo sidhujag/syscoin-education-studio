@@ -271,6 +271,8 @@ def setup(db, who, now, model, *, shared=False, swarm=None, screen=False):
                 instructions=guide,input=items,
                 audio={"output":{"voice":voice}},
                 delegation=dict(type="responses",responses=backend,acknowledgement_delay_ms=600))
+    if media and person.get("recent_mood"):
+        config["delivery"] = person["recent_mood"]["feeling"]
     if shared:
         config["audio"]["format"]={"type":"audio/pcm","rate":24000}
     else:

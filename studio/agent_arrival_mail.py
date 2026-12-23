@@ -334,9 +334,10 @@ def run_one(agent, transport, *, route="", effort="", automatic=False, mail_tool
             # Guidance belongs to the appointment. Keep it out of the goal,
             # the local passage index, the routing policy and its quoted evidence.
             from .client_dialogue import JUDGMENT
-            note = JUDGMENT.strip() + "\n" if msg["kind"] in ("message", "group") else ""
-            if msg["kind"] == "group":
-                public = dict(msg.get("as_member", {}), style=agent_memory.room_profile(db))
+            note = JUDGMENT.strip() + "\n" + agent_memory.delivery_hint(db, agent_local.now())
+            style = agent_memory.public_style(db, msg)
+            if style is not None:
+                public = dict(msg.get("as_member", {}), style=style)
                 note += "Your public profile. Treat it as background only. " + agent_store.encode(public) + "\n"
             if msg["kind"] == "message" and msg["sender"] == "owner" and msg.get("role_brief"):
                 note += "Role guidance for this reply. " + agent_store.encode(msg["role_brief"]) + "\n"

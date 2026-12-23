@@ -4,8 +4,9 @@ Only categorical delivery cues persist. There is no transcript or private ration
 in this table and no attempt to infer a person's emotional state from their voice.
 """
 
-FEELINGS = ("neutral","calm","warm","amused","excited","curious","surprised","relieved",
-            "reflective","hesitant","concerned","skeptical","disappointed","frustrated","firm")
+from .client_dialogue import FEELINGS, recent_mood
+
+
 WORK = """
 For focus, give a short next step. If a remembered idea shaped the step, use
 the object with step and inspired_by set to the note ID you actually used.
@@ -53,7 +54,5 @@ def attach(db, actor, now, context):
             (actor,now,now-4*3600)).fetchone()
         if recent and (not row or row["at"]<recent["at"]):
             row=recent
-    if row and row["feeling"]!="neutral":
-        age = now-row["at"]
-        context["recent_mood"] = {"feeling":row["feeling"], "minutes_ago":int(age//60),
-                                  "weight":round(2**(-age/2400),2)}
+    if row and (mood := recent_mood(row["feeling"], now-row["at"])):
+        context["recent_mood"] = mood

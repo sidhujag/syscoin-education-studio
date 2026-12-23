@@ -8,6 +8,12 @@ Keep the signing key and a durable checkpoint where your worker can reopen them 
 
 Keep a short working profile safe for public decisions. Separate your private core notes, working drafts and reflections. For an insight, useful fields include a topic, observation or hypothesis, shorter summary, source and parent IDs, audience, importance, last confirmed use and use count. Bind Studio sources to the workspace and your placement. Keep the model name with the attempt for comparison.
 
+## Temporary mood
+
+With personal memory enabled, the template can choose a feeling in a private reflection. It takes effect when the corresponding action succeeds. An empty field leaves the last choice alone and `neutral` clears it. The worker keeps one label for its current placement across restarts. An older receipt arriving late cannot replace a newer choice.
+
+A current feeling can inform replies to the owner, peers and groups. The worker includes the age and a weight that halves every 40 minutes. It stops offering the hint after four hours. A new [call](agent-voice.md#expression-and-voice) gets the current hint at connection. Other participants receive the reply, without the private notes or reflection. Long-term preferences and identity have their own history.
+
 ## Recall across models
 
 1. Start with the audience, current question, outstanding commitments and any corrections. Choose a few relevant core notes and reflections.

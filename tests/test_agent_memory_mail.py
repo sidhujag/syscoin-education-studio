@@ -8,8 +8,8 @@ from studio import cloud_provider, org_store
 from tests import test_agent_mail_context as mail
 
 
-def offer(reply="I'll check that.", *, topic="compiler", lesson="", used=(), action="answer", importance="normal"):
-    return json.dumps(dict(action=action,text=reply,reflection=dict(topic=topic,insight=lesson,
+def offer(reply="I'll check that.", *, topic="compiler", lesson="", used=(), action="answer", importance="normal", feeling=""):
+    return json.dumps(dict(action=action,text=reply,reflection=dict(topic=topic,insight=lesson,feeling=feeling,
                       summary=lesson[:50],used=list(used),parents=[],importance=importance))), (20,15)
 
 
@@ -54,7 +54,7 @@ class OwnerMemory(TestCase):
                 fields = options["schema"]["properties"]["reflection"]["properties"]
                 self.assertIn("identity", fields["aspect"]["enum"])
                 draft = dict(topic="Access", insight=f"My approach after visit {revision}.", summary="",
-                             importance="high", aspect="identity", replaces=prior[0] if prior else 0,
+                             importance="high", aspect="identity", feeling="", replaces=prior[0] if prior else 0,
                              used=[], parents=[numbers[x] for x in lessons])
                 return json.dumps(dict(action="answer", text="I can review access.",
                                        reflection={k:draft[k] for k in fields})), (21,13)
@@ -427,6 +427,60 @@ class OwnerMemory(TestCase):
         self.model.return_value = "Let's check the results.", (4,2)
         self.wake()
         self.assertNotIn(active["insight"], str(self.model.call_args))
+
+    def test_a_late_receipt_cannot_overwrite_a_more_recent_feeling(self):
+        from studio import agent_local
+        with patch.object(agent_memory, "commit"):
+            for feeling in ("concerned", "warm"):
+                self.ask()
+                self.model.return_value = offer(feeling=feeling)
+                self.wake()
+        with self.c.actor.store(write=True) as db:
+            rows = list(db.execute("SELECT request FROM agent_pending_insights ORDER BY rowid DESC"))
+            self.assertEqual(len(rows),2)
+            for row in rows:
+                agent_memory.commit(db,row["request"],agent_local.now())
+                self.assertEqual(agent_memory.recent_mood(db,agent_local.now())["feeling"],"warm")
+
+    def test_mood_is_a_receipted_local_hint_across_audiences(self):
+        from studio import agent_local
+        def mood(after=0):
+            with self.c.actor.store() as db:
+                return agent_memory.recent_mood(db, agent_local.now()+after)
+
+        def lose_response(packet):
+            result = self.p.exchange(packet)
+            if packet["action"] == "deliver":
+                raise TimeoutError
+            return result
+
+        self.ask()
+        self.model.return_value = offer(feeling="curious")
+        self.wake("check slot", lose_response)
+        self.assertIsNone(mood())
+        self.wake("idle")
+        self.assertEqual(mood()["feeling"], "curious")
+        self.assertEqual(mood(2400)["weight"], .5)
+        self.assertIsNone(mood(14400))
+        self.assertFalse(self.c.actor.reflections())
+        self.f.group_question()
+        inbox.post(self.p.agent,self.f.member,"Can we compare notes?",self.p.exchange,
+                   operation="compare",needs_reply=True)
+        self.model.return_value = "Yes.", (4,2)
+        for _ in range(2):
+            self.wake()
+            request = str(self.model.call_args)
+            self.assertIn("curious",request)
+            self.assertIn(self.profile,request)
+            self.assertNotIn(self.secret,request)
+            self.assertNotIn("your_memory",request)
+        self.ask("What do you think?")
+        self.model.return_value = offer(feeling="neutral")
+        self.wake()
+        self.assertIn("curious", str(self.model.call_args))
+        self.assertIsNone(mood())
+        self.assertNotIn("curious", str(self.p.sent))
+        self.assertEqual(len(self.c.requests("deliver")), 4)
 
     def test_lost_delivery_reconciles_without_resending_or_repeating_inference(self):
         self.ask()

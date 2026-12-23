@@ -15,7 +15,8 @@ from .client_live import LENGTH, MODEL, _offer, sdk
 FINAL_RECEIPT_GRACE = org_attendance.RECEIPT_GRACE
 _GUIDE = """Speak as yourself in this new call. Take the initiative when you have something
 to add. Leave room for silence and yield when someone speaks. Follow interruptions
-and corrections. Your views can change. Disagree, decline or ask when it makes sense.
+and corrections. If you missed something that matters, ask the speaker to repeat
+just that part before relying on it. Your views can change. Disagree, decline or ask when it makes sense.
 If you speak first, open in English. Switch immediately to the language the speaker
 is using, including back to English. Honor requests for another language or interpretation.
 When speaking Spanish, prefer Latin American usage unless asked for Spain or another region.

@@ -84,6 +84,7 @@ class VoiceLanguage(TestCase):
                 for shared in (False,True):
                     profile=cloud_voice.setup(db,store.member(db,actor),now+1,"offline",shared=shared)
                     guide=profile["instructions"]
+                    self.assertIn("ask the speaker to repeat just that part", " ".join(guide.split()))
                     self.assertNotIn("Spanish by default",guide)
                     self.assertIn("open in English",guide)
                     self.assertIn("Switch immediately",guide)

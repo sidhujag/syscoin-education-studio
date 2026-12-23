@@ -237,7 +237,7 @@ export function voicePanel(api,speaker=()=>{},sessionEnd=()=>Infinity,messageSav
     if(c.finished||c!==active&&!c.ending)return;
     const e=JSON.parse(raw);
     if(c.ending&&!["session.closed","session.usage.updated","session.input_transcript.delta",
-        "session.output_transcript.delta","response.event"].includes(e.type))return;
+        "session.output_transcript.delta","session.output_draft.delta","response.event"].includes(e.type))return;
     if(e.type==="session.started"){
       c.ready=true;clearTimeout(c.timeout);view(c);
       status("On the call · "+c.member.name);
@@ -274,14 +274,14 @@ export function voicePanel(api,speaker=()=>{},sessionEnd=()=>Infinity,messageSav
         return;
       }
       close("Voice service interrupted. Check the project’s model access and usage.");
-    }else if(["session.input_transcript.delta","session.output_transcript.delta"].includes(e.type)){
+    }else if(["session.input_transcript.delta","session.output_transcript.delta","session.output_draft.delta"].includes(e.type)){
       if(!e.delta||e.event_id&&c.seen.has(e.event_id))return;
       if(e.event_id)c.seen.add(e.event_id);
-      const role=e.type.includes(".input_")?"user":"assistant";
+      const role=e.type==="session.output_draft.delta"?"draft":e.type.includes(".input_")?"user":"assistant";
       // Only signal the turn. No words or mic samples enter the camera.
       if(role==="user"&&!c.ending)c.media?.listening();
       let part=c.words.at(-1);
-      if(!part||part.role!==role||part.text.length+e.delta.length>1050||
+      if(!part||role==="draft"||part.role!==role||part.text.length+e.delta.length>1050||
          e.start_ms<part.from||e.start_ms-part.to>900){
         if(c.words.length>=12)flush(c);
         part={id:e.event_id||crypto.randomUUID(),role,from:e.start_ms,to:e.start_ms,text:""};

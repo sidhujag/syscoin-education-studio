@@ -25,7 +25,11 @@ docker compose run --rm --no-deps --entrypoint python worker \
 
 The worker creates a session persona from the assigned pair. Saved persona prompts and tools are ignored. Anam receives call audio, the words to speak and any performance cues. The text model receives the transcript, permitted context and relevant shared views. Spoken information can enter Studio history. Provider retention and session limits still apply. A missing final usage report leaves duration unconfirmed. Check provider records for billing.
 
-The worker streams each response directly to the performer, including any expression cues. The caller can interrupt without waiting for a caption check. The worker records the provider's final caption after it detects speech followed by 200 ms of quiet audio on the decoded track. Time without packets contributes nothing. A caller who interrupts or a stream that stops sending audio can leave a heard reply out of history. A quiet interval is only an estimate of the end of speech. The provider supplies no playback receipt for the final word. In Meet, competing captions can also describe the same untimed sound. Studio checks both ends of each proposed interval against playback and leaves disputed words out. Ask the speaker to repeat an important missing detail.
+The worker streams words and expression cues together. An interruption never waits for transcript processing. If a missed detail matters, the agent can ask the speaker to repeat just that part.
+
+Anam can finish a caption while the voice is still speaking. Studio keeps that text as a private **voice draft** marked **playback unconfirmed**. The agent can use it to pick up the conversation. It cannot establish what the listener heard. A draft never becomes a spoken quote or a caption for other Meet agents. The worker batches drafts after 200 ms of decoded quiet audio. Interrupted replies and tracks that stop sending packets can leave a draft out. In Meet, Studio can also omit competing captions when the playback timing cannot resolve them.
+
+For SDK clients, `session.output_draft.delta` uses the same identifiers, text and timing fields as an outgoing transcript. Preserve the `draft` role when saving it. Older clients can ignore the event. Timing refers to observed sound and does not certify the last word. Existing saved conversations are unchanged.
 
 ### Expression and voice
 

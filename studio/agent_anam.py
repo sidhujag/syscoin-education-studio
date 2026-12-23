@@ -64,7 +64,7 @@ def pcm(track):
 
 def _caption(kind, key, text, start, end):
     # Provider identifiers are opaque and may contain punctuation.
-    return SimpleNamespace(type=f"session.{kind}_transcript.delta", event_id=sha256(key.encode()).hexdigest(),
+    return SimpleNamespace(type=kind, event_id=sha256(key.encode()).hexdigest(),
                            delta=text, start_ms=start, end_ms=max(start, end))
 
 
@@ -183,14 +183,14 @@ class Conversation:
         self.spoken = []
 
     async def _settle(self):
-        # A stalled track supplies no evidence of silence. Count only
-        # decoded audio after speech, regardless of when the label arrives.
+        # Quiet can end a batch but cannot prove the final word played.
+        # Keep only a private draft. A packet stall contributes no audio.
         if self.caption and self.said and self.quiet_ms >= 200:
             key, text = self.caption
             start, end = self.said
             self.stream = self.said = self.caption = None
-            self.history.append([dict(role="assistant", content=text)])
-            await self.queue.put(_caption("output", key, text, start, end))
+            self.history.append([dict(role="assistant", content=client_live.voice_draft(text))])
+            await self.queue.put(_caption(client_live.OUTPUT_DRAFT, key, text, start, end))
 
     async def _speaking(self, *args):
         self.ended = None
@@ -219,7 +219,7 @@ class Conversation:
             start = self.heard if self.heard is not None else end
             self.heard = self.ended = self.onset = None
             self.history.append([dict(role="user", content=value)])
-            await self.queue.put(_caption("input", msg.id, value, start, end))
+            await self.queue.put(_caption("session.input_transcript.delta", msg.id, value, start, end))
             if turn == self.turn:
                 self.answer()
         elif msg.role == anam.MessageRole.ASSISTANT and self.stream:

@@ -67,7 +67,7 @@ class Conversation(unittest.IsolatedAsyncioTestCase):
         await self.session.words("answer","I can hear you.", role="persona")
         await self.session.words("answer","I can hear you.", role="persona")
         self.session.tone(25, silent=True)
-        delivered = await self.wait_for("session.output_transcript.delta")
+        delivered = await self.wait_for("session.output_draft.delta")
         self.assertEqual(delivered.delta, "I can hear you.")
         self.assertGreater(delivered.end_ms, delivered.start_ms)
         self.assertTrue(self.live.queue.empty())
@@ -100,12 +100,12 @@ class Conversation(unittest.IsolatedAsyncioTestCase):
         await until(lambda: self.live.said)
         await self.session.words("answer",speech,role="persona")
         self.session.tone(25, silent=True)
-        delivered = await self.wait_for("session.output_transcript.delta")
+        delivered = await self.wait_for("session.output_draft.delta")
         self.assertEqual(delivered.delta,speech)
         await self.hear("Yes.",key="next")
         await self.wait_for("response.event")
         self.assertEqual([r["content"] for r in self.requests[1]["input"]],
-                         ["I marked it [warm].", speech, "Yes."])
+                         ["I marked it [warm].", "[Voice draft, playback unconfirmed] " + speech, "Yes."])
 
     async def test_new_speaker_invalidates_previous_draft_and_duplicate(self):
         await self.start()
@@ -123,7 +123,7 @@ class Conversation(unittest.IsolatedAsyncioTestCase):
                                 content_index=1, end_of_speech=True)
         await self.session.words("two","current",role="persona")
         self.session.tone(25, silent=True)
-        self.assertEqual((await self.wait_for("session.output_transcript.delta")).delta, "current")
+        self.assertEqual((await self.wait_for("session.output_draft.delta")).delta, "current")
         self.assertNotIn("old", str(self.live.history))
 
     async def test_one_interrupt_then_audio_resumes(self):
@@ -221,7 +221,7 @@ class Conversation(unittest.IsolatedAsyncioTestCase):
             await self.session.words(str(i),value,role="persona",
                                      utterance_id=self.session.speech[i].correlation_id)
         self.session.tone(25, silent=True)
-        self.assertEqual((await self.wait_for("session.output_transcript.delta")).delta,"Second.")
+        self.assertEqual((await self.wait_for("session.output_draft.delta")).delta,"Second.")
 
     async def test_uncorrelated_final_message_cannot_claim_the_next_answer(self):
         await self.start()
@@ -234,7 +234,7 @@ class Conversation(unittest.IsolatedAsyncioTestCase):
         await self.session.words("stale","old",role="persona")
         await self.session.words("actual","new answer",role="persona")
         self.session.tone(25, silent=True)
-        self.assertEqual((await self.wait_for("session.output_transcript.delta")).delta,"new answer")
+        self.assertEqual((await self.wait_for("session.output_draft.delta")).delta,"new answer")
         self.assertNotIn("old",str(self.live.history))
 
     async def test_final_label_ahead_of_sound_waits_for_media(self):
@@ -253,7 +253,7 @@ class Conversation(unittest.IsolatedAsyncioTestCase):
         await self.session.data("userSpeechEnded")
         self.replies.append([])
         await self.session.words("follow-up", "Thanks.")
-        delivered=await self.wait_for("session.output_transcript.delta")
+        delivered=await self.wait_for("session.output_draft.delta")
         self.assertEqual(delivered.delta,"Ready.")
         self.assertGreater(delivered.end_ms-delivered.start_ms,20)
 
@@ -280,7 +280,7 @@ class Conversation(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(packet.type, "session.output_audio.delta")
                     self.assertEqual(b64decode(packet.delta), expected)
                 self.quiet_track(split + len(frames)*.02)
-                caption = await self.wait_for("session.output_transcript.delta")
+                caption = await self.wait_for("session.output_draft.delta")
                 self.assertEqual(caption.delta, text)
                 self.assertEqual(caption.end_ms - caption.start_ms, 20*len(frames))
                 self.assertTrue(self.live.queue.empty())
@@ -304,7 +304,7 @@ class Conversation(unittest.IsolatedAsyncioTestCase):
         await self.wait_for("session.output_audio.delta")
         await self.session.words("id", "A reply", role="persona", utterance_id=talk)
         self.quiet_track(.02)
-        await self.wait_for("session.output_transcript.delta")
+        await self.wait_for("session.output_draft.delta")
         self.session.sound.put_nowait((b"y"*960, .5))
         self.assertEqual(b64decode((await self.wait_for("session.output_audio.delta")).delta), b"y"*960)
         await self.live._interrupted(talk)
@@ -329,7 +329,7 @@ class Conversation(unittest.IsolatedAsyncioTestCase):
         with patch.object(self.live.near, "active", return_value=True):
             await self.live.input(b"m"*960)
         self.session.interrupt.assert_not_called()
-        self.assertEqual((await self.wait_for("session.output_transcript.delta")).delta, "All done")
+        self.assertEqual((await self.wait_for("session.output_draft.delta")).delta, "All done")
         self.assertIsNone(self.live.playback)
 
     async def test_cut_off_speech_stays_out_of_the_next_request_in_either_event_order(self):
@@ -364,12 +364,12 @@ class Conversation(unittest.IsolatedAsyncioTestCase):
                 captions = []
                 while (event := await self.live.recv()).type != "response.event":
                     self.assertNotEqual(event.type, "session.closed")
-                    if event.type == "session.output_transcript.delta":
+                    if event.type == "session.output_draft.delta":
                         captions.append(event.delta)
                 expected = [text] if order == "stale" else []
                 self.assertEqual(captions, expected)
                 self.assertEqual([r["content"] for r in self.requests[-1]["input"]
-                                  if r.get("role") == "assistant"], expected)
+                                  if r.get("role") == "assistant"], [client_live.voice_draft(v) for v in expected])
 
     async def test_missing_packets_and_timestamp_jumps_are_not_silence(self):
         self.enterContext(patch.object(agent_anam, "pcm", lambda track: track))

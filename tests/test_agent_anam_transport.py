@@ -165,12 +165,13 @@ class SignedMedia(unittest.IsolatedAsyncioTestCase):
             await self.peer.words("reply","I hear you.","assistant",
                                   utterance_id=self.peer.speech[0].correlation_id)
             self.peer.tone(25, silent=True)
-            await until(lambda:any(p["type"]=="session.output_transcript.delta" for p in self.external))
+            await until(lambda:any(p["type"]=="session.output_draft.delta" for p in self.external))
             await stream.send(dict(type="session.close"))
             await task
         self.assertIsNone(stage.latest)
-        self.assertEqual([line["text"] for batch in batches for line in batch["lines"]],
-                         ["Can you hear me?", "I hear you."])
+        self.assertFalse(any(p["type"]=="session.output_transcript.delta" for p in self.external))
+        self.assertEqual([(line["role"],line["text"]) for batch in batches for line in batch["lines"]],
+                         [("user","Can you hear me?"), ("draft","I hear you.")])
         self.assertTrue(all("image_url" not in str(batch) for batch in batches))
         await self.ledger()
 

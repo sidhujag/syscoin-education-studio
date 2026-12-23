@@ -277,7 +277,7 @@ class _ForwardedAudio:
 
         received=set()
         async for event in live:
-            if event.type in ("session.input_transcript.delta","session.output_transcript.delta"):
+            if event.type in ("session.input_transcript.delta","session.output_transcript.delta",client_live.OUTPUT_DRAFT):
                 if not event.delta or event.event_id in received:
                     continue
                 received.add(event.event_id)
@@ -467,13 +467,16 @@ class _ForwardedAudio:
                     offset=at
         return offset
 
+    def covers(self,start,end):
+        """Inspect already forwarded ranges without claiming any samples."""
+        return any(left<=start<end<=right for left,right,_ in reversed(self.windows))
+
     def includes(self,start,end,reserve=0,*,settled=False):
         """Only samples sent to this room can cover words on the source clock."""
         if end<=start:
             return False
-        for left,right,_ in reversed(self.windows):
-            if left<=start and end<=right:
-                return True
+        if self.covers(start,end):
+            return True
         if self.prior:
             left,limit,offset,remaining,bursts=self.prior
             at=self._placement(left,start,end,offset,remaining,bursts)
@@ -801,9 +804,9 @@ async def relay(socket,live,bot,actor,floor,record,*,confirmed=None,name=None,ca
                 submit()
 
     def append(event,role):
-        """Only complete, delivered caption ranges belong in the receipt."""
+        """Private drafts stay separate from lines eligible for room playback."""
         part=lines[-1] if lines else None
-        if (not part or part["role"]!=role or len(part["text"])+len(event.delta)>1800
+        if (not part or role=="draft" or part["role"]!=role or len(part["text"])+len(event.delta)>1800
                 or event.start_ms<part["from"] or event.start_ms-part["to"]>900
                 # Keep completed sentences independent if the next
                 # caption crosses a newly shortened meeting cutoff.
@@ -886,6 +889,11 @@ async def relay(socket,live,bot,actor,floor,record,*,confirmed=None,name=None,ca
                         sentence.set()
                 elif not silent:
                     waiting.clear()
+            elif event.type==client_live.OUTPUT_DRAFT:
+                # This member's private context only. Never use a draft to
+                # establish delivery, reopen the floor or inform a peer.
+                if not draining and forwarded.covers(event.start_ms,event.end_ms):
+                    append(event,"draft")
             elif event.type in ("session.input_transcript.delta","session.output_transcript.delta"):
                 role="user" if event.type=="session.input_transcript.delta" else "assistant"
                 if not draining:

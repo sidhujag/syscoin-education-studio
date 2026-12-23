@@ -4,6 +4,16 @@ import json
 import re
 
 MODEL = "gpt-live-1.2"
+# An authored caption has no receipt for the last sample. Keep it distinct
+# on the wire so an older consumer can only ignore an unsupported event.
+OUTPUT_DRAFT = "session.output_draft.delta"
+
+
+def voice_draft(text):
+    """Keep the provenance visible even in text-only excerpts."""
+    return "[Voice draft, playback unconfirmed] " + text
+
+
 # The signed transport needs a finite outer bound even when a client
 # disappears. Studio authentication and verified attendance expire sooner.
 LENGTH = 24*60*60

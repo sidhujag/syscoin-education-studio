@@ -262,6 +262,26 @@ class Output(IsolatedAsyncioTestCase):
             yield words("Later.",320,340)
         self.assertEqual(await self.transcript(events),(2,["Wait.","Earlier.","Later."]))
 
+    async def test_a_voice_draft_cannot_become_a_peer_caption(self):
+        heard, saved = [], []
+        floor=meet.Floor()
+        floor.listeners["peer"]=heard
+        floor.admitted["peer"]=0
+        def record(batch):
+            saved.extend((line["role"],line["text"]) for line in batch["lines"])
+            return dict(events=[],saved=len(batch["lines"]))
+        async def events():
+            yield Item(type="session.output_audio.delta",delta=FRAME,start_ms=0,end_ms=20)
+            draft=Item(type="session.output_draft.delta",event_id="draft",delta="Proposed.",start_ms=0,end_ms=20)
+            yield draft
+            yield draft
+            yield Item(type=draft.type,event_id="absent",delta="Unplayed.",start_ms=20,end_ms=60)
+            yield Item(type="session.output_audio.delta",delta=FRAME,start_ms=20,end_ms=40)
+            yield words("Confirmed.",20,40)
+        await meet.relay(Peer(),events(),"bot_one","a",floor,record,name="Member")
+        self.assertEqual(saved,[("draft","Proposed."),("assistant","Confirmed.")])
+        self.assertEqual([msg["said"] for msg in heard],["Confirmed."])
+
     async def test_delayed_offsets_cannot_move_a_frame_across_admission(self):
         for timed in (False,True):
             clock=0

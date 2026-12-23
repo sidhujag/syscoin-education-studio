@@ -336,7 +336,7 @@ class _Relay:
                     if (offset:=getattr(event,field,None)) is not None:
                         _require(type(offset) is int and 0<=offset<=86400000)
                         data[field] = offset
-            elif kind in ("session.input_transcript.delta","session.output_transcript.delta"):
+            elif kind in ("session.input_transcript.delta","session.output_transcript.delta",client_live.OUTPUT_DRAFT):
                 _require(type(event.start_ms) is type(event.end_ms) is int
                          and 0<=event.start_ms<=event.end_ms<=86400000)
                 data.update(event_id=_id(event.event_id),start_ms=event.start_ms,end_ms=event.end_ms,

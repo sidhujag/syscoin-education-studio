@@ -135,7 +135,7 @@ def spoken_reply(db,report,anchor):
     if not row:
         return
     refs=store.compact([s["ref"] for s in lines])
-    if db.execute("""SELECT count(*) FROM org_spoken WHERE call=?
+    if db.execute("""SELECT count(*) FROM org_spoken WHERE call=? AND speaker!='draft'
             AND 'meet:'||note IN (SELECT value FROM json_each(?))""",(row["call"],refs)).fetchone()[0]!=len(lines):
         return
     db.execute("""CREATE TABLE IF NOT EXISTS org_meet_speech_replies(

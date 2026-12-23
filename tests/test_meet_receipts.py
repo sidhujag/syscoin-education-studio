@@ -638,6 +638,33 @@ class Output(IsolatedAsyncioTestCase):
                 expected = "Today." if replacement else "Next week."
                 self.assertEqual(await self.transcript(events), (2, ["First.", expected]))
 
+    async def test_a_packet_cut_cannot_confirm_an_older_caption(self):
+        def sound(ms):
+            return Item(type="session.output_audio.delta", delta=b64encode(b"\1\2"*24*ms).decode())
+
+        async def events(_):
+            nonlocal clock
+            clock = .8
+            yield sound(first)
+            yield words("Earlier.", 180, 380)
+            clock += first/1000
+            yield sound(350-first)
+            if labels == "both":
+                yield words("Latest.", 1000, 1150)
+            elif labels == "whole":
+                yield words("Current.", 800, 1150)
+            elif labels == "split":
+                yield words("Cur", 800, 900)
+                yield words("rent.", 900, 1150)
+
+        cases = {"whole": ["Current."], "split": ["Current."],
+                 "missing": [], "both": ["Earlier.", "Latest."]}
+        for first in (175, 200, 225):
+            for labels, expected in cases.items():
+                clock = 0
+                with self.subTest(first=first, labels=labels), patch.object(meet, "time", Item(monotonic=lambda:clock)):
+                    self.assertEqual(await self.transcript(events), (2, expected))
+
     async def test_two_delayed_labels_cannot_spend_one_packet_twice(self):
         clock=0
         async def events(_):

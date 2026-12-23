@@ -205,6 +205,7 @@ class Conversation(unittest.IsolatedAsyncioTestCase):
         self.session.tone(7)
         await until(lambda:self.live.said and self.session.sound.empty())
         await self.session.data("userSpeechStarted")
+        await self.session.data("userSpeechEnded")
         delivered=await self.wait_for("session.output_transcript.delta")
         self.assertEqual(delivered.delta,"Ready.")
         self.assertGreater(delivered.end_ms-delivered.start_ms,20)
@@ -232,7 +233,9 @@ class Conversation(unittest.IsolatedAsyncioTestCase):
                     packet = await self.live.recv()
                     self.assertEqual(packet.type, "session.output_audio.delta")
                     self.assertEqual(b64decode(packet.delta), expected)
-                caption = await self.live.recv()
+                self.assertTrue(self.live.queue.empty())
+                await self.session.data("userSpeechEnded")
+                caption = await self.wait_for("session.output_transcript.delta")
                 self.assertEqual(caption.delta, text)
                 self.assertEqual(caption.end_ms - caption.start_ms, 20*len(frames))
                 self.assertTrue(self.live.queue.empty())
@@ -312,6 +315,41 @@ class Conversation(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(captions, expected)
                 self.assertEqual([r["content"] for r in self.requests[-1]["input"]
                                   if r.get("role") == "assistant"], expected)
+
+    async def test_caller_and_media_must_both_settle_before_the_next_request(self):
+        self.enterContext(patch.object(agent_anam, "pcm", lambda track: track))
+        self.enterContext(patch.object(self.live.far, "active", side_effect=any))
+        await self.start()
+        for i, order in enumerate(("caller talking", "caller finished", "withheld audio")):
+            with self.subTest(order=order):
+                self.replies.extend([["Interrupted."], []])
+                await self.hear(key=f"question-{i}")
+                await self.wait_for("response.event")
+                key = self.session.speech[-1].correlation_id
+                self.session.sound.put_nowait((b"x"*960, i))
+                await self.wait_for("session.output_audio.delta")
+                await self.session.words(f"possible-{i}", "Interrupted.", role="persona", utterance_id=key)
+                await self.session.data("userSpeechStarted")
+                if order == "caller finished":
+                    await self.session.data("userSpeechEnded")
+                    final = asyncio.create_task(self.session.words(f"short-{i}", "Wait."))
+                    await asyncio.sleep(0)
+                    await self.session.client._handle_talk_stream_interrupted(key)
+                    await final
+                else:
+                    await asyncio.sleep(.25)
+                    self.assertTrue(self.live.queue.empty())
+                    if order == "withheld audio":
+                        self.session.sound.put_nowait((b"y"*960, i+.02))
+                        await until(self.session.sound.empty)
+                    else:
+                        await self.session.client._handle_talk_stream_interrupted(key)
+                    await self.session.data("userSpeechEnded")
+                    await self.session.words(f"correction-{i}", "Stop.")
+                self.assertEqual((await self.live.recv()).type, "session.input_transcript.delta")
+                await self.wait_for("response.event")
+                self.assertFalse(any(r.get("role") == "assistant" for r in self.requests[-1]["input"]))
+                self.assertNotIn("Interrupted.", str(self.live.history))
 
     async def test_wrong_binding_does_not_contact_either_provider(self):
         config=profile()

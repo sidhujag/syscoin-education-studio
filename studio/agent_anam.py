@@ -79,7 +79,7 @@ class Conversation:
         self.ready = asyncio.Event()
         self.tasks, self.seen = set(), set()
         self.spoken = []
-        self.caption = None
+        self.caption = self.settlement = None
         self.onset = None
         self.shutdown = None
         self.history = deque(maxlen=96)
@@ -137,7 +137,8 @@ class Conversation:
         # Release the session first. Only the provider's ended session,
         # matched by ID, can supply a final duration. Never infer its bill.
         seconds = None
-        await self._delivered()
+        if self.playback:
+            await self._delivered()
         self._cancel()
         with suppress(Exception):
             async with asyncio.timeout(1.2):
@@ -173,6 +174,10 @@ class Conversation:
         while self.caption is caption:
             observed = self.said
             await asyncio.sleep(.2)
+            # A stopped track is always quiet while the caller has the
+            # floor. That silence cannot confirm what the agent finished.
+            if self.heard is not None and self.ended is None:
+                continue
             if observed and observed is self.said and self.caption is caption:
                 await self._delivered()
                 return
@@ -188,6 +193,7 @@ class Conversation:
     async def _speaking(self, *args):
         # Stop playback now. The provider can report the same interruption
         # before or after this signal, so the caller's onset proves no text.
+        self.ended = None
         self.heard = self.onset if self.onset is not None else self._ms()
         self._cancel(keep_pending=True)
 
@@ -209,14 +215,21 @@ class Conversation:
         if not value:
             return
         if msg.role == anam.MessageRole.USER:
-            await self._delivered()
-            self._cancel()
+            self._cancel(keep_pending=True)
+            turn = self.turn
             end = self.ended or self._ms()
             start = self.heard if self.heard is not None else end
             self.heard = self.ended = self.onset = None
+            # Caller text and media travel independently. Join the existing
+            # playback decision before giving the next model its history.
+            if self.caption:
+                await asyncio.shield(self.settlement)
+            if self.closing or self.shutdown:
+                return
             self.history.append([dict(role="user", content=value)])
             await self.queue.put(_caption("input", msg.id, value, start, end))
-            self.answer()
+            if turn == self.turn:
+                self.answer()
         elif msg.role == anam.MessageRole.ASSISTANT and self.stream:
             # Match the complete provider message, never the arrival order.
             # For older engines without IDs only a verbatim echo can bind.
@@ -229,7 +242,7 @@ class Conversation:
                 self.stream = self.playback = self.said = self.caption = None
                 return
             self.caption = self.playback, msg.id, value
-            self._task(self._settle(self.caption))
+            self.settlement = self._task(self._settle(self.caption))
 
     def answer(self):
         if self.reply and not self.reply.done():

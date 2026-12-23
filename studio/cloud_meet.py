@@ -518,20 +518,40 @@ class _ForwardedAudio:
         if finishing_phrase and self.windows and waiting[0][2]<self.queued_until:
             a,b,at=self.windows[-1]
             continuation=b==start and at+b-a==offset
-        # Splitting a caption across the arrival of untimed audio cannot
-        # prove which turn was played. If the entire sequence predates
-        # the burst, keep it provisional until another label or turn end.
-        if complete and (following or contiguous) and self.precedes_audio(ranges[-1][1],provisional=True):
-            return
         spans_audio=following is not None or waiting[-1][1]>offset
         leading=waiting[0][1]<=offset and (spans_audio or not self.precedes_audio(ranges[-1][1]))
-        # Keep a leading caption with its unfinished sequence. A packet
-        # boundary cannot tell us whether a later label replaces that prefix.
-        if (following and compatible and
-                (duration<self.unplaced and waiting[0][1]<=offset or
-                 duration>self.unplaced and self.precedes_audio(pending[0][1]))):
+        delayed=compatible and self.precedes_audio(pending[0][1],provisional=True)
+        corroborated=False
+        if delayed:
+            # Only a complete sequence can displace a possible earlier label.
+            # Reserve the final continuous phrase in full. A packet boundary
+            # is never evidence of a pause or of a completed word.
+            last=len(ranges)-1
+            while last and ranges[last-1][1]==ranges[last][0]:
+                last-=1
+            remaining=self.unplaced-(ranges[-1][1]-ranges[last][0])
+            if duration>self.unplaced:
+                if following or contiguous:
+                    return
+                prefix=0
+                used=0
+                while prefix<last and used<remaining:
+                    left,right=ranges[prefix]
+                    used+=right-left
+                    prefix+=1
+                if used==remaining and (not prefix or ranges[prefix-1][1]<ranges[prefix][0]):
+                    ranges=ranges[:prefix]+ranges[last:]
+                    complete=True
+            # The end of the last phrase must reach the first sample left
+            # for it. This comparison is independent of how PCM was chunked.
+            ready=complete and not self.precedes_audio(ranges[-1][1]-remaining,provisional=True)
+            if not ready and (following or contiguous):
+                return
+            corroborated=(ready and duration>self.unplaced or
+                          waiting[0][1]<self.sent and not self.precedes_audio(ranges[-1][1]))
+        elif following and compatible and duration<self.unplaced and waiting[0][1]<=offset:
             return
-        if complete and (continuation or leading):
+        if complete and (continuation or leading or corroborated):
             # The leading label and the matching total establish the whole
             # sequence. Resolve it atomically, independent of packet cuts.
             for left,right in ranges:
@@ -540,8 +560,8 @@ class _ForwardedAudio:
             self.unplaced=0
             self.cursor=ranges[-1][1]
             self.anchored=True
-            for _ in pending:
-                yield True
+            for span in pending:
+                yield span in ranges
             return
         reserve=0
         if following and following[0]>=self.cursor-self.unplaced:
@@ -560,12 +580,8 @@ class _ForwardedAudio:
             linked=following and tail==following[0]
             if linked:
                 tail=following[1]
-            # A complete late range can end exactly at a now-closed burst.
-            # Preserve that prefix before matching the following burst.
-            boundary=self.sent-self.unplaced+tail-start
-            closed=boundary<self.sent and waiting[0][1]==boundary
             contested=stop<len(pending) or bool(following and not linked)
-            uncertain=(not closed and self.precedes_audio(end,provisional=contested)
+            uncertain=(self.precedes_audio(end,provisional=contested)
                        and (self.precedes_audio(tail,provisional=contested) or tail-start>self.unplaced))
             if uncertain and (contiguous or linked):
                 return
@@ -575,7 +591,7 @@ class _ForwardedAudio:
                         return
                 elif tail-start!=self.unplaced:
                     return
-            skip=uncertain or (following and not closed and not self.anchored and tail<following[0])
+            skip=uncertain or (following and not self.anchored and tail<following[0])
             separate=0 if linked else reserve
             for left,right in pending[index:stop]:
                 if skip:

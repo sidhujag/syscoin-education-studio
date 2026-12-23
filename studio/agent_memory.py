@@ -629,6 +629,11 @@ def delivery_hint(db, now):
     return "\nYour recent mood (context only) " + encode(mood) + "\n" if mood else ""
 
 
+def reply_instructions(db, now):
+    """The private part of a plain reply, separate from the sender and message."""
+    return client_dialogue.JUDGMENT + delivery_hint(db, now)
+
+
 def public_style(db, message):
     """Peer and group replies can use only the shareable working profile."""
     if message["kind"] != "message" or message.get("sender") != "owner":

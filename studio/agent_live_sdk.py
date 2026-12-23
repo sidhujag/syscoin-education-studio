@@ -111,10 +111,6 @@ def _profile(grant,packet,meet):
     names = _tools(backend["tools"],meet)
     _require(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,99}",grant.model))
     config = dict(config,delegation=dict(delegate,responses=dict(backend,model=grant.model)))
-    if mood := getattr(grant, "mood", None):
-        config["instructions"] += "\nYour recent mood (context only) " + agent_store.encode(mood)
-        if media:
-            config["delivery"] = mood["feeling"]
     if not meet:
         sdp = packet["sdp"]
         _require(any(client_live._offer(sdp,screen,camera=bool(media)) for screen in (False,True)))
@@ -439,6 +435,15 @@ async def _avatar(grant, config, packet, names, receive, send, dispatch):
             await relay.abort()
 
 
+def _dispatch(grant, config):
+    # Voice consent and the worker's memory settings can change while
+    # waiting for confirmation. Take one snapshot for this session.
+    if mood := grant.dispatch():
+        config["instructions"] += "\nYour recent mood (context only) " + agent_store.encode(mood)
+        if getattr(grant, "media", None):
+            config["delivery"] = mood["feeling"]
+
+
 async def run(grant,receive,send):
     """Serve one authenticated operation using decoded JSON. Never retry a paid start."""
     dispatched = rejected = observed = False
@@ -458,7 +463,7 @@ async def run(grant,receive,send):
         if getattr(grant, "media", None):
             async def dispatch():
                 nonlocal dispatched
-                await asyncio.to_thread(grant.dispatch)
+                await asyncio.to_thread(_dispatch,grant,config)
                 dispatched = True
             return await _avatar(grant,config,packet,names,receive,send,dispatch)
         if not meet:
@@ -466,7 +471,7 @@ async def run(grant,receive,send):
                 await grant.confirm(receive,send)
                 def create():
                     nonlocal dispatched,rejected
-                    grant.dispatch()
+                    _dispatch(grant,config)
                     dispatched = True
                     try:
                         return client.create(session=config,transport={"type":"webrtc","sdp":packet["sdp"]})
@@ -493,7 +498,7 @@ async def run(grant,receive,send):
         async with client_live.meeting_sdk(grant.api_key) as live:
             async with asyncio.timeout(10):
                 await grant.confirm(receive,send)
-                await asyncio.to_thread(grant.dispatch)
+                await asyncio.to_thread(_dispatch,grant,config)
                 dispatched = True
                 await live.send(dict(type="session.start",session=config))
                 first = await live.recv()

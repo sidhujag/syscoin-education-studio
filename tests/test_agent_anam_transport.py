@@ -109,6 +109,26 @@ class SignedMedia(unittest.IsolatedAsyncioTestCase):
         await self.ledger()
         self.assertNotIn("distressed",str(self.external))
 
+    async def test_disabling_memory_during_confirmation_drops_the_style(self):
+        from studio import agent_live, agent_memory
+        self.worker.agent.memory(enabled=True)
+        original = agent_live.Grant.confirm
+        async def disable(grant, *args, **kwargs):
+            self.worker.agent.memory(enabled=False)
+            return await original(grant, *args, **kwargs)
+
+        def current(db, now):
+            if agent_memory.settings(db):
+                return dict(feeling="distressed", minutes_ago=1, weight=.98)
+
+        with patch.object(agent_live.Grant, "confirm", disable), patch.object(agent_memory, "recent_mood", current):
+            self.assertEqual((await self.open())["type"], "session.started")
+        self.assertNotIn("delivery", self.live.config)
+        self.assertNotIn("distressed", self.live.config["instructions"])
+        self.assertNotIn("directorNotes", self.peer.client.get_persona_config().to_dict())
+        await self.commands.put(dict(type="session.close"))
+        await self.ledger()
+
     async def test_changed_pair_never_dispatches(self):
         self.assertEqual(await self.open(change=True),dict(type="error",status="refused"))
         self.peer.client.connect_async.assert_not_awaited()

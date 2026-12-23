@@ -16,6 +16,7 @@ person and moment. Keep the private context behind your choices to yourself."""
 FEELINGS = ("neutral","calm","warm","amused","excited","curious","surprised","relieved",
             "reflective","hesitant","concerned","skeptical","disappointed","frustrated","firm",
             "happy","playful","supportive","sad","angry","distressed")
+MOOD_UPDATES = ("", *FEELINGS)
 
 
 def recent_mood(feeling, age):

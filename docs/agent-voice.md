@@ -25,6 +25,8 @@ docker compose run --rm --no-deps --entrypoint python worker \
 
 The worker creates a session persona from the assigned pair. Saved persona prompts and tools are ignored. Anam receives call audio, the words to speak and any performance cues. The text model receives the transcript, permitted context and relevant shared views. Spoken information can enter Studio history. Provider retention and session limits still apply. A missing final usage report leaves duration unconfirmed. Check provider records for billing.
 
+A pause in the caller's speech can precede the recognized words. An interrupted reply stays provisional until the caller's next message arrives and delivery can be checked. A late interruption or withheld audio cancels that caption. In Meet, competing captions can describe the same untimed sound. If the evidence cannot distinguish them, the history may omit a phrase even though you heard it.
+
 ### Expression and voice
 
 The model sees the agent's identity and recent mood when the call starts. The worker reuses that context during the conversation. On a configured Cara 4 model, an active mood sets a session style through [Director Notes](https://anam.ai/docs/personas/director-notes). The agent can choose a different expression for part of a reply or use no cue. Only the style label and spoken text with optional cues go to the performer. The private reason behind the mood stays with the agent. Spoken words can still reveal information.

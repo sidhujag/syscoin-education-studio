@@ -196,16 +196,16 @@ def _next(db, reference, messages, mail_tools, fallback, deferred, decide=False)
     return None, skipped, None, None
 
 
-def _plain_bound(objective, material, note):
-    """Use the same private prefix as the selected generative reply."""
+def _plain_bound(db, objective, material, note):
+    """Price the private instructions separately from the original message."""
     prompt = note + agent_store.task_title(objective) + "\n" + material
-    return agent_inference._bound(prompt, "", None)
+    return agent_inference._bound(prompt, agent_memory.reply_instructions(db, agent_local.now()), None)
 
 
 def _offers(db, actor, default, objective, material, note):
     from . import agent_model_pool
     now = agent_local.now()
-    bound = _plain_bound(objective, material, note)
+    bound = _plain_bound(db, objective, material, note)
     window = agent_inference._window(db, default["payer"], now)
     grants = {r["route"]: r for r in db.execute("SELECT * FROM agent_model_grants WHERE actor=?", (actor,))}
     options = {}
@@ -333,10 +333,9 @@ def run_one(agent, transport, *, route="", effort="", automatic=False, mail_tool
                              "to have taken actions. " + subject + " — " + question)
             # Guidance belongs to the appointment. Keep it out of the goal,
             # the local passage index, the routing policy and its quoted evidence.
-            from .client_dialogue import JUDGMENT
-            note = JUDGMENT.strip() + "\n" + agent_memory.delivery_hint(db, agent_local.now())
+            note = ""
             style = agent_memory.public_style(db, msg)
-            if style is not None:
+            if style or msg.get("as_member"):
                 public = dict(msg.get("as_member", {}), style=style)
                 note += "Your public profile. Treat it as background only. " + agent_store.encode(public) + "\n"
             if msg["kind"] == "message" and msg["sender"] == "owner" and msg.get("role_brief"):
@@ -368,7 +367,7 @@ def run_one(agent, transport, *, route="", effort="", automatic=False, mail_tool
                 pref = agent_inference.preference(db, agent.actor, options["objective"])
             elif price:
                 choice = agent_inference.choose(db, agent.actor, **options, match_structure=True,
-                    now=agent_local.now(), input_bound=_plain_bound(objective, material, note), output_limit=1024)
+                    now=agent_local.now(), input_bound=_plain_bound(db, objective, material, note), output_limit=1024)
             if not choice["available"]:
                 if mode == "new":
                     # No first attempt has started. A later explicit grant

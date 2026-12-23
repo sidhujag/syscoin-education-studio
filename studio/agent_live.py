@@ -173,7 +173,6 @@ class Grant:
     _plan: agent_memory.Context | None = None
     _verified: agent_memory.Context | None = None
     _connection: client_stream.Snapshot | None = None
-    mood: dict | None = None
 
     @property
     def media(self):
@@ -243,6 +242,8 @@ class Grant:
                 (actor, request, call["binding"], row["payer"], row["route"], "Operator-funded voice.",
                  "personal:" + digest([actor, request]), now, "Awaiting the Live receipt."))
             ai._record(db, actor, request)
+            # Read the optional delivery style in the transaction that authorizes this use.
+            return agent_memory.recent_mood(db, now)
 
     async def confirm(self, receive, send, *, background=False):
         """Require a fresh Studio decision for this opening and specific action."""
@@ -263,7 +264,7 @@ class Grant:
     def dispatch(self):
         """Last authority check and durable dispatch claim. This may succeed only once."""
         try:
-            self._check(True)
+            return self._check(True)
         except ValueError:
             self.unstarted()
             raise
@@ -360,7 +361,6 @@ def reserve(fleet, cfg, record, *, packet=None, binding=None):
             _require(name == slot and client_stream.snapshot_from_db(db) == connection)
         row, keys, pin, instructions = _authorization(db, agent, cfg, record, agent is not parent)
         now = int(time.time())
-        mood = agent_memory.recent_mood(db, now)
         _require(now < record["expires"] <= now + client_live.LENGTH)
         pools.install(db)
         _remaining(db, row, now)
@@ -384,7 +384,7 @@ def reserve(fleet, cfg, record, *, packet=None, binding=None):
                      else client_live.MODEL), record["expires"]))
     return Grant(key, row["route"].partition(":")[2], instructions,
                  "private" if channel == "Studio call" else "meet", ticket, agent, parent, cfg, record, plan,
-                 _connection=connection, mood=mood)
+                 _connection=connection)
 
 
 def _record(db, actor, call, now, *, refused=False):

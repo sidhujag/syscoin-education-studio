@@ -186,14 +186,10 @@ class Conversation:
         # Text and RTP arrive independently. Allow the voiced interval to
         # settle even on a track that stops sending frames during silence.
         # Only the transcript waits. This timer never gates playback.
-        while self.caption is caption:
-            # Both independent streams must stay quiet for the whole
-            # observation. A short interruption can begin and end inside it.
-            observed = self.said, self.turn, self.ended
-            listening = self.heard is not None and self.ended is None
+        while self.caption is caption and self.heard is None:
+            observed = self.said, self.turn
             await asyncio.sleep(.2)
-            if (not listening and self.said and self.caption is caption
-                    and observed == (self.said, self.turn, self.ended)):
+            if self.said and self.caption is caption and observed == (self.said, self.turn):
                 await self._delivered()
                 return
 
@@ -208,6 +204,10 @@ class Conversation:
     async def _speaking(self, *args):
         # Stop playback now. The provider can report the same interruption
         # before or after this signal, so the caller's onset proves no text.
+        # An activity boundary is not a recognition result. Suspend any
+        # unconfirmed caption until a final caller message arrives.
+        if self.caption and self.settlement:
+            self.settlement.cancel()
         self.ended = None
         self.heard = self.onset if self.onset is not None else self._ms()
         self._cancel(keep_pending=True)
@@ -235,10 +235,10 @@ class Conversation:
             end = self.ended or self._ms()
             start = self.heard if self.heard is not None else end
             self.heard = self.ended = self.onset = None
-            # Caller text and media travel independently. Join the existing
-            # playback decision before giving the next model its history.
+            # A matching interruption or withheld media invalidates the
+            # caption even if the caller already stopped making sound.
             if self.caption:
-                await asyncio.shield(self.settlement)
+                await self._settle(self.caption)
             if self.closing or self.shutdown:
                 return
             self.history.append([dict(role="user", content=value)])

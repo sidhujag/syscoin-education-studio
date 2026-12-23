@@ -656,7 +656,7 @@ def _forecast(db, actor, prompt, instructions, schema, choices, objective, now, 
 def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="", context="minimal",
           tools=(), delegate=False, modality="text", allow_external=True, check_id="", kind="ordinary",
           output_limit=1024, before_send=None, plan_digest=None, select_line=False, personal=None,
-          goal="", replan=False, memory=None, previews=(), owner_control=False):
+          goal="", replan=False, memory=None, previews=(), owner_control=False, dialogue=False):
     """Reserve once. Repeating a request, including after a crash, only returns the existing receipt."""
     if (not isinstance(prompt, str) or not prompt.strip() or len(prompt.encode()) > 64000 or _unsafe(prompt)
             or kind not in ("ordinary", "helper") or type(now) is not int or now < 0
@@ -674,6 +674,10 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
     elif select_line:
         raise ValueError("Choose a local tool before selecting its input.")
     request = [prompt, options, kind, check_id, output_limit]
+    if dialogue:
+        if not goal or context != "private" or personal or plan_digest or check_id or tools or delegate:
+            raise ValueError("Choose a private reply.")
+        request.append("dialogue")
     if previews:
         if (not route.startswith("openai:") or context!="private" or personal is None
                 or not before_send or replan or goal):
@@ -733,6 +737,8 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
         optional_next = bool(goal and personal is not None and type(personal) is Choices
                              and personal.preferences)
         instructions = _conversation(personal, instructions)
+        if dialogue:
+            instructions += agent_memory.reply_instructions(db, now)
         plain = prompt, instructions, schema
         frame = None
         if (context == "private" and (personal is not None or goal)

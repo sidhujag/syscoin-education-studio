@@ -425,6 +425,29 @@ class Live(TestCase):
                 later = cloud_voice.setup(db,who,self.now+14405,"local",shared=shared)
                 self.assertNotIn("delivery",later)
 
+    def test_saving_a_note_and_requesting_work_leave_the_current_mood_alone(self):
+        from studio import org_affect
+        self.start()
+
+        def mood():
+            with store.database(self.path) as db:
+                person = {}
+                org_affect.attach(db, self.actor, self.now+5, person)
+                return person.get("recent_mood",{}).get("feeling")
+
+        for i, (feeling, expected) in enumerate((("warm","warm"), ("","warm"), ("neutral",None))):
+            note = call("remember_next", thought=f"Check the next draft {i}.", feeling=feeling)
+            note["call_id"] += str(i)
+            self.assertTrue(self.tool_output(note)["saved"])
+            self.assertEqual(mood(), expected)
+            if i == 1:
+                work = call("studio_work", request="Check the invitation.")
+                first = self.tool_output(work)
+                self.assertEqual(self.tool_output(work), first)
+                self.assertNotIn("feeling", first)
+                self.assertEqual(mood(), expected)
+        self.end()
+
     def test_promises_during_an_existing_turn_survive_restart_until_actually_seen(self):
         self.start()
         self.f.start(24)

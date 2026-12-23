@@ -151,6 +151,16 @@ class Perspective(TestCase):
             org_knowledge.withdraw(db,effect["lesson"],now=self.f.now+4000)
         self.assertNotIn("applied",self.notes()[0]["action"])
 
+    def test_a_linked_step_can_leave_the_mood_and_its_age_alone(self):
+        def step(feeling):
+            return self.advance(focus=dict(step="Check the next draft.",inspired_by=0,feeling=feeling))
+        step("warm")
+        original = step("")["recent_mood"]
+        later = step("neutral")["recent_mood"]
+        self.assertEqual((original["feeling"],later["feeling"]), ("warm","warm"))
+        self.assertLess(later["weight"], original["weight"])
+        self.assertNotIn("recent_mood", self.advance())
+
     def test_unseen_note_ids_never_credit_a_shared_lesson_and_mood_fades(self):
         from studio import org_affect
         self.advance(focus=dict(step="Set up a walk-through.",inspired_by=999,feeling="skeptical"))

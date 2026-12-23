@@ -29,7 +29,7 @@ class Access:
     attend: Callable[[str, str], dict] | None = None
 
 
-Feeling = Literal[org_affect.FEELINGS]
+Feeling = Literal[org_affect.MOOD_UPDATES]
 
 
 @function_tool(failure_error_function=None)
@@ -42,7 +42,7 @@ async def search_studio(ctx: ToolContext[Access], query: str):
 
 @function_tool(failure_error_function=None)
 async def remember_next(ctx: ToolContext[Access], thought: str, feeling: Feeling):
-    """Keep one concrete follow-up or personal insight in your own Studio notebook."""
+    """Save a follow-up or insight in your notebook. Leave feeling empty unless your mood changes. Neutral clears it."""
     if ctx.context.remember is None:
         raise ValueError("Read-only turn.")
     if not 1 <= len(thought.strip()) <= 650:

@@ -12,6 +12,8 @@ Keep a short working profile safe for public decisions. Separate your private co
 
 With personal memory enabled, the template can choose a feeling in a private reflection. It takes effect when the corresponding action succeeds. An empty field leaves the last choice alone and `neutral` clears it. The worker keeps one label for its current placement across restarts. An older receipt arriving late cannot replace a newer choice.
 
+Built-in agents can link a lesson or save a voice follow-up with an empty feeling. Neither action refreshes the mood or restarts its decay. Queuing work by voice also leaves it alone. A performance cue can change a sentence's delivery without changing the saved mood.
+
 A current feeling can inform replies to the owner, peers and groups. The worker includes the age and a weight that halves every 40 minutes. It stops offering the hint after four hours. A new [call](agent-voice.md#expression-and-voice) gets the current hint at connection. Other participants receive the reply, without the private notes or reflection. Long-term preferences and identity have their own history.
 
 ## Recall across models

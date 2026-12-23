@@ -862,6 +862,48 @@ class Output(IsolatedAsyncioTestCase):
                 self.assertEqual(frames, 2)
                 self.assertEqual(sorted(line.strip() for line in lines if line.strip().endswith(".")), ["Later.", "Wait."])
 
+    async def test_disputed_audio_keeps_only_supported_phrases(self):
+        def packet(ms):
+            return Item(type="session.output_audio.delta",delta=b64encode(b"\1\2"*24*ms).decode())
+
+        for size,expected in ((240,[]),(220,["Yellow."])):
+            clock=0
+            async def events(_):
+                nonlocal clock
+                # An earlier, measured network delay cannot identify an
+                # unrelated later phrase when the clock has changed.
+                clock=.25
+                greeting=packet(40)
+                greeting.start_ms,greeting.end_ms=0,40
+                yield greeting
+                yield words("Welcome.",0,40)
+                clock=.89
+                yield packet(240)
+                yield words("Yellow.",100,340)
+                clock=1.4
+                yield packet(360)
+                yield words("Green.",430,430+size)
+                yield words("Call me.",1400,1760)
+            with self.subTest(size=size), patch.object(meet,"time",Item(monotonic=lambda:clock)):
+                self.assertEqual(await self.transcript(events),(3,["Welcome."]+expected+["Call me."]))
+
+    async def test_competing_labels_on_opposite_sides_of_an_audible_word(self):
+        for cut in (80,160,230):
+            clock=0
+            async def events(_):
+                nonlocal clock
+                clock=.83
+                yield Item(type="session.output_audio.delta",delta=b64encode(b"\1\2"*24*320).decode())
+                yield words("Friday.",90,230)
+                clock=1.7
+                yield Item(type="session.output_audio.delta",delta=FRAME)
+                yield words("Sat",830,830+cut)
+                yield words("urday.",830+cut,1150)
+                yield words("Sunday.",1200,1380)
+                yield words("OK.",1700,1720)
+            with self.subTest(cut=cut), patch.object(meet,"time",Item(monotonic=lambda:clock)):
+                self.assertEqual(await self.transcript(events),(2,["Saturday.","OK."]))
+
     async def test_a_delayed_reply_cannot_prove_an_unsent_caption_of_equal_length(self):
         clock = 0
         async def events(_):

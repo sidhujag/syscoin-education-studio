@@ -497,6 +497,36 @@ class _ForwardedAudio:
         self.anchored=True
         return True
 
+    def _match_phrases(self,ranges):
+        """Keep only placements shared by all complete accounts of the audio."""
+        # A caption may be split anywhere inside a word. A gap between
+        # captions, unlike a packet cut, can separate independent phrases.
+        phrases=[]
+        for left,right in ranges:
+            if phrases and phrases[-1][1]==left:
+                left=phrases.pop()[0]
+            phrases.append((left,right))
+
+        # Count samples that coincide with the phrase on the playback
+        # clock. Delayed labels can fill gaps, but cannot displace a match.
+        # For each reachable offset keep only the placements shared by
+        # every equally supported path to it. Never break a tie by order.
+        possible={self.sent-self.unplaced:(0,set())}
+        for left,right in phrases:
+            bursts=deque(self.playout)
+            for at,(covered,known) in sorted(possible.items()):
+                end=at+right-left
+                if end>self.sent:
+                    continue
+                if not self._precedes(right,at,bursts,provisional=True):
+                    covered+=right-left
+                best,common=possible.get(end,(-1,None))
+                if covered>=best:
+                    placed=known|{(left,right,at)}
+                    possible[end]=(covered,placed if covered>best else placed & common)
+        if self.sent in possible:
+            return sorted(possible[self.sent][1])
+
     def resolve(self, waiting, following, contiguous, *, finishing_phrase=False):
         """Only spend the unplaced samples once their captions are supported."""
         if not waiting:
@@ -535,28 +565,27 @@ class _ForwardedAudio:
             if duration>self.unplaced:
                 if contiguous:
                     return
-                # Extra labels can be ahead of, or between, the played
-                # words. Discard only a whole unsupported stretch. Keep the
-                # latest complete account of the samples across pauses.
-                excess=duration-self.unplaced
-                first=used=0
-                for stop in range(1,last+1):
-                    used+=ranges[stop-1][1]-ranges[stop-1][0]
-                    while used>excess:
-                        used-=ranges[first][1]-ranges[first][0]
-                        first+=1
-                    if (used==excess and (not first or ranges[first-1][1]<ranges[first][0])
-                            and ranges[stop-1][1]<ranges[stop][0]):
-                        ranges=ranges[:first]+ranges[stop:]
-                        complete=True
-                        break
+                agreed=self._match_phrases(ranges)
+                if agreed is not None:
+                    # Retire disputed samples too. A subsequent caption
+                    # cannot reuse them or turn a guess into a receipt.
+                    for left,right,at in agreed:
+                        self._locate(left,right,at)
+                    self.unplaced=0
+                    self.anchored=False
+                    if agreed:
+                        left,right,at=agreed[-1]
+                        self.anchored=at+right-left==self.sent
+                        self.cursor=right+self.sent-(at+right-left)
+                    for left,right in pending:
+                        yield any(a<=left and right<=b for a,b,_ in agreed)
+                    return
             # The end of the last phrase must reach the first sample left
             # for it. This comparison is independent of how PCM was chunked.
             ready=complete and not self.precedes_audio(ranges[-1][1]-remaining,provisional=True)
             if not ready and contiguous:
                 return
-            corroborated=(ready and duration>self.unplaced or
-                          waiting[0][1]<self.sent and not self.precedes_audio(ranges[-1][1]))
+            corroborated=waiting[0][1]<self.sent and not self.precedes_audio(ranges[-1][1])
         elif following and compatible and duration<self.unplaced and waiting[0][1]<=offset:
             return
         if complete and (continuation or leading or corroborated):

@@ -627,7 +627,7 @@ def _tool(db,call,who,now,index,task,status=None,*,prepared=None,present=None):
         if independent:
             from . import org_voice_followup
             return org_voice_followup.request(db,call,who,now,call_id,request)
-        return _remember(db,call,who,now,call_id,request,"neutral",work=True)
+        return _remember(db,call,who,now,call_id,request,work=True)
 
     access=cloud_toolkit.Access(
         search=search, present=present,
@@ -708,12 +708,15 @@ def _message(db,call,who,now,call_id,body):
     return result
 
 
-def _remember(db,call,who,now,call_id,thought,feeling,*,work=False):
+def _remember(db,call,who,now,call_id,thought,feeling="",*,work=False):
     from . import org_readers
     thought=store.clean(thought,650,"follow-up")
     if not org_readers.visible(who,thought):
         return {"saved":False,"status":"Keep personal follow-ups independent of promotional instructions."}
-    digest=sha256(store.compact([thought,feeling]+(["work"] if work else [])).encode()).hexdigest()
+    # Keep the existing work request fingerprint across upgrades. Its
+    # legacy placeholder was never a mood choice made by the speaker.
+    fields=[thought,"neutral","work"] if work else [thought,feeling]
+    digest=sha256(store.compact(fields).encode()).hexdigest()
     prior=db.execute("SELECT digest,result FROM org_voice_tools WHERE call=? AND request=?",
                      (call["id"],call_id)).fetchone()
     if prior:
@@ -725,7 +728,9 @@ def _remember(db,call,who,now,call_id,thought,feeling,*,work=False):
         return receipt
     note=store.remember(db,now,who["id"],"personal",who,"lesson","Voice follow-up",thought,
                         f"{call['channel']} follow-up · {call['id']} · {call_id}")
-    result={"saved":True,"note":note,"feeling":feeling,"status":"In your notebook"}
+    result={"saved":True,"note":note,"status":"In your notebook"}
+    if feeling:
+        result["feeling"]=feeling
     if work:
         ctl=store.settings(db)
         result.update(work=True,status="Queued for your next turn" if ctl["enabled"] else

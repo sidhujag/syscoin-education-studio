@@ -245,7 +245,7 @@ def _planned_input(db, row, step, agent):
 
 
 class Personal:
-    def __init__(self, agent, row, lease, route, effort, selection=None, answer_note="", assigned=None):
+    def __init__(self, agent, row, lease, route, effort, selection=None, answer_note=None, assigned=None):
         self.agent, self.goal, self.lease = agent, row["id"], lease
         self.objective = client_expenses.objective_id(row["objective"])
         self.route, self.effort = route, effort
@@ -340,7 +340,9 @@ class Personal:
             if row["phase"] == "plan":
                 self._plan(db, row)
             prompt = _prompt(db, row)
-            if row["phase"] == "answer" and self.route and self.route not in agent_models.LOCAL:
+            dialogue = (self.answer_note is not None and row["phase"] == "answer"
+                        and bool(self.route) and self.route not in agent_models.LOCAL)
+            if dialogue:
                 prompt = self.answer_note + prompt
             pin = digest(self.candidate) if self.candidate else None
             argument = agent_discovery.argument(db, row)
@@ -376,7 +378,7 @@ class Personal:
                     objective=self.objective, request_id=step.key, now=now(), route=self.route,
                     effort=self.effort, context=row["context"], allow_external=external,
                     plan_digest=pin, select_line=select_line, goal=self.goal,
-                    before_send=authorize)
+                    before_send=authorize, dialogue=dialogue)
         if receipt["state"] != "completed":
             raise _Wait(receipt["state"], receipt["reason"] or "Check the original inference receipt before retrying.")
         if pin and receipt.get("plan_digest") != pin:
@@ -492,7 +494,7 @@ class Personal:
                         **route_notice(db, self.agent.actor, self.goal))
 
 
-def run(agent, *, goal, route, effort, steps, selection=None, answer_note="", assigned=None):
+def run(agent, *, goal, route, effort, steps, selection=None, answer_note=None, assigned=None):
     if type(steps) is not int or steps < 1:
         raise ValueError("Choose a positive number of steps.")
     lease = uuid4().hex

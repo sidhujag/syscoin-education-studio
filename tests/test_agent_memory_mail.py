@@ -442,6 +442,22 @@ class OwnerMemory(TestCase):
                 agent_memory.commit(db,row["request"],agent_local.now())
                 self.assertEqual(agent_memory.recent_mood(db,agent_local.now())["feeling"],"warm")
 
+    def test_ordinary_replies_leave_the_original_mood_and_its_age_alone(self):
+        def saved():
+            with self.c.actor.store() as db:
+                return tuple(db.execute("SELECT feeling, at, turn FROM agent_delivery_style").fetchone())
+        self.ask("How are you?")
+        self.model.return_value = offer(feeling="warm")
+        self.wake()
+        original = saved()
+        self.assertEqual(original[0], "warm")
+        for question in ("What have you learned?", "Can we talk tomorrow?"):
+            self.ask(question)
+            self.model.return_value = offer()
+            self.wake()
+            self.assertIn('"feeling":"warm"', self.model.call_args.kwargs["instructions"])
+            self.assertEqual(saved(), original)
+
     def test_mood_is_a_receipted_local_hint_across_audiences(self):
         from studio import agent_local
         def mood(after=0):

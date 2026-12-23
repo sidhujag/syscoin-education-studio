@@ -240,6 +240,8 @@ class Conversation(unittest.IsolatedAsyncioTestCase):
         await until(lambda:self.live.said and self.session.sound.empty())
         await self.session.data("userSpeechStarted")
         await self.session.data("userSpeechEnded")
+        self.replies.append([])
+        await self.session.words("follow-up", "Thanks.")
         delivered=await self.wait_for("session.output_transcript.delta")
         self.assertEqual(delivered.delta,"Ready.")
         self.assertGreater(delivered.end_ms-delivered.start_ms,20)
@@ -269,9 +271,13 @@ class Conversation(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(b64decode(packet.delta), expected)
                 self.assertTrue(self.live.queue.empty())
                 await self.session.data("userSpeechEnded")
+                self.replies.append([])
+                await self.session.words(f"next-{split}", "Go on.")
                 caption = await self.wait_for("session.output_transcript.delta")
                 self.assertEqual(caption.delta, text)
                 self.assertEqual(caption.end_ms - caption.start_ms, 20*len(frames))
+                self.assertEqual((await self.live.recv()).delta, "Go on.")
+                self.assertEqual((await self.live.recv()).type, "response.event")
                 self.assertTrue(self.live.queue.empty())
 
     async def test_later_media_survives_caption_settlement_until_explicit_interruption(self):
@@ -354,7 +360,8 @@ class Conversation(unittest.IsolatedAsyncioTestCase):
         self.enterContext(patch.object(agent_anam, "pcm", lambda track: track))
         self.enterContext(patch.object(self.live.far, "active", side_effect=any))
         await self.start()
-        for i, order in enumerate(("caller talking", "caller finished", "withheld audio", "short interruption")):
+        for i, order in enumerate(("caller talking", "caller finished", "withheld audio", "short interruption",
+                                   "awaiting recognition", "unplayed tail")):
             with self.subTest(order=order):
                 self.replies.extend([["Interrupted."], []])
                 await self.hear(key=f"question-{i}")
@@ -364,7 +371,18 @@ class Conversation(unittest.IsolatedAsyncioTestCase):
                 await self.wait_for("session.output_audio.delta")
                 await self.session.words(f"possible-{i}", "Interrupted.", role="persona", utterance_id=key)
                 await self.session.data("userSpeechStarted")
-                if order in ("caller finished", "short interruption"):
+                if order in ("awaiting recognition", "unplayed tail"):
+                    await self.session.data("userSpeechEnded")
+                    await asyncio.sleep(.5)
+                    self.assertTrue(self.live.queue.empty())
+                    self.assertNotIn("Interrupted.", str(self.live.history))
+                    if order == "unplayed tail":
+                        self.session.sound.put_nowait((b"y"*960, i+.02))
+                        await until(self.session.sound.empty)
+                    else:
+                        await self.session.client._handle_talk_stream_interrupted(key)
+                    await self.session.words(f"clarify-{i}", "Hold on.")
+                elif order in ("caller finished", "short interruption"):
                     if order == "short interruption":
                         await asyncio.sleep(.13)
                     await self.session.data("userSpeechEnded")

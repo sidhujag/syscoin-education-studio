@@ -76,11 +76,11 @@ class Session:
         while True:
             yield await self.picture.get()
 
-    def tone(self, count=4):
+    def tone(self, count=4, *, silent=False):
         import av
         import numpy
         for i in range(count):
-            tone = numpy.sin(numpy.arange(self.position, self.position+960) * .061)
+            tone = numpy.zeros(960) if silent else numpy.sin(numpy.arange(self.position, self.position+960) * .061)
             frame = av.AudioFrame.from_ndarray((tone*13000).astype("<i2").reshape(1,-1),
                                               format="s16", layout="mono")
             frame.sample_rate = 48000

@@ -164,6 +164,7 @@ class SignedMedia(unittest.IsolatedAsyncioTestCase):
             await until(lambda:stage.latest)
             await self.peer.words("reply","I hear you.","assistant",
                                   utterance_id=self.peer.speech[0].correlation_id)
+            self.peer.tone(25, silent=True)
             await until(lambda:any(p["type"]=="session.output_transcript.delta" for p in self.external))
             await stream.send(dict(type="session.close"))
             await task

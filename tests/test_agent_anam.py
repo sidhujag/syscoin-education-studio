@@ -38,6 +38,10 @@ class Conversation(unittest.IsolatedAsyncioTestCase):
                 self.assertNotEqual(packet.type,"session.closed")
             return packet
 
+    def quiet_track(self, pts, count=10):
+        for n in range(count):
+            self.session.sound.put_nowait((bytes(960), pts + n*.02))
+
     async def test_text_stream_and_final_words_are_distinct(self):
         await self.start()
         self.replies.append(["I", " can hear you."])
@@ -62,6 +66,7 @@ class Conversation(unittest.IsolatedAsyncioTestCase):
         await until(lambda: self.live.said)
         await self.session.words("answer","I can hear you.", role="persona")
         await self.session.words("answer","I can hear you.", role="persona")
+        self.session.tone(25, silent=True)
         delivered = await self.wait_for("session.output_transcript.delta")
         self.assertEqual(delivered.delta, "I can hear you.")
         self.assertGreater(delivered.end_ms, delivered.start_ms)
@@ -94,6 +99,7 @@ class Conversation(unittest.IsolatedAsyncioTestCase):
         self.session.tone()
         await until(lambda: self.live.said)
         await self.session.words("answer",speech,role="persona")
+        self.session.tone(25, silent=True)
         delivered = await self.wait_for("session.output_transcript.delta")
         self.assertEqual(delivered.delta,speech)
         await self.hear("Yes.",key="next")
@@ -116,6 +122,7 @@ class Conversation(unittest.IsolatedAsyncioTestCase):
         await self.session.data("speechText", message_id="one", role="persona", content="d",
                                 content_index=1, end_of_speech=True)
         await self.session.words("two","current",role="persona")
+        self.session.tone(25, silent=True)
         self.assertEqual((await self.wait_for("session.output_transcript.delta")).delta, "current")
         self.assertNotIn("old", str(self.live.history))
 
@@ -213,6 +220,7 @@ class Conversation(unittest.IsolatedAsyncioTestCase):
         for i, value in enumerate(("First.","Second.")):
             await self.session.words(str(i),value,role="persona",
                                      utterance_id=self.session.speech[i].correlation_id)
+        self.session.tone(25, silent=True)
         self.assertEqual((await self.wait_for("session.output_transcript.delta")).delta,"Second.")
 
     async def test_uncorrelated_final_message_cannot_claim_the_next_answer(self):
@@ -225,6 +233,7 @@ class Conversation(unittest.IsolatedAsyncioTestCase):
         await until(lambda:self.live.said)
         await self.session.words("stale","old",role="persona")
         await self.session.words("actual","new answer",role="persona")
+        self.session.tone(25, silent=True)
         self.assertEqual((await self.wait_for("session.output_transcript.delta")).delta,"new answer")
         self.assertNotIn("old",str(self.live.history))
 
@@ -238,6 +247,7 @@ class Conversation(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("Ready.",str(self.live.history))
         self.session.tone(7)
         await until(lambda:self.live.said and self.session.sound.empty())
+        self.session.tone(25, silent=True)
         await until(lambda:self.live.caption is None)
         await self.session.data("userSpeechStarted")
         await self.session.data("userSpeechEnded")
@@ -269,7 +279,7 @@ class Conversation(unittest.IsolatedAsyncioTestCase):
                     packet = await self.live.recv()
                     self.assertEqual(packet.type, "session.output_audio.delta")
                     self.assertEqual(b64decode(packet.delta), expected)
-                # Let the media track finish independently of the next speaker.
+                self.quiet_track(split + len(frames)*.02)
                 caption = await self.wait_for("session.output_transcript.delta")
                 self.assertEqual(caption.delta, text)
                 self.assertEqual(caption.end_ms - caption.start_ms, 20*len(frames))
@@ -293,7 +303,7 @@ class Conversation(unittest.IsolatedAsyncioTestCase):
         self.session.sound.put_nowait((b"x"*960, 0))
         await self.wait_for("session.output_audio.delta")
         await self.session.words("id", "A reply", role="persona", utterance_id=talk)
-        self.session.sound.put_nowait((bytes(960), .02))
+        self.quiet_track(.02)
         await self.wait_for("session.output_transcript.delta")
         self.session.sound.put_nowait((b"y"*960, .5))
         self.assertEqual(b64decode((await self.wait_for("session.output_audio.delta")).delta), b"y"*960)
@@ -313,7 +323,7 @@ class Conversation(unittest.IsolatedAsyncioTestCase):
         self.session.sound.put_nowait((b"x"*960, 0))
         await self.wait_for("session.output_audio.delta")
         await self.session.words("finished", "All done", role="persona")
-        self.session.sound.put_nowait((bytes(960), .02))
+        self.quiet_track(.02)
         await until(self.session.sound.empty)
         await until(lambda:self.live.caption is None)
         with patch.object(self.live.near, "active", return_value=True):
@@ -341,6 +351,7 @@ class Conversation(unittest.IsolatedAsyncioTestCase):
                     await interrupt(talk)
                 elif order == "stale":
                     await interrupt("other")
+                    self.quiet_track(i+.02)
                     await until(lambda:self.live.caption is None)
                 await self.session.data("userSpeechStarted")
                 if order == "after":
@@ -359,6 +370,27 @@ class Conversation(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(captions, expected)
                 self.assertEqual([r["content"] for r in self.requests[-1]["input"]
                                   if r.get("role") == "assistant"], expected)
+
+    async def test_missing_packets_and_timestamp_jumps_are_not_silence(self):
+        self.enterContext(patch.object(agent_anam, "pcm", lambda track: track))
+        self.enterContext(patch.object(self.live.far, "active", side_effect=any))
+        await self.start()
+        self.replies.extend([["In progress."], []])
+        await self.hear()
+        await self.wait_for("response.event")
+        key = self.session.speech[-1].correlation_id
+        self.session.sound.put_nowait((b"x"*960, 0))
+        await self.wait_for("session.output_audio.delta")
+        await self.session.words("early", "In progress.", role="persona", utterance_id=key)
+        await asyncio.sleep(.35)
+        self.assertTrue(self.live.queue.empty())
+        self.quiet_track(1, count=6)
+        self.session.sound.put_nowait((b"y"*960, 1.12))
+        self.quiet_track(2, count=6)
+        await until(self.session.sound.empty)
+        await self.hear("Please stop.", "second")
+        await self.wait_for("response.event")
+        self.assertFalse(any(row.get("role") == "assistant" for row in self.requests[-1]["input"]))
 
     async def test_unsettled_speech_cannot_be_confirmed_by_the_next_request(self):
         self.enterContext(patch.object(agent_anam, "pcm", lambda track: track))

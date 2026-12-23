@@ -95,6 +95,7 @@ class Conversation:
         self.tasks, self.seen = set(), set()
         self.spoken = []
         self.caption = None
+        self.quiet_ms = 0
         self.onset = None
         self.shutdown = None
         self.history = deque(maxlen=96)
@@ -181,22 +182,15 @@ class Conversation:
         self.said = self.caption = None
         self.spoken = []
 
-    async def _settle(self, caption):
-        # Text and RTP arrive independently. Allow the voiced interval to
-        # settle even on a track that stops sending frames during silence.
-        # Only the transcript waits. This timer never gates playback.
-        while self.caption is caption:
-            observed = self.said
-            await asyncio.sleep(.2)
-            if self.caption is not caption:
-                return
-            if observed and self.said == observed:
-                key, text = caption
-                start, end = observed
-                self.stream = self.said = self.caption = None
-                self.history.append([dict(role="assistant", content=text)])
-                await self.queue.put(_caption("output", key, text, start, end))
-                return
+    async def _settle(self):
+        # A stalled track supplies no evidence of silence. Count only
+        # decoded audio after speech, regardless of when the label arrives.
+        if self.caption and self.said and self.quiet_ms >= 200:
+            key, text = self.caption
+            start, end = self.said
+            self.stream = self.said = self.caption = None
+            self.history.append([dict(role="assistant", content=text)])
+            await self.queue.put(_caption("output", key, text, start, end))
 
     async def _speaking(self, *args):
         self.ended = None
@@ -248,7 +242,7 @@ class Conversation:
                 self.stream = self.playback = self.said = self.caption = None
                 return
             self.caption = msg.id, value
-            self._task(self._settle(self.caption))
+            await self._settle()
 
     def answer(self):
         if self.reply and not self.reply.done():
@@ -417,9 +411,12 @@ class Conversation:
                 offset = now - round(1000 * pts)
             start = max(0, round(1000 * pts) + offset) if pts is not None else now
             end = start + len(data) // 48
-            talking = self.far.active(data)
+            # VAD can stay active after a voice ends. Digital silence is
+            # never forwarded as speech by the meeting transport.
+            audible = any(data)
+            talking = self.far.active(data) and audible
             if self.cut or not self.playback:
-                if talking and any(data):
+                if talking:
                     self.said = self.caption = None
                 self.cut = self.cut and talking
                 if self.speaker:
@@ -427,11 +424,15 @@ class Conversation:
                 continue
             if talking and self.stream:
                 self.said = (self.said[0] if self.said else start, end)
+            if self.said:
+                self.quiet_ms = 0 if audible and (talking or self.far.rise) else self.quiet_ms + (end - start)
             if self.speaker:
                 self.speaker.audio(data, start)
-            elif self.said or any(data):
+            elif self.said or audible:
                 await self.queue.put(SimpleNamespace(type="session.output_audio.delta",
                     start_ms=start, end_ms=end, delta=b64encode(data).decode()))
+            if self.caption:
+                await self._settle()
         if self.shutdown is None:
             self._finish("connection_lost")
 

@@ -82,6 +82,32 @@ class PeerReview(TestCase):
         self.assertEqual(self.b.fetch(original,grant=self.gb)["artifact"],echo())
         self.denied()
 
+    def test_private_draft_does_not_move_the_visible_task_between_owner_pages(self):
+        from studio import org_worklog
+
+        self.start()
+        with self.w.db(write=True) as db:
+            review.act(db,self.line[0],self.offer(db,self.line[0]),self.w.now,"evaluate",cases=CASES)
+            for member in self.line:
+                review.act(db,member,self.offer(db,member),self.w.now,"approve",reason="Reviewed.")
+        for i in range(16):
+            self.w.now += 1
+            self.a.publish(dict(need(),title=f"Request {i}"),grant=self.ga,operation=f"request-{i}")
+        self.w.now += 1
+        draft = self.a.publish(dict(self.item,replaces=self.key,artifact=dict(echo(),source=module("(i32.const 0)"))),
+                               grant=self.ga,operation="replace")["id"]
+        for cancel in (False,True):
+            if cancel:
+                self.a.withdraw(draft,grant=self.ga,operation="drop",reason="Rework it.")
+            with self.w.db() as db:
+                view = lambda: org_worklog.View(db,self.w.now,"owner")
+                first = view().page()
+                self.assertEqual(len(first["items"]),16)
+                self.assertTrue(first["before"])
+                last = view().page(before=first["before"])
+                self.assertEqual([item["key"] for item in last["items"]],[f"peer:{self.root}"])
+                self.assertFalse(last["before"])
+
     def test_publication_follows_updates_even_when_another_contribution_arrived_first(self):
         self.start()
         self.assertFalse(records(self.a.sync())[self.key]["published"])

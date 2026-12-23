@@ -113,6 +113,18 @@ class Presentation(IsolatedAsyncioTestCase):
         self.p.roster(captions.events.values())
         self.empty()
 
+    async def test_only_changes_in_availability_wake_the_agent(self):
+        await self.send(packet())
+        self.assertFalse(self.p.changed.is_set())
+        await self.start()
+        self.assertTrue(self.p.changed.is_set())
+        self.p.changed.clear()
+        await self.send(packet(frame=b64encode(grey(16)).decode()))
+        self.assertFalse(self.p.changed.is_set())
+        self.p.roster(ACTIVE+[edge("screenshare_stop",2000)])
+        self.assertTrue(self.p.changed.is_set())
+        self.empty()
+
     async def test_early_frame_and_missing_membership(self):
         await self.send(packet())
         self.p.roster(ACTIVE)

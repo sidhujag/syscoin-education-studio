@@ -154,25 +154,30 @@ class Challenge:
                 offers.append(offer)
         return offers
 
-    def _respond(self, member, case, jobs, assigned, *, shared):
+    def _respond(self, member, case, jobs, assigned, review=None):
+        author = self.people[member].agent
         for job in jobs:
             trace = job.get("trace", {})
             if trace.get("peer") != member or self.tasks[job["need"]][0] != case:
                 continue
 
-            def requested(prior=job["operation"]):
-                return assigned(prior=prior)
+            def requested(workspace=None, *, prior=job["operation"]):
+                if not assigned(workspace, prior=prior):
+                    return False
+                if workspace is not None and review and not agent_tools._active(
+                        workspace, review["tool"], review["version"], author._studio._now()):
+                    raise Unavailable("The reviewed method is no longer available.")
+                return True
 
             if not requested():
                 continue
-            author = self.people[member].agent
             request = trace["request"]
             if not any(r["operation"] == request for r in author.inbox()):
                 raise Unavailable("The approved question is no longer available.")
             try:
                 # The relay checks the original reply checksum on replay.
                 # Never send a different draft already queued by this person.
-                body = ("A reviewed method is available for our assignment." if shared
+                body = ("A reviewed method is available for our assignment." if review
                         else "I have no new reviewed method to share for this assignment.")
                 answer = agent_relay.queue(author, "", body, kind="reply", parent=request, reserved=True)
             except ValueError:
@@ -187,7 +192,10 @@ class Challenge:
         method, _, choice = job["method"].partition(":")
         goal = job.get("goal")
 
-        def assigned(_db=None, _row=None, *, prior=None):
+        def assigned(workspace=None, *, prior=None):
+            # The host supplies the locked workspace when committing an effect.
+            if workspace is not None and org_expenses.current(workspace) != org_expenses.objective_id(self.objective):
+                raise Unavailable("The assignment objective changed.")
             plan = self.board.inspect()
             active = plan["active"]
             if not active or active["operation"] != operation or active.get("goal") != goal:
@@ -229,7 +237,8 @@ class Challenge:
             # A lost shared tool response reuses its exact operation key.
             state = agent_local.run(agent, goal=goal, steps=2 if phase == "learn" else 1,
                                     route=route, effort=effort,
-                                    assigned=assigned, selection=assigned if method == "apply" else None)["state"]
+                                    assigned=assigned,
+                                    selection=(lambda db, row: assigned()) if method == "apply" else None)["state"]
         if state not in ("completed", "failed", "help"):
             return dict(state=state, operation=operation, goal=goal)
         trace = _delivery(agent, goal)
@@ -256,10 +265,10 @@ class Challenge:
                                   (learned["id"], agent.actor, learned["version"])).fetchone():
                         agent_tools.rollback(db, agent.actor, learned["id"], learned["version"],
                                              reason="The shared candidate was rejected.", now=agent_local.now())
-                self._respond(member, case, jobs, assigned, shared=False)
+                self._respond(member, case, jobs, assigned)
                 return trace, "rejected", "The independent reviewer rejected the candidate."
         if method == "practice":
-            self._respond(member, case, jobs, assigned, shared="review" in trace)
+            self._respond(member, case, jobs, assigned, trace.get("review"))
         matched = (trace["state"] == "completed" and trace["answer"].strip() == problem.expected.strip()
                    and any(x["passed"] for x in trace["attempts"]))
         if matched and self.witness:

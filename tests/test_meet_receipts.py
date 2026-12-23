@@ -423,6 +423,18 @@ class Output(IsolatedAsyncioTestCase):
         with patch.object(meet,"time",Item(monotonic=lambda:0)):
             self.assertEqual(await self.transcript(events),(2,["First.","Later."]))
 
+    async def test_continuation_can_follow_a_stalled_packet_across_both_clocks(self):
+        clock=0
+        async def events(_):
+            nonlocal clock
+            yield Item(type="session.output_audio.delta",delta=FRAME)
+            yield words("Hold",0,20)
+            clock=.8
+            yield Item(type="session.output_audio.delta",delta=FRAME)
+            yield words(" on.",20,40)
+        with patch.object(meet,"time",Item(monotonic=lambda:clock)):
+            self.assertEqual(await self.transcript(events),(2,["Hold on."]))
+
     async def test_meter_does_not_spend_the_first_packet_after_a_gap_on_earlier_words(self):
         # The intervening usage report counts time. It does not identify
         # which reply the new sample belongs to, even when the buffer fills.
@@ -465,6 +477,35 @@ class Output(IsolatedAsyncioTestCase):
         with patch.object(meet,"time",Item(monotonic=lambda:clock)):
             self.assertEqual(await self.transcript(events),(2,["Which day?","Only Thursday."]))
 
+    async def test_a_short_second_label_must_not_take_audio_from_the_leading_word(self):
+        async def events(_):
+            nonlocal clock
+            yield words("Ready?",0,190,"input")
+            clock=.30
+            yield words("Never",300,300+first)
+            clock=.67
+            yield Item(type="session.output_audio.delta",delta=b64encode(b"\1\2"*24*cut).decode())
+            yield words(" book.",300+first,720)
+            clock+=cut/1000
+            yield Item(type="session.output_audio.delta",delta=b64encode(b"\3\4"*24*(420-cut)).decode())
+        for first in (60,190,280,350):
+            for cut in (20,180,400):
+                clock=0
+                with self.subTest(first=first,cut=cut), patch.object(meet,"time",Item(monotonic=lambda:clock)):
+                    self.assertEqual(await self.transcript(events),(2,["Ready?","Never book."]))
+
+    async def test_partial_delayed_audio_cannot_skip_to_a_shorter_suffix(self):
+        clock=0
+        async def events(_):
+            nonlocal clock
+            yield words("A",300,520)
+            clock=.67
+            yield Item(type="session.output_audio.delta",delta=b64encode(b"\1\2"*24*200).decode())
+            yield words("B",520,680)
+            yield words("C",680,720)
+        with patch.object(meet,"time",Item(monotonic=lambda:clock)):
+            self.assertEqual(await self.transcript(events),(1,[]))
+
     async def test_two_delayed_labels_cannot_spend_one_packet_twice(self):
         clock=0
         async def events(_):
@@ -503,7 +544,7 @@ class Output(IsolatedAsyncioTestCase):
     async def test_interrupt_then_resume_preserves_each_delivered_sample(self):
         def packet(mark, duration):
             return Item(type="session.output_audio.delta", delta=b64encode(bytes([mark])*48*duration).decode())
-        for order in ("all", "each", "interleaved", "replayed", "pause"):
+        for order in ("all", "each", "interleaved", "replayed", "pause", "ahead"):
             clock = 0
             async def events(floor):
                 nonlocal clock
@@ -525,12 +566,16 @@ class Output(IsolatedAsyncioTestCase):
                     yield packet(0, gap)
                     clock += gap / 1000
                 yield packet(32, 300)
-                if order == "interleaved":
+                if order in ("interleaved", "ahead"):
                     yield words("Do not", 1430, 1730)
+                if order == "ahead":
+                    yield words(" release yet.", 1730, 2230)
                 if order == "each":
                     yield words(" release", 1730, 2030)
                 clock += .30
                 yield packet(33, 200)
+                if order == "ahead":
+                    return
                 if order in ("all", "pause", "replayed"):
                     yield words("Do not", 1430, 1730)
                 if order == "replayed":

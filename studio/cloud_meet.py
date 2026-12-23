@@ -227,6 +227,11 @@ class _ForwardedAudio:
                 if count<len(pcm):
                     pending.appendleft((packet,pcm[count:]))
 
+        def covered():
+            # A later label can extend beyond the audio in hand. Wait until
+            # both streams account for the buffer present at the first label.
+            return restart and at_caption<=(restart[-1].end_ms-restart[0].start_ms)*48<=buffered
+
         def resume():
             # After a question an unlabeled prefix can still be the tail of
             # the interrupted reply. Resolve the *range* of the new speech,
@@ -262,9 +267,9 @@ class _ForwardedAudio:
                 # The turn-taking delay is not a limit on a speaker's pauses.
                 if (event.type=="session.output_transcript.delta"
                         and event.start_ms>=restart[-1].end_ms
-                        and (event.end_ms-restart[0].start_ms)*48<=buffered):
+                        and (event.start_ms-restart[0].start_ms)*48<=buffered):
                     restart.append(event)
-                    if len(restart)>=32 or (event.end_ms-restart[0].start_ms)*48>=at_caption:
+                    if len(restart)>=32 or covered():
                         for item in resume():
                             yield item
                     continue
@@ -295,6 +300,9 @@ class _ForwardedAudio:
                             buffered+=len(pcm)
                             lost+=max(0,buffered-48000)
                             keep(48000)
+                            if covered():
+                                for item in resume():
+                                    yield item
                         continue
                 elif event.type=="session.output_transcript.delta":
                     # The first caption locates even withheld PCM. A thinking
@@ -333,13 +341,13 @@ class _ForwardedAudio:
         self.muted=True
         return False
 
-    def heard(self,event):
-        self.input_end=max(self.input_end,event.end_ms)
+    def heard(self,start,end):
+        self.input_end=max(self.input_end,end)
         if self.input_end>self.cursor:
             # A late caption can still label sound sent before the question.
             # None of those samples can belong to an answer after the question.
             if self.unplaced:
-                self.prior=(self.cursor-self.unplaced,event.start_ms,self.sent-self.unplaced,self.unplaced)
+                self.prior=(self.cursor-self.unplaced,start,self.sent-self.unplaced,self.unplaced)
             self.unplaced=0
             self.anchored=False
 
@@ -392,14 +400,13 @@ class _ForwardedAudio:
             self.sent+=duration
         return timed
 
-    def precedes_audio(self,event):
+    def precedes_audio(self,end):
         """True when the entire label predates the unanchored playback queue."""
         return (not self.anchored and self.unplaced>0
-                and self.unplaced_at>=self.started+event.end_ms/1000)
+                and self.unplaced_at>=self.started+end/1000)
 
-    def includes(self,event,reserve=0,*,settled=False):
+    def includes(self,start,end,reserve=0,*,settled=False):
         """Only samples sent to this room can cover words on the source clock."""
-        start,end=event.start_ms,event.end_ms
         if end<=start:
             return False
         for left,right,_ in reversed(self.windows):
@@ -416,8 +423,15 @@ class _ForwardedAudio:
         # forward, never change a committed interval or create more samples.
         # If an untimed packet and its label are far apart, wait for
         # adjacent labels before committing a possibly older response.
-        if not settled and self.precedes_audio(event):
-            return False
+        if not settled and self.precedes_audio(end):
+            # A network stall can delay a continuation after the preceding
+            # samples were already located. Only join adjacent ranges on both
+            # clocks when the next label finds its audio already in hand.
+            if not self.windows:
+                return False
+            left,right,offset=self.windows[-1]
+            if start!=right or offset+right-left!=self.sent-self.unplaced:
+                return False
         if start<self.cursor-self.unplaced or end-start+reserve>self.unplaced:
             return False
         self._locate(start,end,self.sent-self.unplaced)
@@ -427,6 +441,45 @@ class _ForwardedAudio:
         self.anchored=True
         return True
 
+    def resolve(self, pending, following, contiguous):
+        """Decide which time ranges have audio. Leave the unresolved tail queued."""
+        reserve=0
+        if following and following[0]>=self.cursor-self.unplaced:
+            duration=following[1]-following[0]
+            if 0<duration<=self.unplaced:
+                reserve=duration
+        index=0
+        while index<len(pending):
+            # Account for adjacent captions as one interval. If the
+            # beginning is uncertain, a shorter suffix cannot spend its audio.
+            start,end=pending[index]
+            stop=index+1
+            while stop<len(pending) and pending[stop][0]==pending[stop-1][1]:
+                stop+=1
+            tail=pending[stop-1][1]
+            linked=following and tail==following[0]
+            if linked:
+                tail=following[1]
+            uncertain=self.precedes_audio(end) and (self.precedes_audio(tail) or tail-start>self.unplaced)
+            if uncertain and (contiguous or linked):
+                return
+            if contiguous:
+                if self.anchored or self.windows:
+                    if start!=self.cursor-self.unplaced:
+                        return
+                elif tail-start!=self.unplaced:
+                    return
+            skip=uncertain or (following and not self.anchored and tail<following[0])
+            separate=0 if linked else reserve
+            for left,right in pending[index:stop]:
+                if skip:
+                    yield False
+                    continue
+                accepted=self.includes(left,right,separate,settled=True)
+                if not accepted and not separate and right>self.cursor:
+                    return
+                yield accepted
+            index=stop
 
 async def _finish(action):
     """A second cancellation must not tear down a bounded receipt drain."""
@@ -526,7 +579,7 @@ async def relay(socket,live,bot,actor,floor,record,*,confirmed=None,name=None,ca
         if (lines and not draining and not force and not tools
                 and not usage.get("terminal") and not _SENTENCE_END.search(lines[-1]["text"])
                 and (time.monotonic()-last_input<2.25 if lines[-1]["role"]=="user"
-                     else time.monotonic()<forwarded.queued_until)):
+                     else waiting or time.monotonic()<forwarded.queued_until)):
             tail=lines.pop()
         batch=[r for r in lines if r["text"].strip()]
         lines.clear()
@@ -613,47 +666,14 @@ async def relay(socket,live,bot,actor,floor,record,*,confirmed=None,name=None,ca
 
     def settle(following=None,*,contiguous=False):
         nonlocal played_end
-        # At a periodic write only an uninterrupted queue can extend a
-        # known interval. A later caption may still claim unplaced samples.
         if contiguous and draining:
             return
-        # A caption which arrived before any matching PCM has no claim
-        # on the next reply. Reserve its contemporaneous audio first.
-        reserve=0
-        if following and following.start_ms>=forwarded.cursor-forwarded.unplaced:
-            duration=following.end_ms-following.start_ms
-            if 0<duration<=forwarded.unplaced:
-                reserve=duration
-        while waiting:
-            caption,leading=waiting[0]
-            if leading and forwarded.precedes_audio(caption):
-                # A delayed packet can still carry the beginning of a
-                # continuous caption. Require enough PCM for both parts.
-                if contiguous:
-                    break
-                if not (reserve and caption.end_ms==following.start_ms
-                        and caption.end_ms-caption.start_ms+reserve<=forwarded.unplaced):
-                    waiting.popleft()
-                    continue
-            if contiguous:
-                if forwarded.anchored:
-                    if caption.start_ms!=forwarded.cursor-forwarded.unplaced:
-                        break
-                elif forwarded.windows or caption.end_ms-caption.start_ms!=forwarded.unplaced:
-                    # Duration alone cannot place a leading label in a later
-                    # burst. Wait for a new source timestamp to resolve it.
-                    break
-            if following and not forwarded.anchored and caption.end_ms<following.start_ms:
-                # Do not bridge a break in both the source and delivery
-                # clocks with credits from the later burst.
-                waiting.popleft()
-                continue
-            if forwarded.includes(caption,reserve,settled=True):
+        pending=[(part.start_ms,part.end_ms) for part in waiting]
+        for accepted in forwarded.resolve(pending,following,contiguous):
+            caption=waiting.popleft()
+            if accepted:
                 played_end=max(played_end,caption.end_ms)
                 append(caption,"assistant")
-            elif not reserve and caption.end_ms>forwarded.cursor:
-                break
-            waiting.popleft()
 
     async def output_audio():
         nonlocal clean_close,last_output,announced,last_input,played_end
@@ -685,27 +705,27 @@ async def relay(socket,live,bot,actor,floor,record,*,confirmed=None,name=None,ca
                     played_end=max(played_end,forwarded.cursor)
                     if timed:
                         settle()
-                    elif waiting and _SENTENCE_END.search(waiting[-1][0].delta):
+                    elif waiting:
                         sentence.set()
                 else:
                     waiting.clear()
             elif event.type in ("session.input_transcript.delta","session.output_transcript.delta"):
                 role="user" if event.type=="session.input_transcript.delta" else "assistant"
                 if not draining:
-                    settle(event if role=="assistant" else None)
+                    settle((event.start_ms,event.end_ms) if role=="assistant" else None)
                 if role=="user":
                     waiting.clear()
                     last_input=time.monotonic()
                     floor.opened=True
-                    forwarded.heard(event)
+                    forwarded.heard(event.start_ms,event.end_ms)
                     if stage:
                         stage.listening()
-                elif not forwarded.includes(event) or (draining and event.end_ms>played_end):
+                elif ((waiting and waiting[-1].end_ms==event.start_ms)
+                      or not forwarded.includes(event.start_ms,event.end_ms) or (draining and event.end_ms>played_end)):
                     if not draining and not forwarded.muted and (
-                            event.end_ms>forwarded.cursor or forwarded.precedes_audio(event)):
-                        waiting.append((event,event.end_ms-event.start_ms>forwarded.unplaced))
-                        if _SENTENCE_END.search(event.delta):
-                            sentence.set()
+                            event.end_ms>forwarded.cursor or forwarded.precedes_audio(event.end_ms)):
+                        waiting.append(event)
+                        sentence.set()
                     continue
                 else:
                     played_end=max(played_end,event.end_ms)
@@ -807,11 +827,17 @@ async def relay(socket,live,bot,actor,floor,record,*,confirmed=None,name=None,ca
 
     async def identify():
         while True:
-            await asyncio.sleep(2)
             for update in await captions():
                 await send_caption(update)
-            if screens and not draining and (content:=screens.notice()):
+            await asyncio.sleep(2)
+
+    async def presentations():
+        # Signal a change in available screens, not each slide or frame.
+        while True:
+            if not draining and (content:=screens.notice()):
                 await send_caption(content)
+            await screens.source.changed.wait()
+            screens.source.changed.clear()
 
     async def drain():
         try:
@@ -846,6 +872,8 @@ async def relay(socket,live,bot,actor,floor,record,*,confirmed=None,name=None,ca
     sources=[asyncio.create_task(fn()) for fn in (input_audio,heartbeat,checkpoint,room_updates,leaving.wait)]
     if captions:
         sources.append(asyncio.create_task(identify()))
+        if screens:
+            sources.append(asyncio.create_task(presentations()))
     if guidance:
         sources.append(asyncio.create_task(guidance.run(live,lambda:not draining)))
     disruption=False

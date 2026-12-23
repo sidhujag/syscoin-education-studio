@@ -294,6 +294,48 @@ class Cooperation(TestCase):
         with author.store() as db:
             self.assertFalse(agent_inference.deliveries(db, author.actor, first["trace"]["goal"])[0]["checked"])
 
+    def test_changing_the_objective_at_upload_prevents_sharing(self):
+        c = charter(self.home, create=True, include_update=False)
+        for state in ("inconclusive", "ready", "ready"):
+            self.assertEqual(c.tick()["state"], state)
+        send = Studio.send
+
+        def change(studio, binding, item, payload):
+            with studio._db(write=True) as db:
+                db.execute("UPDATE org_control SET goal=?", ("A different objective",))
+            return send(studio, binding, item, payload)
+
+        with patch.object(Studio, "send", change):
+            self.assertEqual(c.tick()["state"], "held")
+        author = c.people[PEOPLE[0]].agent
+        author.sync()
+        with author._studio._db() as db:
+            self.assertNotEqual(org_expenses.current(db), org_expenses.objective_id(OBJECTIVE))
+            self.assertIsNone(db.execute("SELECT 1 FROM org_portable_operations WHERE kind='tool'").fetchone())
+
+    def test_retiring_the_tool_at_reply_prevents_the_announcement(self):
+        c = charter(self.home, create=True, include_update=False)
+        for _ in range(6):
+            event = c.tick()
+            if event["state"] == "review":
+                break
+        self.assertEqual(event["state"], "review")
+        sign(c, event)
+        author, reader = (c.people[name].agent for name in PEOPLE)
+        with author._studio._db() as db:
+            row, = db.execute("SELECT operation FROM org_portable_operations WHERE kind='tool'")
+        relay = Studio.relay_send
+
+        def retire(studio, binding, item):
+            self.assertTrue(studio.withdraw(binding, row["operation"]))
+            return relay(studio, binding, item)
+
+        with patch.object(Studio, "relay_send", retire):
+            self.assertEqual(c.tick()["state"], "held")
+        author.sync()
+        reader.sync()
+        self.assertFalse(reader.inbox())
+
     def test_withdrawn_assignment_cannot_restart_a_pending_transfer(self):
         c = charter(self.home, create=True, include_update=False)
         for state in ("inconclusive", "ready", "ready"):

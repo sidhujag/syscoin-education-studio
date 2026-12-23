@@ -50,7 +50,7 @@ class Binding:
     revision: int
     relay: bool = field(default=False, compare=False)
     peers: tuple = field(default=(), compare=False)
-    _current: Callable[[], bool] | None = field(default=None, compare=False, repr=False)
+    _current: Callable[[object], bool] | None = field(default=None, compare=False, repr=False)
 
     def during(self, assigned):
         """Restrict one call on the trusted host. Never change the connected session."""
@@ -152,7 +152,7 @@ class Studio:
             raise Unavailable("The Studio revision changed. Reconnect and review this selection.")
         # Recheck after acquiring the workspace transaction. A queued write
         # can outlive the assignment that initiated it.
-        if expected and expected._current is not None and not expected._current():
+        if expected and expected._current is not None and not expected._current(db):
             raise Unavailable("The assignment was withdrawn.")
         return binding
 

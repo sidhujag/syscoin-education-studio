@@ -23,6 +23,41 @@ class VoiceWindow(TestCase):
                         to=t+50,**{"from":t}) for t in times[i:i+20]]
             self.assertEqual(org_spoken.write(self.db,call,who,lines,self.now),len(lines))
 
+    def test_same_second_mood_changes_follow_note_and_turn_order_across_retries(self):
+        from studio import cloud_voice, org_affect
+        db,now=self.db,self.now
+        self.speak("coordinator","mood",now-5,[])
+        call=db.execute("SELECT * FROM org_calls WHERE ticket='mood'").fetchone()
+        who=store.member(db,"coordinator")
+
+        def typed(feeling,turn=None):
+            if turn is None:
+                turn=db.execute("""INSERT INTO org_turns(member_id,epoch,started_at,deadline,model,status,finished_at)
+                    VALUES(?,0,?,?,'local','completed',?)""",(who["id"],now-5,now+5,now)).lastrowid
+            org_affect.save(db,who["id"],turn,now,feeling)
+            return turn
+
+        def spoken(key,feeling):
+            return cloud_voice._remember(db,call,who,now,key,"Review draft "+key,feeling)
+
+        def current():
+            context={}
+            org_affect.attach(db,who["id"],now,context)
+            return context.get("recent_mood",{}).get("feeling")
+
+        first=typed("concerned")
+        answer=spoken("one","warm")
+        typed("concerned",first)
+        self.assertEqual(current(),"warm")
+        typed("reflective")
+        self.assertEqual(spoken("one","warm"),answer)
+        self.assertEqual(current(),"reflective")
+        spoken("two","neutral")
+        self.assertIsNone(current())
+        typed("playful")
+        spoken("three","")
+        self.assertEqual(current(),"playful")
+
     def test_order_recheck_and_scope_on_existing_notes(self):
         self.speak("auxpow","first",self.now-400,[400,250,800])
         self.speak("auxpow","second",self.now-400,[120])

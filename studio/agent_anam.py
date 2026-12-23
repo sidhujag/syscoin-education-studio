@@ -94,7 +94,7 @@ class Conversation:
         self.ready = asyncio.Event()
         self.tasks, self.seen = set(), set()
         self.spoken = []
-        self.caption = self.settlement = None
+        self.caption = None
         self.onset = None
         self.shutdown = None
         self.history = deque(maxlen=96)
@@ -152,8 +152,6 @@ class Conversation:
         # Release the session first. Only the provider's ended session,
         # matched by ID, can supply a final duration. Never infer its bill.
         seconds = None
-        if self.playback:
-            await self._delivered()
         self._cancel()
         with suppress(Exception):
             async with asyncio.timeout(1.2):
@@ -173,44 +171,37 @@ class Conversation:
         if self.shutdown and not self.shutdown.done():
             self.shutdown.cancel()
 
-    def _cancel(self, *, keep_pending=False):
+    def _cancel(self):
+        # Recognition, microphone activity and a provider interruption may
+        # race. None can acknowledge the unheard end of a pending reply.
         self.turn += 1
         if self.reply and not self.reply.done():
             self.reply.cancel()
         self.stream = self.playback = self.image = None
-        if not (keep_pending and self.caption and self.said):
-            self.said = self.caption = None
+        self.said = self.caption = None
         self.spoken = []
 
     async def _settle(self, caption):
         # Text and RTP arrive independently. Allow the voiced interval to
         # settle even on a track that stops sending frames during silence.
         # Only the transcript waits. This timer never gates playback.
-        while self.caption is caption and self.heard is None:
-            observed = self.said, self.turn
+        while self.caption is caption:
+            observed = self.said
             await asyncio.sleep(.2)
-            if self.said and self.caption is caption and observed == (self.said, self.turn):
-                await self._delivered()
+            if self.caption is not caption:
+                return
+            if observed and self.said == observed:
+                key, text = caption
+                start, end = observed
+                self.stream = self.said = self.caption = None
+                self.history.append([dict(role="assistant", content=text)])
+                await self.queue.put(_caption("output", key, text, start, end))
                 return
 
-    async def _delivered(self):
-        if self.reply and self.caption and self.said:
-            _, key, text = self.caption
-            start, end = self.said
-            self.stream = self.said = self.caption = None
-            self.history.append([dict(role="assistant", content=text)])
-            await self.queue.put(_caption("output", key, text, start, end))
-
     async def _speaking(self, *args):
-        # Stop playback now. The provider can report the same interruption
-        # before or after this signal, so the caller's onset proves no text.
-        # An activity boundary is not a recognition result. Suspend any
-        # unconfirmed caption until a final caller message arrives.
-        if self.caption and self.settlement:
-            self.settlement.cancel()
         self.ended = None
         self.heard = self.onset if self.onset is not None else self._ms()
-        self._cancel(keep_pending=True)
+        self._cancel()
 
     async def _ended(self, *args):
         self.ended = self._ms()
@@ -218,8 +209,6 @@ class Conversation:
     async def _interrupted(self, key):
         if self.playback and self.playback == key:
             self._cancel()
-        elif self.caption and self.caption[0] == key:
-            self.said = self.caption = None
 
     async def _message(self, msg):
         import anam
@@ -230,17 +219,11 @@ class Conversation:
         if not value:
             return
         if msg.role == anam.MessageRole.USER:
-            self._cancel(keep_pending=True)
+            self._cancel()
             turn = self.turn
             end = self.ended or self._ms()
             start = self.heard if self.heard is not None else end
             self.heard = self.ended = self.onset = None
-            # A matching interruption or withheld media invalidates the
-            # caption even if the caller already stopped making sound.
-            if self.caption:
-                await self._settle(self.caption)
-            if self.closing or self.shutdown:
-                return
             self.history.append([dict(role="user", content=value)])
             await self.queue.put(_caption("input", msg.id, value, start, end))
             if turn == self.turn:
@@ -264,8 +247,8 @@ class Conversation:
             if msg.interrupted:
                 self.stream = self.playback = self.said = self.caption = None
                 return
-            self.caption = self.playback, msg.id, value
-            self.settlement = self._task(self._settle(self.caption))
+            self.caption = msg.id, value
+            self._task(self._settle(self.caption))
 
     def answer(self):
         if self.reply and not self.reply.done():
@@ -416,7 +399,7 @@ class Conversation:
                 self.onset = max(0, self._ms() - len(data) // 48 - 20)
             if self.playback and not self.cut:
                 if not self.far.rise and (not self.stream or self.caption and self.said):
-                    self._cancel(keep_pending=True)
+                    self._cancel()
                     return
                 self.cut = True
                 self._cancel()
@@ -436,9 +419,7 @@ class Conversation:
             end = start + len(data) // 48
             talking = self.far.active(data)
             if self.cut or not self.playback:
-                # Audible frames withheld from the receiver invalidate an
-                # unsettled completion even if the interrupt event was lost.
-                if self.caption and talking and any(data):
+                if talking and any(data):
                     self.said = self.caption = None
                 self.cut = self.cut and talking
                 if self.speaker:

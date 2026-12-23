@@ -25,7 +25,7 @@ docker compose run --rm --no-deps --entrypoint python worker \
 
 The worker creates a session persona from the assigned pair. Saved persona prompts and tools are ignored. Anam receives call audio, the words to speak and any performance cues. The text model receives the transcript, permitted context and relevant shared views. Spoken information can enter Studio history. Provider retention and session limits still apply. A missing final usage report leaves duration unconfirmed. Check provider records for billing.
 
-A pause in the caller's speech can precede the recognized words. An interrupted reply stays provisional until the caller's next message arrives and delivery can be checked. A late interruption or withheld audio cancels that caption. In Meet, competing captions can describe the same untimed sound. If the evidence cannot distinguish them, the history may omit a phrase even though you heard it.
+The worker streams each response directly to the performer, including any expression cues. The caller can interrupt without waiting for a caption check. Only settled speech enters history. If someone speaks over the last word, the whole unsettled reply can be missing even if they heard it. In Meet, competing captions can also describe the same untimed sound. Studio checks both ends of each proposed interval against playback and leaves disputed words out. Ask the speaker to repeat an important missing detail.
 
 ### Expression and voice
 

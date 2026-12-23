@@ -862,6 +862,31 @@ class Output(IsolatedAsyncioTestCase):
                 self.assertEqual(frames, 2)
                 self.assertEqual(sorted(line.strip() for line in lines if line.strip().endswith(".")), ["Later.", "Wait."])
 
+    async def test_contested_labels_need_both_playout_boundaries(self):
+        # A late packet can have several plausible captions of equal duration.
+        # Check a partial overlap, a gap and a match, then a separate reply.
+        for candidate,expected in ((640,[]),(800,["Second."]),(1170,["First."])):
+            for cut in (80,200,320):
+                clock=0
+                async def events(_):
+                    nonlocal clock
+                    for offset,size in ((0,cut),(cut,320-cut)):
+                        if not size:
+                            continue
+                        clock=(800+offset)/1000
+                        yield Item(type="session.output_audio.delta",delta=b64encode(b"\1\2"*24*size).decode())
+                        if not offset:
+                            yield words("First.",120,440)
+                    clock=1.7
+                    yield Item(type="session.output_audio.delta",delta=FRAME)
+                    yield words("Sec",candidate,candidate+90)
+                    yield words("ond.",candidate+90,candidate+320)
+                    yield words("Done.",1700,1720)
+                with self.subTest(candidate=candidate, cut=cut), patch.object(
+                        meet,"time",Item(monotonic=lambda:clock)):
+                    _,lines=await self.transcript(events)
+                    self.assertEqual(lines,expected+["Done."])
+
     async def test_disputed_audio_keeps_only_supported_phrases(self):
         def packet(ms):
             return Item(type="session.output_audio.delta",delta=b64encode(b"\1\2"*24*ms).decode())

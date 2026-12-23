@@ -6,6 +6,7 @@ Invited members each have a distinct participant, Live socket and notebook.
 import asyncio
 import contextlib
 from base64 import b64decode, b64encode
+from bisect import bisect_left, bisect_right
 from collections import deque
 from contextlib import asynccontextmanager
 from dataclasses import replace
@@ -190,6 +191,7 @@ class Floor:
 class _ForwardedAudio:
     """Measure what reached this tile, on the session clock rather than the network clock."""
     PAUSE_MS=400
+    FRAME_MS=20  # One WebRTC audio frame, independent of the provider packet size.
 
     def __init__(self):
         self.started=time.monotonic()
@@ -507,18 +509,27 @@ class _ForwardedAudio:
                 left=phrases.pop()[0]
             phrases.append((left,right))
 
-        # Count samples that coincide with the phrase on the playback
-        # clock. Delayed labels can fill gaps, but cannot displace a match.
+        # Map both edges of a proposed sample span onto the room clock.
+        # The end belongs to the preceding burst if a pause starts there.
+        offsets,onsets=zip(*self.playout)
+        def played(at,search):
+            i=search(offsets,at)-1
+            return (onsets[i]-self.started)*1000+float(at-offsets[i])
+
+        # A delayed word can account for sound. Only agreement at both
+        # boundaries to within one playout frame can displace a rival.
         # For each reachable offset keep only the placements shared by
         # every equally supported path to it. Never break a tie by order.
         possible={self.sent-self.unplaced:(0,set())}
         for left,right in phrases:
-            bursts=deque(self.playout)
             for at,(covered,known) in sorted(possible.items()):
                 end=at+right-left
                 if end>self.sent:
                     continue
-                if not self._precedes(right,at,bursts,provisional=True):
+                first,last=played(at,bisect_right),played(end,bisect_left)
+                if left>=last:
+                    continue  # The sound was over before this caption began.
+                if max(abs(first-left),abs(last-right))<min(self.FRAME_MS,right-left):
                     covered+=right-left
                 best,common=possible.get(end,(-1,None))
                 if covered>=best:

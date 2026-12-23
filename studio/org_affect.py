@@ -27,11 +27,16 @@ def save(db, actor, turn, now, feeling):
     db.execute("""CREATE TABLE IF NOT EXISTS org_delivery_style(
         turn_id INTEGER PRIMARY KEY REFERENCES org_turns(id),
         member_id TEXT NOT NULL REFERENCES org_members(id), at INTEGER NOT NULL,
-        feeling TEXT NOT NULL)""")
+        feeling TEXT NOT NULL, through_note INTEGER)""")
+    if not any(col[1]=="through_note" for col in db.execute("PRAGMA table_info(org_delivery_style)")):
+        db.execute("ALTER TABLE org_delivery_style ADD COLUMN through_note INTEGER")
     db.execute("""CREATE INDEX IF NOT EXISTS org_delivery_member
                   ON org_delivery_style(member_id,turn_id DESC)""")
-    db.execute("""INSERT OR IGNORE INTO org_delivery_style
-                  SELECT id,member_id,?,? FROM org_turns WHERE id=? AND member_id=?""",
+    # A turn and a voice note may commit in the same second. Remember
+    # the last note that existed when this decision was first recorded.
+    db.execute("""INSERT OR IGNORE INTO org_delivery_style(turn_id,member_id,at,feeling,through_note)
+                  SELECT id,member_id,?,?,coalesce((SELECT max(id) FROM org_notes),0)
+                  FROM org_turns WHERE id=? AND member_id=?""",
                (now,feeling,turn,actor))
 
 
@@ -43,11 +48,11 @@ def attach(db, actor, now, context):
     from . import org_spoken
     row = None
     if _installed(db):
-        row = db.execute("""SELECT at,feeling FROM org_delivery_style
+        row = db.execute("""SELECT * FROM org_delivery_style
             WHERE member_id=? AND at<=? AND at>? ORDER BY turn_id DESC LIMIT 1""",
             (actor,now,now-4*3600)).fetchone()
     if org_spoken.installed(db):
-        recent=db.execute("""SELECT n.created_at AS at,json_extract(t.result,'$.feeling') AS feeling
+        recent=db.execute("""SELECT n.id,n.created_at AS at,json_extract(t.result,'$.feeling') AS feeling
             FROM org_voice_tools t JOIN org_notes n ON n.id=json_extract(t.result,'$.note')
             WHERE n.member_id=? AND n.created_at<=? AND n.created_at>? AND n.withdrawn_at IS NULL
             AND n.superseded_by IS NULL AND coalesce(json_extract(t.result,'$.work'),0)=0
@@ -55,5 +60,11 @@ def attach(db, actor, now, context):
             (actor,now,now-4*3600)).fetchone()
         if recent and (not row or row["at"]<recent["at"]):
             row=recent
+        elif recent and row["at"]==recent["at"]:
+            through=dict(row).get("through_note")
+            if through is None and row["feeling"]!=recent["feeling"]:
+                return  # The older format cannot establish the order.
+            if through is not None and recent["id"]>through:
+                row=recent
     if row and (mood := recent_mood(row["feeling"], now-row["at"])):
         context["recent_mood"] = mood

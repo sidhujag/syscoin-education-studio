@@ -30,7 +30,7 @@ class VoicePeer(links.Peer):
 
     def offer(self, key, size):
         data = dict(type="open", authorization="synthetic",
-                    packet=dict(type="private", session={}, sdp="x" * size))
+                    packet=dict(type="private", session={}, sdp="x" * size, turn={}))
         raw = client_ring.encode(dict(type="voice", id=key, frame=data))
         self.loop.call_soon_threadsafe(self.frames.put_nowait, raw)
 
@@ -341,8 +341,16 @@ class Push(TestCase):
             calls.put((name, link))
             await send(dict(type="ready", nonce="sample"))
             request = await receive()
-            await send(dict(type="private", id="private-session", sdp=request["packet"]["sdp"]))
+            await send(dict(type="private", id="private-session", sdp=request["packet"]["sdp"],voice_transport="worker_relay"))
 
+        # Stream routing is not media authorization, but it must refuse the
+        # retired browser-direct wire and a private offer without its TURN grant.
+        for stale in ({}, {"voice_transport":"browser_direct"}):
+            with self.assertRaises(ValueError):
+                client_ring._check(dict(type="private",id="private-session",sdp="offer",**stale),True)
+        with self.assertRaises(ValueError):
+            client_ring._check(dict(type="open",authorization="synthetic",
+                packet=dict(type="private",session={},sdp="offer")),False)
         self.voice(answer)
         peer = self.connect("voice", "inbox")
         self.assertEqual(peer.proof["capabilities"], ["inbox", "voice"])

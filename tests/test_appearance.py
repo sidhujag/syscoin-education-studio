@@ -382,6 +382,31 @@ class Appearance(TestCase):
             self.assertEqual(placement.idle(self.team.agent,self.team.exchange),"idle")
             model.assert_called_once()
 
+    def test_withdrawn_source_fences_new_appearance_review_but_not_model_charge(self):
+        from studio import agent_models,agent_inference
+        from tests.received_speech_fixture import received,SPEECH
+        self.place()
+        candidate=self.client.propose(self.first,rights="self",previous=0)
+        placement=self.model()
+        source=received(self.team.agent)
+        original=agent_inference.infer
+        def infer(*args,**kwargs):
+            result=original(*args,**kwargs)
+            self.assertEqual(result["state"],"completed")
+            self.team.agent.consume_observations([source],retain=False)
+            return result
+        def decide(route,prompt,**kwargs):
+            self.assertIn(SPEECH,prompt)
+            return json.dumps(dict(action="accept",text="Reviewed.")),(15,30)
+        with patch.object(agent_models,"complete",side_effect=decide) as model,patch.object(agent_inference,"infer",side_effect=infer):
+            self.assertEqual(placement.idle(self.team.agent,self.team.exchange),"ready")
+            model.assert_called_once()
+        self.assertEqual(self.client.status()["candidate"]["sha256"],candidate["sha256"])
+        self.assertEqual(self.client.status()["candidate"]["state"],"pending")
+        self.assertEqual(placement.status(self.team.agent,"visual")["calls"],1)
+        with self.team.agent.store() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM agent_pending_insights").fetchone()[0],0)
+
     def test_reference_coordinator_reviews_exact_visible_image_once(self):
         from studio import agent_models
         member=self.place()

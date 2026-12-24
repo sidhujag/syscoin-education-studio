@@ -111,8 +111,8 @@ def _call_body(original):
         if body["role"] in ("user_complete","user_partial") and body["end"]==body["start"]:
             body["timing"]="unobserved"
         body["role"]="user"
-    elif body["role"]=="draft":
-        body["speech"]="playback_unconfirmed"
+    elif body["role"] in ("draft","assistant"):
+        body.update(role="draft",speech="playback_unconfirmed")
     elif body["role"]=="context":
         body["speech"]="context_sent"
     if not _safe_prose([body["text"]]) or len(agent_store.encode(body).encode())>_MAX_BYTES-512:
@@ -360,9 +360,10 @@ def observations(db,agent,approved,query="",limit=20,retained=None,*,received_on
         words=terms_of(text,index=True)
         return len(terms & words)
     items=iter_observations(db,agent,approved,retained=retained,recent=None if terms else limit,received_only=received_only,exclude_ticket=exclude_ticket)
-    if terms:
-        items=(i for i in items if not i["body"].get("withheld") and relevance(i))
-    return nlargest(limit,items,key=lambda i:(relevance(i),_chronological(i)))
+    if not terms:
+        return nlargest(limit,items,key=_chronological)
+    scored=((score,item) for item in items if not item["body"].get("withheld") and (score:=relevance(item)))
+    return [item for _,item in nlargest(limit,scored,key=lambda pair:(pair[0],_chronological(pair[1])))]
 
 
 def retained_observations(db,agent,approved,query="",limit=20):

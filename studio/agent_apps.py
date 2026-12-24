@@ -71,10 +71,11 @@ def _destination(target, *, reply=False):
 class Client:
     """Use one current signed placement. Pass catalog and tool items to pin their versions."""
 
-    def __init__(self, agent, transport, *, before_dispatch=None, owner_dm=None):
+    def __init__(self, agent, transport, *, before_dispatch=None, owner_dm=None, before_submit=None):
         self._link = agent_arrival.Connection(agent, transport, require_placement=True,
                                               before_dispatch=before_dispatch)
         self._pending = None
+        self._before_submit = before_submit
         self._question = (None if owner_dm is None else
                           dict(event=owner_dm["id"], source=owner_dm["source"]))
 
@@ -91,7 +92,8 @@ class Client:
             raise ValueError("Use a stable Apps request ID for this action.")
         with self._link.agent.store() as db:
             self._link._guard(db)
-        result = self._link._exchange("apps", dict(action=action, **fields))
+        result = self._link._exchange("apps", dict(action=action, **fields),
+            before_submit=self._before_submit if action in ("call","preferences","acknowledge") else None)
         if result == {"held": True}:
             raise ValueError("Review this request and its current app permissions.")
         if action in ("catalog", "tools", "discover") and result.get("restart"):
@@ -316,7 +318,8 @@ class Client:
                 return
             if current != start:
                 raise ValueError("Another consumer changed the position. Read updates again.")
-            if self._link.before_dispatch and not self._link.before_dispatch(db):
+            if (self._link.before_dispatch and not self._link.before_dispatch(db)
+                    or self._before_submit and not self._before_submit(db)):
                 raise ValueError("Review this worker's current permission to acknowledge updates.")
             db.execute("""CREATE TABLE IF NOT EXISTS app_updates(
                 workspace TEXT, reference TEXT, position INTEGER NOT NULL, PRIMARY KEY(workspace,reference))""")

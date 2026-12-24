@@ -1,5 +1,6 @@
 """Ordinary project visibility across worker restarts and owner briefing pages."""
 import json
+from tests import historical_hosted_receipts as archived
 from unittest import TestCase
 
 from studio import cloud_briefing, org_coordination, org_delivery, org_projects, org_store, org_work
@@ -119,7 +120,7 @@ class ProjectVisibility(TestCase):
         with org_store.database(f.path,write=True) as db:
             for i in range(1,123):
                 self.assign(db,i)
-            private = org_coordination.create(db,f.now,dict(track="engineering",
+            private = archived.brief(db,f.now,dict(track="engineering",
                 title="Unpublished instructions",body="Private text."))["project_id"]
             db.execute("INSERT INTO org_brief_links(family,ref,project_id) VALUES('update',122,?)",(private,))
             org_coordination.owner_review(db,f.now+1,dict(project_id=private,

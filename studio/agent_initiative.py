@@ -692,7 +692,7 @@ def _request(proposal, page):
     return entry,purpose,args
 
 
-def _use(client, cfg, run, proposal, unchanged, authorized):
+def _use(client, cfg, run, proposal, unchanged, authorized, ready):
     from . import agent_shared
     try:
         entry,purpose,args = _request(proposal,json.loads(run["prompt"]))
@@ -707,7 +707,7 @@ def _use(client, cfg, run, proposal, unchanged, authorized):
     with client.agent.store() as db:
         if not authorized(db):
             return dict(state="stale")
-    return agent_shared.use(client.agent,client.transport,entry,purpose,args,run["key"],current=authorized)
+    return agent_shared.use(client.agent,client.transport,entry,purpose,args,run["key"],current=authorized,before_submit=ready)
 
 
 def _item(proposal, prompt, stamps):
@@ -852,7 +852,10 @@ def idle(agent, transport=None, *, participate=0, allow_paid_participation=False
                 and destination in (None,run["route"])
                 and _granted(db,agent.actor,run))
 
-    client = work._worker(agent,transport,before_dispatch=authorized)
+    def context_current(db):
+        return not run or agent_memory.pending_context_current(db,run["key"])
+
+    client = work._worker(agent,transport,before_dispatch=lambda db: authorized(db) and context_current(db))
     if not run:
         def select(db, payload):
             route = ai.choose(db,agent.actor,objective=cfg["goal"],context="private",now=now,
@@ -935,7 +938,7 @@ def idle(agent, transport=None, *, participate=0, allow_paid_participation=False
     with agent.store() as db:
         receipt = ai.receipt(db,agent.actor,key)
     def ready(db):
-        return authorized(db) and agent_memory.revision(db)==run.get("memory")
+        return authorized(db) and agent_memory.revision(db)==run.get("memory") and context_current(db)
 
     def unchanged(*,retry=False):
         # A saved receipt survives a pause. An unsubmitted proposal cannot.
@@ -988,7 +991,7 @@ def idle(agent, transport=None, *, participate=0, allow_paid_participation=False
         with agent_store.database(agent.path,detached=True) as db:
             receipt = ai.infer(db,agent.actor,run["prompt"],objective=cfg["goal"],request_id=key,
                 now=now,route=run["route"],effort=run["effort"],context="private",
-                personal=offer,before_send=authorized)
+                personal=offer,before_send=authorized,bind_context=True)
     if receipt and receipt["state"]=="unknown":
         return "unknown"
     if receipt and receipt["state"]=="held":
@@ -1007,7 +1010,7 @@ def idle(agent, transport=None, *, participate=0, allow_paid_participation=False
             changes,prompt,stamps=_snapshot(client,cfg,row["previous"],operation,recheck=target,
                                               **({"isolate_work":True} if run.get("isolate_work") else {}))
             return (changes,prompt,stamps)==(run["changes"],run["prompt"],run.get("stamps",{}))
-        outcome=agent_assignment.advance(agent,client,cfg,run,current=authorized,ready=ready,
+        outcome=agent_assignment.advance(agent,client,cfg,run,current=ready,ready=ready,
                                             source_current=source_current)
         if outcome["state"]!="done":
             return outcome["state"]
@@ -1020,7 +1023,7 @@ def idle(agent, transport=None, *, participate=0, allow_paid_participation=False
     elif receipt and receipt["state"]=="completed" and receipt["proposal"]["action"].startswith("use_"):
         if not resources or not public:
             return "held"
-        outcome = _use(client,cfg,run,receipt["proposal"],unchanged,authorized)
+        outcome = _use(client,cfg,run,receipt["proposal"],unchanged,authorized,ready)
         decision = outcome["state"]
         if decision in ("queued","waiting"):
             if not run.get("queued") and not outcome.get("unconfirmed"):
@@ -1093,7 +1096,7 @@ def idle(agent, transport=None, *, participate=0, allow_paid_participation=False
         if not receipt and (reserved:=ai.receipt(db,agent.actor,key)):
             return "unknown" if reserved["state"]=="unknown" else "busy"
         if decision=="attention":
-            decision="local" if attention.queue(db,agent,run,key) else "stale"
+            decision="local" if ready(db) and attention.queue(db,agent,run,key) else "stale"
         spent = row["spent"] + int(bool(receipt)) + assignment_calls
         # A separate local consideration does not decide any offered board
         # source. Preserve its exact unseen marks and original cursor. An
@@ -1106,6 +1109,7 @@ def idle(agent, transport=None, *, participate=0, allow_paid_participation=False
                     "completed" if exhausted else "active",decision,
                     operation,encode(run))).rowcount
         if finished and receipt:
+            agent_memory.commit(db,key,now,accepted=False)
             if (public and not separate or exhausted) and _has_checks(db):
                 db.execute("DELETE FROM peer_revisit WHERE operation=?",(operation,))
             if not exhausted:

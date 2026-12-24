@@ -11,6 +11,7 @@ from os import urandom
 import re
 import sqlite3
 from struct import pack
+from threading import Lock
 
 
 _FORMAT = 1
@@ -113,11 +114,14 @@ def _memory(image, write):
 class Postgres:
     """One slot under a trusted operator root. Construction performs no I/O."""
 
-    def __init__(self, pool, slot, key):
+    def __init__(self, pool, slot, key, *, cache_bytes=0):
         if not isinstance(slot, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,99}", slot):
             raise ValueError("Choose a short agent slot ID.")
         if type(key) is not bytes or len(key) != 32:
             raise ValueError("A 32-byte external storage key is required.")
+        self._cache_lock=Lock()
+        self._cache_epoch=0
+        self.warm_cache(cache_bytes)
         if not all(hasattr(sqlite3.Connection, name) for name in ("serialize", "deserialize", "setlimit")):
             raise StoreError("Use SQLite with in-memory serialization support for the PostgreSQL store.")
         try:
@@ -135,6 +139,15 @@ class Postgres:
         # publishing a slot, device identity or cross-workspace identifier.
         self._peer_secret = HKDF(algorithm=SHA256(), length=32, salt=None,
                                  info=_DOMAIN + b"/peer-group").derive(key)
+
+    def warm_cache(self, cache_bytes):
+        """Configure this private instance before sharing it with a worker."""
+        if type(cache_bytes) is not int or not 0 <= cache_bytes <= _MAX:
+            raise ValueError("Choose a bounded warm snapshot cache in bytes.")
+        with self._cache_lock:
+            self._cache_limit=cache_bytes
+            self._cache=None  # Immutable, instance-local, and never serialized.
+            self._cache_epoch+=1
 
     def peer_operator(self, workspace):
         import hmac
@@ -167,6 +180,50 @@ class Postgres:
             # uncertainty rather than replaying a caller's logical operation.
             raise StoreError("PostgreSQL did not confirm the transaction. Check the saved agent before retrying.") from None
 
+    def _cached_blocks(self, pg, cache, size, revision, count):
+        """Reverify all ciphertext under the current header lock; reuse only exact matches."""
+        old, versions, hashes = cache
+        rows=pg.execute("""SELECT ordinal,revision,octet_length(payload),
+            CASE WHEN octet_length(payload)<=%s THEN sha256(payload) END
+            FROM agent_snapshot_blocks WHERE slot=%s ORDER BY ordinal LIMIT %s""",
+            (_BLOCK+_OVERHEAD,self._slot,count+1)).fetchall()
+        if len(rows)!=count:
+            raise StoreError(_INVALID)
+        changed=[]
+        for pos,(ordinal,version,length,encrypted_digest) in enumerate(rows):
+            start=pos*_BLOCK
+            n=min(_BLOCK,size-start)
+            if (pos!=ordinal or not 0<version<=revision or length!=n+_OVERHEAD
+                    or not isinstance(encrypted_digest,bytes) or len(encrypted_digest)!=32):
+                raise StoreError(_INVALID)
+            if (pos>=len(versions) or version!=versions[pos]
+                    or encrypted_digest!=hashes[pos]
+                    or min(_BLOCK,len(old)-start)!=n):
+                changed.append(pos)
+        new_versions=tuple(row[1] for row in rows)
+        new_hashes=tuple(row[3] for row in rows)
+        if not changed and len(old)==size:
+            return old,new_versions,new_hashes
+        image=bytearray(size)
+        retained=min(len(old),size)
+        image[:retained]=old[:retained]
+        for start in range(0,len(changed),_BATCH):
+            batch=changed[start:start+_BATCH]
+            blocks=pg.execute("""SELECT ordinal,revision,
+                CASE WHEN octet_length(payload)<=%s THEN payload END
+                FROM agent_snapshot_blocks WHERE slot=%s AND ordinal=ANY(%s) ORDER BY ordinal""",
+                (_BLOCK+_OVERHEAD,self._slot,batch)).fetchall()
+            if len(blocks)!=len(batch):
+                raise StoreError(_INVALID)
+            for pos,(ordinal,version,payload) in zip(batch,blocks):
+                if (pos!=ordinal or version!=new_versions[pos] or not isinstance(payload,bytes)
+                        or sha256(payload).digest()!=new_hashes[pos]):
+                    raise StoreError(_INVALID)
+                offset=pos*_BLOCK
+                n=min(_BLOCK,size-offset)
+                image[offset:offset+n]=self._open(payload,n,b"page"+pack(">QI",version,pos))
+        return image,new_versions,new_hashes
+
     def _load(self, pg, write, create):
         _install(pg, create)
         if create:
@@ -189,29 +246,44 @@ class Postgres:
             raise StoreError(_INVALID)
         expected = self._open(seal, 32, b"head" + pack(">IQI", version, revision, size))
         count = (size + _BLOCK - 1) // _BLOCK
-        image = bytearray()
-        revisions = []
-        for start in range(0, count, _BATCH):
-            rows = pg.execute("""SELECT ordinal,revision,
-                CASE WHEN octet_length(payload)<=%s THEN payload END FROM agent_snapshot_blocks
-                WHERE slot=%s AND ordinal>=%s ORDER BY ordinal LIMIT %s""",
-                (_BLOCK + _OVERHEAD, self._slot, start, _BATCH))
-            for pos, changed, payload in rows:
-                if pos != len(revisions) or pos >= count or not 0 < changed <= revision:
-                    raise StoreError(_INVALID)
-                n = min(_BLOCK, size - pos * _BLOCK)
-                image.extend(self._open(payload, n, b"page" + pack(">QI", changed, pos)))
-                revisions.append(changed)
+        cache=self._cache if size<=self._cache_limit else None
+        if cache:
+            image,revisions,hashes=self._cached_blocks(pg,cache,size,revision,count)
+        else:
+            image = bytearray()
+            revisions = []
+            hashes=[]
+            for start in range(0, count, _BATCH):
+                rows = pg.execute("""SELECT ordinal,revision,
+                    CASE WHEN octet_length(payload)<=%s THEN payload END
+                    FROM agent_snapshot_blocks
+                    WHERE slot=%s AND ordinal>=%s ORDER BY ordinal LIMIT %s""",
+                    (_BLOCK + _OVERHEAD, self._slot, start, _BATCH))
+                for pos, changed, payload in rows:
+                    if pos != len(revisions) or pos >= count or not 0 < changed <= revision:
+                        raise StoreError(_INVALID)
+                    n = min(_BLOCK, size - pos * _BLOCK)
+                    image.extend(self._open(payload, n, b"page" + pack(">QI", changed, pos)))
+                    revisions.append(changed)
+                    if size<=self._cache_limit:
+                        hashes.append(sha256(payload).digest())
         if (len(revisions) != count or not compare_digest(expected, _digest(image, revisions))
                 or pg.execute("""SELECT 1 FROM agent_snapshot_blocks
                               WHERE slot=%s AND ordinal>=%s LIMIT 1""", (self._slot, count)).fetchone()):
             raise StoreError(_INVALID)
+        with self._cache_lock:
+            if size<=self._cache_limit:
+                image=bytes(image)
+                self._cache=(image,tuple(revisions),tuple(hashes))
+            else:
+                self._cache=None
+            self._cache_epoch+=1
         return revision, image, revisions
 
     def _save(self, pg, prior, image):
         old_revision, old, revisions = prior
         if image == old:
-            return
+            return self._cache
         if not image or len(image) > _MAX or old_revision >= _MAX_REVISION:
             raise StoreError("The agent snapshot exceeds the storage limit.")
         revision = old_revision + 1
@@ -219,11 +291,18 @@ class Postgres:
         before = memoryview(old or b"")
         changes = []
         versions = []
+        cache=self._cache
+        # Only prior ciphertext metadata from this exact authenticated image
+        # can be carried across a write. A fresh image is installed after commit.
+        hashes=([None]*count if len(image)<=self._cache_limit
+                and (old is None or (cache and cache[0] is old)) else None)
         for pos in range(count):
             begin = pos * _BLOCK
             end = begin + _BLOCK
             if before[begin:end] == image[begin:end]:
                 versions.append(revisions[pos])
+                if hashes is not None:
+                    hashes[pos]=cache[2][pos]
             else:
                 versions.append(revision)
                 changes.append(pos)
@@ -247,29 +326,46 @@ class Postgres:
                 for pos in changes[start:start + _BATCH]:
                     data = image[pos * _BLOCK:(pos + 1) * _BLOCK]
                     payload = self._seal(data, b"page" + pack(">QI", revision, pos))
+                    if hashes is not None:
+                        hashes[pos]=sha256(payload).digest()
                     batch.append((self._slot, pos, revision, payload))
                 cursor.executemany("""INSERT INTO agent_snapshot_blocks(slot,ordinal,revision,payload)
                     VALUES(%s,%s,%s,%s) ON CONFLICT(slot,ordinal) DO UPDATE
                     SET revision=excluded.revision,payload=excluded.payload""", batch)
+        return (image,tuple(versions),tuple(hashes)) if hashes is not None else None
 
     @contextmanager
     def transaction(self, write=False, create=False):
         """Run local database operations only. Never hold a writer across inference or network I/O."""
         if type(write) is not bool or type(create) is not bool or (create and not write):
             raise ValueError("Creating an agent requires a write transaction.")
-        if not write:
+        try:
+            if not write:
+                with self._postgres() as pg:
+                    _, image, _ = self._load(pg, False, False)
+                # Release the PostgreSQL connection and shared lock before a
+                # reader interprets the private, immutable point-in-time view.
+                with _memory(image, False) as db:
+                    del image
+                    yield db
+                return
             with self._postgres() as pg:
-                _, image, _ = self._load(pg, False, False)
-            # Release the PostgreSQL connection and shared lock before a
-            # reader interprets the private, immutable point-in-time view.
-            with _memory(image, False) as db:
-                del image
-                yield db
-            return
-        with self._postgres() as pg:
-            prior = self._load(pg, True, create)
-            with _memory(prior[1], True) as db:
-                yield db
-                db.commit()
-                image = db.serialize()
-            self._save(pg, prior, image)
+                prior = self._load(pg, True, create)
+                with _memory(prior[1], True) as db:
+                    yield db
+                    db.commit()
+                    image = db.serialize()
+                with self._cache_lock:
+                    epoch=self._cache_epoch
+                committed_cache=self._save(pg, prior, image)
+            with self._cache_lock:
+                # A newer transaction may already have loaded its image after
+                # PostgreSQL released this lock; never overwrite that cache.
+                if self._cache_epoch==epoch:
+                    self._cache=committed_cache
+                    self._cache_epoch+=1
+        except BaseException:
+            with self._cache_lock:
+                self._cache=None
+                self._cache_epoch+=1
+            raise

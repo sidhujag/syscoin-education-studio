@@ -153,6 +153,17 @@ def _check(data):
         text(data, _MAX_TRANSFER, empty=True)
 
 
+def capacity(db):
+    """Read the private store's logical SQLite capacity, not host free disk."""
+    page=db.execute("PRAGMA page_size").fetchone()[0]
+    allocated=db.execute("PRAGMA page_count").fetchone()[0]*page
+    reusable=db.execute("PRAGMA freelist_count").fetchone()[0]*page
+    limit=db.execute("PRAGMA max_page_count").fetchone()[0]*page
+    return dict(allocated_bytes=allocated,reusable_bytes=reusable,
+                used_bytes=allocated-reusable,limit_bytes=limit,
+                available_bytes=max(0,limit-allocated+reusable))
+
+
 def location(path):
     if isinstance(path, (str, os.PathLike)):
         return Path(path).resolve()

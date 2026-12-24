@@ -9,7 +9,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from studio import agent_arrival as wire, agent_cloud, agent_invitation_mail as mail
-from studio import agent_onboarding, agent_worker, client_mail, org_botsinbox, org_email_invites, org_store
+from studio import agent_onboarding, agent_worker, client_mail, client_botsinbox, org_email_invites, org_store
 from studio.agent import Agent
 from tests import test_email_invites as fixture
 from tests.test_agent_invitation_mail import FIRST, NOW, ORIGIN, SENDER, emit, message
@@ -36,7 +36,7 @@ def listing(*items):
 
 
 class _Offline(MailFixture):
-    host = org_botsinbox.HOST
+    host = client_botsinbox.HOST
 
     def setUp(self):
         super().setUp()

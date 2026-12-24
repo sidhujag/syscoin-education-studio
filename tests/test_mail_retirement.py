@@ -32,7 +32,7 @@ class LocalHistory(TestCase):
                         VALUES(?,'coordinator','email_reply',?,'old','old','','choice','private subject','private body','proof',-1,'old',?,100,500,?,?)""",
                         (key,str(key),key,deadline,status))
                 db.execute("INSERT INTO org_mail_pool VALUES('agentmail',1,1,0)")
-                self.assertEqual(org_inboxes.options(db,"coordinator"),{})
+                self.assertFalse(hasattr(org_inboxes,"options"))
                 self.assertFalse(org_correspondence.targets(db,now))
                 self.assertFalse(any(t[0]["action"].startswith("email") for t in cloud_learning._targets(db,now)))
                 with self.assertRaises(ValueError):
@@ -63,10 +63,8 @@ class LocalHistory(TestCase):
                 self.assertEqual(org_worker_mail.stop(ctx,1)["status"],"stopped")
                 self.assertFalse(app_mail._list(ctx,{}).data["items"])
             with patch("socket.socket.connect",side_effect=AssertionError("No provider")):
-                with self.assertRaises(ValueError):
-                    org_inboxes.connect(path,"coordinator","agentmail","old","fixture@example.invalid","old")
-                with self.assertRaises(ValueError):
-                    org_inboxes.refresh(path,actor="coordinator")
+                for name in ("connect","refresh","_read","_save","request"):
+                    self.assertFalse(hasattr(org_inboxes,name))
                 for _ in range(2):
                     self.assertTrue(cloud_correspondence.tick(SimpleNamespace(swarm=swarm),clock=lambda:now))
                 self.assertFalse(cloud_correspondence.tick(SimpleNamespace(swarm=swarm),clock=lambda:now))

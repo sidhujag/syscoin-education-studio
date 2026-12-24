@@ -1,4 +1,5 @@
 """Synthetic media, no provider, no browser, no remote storage."""
+from tests import historical_hosted_receipts as archived
 from pathlib import Path
 import json
 from tempfile import TemporaryDirectory
@@ -280,7 +281,7 @@ class Board(unittest.TestCase):
         self.assertRaises(store.Conflict,self.publish,old)
         with self.db() as db:
             db.execute("DELETE FROM org_simulated_work WHERE id=?",(initial,))
-            key=org_coordination.create(db,NOW+3,dict(track="engineering",title="Held brief",
+            key=archived.brief(db,NOW+3,dict(track="engineering",title="Held brief",
                                                    body="Private instructions."))["project_id"]
             db.execute("INSERT INTO org_brief_links VALUES('work',?,?)",(initial,key))
             org_coordination.owner_review(db,NOW+4,dict(project_id=key,

@@ -1,4 +1,5 @@
 """Prior explicit owner questions preserve wall-clock wait and authority scope."""
+from tests import historical_hosted_receipts as archived
 from unittest import TestCase
 from studio import cloud_briefing, org_coordination, org_decisions, org_store as store, org_work
 from tests import test_org_decisions as route
@@ -66,7 +67,7 @@ class OwnerWait(TestCase):
         self.question("marketing")
         other,=self.route.work()
         with store.database(f.path,write=True) as db:
-            project=org_coordination.create(db,f.now,dict(track="engineering",title="Release",body="Check."))["project_id"]
+            project=archived.brief(db,f.now,dict(track="engineering",title="Release",body="Check."))["project_id"]
             db.execute("INSERT INTO org_brief_links VALUES('event',?,?)",(other["id"],project))
             org_coordination.owner_review(db,f.now,dict(project_id=project,revision=org_coordination.brief(db,project)["revision"],
                                                        decision="return",body="Change the scope."))
@@ -135,7 +136,7 @@ class OwnerWait(TestCase):
             for i in range(23):
                 when=f.now+i
                 key=store.event(db,when,"engineering","owner","Choice",route.QUESTION,attention=True)
-                org_decisions.direct(db,when,key,dict(messages=[]),dict(signal="owner",report=route.QUESTION))
+                archived.direct(db,when,key)
                 if i:
                     org_decisions.owner_answer(db,when+i,dict(event_id=key,revision=key,member_id="engineering",
                         work_id=0,work_version=0,body="Hold."))
@@ -154,7 +155,7 @@ class OwnerWait(TestCase):
         f=self.f
         card,=self.route.work()
         with store.database(f.path,write=True) as db:
-            project=org_coordination.create(db,f.now,dict(track="engineering",title="Release",body="Check."))["project_id"]
+            project=archived.brief(db,f.now,dict(track="engineering",title="Release",body="Check."))["project_id"]
             db.execute("INSERT INTO org_brief_links VALUES('event',?,?)",(card["id"],project))
             org_coordination.owner_review(db,f.now,dict(project_id=project,revision=org_coordination.brief(db,project)["revision"],
                                                        decision="archive"))

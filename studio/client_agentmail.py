@@ -231,6 +231,7 @@ def read(credential, inbox_id, *, since=None, check=None, expected=None, notific
     if since:
         params["after"] = _after(since)
     candidates = {}
+    ascending,last = True,None
     for _ in range(5):
         if check:
             check()
@@ -239,12 +240,26 @@ def read(credential, inbox_id, *, since=None, check=None, expected=None, notific
             raise MailError("Could not verify the AgentMail message list.")
         for row in data["messages"]:
             if _received(row, inbox_id) and (at := _at(row.get("timestamp"))) >= since:
+                if last is not None and at<last:
+                    ascending=False
+                last=at
                 _candidate(candidates, row.get("message_id"), at, row,private=private)
         token = data.get("next_page_token")
         if token in (None, ""):
             break
         if not isinstance(token, str) or not re.fullmatch(r"[!-~]{1,2048}", token):
             raise MailError("Invalid AgentMail pagination response.")
+        # AgentMail supplies ascending temporal order on request. Only stop
+        # early once a later second proves the entire selected boundary was
+        # scanned; a full timestamp tie never advances the inclusive cursor.
+        # An overlapping/out-of-order listing falls back to the complete read.
+        if ascending and last is not None:
+            try:
+                batch=_oldest(candidates,since)
+            except MailError:
+                batch=[]
+            if batch and batch[-1][1][0]<last:
+                break
         params["page_token"] = token
     else:
         raise MailError("AgentMail has more mail than can be safely checked at once.")

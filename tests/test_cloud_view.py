@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 import sqlite3
 from tempfile import TemporaryDirectory
+from tests import historical_hosted_receipts as archived
 from unittest import TestCase
 from unittest.mock import patch
 
@@ -71,7 +72,7 @@ class CloudView(TestCase):
                 return org_projects.apply(db, org_store.member(db,"engineering"), NOW,
                     dict(action="create", id=0, title=title, body=PRIVATE, status="active", lead_id="protocol"))
             shared = project(PRIVATE)
-            brief = org_coordination.create(db, NOW, dict(title=PRIVATE, body=PRIVATE, track="joint"))["project_id"]
+            brief = archived.brief(db, NOW, dict(title=PRIVATE, body=PRIVATE, track="joint"))["project_id"]
             child = project("Another " + PRIVATE)
             db.execute("""INSERT INTO org_brief_links SELECT 'update',last_update,?
                           FROM org_projects WHERE id=?""", (brief, child))

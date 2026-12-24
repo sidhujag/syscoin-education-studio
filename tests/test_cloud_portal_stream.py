@@ -104,12 +104,15 @@ class Stream(TestCase):
 
     def test_stale_call_config_leaves_messages_available(self):
         import os
-        with patch.dict(os.environ,STUDIO_ANAM="invalid",STUDIO_CANONICAL_APPEARANCE="0"):
+        with patch.dict(os.environ,STUDIO_ANAM="invalid",STUDIO_CANONICAL_APPEARANCE="0",STUDIO_TURN=""):
             response=self.client.get("/api/studio",headers=self.http,
                                      params=dict(op="messages",member="coordinator"))
         self.assertEqual(response.status_code,200)
         self.assertIn("items",response.json())
-        self.assertNotIn("voice_provider",response.json())
+        self.assertEqual(response.json()["voice_provider"],"unavailable")
+        self.assertFalse(response.json()["voice"])
+        self.assertFalse(response.json()["meet_voice"])
+        self.assertNotIn("voice_transport",response.json())
 
     def test_secure_origin_and_exact_handshake(self):
         for url,headers in (

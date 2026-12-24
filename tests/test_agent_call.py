@@ -1,6 +1,6 @@
 """One socket, one enrolled agent, one signed Studio WebRTC request. No network."""
 import asyncio
-from contextlib import nullcontext, asynccontextmanager
+from contextlib import nullcontext, asynccontextmanager, ExitStack
 from dataclasses import replace
 import os
 from threading import Event
@@ -140,6 +140,41 @@ class Calls(TestCase):
         self.assertEqual(self.ring(ticket=self.record["ticket"]), REFUSED)
         self.sdk.create.assert_called_once()
 
+    def test_admitted_worker_call_uses_optional_private_cache_and_releases_it(self):
+        stores=[]
+        original=agent_live_sdk.run
+        async def run(grant,*args):
+            store=grant._agent.path
+            stores.append(store)
+            self.assertEqual(store._cache_limit,64*1024*1024)
+            with store.transaction() as db:
+                self.assertEqual(db.execute("SELECT ticket FROM agent_live_calls LIMIT 1").fetchone()[0],grant.ticket)
+            self.assertIsNotNone(store._cache)
+            return await original(grant,*args)
+        with patch.dict(os.environ,AGENT_LIVE_SNAPSHOT_CACHE_MIB="64"),patch.object(agent_live_sdk,"run",run):
+            self.assertEqual(self.ring()["type"],"private")
+        self.assertEqual(len(stores),1)
+        self.assertEqual(stores[0]._cache_limit,0)
+        self.assertIsNone(stores[0]._cache)
+        self.assertEqual(self.runs(),[("completed",1)])
+        self.assertEqual(self.f.agent.path._cache_limit,0)
+
+    def test_live_cache_cap_leaves_extra_calls_cold_and_releases_failed_scope(self):
+        stores=[self.f.fleet.slot("capacity-%d"%i) for i in range(6)]
+        with patch.dict(os.environ,AGENT_LIVE_SNAPSHOT_CACHE_MIB="1"):
+            with ExitStack() as stack:
+                for store in stores:
+                    stack.enter_context(agent_live_command._warm_call(SimpleNamespace(_agent=SimpleNamespace(path=store))))
+                self.assertEqual([s._cache_limit for s in stores],[1024*1024]*5+[0])
+            self.assertEqual([s._cache_limit for s in stores],[0]*6)
+            for _ in range(6):
+                with self.assertRaises(RuntimeError),agent_live_command._warm_call(SimpleNamespace(_agent=SimpleNamespace(path=stores[0]))):
+                    self.assertEqual(stores[0]._cache_limit,1024*1024)
+                    raise RuntimeError("simulated cancellation")
+        for value in ("","0","65","-1","1.0","999999","６４"):
+            with patch.dict(os.environ,AGENT_LIVE_SNAPSHOT_CACHE_MIB=value):
+                self.assertEqual(agent_live_command._cache_bytes(),0)
+
     def test_private_call_cannot_start_a_meet_on_same_approved_account(self):
         self.assertEqual(self.ring(channel="Meet"), REFUSED)
         self.api.assert_not_called()
@@ -267,14 +302,26 @@ class Calls(TestCase):
         self.name = two["slot"]
         self.assertEqual(self.ring(target=first), REFUSED)
         self.api.assert_not_called()
-        self.name = one["slot"]
-        self.assertEqual(self.ring(target=first)["type"], "private")
-        self.assertEqual(self.runs(first), [("completed",1)])
-        self.assertFalse(self.runs(second))
-        self.name, self.link = two["slot"], client_stream.snapshot(second)
-        self.sdk.create.return_value.session.id = "session_8"
-        self.assertEqual(self.ring(target=second)["id"], "session_8")
-        self.assertEqual(self.runs(second), [("completed",1)])
+        stores=[]
+        original=agent_live_sdk.run
+        async def run(grant,*args):
+            stores.append(grant._agent.path)
+            self.assertEqual(grant._agent.path._cache_limit,1024*1024)
+            self.assertEqual(grant._parent.path._cache_limit,0)
+            self.assertNotEqual(grant._agent.path._slot,grant._parent.path._slot)
+            return await original(grant,*args)
+        with patch.dict(os.environ,AGENT_LIVE_SNAPSHOT_CACHE_MIB="1"),patch.object(agent_live_sdk,"run",run):
+            self.name = one["slot"]
+            self.assertEqual(self.ring(target=first)["type"], "private")
+            self.assertEqual(self.runs(first), [("completed",1)])
+            self.assertFalse(self.runs(second))
+            self.name, self.link = two["slot"], client_stream.snapshot(second)
+            self.sdk.create.return_value.session.id = "session_8"
+            self.assertEqual(self.ring(target=second)["id"], "session_8")
+            self.assertEqual(self.runs(second), [("completed",1)])
+        self.assertEqual(len(stores),2)
+        self.assertNotEqual(stores[0]._slot,stores[1]._slot)
+        self.assertTrue(all(s._cache_limit==0 and s._cache is None for s in stores))
         self.assertEqual(self.sdk.create.call_count, 2)
         self.assertFalse(self.runs())
 

@@ -178,6 +178,33 @@ class UnifiedExperience(TestCase):
         with self.agent.store() as db:
             self.assertTrue(agent_recall.iteration_receipt(db,goal))
 
+    def test_action_capable_loop_pins_recent_source_even_without_optional_lesson(self):
+        from studio import agent_iterative,agent_memory
+        call,sid=self.seed_call()
+        with self.agent.store() as db:
+            item,=attention.observations(db,self.agent,["studio_calls"])
+        self.agent.continuation(dict(route=ROUTE,effort="low",steps=3,budget_micros=0,studio_actions=["channels"]))
+        original=agent_iterative.Iterative._commit
+        for withdraw in (False,True):
+            goal=self.agent.goal("Review my information.")
+            def model(route,prompt,**kw):
+                self.assertIn(CAPTION,prompt)
+                self.assertNotIn("reflection",kw["schema"]["properties"])
+                return json.dumps(dict(action="answer",text="Considered local source.",next="keep")),(30,8)
+            agent=self.agent
+            def commit(driver,*args,**kwargs):
+                with agent.store() as db:
+                    self.assertTrue(agent_memory.iteration_context(db,goal,0,active=True))
+                if withdraw:
+                    agent.consume_observations([item["id"]],retain=False)
+                return original(driver,*args,**kwargs)
+            with patch.object(agent_models,"complete",side_effect=model) as provider,patch.object(
+                    agent_iterative.Iterative,"_commit",new=commit):
+                result=agent.run(goal=goal)
+            self.assertEqual(result["state"],"held" if withdraw else "completed")
+            provider.assert_called_once()
+        self.assertFalse(self.agent.reflections())
+
     def test_full_actor_sources(self):
         dm,original,amendment=self.seed_shared()
         self.seed_callback()

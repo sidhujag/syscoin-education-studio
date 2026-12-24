@@ -22,7 +22,9 @@ const labels={progress:"Reported progress",blocked:"Needs help",waiting:"Waiting
 let session, state, config, view="team", filter="", selected=null, currentUser, busy=false, retired=false;
 let tick,viewRead,version=0,refreshNumber=0,pendingPost=null;
 let sessionTimer;
-let roster=new Map();
+let roster=new Map(), reportsByManager=new Map();
+const expandedBranches=new Set();
+const directReports=id=>reportsByManager.get(id)||[];
 const coordinatorId=()=>[...roster.values()].find(p=>p.rank==="coordinator")?.id;
 let messageCursor=null,pageTrail=[];
 let chatSequence=0,shownSequence=0,watching=null,waitingRoster=null;
@@ -506,6 +508,7 @@ function clean(){
   for(const row of $("alert").querySelectorAll(".delivery-notice"))row.remove();
   notice();
   returnMemberFocus=null;
+  expandedBranches.clear();reportsByManager.clear();
   viewRead?.abort();
   stream.stop();closeChannels();rail.clear();
   decisions.close();
@@ -629,14 +632,45 @@ function personCard(p,cls=""){
   b.dataset.member=p.id; b.dataset.sector=p.sector;
   const body=node("span","copy");
   body.append(node("strong","",p.name),node("small","",memberRole(p)));
-  const reports=cls?state.members.filter(m=>m.manager_id===p.id).length:0;
-  const detail=activityLabel(p)||(reports?reports+" direct report"+(reports===1?"":"s"):lastActivity(p));
+  const reports=directReports(p.id).length, manager=roster.get(p.manager_id);
+  const detail=activityLabel(p)||lastActivity(p);
+  if(!cls||cls==="leader"||cls==="report"){
+    const structure=[manager?"Reports to "+manager.name:"",reports&&cls!=="report"?reports+" direct report"+(reports===1?"":"s"):""].filter(Boolean);
+    if(structure.length)body.append(node("span","person-structure",structure.join(" · ")));
+  }
   if(p.assignment)b.title=p.assignment.title+" · "+elapsed(p.assignment.at);
   body.append(node("span","time"+(workingNow(p)?" active":""),detail));
   if(p.live?.length)b.dataset.phase=p.live[0].label;
   b.append(avatar(p),body);
   b.onclick=e=>{inspect(p.id);if(!e.detail&&owner())chat.focusComposer();};
   return b;
+}
+// The shared manager index is also used by the directory and contact panel.
+function reportBranch(person,ancestors=new Set(),lead=false){
+  const branch=node("div","report-branch");
+  branch.append(personCard(person,lead?"lead":"report"));
+  const path=new Set(ancestors).add(person.id);
+  const children=directReports(person.id).filter(p=>!path.has(p.id));
+  if(!children.length)return branch;
+  const tree=node("details","report-tree"),summary=node("summary","report-summary",
+    children.length+" direct report"+(children.length===1?"":"s"));
+  summary.dataset.reportBranch=person.id;
+  summary.setAttribute("aria-label",person.name+" · "+summary.textContent);
+  const list=node("div","report-list");
+  tree.append(summary,list);branch.append(tree);
+  const show=()=>{
+    if(tree.open)list.replaceChildren(...children.map(p=>reportBranch(p,path)));
+    else list.replaceChildren();
+  };
+  tree.open=expandedBranches.has(person.id);
+  show();
+  tree.ontoggle=()=>{
+    if(!tree.isConnected)return;
+    if(tree.open===expandedBranches.has(person.id))return;
+    if(tree.open)expandedBranches.add(person.id);else expandedBranches.delete(person.id);
+    show();
+  };
+  return branch;
 }
 const plannedDepartments=()=>owner()?state.departments||[]:[];
 function directory(){
@@ -675,6 +709,7 @@ let returnMemberFocus=null;
 function memberFocus(){
   const button=document.activeElement,section=button?.closest("#root,#branches,#people");
   if(!section)return;
+  if(button.dataset.reportBranch)return {section,id:button.dataset.reportBranch,disclosure:true};
   const task=button.classList.contains("task-jump");
   const id=(task?button.previousElementSibling:button)?.dataset.member;
   if(id)return {section,id,task};
@@ -694,7 +729,8 @@ function restoreMemberFocus(anchor){
   if(view!=="team")return;
   const person=[...anchor.section.querySelectorAll("[data-member]")].find(b=>b.dataset.member===anchor.id);
   const task=anchor.task&&person?.closest(".directory-contact")?.querySelector(".task-jump");
-  (task||person||$("find")).focus({preventScroll:true});
+  const disclosure=anchor.disclosure&&[...anchor.section.querySelectorAll("[data-report-branch]")].find(b=>b.dataset.reportBranch===anchor.id);
+  (disclosure||task||person||$("find")).focus({preventScroll:true});
 }
 function render(){
   const active=memberFocus();
@@ -729,7 +765,11 @@ function render(){
   text("remote-chat","Chat with "+(first?.name||"coordinator"));
   if(view==="team"){
     $("root").replaceChildren(...(first?[personCard(first,"leader")]:[]));
-    $("branches").replaceChildren(...state.members.filter(p=>p.manager_id===coordinatorId()).map(p=>personCard(p,"lead")));
+    for(const tree of $("branches").querySelectorAll(".report-tree")){
+      const id=tree.firstElementChild.dataset.reportBranch;
+      if(tree.open&&directReports(id).length)expandedBranches.add(id);else expandedBranches.delete(id);
+    }
+    $("branches").replaceChildren(...directReports(first?.id).map(p=>reportBranch(p,new Set([first.id]),true)));
     const occupied=new Set(state.members.map(p=>p.sector));
     const groups=[...new Set(["",...occupied,...plannedDepartments().map(d=>d.name)])];
     if(!groups.includes(filter))filter="";
@@ -1088,6 +1128,13 @@ function adoptRoster(next){
   // A reserved seat in an older snapshot is not a person the owner can contact.
   state=next.founder_pending?{...next,members:[]}:next;
   roster=new Map(state.members.map(p=>[p.id,p]));
+  reportsByManager=new Map();
+  for(const p of roster.values()){
+    if(!p.manager_id||!roster.has(p.manager_id))continue;
+    if(!reportsByManager.has(p.manager_id))reportsByManager.set(p.manager_id,[]);
+    reportsByManager.get(p.manager_id).push(p);
+  }
+  for(const id of expandedBranches)if(!directReports(id).length)expandedBranches.delete(id);
   if(view!=="activity"||!owner()||document.hidden)return;
   for(const box of $("work-tools").querySelectorAll(":scope > details[data-work-tool][aria-busy]")){
     box.removeAttribute("aria-busy");
@@ -1344,7 +1391,7 @@ function memberStatus(){
 
 }
 function drawReports(id){
-  const reports=state.members.filter(m=>m.manager_id===id);
+  const reports=directReports(id);
   const shown=$("reports").querySelectorAll("button");
   if(shown.length===reports.length&&reports.every((p,i)=>shown[i].dataset.report===p.id&&shown[i].textContent===p.name))return;
   $("reports").replaceChildren();

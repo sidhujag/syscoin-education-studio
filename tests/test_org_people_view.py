@@ -1,6 +1,7 @@
 """Real workspace grants and discussion history, with no browser, mail or services."""
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from tests import historical_hosted_receipts as archived
 from unittest import TestCase
 
 from studio import org_chat, org_people, org_people_chat, org_people_view as view, org_store as store
@@ -217,7 +218,7 @@ class Channel(TestCase):
             head = post(db,self.g,"Restricted report.")
             child = post(db,self.g,"A dependent answer.",parent=head)
             other = post(db,self.g,"Workshop notes.")
-            project = org_coordination.create(db,NOW,dict(track="engineering",title="Owner scope",
+            project = archived.brief(db,NOW,dict(track="engineering",title="Owner scope",
                                                       body="Check a proposal."))["project_id"]
             db.execute("INSERT INTO org_brief_links VALUES('event',?,?)",(head,project))
             data = dict(group_id=self.g,revision=2,request_id="followup",body="Thanks.",reply_to=child)

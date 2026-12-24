@@ -108,6 +108,24 @@ class Sessions(TestCase):
         with self.agent.store() as db:
             return tuple(ai._window(db, "builds", self.now))
 
+    def test_fresh_source_authority_does_not_block_existing_receipt(self):
+        self.grant()
+        active=False
+        def source(db):
+            return active
+        def invoke():
+            return managed.use(Agent(self.agent.path),self.entry,PURPOSE,ARGS,"source-bound",
+                               current=lambda db:True,before_submit=source)
+        self.assertEqual(invoke()["state"],"held")
+        self.assertFalse(self.wire)
+        active=True
+        self.assertEqual(invoke()["state"],"waiting")
+        self.assertEqual(len(self.records),1)
+        active=False
+        self.assertEqual(self.settle(),"completed")
+        self.assertEqual(invoke()["state"],"succeeded")
+        self.assertEqual(len(self.records),1)
+
     def test_private_opt_in_only(self):
         self.assertEqual(managed.menu(self.agent), [])
         self.assertIsNone(managed.reconcile(self.agent))

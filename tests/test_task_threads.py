@@ -1,6 +1,7 @@
 """Exact chat receipts in a disposable local workspace. No provider or server."""
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from tests import historical_hosted_receipts as archived
 from unittest import TestCase
 
 from studio import org_chat as chat, org_chat_cleanup, org_knowledge, org_projects, org_replies
@@ -324,7 +325,7 @@ class TaskThreads(TestCase):
         report = store.event(self.db,NOW,"auxpow","progress","Example","Here it is.",work_id=work)
         chat.answer(self.db,"auxpow",report,[dict(id=question,body="Please send it.")])
         self.assertFalse(self.ids(key=task))  # Legacy auto-attachment of an unrelated deliverable.
-        chat._link_update(self.db,report,work)
+        archived.link_update(self.db,report,work)
         self.assertEqual(self.ids(key=task),[report,question])
         self.assertFalse(self.items(key=task)[0]["explicit"])
         self.bind(report,thread=DM,key=task)

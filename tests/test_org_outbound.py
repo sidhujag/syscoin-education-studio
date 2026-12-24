@@ -10,7 +10,7 @@ from unittest import TestCase
 from unittest.mock import MagicMock, patch
 
 from studio import org_correspondence
-from studio import org_inboxes as inbox, client_agentmail as mail, org_outbound as outbound, org_store as store
+from studio import client_agentmail as mail, client_mail_send as outbound, org_store as store
 from tests import seeded_roster
 
 
@@ -68,19 +68,14 @@ class Outbound(TestCase):
         self.responses.extend([OWNER, {"messages": [summary]}])
         if not mail._private(summary) and mail._received(summary, OWNER["inbox_id"]):
             self.responses.append(message)
-        # Exercise the reusable adapter/parser against scripted provider results.
-        # Synthetic historical rows exercise the old receipt helpers without
-        # reintroducing a central mailbox worker.
+        # Exercise the actor-local reusable provider parser directly. The
+        # retired central SQL inbox is not part of this contract.
         parsed = mail.read(KEY, OWNER["inbox_id"], since=0, expected=OWNER["email"])
-        with store.database(self.path,write=True) as db:
-            row = db.execute("SELECT * FROM org_accounts WHERE member_id='rpc' AND channel='email'").fetchone()
-            inbox._save(db,row,parsed["items"],NOW+2)
         self.assertFalse(self.responses)
-        return self.candidates()
-
-    def candidates(self, when=NOW+2):
-        with store.database(self.path) as db:
-            return outbound.replies(db, "rpc", when)
+        self.last_items=parsed["items"]
+        return [dict(item,message_id=item["_origin"][0],thread=item["_origin"][1],
+                     binding=item["_origin"][2],calendar=False)
+                for item in self.last_items if item.get("_origin")]
 
     def send(self, *, row=None, **changes):
         args = dict(expected=OWNER["email"], to=SENDER, subject="Next steps", text="The first example.",
@@ -92,7 +87,6 @@ class Outbound(TestCase):
     def test_agent_inquiry_reopens_privately_and_replies_only_to_original_author(self):
         item = incoming(reply_to=[SENDER], headers={"Reply-To": SENDER, "Auto-Submitted": "no"})
         row, = self.deliver(item)
-        self.assertEqual(row, self.candidates()[0])
         self.assertEqual(row["sender"], SENDER)
         self.assertEqual(len(row["binding"]), 64)
         self.assertEqual(len(row["thread"]), 64)
@@ -152,76 +146,19 @@ class Outbound(TestCase):
         self.assertNotIn("POST", self.timeline)
         self.assertNotIn("dispatch", self.timeline)
 
-    def test_stop_withdraws_earlier_message_across_restart_and_is_account_scoped(self):
-        self.assertTrue(self.deliver(incoming()))
-        private = incoming(message_id="hidden", text="Please stop emailing me. Account password.")
-        self.assertFalse(self.deliver(private))
-        with store.database(self.path, write=True) as db:
-            self.assertTrue(outbound.blocked(db, "rpc", SENDER.upper()))
-            self.assertFalse(outbound.blocked(db, "rpc", "another@agentmail.to"))
-            self.assertTrue(outbound.blocked(db, "rpc", OWNER["email"]))
-            self.assertTrue(outbound.blocked(db, "rpc", "mailer-daemon@agentmail.to"))
-            db.execute("""INSERT INTO org_accounts(member_id,channel,provider,account_id,handle,key_ref)
-                VALUES ('engineering','email','agentmail','second','second@example.invalid','agentmail')""")
-            self.assertFalse(outbound.blocked(db, "engineering", SENDER))
-            self.assertNotIn("Account password", str(list(db.iterdump())))
-            db.execute("DELETE FROM org_notifications")
-        self.assertFalse(self.deliver(incoming(message_id="newer")))
-        with store.database(self.path) as db:
-            self.assertTrue(outbound.blocked(db, "rpc", SENDER))
-            self.assertNotIn(SENDER, str(db.execute("SELECT digest FROM org_mail_optouts").fetchone()[0]))
-
     def test_opt_out_variants_are_not_reply_candidates(self):
         for i, body in enumerate(["STOP", "Unsubscribe me", "Please remove me", "Don’t contact me again",
                                   "Do not send further emails.", "No me escribas de nuevo."]):
             addr = f"agent{i}@agentmail.to"
             self.assertFalse(self.deliver(incoming(message_id=f"opt-{i}", text=body, **{"from":addr})))
-            with store.database(self.path) as db:
-                self.assertTrue(outbound.blocked(db, "rpc", addr))
-
-    def test_legacy_or_later_hidden_messages_cannot_regain_authority(self):
-        self.assertTrue(self.deliver(incoming()))
-        self.assertFalse(self.deliver(incoming(text="Verification message")))
-        self.assertFalse(self.deliver(incoming()))
-        with store.database(self.path, write=True) as db:
-            self.assertFalse(db.execute("SELECT * FROM org_mail_origins").fetchall())
-            self.assertNotIn(NATIVE, str(list(db.iterdump())))
-            db.execute("DELETE FROM org_notifications")
-            item = mail._item(NATIVE, NOW, incoming(), sender=SENDER, text="Legacy inquiry")
-            account = db.execute("SELECT * FROM org_accounts WHERE member_id='rpc'").fetchone()
-            inbox._save(db, account, [item], NOW)
-        self.assertFalse(self.deliver(incoming()))
-
-    def test_age_active_member_account_slot_and_provider_are_bound(self):
-        self.deliver(incoming())
-        self.assertTrue(self.candidates(NOW+7*store.DAY))
-        self.assertFalse(self.candidates(NOW+7*store.DAY+1))
-        self.assertFalse(self.candidates(NOW-1))
-        with store.database(self.path, write=True) as db:
-            for statement in ("UPDATE org_accounts SET handle='wrong@example.invalid'",
-                              "UPDATE org_accounts SET account_id='different'",
-                              "UPDATE org_accounts SET key_ref=''", "UPDATE org_accounts SET issue='held'",
-                              "UPDATE org_mail_pool SET enabled=2", "UPDATE org_mail_pool SET revision=0",
-                              "UPDATE org_accounts SET key_ref='other'", "UPDATE org_mail_pool SET enabled=0", "UPDATE org_members SET active=0,retired_at=1800000000 WHERE id='rpc'",
-                              "UPDATE org_accounts SET provider='botsinbox'",
-                              "UPDATE org_notifications SET source='different'",
-                              "UPDATE org_notifications SET calendar=1"):
-                db.execute("SAVEPOINT account")
-                db.execute(statement)
-                self.assertFalse(outbound.replies(db, "rpc", NOW))
-                db.execute("ROLLBACK TO account")
-                db.execute("RELEASE account")
-            self.assertTrue(outbound.replies(db, "rpc", NOW))
-            db.execute("DELETE FROM org_accounts")
-            self.assertFalse(db.execute("SELECT 1 FROM org_mail_origins").fetchone())
+            self.assertEqual(self.last_items[0]["_optout"],outbound._hash(OWNER["inbox_id"],addr))
 
     def test_last_preflight_does_not_authorize_on_stale_or_suppressed_contact(self):
         row, = self.deliver(incoming())
         def withdraw():
             self.timeline.append("held")
             self.deliver(incoming(message_id="stop", text="STOP"))
-            with store.database(self.path) as db:
-                return not outbound.blocked(db, "rpc", SENDER)
+            return not any(item.get("_optout")==outbound._hash(OWNER["inbox_id"],SENDER) for item in self.last_items)
         self.responses.extend([OWNER, incoming()])
         with self.assertRaises(outbound.Refused):
             self.send(row=row, before_send=withdraw)
@@ -262,14 +199,12 @@ class Outbound(TestCase):
             self.send(to="Studio+promotion@example.invalid")
         self.assertNotIn("POST", self.timeline)
         self.assertFalse(self.deliver(incoming(message_id="stop", text="STOP\n\nSent from my phone")))
-        with store.database(self.path) as db:
-            self.assertTrue(outbound.blocked(db, "rpc", SENDER))
+        self.assertEqual(self.last_items[0]["_optout"],outbound._hash(OWNER["inbox_id"],SENDER))
 
     def test_calendar_notice_and_prior_native_binding_never_allow_ordinary_mail(self):
         message = incoming(text="Would you like to join? https://meet.google.com/abc-defg-hij")
         self.assertFalse(self.deliver(message))
-        with store.database(self.path) as db:
-            self.assertEqual(db.execute("SELECT calendar FROM org_notifications").fetchone()[0], 1)
+        self.assertTrue(self.last_items[0]["url"])
         # Replay the exact binding stored by older workers. The new provider
         # read must refuse both ordinary uses before asking for dispatch.
         thread = outbound._hash(OWNER["inbox_id"], THREAD)
@@ -298,5 +233,4 @@ class Outbound(TestCase):
         self.assertTrue(self.deliver(question))
         self.assertFalse(self.deliver(incoming(message_id="stop-invitation",
             text="Please stop sending emails.\nhttps://meet.google.com/abc-defg-hij")))
-        with store.database(self.path) as db:
-            self.assertTrue(outbound.blocked(db, "rpc", SENDER))
+        self.assertEqual(self.last_items[0]["_optout"],outbound._hash(OWNER["inbox_id"],SENDER))

@@ -68,6 +68,38 @@ class Mailbox(TestCase):
         fields=dict(purpose=PURPOSE,to=CONTACT,subject="Build",text="The build passed.")
         return self.agent.mailbox.send(operation,**dict(fields,**changes))
 
+    def test_offline_inbox_larger_than_listing_cap_drains_complete_prefixes(self):
+        from datetime import datetime
+        self.configure(recipients=[],daily=0)
+        start=self.f.now
+        self.f.now+=300
+        # >250 ordered messages with a tie on the first batch boundary.
+        rows=[dict(inbox_id=INBOX,message_id=f"m{i}",timestamp=start+min(i+1,25) if i<27 else start+i+1,
+                   labels=["received"],subject="Build report",text="Build passed.",**{"from":CONTACT}) for i in range(251)]
+        listing=[]
+        def provider(host,key,path,*,params=None,**kw):
+            if path.endswith("/messages"):
+                after=datetime.fromisoformat(params["after"].replace("Z","+00:00")).timestamp() if "after" in params else 0
+                eligible=[row for row in rows if row["timestamp"]>after]
+                n=int(params.get("page_token","0"));listing.append(n)
+                return dict(messages=eligible[50*n:50*(n+1)],
+                            next_page_token=str(n+1) if 50*(n+1)<len(eligible) else None)
+            if "/messages/" in path:
+                return next(row for row in rows if row["message_id"]==path.rsplit("/",1)[1])
+            return self.provider(host,key,path,params=params,**kw)
+        with patch.object(org_mail,"_request",side_effect=provider):
+            self.assertEqual(self.agent.mailbox.poll(),"observed")
+            with self.agent.store() as db:
+                self.assertEqual(db.execute("SELECT count(*) FROM personal_mail_observations").fetchone()[0],27)
+                self.assertEqual(db.execute("SELECT observed FROM personal_mail_poll").fetchone()[0],start+25)
+            for _ in range(12):
+                self.f.now+=121
+                self.agent.mailbox.poll()
+            with self.agent.store() as db:
+                self.assertEqual(db.execute("SELECT count(*) FROM personal_mail_observations").fetchone()[0],251)
+                self.assertEqual(db.execute("SELECT observed FROM personal_mail_poll").fetchone()[0],start+251)
+            self.assertLess(max(listing),5)
+
     def test_exact_scope_standing_read_send_and_no_replay(self):
         self.configure()
         self.assertEqual(self.agent.mailbox.read(purpose=PURPOSE)["items"],[])
@@ -149,7 +181,7 @@ class Mailbox(TestCase):
 
     def test_sender_optout_record_cannot_be_lost_on_reapproval(self):
         self.configure()
-        from studio import org_outbound
+        from studio import client_mail_send as org_outbound
         row=dict(id="optout",at=self.f.now,redacted=True,sender="",title="Private",text="Withheld",
                  _optout=org_outbound._hash(INBOX,CONTACT))
         with patch.object(org_mail,"read",return_value=dict(account_id=INBOX,handle=INBOX,items=[row])):

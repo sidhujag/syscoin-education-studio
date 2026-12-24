@@ -1,5 +1,6 @@
 """Owner Knowledge. Real public versions, signed peer writes and no tool reads."""
 import sqlite3
+from tests import historical_hosted_receipts as archived
 from unittest import TestCase
 from unittest.mock import patch
 
@@ -142,7 +143,7 @@ class Owner(TestCase):
             note = self.f.note(db, "Work update")
             fragment = self.f.note(db, "Spoken fragment")
             visible = self.f.note(db, "Shared directly")
-            work = org_coordination.create(db, self.p.now, dict(track="joint", title="Release", body="Review build"))
+            work = archived.brief(db, self.p.now, dict(track="joint", title="Release", body="Review build"))
             db.execute("INSERT INTO org_brief_links VALUES('note',?,?)", (note,work["project_id"]))
             db.execute("""CREATE TABLE IF NOT EXISTS org_meet_parts(
                        note INTEGER PRIMARY KEY,head INTEGER,position INTEGER,spacer TEXT)""")

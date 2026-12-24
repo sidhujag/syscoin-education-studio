@@ -175,36 +175,6 @@ class OrganizationProjects(TestCase):
         self.assertEqual(self.context("protocol")[0]["status"],"active")
         self.assertTrue(self.board()[0]["updates"][0]["reopened"])
 
-    def test_explicit_reader_pass_returns_only_unfinished_invitations_to_the_manager(self):
-        # Historical opt-in reader records, never a new simulated model turn.
-        self.db.execute("""INSERT OR IGNORE INTO org_reading(member_id)
-                           SELECT id FROM org_members WHERE sector='community' AND rank='staff'""")
-        actor, manager = "spanish-glossary", "community-spanish"
-        key = self.decide(manager,title="A term",lead=actor,status="blocked",body="Which word is unclear?")
-        self.decide(manager,title="A finished example",lead=actor,status="done",work=self.work(manager))
-        self.db.execute("UPDATE org_minds SET next_at=?", (self.now+7200,))
-        with self.assertRaises(ValueError):
-            projects.decline(self.db,self.person(manager),self.now)
-        org_readers.record(self.db,self.person(actor),self.now,dict(simulation=True,you={"id":actor},messages=[]),
-                           dict(title="Personal reaction",reaction=dict(outcome="passed",why="Private reason.",
-                                                                       question="",changed="")))
-        self.assertEqual(projects.decline(self.db,self.person(actor),self.now),1)
-        self.assertEqual(projects.decline(self.db,self.person(actor),self.now),0)
-        self.assertEqual(self.person(manager)["next_at"],self.now)
-        returned, done = self.board(manager)
-        for project, changes in ((key,dict(lead=actor)),(done["id"],dict(status="active")),
-                                 (0,dict(title="Another term",lead=actor))):
-            with self.subTest(project=project), self.assertRaisesRegex(ValueError,"passed"):
-                self.decide(manager,project,**changes)
-        self.assertNotIn("Private reason",json.dumps(self.board(manager)))
-        self.assertEqual((returned["id"],returned["lead_id"],returned["status"]),(key,manager,"blocked"))
-        self.assertEqual(returned["blocker"],"Which word is unclear?")
-        self.assertEqual(returned["updates"][0]["kind"],"reassign")
-        self.assertEqual(done["lead_id"],actor)
-        notices = self.db.execute("""SELECT e.member_id,e.peer_id,p.id FROM org_events e
-            LEFT JOIN org_projects p ON p.assignment_id=e.id WHERE e.kind='project' AND e.unread""")
-        self.assertEqual([tuple(row) for row in notices],[("studio",manager,key)])
-
     def test_recent_limits_preserve_counts_and_work_and_keep_direct_context_useful(self):
         assigned = self.decide("engineering",title="Priority",lead="protocol")
         for index in range(projects.BOARD_LIMIT+1):

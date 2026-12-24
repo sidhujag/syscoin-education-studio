@@ -102,10 +102,6 @@ def _projection(db,actor,query,now,status):
         account=org_inboxes._email_state(db,key)
         item["inbox"]=("verified" if key in verified else
                        "needs verification" if account["linked"] else account["state"])
-        if not account["linked"] and (options:=org_inboxes.options(db,key)):
-            pending=db.execute("SELECT provider FROM org_mail_requests WHERE member_id=?",(key,)).fetchone()
-            if not pending or pending[0] in options.values():
-                item["inbox_for"]="self" if key==actor else key
         if row["external"]:
             item["text_only"]=True
         if row["receipt"] and actor==org_roster.coordinator(db) and key!=actor:

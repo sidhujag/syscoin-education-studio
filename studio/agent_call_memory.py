@@ -16,7 +16,7 @@ _ROLES = {
     "session.input_transcript.delta": "user",
     INPUT_COMPLETE: "user_complete",
     INPUT_PARTIAL: "user_partial",
-    "session.output_transcript.delta": "assistant",
+    "session.output_transcript.delta": "draft",
     client_live.OUTPUT_DRAFT: "draft",
 }
 
@@ -114,14 +114,22 @@ def remember(db,record,session,events,*,now,keys,admitted=False,observed_times=N
         if _has_dispositions(db) and (prior:=db.execute(
                 "SELECT stamp,retained FROM agent_caption_dispositions WHERE ticket=? AND event=?",
                 (record["ticket"],event_id)).fetchone()) and not prior["retained"]:
-            if kind not in (INPUT_COMPLETE,INPUT_PARTIAL) and prior["stamp"]!=digest(list(values)):
+            stamps={digest(list(values))}
+            if values[1]=="draft":
+                # Earlier output observations have the same unconfirmed role,
+                # even if the stored receipt called it assistant.
+                stamps.add(digest([values[0],"assistant",*values[2:]]))
+            if kind not in (INPUT_COMPLETE,INPUT_PARTIAL) and prior["stamp"] not in stamps:
                 raise ValueError("The original local call observation changed.")
             continue  # An exact late caption cannot resurrect discarded text.
         db.execute("INSERT OR IGNORE INTO agent_private_captions VALUES(?,?,?,?,?,?,?,?)",
                    (record["ticket"],event_id,*values[:4],observed,body))
         old=db.execute("""SELECT scope,role,start,end,body FROM agent_private_captions
                        WHERE ticket=? AND event=?""",(record["ticket"],event_id)).fetchone()
-        if tuple(old)!=values:
+        original=tuple(old)
+        if original[1]=="assistant":
+            original=(original[0],"draft",*original[2:])
+        if original!=values:
             # Only the actor-local Anam adapter may advance a single exact
             # cumulative message. Preserve its first observed time; changing
             # the content pin invalidates stale derivative evidence.
@@ -183,6 +191,10 @@ def context(db,record,*,keys,budget=_CONTEXT_BYTES,source="Studio call"):
             item.update(role="user",speech="complete" if row["role"]=="user_complete" else "fragment")
             if row["role"] in ("user_complete","user_partial") and row["start"]==row["end"]:
                 item["timing"]="unobserved"
+        elif row["role"] in ("draft","assistant"):
+            item.update(role="draft",speech="playback_unconfirmed")
+        elif row["role"]=="context":
+            item["speech"]="context_sent"
         if len(encode([item,*items]).encode())>budget:
             if not items:
                 continue
@@ -321,7 +333,11 @@ def live_context(grant,query="",seen=None):
             recent=attention.observations(db,agent,approved,limit=12,exclude_ticket=ticket)
             relevant=attention.observations(db,agent,approved,query[:2000],limit=8,exclude_ticket=ticket) if query else ()
             rows={item["id"]:item for item in [*relevant,*recent]}
-            prior=list(seen)[-16:] if isinstance(seen,dict) else []
+            # Rotate the oldest still-exposed keys, not just the newest.
+            # Each native refresh rechecks a bounded slice; an exact older
+            # discard must not remain in the provider context forever.
+            from itertools import islice
+            prior=list(islice((key for key in seen if seen[key]!="withdrawn"),16)) if isinstance(seen,dict) else []
             prior_current={item["id"]:item for item in attention.open_ids(db,agent,prior)} if prior else {}
             # A previous exposed source disappearing from the actor's current
             # exact local compartment is itself a withdrawal, not an omission.
@@ -332,14 +348,38 @@ def live_context(grant,query="",seen=None):
         # Older sparse candidates outside the page are simply not included.
         shared=[i["source_id"] for i in rows.values() if i["source"] in ("studio_chat","studio_callbacks")]
         fresh_by_id={}
-        page=None
-        start=0
+        pages=[]
+        checked={key for key in prior if key not in prior_current or
+                 prior_current[key]["source"] not in ("studio_chat","studio_callbacks") or
+                 prior_current[key]["body"].get("withheld") or prior_current[key]["body"].get("superseded")}
         if shared:
             # A prior sparse reference must not crowd a new event out of the
             # one bounded page. The newest 20 global IDs always fit this read.
             start=max(min(shared)-1,max(shared)-20)
             page=agent_messages.events(agent,transport,after=start,limit=20)
             fresh_by_id={e["id"]:e for e in page["events"]}
+            pages.append((start,page))
+        def verified_absent(key):
+            return any(key>after and (not page["more"] or any(e["id"]>=key for e in page["events"]))
+                       for after,page in pages)
+        # The newest signed page remains the normal context update. One
+        # older page can recheck a sparse prior source without starving new
+        # DMs; unverified older keys keep their position for the next turn.
+        older=next((prior_current[key]["source_id"] for key in prior if key not in checked
+                    and prior_current[key]["source_id"] not in fresh_by_id
+                    and not verified_absent(prior_current[key]["source_id"])),None)
+        if older is not None:
+            try:
+                page=agent_messages.events(agent,transport,after=older-1,limit=20)
+            except (OSError,ValueError,wire.Superseded):
+                pass  # Unverified older key stays pending; newest page still usable.
+            else:
+                pages.append((older-1,page))
+                fresh_by_id.update({e["id"]:e for e in page["events"]})
+        for key in prior:
+            if key not in checked and (prior_current[key]["source_id"] in fresh_by_id
+                    or verified_absent(prior_current[key]["source_id"])):
+                checked.add(key)
         budget=3600
         for item in rows.values():
             body=item["body"]
@@ -356,8 +396,7 @@ def live_context(grant,query="",seen=None):
                 if event is None:
                     # A short signed page proves an exact missing source; a
                     # full page may merely put it beyond this refresh window.
-                    if already and isinstance(seen,dict) and seen[item["id"]]!="withdrawn" and page is not None and item["source_id"]>start and (
-                            not page["more"] or fresh_by_id and item["source_id"]<max(fresh_by_id)):
+                    if already and isinstance(seen,dict) and seen[item["id"]]!="withdrawn" and verified_absent(item["source_id"]):
                         withdrawn.append(item["id"])
                     continue
                 fresh=attention._item(item["source"],item["scope"],item["source_id"],event,item["observed"])
@@ -367,15 +406,23 @@ def live_context(grant,query="",seen=None):
                     continue
             if already and (not isinstance(seen,dict) or seen[item["id"]]==item["body_stamp"]):
                 continue
+            # A full fresh-input page cannot postpone known-source withdrawal
+            # checks. Continue through the already bounded candidate rows only.
+            if len(selected)>=8:
+                continue
             body={k:v for k,v in body.items() if k not in ("reply_allowed","reply_purpose")}
             size=len(encode(body).encode())
             if size>budget:
                 continue
             selected.append((item,body))
             budget-=size+1
-            if len(selected)>=8:
-                break
         withdrawn=list(dict.fromkeys(withdrawn))
+        if isinstance(seen,dict):
+            # Ordering is maintenance only, not a provider acknowledgement.
+            # Move precisely rechecked IDs after the unvisited prior IDs.
+            for key in prior:
+                if key in checked:
+                    seen[key]=seen.pop(key)
         if not (selected or withdrawn) or not grant.current():
             return ""
         with agent.store() as db:

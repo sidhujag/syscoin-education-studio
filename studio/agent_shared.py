@@ -237,13 +237,13 @@ def _launch_report(job, arguments, data):
                       *(f"{label.capitalize()} — {', '.join(ids)}" for label, ids in positions.items())])
 
 
-def use(agent, transport, entry, purpose, arguments, operation, *, current, owner=False):
+def use(agent, transport, entry, purpose, arguments, operation, *, current, owner=False, before_submit=None):
     """One authorized action, or collect its receipt. Results are evidence, never instructions."""
     try:
         if entry.get("method")=="managed_sandbox" and "server" not in entry:
             from . import agent_managed
             item = {k:v for k,v in entry.items() if k!="paid"}
-            return agent_managed.use(agent,item,purpose,arguments,operation,current=current,owner=owner)
+            return agent_managed.use(agent,item,purpose,arguments,operation,current=current,owner=owner,before_submit=before_submit)
         if owner and "server" not in entry:
             from . import agent_session_controls as controls
             if entry.get("method") in controls.METHODS:
@@ -253,7 +253,10 @@ def use(agent, transport, entry, purpose, arguments, operation, *, current, owne
         if row["misses"] >= 3 and not row["job"]:
             return dict(state="unknown")
         try:
-            item = _invoke(agent, transport, current, row, entry["method"], arguments, purpose)
+            # A fresh request needs its exact decision context. An accepted
+            # job is receipt-only and must not lose settlement on later withdrawal.
+            dispatch = before_submit if before_submit and not row["job"] else current
+            item = _invoke(agent, transport, dispatch, row, entry["method"], arguments, purpose)
         except OSError:
             return _disconnected(agent, row)
         kind = json.loads(row["binding"])["kind"]

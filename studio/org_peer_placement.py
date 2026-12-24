@@ -90,6 +90,62 @@ def _tasks(board, offer, standing, evidence):
     return notices
 
 
+def _past_public_work(board, offer):
+    """Recent original public receipts, not current judgments or authority."""
+    refs = {member: ref for ref, member in offer.members.items()}
+    people = {offer.members[item["application"]]: item["evidence"]
+              for item in offer.packet["applications"] if item["current"]}
+    past = {}
+
+    def public(record):
+        return (record and record["audience"] == "studio" and not board.circles[record["id"]]
+                and record["id"] not in board._drafts)
+
+    def add(member, value, through=0):
+        if member in people:
+            order = (value["at"], value.get("record", through), value.get("event", 0))
+            latest = past.setdefault(member, [])
+            latest.append((order, value))
+            latest.sort(key=lambda item: item[0], reverse=True)
+            del latest[3:]
+
+    for record in board.records.values():
+        if not public(record):
+            continue
+        state, key, actor = record["state"], record["id"], record["actor"]
+        if record["kind"] == "contribution" and state in ("held", "withdrawn", "superseded"):
+            add(actor, dict(record=key, at=record["created"], action="contribution", status=state))
+        elif record["kind"] == "evidence" and state in ("held", "withdrawn", "superseded"):
+            parent = board.records.get(record["target"])
+            if public(parent) and parent["kind"] == "contribution":
+                add(parent["actor"], dict(record=key, at=record["created"], action=record["result"],
+                    status=state, target=parent["id"], by=refs.get(actor, "")))
+        elif record["kind"] == "opportunity":
+            current = {item.get("review_id") for item in record["task"]["commitments"]}
+            log = board.task_log[key]
+            submissions = {row["id"]: row for row in log if row["step"] == "submit"}
+            for row in log:
+                if row["step"] not in ("approve", "changes") or row["id"] in current:
+                    continue
+                output = board.records.get(row["output"])
+                if row["output"]:
+                    if not public(output) or output["target"] != key or output["actor"] != row["member"]:
+                        continue
+                else:
+                    submission = submissions.get(row["submission"])
+                    if not submission or submission["actor"] != row["member"]:
+                        continue
+                status = output["state"] if output and output["state"] in ("held", "withdrawn", "superseded") else (
+                    state if state in ("held", "withdrawn", "superseded") else "historical")
+                add(row["member"], dict(event=row["id"], at=row["at"], action=row["step"], status=status,
+                    target=key, by=refs.get(row["actor"], "")), row["through"])
+    # The current chart stays small: just the latest three receipt pointers,
+    # no content, counts, inferred score, or fresh review notice. Older rows
+    # remain in the original public board/task history.
+    for member, receipts in past.items():
+        people[member]["past_public_work"] = [value for _, value in receipts]
+
+
 def _signals(scope, offer, standing):
     """Count visible contributions, not messages. Never send posts or operator identities."""
     counts, evidence = {}, []
@@ -110,6 +166,7 @@ def _signals(scope, offer, standing):
         if actor in counts:
             item["evidence"]["peer_work"] = counts[actor]
     notices = _tasks(board, offer, standing, evidence)
+    _past_public_work(board, offer)
     return evidence, notices
 
 

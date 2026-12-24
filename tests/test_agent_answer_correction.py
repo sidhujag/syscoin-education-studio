@@ -1,4 +1,4 @@
-"""An owner can correct the reply as well as the message that prompted it."""
+"""Natural exchanges retain attributed experience; explicit supersedes invalidate exact sources."""
 from unittest import TestCase
 
 from studio import agent_inference
@@ -44,18 +44,25 @@ class Text(TestCase):
     def check_corrected(self, question, *, lost=False):
         original, answer = self.turn(question, ANSWER, topic="Explorer", lesson=LESSON, lose=lost)
         correction, _ = self.turn(CORRECTION, target=answer)
-        self.assertNotIn(LESSON, str(self.worker.packet()))
+        current = self.worker.packet()
+        self.assertIn(CORRECTION, str(current["message"]))
+        quoted, = [row for row in current["your_memory"]["your_previous_replies"] if row["id"] == answer]
+        self.assertEqual(quoted["basis"], "your past words only")
         self.gap()
-        # The old receipt stored only the owner message, never the answer
-        # body or its ID. Reading a legacy lesson must use the same check.
+        # The model's old lesson is historical, not a new owner assertion.
         self.assertEqual(self.f.a.reflections("Explorer")[0]["events"], [original])
         self.turn(FOLLOWUP)
-        packet = str(self.worker.packet())
-        self.assertNotIn("12 fields", packet)
-        self.assertNotIn(LESSON, packet)
+        packet = self.worker.packet()
+        lesson, = [row for row in packet["your_memory"]["reminders"] if row["thought"] == LESSON]
+        self.assertEqual((lesson["source_kind"], lesson["who"], lesson["audience"]),
+                         ("reflection", "self", "agent_private"))
+        local = self.f.a.history("Explorer fields")["personal"]["items"]
+        self.assertTrue(any(CORRECTION in row["text"] and row["source"] == "studio_chat"
+                            and row["audience"] == "direct" for row in local))
         history = self.f.a.history("fields", person="owner", transport=self.worker.p.exchange)["studio"]["items"]
         self.assertIn(correction, [row["id"] for row in history])
-        self.assertNotIn("12 fields", str(history))
+        self.assertIn(original, [row["id"] for row in history])
+        self.assertIsNone(next(row for row in history if row["id"] == original).get("superseded_by"))
         self.assertEqual(len(self.f.runs()), 6)
         self.assertEqual(len(self.worker.c.requests("deliver")), 6)
         self.assertNotIn(LESSON, str(self.worker.p.sent))
@@ -94,8 +101,9 @@ class Text(TestCase):
         self.gap()
         self.turn(FOLLOWUP)
         packet = str(self.worker.packet())
-        self.assertNotIn(LESSON, packet)
+        self.assertIn(LESSON, packet)
         self.assertIn("Check the Explorer design", packet)
+        self.assertTrue(any(CORRECTION in row["text"] for row in self.f.a.history("Explorer fields")["personal"]["items"]))
 
     def private_correction(self, lookup, text=CORRECTION):
         self.turn("Check the original Explorer design.", topic="Explorer", lesson="Check design first.")
@@ -111,13 +119,15 @@ class Text(TestCase):
         history = self.f.a.history("", person="owner", transport=self.worker.p.exchange)["studio"]["items"]
         self.assertTrue({answer, change}.isdisjoint(row["id"] for row in history))
         self.assertIn("Check design first.", str(self.worker.packet()))
+        self.assertTrue(any(text in row["text"] and row["source"] == "studio_chat" and row["audience"] == "direct"
+                            for row in self.f.a.history(text)["personal"]["items"]))
         return str(self.worker.packet())
 
     def test_correction_to_isolated_answer_followed_by_history_read(self):
-        self.assertNotIn(LESSON, self.private_correction("history"))
+        self.assertIn(LESSON, self.private_correction("history"))
 
     def test_correction_to_isolated_answer_followed_by_worklog_read(self):
-        self.assertNotIn(LESSON, self.private_correction("worklog"))
+        self.assertIn(LESSON, self.private_correction("worklog"))
 
     def test_private_followup_question_does_not_retire_a_lesson(self):
         self.assertIn(LESSON, self.private_correction("worklog", "Which build was this?"))
@@ -139,12 +149,17 @@ class Text(TestCase):
         self.gap()
         self.turn(FOLLOWUP)
         packet = str(self.worker.packet())
-        self.assertNotIn("14 fields", packet)
-        self.assertNotIn(LESSON, packet)
+        self.assertIn("14 fields", packet)
+        self.assertIn(LESSON, packet)
         self.assertEqual(latest in packet, save)
         self.assertIn("Check design first.", packet)
         history = self.f.a.history("fields", person="owner", transport=self.worker.p.exchange)["studio"]["items"]
-        self.assertNotIn(change, [r["id"] for r in history])
+        self.assertIn(change, [r["id"] for r in history])
+        self.assertIsNone(next(row for row in history if row["id"] == change).get("superseded_by"))
+        local = self.f.a.history("Explorer fields")["personal"]["items"]
+        for correction in (CORRECTION, latest):
+            self.assertTrue(any(correction in row["text"] and row["source"] == "studio_chat"
+                                for row in local))
         self.assertEqual(key in [r["id"] for r in history], not hidden)
 
     def test_repeated_correction_of_original_isolated_answer(self):
@@ -157,12 +172,12 @@ class Text(TestCase):
         self.repeat(hidden=True)
 
     def overlap(self, *, before_delivery):
-        _, answer = self.turn(QUESTION, ANSWER, topic="Explorer", lesson=LESSON)
+        original, _ = self.turn(QUESTION, ANSWER, topic="Explorer", lesson=LESSON)
         self.gap()
         self.worker.ask(FOLLOWUP)
 
         def change():
-            self.f.owner(body=CORRECTION, reply_to=answer)
+            self.f.owner(body=CORRECTION, reply_to=original, supersedes=original)
 
         def dispatch(packet):
             if before_delivery and packet["action"] == "deliver":

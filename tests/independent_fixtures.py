@@ -1,6 +1,7 @@
 """Provider-free SQL/roster test fixtures, independent of retired hosted tests."""
 from base64 import urlsafe_b64encode
 from contextlib import contextmanager, nullcontext
+from hashlib import sha256
 from pathlib import Path
 import sqlite3
 from threading import Lock, local
@@ -34,6 +35,10 @@ class _SQL:
                 if slot in args[0]]
         if "pg_advisory_xact_lock" in sql:
             return self.db.execute("SELECT 1")  # already under BEGIN IMMEDIATE
+        if "agent_snapshot_blocks" in sql and "ordinal=ANY(%s)" in sql:
+            positions=args[-1]
+            sql=sql.replace("ordinal=ANY(%s)","ordinal IN ("+",".join("%s" for _ in positions)+")")
+            args=(*args[:-1],*positions)
         sql = sql.replace(" FOR UPDATE", "").replace(" FOR SHARE", "").replace("octet_length", "length")
         return self.db.execute(sql.replace("%s", "?"), args)
 
@@ -88,6 +93,7 @@ class _Pool:
     """
     def __init__(self, workspace_image=None):
         self.db = sqlite3.connect(":memory:", check_same_thread=False)
+        self.db.create_function("sha256",1,lambda value: sha256(value).digest())
         self.lock = Lock()
         self.local = local()
         self.db.executescript("""

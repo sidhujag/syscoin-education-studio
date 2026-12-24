@@ -1,5 +1,6 @@
 """Owner-facing review and team discussion against a fresh shared workspace."""
 import time
+from tests import historical_hosted_receipts as archived
 from unittest import TestCase
 
 from tests import test_vercel_http as web
@@ -91,7 +92,7 @@ class Briefing(TestCase):
         self.assertEqual(self.client.get(url+"project:2").status_code,409)
         with org_store.database(self.service.swarm.db_path,write=True) as db:
             from studio import org_coordination
-            key=org_coordination.create(db,3,dict(track="engineering",title="Held brief",body="Owner-only instructions."))["project_id"]
+            key=archived.brief(db,3,dict(track="engineering",title="Held brief",body="Owner-only instructions."))["project_id"]
             db.execute("INSERT INTO org_brief_links(family,ref,project_id) VALUES('update',1,?)",(key,))
             org_coordination.owner_review(db,4,dict(project_id=key,
                 revision=org_coordination.brief(db,key)["revision"],decision="archive"))

@@ -50,10 +50,10 @@ class Duplex(TestCase):
     def test_ordinary_meet_poll_delivers_owner_and_worker_messages_without_browser_refresh(self):
         asyncio.run(self.exchange("Who is the Cypress speaker?"))
 
-    def test_meet_speech_not_copied_to_studio_without_repeating_subject(self):
+    def test_private_meet_speech_available_without_repeating_subject(self):
         asyncio.run(self.exchange("What did they just say in Meet?"))
 
-    def test_meet_speech_not_copied_to_studio_without_naming_call(self):
+    def test_private_meet_speech_available_without_naming_call(self):
         asyncio.run(self.exchange("Who just spoke about our work?"))
 
     async def exchange(self, question):
@@ -143,7 +143,10 @@ class Duplex(TestCase):
                                 self.assertIsNotNone(db.execute(
                                     "SELECT received FROM org_meet_chat WHERE message=?", (event,)).fetchone()[0])
                             packet = p.reply(answer)
-                            self.assertNotIn(speech,str(packet))
+                            line, = packet["your_memory"]["recent_observations"]
+                            self.assertEqual((line["source"],line["channel"],line["speech"],line["audience"],line["text"]),
+                                             ("meet_calls","Meet","fragment","meeting",speech))
+                            self.assertNotIn(speech,str(p.posts))
                     ordinary = "Read this in Studio alone."
                     p.ask(ordinary)
                     poll.set()

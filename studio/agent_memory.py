@@ -989,12 +989,16 @@ def observation(db, page, prompt, now):
                    source_terms=tuple(sorted(_terms(query)|_labels(query,writing=True))[:16]))
 
 
-def conversation(db, prompt, now):
+def conversation(db, prompt, now, *, opportunities=""):
     """Private actor-owned reasoning for a message that may have a public audience."""
     cfg=settings(db)
     if not cfg or not isinstance(prompt,dict):
         return None
-    query="\n".join(v for k in ("subject","message") if isinstance((v:=prompt.get(k)),str))
+    labels=[v for k in ("subject","message") if isinstance((v:=prompt.get(k)),str)]
+    if opportunities:
+        labels.extend(value for item in prompt.get(opportunities,()) if isinstance(item,dict)
+                      for value in item.values() if isinstance(value,str))
+    query="\n".join(labels)
     cards=_personal_cards(db,cfg,query,_subject(query),now) if query else ()
     return Context(cfg["revision"],"personal",_base(db,cfg),cards,draft_context=True)
 
@@ -1164,10 +1168,12 @@ def _iteration_context_pin(db, goal, step, actor, request, source):
 
 
 def _iteration_context_stage(db, goal, request, frame):
-    """Save only the exact source pins of reminders actually sent to a loop."""
-    if not goal or not (frame.cards or frame.recent_pins) or not agent_recall.iteration_current(db,goal):
+    """Save the exact input pins of every private loop decision, not just lessons."""
+    from . import agent_local, agent_iterative
+    if not goal or not (frame.cards or frame.recent_pins) or not (saved:=agent_iterative.policy(db,goal)):
         return
-    from . import agent_local
+    if json.loads(saved["config"]).get("local_attention"):
+        return  # Its exact offered observation page has its own receipt/disposition.
     row = db.execute("SELECT g.step,p.identity,p.actor FROM goals g CROSS JOIN person p WHERE g.id=?", (goal,)).fetchone()
     if request != agent_local.decision_key(row["identity"],goal,row["step"]):
         raise ValueError("The private context belongs to another decision.")
@@ -1269,22 +1275,24 @@ def iteration_context(db, goal, step, *, active=False, memo=None):
         return None
 
 
-def stage(db, request, frame, draft, *, app_lookup=False, iteration=""):
+def stage(db, request, frame, draft, *, app_lookup=False, iteration="", bind_context=False):
     """A model receipt is not a successful action. Do not learn from it yet."""
     if not frame or not frame.current(db):
         return
-    if frame.draft_context:
+    pin=_iteration_context_stage(db,iteration,request,frame)
+    if frame.draft_context or not frame.source and (pin or bind_context):
         context=dict(scope="personal",revision=frame.revision,draft={},recall=(),check="",
                      context_only=[{k:c[k] for k in ("key","origins") if k in c} for c in frame.cards],
                      perspectives=frame.perspectives())
         if frame.recent_pins:
             context["context_only"].append(dict(origins=dict(local_records=frame.recent_pins)))
+        if pin:
+            context["iteration_context"]=pin
         db.execute("INSERT OR IGNORE INTO agent_pending_insights(request,data,event) VALUES(?,?,0)",
                    (request,encode(context)))
         return
     if not frame.source:
         return
-    pin=_iteration_context_stage(db,iteration,request,frame)
     candidate = frame.candidate(draft)
     observation_source=json.loads(frame.source).get("observations")
     if observation_source:
@@ -1325,6 +1333,16 @@ def stage(db, request, frame, draft, *, app_lookup=False, iteration=""):
         context["progress_check"] = digest(frame.local_progress)
     db.execute("INSERT OR IGNORE INTO agent_pending_insights(request,data,event) VALUES(?,?,?)",
                (request, encode(context), frame.event))
+
+
+def pending_context_current(db, request):
+    """A deferred private decision keeps its proof until actual settlement."""
+    saved=pending(db,request)
+    return not saved or "context_only" not in saved or context_current(db,saved)
+
+
+def pending_contexts_current(db, requests):
+    return all(pending_context_current(db,request) for request in requests)
 
 
 def pending(db, request):
@@ -1395,7 +1413,10 @@ def commit(db, request, now, *, accepted=True, iteration=None):
     data = pending(db, request)
     if data is None:
         return
+    accepted=accepted and pending_contexts_current(db,data.get("related_context",()))
     db.execute("DELETE FROM agent_pending_insights WHERE request=?", (request,))
+    for related in data.get("related_context",()):
+        db.execute("DELETE FROM agent_pending_insights WHERE request=? AND event=0",(related,))
     if accepted and iteration and data.get("observation_source"):
         # A local attention proposal is valid only in the exact completed
         # consideration. A disposition skipped or discarded by that result

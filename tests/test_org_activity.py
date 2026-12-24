@@ -2,6 +2,7 @@
 import json
 import os
 from hashlib import sha256
+from tests import historical_hosted_receipts as archived
 from unittest import TestCase
 from unittest.mock import patch
 
@@ -72,7 +73,7 @@ class Activity(TestCase):
 
     def test_owner_submission_is_not_ordinary_owner_chat(self):
         key = self.p.work("engineering")
-        org_chat.owner_update(self.db, self.p.now, self.p.person("engineering"), {},
+        archived.owner_update(self.db, self.p.now, self.p.person("engineering"), {},
                               dict(to="owner", subject="Results", body="Private update text.", attach_work=-1), key)
         self.assertEqual(self.keys(), ["work:1"])
         result = self.detail("work:1")
@@ -86,9 +87,9 @@ class Activity(TestCase):
         db, now = self.db, self.p.now
         request = dict(track="joint", title="Scope", body="An outdated investigation.")
         with self.assertRaises(store.Conflict):
-            org_coordination.create(db, now, dict(request, source_id="old", source_version="1"))
-        old = org_coordination.create(db, now, request)["project_id"]
-        new = org_coordination.create(db, now, dict(request, title="Current", body="Fresh."))["project_id"]
+            archived.brief(db, now, dict(request, source_id="old", source_version="1"))
+        old = archived.brief(db, now, request)["project_id"]
+        new = archived.brief(db, now, dict(request, title="Current", body="Fresh."))["project_id"]
         # Reopen an old desktop-linked row whose source can no longer be read.
         db.execute("UPDATE org_briefs_workflow SET source_id='old',source_version='1' WHERE project_id=?", (old,))
         self.hidden(f"project:{old}")
@@ -106,7 +107,7 @@ class Activity(TestCase):
         self.assertFalse(org_lineage._state(db, now, old)[0])
 
     def test_joint_brief_preserves_both_submissions_until_return_for_revision(self):
-        org_coordination.create(self.db, self.p.now, dict(track="joint", title="Release", body="Check and explain."))
+        archived.brief(self.db, self.p.now, dict(track="joint", title="Release", body="Check and explain."))
 
         def update(actor, lead="", status="", work=None):
             self.p.now += 1
@@ -189,18 +190,22 @@ class Activity(TestCase):
                 self.keys(**kwargs)
 
     def test_private_simulation_and_archived_brief_stay_out(self):
-        org_projects.apply(self.db, self.p.person("protocol"), self.p.now,
-            dict(action="invite", id=0, title="Reading", body="What caught your attention?",
-                 status="active", lead_id="auxpow"))
+        key=org_projects.apply(self.db,self.p.person("protocol"),self.p.now,
+            dict(action="create",id=0,title="Reading",body="What caught your attention?",
+                 status="active",lead_id="auxpow"))
+        self.db.execute("INSERT INTO org_reading VALUES(?,?)",("auxpow",key))
         with self.assertRaises(store.Conflict):
             activity.member(self.db, "auxpow")
         self.p.work("auxpow")
         self.hidden("project:1")
-        org_projects.finish_reading(self.db, self.p.person("auxpow"), self.p.now + 1,
-                                    dict(outcome="unsure", why="Private exercise."))
+        # Explicit historical completion receipt, preserving the source mark.
+        row=self.db.execute("SELECT * FROM org_projects WHERE id=?",(key,)).fetchone()
+        org_projects._record(self.db,dict(row,lead_id=row["manager_id"],status="paused"),
+                             self.p.now+1,None,"reassign","Simulated reading · unsure · Private exercise.",
+                             assigned=True,notify_manager=True)
         self.hidden("project:1")
         self.hidden("work:1")
-        org_coordination.create(self.db, self.p.now + 2, dict(track="joint", title="Brief", body="Owner plan."))
+        archived.brief(self.db, self.p.now + 2, dict(track="joint", title="Brief", body="Owner plan."))
         self.assertEqual(self.detail("project:2")["card"]["creator"], "owner")
         revision = org_coordination.brief(self.db, 2)["revision"]
         org_coordination.owner_review(self.db, self.p.now + 3,

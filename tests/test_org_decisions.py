@@ -5,6 +5,7 @@ through their ledger APIs; exercise only today's read and owner-answer paths.
 """
 from concurrent.futures import ThreadPoolExecutor
 import json
+from tests import historical_hosted_receipts as archived
 from unittest import TestCase
 from unittest.mock import patch
 
@@ -42,7 +43,7 @@ class Decisions(TestCase):
             event=store.event(db,f.now,actor,"owner" if direct else "delegate","Build decision",body,
                               attention=True,work_id=work)
             if direct:
-                org_decisions.direct(db,f.now,event,dict(messages=[]),dict(signal="owner",report=body))
+                archived.direct(db,f.now,event)
             else:
                 org_decisions.queue(db,f.now,event)
             if job is not None:
@@ -192,7 +193,7 @@ class Decisions(TestCase):
         f=self.f
         item=self.escalate(draft=True)
         with store.database(f.path,write=True) as db:
-            project=org_coordination.create(db,f.now,dict(track="engineering",title="Release",body="Check."))["project_id"]
+            project=archived.brief(db,f.now,dict(track="engineering",title="Release",body="Check."))["project_id"]
             rev=org_coordination.brief(db,project)["revision"]
             org_coordination.owner_review(db,f.now,dict(project_id=project,revision=rev,decision="archive"))
         for family,ref in (("event",item["id"]),("work",item["work_id"]),("event",item["revision"])):

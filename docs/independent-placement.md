@@ -37,6 +37,13 @@ The coordinator may change roles, leads and reporting lines through the signed c
 
 Peer evidence counts visible current contributions, including ones checked or used by another recorded operator and ones with an objection. Those counts can overlap. Task evidence counts pending work, manager approvals and requests for changes separately. Asking for changes can leave work pending. Closing an opportunity ends its active requests while retaining supported judgments. A withdrawn output or a changed assignment can remove evidence. A manager's approval alone establishes no independent check. These signals confer no rank, model settings, budget or permissions.
 
+A member who changes duties can retain a few exact past Studio-wide receipt
+references in the chart (`past_public_work`). These contain original action,
+time and a historical/held/withdrawn/superseded status, never task messages or
+private team work. They are context for the coordinator, not current scores,
+recommendations, permissions or fresh review triggers. Old records remain
+in their original public Work or task history within the same shared goal.
+
 The coordinator can separately [check eligible member conversations](coordinator-conversations.md#signed-clients) with a signed request. For example, save `{"action":"conversations"}` in `review.json` and run the command below in a private terminal.
 
 ```sh

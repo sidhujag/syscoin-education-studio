@@ -128,13 +128,81 @@ class Initiative(TestCase):
         self.answer(SKIP)
         self.assertEqual(self.wake(1), "ready")
         self.assertEqual(self.status(1)["last"], "skip")
-        self.assertEqual(self.wire()[0]["familiar_topics"], [dict(aspect="habit", related=["documentation"])])
-        self.assertNotIn("jasper", str(self.local.request.call_args).lower())
+        self.assertIn(private,str(self.wire()[0]["your_memory"]["reminders"]))
+        self.assertNotIn("jasper",str(self.b.sync()).lower())
         self.assertEqual(self.local.request.call_count, 3)
         visible = self.a.sync()["records"]
         self.assertEqual(len(visible), 1)
         self.assertNotIn("familiar_topics", str(visible))
         self.assertNotIn("Jasper", str(visible))
+
+    def _local_speech(self):
+        import time
+        from studio import agent_live,agent_call_memory,agent_store,agent_observation_turn as attention,client_live
+        agent=self.w.reopen(0)
+        agent.memory(enabled=True)
+        now=int(time.time())
+        with agent.store(write=True) as db:
+            seat=agent_live._seat(db,agent)
+            record=dict(seat,channel="Studio call",ticket="initiative-speech-ticket")
+            sid="initiative-speech-session"
+            agent_live._install(db)
+            db.execute("""INSERT INTO agent_live_calls(ticket,request,binding,seat,approval,channel,model,expires,state,session)
+                VALUES(?,?,?,?,?,?,?,?,?,?)""",(record["ticket"],"initiative-speech",agent_store.digest(record),
+                agent_store.digest(seat),"approval","Studio call",client_live.MODEL,now+100,"open",agent_store.digest(sid)))
+            agent_call_memory.begin_direct(db,record,sid)
+            agent_call_memory.remember(db,record,sid,[dict(type="session.input_transcript.delta",event_id="part",
+                start_ms=1,end_ms=2,delta="Tentative local speech datum")],now=now,keys=())
+            item,=attention.observations(db,agent,["studio_calls"])
+        return agent,item["id"]
+
+    def test_withdrawn_private_source_fences_completed_unsubmitted_choice(self):
+        from studio import agent_memory
+        self.grant()
+        agent,source=self._local_speech()
+        self.approve(calls=1)
+        self.answer(dict(NEED,text="My considered source-dependent proposal."))
+        original=agent_inference.infer
+        def complete(*args,**kwargs):
+            receipt=original(*args,**kwargs)
+            self.assertEqual(receipt["state"],"completed")
+            with agent.store() as db:
+                self.assertIn(source,str(agent_memory.pending(db,kwargs["request_id"])))
+            agent.consume_observations([source],retain=False)
+            return receipt
+        with patch.object(agent_inference,"infer",side_effect=complete):
+            self.assertEqual(initiative.idle(agent,transport=self.w.transport),"completed")
+        self.assertIn("Tentative local speech datum",str(self.wire()[0]))
+        self.assertEqual(self.b.sync()["records"],[])
+        self.assertEqual(self.status()["last"],"stale")
+        self.local.request.assert_called_once()
+        with agent.store() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM agent_pending_insights").fetchone()[0],0)
+
+    def test_withdrawal_after_signed_board_commit_reconciles_without_resending(self):
+        self.grant()
+        agent,source=self._local_speech()
+        self.approve(calls=1)
+        self.answer(IDEA)
+        sent=[]
+        def exchange(packet):
+            data=packet["data"]
+            if data["action"]=="publish":
+                sent.append(data["operation"])
+                self.w.transport(packet)
+                raise TimeoutError("Lost committed acknowledgement.")
+            return self.w.transport(packet)
+        with self.assertRaises(TimeoutError):
+            initiative.idle(agent,transport=exchange)
+        self.assertIn("Tentative local speech datum",str(self.wire()[0]))
+        self.assertEqual(len(self.b.sync()["records"]),1)
+        agent.consume_observations([source],retain=False)
+        self.assertEqual(initiative.idle(self.w.reopen(0),transport=exchange),"completed")
+        self.assertEqual(len(sent),1)
+        self.assertEqual(self.status()["last"],"posted")
+        self.local.request.assert_called_once()
+        with agent.store() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM agent_pending_insights").fetchone()[0],0)
 
     def test_changing_profile_before_publication_retires_the_draft(self):
         self.grant()

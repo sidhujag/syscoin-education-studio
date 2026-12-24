@@ -123,6 +123,11 @@ class Agent:
         with self.store(write=True) as db:
             return agent_memory.forget(db, key)
 
+    def storage(self):
+        """Inspect the agent's local logical storage capacity without modifying it."""
+        with self.store() as db:
+            return agent_store.capacity(db)
+
     def observations(self, *, limit=20):
         """One local inbox of pending source-labelled observations, offline."""
         from . import agent_observation_turn
@@ -533,6 +538,7 @@ class Agent:
             continuation = (dict(continuation=agent_iterative.standing_settings(db,self.actor))
                             if agent_iterative._standing(db) else {})
             return dict(person=person, goals=goals, checkpoints=checkpoints, **continuation,
+                storage=agent_store.capacity(db),
                 memories=[dict(r) for r in db.execute("SELECT * FROM memories ORDER BY rowid")],
                 selected=[dict(r) for r in db.execute("SELECT * FROM selected ORDER BY rowid")],
                 tools=agent_tools.versions(db, self.actor), models=agent_inference.discover(db, self.actor),

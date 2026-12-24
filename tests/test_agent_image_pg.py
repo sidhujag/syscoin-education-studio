@@ -51,3 +51,37 @@ class ImagePool(TestCase):
                     self.assertEqual(tuple(ai._window(db,"one-payer",agent_local.now())),(2,100000,1))
                 with patch.dict(os.environ,{"AGENT_MODEL_POOLS":json.dumps({"pilot":{"provider":"openai","accounts":names}})}):
                     self.assertEqual(a.images.discover(),[])
+
+
+    def test_same_project_pool_edits_private_asset_after_reopen(self):
+        with pg_pool() as pg:
+            fleet=Fleet(pg,os.urandom(32))
+            a=Agent.create(fleet.slot("edits"),"Test")
+            names=["TEST_EDIT_"+str(n) for n in range(4)]
+            values=["synthetic-edit-key-"+str(n) for n in range(4)]
+            with patch.dict(os.environ,{**dict(zip(names,values)),
+                 "AGENT_MODEL_POOLS":json.dumps({"pilot":{"provider":"openai","keys":names}}),
+                 "AGENT_IMAGE_GENERATION":json.dumps([PROFILE]),
+                 "AGENT_IMAGE_EDIT":json.dumps([dict(PROFILE,image_input_rate=8000)])}):
+                grant_pool(a,"pilot",ROUTE,private=True,calls=4,budget_micros=100000,
+                           input_rate=1000,output_rate=1000,payer="one-payer",tools=("image_generation","image_edit"))
+                gen,edit=a.images.discover()
+                with patch.object(agent_image,"_provider",return_value=(png((1,2,3)),(12,100))) as provider:
+                    original=a.images.generate("Synthetic person.",operation="source",objective="picture",capability=gen)
+                    provider.assert_called_once()
+                b=Agent(fleet.slot("edits"))
+                source=b.images.asset_source(original)
+                with b.store() as db:
+                    expected=pools.select(db,b.actor,"personal:"+ai._digest([b.actor,"edit"]),tuple(values))
+                with patch.object(agent_image,"_provider",return_value=(png((9,8,7)),(120,700,100))) as provider:
+                    result=b.images.edit("New attire.",operation="edit",objective="picture",capability=edit,source=source)
+                    self.assertEqual(result["state"],"completed")
+                    self.assertEqual(result["estimate_micros"],21900)
+                    self.assertEqual(provider.call_args.args[-1],expected)
+                    self.assertEqual(provider.call_args.kwargs["source"],a.images.read(original))
+                    c=Agent(fleet.slot("edits"))
+                    self.assertEqual(c.images.edit("New attire.",operation="edit",objective="picture",capability=edit,source=source),result)
+                    self.assertEqual(c.images.read(result),b.images.read(result))
+                    provider.assert_called_once()
+                with b.store() as db:
+                    self.assertEqual(tuple(ai._window(db,"one-payer",agent_local.now())),(2,100000,0))

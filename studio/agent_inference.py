@@ -91,7 +91,7 @@ def _tools(names):
 # A worker may host different accounts for each model. Capabilities travel
 # with the exact grant, never with a model name, a Studio role or an API key.
 OPTIONAL_TOOLS = ("managed_sandbox", "managed_research", "managed_helpers", "managed_skills",
-                  "managed_programmatic", "managed_continuity", "media_previews", "public_visuals", "image_generation")
+                  "managed_programmatic", "managed_continuity", "media_previews", "public_visuals", "image_generation", "image_edit")
 
 
 def operator_tools(route, values):
@@ -147,7 +147,7 @@ def grant(db, actor, *, route=_DEFAULT, payer="self", key_env="", private=None,
         raise ValueError("Choose explicitly whether private content and delegation are permitted.")
     tools = _tools(tools)
     operator_tools(route, {name:True for name in tools})
-    if set(tools)&{"media_previews","public_visuals","image_generation"} and not private:
+    if set(tools)&{"media_previews","public_visuals","image_generation","image_edit"} and not private:
         raise ValueError("Media previews require a private model grant.")
     efforts = cap["efforts"] if efforts is None else efforts
     if (not isinstance(efforts, (list, tuple)) or not efforts or
